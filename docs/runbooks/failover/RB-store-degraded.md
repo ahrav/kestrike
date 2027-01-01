@@ -658,11 +658,12 @@ follow:
   mark (`storage/store/watermark.rs`), and it does not say which table answered. That lasts until its client finds
   the other table (ONE-TABLE), which takes a description that comes back with the other `TableId`. On those premises it asks
   for one behind the first write that the restored table acknowledges to it, a takeover compare-and-swap and a
-  coverage page included, and behind its first successful read there once the process has built a write or had an
-  answer that no table has the name. A write whose reply is lost, and a description that is throttled, fails or
+  coverage page included, and behind its first successful read there once the process has built a write or holds an
+  unresolved miss: an answer that no table has the name, with no description of its own table behind it. A write whose
+  reply is lost, and a description that is throttled, fails or
   names no table, find nothing. Until the client has found it, a write can stand on the restored table, and on
   those two premises the client reports it unknown. A process that builds no write, as the reconciler's service,
-  and that made no call while no table had the name asks for no description, so none of its reads finds the other
+  and that holds no unresolved miss asks for no description, so none of its reads finds the other
   table. Once the client has found the other table, the process sends no request: each read and each write is
   refused, and the client withdraws under `Namespace` at its next call. While no table has the
   name each call fails and withdraws no client, and a table that comes back with its own `TableId` stops none. A

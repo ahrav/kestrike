@@ -32,7 +32,8 @@
 //!   page counts as refused though the call continues. The client keeps the first cause that withdrew it as an
 //!   [`Alarm`], which reads [`Alarm::Clear`] exactly while the client is admitted. [`Client::outcomes`] and
 //!   [`Client::alarm`] return copies through a shared borrow, and only the client changes either value. Admission
-//!   reads only whether the alarm is clear; the tally and the cause the alarm holds are report inputs alone.
+//!   reads whether the alarm is clear and whether the store still reports the instance of the open (NAMESPACE); the
+//!   tally and the cause the alarm holds are report inputs alone.
 //! - VOLUME-MEMO: [`Client::read_volume`] returns what [`Client::read`] returns for the same stored bytes, version
 //!   and key, and decodes the bytes only where they differ from the bytes its last decode kept (`volume_memo`).
 //! - RESEND: [`Client::read_resent`] and [`Client::read_census_resent`] use the caller's `resends` budget. If the
