@@ -1148,7 +1148,9 @@ impl Agent {
 
     fn seal(&mut self, now: u64, inputs: &Inputs<'_>, healthy: bool, out: &mut Outputs) {
         // The passes take candidates for the roles the last sync lists, then for every other role, one that no sync
-        // ever listed among them: before the first accepted sync each role is in the second pass. The latch of a
+        // ever listed among them: before the first accepted sync each role is in the second pass. A stale start
+        // that began short stands between the two, behind the listed pass's latches but for a collided load's latch
+        // that no row seals, which follows the second pass. The latch of a
         // hold on a collided or metadata-failed load stands at its volume's fresh row if that row is no final held
         // status and would itself seal, and follows both passes where no such row stands, even for a listed role.
         // Every other latch stands behind its pass's rows, whether its volume's row is fresh or stale. Below the cap
@@ -1170,8 +1172,8 @@ impl Agent {
         // for a start that began short, and a row that is a final held status gives none. The first `MAX_ENTRIES`
         // candidates that seal are the report's.
         let (entries, refused): (Vec<VolumeEntry>, u64) = {
-            // What a candidate seals: its status's own entry with the status's phase and exit label, where that
-            // entry encodes.
+            // What a candidate seals: its status's own entry, or the one the agent makes for a start that began
+            // short, with the status's phase and exit label, where that entry encodes.
             let seals = |status: &Status| {
                 let short = || VolumeEntry::unobserved(status.volume, status.shard);
                 let mut own =
@@ -1218,8 +1220,8 @@ impl Agent {
             };
             // Every other latch stands behind the rows of its own pass, while its volume's row is fresh and once it
             // is stale. Where its final status took the volume's row, the row that the status replaced may have
-            // sealed no entry. Where its final status left a row of its own incarnation as it stood, the latch is
-            // still its volume's one candidate and the row gives none. Behind the pass's rows the latch costs none
+            // sealed no entry. Where its final status left a row of its own incarnation as it stood, the row gives
+            // none beside the latch. Behind the pass's rows the latch costs none
             // of them a place. The latch of a hold on a collided or metadata-failed load with no row to stand at
             // leaves its pass: its status took no row, so it adds a listing and stands behind the candidates of both
             // passes, where it costs no row of either a place. Of two such latches the listed one stands first and can

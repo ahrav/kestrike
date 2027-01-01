@@ -5654,9 +5654,9 @@ fn sealed_entries(
 
 /// HELD-RESTART-LATCH: the final status of a restart held after a bump whose reply is unknown seals its diagnostic
 /// entry, the tenure `(g, 2E)` of the target the restart read with every tenure-keyed count null, while the latch
-/// stands and the entry has a place among the first [`MAX_ENTRIES`] that seal. The three reports read here have
-/// room and hold it, two of them past the status's freshness bound. The status gives no heartbeat entry and no
-/// progress credit.
+/// stands, no status kept of the volume for a later report takes its place, and the entry is among the first
+/// [`MAX_ENTRIES`] that seal. The three reports read here keep no such status, have room and hold it, two of them
+/// past the status's freshness bound. The status gives no heartbeat entry and no progress credit.
 #[test]
 fn a_held_restart_s_final_status_seals_its_entry_past_the_freshness_bound_with_no_heartbeat_entry()
 {
@@ -7178,10 +7178,10 @@ pub(crate) fn held_load_final(record: &ShardRecord, run: Run) -> Status {
 }
 
 /// HELD-RESTART-LATCH for a bring-up held on a refused warm load: its final status seals its entry, at the tenure
-/// `(g, 2E)` its restart's bump wrote, with the load's refusal and a served count of zero, while the latch stands
-/// and the entry has a place among the first [`MAX_ENTRIES`] that seal. The three reports read here have room and
-/// hold it, two of them past the status's freshness bound. The status gives no heartbeat entry and no progress
-/// credit.
+/// `(g, 2E)` its restart's bump wrote, with the load's refusal and a served count of zero, while the latch stands,
+/// no status kept of the volume for a later report takes its place, and the entry is among the first
+/// [`MAX_ENTRIES`] that seal. The three reports read here keep no such status, have room and hold it, two of them
+/// past the status's freshness bound. The status gives no heartbeat entry and no progress credit.
 ///
 /// The next incarnation's `Starting` status, with no entry and labelled `held`, keeps the latch, and that of the
 /// incarnation behind it, labelled `rerun`, clears it. On a second agent the latch clears on a sync whose record
