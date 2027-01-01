@@ -59,8 +59,11 @@ Inside its age, the judge sees no change that the supplied evidence does
 not show. The fourth column names the changes for which the holder of an
 item brings new evidence on the day of the change. No program watches for
 them between two runs; `check` and `judge` find some of them when they
-run. Where an event shows that a value is too long, a reviewed change
-shortens it.
+run. For every review, the holder stops using an entry that its reviewer
+withdraws or corrects, and brings the correction on that day, at the same
+revision as well: the judge reads the entry that it is given and asks for
+no later one. Where an event shows that a value is too long, a reviewed
+change shortens it.
 
 While the gate `evidence-age` is not lifted, a new item may hold null until
 the readiness lead sets its value, and `check` lists the item. Once the
@@ -92,5 +95,4 @@ the first stale day is 9 January, for `provider-quotas` and
 
 A limit changes nothing on a day by itself. Where a run of `judge` past it
 reads an item `STALE`, the item keeps the verdict at NOT READY unless an
-accepted exception covers it; no exception covers an item of a floor. New
-evidence of a later day starts its own count.
+accepted exception covers it; no exception covers an item of a floor.
