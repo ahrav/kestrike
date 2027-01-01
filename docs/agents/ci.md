@@ -347,7 +347,7 @@ Pull requests and pushes to `main` run, in dependency order:
    the one on
    [a Cargo test command](../decisions/2027-01-01-0335-selector-reads-a-command-as-cargo-runs-it.md)
    and the one on
-   [a command that runs](../decisions/2027-01-01-1928-selector-credits-a-command-that-runs.md),
+   [a line that is one command](../decisions/2027-01-01-1928-selector-credits-a-command-that-runs.md),
    which narrows the two others.
    The path of a documentation step is
    left unread as such where it stands behind `--doc` on a line that is
@@ -6059,7 +6059,7 @@ of 2026-12-31, and limits of both replaced by the decisions of 2027-01-01 on
 on
 [a Cargo test command](../decisions/2027-01-01-0335-selector-reads-a-command-as-cargo-runs-it.md)
 and on
-[a command that runs](../decisions/2027-01-01-1928-selector-credits-a-command-that-runs.md),
+[a line that is one command](../decisions/2027-01-01-1928-selector-credits-a-command-that-runs.md),
 and requires in
 the inventory's entries of `storage_unit`, `failover_unit`, `net_unit` and `cell_unit`
 each test of that target a `workspace` record cites; the pre-push hook

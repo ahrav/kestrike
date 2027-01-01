@@ -5615,8 +5615,8 @@ fn replaces(name: &str, form: &str) -> bool {
 /// script assigns the array once, as `NAME=(` and a list that [`CARGO_LIST`] matches, and so each array
 /// that such a list ends in. Operands ahead of `cargo` are `env`'s: a list holds them only behind an `env` of its own
 /// or of a list that ends in it, since Bash takes an expanded `NAME=VALUE` that opens a command for the
-/// command's name, and `env` takes its options ahead of its assignments, so none stands behind an
-/// assignment of an outer list either. A variable that a list names is not followed, and no command that
+/// command's name. Each `env` takes its options ahead of its assignments, so no option stands behind an
+/// assignment that an outer list gives the same `env`. A variable that a list names is not followed, and no command that
 /// fills an array otherwise, as `read -a`, is seen.
 fn holds_cargo(script: &str, name: &str) -> bool {
     let (mut name, mut seen, mut env, mut settled) = (name, BTreeSet::new(), false, false);
@@ -6257,7 +6257,7 @@ fn shell_words(code: &str) -> Vec<Word> {
 }
 
 /// `Reach` is what the script readers take of the command that a name stands in.
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 enum Reach {
     /// A command of another package than the kernel crate's, which places no test of that crate.
     Elsewhere,
@@ -6554,7 +6554,6 @@ fn declared(lines: &[LaneLine<'_>], place: usize) -> Option<Listing> {
 
 /// `CargoTest` is a Cargo test command that [`cargo_test`] read. `names` is the index of the
 /// first word behind the command's `--`, and the count of the line's words where it holds none.
-#[derive(PartialEq)]
 struct CargoTest {
     reach: Reach,
     exact: bool,
@@ -6620,8 +6619,8 @@ const VALUED: [&str; 6] = [
 /// `builds_otherwise` is true where `word` gives a value to a variable by which Cargo can build other
 /// tests than the ones whose lists judge a name, or run them by another program: each whose name holds
 /// `RUSTFLAGS`, and each that opens with `RUSTC` or `CARGO_`, but for `CARGO_TARGET_DIR` and the
-/// values of a profile, `CARGO_PROFILE_*`. Those two are what the options `--target-dir` and
-/// `--profile` give, which [`cargo_test`] takes.
+/// values of a profile, `CARGO_PROFILE_*`. Those two say where the build stands and how it is compiled,
+/// and a profile's flags have `RUSTFLAGS` in their name. No value is read.
 fn builds_otherwise(word: &Word) -> bool {
     let Some((name, _)) = word.text.split_once('=') else {
         return false;
@@ -6631,47 +6630,19 @@ fn builds_otherwise(word: &Word) -> bool {
     name.contains("RUSTFLAGS") || name.starts_with("RUSTC") || (name.starts_with("CARGO_") && !kept)
 }
 
-/// `runs` is true where Bash runs the command behind `ahead`, the words of `code`, one line's code,
-/// ahead of it, and runs it in the build that the lists judge. It reads the words behind the last one
-/// that ends another command, which ends in `;`,
-/// `&` or `|` and in no redirection's `<&`, `>&` or `>|`. Each of them
-/// is text alone. They stand in this order, and each part can be left out: assignments;
-/// the lane script's `step` or `judged` with a name; its `deadline` with a limit; and `env` with
-/// operands, which are options `-u NAME` and behind them assignments: GNU `env` takes an option behind
-/// an assignment for the command's name. Every other word, as `printf` and `echo`,
-/// takes the command for its own operands, or runs it in a form that the lane script does not use, as
-/// `exec` and `then`: the function answers no for both. It judges the line alone, so it sees no
-/// command that an earlier line leaves open.
-///
-/// It answers no as well where a word of the line ahead of the command, one of another command among
-/// them, [`builds_otherwise`], and where the command stands behind a `&&` or a `||` of its list, which a
-/// `;` or a single `&` ends and a pipe does not: whether Bash runs it there is the word of a command
-/// that the function asks nothing, `true` among them.
+/// `runs` is true where `ahead`, the words of `code`, one line's code, ahead of its `cargo`, are the lane
+/// script's form of a command and leave it the build that the lists judge. In this order, and each part
+/// at the most once, they are: `step` with a name and, behind that, `deadline` with a limit, which
+/// opens with a digit; and `env` with options `-u NAME` and behind them assignments, none of which
+/// [`builds_otherwise`]. GNU `env` takes an option behind an assignment for the command's name. The
+/// function lists no word that takes the command from Bash: it answers no for every word outside the form.
 fn runs(code: &str, ahead: &[Word]) -> bool {
-    let ends = |word: &Word| {
-        let redirection = ["<&", ">&", ">|"]
-            .iter()
-            .any(|open| word.shell.ends_with(open));
-        word.closes(&[';', '&', '|']) && !redirection
-    };
-    let goes_on = |word: &Word| {
-        ["&&", "|", "|&"]
-            .iter()
-            .any(|join| word.shell.ends_with(join))
-    };
-    let list = ahead.iter().rposition(|word| ends(word) && !goes_on(word));
-    let list = &ahead[list.map_or(0, |at| at + 1)..];
-    let decides = |word: &Word| word.shell.contains("&&") || word.shell.contains("||");
-    if ahead.iter().any(builds_otherwise) || list.iter().any(decides) {
-        return false;
-    }
-    let own = ahead.iter().rposition(ends);
-    let own = &ahead[own.map_or(0, |at| at + 1)..];
-    let mut rest = own.iter().peekable();
-    while rest.next_if(|word| assigns(code, word)).is_some() {}
-    for starts in [&["step", "judged"][..], &["deadline"]] {
-        let start = rest.next_if(|word| starts.contains(&word.text.as_str()));
-        if start.is_some() && rest.next().is_none() {
+    let mut rest = ahead.iter().peekable();
+    let limit = |word: &Word| word.text.starts_with(|first: char| first.is_ascii_digit());
+    if rest.next_if(|word| word.text == "step").is_some() {
+        let named = rest.next().is_some();
+        let bounded = rest.next_if(|word| word.text == "deadline").is_some();
+        if !named || (bounded && !rest.next().is_some_and(limit)) {
             return false;
         }
     }
@@ -6681,19 +6652,60 @@ fn runs(code: &str, ahead: &[Word]) -> bool {
                 return false;
             }
         }
-        while rest.next_if(|word| assigns(code, word)).is_some() {}
+        let sets = |word: &&Word| assigns(code, word) && !builds_otherwise(word);
+        while rest.next_if(sets).is_some() {}
     }
-    rest.next().is_none() && own.iter().all(|word| word.shell.is_empty())
+    rest.next().is_none()
+}
+
+/// `HERE` matches the operator of a here-document: group 1 is the `-` by which Bash drops the tabs ahead of
+/// the document's end, and group 2 the word that ends it. A `<<` in quotes or in arithmetic matches as well.
+static HERE: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r#"(?:^|[^<])<<(-?)[ \t]*[\\'"]?([^\s\\'"<>;&|()]+)"#));
+
+/// `opens` gives for each of `lines`, a shell script's, whether a command can open on it: it stands in no
+/// here-document, and no line ahead leaves a quote or a parenthesis open or ends in a backslash, `&&`,
+/// `||`, `|` or `|&`. A `)` that closes nothing, as behind a `case`'s pattern, counts for nothing.
+fn opens<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<bool> {
+    let (mut open, mut here): (Option<char>, Option<(bool, String)>) = (None, None);
+    let mut depth = 0_usize;
+    let lines = lines.map(|line| {
+        if let Some((tabs, end)) = &here {
+            if end == line.trim_start_matches(|first| *tabs && first == '\t') {
+                here = None;
+            }
+            return false;
+        }
+        let alone = open.is_none() && depth == 0;
+        let line = String::from_iter(open) + line;
+        let (code, _) = shell_code(&line);
+        let words = shell_words(code);
+        depth = (words.iter().flat_map(|word| word.shell.chars())).fold(depth, |depth, mark| {
+            (depth + usize::from(mark == '(')).saturating_sub(usize::from(mark == ')'))
+        });
+        if let Some(last) = words.last() {
+            let end = last.shell.chars().last();
+            let quote = end.filter(|mark| ['\'', '"'].contains(mark));
+            let joins = ["&&", "|", "|&"].map(|join| last.shell.ends_with(join));
+            let joined = last.closes(&['&', '|']) && joins.contains(&true);
+            open = quote.or((joined || end == Some('\\')).then_some(' '));
+        }
+        let found = HERE.captures_iter(code).last();
+        here = found.map(|found| (!found[1].is_empty(), found[2].to_owned()));
+        alone
+    });
+    lines.collect()
 }
 
 /// `cargo_test` reads `words`, the words of `code`, one line's code, as a Cargo test command that is
-/// written out on the line, and returns `None` for any other line. The command starts at the
-/// first word `cargo`, and the words ahead of it are ones that run it, by [`runs`]. The word `test`
+/// written out on the line, and returns `None` for any other line. The whole line is that one command:
+/// every word of it is text alone, the first word `cargo` opens the command, and the words ahead of it
+/// are the lane's form, by [`runs`]. The word `test`
 /// stands directly
 /// behind that word, or behind one toolchain word, which opens with `+`: where another word
 /// stands between them, `cargo` can be an operand of the command the shell runs, as in
-/// `env -u cargo -u test`, and the reader takes no command. Every word from `cargo` on is text
-/// alone: a word that holds a brace, `*`, `?`, `[` or `~` outside quotes, which Bash can expand
+/// `env -u cargo -u test`, and the reader takes no command.
+/// A word that holds a brace, `*`, `?`, `[` or `~` outside quotes, which Bash can expand
 /// into other words, leaves the command unread as `$`, a backquote, an operator and a quote or a
 /// backslash that the line leaves open do: the reader joins no lines. One `-p` or
 /// `--package` names a package by a plain name, which opens with no `-`: Cargo refuses a flag in the
@@ -6752,7 +6764,7 @@ fn runs(code: &str, ahead: &[Word]) -> bool {
 /// run it there.
 fn cargo_test(code: &str, words: &[Word]) -> Option<CargoTest> {
     let cargo = words.iter().position(|word| word.text == "cargo")?;
-    if !runs(code, &words[..cargo]) || words[cargo..].iter().any(|word| !word.shell.is_empty()) {
+    if words.iter().any(|word| !word.shell.is_empty()) || !runs(code, &words[..cargo]) {
         return None;
     }
     let toolchain = |word: &Word| word.text.starts_with('+');
@@ -6918,7 +6930,8 @@ fn cargo_test(code: &str, words: &[Word]) -> Option<CargoTest> {
 ///
 /// A path of the lane script takes its command from one of two places, asked in this order: the
 /// row of [`DECLARED`] whose declaration holds the path ([`declared`]), and the Cargo test command
-/// written out on the path's line, read by [`cargo_test`], where the path is a whole word behind
+/// written out on the path's line, read by [`cargo_test`], where a command [`opens`] on that line and
+/// the path is a whole word behind
 /// the command's `--`. A row gives its command to an element's [`first_field`] alone, and any other
 /// path of its declaration is [`Reach::Unread`], one in the form of a documentation case's entry
 /// among them: the lane hands on the element's text, which is no test's name. Each name of a command
@@ -6932,7 +6945,8 @@ fn cargo_test(code: &str, words: &[Word]) -> Option<CargoTest> {
 /// its name. The replay's command passes `--ignored`, so the name is held to the ignored tests.
 /// Every other path is [`Reach::Unread`].
 ///
-/// A declaration counts only where Bash keeps it and its lane reads it. Each path of a list that
+/// A declaration counts only where Bash keeps it and its lane reads it, and no line on which no command
+/// [`opens`] declares one. Each path of a list that
 /// [`declared`] finds given away at its close is [`Reach::Unread`], and a list whose close it does not
 /// see is one of the problems returned beside the names. No line of a list ahead of the one that
 /// closes it is read as a command, whether Bash keeps the list or not: its words are elements, which
@@ -6965,6 +6979,7 @@ fn script_names(top: &Path) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
         .match_indices('\n')
         .all(|(at, _)| script[..at].ends_with('\r'));
     let lines = script.split(if crlf { "\r\n" } else { "\n" });
+    let opens = opens(lines.clone());
     let lines: Vec<LaneLine<'_>> = lines
         .map(|line| {
             let (code, kept) = shell_code(line);
@@ -6979,11 +6994,11 @@ fn script_names(top: &Path) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
             matches!(&words[..], [first, second, ..] if first.text == arm && second.text == lane)
         })
     };
-    for (place, (code, kept, words)) in lines.iter().enumerate() {
+    for (place, (code, _, words)) in lines.iter().enumerate() {
         let ended = |found: &Listing| found.close.is_some_and(|close| close < place);
         let begins = listing.as_ref().is_none_or(ended);
         if begins {
-            listing = declared(&lines, place);
+            listing = declared(&lines, place).filter(|_| opens[place]);
         }
         // The line of a list's close can hold an assignment behind it, and the lines ahead of that one
         // hold elements alone.
@@ -7016,15 +7031,10 @@ fn script_names(top: &Path) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
         }
         let twice = |name| text!(LANE_SCRIPT, " declares ", name, " a second time with =");
         problems.extend(again.into_iter().map(twice));
-        // Bash can take a `#` that [`shell_code`] keeps for a comment's start or for text, so a
-        // command and its names are taken ahead of it alone, and only where the words behind it
-        // change nothing of the command, as a `--skip` among them would. Bash runs no line of a
-        // list ahead of the one that closes it.
-        let ahead = words.partition_point(|word| word.range.end <= *kept);
+        // Bash runs no line of a list ahead of the one that closes it.
         let open = |found: &Listing| found.close.is_none_or(|close| place < close);
         let inside = listing.as_ref().is_some_and(open);
-        let command = cargo_test(code, &words[..ahead]).filter(|_| !inside);
-        let command = command.filter(|command| cargo_test(code, words).as_ref() == Some(command));
+        let command = cargo_test(code, words).filter(|_| !inside && opens[place]);
         let written: Vec<_> = placed_tests(code).collect();
         for (at, word) in words.iter().enumerate() {
             let spot = (place, word.range.end);
@@ -7047,7 +7057,7 @@ fn script_names(top: &Path) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
                     .filter(same)
                     .any(|case| documented(&shell, code, words, case));
                 let named = command.as_ref().filter(|command| {
-                    let whole = (command.names..ahead).contains(&at) && word.text == path.as_str();
+                    let whole = at >= command.names && word.text == path.as_str();
                     let option = |before: &str| before != "--skip" && VALUED.contains(&before);
                     whole && !option(&words[at - 1].text)
                 });

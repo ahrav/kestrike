@@ -9390,7 +9390,8 @@ fn a_name_of_host_in_a_trailing_comment_of_a_lane_script_line_is_no_name_a_lane_
 /// form of the lane's step `lab-doc` alone keeps `host::lab`, the name that the step has in the
 /// lane. The first table says of each line whether its path is read. A path that is read is refused:
 /// where `PLACED` stands in its place, the line's command or its declaration explains it, so the
-/// refusal names the target that builds it, and where `PATH` does, no command explains it.
+/// refusal names the target that builds it, and where `PATH` does, no command explains it. The lines
+/// that a command explains stand first in the script, since others leave a quote or a here-document open.
 ///
 /// The rows of `read` up to the one with the word `--=oops` hold a line that the reader follows
 /// otherwise than Bash: a quote, a line's end, a `#` that starts no comment behind a form that the
@@ -9462,7 +9463,7 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
             true,
         ),
         (
-            "LABEL=tag\\ --doc cargo test -p kestrike --lib -- PLACED\n".to_owned(),
+            "LABEL=tag\\ --doc cargo test -p kestrike --lib -- PATH\n".to_owned(),
             true,
         ),
         (
@@ -9487,7 +9488,7 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
         ("TSAN_FILTERS+=(tag\\ --doc PLACED)\n".to_owned(), true),
         (format!("{step} tag\\ --doc {HOSTED}\n"), true),
         (
-            "LABEL=tag\\ --doc cargo test -p kestrike -- PLACED\n".to_owned(),
+            "LABEL=tag\\ --doc cargo test -p kestrike -- PATH\n".to_owned(),
             true,
         ),
         (
@@ -9610,10 +9611,12 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
         "\"x.rs - PATH:1\")\n",
     ];
     let undated = "step a cargo test -p kestrike --doc -- PATH\n";
-    let rows = (standing.into_iter())
+    let (explained, others) = (standing.into_iter())
         .chain(read.map(|line| (line.to_owned(), true)))
         .chain(unread.map(|line| (line.to_owned(), false)))
-        .chain([(undated.to_owned(), true)]);
+        .chain([(undated.to_owned(), true)])
+        .partition::<Vec<_>, _>(|(line, _)| line.contains("PLACED") || line == undated);
+    let rows = explained.into_iter().chain(others);
     let (mut lines, mut expected, mut others) = (String::new(), Vec::new(), Vec::new());
     for (at, (line, read)) in rows.enumerate() {
         let name = format!("host::serve_tests::row_{at:02}");
@@ -11294,6 +11297,7 @@ fn the_frame_s_declaration_answers_for_no_keeper() {
 ///   declaration either;
 /// - a later word that assigns and holds an operator, as `&` behind its value, which puts the
 ///   line's assignments into a command that keeps none of them;
+/// - a line in a here-document, which is text;
 /// - an element whose quote stays open at its line's end, behind which the reader, which judges
 ///   each line alone, cannot tell where the list closes.
 #[test]
@@ -11307,6 +11311,10 @@ fn a_declaration_is_an_assignment_alone_in_the_form_of_its_row() {
         (format!("TSAN_CONTROL={CHURN_CASE}\n"), vec![]),
         (format!("TSAN_FILTERS+=(index:: {CHURN_CASE})\n"), vec![]),
         (format!("TSAN_CONTROL={CHURN_CASE} true\n"), refused.clone()),
+        (
+            format!(": <<E\nTSAN_FILTERS+=({CHURN_CASE})\nE\n"),
+            refused.clone(),
+        ),
         (
             format!("TSAN_FILTERS+=(index:: {CHURN_CASE}) true\n"),
             refused.clone(),
@@ -12000,138 +12008,84 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
     assert_eq!(found, values);
 }
 
-/// Behind a form that keeps the reader from cutting a comment, a `#` that starts a shell word can open
-/// one, also where it stands directly behind an operator, a parenthesis or the backquote that opens a
-/// command, or in what the reader takes
-/// for an expansion or a quote. With the registry's rows of
-/// the keeper of [`CHURN_CASE`] gone, a command that stands behind such a `#`, and a name that stands
-/// behind it on a command ahead of it, answer for no keeper and are refused. A command and its name
-/// ahead of the `#` answer for the keeper, but not where the `#` is text, as behind an escaped blank,
-/// and Bash hands on a word behind it, `--skip` or `--ignored`, by which the command runs no test of
-/// the name.
+/// A name on a line answers for its keeper only where the whole line is one command of the lane's form.
+/// With the registry's rows of the keeper of [`CHURN_CASE`] gone, each row holds one Cargo test command
+/// that names a test of it, written `RUN`, and what stands around it.
+/// - In the form: alone, behind `step` with a name and a `deadline` with a limit, behind `env` with its
+///   options and then its assignments, and behind the end of a here-document, of a quote or of a list.
+/// - In no such form, so that the name is refused and the keeper keeps its problem: behind another word
+///   or an operator, ahead of an operator, behind a word of the form out of its place, in another build
+///   by a variable that `env` sets, on a line that an earlier one carries on into, in a here-document,
+///   and behind a `#` that the reader cannot tell from text.
+///
+/// A `#` behind an escaped blank is text, so Bash hands on the `--skip` behind it, which leaves the name
+/// out: the keeper keeps its problem, and nothing is refused.
 #[test]
-fn a_command_behind_a_hash_that_opens_a_word_answers_for_no_keeper() {
-    const COMMAND: &str = "cargo test -p kestrike --lib -- --exact";
-    let refused = vec![
-        format!("the module storage::churn_tests:: of storage{NO_LANE}"),
-        format!(
-            "scripts/rust-lane.sh names {CHURN_CASE} outside a Cargo test command and a declaration that this check reads"
-        ),
-    ];
-    let rows = [
-        (
-            format!("seen[0]=1 # {COMMAND} {CHURN_CASE}\n"),
-            refused.clone(),
-        ),
-        (
-            format!("seen[0]=1;# {COMMAND} {CHURN_CASE}\n"),
-            refused.clone(),
-        ),
-        (format!("(true)# {COMMAND} {CHURN_CASE}\n"), refused.clone()),
-        (format!("x=`# {COMMAND} {CHURN_CASE}\n`\n"), refused.clone()),
-        (
-            format!("seen=${{1:-{{}} # {COMMAND} {CHURN_CASE}\n"),
-            refused.clone(),
-        ),
-        (
-            format!("echo $'\\'' # it's {COMMAND} {CHURN_CASE}\n"),
-            refused.clone(),
-        ),
-        (
-            format!("{COMMAND} {CHURN_CASE} \\ # --skip {CHURN_CASE}\n"),
-            [&refused[..], &refused[1..]].concat(),
-        ),
-        (
-            format!("{COMMAND} {CHURN_CASE} $'a\\'b # ' --skip {CHURN_CASE}\n"),
-            [&refused[..], &refused[1..]].concat(),
-        ),
-        (
-            format!("{COMMAND} {CHURN_CASE} \\ # --ignored\n"),
-            refused.clone(),
-        ),
-        (
-            format!("seen[0]=1; {COMMAND} {GATE_CASE} # {CHURN_CASE}\n"),
-            refused,
-        ),
-        (
-            format!("seen[0]=1; {COMMAND} {CHURN_CASE} # a note\n"),
-            vec![],
-        ),
-    ];
-    let found: Vec<_> = rows
-        .iter()
-        .map(|(line, _)| (line.clone(), sole_line(line)))
-        .collect();
-    assert_eq!(found, rows);
-}
-
-/// Bash runs a Cargo command that stands on a line only where the words ahead of `cargo` run what
-/// follows them. With the registry's rows of the keeper of [`CHURN_CASE`] gone, each line names a test
-/// of it behind such words.
-/// - Run, with no problem: behind assignments, a profile's value and the target directory among them;
-///   behind the script's `step` or `judged` with a name, its `deadline` with a limit and an `env` with
-///   its operands; and behind the `;`, `&` or `|` that ends another command, also where that command
-///   ends a list of `&&`.
-/// - Not run, so that the name is refused and the keeper keeps its problem: as the words that `printf`
-///   formats and `echo` prints, where `cargo` is the value of `env`'s `-u` or the file of a
-///   redirection, behind an assignment that `step` takes for the command's name, and behind an option
-///   that `env` takes for the command's name, since an assignment stands ahead of it.
-/// - Run in another build, where the Loom build leaves the keeper's module out and Cargo passes with no
-///   test: behind an assignment of a variable that gives the compiler its flags or its program, for the
-///   command, through `env` and by another command of the line. The name is refused.
-/// - Behind `&&` or `||`, where the command ahead decides whether Bash runs this one, also through a
-///   pipe of the same arm. The reader asks no command for its status and refuses the name behind `true &&`
-///   as well, which Bash runs.
-#[test]
-fn a_command_that_the_words_ahead_of_it_do_not_run_answers_for_no_keeper() {
-    const COMMAND: &str = "cargo test -p kestrike --lib -- --exact";
+fn a_name_answers_only_on_a_line_that_is_one_command_of_the_lane_s_form() {
     let run = [
-        "FLAG=on ",
-        "step extra deadline 1m env -u RUSTFLAGS FLAG=on ",
-        "judged seen ",
-        "CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_TARGET_DIR=t ",
-        "true; ",
-        "true & ",
-        "true | ",
-        "false && true; ",
-    ];
-    let refused = vec![
-        format!("the module storage::churn_tests:: of storage{NO_LANE}"),
-        format!(
-            "scripts/rust-lane.sh names {CHURN_CASE} outside a Cargo test command and a declaration that this check reads"
-        ),
+        "RUN",
+        "step extra RUN",
+        "env -u RUSTFLAGS FLAG=on RUN",
+        "step extra deadline 1m env CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_TARGET_DIR=t RUN",
+        ": <<- 'E' <<< x\n\tx\n\tE\nRUN",
+        "label='a\nb'\nRUN",
+        "held=(a\n$(echo b))\nRUN",
     ];
     let not_run = [
-        "printf -v recipe '%s ' ",
-        "echo ",
-        "step extra env -u ",
-        "echo x >& ",
-        "step extra FLAG=on ",
-        "step extra env FLAG=on -u RUSTFLAGS ",
-        "RUSTFLAGS='--cfg loom' ",
-        "step extra deadline 1m env CARGO_BUILD_RUSTFLAGS='--cfg loom' ",
-        "export RUSTFLAGS='--cfg loom'; ",
-        "CARGO_PROFILE_DEV_RUSTFLAGS='--cfg loom' ",
-        "RUSTC_WRAPPER=/bin/false ",
-        "false && ",
-        "true || ",
-        "true && ",
-        "false && true | ",
-        "false && true |& ",
+        "printf -v recipe '%s ' RUN",
+        "exec RUN",
+        "FLAG=on RUN",
+        "RUSTFLAGS='--cfg loom' RUN",
+        "step extra FLAG=on RUN",
+        "step extra deadline --drain RUN",
+        "step extra env -u RUN",
+        "step extra env FLAG=on -u RUSTFLAGS RUN",
+        "env CARGO_BUILD_RUSTFLAGS='--cfg loom' RUN",
+        "env CARGO_PROFILE_DEV_RUSTFLAGS='--cfg loom' RUN",
+        "env CARGO_BUILD_TARGET=x RUN",
+        "env RUSTC_WRAPPER=/bin/false RUN",
+        "X=1;RUSTFLAGS='--cfg loom'; export RUSTFLAGS; RUN",
+        "echo x >& RUN",
+        "false; RUN",
+        "false && RUN",
+        "test -d missing && RUN",
+        "true || RUN",
+        "false && true | RUN",
+        "false && { :; RUN\n}",
+        "RUN &",
+        ": \\\nRUN",
+        "false &&\nRUN",
+        "true |\nRUN",
+        "label='\n\nRUN\n'",
+        "held=(\n\nRUN\n)",
+        ": <<'E'\nRUN\nE",
+        ": << E\nE \nRUN\nE",
+        "seen[0]=1 # RUN",
+        "seen[0]=1;# RUN",
+        "(true)# RUN",
+        "x=`# RUN\n`",
+        "seen=${1:-{} # RUN",
+        "echo $'\\'' # it's RUN",
+        "RUN $'a\\'b # ' --skip x",
     ];
-    let rows: Vec<_> = (run.iter().map(|ahead| (*ahead, vec![])))
-        .chain(not_run.iter().map(|ahead| (*ahead, refused.clone())))
+    let refused = vec![
+        format!("the module storage::churn_tests:: of storage{NO_LANE}"),
+        unread_in(super::LANE_SCRIPT, CHURN_CASE),
+    ];
+    let rows: Vec<_> = (run.iter().map(|lines| (*lines, vec![])))
+        .chain(not_run.iter().map(|lines| (*lines, refused.clone())))
         .collect();
+    let command = format!("cargo test -p kestrike --lib -- --exact {CHURN_CASE}");
     let found: Vec<_> = rows
         .iter()
-        .map(|(ahead, _)| {
-            (
-                *ahead,
-                sole_line(&format!("{ahead}{COMMAND} {CHURN_CASE}\n")),
-            )
+        .map(|(lines, _)| {
+            let line = lines.replace("RUN", &command);
+            (*lines, sole_line(&format!("{line}\n")))
         })
         .collect();
     assert_eq!(found, rows);
+    let skipped = sole_line(&format!("{command} \\ # --skip {CHURN_CASE}\n"));
+    assert_eq!(skipped, refused[..1]);
 }
 
 /// Two ends of a segment whose last character continues a Rust identifier and is no letter, no
