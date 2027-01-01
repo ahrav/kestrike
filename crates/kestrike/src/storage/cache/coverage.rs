@@ -99,11 +99,10 @@
 //!   under that reading that fenced a page, so that the pages of format 1 that the next pass reads come first
 //!   again. Behind every other pass the place stands, a pass that changed the page limit among them: while the
 //!   limit changes in every pass, each choice begins where the last did. A page's turn comes only while the fence
-//!   starts passes: a page that lies more passes behind the place than [`FENCE_SPAN_US`] holds with no page
-//!   gained is not offered again in that start, and a start can end unresolved that ended fenced while every pass
-//!   offered the lowest pages. The place names a page and keeps nothing the page held: each write stays
-//!   conditioned on the version its own pass read, and under the reading of every unfenced page the reads, each
-//!   page's check and the hold of PLACEMENT stand ahead of the choice.
+//!   starts passes, and [`FENCE_SPAN_US`] can end a start ahead of a page's turn: a start can end unresolved that
+//!   ended fenced while every pass offered the lowest pages. The place names a page and keeps nothing the page
+//!   held: each write stays conditioned on the version its own pass read, and under the reading of every unfenced
+//!   page the reads, each page's check and the hold of PLACEMENT stand ahead of the choice.
 
 use std::fmt;
 use std::hash::{BuildHasher, RandomState};
@@ -2490,9 +2489,8 @@ impl Fencing {
                 }
                 false => {}
             }
-            // A changed limit changes how many pages the next pass may choose, so the place is set only where the
-            // limit stands: with the same pages to choose from, a narrower limit asks a part of this pass's pages
-            // again and a wider one asks others beside them.
+            // A changed limit can change which pages the next pass chooses, so the place is set only where the
+            // limit stands.
             let left_out = passed.deferred + left - carried.len();
             if most == limit && fencing.fenced == before && left_out > 0 && whole == began {
                 turn = match began {
