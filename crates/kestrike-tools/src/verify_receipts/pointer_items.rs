@@ -7,7 +7,8 @@
 //! sides when the comparison reaches it and dropped behind it. The four members that state a
 //! held property are the one exception: a member of them that a side lacks reads as `null`, by
 //! [`stated`]. A lane whose link the rule reads
-//! has its items here: [`record_items`] holds those of the Quint, the TLC and the long-run lane.
+//! has its items here: [`record_items`] holds those of the Quint, the TLC, the long-run and the
+//! Kani lane.
 
 use std::cell::OnceCell;
 use std::collections::HashSet;
@@ -21,10 +22,12 @@ use super::pointer_links::{assumed, held, judge, linked, record, reference, text
 use super::pointer_sides::Side;
 use super::quint_cases::Listed;
 use super::records::records_of;
+use super::row_kani::KANI;
 use super::row_long_run::LONG_RUN;
 use super::row_tlc::TLC;
 use super::shared::Crash;
 use crate::json::{self, Object, Text, Value};
+use crate::python;
 use crate::text::text;
 
 /// One side with its two registries.
@@ -36,6 +39,7 @@ pub(super) struct Registered<'a> {
     catalog: OnceCell<Option<Value>>,
     expected: OnceCell<Option<Value>>,
     tlc: OnceCell<Option<Value>>,
+    kani: OnceCell<Option<Value>>,
     inventory: OnceCell<Option<Value>>,
     /// The `blocked` mapping of the side's expected-outcome file as the lane validates it, read
     /// once, and for a side whose mapping the lane refuses, the lane's fault.
@@ -57,6 +61,7 @@ impl<'a> Registered<'a> {
             catalog,
             expected,
             tlc: OnceCell::new(),
+            kani: OnceCell::new(),
             inventory: OnceCell::new(),
             gates: OnceCell::new(),
         }
@@ -104,7 +109,7 @@ impl<'a> Registered<'a> {
         }))
     }
 
-    /// `job` selects this side's expected-outcome file for [`QUINT`] or [`TLC`].
+    /// `job` selects this side's declaration for [`QUINT`], [`TLC`] or [`KANI`].
     ///
     /// # Errors
     ///
@@ -114,10 +119,10 @@ impl<'a> Registered<'a> {
         let declared = Checker::of(job)
             .expect("the lane has a checker")
             .declaration();
-        let cell = if job == TLC {
-            &self.tlc
-        } else {
-            &self.expected
+        let cell = match job {
+            TLC => &self.tlc,
+            KANI => &self.kani,
+            _ => &self.expected,
         };
         let expected = self.registry(cell, declared)?;
         if expected.is_none() && self.side.commit.is_none() {
@@ -195,6 +200,49 @@ impl<'a> Registered<'a> {
             });
         }
         Ok(lane)
+    }
+
+    /// `harnesses` is what the side's Kani declaration holds for `cases`: the lane's release,
+    /// package and CBMC arguments, the cover count and the unreachable pin of each case, and the
+    /// entry of each family that a case is a band of, without the list of its bands. A change of
+    /// another harness or band changes nothing of it.
+    ///
+    /// # Errors
+    ///
+    /// `harnesses` returns the crash of [`Registered::expected`].
+    fn harnesses(&self, cases: &[&Text]) -> Result<Option<Value>, Fault> {
+        let Some(declared) = self.expected(KANI)? else {
+            return Ok(None);
+        };
+        let mut own = Object::new();
+        for name in ["kani", "package", "cbmc"] {
+            own.insert(name, held(declared, name).cloned().unwrap_or(Value::Null));
+        }
+        for name in ["singles", "unreachable", "families"] {
+            let mut kept = Object::new();
+            let listed = match held(declared, name) {
+                Some(Value::Object(listed)) => listed,
+                _ => &Object::new(),
+            };
+            for (key, value) in listed.iter() {
+                let module = held(value, "module").map(python::str_of);
+                let bands = module.map(|module| text!(module, "::", *key, "_units_"));
+                let cited = |case: &&Text| match &bands {
+                    Some(bands) => case.starts_with(bands),
+                    None => *case == key,
+                };
+                if !cases.iter().any(cited) {
+                    continue;
+                }
+                let mut value = value.clone();
+                if let Value::Object(family) = &mut value {
+                    family.remove("bands");
+                }
+                kept.insert(key.clone(), value);
+            }
+            own.insert(name, Value::Object(kept));
+        }
+        Ok(Some(Value::Object(own)))
     }
 
     /// `gates` is the `blocked` mapping of the side's expected-outcome file as the lane
@@ -430,7 +478,8 @@ pub(super) const LINKED: &str = "the obligation record";
 /// entry whose items share `seen`: the items of a case stand once at the first record that
 /// cites it, where a change of its outcome or of its block differs. The first occurrence of a
 /// case in the TLC lane contributes its expected outcome. A long-run record brings one item
-/// more, what the lane's inventory declares of its [`cases`], by [`Registered::qualified`].
+/// more, what the lane's inventory declares of its [`cases`], by [`Registered::qualified`], and a
+/// Kani record one, what the lane's declaration holds of them, by [`Registered::harnesses`].
 pub(super) fn record_items<'s>(
     side: &'s Registered,
     id: Option<&str>,
@@ -451,6 +500,11 @@ pub(super) fn record_items<'s>(
         let lane = side.qualified(&cases(record))?;
         let item = format!("the qualified rows of {name}");
         items.push((item, shown(lane.as_ref())));
+    }
+    if job == Some(KANI) {
+        let declared = side.harnesses(&cases(record))?;
+        let item = format!("the declared harnesses of {name}");
+        items.push((item, shown(declared.as_ref())));
     }
     let Some(job) = [QUINT, TLC].into_iter().find(|lane| job == Some(*lane)) else {
         return Ok(());

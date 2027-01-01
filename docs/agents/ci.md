@@ -2099,6 +2099,10 @@ when the step's test selection or the nightly pin changes.
   their `pr` profiles on manual runs. GenMC's and Kani's `scheduled` profiles
   are wider: a `scheduled` receipt credits both record sets and a `pr` receipt
   credits only the `pr` records. TLC's two profiles hold the same cases.
+  The aarch64 bundle of Kani 0.68.0 holds a `kani-driver` that needs glibc
+  2.39 by its symbol versions. On a host with an older one the lane installs
+  the bundle and fails at its first start of Kani. The x86-64 bundle was not
+  read for this.
   `scripts/rust-lane.sh` holds the Kani run deadlines, 72 minutes for `pr`,
   twice its longest run of 2026-12-29, and a measured total for `scheduled`,
   and the measurement behind them.
@@ -5948,7 +5952,10 @@ case that record names, differs, where the items of a TLC record are the
 record and each case's entry in `verification/tlc/expected.json`, and those
 of a `long-run` record are the record and the lane's `qualified` entry of the
 inventory with the rows that hold one of the record's cases, the tests of its
-controls among them; a changed
+controls among them, and those of a `kani` record are the record and what
+`verification/kani/expected.json` holds of its harnesses: their cover counts
+and unreachable pins, the family of each band, and the lane's release, package
+and CBMC arguments; a changed
 item under a `held-bounded`
 property
 that links its record, unless the head resets it to `unchecked` or brings a
@@ -6026,8 +6033,8 @@ or listed file that is no ledger; `ledger-argument`, a `--ledger` value
 that names no file of the tree or of the base; `ledger-deleted`, a ledger
 the merge base holds and the head lacks; `ledger-list`, a list that is
 malformed, names a missing path or drops a line the base's list holds. A
-row links a record of the job `workspace`, `long-run`, `quint`, `loom` or
-`tlc`, and a property a record of the job `quint`; a link to a record of
+row links a record of the job `workspace`, `long-run`, `quint`, `loom`,
+`kani` or `tlc`, and a property a record of the job `quint`; a link to a record of
 another job is
 refused under `ledger-link`, and so is a link to a `long-run` record where the
 inventory declares no such lane. Two notices are lines of the same form that
@@ -6059,10 +6066,10 @@ at exit 2 ahead of the receipt's placement, so it writes no receipt and a
 receipt of an earlier run at that path stays, and hands the module to the
 read-only path of `credit`; `admit` refuses a row whose judge's module
 misfits its job or
-is not its record's own. An arm of `row` serves each of the jobs `loom`
-and `tlc`, and none serves `genmc` or `kani`, so `row` ends on a row of
-one of those two at exit 2, and `admit` reads no link of a row's judge to
-a record of one; it does resolve such a record where the row's
+is not its record's own. An arm of `row` serves each of the jobs `loom`,
+`kani` and `tlc`, and none serves `genmc`, so `row` ends on a row of
+that one at exit 2, and `admit` reads no link of a row's judge to
+a record of it; it does resolve such a record where the row's
 `assumptions` name it. `row` reads the lane run whose evidence
 directory `EVIDENCE` names, with the receipt the lane's receipt step saved
 there, through the read-only path of `credit`; with no `EVIDENCE` it runs
@@ -6113,7 +6120,9 @@ receipt step and the TLC lane's judge refuse a record of another commit
 than the revision they write, as where a checkout moved between the lane
 and the receipt step. `row` reads the record once and holds the judged
 receipt to the digest of those bytes: a receipt that binds no digest of
-the record, or another, is exit 2. A scratch copy stands under `TMPDIR`, which names a
+the record, or another, is exit 2. The `kani` lane writes the record as these
+four do, and `row` holds a stored run of it to the record in the same way; its
+paragraph below says what its receipt binds. A scratch copy stands under `TMPDIR`, which names a
 directory that the caller alone controls: one that another user owns or
 can write, a plain `/tmp` among them, is exit 2. A checkout whose sparse
 patterns leave a tracked file out is exit 2 ahead of any copy: the index marks
@@ -6385,6 +6394,42 @@ is a control whose declared outcome is no violation of an invariant or
 of an action property. Exit 1 names that control
 with its declared outcome, where the row's expected text ends that line
 and holds the outcome whole; with another expected text it is exit 2.
+
+A row of the `kani` lane names its profile as its module and selects one
+record of that profile; exact tests, a record of another profile and a record
+of another job are exit 2. `row` judges it from the lane run's evidence,
+through the read-only path of `credit`, which starts `judge-kani derive`. The
+lane's receipt binds no digest of `commit.txt`. It binds `kani-run.json`, and
+the judge refuses a run whose record names another commit than `HEAD`, or a
+tree with a change, for the run or for one of its batches. The receipt of a
+run that the judge refused lists no harness. Where the judge's reason opens
+with the name of a harness of the row's record, the row is a mismatch, exit 1.
+A run that a deadline or a signal stopped is an incomplete one, exit 3. Every
+other refusal is exit 2: the judge gives the first one that it meets, and the
+record's own harnesses may have verified or not. With no `EVIDENCE`, `row`
+runs the hosted `kani` job's two steps in a clean scratch copy under the
+workflow's `STABLE`, `NIGHTLY`, `KANI` and `CARGO_BUILD_JOBS`. That run and a
+mutant run keep the caller's home directory, below which the lane holds its
+Kani installation by its release: the lane takes one that stands there as it
+stands, and installs one over the network where none does. The lane's pins
+state the installation's digests, and no check compares them with a committed
+one. Neither run is given a variable of the caller's that shapes a build, and
+a Cargo configuration in effect for the copy that the lane's judge would
+refuse is exit 2 ahead of the first step. `--mutant` applies the row's line in
+a scratch copy, installs Kani by the lane's own step and runs each harness of
+the record by itself, in the record's order, in the words of a batch of the
+lane at two workers and within 72 minutes. The lane's judge reads what Kani
+printed. A harness rejects the mutant where the judge reads its result as a
+failed one and a `Failed Checks:` line of that result holds the row's expected
+text as the whole description of the check; the first such harness ends the
+run at exit 1. The mutant survived, exit 0, where each harness verifies with
+the covers and the unreachable checks that `verification/kani/expected.json`
+declares. A harness that its limit or a signal stopped is exit 3, and every
+other end is exit 2, a build that fails, a harness that fails another check
+alone and one that leaves a cover out among them. A credit says that the
+record's harnesses, as they stand at the judged commit, verify within their
+bounds and reject that one line. The judge holds the count of a harness's
+covers and no count of its checks.
 
 For the `quint` lane the command judges a record from a stored lane run alone, with no `EVIDENCE` at exit 2, and a stored run that holds no `results.json`, or whose results state another revision than `HEAD`, is exit 2. A join of shards is judged only where `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT`, or `QUINT_HOST_RUN` with neither of them, name the run that produced it, and a join with a shard whose results state another run or attempt than the join's is exit 2. `--mutant` reruns nothing there: exit 1 names the one control of the record whose case declares the row's replacement in the model file at the mutant's path, where the row's expected text ends that control's line and holds its declared outcome whole; no such control, or two, is exit 2. The image that runs the command lists the cases, so it is built from a commit whose Quint lane sources are the judged commit's.
 
@@ -8891,7 +8936,7 @@ pull request that cites a mutation report, follow
   | `campaigns`, `search`, `search-nightly`, `isa-x86-64`, `isa-aarch64`, `miri`, `sweep`, `asan` | `commit.txt`, read again ahead of the selection's judgment | `credit`, `aggregate` |
   | `qemu`, `fuzz`, `fuzz-smoke` | `commit.txt`, read again ahead of the selection's judgment for `qemu` and ahead of each worker target's count for the fuzz lanes | `credit`, `aggregate` |
   | `rc11`, `verus`, `genmc` | `commit.txt`; the receipt names `HEAD` as the judge reads it behind the run | `credit`, `aggregate` |
-  | `kani` | `commit.txt`; `kani-run.json` names `HEAD` at each batch | `credit`, `aggregate`; the judge reads the run record |
+  | `kani` | `commit.txt`; `kani-run.json` names `HEAD` at each batch | `credit`, `aggregate`, `row`; the judge reads the run record, which the receipt binds |
   | `tag-compare-x86-64`, `tag-compare-aarch64`, `barriers` | `commit.txt`; `identity.json` names `HEAD` behind the build | `credit`, `aggregate` |
   | `quint` | no `commit.txt`; `results.json` names `HEAD` ahead of the cases, and the lane compares its sources with that commit ahead of them and behind | the judge of the lane |
   | `preflight`, `tsan`, `litmus`, `kani-compare`, `quarantine`, `plants` | `commit.txt` | no tool: these earn no credit, and a reader compares it |

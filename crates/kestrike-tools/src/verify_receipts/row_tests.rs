@@ -24,6 +24,7 @@ use super::super::quint_declaration::QuintDeclaration;
 use super::super::receipt::COMMITTED;
 use super::super::row_copy::Scratch as Copy;
 use super::super::row_copy_tests::Temporary;
+use super::super::row_kani::KANI;
 use super::super::row_long_run::LONG_RUN;
 use super::super::row_loom::LOOM;
 use super::super::row_receipt::Outcome;
@@ -150,10 +151,13 @@ fn each_lane_a_row_links_has_one_arm_and_a_job_of_another_lane_has_none() {
         (QUINT, 1),
         (LOOM, 1),
         (TLC, 1),
+        (KANI, 1),
         ("campaigns", 0),
         ("", 0),
     ];
-    let unserved = KEYED.into_iter().filter(|job| ![LOOM, TLC].contains(job));
+    let unserved = KEYED
+        .into_iter()
+        .filter(|job| ![LOOM, TLC, KANI].contains(job));
     for (job, arms) in served.into_iter().chain(unserved.map(|job| (job, 0))) {
         let serving = ARMS.iter().filter(|arm| arm.jobs().contains(&job));
         assert_eq!(serving.count(), arms, "the arms of the job {job:?}");
@@ -175,7 +179,7 @@ fn a_stored_run_is_held_to_the_commit_its_lane_recorded_ahead_of_its_first_build
         let arm = ARMS.iter().find(|arm| arm.jobs().contains(&job));
         let bound = arm.expect("the lane's arm").bound(judged, evidence);
         let bound = bound.map_err(|refused| refused.reason().to_string());
-        let ends = ends.map(|()| Some(digest.to_owned()));
+        let ends = ends.map(|()| (job != KANI).then(|| digest.to_owned()));
         let ends = ends.map_err(|why| format!("{unbound}{why}"));
         assert_eq!(bound, ends, "{job}: {record:?}");
     };
@@ -183,10 +187,10 @@ fn a_stored_run_is_held_to_the_commit_its_lane_recorded_ahead_of_its_first_build
     let other = |stated: &str| {
         format!("its commit.txt holds \"{stated}\", and the judged commit is {judged}")
     };
-    for job in [WORKSPACE, LONG_RUN, LOOM, TLC] {
+    for job in [WORKSPACE, LONG_RUN, LOOM, TLC, KANI] {
         held(job, None, Err(absent.to_owned()));
     }
-    for job in [WORKSPACE, LONG_RUN, LOOM, TLC] {
+    for job in [WORKSPACE, LONG_RUN, LOOM, TLC, KANI] {
         held(
             job,
             Some(&format!("{ran}\n")),

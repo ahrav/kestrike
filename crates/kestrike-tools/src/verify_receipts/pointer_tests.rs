@@ -2301,11 +2301,6 @@ fn a_row_s_module_is_held_to_its_job_and_to_its_record_s_own_behind_its_record_s
         ),
         linked("own", "--job genmc --module pr --record weak", unread),
         linked(
-            "own-of-a-checker",
-            "--job kani --module pr --record proof",
-            "the rule reads no link of a row to a record of the job kani",
-        ),
-        linked(
             "own-of-tests",
             &tests("genmc --module pr"),
             "its judge selects exact tests, which the rule reads for the jobs workspace and loom alone",
@@ -2512,13 +2507,26 @@ fn the_rule_reads_a_loom_row_s_link_and_holds_its_exact_tests_to_the_module_s_li
 }
 
 #[test]
-fn the_rule_reads_a_link_to_a_record_of_the_tlc_or_the_long_run_lane_and_no_exact_tests_of_either()
-{
+fn the_rule_reads_a_link_to_a_record_of_the_tlc_the_kani_or_the_long_run_lane_and_no_exact_tests_of_one()
+ {
     const CATALOG: &str = r#"{"records": [
         {"id": "trace", "job": "tlc", "module": "pr", "tests": [], "controls": []},
+        {"id": "proof", "job": "kani", "module": "pr", "tests": [], "controls": []},
         {"id": "churn", "job": "long-run", "tests": [], "controls": []}]}"#;
     let rows = [
         ("linked", "--job tlc --module pr --record trace", None),
+        (
+            "linked-to-a-proof",
+            "--job kani --module pr --record proof",
+            None,
+        ),
+        (
+            "of-proofs",
+            "--job kani --module pr --package p --target lib --test a",
+            Some(
+                "its judge selects exact tests, which the rule reads for the jobs workspace and loom alone",
+            ),
+        ),
         (
             "of-another-profile",
             "--job tlc --module scheduled --record trace",
@@ -2658,6 +2666,65 @@ fn a_long_run_record_s_items_hold_the_lane_s_settings_and_the_rows_of_its_own_ca
     assert!(
         undeclared.contains("declares no qualified lane long-run"),
         "{undeclared}"
+    );
+}
+
+/// A Kani record's items hold what the lane declares of its harnesses, a control's among them: a
+/// change of a cover count, of an unreachable pin, of the family of a band or of the lane's own
+/// release, package or CBMC arguments differs, and a change of another harness, of another family or
+/// of the family's other bands does not.
+#[test]
+fn a_kani_record_s_items_hold_the_lane_s_settings_and_the_declared_counts_of_its_own_harnesses() {
+    let scratch = Scratch::new("pointer-kani-items");
+    let top = &scratch.0;
+    let environ = environ();
+    let row = object(
+        r#"{"judge": "scripts/tool.sh verify-receipts row --ledger l.json --row x --job kani --module pr --record r", "assumptions": []}"#,
+    );
+    let catalog = json::parse(
+        r#"{"records": [{"id": "r", "job": "kani", "module": "pr",
+ "tests": ["m::one", "n::tiles_units_0_4"], "controls": [{"test": "m::planted"}]}]}"#,
+    )
+    .unwrap();
+    const DECLARED: &str = r#"{"kani": "0.68.0", "package": "p", "cbmc": ["--size", "128"],
+ "weights": {"m::one": 14}, "singles": {"m::one": 11, "m::planted": 3, "m::other": 5},
+ "unreachable": {"m::one": 7, "m::other": 2},
+ "families": {"tiles": {"module": "n", "covers": 21, "check": "tile", "bands": [[0, 4], [4, 8]]},
+  "tile": {"module": "n", "covers": 31, "check": "other", "bands": [[0, 4]]}}}"#;
+    let place = top.join("verification/kani/expected.json");
+    fs::create_dir_all(place.parent().unwrap()).unwrap();
+    let read = |old: &str, new: &str| {
+        assert_eq!(DECLARED.matches(old).count(), 1, "{old}");
+        fs::write(&place, DECLARED.replace(old, new)).unwrap();
+        let side = Registered::tree(Tree::new(top, &environ).side, &catalog);
+        row_items(&side, &row).map_err(|fault| fault.reason().to_string())
+    };
+    let was = read("0.68.0", "0.68.0").unwrap();
+    let own = "the declared harnesses of the obligation record";
+    assert_eq!(names(&was), [LINKED, own]);
+    for (old, new, differs) in [
+        (r#""m::other": 5"#, r#""m::other": 6"#, None),
+        (r#""m::other": 2"#, r#""m::other": 3"#, None),
+        (r#""covers": 31"#, r#""covers": 32"#, None),
+        ("[4, 8]", "[4, 9]", None),
+        (r#""weights": {"m::one": 14}"#, r#""weights": {}"#, None),
+        (r#""m::one": 11"#, r#""m::one": 12"#, Some(own)),
+        (r#""m::planted": 3"#, r#""m::planted": 4"#, Some(own)),
+        (r#""m::one": 7"#, r#""m::one": 8"#, Some(own)),
+        (r#""covers": 21"#, r#""covers": 22"#, Some(own)),
+        (r#""check": "tile""#, r#""check": "none""#, Some(own)),
+        ("0.68.0", "0.69.0", Some(own)),
+        (r#""package": "p""#, r#""package": "q""#, Some(own)),
+        ("128", "256", Some(own)),
+    ] {
+        assert_eq!(unread(&was, &read(old, new).unwrap()), differs, "{old}");
+    }
+    fs::remove_file(&place).unwrap();
+    let side = Registered::tree(Tree::new(top, &environ).side, &catalog);
+    let absent = row_items(&side, &row).unwrap_err().reason().to_string();
+    assert!(
+        absent.contains("verification/kani/expected.json"),
+        "{absent}"
     );
 }
 

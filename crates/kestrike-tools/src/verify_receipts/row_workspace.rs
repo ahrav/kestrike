@@ -174,7 +174,7 @@ const PROFILE: [(&str, &str); 3] = [
 ];
 /// The most bytes of one stream of a rerun that the arm reads. A failure's lines stand far
 /// below it.
-const STREAM_LIMIT: u64 = 16 << 20;
+pub(super) const STREAM_LIMIT: u64 = 16 << 20;
 /// The most lines of one stream that the arm hands to the reader of an expected failure text,
 /// which holds a text for each line, and the most bytes of the line that a report takes from
 /// the stream.
@@ -198,7 +198,7 @@ pub(super) struct Workspace;
 /// How a child of the arm ended: its exit status, or the signal recorded for this process
 /// that stopped it.
 #[derive(Debug, PartialEq, Eq)]
-enum Ended {
+pub(super) enum Ended {
     Exit(i32),
     Signal(i32),
 }
@@ -279,7 +279,7 @@ fn settled(copy: &Scratch<'_>, name: &str, held: Held) -> Result<Ended, Fault> {
 /// The temporary directory cannot be made, an entry stands at the name of a stream's file, or the child cannot start; and the refusal of [`Scratch::stands`]. Where the child was not
 /// seen to stop, as [`held`] reads the supervisor's outcome and the state of the child's
 /// leader behind it, the copy is kept, through [`Scratch::kept`], and the refusal names it.
-fn child(
+pub(super) fn child(
     copy: &Scratch<'_>,
     name: &str,
     argv: &[&OsStr],
@@ -1460,6 +1460,45 @@ fn selections(
     Ok(None)
 }
 
+/// `mutated` applies the row's mutant to its target in `copy` and returns the target's text as
+/// it then stands there. The text is a new file that takes the target's name and mode, by
+/// [`hit_gate::write_at_mode`], so a second name of the target outside the copy keeps its bytes.
+///
+/// # Errors
+///
+/// The target cannot be read, the mutant's old text does not stand exactly once in it, or the new
+/// text cannot be written, where the refusal names the target and the step that failed.
+pub(super) fn mutated(run: &Run<'_>, copy: &Scratch<'_>) -> Result<String, Fault> {
+    let path = run.mutant.path;
+    let file = copy.tree().join(path);
+    let unread = |error: std::io::Error| Fault::system(&file, &error);
+    let before = fs::read_to_string(&file).map_err(unread)?;
+    let mode = fs::metadata(&file).map_err(unread)?.permissions();
+    let changed = run.mutant.applied(&before)?;
+    hit_gate::write_at_mode(&file, &changed, mode).map_err(|refused| {
+        let target = format!("the mutant's target {path} in the scratch copy");
+        failed_write(&refused, &file, &target)
+    })?;
+    Ok(changed)
+}
+
+/// `alone` holds `copy` to the judged commit but for the mutant's target, which holds `changed`.
+///
+/// # Errors
+///
+/// The copy's `HEAD` names another commit, or another file than the target differs from the judged
+/// commit, or the target holds another text than `changed`.
+pub(super) fn alone(run: &Run<'_>, copy: &Scratch<'_>, changed: &str) -> Result<(), Fault> {
+    let path = run.mutant.path;
+    copy.held()?;
+    match copy.differs(Some((path, changed.as_bytes())))? {
+        None => Ok(()),
+        Some(other) => Err(refusal(format!(
+            "the scratch copy differs from the judged commit at {other}, beside {path}"
+        ))),
+    }
+}
+
 /// `rerun` applies the row's mutant in the copy and reruns each of `tests` in order through
 /// the reproducer, with a build directory and a home directory beside the copy's worktree,
 /// under the lane's
@@ -1501,25 +1540,8 @@ pub(super) fn rerun(
     tests: &[Rerun<'_>],
     build: &Build,
 ) -> Result<Verdict, Fault> {
-    let path = run.mutant.path;
-    let file = copy.tree().join(path);
-    let unread = |error: std::io::Error| Fault::system(&file, &error);
-    let before = fs::read_to_string(&file).map_err(unread)?;
-    let mode = fs::metadata(&file).map_err(unread)?.permissions();
-    let changed = run.mutant.applied(&before)?;
-    hit_gate::write_at_mode(&file, &changed, mode).map_err(|refused| {
-        let target = format!("the mutant's target {path} in the scratch copy");
-        failed_write(&refused, &file, &target)
-    })?;
-    let alone = || {
-        copy.held()?;
-        match copy.differs(Some((path, changed.as_bytes())))? {
-            None => Ok(()),
-            Some(other) => Err(refusal(format!(
-                "the scratch copy differs from the judged commit at {other}, beside {path}"
-            ))),
-        }
-    };
+    let changed = mutated(run, copy)?;
+    let alone = || alone(run, copy, &changed);
     alone()?;
     let mut environ = children(run.environ, &workflow(run)?, copy)?;
     environ::set(&mut environ, REQUIRE_BODY, "1".into());

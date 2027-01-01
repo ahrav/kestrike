@@ -65,17 +65,18 @@ fn one_line<'a>(old: &'a str, new: &'a str) -> (&'a str, &'a str) {
     }
 }
 
-fn own<'a>(run: &Run<'a>) -> Result<&'a Object, Fault> {
+pub(super) fn own<'a>(run: &Run<'a>, job: &str) -> Result<&'a Object, Fault> {
     let Some(id) = run.judge.record() else {
-        let exact = "the arm of the job tlc judges a record, and the judge selects exact tests";
+        let exact =
+            format!("the arm of the job {job} judges a record, and the judge selects exact tests");
         return Err(refusal(exact));
     };
     let Some(Value::Object(held)) = record(&run.checkout.catalog, id)? else {
         return Err(refusal(format!("{CATALOG} holds no record {id}")));
     };
-    if text(held, "job") != Some(TLC) {
+    if text(held, "job") != Some(job) {
         return Err(refusal(format!(
-            "{CATALOG} holds no record {id} of the job {TLC}, which the judge names"
+            "{CATALOG} holds no record {id} of the job {job}, which the judge names"
         )));
     }
     match module_gap(run.judge, Some(held)) {
@@ -108,7 +109,7 @@ fn models_held(run: &Run<'_>) -> Result<(), Fault> {
 
 fn rejection(run: &Run<'_>, cases: &[Case]) -> Result<String, Fault> {
     let (path, old, new) = (run.mutant.path, run.mutant.old, run.mutant.new);
-    let held = own(run)?;
+    let held = own(run, TLC)?;
     let id = run.judge.record().unwrap_or_default();
     let controls = match held.get("controls") {
         Some(Value::Array(controls)) => controls.as_slice(),
@@ -170,6 +171,26 @@ fn rejection(run: &Run<'_>, cases: &[Case]) -> Result<String, Fault> {
     Ok(line)
 }
 
+/// `whole` refuses a profile's run that the lane's judge refused: its `receipt` lists no case of
+/// such a run.
+pub(super) fn whole(receipt: &Value) -> Result<(), Fault> {
+    let selection = match receipt {
+        Value::Object(receipt) => receipt.get("selection"),
+        _ => None,
+    };
+    let (credited, reason) = match selection {
+        Some(Value::Object(selection)) => (selection.get("credited"), selection.get("reason")),
+        _ => (None, None),
+    };
+    if credited == Some(&Value::Bool(true)) {
+        return Ok(());
+    }
+    Err(refusal(format!(
+        "the lane's judge refused the profile's run as a whole, and its receipt attributes that to no case, so the run gives no verdict on the row: {}",
+        said(reason.unwrap_or(&Value::Null))
+    )))
+}
+
 impl Arm for Tlc {
     fn jobs(&self) -> &'static [&'static str] {
         &[TLC]
@@ -196,21 +217,7 @@ impl Arm for Tlc {
         receipt: &Value,
         _clean_tree: bool,
     ) -> Result<Option<String>, Fault> {
-        let selection = match receipt {
-            Value::Object(receipt) => receipt.get("selection"),
-            _ => None,
-        };
-        let (credited, reason) = match selection {
-            Some(Value::Object(selection)) => (selection.get("credited"), selection.get("reason")),
-            _ => (None, None),
-        };
-        if credited == Some(&Value::Bool(true)) {
-            return Ok(None);
-        }
-        Err(refusal(format!(
-            "the lane's judge refused the profile's run as a whole, and its receipt attributes that to no case, so the run gives no verdict on the row: {}",
-            said(reason.unwrap_or(&Value::Null))
-        )))
+        whole(receipt).map(|()| None)
     }
 
     fn closing(&self, run: &Run<'_>) -> Result<(), Fault> {
@@ -242,7 +249,7 @@ impl Arm for Tlc {
         run: &Run<'_>,
         mutant: bool,
     ) -> Result<Result<Option<String>, String>, Fault> {
-        own(run)?;
+        own(run, TLC)?;
         models_held(run)?;
         if mutant {
             rejection(run, &CASES)?;

@@ -43,7 +43,7 @@ use kestrike_tools::python::hexdigest;
 use super::json::{self, Object, Value};
 use super::pointer::{QUINT_JOB, REAL};
 use super::runner::{Seam, beneath, document, git, manifests, plant, planted, snapshot};
-use super::{CREDIT, CommandLine, row_long_run, row_selection};
+use super::{CREDIT, CommandLine, row_kani, row_long_run, row_selection};
 use crate::pre_push_checks::push::BINARY;
 use crate::stand_in::executable;
 
@@ -370,7 +370,7 @@ fn model_row(id: &str, record: &str, model: &str, mutant: [&str; 2], expect: &st
 /// selects the integration test's own test in it; and the two of [`row_selection`], whose
 /// mutant's target is the step's source, under a project file of their own. Behind
 /// them stand the rows of the Quint lane, each with its own mutant, the row of the TLC lane and
-/// the three of [`row_long_run`].
+/// the three of [`row_long_run`], and the two of [`row_kani`].
 fn ledger(mutant: [&str; 2]) -> String {
     let record = |id: &str, record: &str| format!("--row {id} --job workspace --record {record}");
     let tests = |id: &str, tests: &str| {
@@ -494,6 +494,10 @@ fn ledger(mutant: [&str; 2]) -> String {
         )
         .replace("--job workspace", "--job long-run")
         .replace("--target lib", "--target replay_it"),
+        plain(row_kani::ROW, record(row_kani::ROW, row_kani::RECORD))
+            .replace("--job workspace", "--job kani --module pr"),
+        plain(row_kani::EXACT, tests(row_kani::EXACT, "--test unit::one"))
+            .replace("--job workspace", "--job kani --module pr"),
     ];
     format!(r#"{{"schema": 1, "rows": [{}]}}"#, rows.join(",\n"))
 }
@@ -1328,7 +1332,7 @@ fn modelled(top: &Path) {
     write(WORKFLOW, &gated);
 }
 
-fn adopted(top: &Path, ids: &[&str]) {
+pub(super) fn adopted(top: &Path, ids: &[&str]) {
     let read = |path: &Path| {
         let text = fs::read_to_string(path).expect("a catalog reads");
         json::parse(&text).expect("a catalog is JSON")
@@ -1426,6 +1430,9 @@ fn built(
     }
     if row_long_run::holds(case.row) {
         row_long_run::laid(top);
+    }
+    if row_kani::holds(case.row) {
+        row_kani::laid(top);
     }
     if case.row == CHECKED_ROW {
         for path in CHECKED_FILES {

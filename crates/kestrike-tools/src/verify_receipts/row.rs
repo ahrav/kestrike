@@ -62,6 +62,7 @@ use super::pointer_sides::{Side, Stands, Tree, plain};
 use super::receipt::{COMMIT_RECORD, recorded_commit};
 use super::report::{Output, TOOL};
 use super::row_copy::{Scratch, git, git_path, mutated, temporary, tethered};
+use super::row_kani::Kani;
 use super::row_long_run::LongRun;
 use super::row_loom::Loom;
 use super::row_quint::Quint;
@@ -254,6 +255,17 @@ pub(super) trait Arm {
         Ok(())
     }
 
+    /// `attributed` holds a credit or a mismatch to the row's own selection, ahead of
+    /// [`Arm::search`], for a lane whose `receipt` lists no test of a run that its judge refused
+    /// for another one.
+    ///
+    /// # Errors
+    ///
+    /// The receipt shows a refusal that is none of the selection's. The default refuses none.
+    fn attributed(&self, _run: &Run<'_>, _receipt: &Value) -> Result<(), Fault> {
+        Ok(())
+    }
+
     /// `search` supplies the search description for `Credited` and `Mismatch` details, read
     /// from the lane run's `evidence` and `receipt`. `Ok(None)` preserves the verdict and its
     /// detail. If `search` returns a `Fault`, the caller propagates it.
@@ -301,7 +313,7 @@ pub(super) trait Arm {
 }
 
 /// The arms, one a lane.
-const ARMS: [&dyn Arm; 5] = [&Workspace, &LongRun, &Quint, &Loom, &Tlc];
+const ARMS: [&dyn Arm; 6] = [&Workspace, &LongRun, &Quint, &Loom, &Tlc, &Kani];
 
 /// `ran_on` holds a stored lane run to `commit`, the judged commit: the [`COMMIT_RECORD`] of
 /// `evidence` is that commit's id and one line feed. The lane writes the record ahead of its
@@ -858,6 +870,7 @@ fn live(
         let lane = ("credit", &job, module.as_ref(), evidence, saved, read_only);
         let lane = judged(run.checkout, lane, Vec::new(), &revision, run.environ)?;
         let judged = weighed(run, arm, &lane, assumed, mutated, || {
+            arm.attributed(run, &lane.receipt)?;
             arm.search(evidence, &lane.receipt, clean_tree)
         })?;
         if let Some(record) = record.filter(|_| judged.outcome != Outcome::Failure) {
