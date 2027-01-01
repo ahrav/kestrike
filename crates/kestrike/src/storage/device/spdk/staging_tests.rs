@@ -9,7 +9,8 @@ use std::collections::VecDeque;
 use spdk_sys as sys;
 
 use super::super::status::{ControllerEvent, DeviceStatus};
-use super::staging::{self, Slots, Staging};
+use super::completion_ring::Ring;
+use super::staging::{self, LOOKED, Slots, Staging};
 
 fn cpl(status: u16) -> sys::spdk_nvme_cpl {
     let mut cpl = sys::spdk_nvme_cpl::default();
@@ -183,6 +184,56 @@ fn a_proven_stop_discards_held_terminals_and_frees_every_record() {
     assert_eq!(
         (state(&mut slots).accepted(), state(&mut slots).staged()),
         (0, 0)
+    );
+    free(slots);
+}
+
+#[test]
+fn a_read_beside_a_held_range_whose_count_filled_joins_that_range_s_pair() {
+    const UNIT: u64 = 4096;
+    let rings = [Ring::new(std::ptr::null(), 1); 2];
+    let mut slots = Slots::over(300, &rings, 150);
+    let looks = LOOKED.get();
+    let refused = (20 * UNIT, 21 * UNIT);
+    let index = state(&mut slots).accept_read(900, refused).unwrap();
+    state(&mut slots).keep_read(index, refused);
+    state(&mut slots).refuse(index);
+    for beside in [(19 * UNIT, 20 * UNIT), (21 * UNIT, 22 * UNIT)] {
+        let index = state(&mut slots).accept_read(901, beside).unwrap();
+        state(&mut slots).refuse(index);
+    }
+    assert_eq!(
+        LOOKED.get(),
+        looks,
+        "a refused read leaves neither edge counted"
+    );
+    let held = (8 * UNIT, 9 * UNIT);
+    let kept: Vec<u32> = (0..=u64::from(u8::MAX))
+        .map(|token| {
+            let index = state(&mut slots).accept_read(token, held).unwrap();
+            state(&mut slots).keep_read(index, held);
+            index
+        })
+        .collect();
+    let pair = state(&mut slots).placed(kept[0]);
+    let probe = state(&mut slots).accept_read(902, (9 * UNIT, 10 * UNIT));
+    assert!(
+        LOOKED.get() > looks,
+        "256 held ranges of one end send a read that begins there to the comparison"
+    );
+    state(&mut slots).refuse(probe.unwrap());
+    for &index in &kept[1..] {
+        state(&mut slots).refuse(index);
+    }
+    assert_eq!(
+        (state(&mut slots).out(pair), state(&mut slots).out(1 - pair)),
+        (1, 0),
+        "premise: a read placed by the count takes the other pair"
+    );
+    let beside = state(&mut slots).accept_read(903, (9 * UNIT, 10 * UNIT));
+    assert_eq!(
+        beside.map(|index| state(&mut slots).placed(index)),
+        Some(pair)
     );
     free(slots);
 }
