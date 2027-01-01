@@ -8,7 +8,9 @@ shows more than the reader's limit behind the descriptor's position is
 refused with no byte read and no buffer. The size counts from the position,
 as the limit does. The read behind the judgment still stops one byte past
 the limit, so a file that grows behind the judgment, or one whose status
-shows less than it holds, is refused as before.
+shows less than it holds, is refused as before. A file that tells no
+position, as one that does not seek, is left to that read, and the position
+is asked only where the whole size is over the limit.
 
 This changes when the tool refuses, under the entry of 2026-11-27 in
 [Decisions](../DECISIONS.md) on a change to what a tool checks. It adds to

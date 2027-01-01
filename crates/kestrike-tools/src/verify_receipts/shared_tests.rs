@@ -292,6 +292,32 @@ fn a_file_over_the_limit_is_refused_by_its_size_with_no_buffer() {
     assert_eq!((sentence(read), bounded), (sentences, refusal));
 }
 
+/// A regular file that tells no position is judged by the bound of its read, whatever its status
+/// says. A pipe stands for the descriptor of one: it does not seek, and it is lent with the status
+/// of a regular file of the row's size.
+#[test]
+fn a_file_that_tells_no_position_is_judged_by_its_read() {
+    use super::shared::sized_read;
+    use std::io::Write;
+    use std::os::fd::OwnedFd;
+    let scratch = Scratch::new("read-unseekable");
+    let regular = File::create(scratch.0.join("file")).unwrap();
+    for (size, bytes, wanted) in [
+        (4, "abcd", Some("abcd")),
+        (5, "abcd", Some("abcd")),
+        (5, "abcde", None),
+    ] {
+        regular.set_len(size).unwrap();
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        writer.write_all(bytes.as_bytes()).unwrap();
+        drop(writer);
+        let file = File::from(OwnedFd::from(reader));
+        let read = sized_read(&file, &regular.metadata().unwrap(), 4);
+        let wanted = wanted.map(|text| text.as_bytes().to_vec());
+        assert_eq!(read.unwrap(), wanted, "{size} bytes, {bytes}");
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn the_read_limit_is_the_hit_gates() {

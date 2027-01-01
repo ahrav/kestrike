@@ -254,9 +254,16 @@ pub(super) fn read_at_most(mut file: &File, limit: u64) -> io::Result<Option<Vec
 
 /// `sized_read` is [`read_at_most`] behind a judgment of the size: `None`, with no byte read and
 /// no buffer, for a regular file that by `status`, the status of `file`, holds more than `limit`
-/// bytes behind the file's position. The read still bounds a file that grows behind the judgment.
-fn sized_read(mut file: &File, status: &Metadata, limit: u64) -> io::Result<Option<Vec<u8>>> {
-    if status.is_file() && status.len().saturating_sub(file.stream_position()?) > limit {
+/// bytes behind the file's position. The read still bounds a file that grows behind the judgment,
+/// and one that tells no position, as a file that does not seek: the position is asked of a file
+/// of more than `limit` bytes alone.
+pub(super) fn sized_read(
+    mut file: &File,
+    status: &Metadata,
+    limit: u64,
+) -> io::Result<Option<Vec<u8>>> {
+    let over = |position| status.len().saturating_sub(position) > limit;
+    if status.is_file() && over(0) && file.stream_position().is_ok_and(over) {
         return Ok(None);
     }
     read_at_most(file, limit)
