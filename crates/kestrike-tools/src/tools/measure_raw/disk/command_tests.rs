@@ -4,7 +4,12 @@ use crate::measure::reader::{Value, parse};
 use crate::paths::tests::Scratch;
 use crate::tools::measure_judge::DeviceHold;
 
+/// The stand-in's first command traps SIGINT and counts each one in `early`. bash drops a
+/// SIGINT that comes while it waits for a foreground command and no trap stands, so a signal
+/// that came ahead of a behavior's own trap would be lost. A behavior that sets such a trap
+/// sends the counted signals to itself once the trap stands.
 const STAND_IN: &str = r##"#!/bin/bash
+trap 'early=$((early + 1))' INT
 dir=$(readlink -f "$0")
 dir=${dir%/*}
 if [ "$1" = --version ]; then

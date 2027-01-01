@@ -112,7 +112,9 @@ if [[ "$*" == *--ioengine=spdk* ]]; then
     esac
   done
   cap=8
+  resend() { while [ "${early:-0}" -gt 0 ]; do early=$((early - 1)); kill -INT $$; done; }
   [ -f "$dir/spdk-behavior" ] && . "$dir/spdk-behavior"
+  [ "${early:-0}" -gt 0 ] && { trap - INT; kill -INT $$; }
 else
   name=${2#*=}
   echo "fio ${name#drive-0-}" >> "$dir/order"
@@ -604,13 +606,16 @@ fn a_drive_whose_serial_opens_with_a_space_is_refused_under_a_mark_without_it() 
     assert!(!cell.at("record").exists());
 }
 
+/// A behavior of fio's stand-in that waits for a signal sets its traps, writes `ready` and then
+/// calls `resend`, which sends it each SIGINT that came ahead of the trap. So `ready` stands
+/// ahead of every signal that the behavior takes.
 const DEAF: &str = "trap 'echo INT >> \"$dir/signals\"' INT\n\
                     trap 'echo other >> \"$dir/signals\"' TERM HUP QUIT\n\
-                    sleep 1000 & echo > \"$dir/ready\"\n\
+                    sleep 1000 & echo > \"$dir/ready\"; resend\n\
                     for turn in 1 2 3; do wait; done\n";
 const OBEYING: &str = "trap 'echo INT >> \"$dir/signals\"; kill $! 2> /dev/null; exit 128' INT\n\
                        trap 'echo other >> \"$dir/signals\"' TERM HUP QUIT\n\
-                       sleep 1000 & echo > \"$dir/ready\"\n\
+                       sleep 1000 & echo > \"$dir/ready\"; resend\n\
                        [ ! -f \"$dir/stop\" ] || kill -TERM $PPID\n\
                        for turn in 1 2 3; do wait; done\n";
 
@@ -637,14 +642,30 @@ impl Drop for Deaf {
     }
 }
 
+/// `limited` runs the point of `line`, whose limit is `limit` s, and returns its refusal with
+/// whether fio's stand-in wrote `ready` ahead of the limit's end, on the clock from which the
+/// command counts that limit. The stand-in writes `ready` behind its trap for SIGINT, so a
+/// mark that stands ahead of the limit's end shows a fio that took the command's signal as it
+/// came, and an attempt without one is none to take.
+fn limited(cell: &Cell, line: &str, limit: u64, grace: Duration) -> (String, bool) {
+    let mut asked = asked(cell, Word::Point, "spdk", line);
+    asked.spdk.as_mut().expect("the road through SPDK").grace = grace;
+    let begun = Instant::now();
+    seen(
+        || written(&cell.at("ready")).is_some(),
+        begun + Duration::from_secs(limit),
+        || done(&cell.host, Word::Point, &asked, begun).expect_err("a run past the limit"),
+    )
+}
+
 #[test]
 fn the_limit_ends_fio_by_one_sigint_and_the_drive_goes_back() {
     bounded(|limit| {
         let cell = seated("measure-raw-obeys");
         cell.write("spdk-behavior", OBEYING);
         let line = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
-        let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("a run past the limit");
-        if !cell.at("ready").exists() {
+        let (refusal, ready) = limited(&cell, &line, limit, PATIENT);
+        if !ready {
             return false;
         }
         assert_eq!(
@@ -666,10 +687,9 @@ fn an_fio_that_overstays_is_left_running_on_its_bound_drive() {
         let cell = seated("measure-raw-overstays");
         cell.write("spdk-behavior", DEAF);
         let line = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
-        let refusal = ran_within(&cell, Word::Point, ("spdk", &line), BRIEF);
-        let refusal = refusal.expect_err("a run past the limit");
+        let (refusal, ready) = limited(&cell, &line, limit, BRIEF);
         let deaf = Deaf::of(&cell);
-        if !cell.at("ready").exists() {
+        if !ready {
             return false;
         }
         let id = deaf.as_ref().expect("fio's process").0;
@@ -728,19 +748,26 @@ fn a_run_s_own_bound_and_a_signal_to_the_command_each_send_one_sigint() {
         ];
         let spdk = asked.spdk.as_ref().expect("the road through SPDK");
         let mut seats = Seats::admitted(&cell.host, spdk, &drives, &interrupt).expect("the seat");
-        let stop = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                let Some(signal) = signal else { return };
-                let cutoff = Instant::now() + PATIENT;
-                while !cell.at("ready").exists() && Instant::now() < cutoff {
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                interrupt.record(signal);
-            });
-            let bound = || Ok((Duration::from_secs(limit), "the bound".to_owned()));
-            seats.run(&mut drives, &asked.fio, &jobs, 8192, bound)
-        });
-        let ready = cell.at("ready").exists();
+        // The run counts its bound from inside `run`, behind this reading of the clock, so a
+        // mark that is found ahead of this instant and the bound stands ahead of the bound's
+        // end.
+        let begun = Instant::now();
+        let run = || {
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let Some(signal) = signal else { return };
+                    let cutoff = Instant::now() + PATIENT;
+                    while !cell.at("ready").exists() && Instant::now() < cutoff {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    interrupt.record(signal);
+                });
+                let bound = || Ok((Duration::from_secs(limit), "the bound".to_owned()));
+                seats.run(&mut drives, &asked.fio, &jobs, 8192, bound)
+            })
+        };
+        let mark = || written(&cell.at("ready")).is_some();
+        let (stop, ready) = seen(mark, begun + Duration::from_secs(limit), run);
         if ready {
             let expected = format!("{cause}, and SIGINT ended fio");
             assert_eq!(stop.map(drop), Err(expected));
@@ -921,14 +948,14 @@ fn an_fio_whose_exit_does_not_show_the_drive_stopped_leaves_it_bound() {
         (behavior, cause, line.to_owned())
     };
     let stopped = "trap 'echo \"did not shutdown within 10000 milliseconds\" >&2; kill $!; exit 128' INT\n\
-                   sleep 1000 & echo > \"$dir/ready\"; wait; wait\n";
+                   sleep 1000 & echo > \"$dir/ready\"; resend; wait; wait\n";
     let filled = "head -c 1048577 /dev/zero >&2\n";
     let left_bound = |(behavior, cause, line): (&str, &str, &str), limit: u64, waits: bool| {
         let cell = seated("measure-raw-unstopped");
         cell.write("spdk-behavior", behavior);
         let asked = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
-        let refusal = ran(&cell, Word::Point, "spdk", &asked).expect_err(line);
-        if waits && !cell.at("ready").exists() {
+        let (refusal, ready) = limited(&cell, &asked, limit, PATIENT);
+        if waits && !ready {
             return false;
         }
         let expected = format!(
@@ -985,13 +1012,13 @@ fn a_plugin_of_another_spdk_than_the_pinned_one_is_refused_ahead_of_any_act() {
 #[test]
 fn an_fio_that_a_signal_ends_leaves_its_drive_bound() {
     let within = "trap 'kill $!; kill -KILL $$' INT\n\
-                  sleep 1000 & echo > \"$dir/ready\"; wait; wait\n";
+                  sleep 1000 & echo > \"$dir/ready\"; resend; wait; wait\n";
     let killed = |behavior: &str, cause: &str, limit: u64, waits: bool| {
         let cell = seated("measure-raw-killed");
         cell.write("spdk-behavior", behavior);
         let line = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
-        let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("a killed fio");
-        if waits && !cell.at("ready").exists() {
+        let (refusal, ready) = limited(&cell, &line, limit, PATIENT);
+        if waits && !ready {
             return false;
         }
         let expected = format!(
