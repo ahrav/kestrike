@@ -343,15 +343,29 @@ fn report(case: &Path, command: &str, args: &[String]) -> u64 {
         Ok(text) => print!("{}", disposed(&state, text)),
         Err(_) => print!(r#"{{"findings":[],"release_blockers":[]}}"#),
     }
-    // `findings.stop` starts a shell that inherits this command's output
-    // pipes and sends SIGTERM to the caller half a second later. The shell
-    // keeps the pipes open for another 0.2 seconds, delaying EOF.
+    // `findings.stop` leaves a shell behind this command that inherits
+    // its output pipes and holds them open, which delays their end past
+    // this command's exit. The shell reads a pipe whose other end this
+    // command holds until it exits, so that pipe's end is this command's
+    // exit; the shell then writes the file `findings.exited` and holds
+    // the output pipes until the case writes `findings.release`, a minute
+    // at the most. It signals no process and is handed no process id: the
+    // case sends the stop to its own child once `findings.exited` stands.
     if case.join("findings.stop").exists() {
-        let caller = std::os::unix::process::parent_id().to_string();
-        let started = std::process::Command::new("sh")
-            .args(["-c", "(sleep 0.5; kill -TERM \"$0\"; sleep 0.2) &", &caller])
-            .status()
+        let mut shell = std::process::Command::new("sh")
+            .args([
+                "-c",
+                "exec 3<&0; (cat <&3 >/dev/null; : >\"$0\"; n=0; \
+                 while [ ! -e \"$1\" ] && [ \"$n\" -lt 1200 ]; do sleep 0.05; n=$((n + 1)); done) &",
+            ])
+            .arg(case.join("findings.exited"))
+            .arg(case.join("findings.release"))
+            .stdin(std::process::Stdio::piped())
+            .spawn()
             .expect("the shell starts");
+        // The pipe's write end stays open until this process exits.
+        std::mem::forget(shell.stdin.take());
+        let started = shell.wait().expect("the shell's exit");
         assert!(started.success(), "the shell's exit: {started}");
     }
     0

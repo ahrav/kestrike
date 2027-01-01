@@ -11709,7 +11709,21 @@ fn retire_starts_no_dispose_behind_a_stop_that_follows_its_listing() {
     let case = Case::new("retire-stopped-behind-listing");
     let (first, old, confirm) = moved_state(&case);
     fs::write(case.dir.join("findings.stop"), "").expect("a stop behind the listing's exit");
-    let ended = retire(&case, &first, Some((old.as_str(), "f1")));
+    // The listing leaves a shell that holds its output open and says when
+    // the listing has exited. `retire` then waits for the end of that
+    // output, and the case sends the stop to it, its own child that it
+    // has not waited for, and lets the shell go.
+    let mut running = Running(Some(
+        retire_command(&case, &first, Some((old.as_str(), "f1")))
+            .spawn()
+            .expect("retire starts"),
+    ));
+    case.wait_on(&mut running, "the listing's exit", |case| {
+        case.dir.join("findings.exited").exists()
+    });
+    signal(&running, libc::SIGTERM);
+    case.script("findings.release", "");
+    let (ended, _) = exited(running);
     let printed = String::from_utf8_lossy(&ended.stderr);
     assert_eq!(
         (ended.status.code(), ended.stdout.as_slice()),
