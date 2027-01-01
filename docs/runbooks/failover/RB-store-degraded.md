@@ -283,9 +283,12 @@
     line `ClientWithdrawn: the store client's alarm reads ...` of that run
     (`journalctl -u kestrike-reconciler -n 50`), since `status.json` can hold an earlier tick. `Regression`,
     `Checkpoint` or `Namespace`: go to [the restore section](#store-restore). `Log`: first read the unit's
-    holds, as the third branch of this Deviation reads them. For a unit that no hold holds, follow
-    [RB-control-plane](RB-control-plane.md#step-3-restart-a-stopped-service) for exit 3; every other unit
-    stays stopped, as that branch says.
+    holds and its two words, as the case for a unit that a hold of step R1 holds reads them, in this
+    Deviation's branch for a unit that does not run. For a unit that no hold holds, follow
+    [RB-control-plane](RB-control-plane.md#step-3-restart-a-stopped-service) for exit 3. Every other unit
+    goes by that case and gets no start and no repair: a stopped one stays stopped, and for a held one that is
+    not stopped follow that case for each non-`to:` hold and step R1's Retry or reconcile for each `to:` hold,
+    with no stop by this read.
   - A host owner's: a report's `entries.watermark` names an alarm. The label is that host's alarm, and the
     reconciler's journal does not carry it: a `ClientWithdrawn` line there names the reconciler's own alarm.
     `regression`, `checkpoint` or `namespace`: go to [the restore section](#store-restore). `log`: follow
@@ -312,17 +315,23 @@
     `INVALIDARGUMENT`, `NOTIMPLEMENTED` and `NOPERMISSION` are the service manager's names for exits 2, 3 and
     4 and carry no cause; an exit 126 reads `status=126/n/a` there. By the last
     run's exit status and journal line (`journalctl -u kestrike-reconciler -n 50`):
-    - A unit that a hold of [step R1](#step-r1-stop-the-reconciler-before-the-restore) holds stays stopped,
+    - A stopped unit that a hold of [step R1](#step-r1-stop-the-reconciler-before-the-restore) holds stays stopped,
       whatever its exit status reads. Read the unit's holds on its host under the unit's lock, by the rule
       in that step's Action, which states when a hold stands, when it has ended and what a file that cannot
-      be read shows: take the lock, read the file through the locked descriptor, and release it. This step's fields show neither
-      a hold nor its end: a clean stop exits 0 and leaves a `status.json` whose `client` reads `Admitted`.
+      be read shows: take the lock, read the file through the locked descriptor, read the unit's
+      `systemctl is-enabled kestrike-reconciler` and `systemctl is-active kestrike-reconciler` words, and release
+      the lock. This step's fields show neither a hold nor its end: a clean stop exits 0 and leaves a `status.json` whose `client` reads `Admitted`.
       Do not start or repair a unit under a hold and do not follow RB-control-plane step 3 for it; go on to
       step 2 with the hosts' entries where they or the provider's check show an outage. The same goes for a unit whose lock another run holds, and for a unit
       whose file stands as a hold by that rule, an absent file among them: for that one, also record that step R1's
       disposition of the unit is unknown, and never that none was recorded, and escalate to
-      `{escalation_store}` with what was read. This read stops no unit, and a unit that starts again by
-      itself still does so. The branches below apply to a unit that no hold holds.
+      `{escalation_store}` with what was read. Where a hold stands whose `<run>` word does not open with `to:`,
+      and the `is-active` word reads `active`, `activating`, `reloading` or `deactivating`, the unit is held and is
+      not stopped: record the hold's lines, both words and the time of the read, and escalate to
+      `{escalation_store}` with that record. This read stops no unit, and a unit that starts again by
+      itself still does so. The stop of a held unit is an act of
+      [step R1](#step-r1-stop-the-reconciler-before-the-restore): one that is not stopped may run on until a run of
+      that step or the restore's contacts act. The branches below apply to a unit that no hold holds.
     - Exit 1 with `store table ...: DescribeTable call failed` and `stage: Connect` or `stage: Exchange` in the
       line: the start asked for the table twice, one call right behind the other, and the second call, which the
       line names, ended on the wire, before its first request byte or before a complete reply, which the outage itself gives. The unit starts again by itself; read
@@ -423,7 +432,9 @@
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the unit's state, the documents and entries, the two readings on `{reconciler_host}` where
-  a branch made them, and,
+  a branch made them; for each hold reported under the Deviation's four-state rule, the hold's lines, the unit's
+  `is-enabled` and `is-active` words, the time of that read and the escalation; for a file that stands as a hold, what was read,
+  the words that step R1's disposition of the unit is unknown and the escalation; and,
   where the unit runs, a tick's line for the store's failed reads or the record that none was found.
 
 ### Step 2: Wait and observe
