@@ -505,8 +505,10 @@ another header version than this inspector reads, as another build's format writ
 none of that record's bytes, so it shows no damage there and rules none out, and an inspector's --version \
 prints the version it reads behind family=RecordHeader";
 
-/// The kind of record `key` names, and the words of its allocation word's high and low halves: the capture and the unit
-/// of a checkpoint unit, and `slot` and `incarnation` for every other record.
+/// The kind that the shape of `key` gives a record, and the words of its allocation word's high and low halves:
+/// `capture` and `unit` for a record of the kind `checkpoint-unit`, and `slot` and `incarnation` for every other. The
+/// shape shows no writer: the storage takes any 32 bytes as an object's key, so an object filled under a key of a
+/// checkpoint unit's shape reads as that kind, and its slot and incarnation print as `capture` and `unit`.
 fn kind(key: &[u8; 32]) -> (&'static str, &'static str, &'static str) {
     let shaped = key[8..12] != [0; 4] && key[12..].iter().all(|&byte| byte == 0);
     let named =

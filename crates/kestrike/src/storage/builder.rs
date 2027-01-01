@@ -56,9 +56,11 @@ use super::reserve::{
 };
 use super::tables::{SlotIndex, SlotState, Tables};
 
-/// Every refusal preserves the storage's tables and the builder's placement,
-/// except that each incarnation-exhausted slot a slot take passed stays
-/// quarantined.
+/// A refusal installs no allocation, leaves the builder's placement as it was
+/// and gives back the slot it took. It can leave other state of the pool
+/// changed: a slot take can have moved the claim cursor and quarantined each
+/// incarnation-exhausted slot it passed, and a placement refused `PayloadFull`
+/// can have raised the kept run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromiseError {
     /// The storage refused as a reservation does: teardown, a layout, the

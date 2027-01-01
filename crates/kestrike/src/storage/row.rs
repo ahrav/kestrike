@@ -206,8 +206,9 @@ pub enum FillFailure {
     /// The volume's buffers, command table or write budget refused the
     /// upload's writes.
     StoragePressure = 7,
-    /// The shard's sequence was spent, or the tenure's suffix log, once
-    /// opened, did not take the object's record.
+    /// The shard's sequence was spent, the capture found no memory for its
+    /// copy of the object's extents, whether or not the tenure's suffix log
+    /// had opened, or that log, once opened, did not take the object's record.
     ObjectPressure = 8,
 }
 
