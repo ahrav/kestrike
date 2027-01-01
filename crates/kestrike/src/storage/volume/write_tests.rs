@@ -1585,6 +1585,11 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     };
     let expiry = (published.entry.deadline_ns, published.entry.lifetime_ms);
     assert!(
+        mode != Mode::UntrustedClock || expiry == (0, 0),
+        "premise: under a clock with no trusted reading the neighbour's publication binds the absent pair, zero in \
+         both fields, not {expiry:?}"
+    );
+    assert!(
         expiry.0 != 0 && expiry.1 != 0,
         "premise: ahead of the terminals the neighbour's entry carries a present portable expiry pair, a nonzero \
          deadline with a nonzero lifetime, so an equal pair of fill B's is neither a cleared pair nor a \
@@ -2543,7 +2548,8 @@ fn negative_control_sibling_statuses_crossed_in_one_poll_fail_the_completion_pre
 }
 
 /// The proof that the refill's expected member carries a present expiry pair. Under a clock with no trusted reading
-/// the neighbour's publication binds an absent pair, as fill B's would, so the two would compare equal.
+/// the neighbour's publication binds an absent pair, as fill B's would, so the two would compare equal. The control
+/// plants no pair with one field zero.
 #[test]
 #[should_panic(
     expected = "ahead of the terminals the neighbour's entry carries a present portable expiry pair"
