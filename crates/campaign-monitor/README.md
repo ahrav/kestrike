@@ -82,6 +82,12 @@ failed), `simulator` (the worker or replay disagrees with itself),
 ended `unsuccessful` is no warning, whether it failed as declared or in
 another way: the verdict that `calibrate` prints says which.
 
+The warning that jobs are unsettled and no controller runs reads the same
+for a queue that nobody started and for one that a limit of `dispatch`
+stopped, where a new start ends at once. The monitor does not tell the two
+apart: the warning's detail says where the report of `dispatch` names the
+limit.
+
 `campaign status` joins findings that hold no failure identity into one
 failure group where their records name one build: `panic` findings at one
 source location, and `watchdog` findings of one profile. A `panic` finding

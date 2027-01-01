@@ -640,18 +640,27 @@ fn idle_queue(context: &Context) -> Vec<Signal> {
         if unsettled == 0 {
             return Vec::new();
         }
-        let detail = if shared {
+        let start = if shared {
             "Only report snapshots hold the state directory's lock; start `campaign dispatch` \
              once they finish."
         } else {
             "No visible process holds the state directory's lock; start `campaign dispatch`."
         };
+        // A limit also ends `dispatch` with jobs still queued, and the next
+        // start meets the same limit. Only its report decides which one: what
+        // a start needs of the disk turns on facts the snapshot lacks.
+        let detail = format!(
+            "{start} If it ends with jobs still queued, its report says why: `paused` names a \
+             limit such as `disk` or `archive`, `refusals` one such as `backlog`, and `unfit` \
+             a job too large to start. No dispatch starts a calibration's jobs; `campaign \
+             calibrate` does."
+        );
         return vec![signal(
             Severity::Warning,
             Domain::Campaign,
             "idle-queue",
             format!("{unsettled} unsettled job(s) and no visible controller runs"),
-            detail.into(),
+            detail,
             Vec::new(),
         )];
     }

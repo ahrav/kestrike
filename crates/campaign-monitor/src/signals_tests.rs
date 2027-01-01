@@ -922,6 +922,56 @@ fn every_finding_kind_the_supervisor_writes_is_a_failure_group_until_it_is_resol
     assert!(missed.is_empty(), "{}", missed.join("\n"));
 }
 
+/// Three queues that `dispatch` leaves as they are: free space under the need
+/// of one start, one unresolved failure pin at `backlog` 1, and the job of a
+/// stopped calibration. Rejects the bare advice to start `dispatch`, which
+/// each of the three meets with a start that runs no job.
+#[test]
+fn a_queue_that_dispatch_cannot_start_names_what_stops_it() {
+    let queued = |campaign: &str| {
+        json!({"id": "q", "profile": "get", "campaign": campaign, "purpose": campaign,
+               "run": 0, "state": "queued"})
+    };
+    let config = |attempt_output: u64, backlog: u64| {
+        json!({"verified": {"config": {"wall": 1800, "reserve_slots": 1, "backlog": backlog,
+                                       "attempt_output": attempt_output}}})
+    };
+    let mut pinned = job("p", "get", 1, "violation", None);
+    pinned["pin"] = json!({"attempt": 1, "class": "violation", "exit": 1, "signal": null,
+                           "watchdog": false});
+    let small = 64 << 20;
+    let mut missed = Vec::new();
+    for (stop, fields) in [
+        (
+            "disk",
+            json!({"space": space_facts(7 << 30), "config": config(2 << 30, 100),
+                   "jobs": [queued("campaign")]}),
+        ),
+        (
+            "backlog",
+            json!({"config": config(small, 1), "jobs": [queued("campaign"), pinned]}),
+        ),
+        (
+            "calibrate",
+            json!({"config": config(small, 100), "jobs": [queued("calibration")]}),
+        ),
+    ] {
+        for holders in [
+            json!([]),
+            json!([{"command": "report", "mode": "shared", "pid": 7}]),
+        ] {
+            let mut fields = fields.clone();
+            fields["lock"] = json!({"holders": holders});
+            let signals = detect(&snapshot(fields), &[]);
+            let detail = &of(&signals, "idle-queue")[0].detail;
+            if !detail.contains(stop) {
+                missed.push(format!("{stop}: {detail}"));
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
+
 #[test]
 fn the_new_marker_waits_while_a_history_sample_is_newer_than_the_snapshot() {
     let shown = snapshot(json!({"failure_groups": [group(Some("02aa"))]}));
