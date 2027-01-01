@@ -34,12 +34,25 @@ frozen_paths:
   - crates/kestrike-tools/src/verify_receipts/
   - crates/kestrike/src/net/put.rs
   - crates/kestrike/src/net/put_tests.rs
+  - crates/kestrike/src/replay_trace.rs
   - crates/kestrike/src/storage/device/pool.rs
+  - crates/kestrike/src/storage/device/pool_replay_fixtures/
+  - crates/kestrike/src/storage/device/pool_replay_tests.rs
   - crates/kestrike/src/storage/device/table_tests.rs
+  - crates/kestrike/src/storage/grace.rs
+  - crates/kestrike/src/storage/grace_replay_fixtures/
+  - crates/kestrike/src/storage/grace_replay_tests.rs
+  - crates/kestrike/src/storage/grace_tests.rs
+  - crates/kestrike/src/storage/lease.rs
+  - crates/kestrike/src/storage/probe.rs
   - crates/kestrike/src/storage/publication_tests.rs
+  - crates/kestrike/src/storage/reclaim_replay_fixtures/
+  - crates/kestrike/src/storage/reclaim_replay_tests.rs
   - crates/kestrike/src/storage/record/header.rs
   - crates/kestrike/src/storage/release.rs
+  - crates/kestrike/src/storage/test_platform.rs
   - crates/kestrike/src/storage/volume/authority_tests.rs
+  - crates/kestrike/src/storage/volume/config.rs
   - crates/kestrike/src/storage/volume/lifecycle_tests.rs
   - crates/kestrike/src/storage/volume/suffix_sim_tests.rs
   - crates/kestrike/src/storage/volume/tick.rs
@@ -47,6 +60,9 @@ frozen_paths:
   - crates/kestrike/src/storage/volume/write_tests.rs
   - crates/kestrike/src/storage/writable_tests.rs
   - crates/kestrike/src/storage/write_right_interval_tests.rs
+  - quint/grace.qnt
+  - quint/pool.qnt
+  - quint/reclaim.qnt
   - scripts/rust-lane.sh
   - scripts/tool.sh
   - verification/checkpoint-recovery/findings-policy.md

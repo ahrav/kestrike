@@ -108,7 +108,7 @@
     },
     {
       "item": "d-standing-grace-reader-protection-model",
-      "why": "Held by the repository's quint lane, class bounded check, quint/grace.qnt at BOUND = 10: two readers, two records, with each directed run at its recipe's length; the check holds for the model alone, in the order of whole calls, and the memory orderings inside a call are outside it: the model is written by hand, and the workspace lane's replay of its 13 committed traces, 165 steps in all, links it to the code on those traces and on no other schedule. A second check by the formal binary is out of scope. Records grace-reader-protection-model and grace-trace-correspondence, cited under excluded of verification/checkpoint-recovery/ledger.json."
+      "why": "Held by the repository's quint lane, class bounded check, quint/grace.qnt at BOUND = 10: two readers, two records, with each directed run at its recipe's length; the check holds for the model alone, in the order of whole calls, and the memory orderings inside a call are outside it: the model is written by hand, and the workspace lane's replay of its 13 committed traces, 165 steps in all, links it to the code on those traces and on no other schedule. A second check by the formal binary is out of scope. Record grace-reader-protection-model, cited under excluded of verification/checkpoint-recovery/ledger.json, and the row d-grace-trace-correspondence of that ledger."
     },
     {
       "item": "d-standing-grace-sc-points-protect-pinned-reader",
@@ -124,7 +124,7 @@
     },
     {
       "item": "d-standing-pool-custody-model",
-      "why": "Held by the repository's quint lane, class bounded check, quint/pool.qnt at BOUND = 11: two buffers, incarnations 0 to 3, two device references a buffer, with each directed run at its recipe's length; the check holds for the model alone: the model is written by hand, and the workspace lane's replay of its 12 committed traces, 147 steps in all, links it to the code on those traces and on no other schedule. A second check by the formal binary is out of scope. Records pool-custody-model and pool-trace-correspondence, cited under excluded of verification/checkpoint-recovery/ledger.json."
+      "why": "Held by the repository's quint lane, class bounded check, quint/pool.qnt at BOUND = 11: two buffers, incarnations 0 to 3, two device references a buffer, with each directed run at its recipe's length; the check holds for the model alone: the model is written by hand, and the workspace lane's replay of its 12 committed traces, 147 steps in all, links it to the code on those traces and on no other schedule. A second check by the formal binary is out of scope. Record pool-custody-model, cited under excluded of verification/checkpoint-recovery/ledger.json, and the row d-pool-trace-correspondence of that ledger."
     },
     {
       "item": "d-standing-preserve-barrier-gated-reuse-model",
@@ -132,7 +132,7 @@
     },
     {
       "item": "d-standing-reclaim-slot-reuse-model",
-      "why": "Held by the repository's quint lane, class bounded check, quint/reclaim.qnt at BOUND = 11: two readers, two lease rights, with each directed run at its recipe's length; the check holds for the model alone, in the order of whole calls, and the memory orderings inside an operation are outside it: the model is written by hand, and the workspace lane's replay of its 11 committed traces, 156 steps in all, links it to the code on those traces and on no other schedule. A second check by the formal binary is out of scope. Records reclaim-slot-reuse-model and reclaim-trace-correspondence, cited under excluded of verification/checkpoint-recovery/ledger.json."
+      "why": "Held by the repository's quint lane, class bounded check, quint/reclaim.qnt at BOUND = 11: two readers, two lease rights, with each directed run at its recipe's length; the check holds for the model alone, in the order of whole calls, and the memory orderings inside an operation are outside it: the model is written by hand, and the workspace lane's replay of its 11 committed traces, 156 steps in all, links it to the code on those traces and on no other schedule. A second check by the formal binary is out of scope. Record reclaim-slot-reuse-model, cited under excluded of verification/checkpoint-recovery/ledger.json, and the row d-reclaim-trace-correspondence of that ledger."
     },
     {
       "item": "d-standing-reuse-needs-no-refs-and-a-durable-retire-verified",

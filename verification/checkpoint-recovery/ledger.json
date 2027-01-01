@@ -289,6 +289,105 @@
       },
       "oracle": "Record abandoned-fill-held-until-terminal-native of verification/obligations.json, whose invariant reads: \"In both abort paths the slot counts one right after the payload completions and after service with the header write held, every reservation that the storage granted in the loop is disjoint from the saved extent, and after the header is released and the volume settles the right and set counts are zero and service frees the slot\". The expected counts are the ones the tests state for the holds and releases they script, and the extent is the locator saved before the fill's first receive.",
       "status": "open"
+    },
+    {
+      "id": "d-grace-trace-correspondence",
+      "property": {
+        "text": "Production behavior conforms to each formal model that a claim cites, within the bounds that the model's conformance check documents.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 6"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/grace_replay_tests.rs",
+        "text": "fn committed_grace_traces_replay_against_the_grace_words() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/checkpoint-recovery/ledger.json --project verification/checkpoint-recovery/project.yaml --row d-grace-trace-correspondence --job workspace --record grace-trace-correspondence",
+      "bounds": "class simulation result; the 2 tests of the record grace-trace-correspondence, one of which is the control that it names, over thirteen committed traces of quint/grace.qnt, 165 steps, replayed on one thread against the grace module's pin, unpin, bump, PassCursor and releasable over std atomics, with no storage and no device; of the record the row states the return of a call and the outcome that the replay derives from it, at a pass that ends under an active pin; the comparison is exhaustive over no bound of the model or of the code, and the evidence is for these thirteen traces and for no other schedule; limits, by the record: an observation, a removal and a reuse run no call, so their outcomes are read from the trace and held to no code; the model's copies, visible, anchored, released and reused are not compared; one thread, so nothing of a race and nothing of the strength of an access; the replay does not hold the recorded states to the trace's recipe; under the mutant, whose pass takes its start era as its bound and leaves the active pins out, both tests fail, the statement's test at step 8 of readerBeforePass, where a reader pinned era 1 ahead of the pass, the model certifies 1 and the module certifies the era at which the pass began; the control stops at the same step of the same trace, ahead of the departure that it plants; the words behind a step, the pins' refusals, the retirement's stamp and the release are left unshown, so the row shows no reuse of an extent",
+      "assumptions": [],
+      "strength": "sampled",
+      "witness": {
+        "check": "record grace-trace-correspondence, job workspace: the record's 2 tests, of which one is the control that the record names, ran and passed in the lane's run",
+        "expect": "storage::grace_replay_tests::committed_grace_traces_replay_against_the_grace_words ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/grace.rs",
+        "old": "        self.start_era.min(self.min_pin())",
+        "new": "        self.start_era",
+        "expect": "readerBeforePass: complete at 8: Pin"
+      },
+      "oracle": "Record grace-trace-correspondence of verification/obligations.json, whose invariant reads: \"after every step that runs a call of the module, the call's return and the outcome the replay derives from it equal the step's recorded event\". The event is the model's, recorded by the model's own run, and the replay compares it with what the module's call gives, in no other reading of the code.",
+      "status": "open"
+    },
+    {
+      "id": "d-reclaim-trace-correspondence",
+      "property": {
+        "text": "Production behavior conforms to each formal model that a claim cites, within the bounds that the model's conformance check documents.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 6"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/reclaim_replay_tests.rs",
+        "text": "fn committed_reclaim_traces_replay_against_a_live_storage() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/checkpoint-recovery/ledger.json --project verification/checkpoint-recovery/project.yaml --row d-reclaim-trace-correspondence --job workspace --record reclaim-trace-correspondence",
+      "bounds": "class simulation result; the 2 tests of the record reclaim-trace-correspondence, one of which is the control that it names, over eleven committed traces of quint/reclaim.qnt, 156 steps, replayed against a Storage on the heap-backed platform with one slot and two registered readers, each reader on its own thread, one command at a time, with no device; of the record the row states the slot's count behind a step, at the end of a lease; the comparison is exhaustive over no bound of the model or of the code, and the evidence is for these eleven traces and for no other schedule; limits, by the record: a lease's duplicate, the resident's retirement and the next object's publication run through test-only code, and the publication step runs neither WritableFill::publish nor the index's insertion; one call at a time, so the order of whole calls and nothing of a race; the model's watch, returns and published are not compared; the replay does not hold the recorded states to the trace's recipe; under the mutant, whose lease returns its credit at its end and keeps its right on the slot, both tests fail, the statement's test at step 1 of anchorLast, where the model holds the anchor alone and the slot's word counts one right more; the control stops at a step of another trace by the same difference; the era report, the pins, the stamp, the pass and the slot's return behind the last right are left unshown, so the row shows no reuse of an extent",
+      "assumptions": [],
+      "strength": "sampled",
+      "witness": {
+        "check": "record reclaim-trace-correspondence, job workspace: the record's 2 tests, of which one is the control that the record names, ran and passed in the lane's run",
+        "expect": "storage::reclaim_replay_tests::committed_reclaim_traces_replay_against_a_live_storage ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/lease.rs",
+        "old": "        release(self.storage, self.id, self.credit);",
+        "new": "        return_credit(self.storage, self.credit);",
+        "expect": "anchorLast: state at 1: (1, 0, [0, 0], (Resident, 1), 2, None, None"
+      },
+      "oracle": "Record reclaim-trace-correspondence of verification/obligations.json, whose invariant reads: \"the slot's state, incarnation and count\". The state is the model's, recorded by the model's own run, and the replay compares it with what the storage's own tables give, in no other reading of the code.",
+      "status": "open"
+    },
+    {
+      "id": "d-pool-trace-correspondence",
+      "property": {
+        "text": "Production behavior conforms to each formal model that a claim cites, within the bounds that the model's conformance check documents.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 6"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/device/pool_replay_tests.rs",
+        "text": "fn committed_pool_traces_replay_and_reach_every_step_choice() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/checkpoint-recovery/ledger.json --project verification/checkpoint-recovery/project.yaml --row d-pool-trace-correspondence --job workspace --record pool-trace-correspondence",
+      "bounds": "class simulation result; the 2 tests of the record pool-trace-correspondence, one of which is the control that it names, over twelve committed traces of quint/pool.qnt, 147 steps, replayed on one thread against one pool of a heap-backed BufferArena, each trace with both buffers planted so that the model's last incarnation is u64::MAX, and each trace that retires no buffer from incarnation 0 as well, with no device; of the record the row states the outcome of a call, at a raw device return that names an incarnation which the buffer no longer has; the comparison is exhaustive over no bound of the model or of the code, and the evidence is for these twelve traces and for no other schedule; limits, by the record: the model's lent, raw, issued and reissued are not compared; the replay does not hold the recorded states to the trace's recipe; one thread; under the mutant, which compares the return's incarnation with itself, one of the 2 tests fails, at step 7 of olderIncarnation in the planted replay, where the model takes the return of an older incarnation as mismatched and the pool takes it as matched; the record's other test, its control, passes; each buffer's obligation class and reference count, the free stack and the counters behind the step are left unshown, and no device writes in this replay, so the row shows no byte of a reused buffer",
+      "assumptions": [],
+      "strength": "sampled",
+      "witness": {
+        "check": "record pool-trace-correspondence, job workspace: the record's 2 tests, of which one is the control that the record names, ran and passed in the lane's run",
+        "expect": "storage::device::pool_replay_tests::committed_pool_traces_replay_and_reach_every_step_choice ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/device/pool.rs",
+        "old": "        if !custody::returns(record.incarnation.get(), incarnation, nic_of(word)) {",
+        "new": "        if !custody::returns(incarnation, incarnation, nic_of(word)) {",
+        "expect": "olderIncarnation, planted: ret at 7: Matched, recorded Mismatched"
+      },
+      "oracle": "Record pool-trace-correspondence of verification/obligations.json, whose invariant reads: \"the call's outcome equals the step's recorded event\". The event is the model's, recorded by the model's own run, and the replay compares it with what the pool's call gives, in no other reading of the code.",
+      "status": "open"
     }
   ],
   "excluded": [
@@ -386,21 +485,6 @@
       "property": "d: The production code agrees with the model quint/extent.qnt on the committed traces.",
       "reason": "owner-declined",
       "detail": "A standing check, cited and not checked again. Record extent-trace-correspondence of verification/obligations.json; lane workspace; class simulation result; bound: 10 committed traces, 178 steps, and one further case of 14 steps, the committed trace fullIndexDrop with four states appended in the test, replayed on one thread through the reservation and the return of ExtentAllocator over a table of eight units and an index of two entries; limits: the replay covers the traces it replays, the committed ones and that one further case, and no other schedule; no lane regenerates the traces from the model; a trace's digest of the model's text ties it to the model, and the replay refuses a digest that differs; no run of the model wrote the four appended states; a trace of a directed run has a nonempty recipe with one entry for each state behind the first: the replay holds the first state, init, to no entry, and each later state's action, a reservation's length and a return's start and length to its entry, and no other recorded value, and it takes the bare action as each state's label, where a trace of the model's own step labels a reservation and a return by their wrappers; a trace of the model's own step has an empty recipe, with which nothing is compared; the replay runs on one thread; the model's held set is not compared: the replay keeps the extents its own reservations placed and holds each accepted return to one of them; the model's misplaced history stays inside the model; control: the 5 controls the record names; assumptions: none. Coverage of invariant 6 for that model on its committed traces, and of no invariant of 1 to 5."
-    },
-    {
-      "property": "d: The production code agrees with the model quint/grace.qnt on the committed traces.",
-      "reason": "owner-declined",
-      "detail": "A standing check, cited and not checked again. Record grace-trace-correspondence of verification/obligations.json; lane workspace; class simulation result; bound: 13 committed traces, 165 steps, replayed on one thread against the grace module's pin, unpin, bump, PassCursor and releasable at the production strength Sequential over std atomics; each model step that names a call of the module runs that call, and an observation, a removal and a reuse, acts of the module's callers, run no call, so their recorded outcomes are read from the trace and held to no code; limits: the replay covers the traces it replays and no other schedule; no lane regenerates the traces from the model; a trace's digest of the model's text ties it to the model, and the replay refuses a digest that differs; the replay does not hold the recorded states to the trace's recipe; the replay runs on one thread; the model's copies, visible, anchored, released and reused are not compared; control: the 1 control the record names; assumptions: none. Coverage of invariant 6 for that model on its committed traces, and of no invariant of 1 to 5."
-    },
-    {
-      "property": "d: The production code agrees with the model quint/pool.qnt on the committed traces.",
-      "reason": "owner-declined",
-      "detail": "A standing check, cited and not checked again. Record pool-trace-correspondence of verification/obligations.json; lane workspace; class simulation result; bound: 12 committed traces, 147 steps, replayed on one thread against one pool of a heap-backed BufferArena, every trace with both buffers planted so that the model's last incarnation is u64::MAX, and every trace that retires no buffer from incarnation 0 as well; limits: the replay covers the traces it replays and no other schedule; no lane regenerates the traces from the model; a trace's digest of the model's text ties it to the model, and the replay refuses a digest that differs; the replay does not hold the recorded states to the trace's recipe; the replay runs on one thread; the model's lent, raw, issued and reissued are not compared; control: the 1 control the record names; assumptions: none. Coverage of invariant 6 for that model on its committed traces, and of no invariant of 1 to 5."
-    },
-    {
-      "property": "d: The production code agrees with the model quint/reclaim.qnt on the committed traces.",
-      "reason": "owner-declined",
-      "detail": "A standing check, cited and not checked again. Record reclaim-trace-correspondence of verification/obligations.json; lane workspace; class simulation result; bound: 11 committed traces, 156 steps, replayed against a Storage on the heap-backed platform with one slot and two registered readers, each reader on its own thread, the replay sending one command at a time and waiting for its reply; a lease's duplicate, the resident's retire and the next object's publication run through test-only code, and the publication step runs neither WritableFill::publish nor the index's insertion; limits: the replay covers the traces it replays and no other schedule; no lane regenerates the traces from the model; a trace's digest of the model's text ties it to the model, and the replay refuses a digest that differs; the replay does not hold the recorded states to the trace's recipe; the replay runs one call at a time and covers the order of whole calls; the model's watch, returns and published are not compared; control: the 1 control the record names; assumptions: none. Coverage of invariant 6 for that model on its committed traces, and of no invariant of 1 to 5."
     },
     {
       "property": "d: While admission is open, a removed entry's slot whose removal is recorded returns only after the block that records its removal persisted.",
