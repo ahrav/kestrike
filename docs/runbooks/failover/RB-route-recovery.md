@@ -234,8 +234,8 @@ unproven. The slot count is the `limit` of
   `entries.ended` `rerun` on a later entry for the shard, at a later `entries.tenure`, fits such an end and every
   other rerun, and that entry need not be of the start that followed. Record the readings as consistent with such
   an end and name no cause of the tenure's end.
-- `entries.captures.abandoned` below the slot count less one: the count does not show a slot that stood free,
-  since a pass that published can spend a slot as well. A start that the storage refused
+- `entries.captures.abandoned` below the slot count less one: the count does not show a slot that stood free.
+  A start that the storage refused
   for memory or for the entry bound, and a pass that the tenure refused at its encode or at its stage, raise the
   count of refused starts with a slot free: the duties try such a start again each view period, and such a
   refusal ends no tenure.
