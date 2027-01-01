@@ -551,7 +551,7 @@ const ADDED: [[&str; 4]; 22] = [
         "coverage-run-invalidateOverAConditionReread",
         "coverage-run-fencedBeforeFirstFill",
         "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
-        "d311a019f4c81a249a36373e5e110c9f04a46c7946ffe4e9b9c4af0d4a0a03eb",
+        "44d02c5cb71f47ca0e869dc135c85e328ac72ea5d4f3e5d4d95da9ed3d0d5ab0",
     ],
     [
         "coverage-run-invalidateOverARejectionReread",
@@ -569,12 +569,12 @@ const ADDED: [[&str; 4]; 22] = [
         "coverage-run-secondEntryAloneBehindAnUnknownWrite",
         "coverage-run-fencedBeforeFirstFill",
         "ae1c048f38b3b615afa1c340c2c337f54738f87e3b7bb306d58c02fcb05b27f8",
-        "98527e36f9552072d4fbb06ef2c12143b3210de7386734268cebaca41bc68fe7",
+        "3fb1aaee9a56f42fe313fa0904bdbf7505c008d9260b1e7ce0ee4fcd989307c8",
     ],
     [
         "coverage-mutant-invalidate-past-the-reread",
         "coverage-mutant-fence-unconditional",
-        "0e0f26d8f2db8e5b3a4c9fa8807085472ba505cab322742777662d25e6e56ee1",
+        "e56e8c718692ac8d3e026b469d364452bc1fcee84f3bf732e215dddc50895d6f",
         "daad1d4daccf6b418398a8dfa07c1fd149de4ad4f8da41d0dbcb5d1c6877dcf6",
     ],
 ];

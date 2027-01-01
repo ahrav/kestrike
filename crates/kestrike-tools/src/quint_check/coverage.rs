@@ -255,17 +255,19 @@ const MUTANTS: &[Planted] = &[
         "invalidate-past-the-reread",
         "CoverageNeverDecreases",
         &[(
-            "at: pg.ver, value: value, k: k, v: v })",
+            "val pg = known.get(t).get(p)\n    val grown = pg.entries.union(Set((k, v)))",
             concat!(
-                "at: pages.get(p).ver, value: { ...value, ver: pages.get(p).ver + 1 }, ",
-                "k: k, v: v })"
+                "val held = known.get(t).get(p)\n    ",
+                "val waits = stale.contains((t, p)) or oversized.exists(r => r.t == t and r.page == p)\n    ",
+                "val pg = if (waits) { ...held, ver: pages.get(p).ver } else held\n    ",
+                "val grown = pg.entries.union(Set((k, v)))"
             ),
         )],
     ),
 ];
-/// The settings of each mutant that the family's defaults do not search. A lone tenure finds a page past the value it
-/// knows behind its own write alone, so `invalidate-past-the-reread` ends there at the re-read it passes, where two
-/// tenures give a shorter violation that holds no re-read.
+/// The settings of each mutant that the family's defaults do not search. `invalidate-past-the-reread` writes over the
+/// store's version at a page marked for a re-read alone, and every other step is the model's, so its violation rests on
+/// a re-read that it passed. A lone tenure leaves no newer fence to write over, so what such a write drops is an entry.
 const MUTANT_SETTINGS: &[(&str, &[(&str, &str)])] = &[
     ("fence-unconditional", &[UNFENCED]),
     ("invalidate-before-fenced", &[UNFENCED]),
@@ -748,7 +750,8 @@ fn runs() -> Vec<(&'static str, Vec<String>, &'static str)> {
             ]
             .concat(),
             concat!(
-                "not(results.get(4).ok) and not(results.get(5).ok) and acks == Set() and stale == Set() ",
+                "Set(4, 5).forall(i => not(results.get(i).ok) and not(results.get(i).rejected)) ",
+                "and acks == Set() and stale == Set() ",
                 "and known.get(1).get(0) == pages.get(0) and pages.get(0).ver == 2 ",
                 "and refused == Set((1, 1, 1))"
             ),
@@ -814,7 +817,7 @@ fn runs() -> Vec<(&'static str, Vec<String>, &'static str)> {
             ]
             .concat(),
             concat!(
-                "timedOut == Set(3) and not(results.get(4).ok) ",
+                "timedOut == Set(3) and not(results.get(4).ok) and not(results.get(4).rejected) ",
                 "and results.get(4).page.entries == Set((3, 1)) and not(results.get(4).page.sat) ",
                 "and pages.get(0).sat and acks == Set({ t: 1, k: 3, v: 1, id: 5 }) ",
                 "and refused == Set((1, 1, 1))"

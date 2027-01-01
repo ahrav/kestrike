@@ -4033,12 +4033,13 @@ the page's next reply, one held beside the write among them,
 `answer-on-an-unlearned-commit` answers on a write that committed and whose reply
 did not come, and `hold-leaves-the-resident` evicts nothing at the hold.
 `invalidate-past-the-reread` takes the store's version as the condition of an
-INVALIDATE whose value rests on the page that the tenure knows, so a write ahead
-of the re-read drops what the tenure's own unknown write put on the page
-(`CoverageNeverDecreases`). It is searched for one tenure, where the violation
-can come from the passed re-read alone. With two, the search finds a shorter way
-to the same property that holds no re-read: a write of tenure 1 over tenure 2's
-newer fence. These are
+INVALIDATE of a page that the model marks for a re-read, by a stale mark or a
+rejected cover, while its value rests on the page that the tenure knows. So a write
+ahead of the re-read drops what the tenure's own unknown write put on the page
+(`CoverageNeverDecreases`). An INVALIDATE of a page with no such mark keeps the
+known version, so the violation rests on a re-read that the write passed. The
+mutation is searched for one tenure, where no newer fence of a successor stands on
+the page; to write over one would break the same property. These are
 finite checks at the stated bounds. The seven searches of `safety` and of its
 properties visit 11,093,232 distinct states each, where the model without the held
 road visited 2,475,477.
@@ -4083,8 +4084,9 @@ said.
 traces of the unchanged model, 316 steps together: the recipe of each of the
 twenty-one runs above that hold no `repeat`, no `answer` and no `purge`, from a
 start with every page unfenced.
-Each carries its recipe, its step count and the model's SHA-256, and
-none is seeded. `coverage_fixtures` writes them.
+Each carries its recipe, its step count and the model's SHA-256. The recipes
+direct the runs, and the writer gives each file one fixed seed.
+`coverage_fixtures` writes them.
 
 `crates/kestrike/src/storage/coverage_replay_tests.rs` drives the coverage
 client through every recorded step: two `Fencing`, the two tenures, under two
@@ -4116,14 +4118,16 @@ so a model or a client that closes a difference fails it.
   also keeps the mark, or the rejected cover, where an INVALIDATE writes the
   page while its re-read waits: `invalidate` has no guard on either, and
   `Fencing::cover_begin` awaits its write in the place of the re-read. The
-  driver asks `Fencing::awaits` for the replaced re-read there, runs it and
-  hands its reply in beside the waiting write, and the client has to refuse
-  the reply as `Withdraw::Unpaired`. So `stale` is compared less the mark
+  driver asks `Fencing::awaits` for the re-read ahead of that write, where the
+  client has to await it, and behind the write, where it must not. It then runs
+  the re-read and hands its reply in beside the waiting write, and the client has
+  to refuse the reply as `Withdraw::Unpaired`. So `stale` is compared less the mark
   (1, 0) at states 9 to 11 of `rereadAfterCondition`, 9 to 11 and 13 to 14 of
   `invalidateOverAConditionReread`, 10 to 13 of
   `secondEntryBehindAnUnknownWrite` and 9 to 12 of
-  `secondEntryAloneBehindAnUnknownWrite`, and `oversized` less the rejected
-  cover of page 0 at states 10 to 13 of `invalidateOverARejectionReread`. Once
+  `secondEntryAloneBehindAnUnknownWrite`, and `oversized` less the one rejected
+  cover, request 3 of tenure 1 on page 0 for the entry (1, 1), at states 10 to 13
+  of `invalidateOverARejectionReread`. Once
   the page is idle the model admits a re-read or a saturated rewrite there that
   the client does not start by itself, and the searches checked each invariant
   with it, within their bounds; the code's path behind a timeout, a retried
@@ -4140,16 +4144,24 @@ so a model or a client that closes a difference fails it.
   `heldBesideAWriteLeavesWithTheNext`, 11 to 19 of
   `secondEntryBehindAnUnknownWrite` and 10 to 18 of
   `secondEntryAloneBehindAnUnknownWrite`, where holding the second entry
-  saturates the page in memory. Both cover every pair of a saturated page, and every
-  invariant of the model reads the coverage through `covered` or through the
-  entries that `owed` holds back for a write.
+  saturates the page in memory. Both cover every pair of a saturated page, and the
+  model's invariants on what a tenure covers, `CoverageNeverDecreases` and
+  `FencedCoverageComplete`, read the coverage through `covered`. `SparedIsAdmitted`
+  also compares the raw entries of the wide key before and behind a step; the
+  replay checks no resident that survives such a step.
 
 In the runs of the held road the driver keeps the entries it held, as the
 owner does, and a `cover` gives `Fencing::cover_begin` those that the page value
 the client knows does not block. In `secondEntryAloneBehindAnUnknownWrite` an
 `invalidate` follows the hold and gives it the second entry alone: the
 client's write over the empty page value that it knows is unsaturated, while it
-holds the page saturated in memory. The answers are the owner's step, and no
+holds the page saturated in memory. Both second-entry runs saturate the page at
+the hold of the second entry. The recipe, whose `hold` takes `full`, and the
+replay fix that step; the outcome that the run's case checks at the last state does
+not, since a later write saturates the page there behind either form of the hold. A
+write of `cover` that succeeds answers `Done` and acknowledges no held entry, and
+the driver takes that `Done` only at the reply to a write that succeeded in the
+model. The answers are the owner's step, and no
 trace takes one. Nor does one take an INVALIDATE of a second key, or a
 `cover`, over a waiting re-read, an INVALIDATE over a re-read that
 `Fencing::cover_reread` issued, or an `invalidate` of a second key behind an
