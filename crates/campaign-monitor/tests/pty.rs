@@ -6,7 +6,7 @@
 mod common;
 
 use std::os::unix::fs::PermissionsExt;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use common::{Harness, PATIENCE, snapshot};
 
@@ -19,12 +19,27 @@ fn monitor(name: &str, env: &[(&str, &str)]) -> (Harness, std::path::PathBuf) {
     (harness, path)
 }
 
+/// The saved snapshot was observed 10,000 s into 1 January 1970, so its age
+/// is today's date in days and hours, and it is overdue, at the first frame
+/// that shows it. Rejects an age that counts from the read of the file, one
+/// that no clock gives, and a header that calls the file current.
 #[test]
 fn startup_then_2_shows_signals_and_q_exits_cleanly() {
+    let hours = || {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        (now.as_secs() - 10_000) / 3_600
+    };
+    let before = hours();
     let (mut h, path) = monitor("round-trip", &[]);
     h.wait_until("the first snapshot", |s| s.contains("settled by outcome"));
     assert!(h.parser.screen().alternate_screen());
     assert!(h.parser.screen().bracketed_paste());
+    let screen = h.parser.screen().contents();
+    let header = screen.lines().next().unwrap();
+    let old = (before..=hours())
+        .map(|hours| format!(" snapshot {}d{:02}h old STALE ", hours / 24, hours % 24))
+        .any(|age| header.contains(&age));
+    assert!(old, "{before} hours: {header}");
     h.send(b"2");
     h.wait_until("the Signals tab", |s| {
         s.contains(" detail ") && !s.contains("settled by outcome")
@@ -33,30 +48,6 @@ fn startup_then_2_shows_signals_and_q_exits_cleanly() {
     let status = h.wait_exit();
     assert!(status.success(), "{status:?}");
     h.assert_restored();
-    std::fs::remove_file(path).unwrap();
-}
-
-/// The saved snapshot was observed on 1 January 1970, so its age counts days
-/// at the first frame that shows it. Rejects an age that counts from the read
-/// of the file.
-#[test]
-fn a_saved_snapshot_reads_as_old_as_its_observation_at_the_first_frame() {
-    let (mut h, path) = monitor("saved-age", &[]);
-    h.wait_until("the first snapshot", |s| s.contains("settled by outcome"));
-    let screen = h.parser.screen().contents();
-    let header = screen.lines().next().unwrap();
-    let age = header
-        .split_once("snapshot ")
-        .and_then(|(_, rest)| rest.split_once(" old"))
-        .map(|(age, _)| age)
-        .unwrap_or_else(|| panic!("no age in the header: {header}"));
-    let days: u64 = age
-        .split_once('d')
-        .and_then(|(days, _)| days.parse().ok())
-        .unwrap_or_else(|| panic!("the age counts no days: {header}"));
-    assert!(days > 20_000, "{header}");
-    h.send(b"q");
-    assert!(h.wait_exit().success());
     std::fs::remove_file(path).unwrap();
 }
 

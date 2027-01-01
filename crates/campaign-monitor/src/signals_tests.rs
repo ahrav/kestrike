@@ -956,8 +956,10 @@ fn a_control_that_fails_otherwise_under_another_seed_is_no_seed_change() {
 }
 
 /// The ten names are the kinds that the supervisor's finding record writes.
-/// Rejects a list that lacks a kind, whose sound records then read as failing
-/// the read rule, and a signal that outlives the `resolved` disposition.
+/// Each kind has two groups of one finding, of which the second is disposed
+/// `resolved`, and then the first as well. Rejects a list that lacks a kind,
+/// whose sound records then read as failing the read rule, a signal that
+/// outlives the disposition, and one that names the wrong group.
 #[test]
 fn every_finding_kind_the_supervisor_writes_is_a_failure_group_until_it_is_resolved() {
     let mut missed = Vec::new();
@@ -973,26 +975,36 @@ fn every_finding_kind_the_supervisor_writes_is_a_failure_group_until_it_is_resol
         ("watchdog", Domain::Host),
         ("harness", Domain::Simulator),
     ] {
-        for resolved in [false, true] {
+        for first_resolved in [false, true] {
+            let findings = [("a-0001", first_resolved), ("b-0001", true)];
             let shown = snapshot(json!({
-                "findings": [{"id": "a-0001", "resolved": resolved, "triage": null,
-                              "verified": {"kind": kind,
-                                           "admission": {"job": {"experiment": {"profile": "get"}}}}}],
-                "failure_groups": [{"kind": kind, "identity": null, "findings": ["a-0001"],
-                                    "profiles": ["get"], "runs": [0],
-                                    "unresolved": u64::from(!resolved)}],
+                "findings": findings.map(|(id, resolved)| json!({
+                    "id": id, "resolved": resolved, "triage": null,
+                    "verified": {"kind": kind,
+                                 "admission": {"job": {"experiment": {"profile": "get"}}}}})),
+                "failure_groups": findings.map(|(id, resolved)| json!({
+                    "kind": kind, "identity": null, "findings": [id], "profiles": ["get"],
+                    "runs": [0], "unresolved": u64::from(!resolved)})),
             }));
             let signals: Vec<_> = detect(&shown, &[])
-                .iter()
-                .map(|signal| (signal.detector, signal.severity, signal.domain))
+                .into_iter()
+                .map(|signal| {
+                    (
+                        signal.detector,
+                        signal.severity,
+                        signal.domain,
+                        signal.subjects,
+                    )
+                })
                 .collect();
-            let wanted = if resolved {
+            let wanted = if first_resolved {
                 Vec::new()
             } else {
-                vec![("failure-group", Severity::Critical, domain)]
+                let open = vec!["a-0001".to_owned()];
+                vec![("failure-group", Severity::Critical, domain, open)]
             };
             if signals != wanted {
-                missed.push(format!("{kind}, resolved {resolved}: {signals:?}"));
+                missed.push(format!("{kind}, resolved {first_resolved}: {signals:?}"));
             }
         }
     }
