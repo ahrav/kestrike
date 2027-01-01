@@ -855,9 +855,9 @@ unmounted() {
 commit_changes() {
   local status marks hidden others named entry name input asked=(crates) package_inputs=(src tests Cargo.toml build.rs)
   local -x LC_ALL=C
-  local own=(env -u GIT_LITERAL_PATHSPECS -u GIT_GLOB_PATHSPECS -u GIT_NOGLOB_PATHSPECS -u GIT_ICASE_PATHSPECS
-    git -C "$1" --literal-pathspecs -c core.quotePath=true -c core.fsmonitor=false -c core.untrackedCache=false
-    --no-optional-locks)
+  local own=(git -C "$1" --literal-pathspecs -c core.quotePath=true -c core.fsmonitor=false
+    -c core.untrackedCache=false --no-optional-locks)
+  unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
   if [[ -d $1/crates && ! -L $1/crates && ! -e $1/crates/.git && ! -L $1/crates/.git ]]; then
     asked=()
     for entry in "$1"/crates/{.*,*}; do
