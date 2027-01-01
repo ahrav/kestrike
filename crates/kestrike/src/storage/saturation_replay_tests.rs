@@ -796,13 +796,7 @@ fn committed_saturation_traces_replay() {
     let ends = [21, 25, 29].map(|at| states[1].1[at][EV].as_str().unwrap());
     assert_eq!(ends, ["stepRefused", "stepUnknown", "stepAcknowledged"]);
     assert_eq!(replay_trace::step_line(model, STEP), Ok(()));
-    let from = STEP.find("any {").unwrap() + "any {".len();
-    let alternatives = replay_trace::items(STEP, from).0.into_iter().map(|item| {
-        let item = STEP[item].trim();
-        let call = item.rsplit_once(".oneOf() ").map_or(item, |(_, call)| call);
-        call.split('(').next().unwrap()
-    });
-    let alternatives: Vec<&str> = alternatives.collect();
+    let alternatives = alternatives(STEP).expect("each alternative is one action");
     assert_eq!(alternatives, TAKEN.map(|(action, _)| action));
     let steps: Vec<&str> = RECIPES
         .iter()
@@ -899,6 +893,49 @@ fn an_altered_saturation_trace_fails_at_the_state_and_the_member_it_changes() {
         let failed = replay((&json, recipe), Fault::None).unwrap_err();
         assert_eq!(failed, format!("state {at}: {member}"), "{name}");
     }
+}
+
+/// The actions that `step` chooses among, in their order. `step` is one choice, and each alternative is the name of an
+/// action or one call, behind one draw of its argument where it has one. `None` for every other form.
+fn alternatives(step: &str) -> Option<Vec<&str>> {
+    let opens = "  action step = any {";
+    step.strip_prefix(opens)?;
+    let (items, close) = replay_trace::items(step, opens.len());
+    let named = |item: std::ops::Range<usize>| {
+        let item = step[item].trim();
+        let Some(draw) = item.strip_prefix("nondet ") else {
+            return replay_trace::called(item);
+        };
+        let (draw, call) = draw.split_once(".oneOf() ")?;
+        let one = !draw.contains("oneOf");
+        replay_trace::called(call).filter(|_| one)
+    };
+    let names = items.into_iter().map(named).collect::<Option<_>>()?;
+    (&step[close..] == "}").then_some(names)
+}
+
+/// An alternative with no comma behind it counts, and a `step` that holds a second choice, beside the first or inside an
+/// alternative, is refused.
+#[test]
+fn the_alternatives_of_the_saturation_step_are_read_whole() {
+    let edited = |from: &str, to: &str| {
+        assert_eq!(STEP.matches(from).count(), 1, "premise: {from}");
+        STEP.replace(from, to)
+    };
+    let last = edited("    takeover,\n", "    takeover,\n    graceRelease(0)\n");
+    let names = TAKEN.iter().map(|(action, _)| *action);
+    let names: Vec<&str> = names.chain(["graceRelease"]).collect();
+    assert_eq!(alternatives(&last), Some(names));
+    let guard =
+        "action step = {\n    nondet ordinary = Set(true, false).oneOf()\n    if (ordinary) any {";
+    let arms = edited("action step = any {", guard);
+    let arms = format!("{arms} else any {{\n    graceRelease(0),\n  }}\n  }}");
+    assert_eq!(alternatives(&arms), None);
+    let beside = format!("{STEP} else any {{\n    graceRelease(0),\n  }}");
+    assert_eq!(alternatives(&beside), None);
+    let reserve = "nondet k = SLOTS.oneOf() reserve(k)";
+    let inner = format!("any {{\n      graceRelease(0),\n      {reserve}\n    }}");
+    assert_eq!(alternatives(&edited(reserve, &inner)), None);
 }
 
 /// A trace of another model text, step count or recipe is refused ahead of the driver, and a model whose `step` holds

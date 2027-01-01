@@ -407,9 +407,10 @@ fn committed_escrow_traces_replay_and_reach_every_step_choice() {
         reached.extend(events);
     }
     assert!(reached.iter().any(|ev| ev.act == "init"));
-    // Every choice of the model's step: a promise of each size by each
-    // builder, each builder's placement, cancel and drop, and the calls
-    // that name no builder.
+    // Every choice of the model's step: a promise of 2 and of 3 by each of
+    // two builders, which are the model's sizes and builders today, each
+    // builder's placement, cancel and drop, and the calls that name no
+    // builder.
     let choices: BTreeSet<(&str, usize, u64)> = reached
         .iter()
         .filter(|ev| ev.act != "init")
