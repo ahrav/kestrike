@@ -29,8 +29,8 @@ use crate::process_support::{Pinned, Stat};
 use crate::restart::{executable, own_proc, waitable};
 use crate::rust_lane::{Lane, scanned};
 
-/// A single monotonic timeout bounds a stopped shell's run, [`await_untracked`], the timer
-/// control's wait for `timing`, and the `COPY_PID` case
+/// A single monotonic timeout bounds a stopped shell's run, the compile of [`threaded`],
+/// [`await_untracked`], the timer control's wait for `timing`, and the `COPY_PID` case
 /// from one reading before the lane's start through the bystander's end. Each wait passes or
 /// fails by the event it waits for, and the bound ends a hang.
 const HANG: Duration = Duration::from_secs(120);
@@ -877,22 +877,22 @@ fn main() {
 "#;
 
 /// `threaded` compiles [`THREADED`] with the `rustc` beside the test run's `cargo` and returns
-/// the program's path.
+/// the program's path. The compile runs under [`HANG`]: the compiler ends by its own work, so
+/// its wait takes the file's bound for a hang, which a cold compiler on a loaded runner ends
+/// well inside and a compiler that never returns does not.
 fn threaded(lane: &Lane) -> PathBuf {
     let (source, program) = (lane.path("threaded.rs"), lane.path("threaded"));
     fs::write(&source, THREADED).expect("the source is written");
     let rustc = crate::plant_runner::roots::pinned_cargo().with_file_name("rustc");
-    let built = Command::new(&rustc)
+    let mut compile = Command::new(&rustc);
+    compile
         .args(["--edition", "2021", "-o"])
         .arg(&program)
         .arg(&source)
-        .output()
-        .unwrap_or_else(|error| panic!("{}: {error}", rustc.display()));
-    assert!(
-        built.status.success(),
-        "{}",
-        String::from_utf8_lossy(&built.stderr)
-    );
+        .stdin(Stdio::null());
+    let reason = format!("the compile by {}", rustc.display());
+    let built = waited(compile, Streams::Piped, HANG, &reason);
+    assert_eq!(built.code, Some(0), "{}", built.stderr);
     program
 }
 
