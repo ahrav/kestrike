@@ -264,7 +264,8 @@ impl Observer {
     /// appends behind a successful call of `Execution::invoke` (`hardware_run/role.rs`),
     /// which gives the run its word. The hardware lane draws
     /// one word for each
-    /// run of a role ahead of the role's first case and gives it to both observers of that run,
+    /// run of a role that reaches its first case, ahead of that case, and gives it to both
+    /// observers of that run,
     /// so the events of two runs of a
     /// role under one episode differ in it, and the lane's judge holds a release's events to
     /// the copy of the word that the lane writes into the run's directory.

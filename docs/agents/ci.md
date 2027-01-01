@@ -4019,14 +4019,14 @@ holder outside the case's process group. A profile credits only on a row where
 it `runs`, and `judge` credits it only when every role's receipt names that
 one row: the receipt's `platform.row` selects the row, and the current
 manifest supplies its support, machine, envelope and disposition. `judge`
-credits a receipt only beside the files of its run: each case's
+credits a receipt only beside the files it reads from the receipt's place: each case's
 `<stem>.stdout` and `<stem>.stderr` in the directory of the receipt's file,
 which must print the summary lines and the witnesses the case records, and
 the exit event the case records under `end` in `observer/<episode>.jsonl`
 of the directory that holds that directory, where a sweep puts the log by
 default. A receipt of a role run with no `--observer`, or with one named
 elsewhere, a receipt of a run whose run id, profile or role holds a path
-separator, and a receipt moved away from its run directory draw no credit
+separator, and a receipt moved away from those files draw no credit
 from `judge`. The reads hold two rules more, which
 `crates/kestrike-tools/src/hardware_lane/judge/run_files.rs` states at its
 head: a case that is a release is held to its start event and its two
@@ -4036,7 +4036,21 @@ run's directory ahead of the preparation of a role's first case, and not
 where a case starts, and from then on into each event of the run, and
 the receipts of one
 judgment are held to one run. A release of a run whose directory holds no
-such file draws no credit from `judge`. A hardware
+such file draws no credit from `judge`. The reads hold a receipt's events
+to the log as well: each event a case records, its acknowledgement, its
+start event, its observations, a kill and a readiness, stands in the log as
+the receipt copies it, each number of the same type; the observations, the
+kill and the readiness stand between the case's start event and its exit
+event; and the log holds the recorded events in the order of their ordinals.
+The exit event of a case that records a mappings digest holds the outcome of
+the lane's read of that file behind the case, a case's `closed` is what its
+transcripts hold of its role's
+closing line, and a recorded kill of a case whose transcripts hold a custody
+notice draws no credit. A role that follows a role with a closing line
+starts ahead of the exit event of the case whose readiness it acknowledges.
+So a log that was cut, joined or put in another order behind its run, and
+the receipt of a lane that wrote no outcome into its exit events, draw no
+credit from `judge`. A hardware
 host names its row in `KESTRIKE_HARDWARE_PLATFORM`; a sweep on a host
 without one refuses, and so do the FIS job and the FIS controller, whose lane
 runs read the same variable. While a custody marker under `/var/tmp/kestrike-hardware-custody`

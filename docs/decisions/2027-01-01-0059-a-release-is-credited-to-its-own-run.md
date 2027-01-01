@@ -71,9 +71,8 @@ compared with the log by this check.
 This narrows the entry of 2026-12-25 in [the decisions](../DECISIONS.md)
 that opens "The hardware lane's judge takes a release case's null end
 digest only where": of the limits that entry states, a receipt of one
-run that is given another run's events is now refused for a release,
-and so are two runs that append to one log where the receipt names
-events of both.
+run that is given another run's start event, observations and exit event
+is now refused for a release.
 
 Reason: three faults of the reads, each of which needed one file of a
 run that was changed behind the run: the receipt for the first two, and
@@ -92,9 +91,11 @@ once, which no one execution gave. And a transcript whose two lines
 traded places was credited beside a log that the lane's relay, which
 reads a stream in its order, could not have written from it.
 
-The word is the run's and not the receipt's. The receipt holds no member
-for it; the reads take it from a file beside the receipt and compare it
-with the events that the receipt's `start` and `end` select in the log
+The word is the run's and not the receipt's. The receipt holds no word
+of its own apart from its copies of the events; the reads take it from a
+file beside the receipt and compare it with four events of the log, the
+start event and the exit event the case records and the observation of
+each of the two names,
 by equality. A receipt that was changed alone therefore names either the
 events of its own run, which hold its directory's word, or the events of
 another run, which hold another.
@@ -106,15 +107,17 @@ What a user of the lane reads differently:
   whose directory holds no such file, earns no credit as a release.
   Where the receipt passes the earlier checks it is refused by the file
   its directory lacks; one whose `end` event holds no `last_exit`
-  either is refused ahead of that, by the role's end. The release is
+  either is refused ahead of that, by the role's end, if reached and the
+  link is its first defect. The release is
   run again. The committed
   manifest declares one release case, in a profile that reads pending on
   every platform row, so no receipt of record is credited as a release.
-- Every event that a run appends from its first case on holds one member
-  more, and the directory of a run that reached a case holds one file
-  more. A run that ends ahead of its first case leaves the files and the
-  events it left before. No reader of an event holds a closed list of
-  its members.
+- Every event that a run appends behind the draw and the write of its
+  word, ahead of its first case, holds one member more, and the directory
+  of a run that reached a case holds one file more. A run that ends ahead
+  of its first case leaves the files and the events it left before. No
+  reader of an event that the survey of this change read holds a closed
+  list of its members.
 - A refusal by an earlier check of a receipt's files keeps its
   sentence: among the checks the reads make of one receipt's files a
   defect of the three is reported last, after the role's end. Only that
@@ -133,8 +136,8 @@ check would refuse every receipt of an earlier lane; and holding every
 event the order judge reads to the log, which a landed case forbids for
 a case that releases nothing.
 
-Limits: a writer who changes the log, or the word in the receipt's
-directory, as well as the receipt is not refused, and neither is a
+Limits: a writer who changes the log and the word in the receipt's
+directory consistently with the receipt can pass, and so can a
 receipt laid beside all the files of another run and given that run's
 events. The launch judgment and every other caller of the pass that
 reads no file of a run take the entry's word for a release. An event

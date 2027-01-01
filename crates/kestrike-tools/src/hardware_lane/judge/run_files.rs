@@ -240,14 +240,16 @@
 //! either the events of its own run, which hold its directory's word, or events of another run,
 //! which hold another. A release whose directory holds no such file, or whose events hold no
 //! such member, as a lane that wrote no word leaves both, is not credited. A writer who changes
-//! the log, or the word in the receipt's directory, as well as the receipt is not refused, and
-//! neither is a receipt laid beside all the files of another run, that run's word among them,
-//! and given that run's events: the caller trusts both directories that far. The reads make
-//! three checks of a release last, behind the role's end: the order of the two lines within one
+//! the log and the word in the receipt's directory consistently with the receipt can pass, and
+//! so can a receipt laid beside all the files of another run, that run's word among them,
+//! and given that run's events: the caller trusts both directories that far. The reads report
+//! a defect of three checks of a release last, after the role's end, and make the three within
+//! the case's own checks: the order of the two lines within one
 //! transcript, the word, and the entry's events of the two names. So a receipt that an
 //! earlier read refuses is refused by that read's sentence. Of the recorded
 //! `mappings.sha256`, which
-//! no file of the run states apart from the two observations, one change in the receipt alone is
+//! no file of a run that unlinked its record states apart from the two observations, one change
+//! in the receipt alone is
 //! not refused: a change to the digest that the log and the transcripts already hold.
 //!
 //! The other events a receipt copies from the log, the start of a case that is no release, its
@@ -275,7 +277,7 @@
 //! writer decodes it. The `test result:`
 //! lines the two streams print must be the case's recorded `summary`, and each witness the
 //! manifest declares for the case must stand in them as often as the case's `witness_counts`
-//! records, so a transcript that is cut short or says otherwise than its receipt has a defect. The
+//! records, so a transcript that says otherwise than its receipt has a defect. The
 //! writer's count of a witness is repeated here, since the writer's module is built on Linux alone.
 //! The case's `closed` is held to that text as well, by the writer's rule: the `closing` line of
 //! the role where the text holds it, and null otherwise. The pass refuses a truthy `closed`,
@@ -376,7 +378,8 @@
 //! receipts record to each log and does not show that a role's transcripts came from the run of
 //! those events, so a receipt of another run that is given this run's start and exit events as
 //! its own is not told apart by it; a release among that receipt's cases is refused ahead of it,
-//! by the word of its run. Two runs whose recorded exit events equal each other in every
+//! by the word of its run if otherwise admissible. Two runs whose recorded exit events equal
+//! each other in every
 //! member, as the same readings behind two boots of one host would give them, are told apart
 //! only by start events that differ or, within one log, by `end` events that differ.
 
@@ -534,7 +537,8 @@ impl Events {
 ///
 /// The log is read once for a receipt, ahead of its cases. The recorded cases are then judged in the
 /// receipt's order. Items 1 to 7 of the list below order the defects of one case, item 8 is
-/// judged once for the receipt, where no recorded case has a defect, and item 9 where item 8
+/// judged once for the receipt, where no recorded case has a defect, and a defect of item 9,
+/// computed within the case's checks, is reported where item 8
 /// leaves none:
 ///
 /// 1. The standard output transcript `<stem>.stdout` and the standard error transcript
@@ -829,8 +833,10 @@ impl Judgment {
     /// under the first run's episode whose roles append to the first run's log is not told apart
     /// where the other attempt left no start and no exit event of a judged role and case and no
     /// `end` event of a judged role; a whole
-    /// pair whose log holds an exit or a start event of such a case that does not equal the
-    /// recorded one, or two `end` events of such a role that do not equal each other, is refused,
+    /// pair whose log holds an exit event, a start event or an acknowledgement of such a case that
+    /// does not equal the
+    /// recorded one, or an `end` event of such a role that does not equal the one its receipt is
+    /// held to, is refused,
     /// so a role whose refusal ahead of its first start left an `end` event and that
     /// started again under the same episode earns no credit beside a peer's receipt; nor
     /// is a log written or joined by hand told apart; and a receipt handed over beside a copy of
@@ -839,9 +845,10 @@ impl Judgment {
     /// events the receipts record to each log and does not show that a role's transcripts came
     /// from the run of those events, so a receipt of another run that is given this run's start
     /// and exit events as its own is not told apart by it; [`defect`] refuses a release among
-    /// that receipt's cases, by the word of its run. Two runs whose recorded exit events equal
+    /// that receipt's cases, by the word of its run if otherwise admissible. Two runs whose
+    /// recorded exit events equal
     /// each other in every member, as the same readings behind two boots of one host would give
-    /// them, are told apart only by start events that differ or, within one log, by `end` events
+    /// them, are told apart only by start events, acknowledgements or `end` events
     /// that differ.
     pub(super) fn apart(&self) -> Vec<Text> {
         let mut whole: Vec<&Whole> = self.whole.iter().collect();

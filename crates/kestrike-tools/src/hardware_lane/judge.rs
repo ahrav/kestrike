@@ -2,7 +2,7 @@
 //! [`judge`] judges a profile's receipts from the arguments of the lane's command `judge`. Each reads
 //! the manifest once and runs the caller's registry check over that manifest's `profiles` on every
 //! call, ahead of any reason, so a manifest the check refuses earns no judgment. [`judge`] reads each
-//! receipt by its path and credits it only beside the files of the same run, which `run_files`
+//! receipt by its path and credits it only beside the files which `run_files`
 //! reads from that path, and credits a profile only where the log beside each receipt holds the
 //! exit events of every receipt; [`judge_launch`] takes a decoded receipt and reads no file of a
 //! run.
@@ -358,7 +358,8 @@ const OPTIONS: [Opt; 5] = [
 /// receipts record to each log and does not show that a role's transcripts came from the run of
 /// those events, so a receipt of another run that is given this run's start and exit events as
 /// its own is not told apart by it; a release among that receipt's cases is refused ahead of
-/// it, by the word of its run. Two runs whose recorded exit events equal each other in every
+/// it, by the word of its run if otherwise admissible. Two runs whose recorded exit events equal
+/// each other in every
 /// member, as the same readings behind two boots of one host would give them, are told apart
 /// only by start events that differ or, within one log, by `end` events that differ. A profile
 /// that the receipts' own values
@@ -392,8 +393,8 @@ const OPTIONS: [Opt; 5] = [
 /// beside another run's files is held to those files, and a pair of transcripts copied beside a
 /// receipt that stands alone in its directory is credited where it prints what the receipt
 /// records. A release is credited only where the events its receipt names in the log hold the
-/// word of the run that its own directory holds: a writer who changes the log, or that word, as
-/// well as the receipt is not refused.
+/// word of the run that its own directory holds: a writer who changes the log and that word
+/// consistently with the receipt can pass.
 ///
 /// # Errors
 ///
