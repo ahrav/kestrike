@@ -176,7 +176,7 @@ const ELSEWHERE: &str = "cat > /dev/null\n\
 /// probe. A word that took the words of the two variables back into its probes fails none in
 /// the first run.
 #[test]
-fn a_file_the_host_reaches_through_cflags_or_ldflags_alone_is_one_it_lacks() {
+fn the_probe_of_a_file_the_host_reaches_through_cflags_or_ldflags_alone_fails() {
     let scratch = Scratch::new("lookups-flags");
     let (bin, log) = (scratch.0.join("bin"), scratch.0.join("log"));
     fs::create_dir(&bin).unwrap();
@@ -294,7 +294,7 @@ fn a_header_s_bytes_reach_the_compiler_as_given_and_the_printed_name_is_the_loss
 /// in it would part there. A word that preprocessed an inclusion of the header fails the first
 /// probe as well, where the configuration writes its line.
 #[test]
-fn a_header_that_is_found_is_held_whatever_its_text_does_and_one_of_no_file_is_lacked() {
+fn a_header_that_is_found_is_held_whatever_its_text_does_and_the_probe_of_one_of_no_file_fails() {
     let scratch = Scratch::new("lookups-presence");
     let (bin, log) = (scratch.0.join("bin"), scratch.0.join("log"));
     fs::create_dir(&bin).unwrap();

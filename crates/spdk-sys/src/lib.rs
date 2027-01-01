@@ -141,8 +141,8 @@
 //! other lookups stand: the hosts of the install records hold libnuma with
 //! `numaif.h`, `execinfo.h`, `linux/userfaultfd.h` and the pkg-config
 //! metadata of OpenSSL, the records' headers hold the lines those write, and
-//! `install.sh build` ends ahead of its clone on a host that lacks one, by
-//! its name.
+//! `install.sh build` probes the host for each ahead of its clone and ends
+//! there where a probe fails, by the probe's name and its program's words.
 //!
 //! `INSTALL_PATCHES` states what the install's build record says of its
 //! patch set, where the build found a usable record. The build compares

@@ -1228,7 +1228,7 @@ fn lookup_stand_in(bin: &Path, name: &str) {
 /// and one that handed on its standard error prints the other there. The case compares the
 /// variables' names and not their values.
 #[test]
-fn lookups_starts_each_probe_under_the_kept_variables_alone_and_names_what_the_host_lacks() {
+fn lookups_starts_each_probe_under_the_kept_variables_alone_and_names_each_failed_probe() {
     let case = Case::new();
     let bin = case.0.join("bin");
     fs::create_dir(&bin).unwrap();
