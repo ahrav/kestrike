@@ -429,9 +429,15 @@ sweep.
 selects the cluster's shape before it drives the run: the owner and key
 counts, the object sizes, the hot key's weight, the GET concurrency, the
 number and length of the fault phases, the link fault rates, the device
-fault rates, whether a fault phase keeps its faults on until its operations
-decided, and whether invalidation, cancellation, delayed transmit returns,
-idle gaps and window compaction run. Its links lose, duplicate, reorder,
+fault rates, whether a fault phase keeps its faults on until the outcomes
+of its GETs and uploads were collected, and whether invalidation,
+cancellation, delayed transmit returns, idle gaps and window compaction
+run. A fault phase holds its faults for no invalidate. The healthy phase
+behind it turns the faults off and holds its probes until the outcome of
+every GET and upload was collected and every invalidate that a client's
+driver accepted has ended; an INVALIDATE that the links lost ends at its
+deadline, so that wait can last one request's deadline and its turns
+count toward the run's limits. Its links lose, duplicate, reorder,
 delay, replay and truncate datagrams and make send and receive calls return
 would-block or fail, and its devices fail write and read commands with an
 I/O error, after moving no byte or, as a torn write or a partial read, after
@@ -451,6 +457,19 @@ Each cluster profile outside the swarm family declares one shape whose
 only faults are
 loss, duplication, reordering and delay, and its seed draws the owner
 count, the key count and the hot key inside it.
+
+The cluster checker judges each collected GET under the outcome that the
+client's engine gave it, which the driver's test record keeps ahead of the
+driver's own terminal, against the bytes that engine handed out. A GET that
+its driver ended alone, at its deadline, by a cancel or where no endpoint
+admitted it, has no outcome of an engine, and the checker holds the bytes
+an engine handed it to a prefix of one upload. A publication or an
+acknowledged INVALIDATE that another owner than the key's routing contract
+names decided fails the routing rule where it is collected, and raises no
+floor and earns no count. A healthy phase's probe of an owner passes once
+each client's engine at that owner holds no request and no receive
+reservation, beside the drivers' word that every collected operation left
+its table and the uploading client's source slots and uploads.
 
 ### Controls in a sweep
 
@@ -535,7 +554,8 @@ four, as [Rules in a sweep](#rules-in-a-sweep) says.
 
 The worker reports whether a control's plant took effect: whether the
 planted behavior did what a rule forbids, such as a wrong owner
-completing a GET or a record's byte changing. A plant whose rule is
+completing a GET, publishing an upload or acknowledging an INVALIDATE, or
+a record's byte changing. A plant whose rule is
 judged later takes effect at that judgment: a leaked request at the
 healed probe of its owner, an upload reported published without its
 result at the next clock move or when its run finishes, and a byte
@@ -623,8 +643,8 @@ included. Link draws and the turn controller's clock rule decide when a
 read or the publication report becomes ready. A GET accepted before P
 completes with version 0 when the owner serves its read after the
 publication, as when the links delay the read past it. In one probe of these three controls, roots 1 to 300 of each
-at generator version 5 and the default counts, the plant acted in 44, 22
-and 13 runs, and each of those runs was caught under the rule; at
+at generator version 6 and the default counts, the plant acted in 41, 21
+and 12 runs, and each of those runs was caught under the rule; at
 generator version 4 it acted in 14, 5 and 3 runs, and each of those was
 caught under the rule as well.
 

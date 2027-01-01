@@ -40,8 +40,12 @@
 //! operation is issued, or, when the profile sustains its faults, once the
 //! outcome of every GET and upload it issued was also collected; an
 //! invalidate it issued through a driver can end behind the heal. The healthy
-//! phase that follows turns the faults off, drains every outstanding
-//! operation, then probes every owner: client 0 publishes a fresh version
+//! phase that follows turns the faults off and drains every outstanding
+//! operation: it waits until the outcome of every GET and upload was
+//! collected, the terminal of every invalidate a driver accepted was
+//! collected, no owner holds an active or draining request and no link
+//! holds a device reference. It then probes every owner: client 0
+//! publishes a fresh version
 //! of a key the owner holds and the other client must read exactly that
 //! version. An owner whose storage stopped its fills behind a failed write
 //! refuses that upload with `StoragePressure`, and the other client's read
@@ -65,7 +69,10 @@
 //! names, which is the owner the checker's contract names; the wrong-owner
 //! control gives them a function that sends key 0's to the next owner. The
 //! checker takes the owner that served an operation from the driver's
-//! report of the endpoint whose reply decided it. Every uploaded object's
+//! report of the endpoint whose reply decided it. A publication or an
+//! acknowledged INVALIDATE that another owner than the contract names for
+//! its key decided fails the routing rule where its terminal is collected,
+//! and raises no floor and earns no count. Every uploaded object's
 //! bytes name its key, version and
 //! the owner it was sent to, and the checker matches each completed GET
 //! against the uploads it recorded. A complete GET whose bytes are not
@@ -204,7 +211,7 @@ mod tests;
 /// its profile's recorded runs were judged under, and rises where a change
 /// moves one of those; any other change of what the harness judges, or of
 /// what one turn's record holds at the same draws, leaves it.
-pub(crate) const GENERATOR: u8 = 5;
+pub(crate) const GENERATOR: u8 = 6;
 
 /// The most owners a cluster profile admits.
 pub(crate) const MAX_OWNERS: u8 = 4;
@@ -447,7 +454,8 @@ pub(crate) struct Shape {
     /// right behind its submit sends its INVALIDATE under the phase's
     /// faults unless the driver defers it or ends it unsent, and the phase
     /// can heal ahead of a deferred INVALIDATE and ahead of the
-    /// invalidate's end.
+    /// invalidate's end. The healthy phase behind the heal holds its
+    /// probes until the terminal of each tracked invalidate was collected.
     pub(crate) sustained: bool,
     /// Transmit references return after a drawn delay during a fault
     /// phase.
@@ -608,7 +616,7 @@ const PRESSURE: Shape = Shape {
 ///
 /// Several owners' whole extents fall at one world time, 31 fragments
 /// sent and 31 read each, and a driver's turn moves as many of them as
-/// its transport takes. Under `GENERATOR` 5 and the supervisor's default
+/// its transport takes. Under `GENERATOR` 6 and the supervisor's default
 /// turn limits (`turns` 20,000, `same_time` 400, `no_progress` 5,000),
 /// each of the roots 1 to 500 ends done, and none fails.
 const EXTENT: Shape = Shape {
@@ -1263,7 +1271,8 @@ struct Checker {
     /// the kept-slot plant left unretired.
     leaked: Option<u8>,
     /// The plant did what a rule forbids: an owner the contract does not
-    /// name completed a GET of key 0, a completed GET's bytes were swapped
+    /// name completed a GET of key 0, decided a publication of it or
+    /// acknowledged an INVALIDATE of it, a completed GET's bytes were swapped
     /// for a version below its floor or had a byte changed, a healed probe
     /// judged the resources of the owner in [`Self::leaked`], a bound
     /// object's byte changed, a key's ended version counter refused an
@@ -1349,6 +1358,11 @@ pub(crate) fn coverage_event(topology: Topology, reached: &Reached) -> Event {
     }
 }
 
+/// The rule a run breaks where an owner the routing contract does not name
+/// for a key decides an operation of that key: a complete GET it served, a
+/// publication, or an INVALIDATE it acknowledged.
+const ROUTING: &str = "a key was served from an owner its routing contract does not name";
+
 /// The rule an owner breaks by reporting a version an invalidation removed
 /// from its index as not published.
 const REMOVED_UNPUBLISHED: &str =
@@ -1367,6 +1381,19 @@ const COVERED_REBOUND: &str = "an owner binds a version an acknowledged invalida
 impl Checker {
     fn route(&self, key: u8) -> u8 {
         key % self.owners
+    }
+
+    /// Whether `owner`, the endpoint whose reply decided a publication or
+    /// an acknowledgment of `key`, is the owner the routing contract names
+    /// for the key. Another owner's decision is the routing rule's
+    /// violation, recorded here, where the decision is collected: it moves
+    /// no floor and earns no count.
+    fn routed(&self, key: u8, owner: u8) -> bool {
+        let routed = owner == self.route(key);
+        if !routed {
+            self.violation(rule!(ROUTING));
+        }
+        routed
     }
 
     /// The version the next upload of `key` takes, or `None` once the key's
@@ -1516,7 +1543,10 @@ impl Checker {
     }
 
     /// `owner` acknowledged an INVALIDATE of `key` over every version up
-    /// to `newest`: it removed the key's object when it first held the
+    /// to `newest`. Where `owner` is not the owner the routing contract
+    /// names for `key`, the acknowledgment is the routing rule's violation
+    /// and changes nothing more; `false` then. The contract's owner
+    /// removed the key's object when it first held the
     /// request's entry, and its coverage refuses a later fill of those
     /// versions, so a GET issued from now on may return none of them and
     /// that owner's index may bind none. Each upload of the key to
@@ -1528,7 +1558,10 @@ impl Checker {
     /// admitted before the INVALIDATE that publishes after it is one of
     /// them. A binding that comes and goes between those points is not
     /// observed.
-    fn acknowledged(&mut self, key: u8, newest: u32, owner: u8) {
+    fn acknowledged(&mut self, key: u8, newest: u32, owner: u8) -> bool {
+        if !self.routed(key, owner) {
+            return false;
+        }
         let state = &mut self.keys[usize::from(key)];
         for (_, upload) in state.uploads.range_mut(..=newest) {
             upload.covered |= upload.owner == owner;
@@ -1544,6 +1577,7 @@ impl Checker {
             }
         }
         self.reached.invalidated += 1;
+        true
     }
 
     /// An invalidation completed and reported no removal; `bound` is
@@ -1846,9 +1880,7 @@ impl Checker {
             return None;
         }
         if upload.owner != self.route(key) || upload.owner != owner {
-            self.violation(rule!(
-                "a key was served from an owner its routing contract does not name"
-            ));
+            self.violation(rule!(ROUTING));
             return None;
         }
         if version < floor {
@@ -2074,7 +2106,8 @@ struct Part<'s, 'm> {
     /// The invalidates client 0's driver accepted whose terminal is yet to
     /// be collected, oldest first. Each leaves the list when its terminal
     /// is collected, acknowledged or not; [`Part::take_acknowledgments`]
-    /// names the endings.
+    /// names the endings. A healthy phase holds its probes while the list
+    /// holds one.
     invalidating: Vec<Invalidating>,
     /// Under the unremoved plant, the key and newest version of each
     /// invalidate client 0's driver ended acknowledged, in the order their
@@ -2153,8 +2186,9 @@ trait Cell {
     fn active(&self, client: usize) -> bool;
     fn pending(&self, client: usize) -> usize;
     fn uploading(&self) -> bool;
-    /// No GET or upload is outstanding, and the owner holds no active or
-    /// draining request: a healthy phase probes a quiesced owner.
+    /// No GET or upload is outstanding, no invalidate a driver accepted
+    /// waits for the collection of its terminal, and the owner holds no
+    /// active or draining request: a healthy phase probes a quiesced owner.
     fn idle(&self) -> bool;
     /// Drops each collected operation whose engine request its driver has
     /// retired; whether none remains.
@@ -2369,7 +2403,10 @@ impl<'s, 'm> Part<'s, 'm> {
 
     /// Collects the terminal of each tracked invalidate that has one, and
     /// reports each acknowledged one to `checker` under the owner whose
-    /// INVALIDATED decided it, the endpoint its terminal names, and fails
+    /// INVALIDATED decided it, the endpoint its terminal names. An
+    /// acknowledgment by another owner than the routing contract names for
+    /// the key fails the routing rule there and ends the report. For the
+    /// contract's owner the call fails
     /// this partition's index when [`Checker::binding_rule`] refuses the
     /// version it binds the key to, as it does a version that invalidate
     /// named while the checker carries its upload; an index read that
@@ -2400,7 +2437,13 @@ impl<'s, 'm> Part<'s, 'm> {
             let owner = terminal
                 .endpoint
                 .map_or(self.cell, |endpoint| endpoint as u8);
-            checker.acknowledged(sent.key, sent.newest, owner);
+            // An owner the contract does not name for the key acknowledged:
+            // the routing rule fails here, and the acknowledgment raises no
+            // floor, covers nothing and is judged against no index.
+            if !checker.acknowledged(sent.key, sent.newest, owner) {
+                checker.acted |= plant == Plant::WrongOwner;
+                continue;
+            }
             // The owner removed the key's object before it acknowledged,
             // so its index binds none of the versions the INVALIDATE
             // named. The binding is judged as a stopped boundary judges
@@ -2612,9 +2655,12 @@ impl<'s, 'm> Part<'s, 'm> {
     /// Collects the terminal of the partition's upload and reports its
     /// outcome to `checker` under the owner whose reply decided it, the
     /// endpoint its terminal names, or this partition's owner where no
-    /// reply did. Under the armed leak plant the collection also plants
+    /// reply did. A publication that another owner than the routing
+    /// contract names for the key decided fails the routing rule here: it
+    /// raises no floor, earns no count and is judged against no index.
+    /// Under the armed leak plant the collection also plants
     /// the leak at client 0's engine of this owner.
-    fn collect_put(&mut self, now: u64, checker: &mut Checker) -> u64 {
+    fn collect_put(&mut self, now: u64, checker: &mut Checker, plant: Plant) -> u64 {
         let Some(put) = self.put.as_mut() else {
             return REFUSED;
         };
@@ -2633,7 +2679,11 @@ impl<'s, 'm> Part<'s, 'm> {
             self.leak = false;
             checker.leaked = Some(self.cell);
         }
+        let routed = outcome != UploadOutcome::Published || checker.routed(key, owner);
         match outcome {
+            UploadOutcome::Published if !routed => {
+                checker.acted |= plant == Plant::WrongOwner;
+            }
             UploadOutcome::Published => {
                 checker.published(key, version, probe);
                 checker.order.published(key, version, self.accepted_gets);
@@ -2845,7 +2895,7 @@ impl Cell for Part<'_, '_> {
                 (self.stand.control.driver_calls() - calls) as u64
             }
             READ => self.read(client, arg as usize, now, checker, plant),
-            OUTCOME => self.collect_put(now, checker),
+            OUTCOME => self.collect_put(now, checker, plant),
             code => unreachable!("cell event code {code}"),
         }
     }
@@ -3011,6 +3061,7 @@ impl Cell for Part<'_, '_> {
         let census = self.stand.owner.census();
         self.gets.iter().all(Vec::is_empty)
             && self.put.is_none()
+            && self.invalidating.is_empty()
             && census.active + census.draining == 0
     }
 
@@ -3693,7 +3744,9 @@ impl Cluster<'_> {
 
     /// Moves the phase on once its condition holds: a fault phase whose
     /// budget is spent heals, a sustained one once the outcomes of its GETs
-    /// and uploads were also collected, a healthy phase whose operations all decided
+    /// and uploads were also collected, a healthy phase whose GETs and
+    /// uploads all decided, whose tracked invalidates all have their
+    /// terminals collected, whose owners hold no request
     /// and whose links hold no device reference probes its first owner, a
     /// decided probe upload is read or retried, a decided probe read passes
     /// to the next owner once its owner's requests are retired and its

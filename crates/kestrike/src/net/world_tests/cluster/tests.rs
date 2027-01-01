@@ -432,7 +432,8 @@ fn swarm_roots_run_the_members_they_select_to_a_counted_pass() {
 /// to the next owner, and the first violation among its drawn roots is the
 /// routing rule's. The world holds key 0's operations at the owner that
 /// function names, so the rule fires there on the upload's recorded owner,
-/// which is not the contract's;
+/// which is not the contract's, where the first decision of that owner is
+/// collected: a publication, an acknowledged invalidate or a complete read;
 /// `a_read_another_owner_served_fails_the_routing_rule_by_its_deciding_endpoint`
 /// holds the rule's other half, the endpoint whose reply decided a read.
 #[test]
@@ -2972,13 +2973,26 @@ fn a_binding_of_a_version_reported_as_not_published_fails_the_boundary_check() {
                 );
             }
             // The bound version covered by its owner's acknowledged
-            // INVALIDATE fails the boundary; another owner's leaves it.
+            // INVALIDATE fails the boundary. Another owner's
+            // acknowledgment covers nothing of it: that acknowledgment is
+            // the routing rule's violation.
             let mut judged = self::checker(1, 1);
             judged.keys = checker.keys.clone();
-            judged.acknowledged(0, 0, 1);
-            cell.advance(now, &judged);
-            assert_eq!(judged.first.get(), None, "another owner's acknowledgment");
-            judged.acknowledged(0, 0, 0);
+            assert!(!judged.acknowledged(0, 0, 1));
+            assert_eq!(
+                (judged.first.get(), judged.keys[0].uploads[&0].covered),
+                (
+                    Some(super::Failure::Violation(
+                        Obligation::History,
+                        rule!("a key was served from an owner its routing contract does not name")
+                    )),
+                    false
+                ),
+                "another owner's acknowledgment"
+            );
+            let mut judged = self::checker(1, 1);
+            judged.keys = checker.keys.clone();
+            assert!(judged.acknowledged(0, 0, 0));
             cell.advance(now, &judged);
             assert_eq!(
                 judged.first.get(),
@@ -3120,8 +3134,9 @@ fn the_binding_rule_refuses_unpublished_removed_and_superseded_versions() {
 /// An INVALIDATE an owner acknowledged covers each upload of its key to
 /// that owner up to the version it names, published or still running, so
 /// the owner's index may bind none of them. An upload above that version,
-/// taken before or after the acknowledgment, stays bindable, and so does
-/// every upload after another owner's acknowledgment. A covered upload
+/// taken before or after the acknowledgment, stays bindable. Another
+/// owner's acknowledgment is the routing rule's violation: it covers no
+/// upload, raises no floor and earns no count. A covered upload
 /// that was running may end as not published with no failure.
 #[test]
 fn the_binding_rule_refuses_versions_an_acknowledged_invalidate_covers() {
@@ -3135,13 +3150,28 @@ fn the_binding_rule_refuses_versions_an_acknowledged_invalidate_covers() {
     let above = checker.next_version(1).unwrap();
     checker.invoked(1, 1, 2000);
     assert_eq!(checker.binding_rule(1, running, 1), None);
-    checker.acknowledged(1, running, 0);
+    let mut other = fresh();
+    other.keys = checker.keys.clone();
+    assert!(!other.acknowledged(1, running, 0));
     assert_eq!(
-        checker.binding_rule(1, running, 1),
-        None,
+        (
+            other.first.get(),
+            other.binding_rule(1, running, 1),
+            other.floor(1),
+            other.reached.invalidated,
+        ),
+        (
+            Some(super::Failure::Violation(
+                Obligation::History,
+                rule!("a key was served from an owner its routing contract does not name")
+            )),
+            None,
+            checker.floor(1),
+            0,
+        ),
         "another owner's acknowledgment"
     );
-    checker.acknowledged(1, running, 1);
+    assert!(checker.acknowledged(1, running, 1));
     for version in [first, running] {
         assert_eq!(
             checker.binding_rule(1, version, 1),
@@ -3228,9 +3258,9 @@ fn a_routed_incomplete_read_of_another_owners_upload_fails_the_history_check() {
 
 /// Every workload code a cluster candidate carries names its operation
 /// in the narrative's cluster world, beside the candidate's cell, client,
-/// argument, key and slot. Codes 5 and 6 are written by no run of this
-/// generator version, and a bundle recorded before it carries them: the
-/// narrative names them `prepare` and `supply`.
+/// argument, key and slot. Codes 5 and 6 are written by no run from
+/// generator version 5 on, and a bundle recorded before that version
+/// carries them: the narrative names them `prepare` and `supply`.
 #[test]
 fn every_cluster_candidate_names_its_operation() {
     use super::{
@@ -3371,7 +3401,7 @@ fn cluster_observations(profile: &str, root: u64) -> [u64; 11] {
 /// owner polls, service and coverage writes, a client poll's packed
 /// received and sent counts, and a collected upload outcome as its number.
 /// The outcomes of codes 5 and 6, the prepare and the supply of a bundle
-/// recorded before this generator version, read as a refusal at 0 and as
+/// recorded before generator version 5, read as a refusal at 0 and as
 /// their number above it.
 #[test]
 fn every_cluster_outcome_names_its_producers_meaning() {
@@ -3415,14 +3445,14 @@ fn every_profiles_minima_stay_pinned_to_its_generator() {
             (shape.name, values)
         })
         .collect();
-    assert_eq!(super::GENERATOR, 5, "a new generator pins its minima here");
+    assert_eq!(super::GENERATOR, 6, "a new generator pins its minima here");
     assert_eq!(
         minima, PINNED_MINIMA,
         "a changed minimum takes a new GENERATOR"
     );
 }
 /// Each cluster profile's published, hits, cross, faults, healthy and
-/// reused minima under `GENERATOR` 5.
+/// reused minima under `GENERATOR` 6.
 const PINNED_MINIMA: [(&str, [u64; 6]); 21] = [
     ("cluster-broad", [4, 1, 0, 1, 3, 0]),
     ("cluster-pressure", [10, 4, 1, 1, 2, 1]),
