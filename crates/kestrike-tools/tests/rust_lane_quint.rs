@@ -566,6 +566,11 @@ fn calls(lane: &Lane) -> String {
     lane.read("calls")
 }
 
+/// The calls so far of a lane that runs. [`calls`] refuses a file that grows under its read.
+fn called(lane: &Lane) -> String {
+    fs::read_to_string(lane.path("calls")).unwrap_or_default()
+}
+
 fn shown(step: &Run) -> String {
     format!("stdout:\n{}\nstderr:\n{}", step.stdout, step.stderr)
 }
@@ -829,7 +834,7 @@ fn a_quint_lane_compares_the_entry_behind_its_wait_for_another_lane() {
     let held = kept.held();
     held.lock().expect("the case holds the exclusive lock");
     let running = kept.lane.start(kept.command("quinttools"));
-    assert!(reached(|| calls(&kept.lane) == SHARED), "the lane asks");
+    assert!(reached(|| called(&kept.lane) == SHARED), "the lane asks");
     plant(&kept.entry.join("jdk"), "bin/java", true);
     held.unlock().expect("the other lane ends");
     let (status, stdout, stderr) = running.wait(LIMIT);
@@ -859,7 +864,7 @@ fn a_quint_lane_removes_no_entry_that_another_lane_holds() {
         held.lock_shared().expect("the case holds the shared lock");
         let running = kept.lane.start(kept.command("quinttools"));
         let asked = [SHARED, EXCLUSIVE].concat();
-        assert!(reached(|| calls(&kept.lane) == asked), "the lane asks");
+        assert!(reached(|| called(&kept.lane) == asked), "the lane asks");
         if other != "stays" {
             kept.install();
             held.unlock().expect("the other lane ends");
