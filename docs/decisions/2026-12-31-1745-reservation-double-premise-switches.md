@@ -4,9 +4,10 @@ The table of `crates/kestrike/src/storage/volume/gate_fixture.rs` holds
 two switches.
 
 - `exclusion`. While a case sets it, a medium command that a host double
-  submits from a pair the reservation excludes completes with Reservation
-  Conflict and moves no byte. A pair is excluded where a reservation of
-  type 2 stands and another pair holds it.
+  submits from a pair the reservation excludes, and that its device
+  accepts, completes with Reservation Conflict and moves no byte. A pair
+  is excluded where a reservation of type 2 stands and another pair holds
+  it.
 - `abort`. While a case sets it, a Preempt-and-Abort of another host's key
   that completes with success ends each medium command that a host double
   of a registration it removes submitted ahead of it and that its device
@@ -29,6 +30,17 @@ that the device takes:
 The double models both inputs and refuses neither. The device names the
 parts of a command already, and one mark on a command keeps it from the cut,
 so a model is as small as a refusal and leaves no case with a bound to know.
+
+Three things stand ahead of a rule:
+
+- A command that the double or its device refuses is no command of a rule. A
+  double that no gate value has opened refuses its reads and writes with
+  `NotVerified` in every state of the table.
+- The abort leaves a command that already carries a scripted fault to that
+  fault, so a write scripted to land under an error status lands. The
+  exclusion acts as the device accepts a command, ahead of any script.
+- On a device that a case set read-only, a write completes with that device's
+  failure status in the place of a rule's. It moves no byte either way.
 
 A host double takes its device idle, by an assertion that stands under both
 settings of each switch: an abort takes every command on a double's device for
