@@ -3480,8 +3480,9 @@ impl<K: Kernel> Binder<K> {
 
     /// `restore_checked` guards the VFIO group of each recorded device on
     /// `vfio-pci` and restores every recorded device while the caller holds
-    /// the device locks. For a record that holds an ENI, after verifying the
-    /// network namespace, it judges the
+    /// the device locks. For a recorded ENI that is still to be restored,
+    /// one that `left` does not name as departed or replaced at the call,
+    /// after verifying the network namespace, it judges the
     /// host's names files ([`names::check`]) and the spelling of each
     /// recorded route's word behind `tos` ([`respells_tos`]), ahead of the device
     /// checks, the guards and the first driver write: `Eni(Names)` and
@@ -3496,7 +3497,9 @@ impl<K: Kernel> Binder<K> {
     /// recorded ENI bound to its recorded driver must show a network device
     /// with the recorded MAC ([`Self::returned_netdev`]); otherwise the
     /// restore returns `Network` before it opens a guard or writes a driver
-    /// file. For a record that holds an ENI it reads
+    /// file. For a recorded ENI that is still to be restored behind those
+    /// device checks, which add a device they find departed or replaced to
+    /// `left`, it reads
     /// the version of the host's `ip` ([`Self::admit_ip`]) behind its checks
     /// of the recorded devices and its guards and ahead of the first
     /// restore: a host below the closed form's floor fails the `network`
