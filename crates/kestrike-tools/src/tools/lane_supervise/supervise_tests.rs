@@ -1315,13 +1315,16 @@ fn a_pause_interrupted_at_every_call_holds_neither_the_probe_nor_the_limit() {
 }
 
 /// `stalled` adds a hook that never returns, so the child stays ahead of its `execve` until a
-/// signal ends it and the start of the command does not return.
+/// signal ends it and the start of the command does not return. The hook arms an alarm of
+/// [`MEMBER_ENDS`] seconds ahead of its loop, which ends a child that the process that forked it
+/// left behind.
 fn stalled(command: &mut Command) {
     use std::os::unix::process::CommandExt;
-    // SAFETY: the hook runs in the forked child and calls `pause` alone, which is
+    // SAFETY: the hook runs in the forked child and calls `alarm` and `pause` alone, which are
     // async-signal-safe.
     unsafe {
         command.pre_exec(|| {
+            libc::alarm(MEMBER_ENDS);
             loop {
                 libc::pause();
             }
@@ -1337,7 +1340,8 @@ fn reported(mut report: &File) -> Option<u32> {
     whole.then(|| libc::pid_t::from_ne_bytes(id).unsigned_abs())
 }
 
-/// The member arms a 240-second alarm after forking.
+/// The member arms an alarm of this many seconds after forking, and the child of [`stalled`]
+/// ahead of its loop.
 const MEMBER_ENDS: libc::c_uint = 240;
 
 /// `membered` adds a hook in which the child forks a member of its process group. The member
@@ -1438,7 +1442,9 @@ type Cut = (
 /// `cut` runs a command under a launch bound of `launch` and records SIGTERM at `stop` where one
 /// is given. A child of the command reports its ID to the case and then stalls ahead of its
 /// `execve`. The child of a run is the one that reported, or the leader of the group the tool
-/// signalled where no report arrived, and a run with neither showed no child.
+/// signalled where no report arrived, and a run with neither showed no child. The read that finds
+/// the child's report pins the child where it stands unreaped, so a child that `cut` still holds
+/// at its end gets SIGKILL there, at a panic as well.
 ///
 /// The returned `Duration` measures the interval from the tool's first signal attempt to the
 /// clock reading `returned`, taken after `supervised` returns. A run with no signal attempt
@@ -1466,6 +1472,16 @@ fn cut(placed: Cutting) -> (Cut, Duration, Seen) {
     let (group, report, child) = (Cell::new(0), OnceCell::new(), Cell::new(None));
     let (at, sent) = (Cell::new(None), Cell::new(None));
     let (membership, member) = (OnceCell::new(), OnceCell::<Pinned>::new());
+    let pin = OnceCell::new();
+    let reporter = || {
+        if child.get().is_none() {
+            child.set(report.get().and_then(reported));
+            if let Some(id) = child.get().filter(|id| left(*id) != Some(Held::Gone)) {
+                assert!(pin.set(Pinned::unreaped(id)).is_ok(), "premise: one child");
+            }
+        }
+        child.get()
+    };
     let (reads, between, ran_at_the_kill) = (Cell::new(0), Cell::new(0), Cell::new(None));
     let (readings, passes) = (Cell::new(0), Cell::new(0));
     let held = |pid: u32| {
@@ -1493,9 +1509,7 @@ fn cut(placed: Cutting) -> (Cut, Duration, Seen) {
         (Kernel::REAL.signal)(to, signal)
     };
     let pause = |time: Duration| {
-        if child.get().is_none() {
-            child.set(report.get().and_then(reported));
-        }
+        reporter();
         if member.get().is_none()
             && let Some(id) = membership.get().and_then(reported)
         {
@@ -1581,7 +1595,7 @@ fn cut(placed: Cutting) -> (Cut, Duration, Seen) {
     let behind = signalled.duration_since(at.get().unwrap_or(began));
     let after = returned.duration_since(signalled);
     // A report that arrived behind the tool's last pause is read here.
-    let arrived = child.get().or_else(|| report.get().and_then(reported));
+    let arrived = reporter();
     let signalled_group = group.get().unsigned_abs();
     if let Some(id) = arrived.filter(|_| signalled_group != 0) {
         assert_eq!(signalled_group, id, "the group the tool signalled");
@@ -1754,6 +1768,125 @@ fn alone(name: &str) -> bool {
     let executable = Command::new(std::env::current_exe().expect("the test executable"));
     crate::restart::rerun(executable, module_path!(), name, ALONE);
     false
+}
+
+/// The variable under which the second row of
+/// [`a_spawn_in_another_thread_returns_while_a_child_stalls_ahead_of_its_exec`] starts the test
+/// executable again. The process that claims that start forks the row's stalled child.
+const APART: &str = "KESTRIKE_LANE_SUPERVISE_APART";
+
+/// The variable that names the second row's scratch directory to the process started under
+/// [`APART`]. The child that process forks carries it, and the row pins the child by it.
+const STALLED: &str = "KESTRIKE_LANE_SUPERVISE_STALLED";
+
+/// A child that stalls ahead of its `execve` keeps its copy of each descriptor that the process
+/// which forked it held at the fork, the close-on-exec ones among them. Each row opens a
+/// close-on-exec pipe, as a spawn opens the pipe that its child's `execve` closes, gets a child
+/// of [`stalled`], waits for the child's report of its ID, drops the pipe's write end and reads
+/// the pipe once.
+///
+/// In the first row the case's own process forks the child, and the read finds a writer, the
+/// child's copy: a spawn that another thread had under way at that fork would stay out until the
+/// child ends. In the second row the child's parent is a process that the case starts through an
+/// `execve`, as [`alone`] starts each case whose child stalls, and that process passes the
+/// child's report on in a file. It holds no copy of the pipe, so the read meets the pipe's end,
+/// and a spawn of another thread returns. The row pins the child by its reported ID and the
+/// token in its environment ahead of both and reads behind both that the child has not ended.
+///
+/// No row waits a time out: each look follows the child's report, and each wait ends at [`HANG`].
+/// Each row sends its child SIGKILL ahead of its assertions, and the drop of the pin sends it
+/// where a row panics.
+#[test]
+fn a_spawn_in_another_thread_returns_while_a_child_stalls_ahead_of_its_exec() {
+    use crate::process_support::Pinned;
+    const NAME: &str = "a_spawn_in_another_thread_returns_while_a_child_stalls_ahead_of_its_exec";
+    let within_hang = |holds: &dyn Fn() -> bool| {
+        let began = Instant::now();
+        while !holds() && began.elapsed() < HANG {
+            thread::sleep(Duration::from_millis(1));
+        }
+        holds()
+    };
+    // The start of a stalled child stays out while the child lives, so a thread of its own
+    // makes it.
+    let stall = || {
+        let mut command = Command::new("sh");
+        let report = reporting(&mut command).expect("the pipe of the child's report opens");
+        stalled(&mut command);
+        let start = thread::spawn(move || command.spawn());
+        let id = Cell::new(None);
+        within_hang(&|| {
+            id.set(id.get().or_else(|| reported(&report)));
+            id.get().is_some()
+        });
+        let id = id.get().expect("the stalled child reports its ID");
+        (id, Pinned::unreaped(id), start)
+    };
+    let end = |pin: Pinned, start: thread::JoinHandle<io::Result<Child>>| {
+        drop(pin);
+        let started = start.join().expect("the starting thread returns");
+        let mut child = started.expect("the start returns once the child has ended");
+        child.wait().expect("the child is reaped");
+    };
+    if crate::restart::started_again(APART).is_some() {
+        let row = std::env::var_os(STALLED).expect("premise: the row names its directory");
+        let row = Path::new(&row);
+        let (id, pin, start) = stall();
+        std::fs::write(row.join("reporting"), id.to_string()).expect("the ID is written");
+        std::fs::rename(row.join("reporting"), row.join("reported")).expect("the ID is passed on");
+        let done = within_hang(&|| row.join("done").exists());
+        end(pin, start);
+        assert!(done, "the row did not let the child go");
+        return;
+    }
+    if !alone(NAME) {
+        return;
+    }
+    let read = |mark: &File| Mark::of(&(Kernel::REAL.mark)(mark));
+
+    let (mark, kept) = piped().expect("premise: a pipe");
+    let (_, pin, start) = stall();
+    drop(kept);
+    let looked = (read(&mark), pin.ended());
+    end(pin, start);
+    assert_eq!(
+        looked,
+        (Mark::Held, false),
+        "the pipe's read and whether the child had ended, for a child of the case's own process"
+    );
+
+    let scratch = Scratch::new("lane-supervise");
+    let (mark, kept) = piped().expect("premise: a pipe");
+    let mut apart = Command::new(std::env::current_exe().expect("the test executable"));
+    apart.env(STALLED, &scratch.0);
+    let apart = thread::spawn(move || crate::restart::rerun(apart, module_path!(), NAME, APART));
+    let told = scratch.0.join("reported");
+    within_hang(&|| told.exists() || apart.is_finished());
+    let id = std::fs::read_to_string(&told).ok();
+    let id = id.and_then(|id| id.parse::<libc::pid_t>().ok());
+    let id = id.expect("the stalled child reports its ID");
+    let pin = Pinned::carrying(id, STALLED, scratch.0.as_os_str());
+    let pin = pin.expect("premise: the reported ID names this row's child");
+    drop(kept);
+    let read = read(&mark);
+    let spawn = thread::spawn(|| Command::new("sh").args(["-c", "exit 0"]).status());
+    let returned = within_hang(&|| spawn.is_finished());
+    let ended = pin.ended();
+    drop(pin);
+    File::create_new(scratch.0.join("done")).expect("the row lets the child go");
+    let passed = apart.join().is_ok();
+    assert_eq!(
+        (read, returned, ended),
+        (Mark::Ended, true, false),
+        "the pipe's read, whether the spawn returned and whether the child had ended, for a \
+         child of a process started through an `execve`"
+    );
+    let status = spawn.join().expect("the spawning thread returns");
+    assert!(
+        matches!(&status, Ok(status) if status.success()),
+        "the spawned program exits 0: {status:?}"
+    );
+    assert!(passed, "the process that forked the child failed its case");
 }
 
 /// How a run of [`overtaken`] cuts the launch.
