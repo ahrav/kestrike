@@ -1230,12 +1230,75 @@ fn seen<T>(mark: impl Fn() -> bool + Sync, end: Instant, command: impl FnOnce() 
     })
 }
 
+/// `Reaped` ends and reaps, where it is dropped, each child that the calling thread has left:
+/// behind the case's last line, behind an attempt that `bounded` runs again, and behind an
+/// assertion that fails. A case arms it ahead of a command that may leave a child, or of a
+/// child it starts itself. The kernel says which processes are children of this thread, so no
+/// file that a child writes is read: each process of `/proc` is asked for through `waitid`
+/// with `__WNOTHREAD`, which answers for a child of the calling thread alone. A child that
+/// leads a process group takes its group with it.
+struct Reaped;
+
+impl Drop for Reaped {
+    fn drop(&mut self) {
+        use crate::process::{Held, answered};
+        let ids = fs::read_dir("/proc").into_iter().flatten().flatten();
+        let ids = ids.filter_map(|entry| entry.file_name().to_str()?.parse::<libc::pid_t>().ok());
+        for id in ids.filter(|id| *id > 1) {
+            let own = answered(
+                libc::P_PID,
+                id.cast_unsigned(),
+                libc::WNOHANG | libc::__WNOTHREAD,
+            );
+            if matches!(own, Ok(Held::Running | Held::Ended(_))) {
+                let mut status = 0;
+                // SAFETY: `waitid` answered for `id` as a child of this thread that nobody has
+                // reaped, so `id` and the group `-id` name that child and no other process until
+                // the `waitpid` below reaps it. `status` is writable storage for the `c_int`
+                // that `waitpid` writes.
+                unsafe {
+                    libc::kill(-id, libc::SIGKILL);
+                    libc::kill(id, libc::SIGKILL);
+                    libc::waitpid(id, &mut status, libc::__WNOTHREAD);
+                }
+            }
+        }
+    }
+}
+
+/// `Reaped` leaves the thread no child behind an unwind: neither a child that runs in a group
+/// of its own nor one that ended and stands unreaped.
+#[test]
+fn a_thread_s_children_are_ended_and_reaped_behind_an_unwind() {
+    use crate::chaos_harness::tests::{childless, wait_gone};
+    use std::os::unix::process::CommandExt;
+    let unwound = std::panic::catch_unwind(|| {
+        let _reaped = Reaped;
+        let mut left = Vec::new();
+        let mut led = std::process::Command::new("sleep");
+        left.push(led.arg("600").process_group(0).spawn().expect("a child"));
+        let mut ended = std::process::Command::new("true");
+        left.push(ended.spawn().expect("a second child"));
+        assert!(
+            wait_gone(&left[1].id().to_string()),
+            "the second child ends"
+        );
+        assert!(!childless(), "two children stand");
+        std::panic::resume_unwind(Box::new(left[0].id()));
+    });
+    let led = unwound.expect_err("the unwind");
+    let led = led.downcast_ref::<u32>().expect("the child's id");
+    assert!(childless(), "no child is left behind the unwind");
+    assert!(wait_gone(&led.to_string()), "the child that ran is gone");
+}
+
 /// The wait by which the limit's case asks whether its thread has a child left: it answers for
 /// no child, for a child that runs and for one that ended and was not reaped.
 #[test]
 fn the_wait_for_no_child_tells_a_running_child_and_an_ended_one_that_nobody_reaped() {
     use crate::chaos_harness::tests::{childless, wait_gone};
     assert!(childless(), "a thread that started no child");
+    let _reaped = Reaped;
     let mut child = std::process::Command::new("sleep");
     let mut child = child.arg("600").spawn().expect("a child");
     assert!(!childless(), "a child that runs");

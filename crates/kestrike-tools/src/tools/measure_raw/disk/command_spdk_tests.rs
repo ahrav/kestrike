@@ -667,6 +667,7 @@ fn limited(cell: &Cell, line: &str, limit: u64, grace: Duration) -> (String, boo
 #[test]
 fn the_limit_ends_fio_by_one_sigint_and_the_drive_goes_back() {
     bounded(|limit| {
+        let _reaped = Reaped;
         let cell = seated("measure-raw-obeys");
         cell.write("spdk-behavior", OBEYING);
         let line = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
@@ -690,15 +691,19 @@ fn the_limit_ends_fio_by_one_sigint_and_the_drive_goes_back() {
 #[test]
 fn an_fio_that_overstays_is_left_running_on_its_bound_drive() {
     bounded(|limit| {
+        // The guard stands ahead of the command and of every assertion: the command leaves the
+        // fio that overstays to run, on purpose, and whatever ends this attempt ends that fio
+        // and its sleeper with it.
+        let _reaped = Reaped;
         let cell = seated("measure-raw-overstays");
         cell.write("spdk-behavior", DEAF);
         let line = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
         let (refusal, ready) = limited(&cell, &line, limit, BRIEF);
-        let deaf = Deaf::of(&cell);
         if !ready {
             return false;
         }
-        let id = deaf.as_ref().expect("fio's process").0;
+        let id = lines(&cell, "fio.pid").pop().expect("fio's process");
+        let id: i32 = id.parse().expect("fio's process");
         let state = crate::process::leader_left_within(
             id.cast_unsigned(),
             Duration::from_millis(200),
@@ -746,6 +751,7 @@ fn a_run_s_own_bound_and_a_signal_to_the_command_each_send_one_sigint() {
         );
         assert_eq!(allowed(&asked, end, &jobs), Ok(own));
         drop(command);
+        let _reaped = Reaped;
         cell.write("spdk-behavior", OBEYING);
         let interrupt = Interrupt::new();
         let drive = cell.at("drive0").display().to_string();
@@ -957,6 +963,7 @@ fn an_fio_whose_exit_does_not_show_the_drive_stopped_leaves_it_bound() {
                    sleep 1000 & echo > \"$dir/ready\"; resend; wait; wait\n";
     let filled = "head -c 1048577 /dev/zero >&2\n";
     let left_bound = |(behavior, cause, line): (&str, &str, &str), limit: u64, waits: bool| {
+        let _reaped = Reaped;
         let cell = seated("measure-raw-unstopped");
         cell.write("spdk-behavior", behavior);
         let asked = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
@@ -1020,6 +1027,7 @@ fn an_fio_that_a_signal_ends_leaves_its_drive_bound() {
     let within = "trap 'kill $!; kill -KILL $$' INT\n\
                   sleep 1000 & echo > \"$dir/ready\"; resend; wait; wait\n";
     let killed = |behavior: &str, cause: &str, limit: u64, waits: bool| {
+        let _reaped = Reaped;
         let cell = seated("measure-raw-killed");
         cell.write("spdk-behavior", behavior);
         let line = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
