@@ -582,6 +582,58 @@ fn a_second_check_of_the_pattern_s_own_tenure_fails_the_cycle_on_the_key_that_it
     }
     assert_eq!(unmissed.1, None, "no key was missed, and no record stands");
 }
+/// A record of the missed keys that does not read hides no miss that the rules count without it. Start 2
+/// stands behind a kill that owes each fill, and its open reads warm, so its standing check refills nothing
+/// and only the judgment meets the record, whose bytes are no record. Two reads prove the miss of an owed
+/// key: the check's own first read, and behind it the pass of start 2, whose reuse record names the key that
+/// the check then reads served. Each cycle fails with `check:missed-fill`, and its report names the record of
+/// the missed keys under `refused`. A check whose reads miss no key, over a start that holds no reuse record,
+/// is no result beside the same bytes. A judgment that refuses the cycle at the record, ahead of the count,
+/// prints no `RESULT` in the two rows that prove the loss.
+#[test]
+fn a_record_of_the_missed_keys_that_does_not_read_stands_beside_a_counted_miss() {
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let name = record_name("missed", 2);
+    let (whole, scanned, (passed, reused)) = behind_a_kill(&cycle, || {
+        let held = Book::open(dir, &exercise.header()).unwrap();
+        let (key, _) = filled(&held.expect("the cycle's ledger").0)[0];
+        state::publish(dir, &name, b"{}\n").unwrap();
+        let whole = check_with(exercise, None, 2);
+        let scanned = check_with(exercise, Some(key), 2);
+        let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+            missing(exercise, acts, opening, key)
+        };
+        let passed = reusing(exercise, own_euid(), connect, &mut clock_us);
+        (whole, scanned, (passed, check_with(exercise, None, 2)))
+    });
+    assert_eq!(passed, 0, "premise: the pass of start 2 ends whole");
+    let (exit, result, report) = whole;
+    let why = report["no_result"].as_str().unwrap_or_default();
+    assert_eq!(
+        (exit, &result, result_of(&report), why.contains(&name)),
+        (1, &Value::Null, &Value::Null, true),
+        "with no miss the record that does not read withholds the result: {report}"
+    );
+    for (row, noted, (exit, result, report)) in [("scan", 1, scanned), ("reuse", 0, reused)] {
+        let counts = ["missed_noted", "missed_failing"].map(|member| report[member].as_u64());
+        assert_eq!(
+            (exit, result["ok"].as_bool(), &result["reason_code"], counts),
+            (
+                0,
+                Some(false),
+                &json!("check:missed-fill"),
+                [Some(noted), Some(1)]
+            ),
+            "{row}: the miss of an owed fill fails the cycle beside the record that does not read: {report}"
+        );
+        let refused = report["refused"].as_str().unwrap_or_default();
+        assert!(
+            refused.contains(&name) && result_of(&report) == &result,
+            "{row}: the report holds the printed result and names the record: {report}"
+        );
+    }
+}
 /// The same tenure over a record that stands and does not read: a second check exits 1 with no `RESULT` and
 /// publishes the start's report with a null `result` and a reason that names the record. A check that reads
 /// the record only behind an interruption takes the text for no record and passes the cycle.

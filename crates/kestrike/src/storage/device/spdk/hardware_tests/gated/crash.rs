@@ -149,7 +149,8 @@
 //!   report states beside it, under `refused`, what else could not be read: a reuse record that does not read
 //!   or is refused, a coverage that no row backs, an instant that was not reached, an interrupted session
 //!   that left no record, an answer that counts fewer owed acts than its session holds rows ([`lowered`]), behind `late` the rules on the owner's record and the settle record, a settle record or an armed
-//!   record of the judged start that does not read, and on the
+//!   record of the judged start that does not read, a record of that start's checks that does not read
+//!   ([`Missed`]), and on the
 //!   carried road a later record that was not read. One rule, [`beside`], holds this on each road that
 //!   counts misses: [`ruled`], [`unserved`], [`changed`] and [`judged`]. The count shows a miss only where
 //!   the rules that place the rows it reads name nothing ([`misplaced`]), the two counts of missed fills
@@ -4588,8 +4589,9 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// A pass of `reuse` that left a reservation beside no reuse record at a start up to the judged one
 /// is read by [`cut_short`]: it withholds the result as a reuse record that does not read does, behind an
 /// interrupted start and behind none, and a failure that stands without it stands beside it. Behind an
-/// interruption a settle record of the start that the judged start stands behind, and an armed record of
-/// the judged start, that does not read withholds the result in the same way: it ends no history ahead of
+/// interruption a settle record of the start that the judged start stands behind, an armed record of
+/// the judged start, and the record of that start's checks, that does not read withholds the result in the
+/// same way: it ends no history ahead of
 /// the rules' count, so a miss that the rules counted stands beside it. A hit with other bytes that
 /// [`ruled`] finds in the judged start's own record stands beside each such refusal too, a listing of the
 /// reuse records that does not read among them: the record was read, and the hit needs no other one.
@@ -4827,15 +4829,20 @@ pub(super) fn judged(
             (None, Ok(reused)) => (reused, None),
             (None, Err(why)) => (None, Some(why)),
         };
+        // The keys that a standing check of the judged start missed, as they were read above, and none of them
+        // where their record does not read.
+        let (earlier, unkept) = match earlier.clone() {
+            Ok(keys) => (keys, None),
+            Err(why) => (BTreeMap::new(), Some(why)),
+        };
         // A pass that was cut withholds the result as a record that does not read does, and so do an armed
-        // record of the judged start and a settle record that do not read. Each of them is named: a second
-        // reason joins the first, and none hides another.
-        let reasons = [illegible, cut.clone(), unarmed.clone(), unsettled.clone()];
+        // record of the judged start, a settle record and the record of the missed keys that do not read.
+        // Each of them is named: a second reason joins the first, and none hides another.
+        let (cut, unarmed) = (cut.clone(), unarmed.clone());
+        let reasons = [illegible, cut, unarmed, unsettled.clone(), unkept];
         let reasons: Vec<String> = reasons.into_iter().flatten().collect();
         let illegible = (!reasons.is_empty()).then(|| reasons.join("; "));
         let first = |why: String| illegible.clone().unwrap_or(why);
-        // The keys that a standing check of the judged start missed, as they were read above.
-        let earlier = earlier.clone().map_err(first)?;
         let ledger = held.ledger().map_err(first)?;
         let unrowed = unplaced(dir, &pattern, ledger, &interrupted).map_err(first)?;
         let flight = in_flight(&pattern, ledger, &interrupted).map_err(first)?;
