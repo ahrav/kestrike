@@ -2201,6 +2201,8 @@ struct Ruling {
     control: super::super::device::sim::SimControl,
     registry: Control,
     bytes: Box<[u8; Self::LEN]>,
+    /// The range of `bytes`, the command's memory.
+    memory: DmaRange,
 }
 
 #[cfg(test)]
@@ -2208,22 +2210,29 @@ impl Ruling {
     const LEN: usize = 8192;
     const TOKEN: CommandToken = CommandToken::from_raw(1);
 
-    /// Submits the command and lets the rule act. Under the exclusion [`foreign`] holds as the command comes. Under
-    /// the abort, and with no rule on, [`own`] holds then, and [`foreign`]'s lineage preempt completes behind it.
+    /// Submits the command and lets the rule `on` act.
     fn over(on: Option<Rule>, sent: Sent) -> Self {
+        let mut ruling = Self::stands(on, sent);
+        (ruling.submits(sent.write)).expect("premise: the double's device accepts the command");
+        let held = ruling.control.held().len();
+        assert_eq!(
+            held, sent.parts as usize,
+            "premise: the parts at the device"
+        );
+        ruling.acts();
+        ruling
+    }
+
+    /// The double ahead of the command. Under the exclusion [`foreign`] holds as the command comes, and under the
+    /// abort, and with no rule on, [`own`] does.
+    fn stands(on: Option<Rule>, sent: Sent) -> Self {
         use super::super::volume_fixture::{BUFFER, device_with};
         let (disk, control) = device_with(7, BUFFER);
         control.set_part(Self::LEN as u32 / sent.parts);
         control.shared_media().borrow_mut()[..Self::LEN].fill(0x11);
         let (driver, registry) = reserving(disk);
-        let mut ruling = Self {
-            driver: driver.with_medium_open(),
-            control,
-            registry,
-            bytes: Box::new([0x22; Self::LEN]),
-        };
         let foreign_holds = on == Some(Rule::Exclusion);
-        let mut table = ruling.registry.borrow_mut();
+        let mut table = registry.borrow_mut();
         table.exclusion = on == Some(Rule::Exclusion);
         table.abort = on == Some(Rule::Abort);
         table.unrung = sent.unrung;
@@ -2236,27 +2245,35 @@ impl Ruling {
             })
             .to_vec();
         drop(table);
-        let memory = std::ptr::NonNull::from(&mut *ruling.bytes).cast();
-        let memory = DmaRange::new(memory, 0, Self::LEN as u32);
+        let mut bytes = Box::new([0x22; Self::LEN]);
+        let memory = std::ptr::NonNull::from(&mut *bytes).cast();
+        Self {
+            driver: driver.with_medium_open(),
+            control,
+            registry,
+            bytes,
+            memory: DmaRange::new(memory, 0, Self::LEN as u32),
+        }
+    }
+
+    fn submits(&mut self, write: bool) -> Result<(), SubmitRefusal> {
         let device = DeviceRange::new(0, Self::LEN as u32).unwrap();
         // SAFETY: `bytes` backs this command alone at a stable address, and no reference to it is live while the
         // device holds the command: a tick or a cut ends the command ahead of each read of `bytes`.
-        let accepted = unsafe {
-            match sent.write {
-                true => ruling.driver.submit_write(Self::TOKEN, device, memory),
-                false => ruling.driver.submit_read(Self::TOKEN, device, memory),
+        unsafe {
+            match write {
+                true => (self.driver).submit_write(Self::TOKEN, device, self.memory),
+                false => (self.driver).submit_read(Self::TOKEN, device, self.memory),
             }
-        };
-        accepted.expect("premise: the double's device accepts the command");
-        let held = ruling.control.held().len();
-        assert_eq!(
-            held, sent.parts as usize,
-            "premise: the parts at the device"
-        );
-        if !foreign_holds {
-            foreign_preempts(&ruling.registry, memory);
         }
-        ruling
+    }
+
+    /// [`foreign`]'s lineage preempt, which completes, where [`own`] holds. Where [`foreign`] does, the exclusion
+    /// acts at the submit.
+    fn acts(&self) {
+        if !self.registry.borrow().exclusion {
+            foreign_preempts(&self.registry, self.memory);
+        }
     }
 
     /// The completions of the command behind a tick of the device, its memory and its range of the medium where each
@@ -2344,6 +2361,42 @@ fn a_write_that_a_rule_ended_lands_nothing_at_a_power_cut_ahead_of_its_completio
         assert!(landed(None) > 0, "control: no rule, {sent:?}");
         for rule in [Rule::Exclusion, Rule::Abort] {
             assert_eq!(landed(Some(rule)), 0, "{rule:?}, {sent:?}");
+        }
+    }
+}
+
+/// A split write whose second part's submit unwinds leaves no part at the device, so a rule that acts between the
+/// unwind and the next tick has none to end: no byte lands at the tick or at a power cut in its place, and no
+/// completion comes. A device that keeps the first part keeps it past both rules, which learn of a command behind its
+/// submit's return.
+#[test]
+fn a_split_write_whose_submit_unwinds_leaves_no_part_that_runs_past_a_rule() {
+    use super::super::device::sim::Unwind;
+    let sent = Sent {
+        write: true,
+        parts: 2,
+        unrung: false,
+    };
+    for rule in [Rule::Abort, Rule::Exclusion] {
+        for cut in std::iter::once(None).chain((0..16).map(Some)) {
+            let mut ruling = Ruling::stands(Some(rule), sent);
+            ruling.control.unwind_after(1, Some(Unwind::Submit));
+            let submits = std::panic::AssertUnwindSafe(|| ruling.submits(sent.write));
+            let unwound = std::panic::catch_unwind(submits);
+            assert!(
+                unwound.is_err(),
+                "premise: the second part's submit unwinds"
+            );
+            ruling.acts();
+            let ended = match cut {
+                None => ruling.turn(),
+                Some(seed) => {
+                    ruling.control.cut(seed);
+                    Vec::new()
+                }
+            };
+            let left = (ended, ruling.medium());
+            assert_eq!(left, (Vec::new(), Some(0x11)), "{rule:?}, cut {cut:?}");
         }
     }
 }
