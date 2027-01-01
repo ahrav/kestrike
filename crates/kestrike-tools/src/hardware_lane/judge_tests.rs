@@ -2172,7 +2172,9 @@ fn revision_of(name: &str) -> &'static str {
 /// keeps the transcript of the same name. Laid in one directory, the three receipts of the killed
 /// set stand beside one pair of transcripts for the two owners, the first owner's, with both
 /// owners' recorded exit events in the log: the judge turns the second owner's claim of that pair
-/// back, where a judge that opens a pair for each receipt credits both owners by it.
+/// back. A judge that opens a pair for each receipt refuses the second owner as well, by the
+/// recount of the first owner's transcripts, so the case tells that judge by its reason and by
+/// no credit.
 #[test]
 fn a_whole_set_credits_with_the_files_of_each_run_beside_its_receipt() {
     let paired = ["@run:paired-owner", "@run:paired-client"];

@@ -306,6 +306,12 @@
 //! on every target, so this one holds the numbers again, and a case on Linux holds each to the
 //! host module's.
 //!
+//! Each receipt reads its log by itself, within the budget of a log, and the judgment keeps the
+//! events of that read for each receipt whose own files leave no defect. The joined text of a
+//! case's two transcripts is cut into all its lines at once. The reads open the two transcripts
+//! of a case, by [`TRANSCRIPTS`]; the pass reads a case's `listed` and `ignored` from the
+//! receipt's entry.
+//!
 //! Each recorded case claims its pair of transcripts once for a whole judgment, by the identity of
 //! the receipt's directory and the case's stem, and a second case or receipt that names the same
 //! pair has a defect: two receipts laid in one directory whose cases share a stem are not both
