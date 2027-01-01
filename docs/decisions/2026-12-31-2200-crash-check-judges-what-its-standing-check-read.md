@@ -81,7 +81,11 @@ apart, so where two name it the record is unread evidence, as the reuse record
 of such a tenure is. A key that both records name is one miss. A refill behind
 the miss lies past that count and makes no debt, and what a clean stop and the
 open behind it owe of earlier sessions stays with the standing check's own
-rules, which know what the open was to drop. Behind `late`, a recorded key that the start's `reuse`
+rules, which know what the open was to drop. The pattern's first act with no
+row, an invalidation that may have been applied, excuses such a key only where
+the key's last fill stands ahead of that act's place in the pattern: a fill
+that the tenure acknowledged behind that place, a refill among them, stands
+behind whatever the act removed, and its miss is a loss. Behind `late`, a recorded key that the start's `reuse`
 credits is charged as a refill that was lost only where its miss was read
 behind the pass, which the count of rows tells: a miss that a check read ahead
 of the pass is the one that the pass refilled. A count that the ledger cannot

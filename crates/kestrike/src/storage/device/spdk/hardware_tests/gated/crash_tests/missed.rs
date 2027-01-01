@@ -1150,3 +1150,74 @@ fn a_miss_right_behind_an_acknowledged_refill_fails_the_cycle_behind_a_clean_sto
         "behind the kill the miss behind the acknowledged refill is counted beside the first one"
     );
 }
+/// An act in flight excuses no fill that was acknowledged behind it. Start 1 sends the pattern's first fills
+/// and is killed ahead of the first invalidation, which has no row and may have been applied; start 2 stops
+/// clean, and start 3 stands behind no interrupted start, with records that read as a cold open under a
+/// replaced volume in the arm `control`. Its first check misses that invalidation's key, refills it, and
+/// ends behind its standing check. Its second check misses the key again and records it at a count of rows
+/// that holds start 3's own refill: the key's last fill ahead of that miss is the tenure's own, and its row
+/// stands behind the place of the act in flight, so the act removed nothing of it. The cycle fails with
+/// `check:missed-fill` on the one recorded key. One whole check of the same start, whose miss stands behind
+/// the fill of start 1 alone, passes. A judgment that excuses a recorded key by the key of the act in flight
+/// alone passes the second check as well.
+#[test]
+fn an_act_in_flight_excuses_no_recorded_miss_of_a_fill_that_the_tenure_acknowledged_behind_it() {
+    let replaced = |exercise: &Exercise| Exercise {
+        event: Event::Replace,
+        arm: Arm::Control,
+        ..exercise.clone()
+    };
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let ((), (ended, rows, retried)) = behind_a_halt(
+        &cycle,
+        |_, _, _| (),
+        |rows, _, gone| {
+            cold(exercise, 3);
+            let judged = replaced(exercise);
+            STOOD.set(Some(Box::new(|| {
+                resume_unwind(Box::new("the check ends behind its standing check"))
+            })));
+            let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                missing(exercise, acts, opening, gone.key)
+            };
+            let ended = catch_unwind(AssertUnwindSafe(|| checked_over(&judged, connect)));
+            let held = Book::open(dir, &exercise.header()).unwrap();
+            let appended = held.expect("the cycle's ledger").0.lines.len() - rows;
+            let ended = (ended.is_err(), standing_under(dir, 3), appended);
+            (ended, rows, check_with(&judged, Some(gone.key), 3))
+        },
+    );
+    assert_eq!(
+        ended,
+        (true, None, 1),
+        "premise: the first check refilled the key behind the {rows} rows of start 1, ended ahead of its \
+         judgment and published nothing"
+    );
+    let (exit, result, report) = retried;
+    assert_eq!(
+        (
+            exit,
+            &result["reason_code"],
+            report["missed_carried"].as_u64()
+        ),
+        (0, &json!("check:missed-fill"), Some(1)),
+        "the second check records the miss of the key that start 3 itself refilled behind the act in \
+         flight: {report}"
+    );
+    let cycle = Cycle::new();
+    let exercise = &cycle.exercise;
+    let ((), (exit, result, report)) = behind_a_halt(
+        &cycle,
+        |_, _, _| (),
+        |_, _, gone| {
+            cold(exercise, 3);
+            check_with(&replaced(exercise), Some(gone.key), 3)
+        },
+    );
+    assert_eq!(
+        (exit, result["ok"].as_bool(), report.get("missed_carried")),
+        (0, Some(true), None),
+        "one whole check of start 3, whose miss stands behind the fill of start 1 alone: {report}"
+    );
+}

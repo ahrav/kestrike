@@ -4149,8 +4149,10 @@ fn unserved_alone(
 /// past that count and makes no debt. A fill of an earlier session makes none here either: what a clean stop
 /// and the open behind it owe of earlier sessions stays with the standing check's own rules, which know what
 /// the open was to drop. The pattern's first act with no row in the cut ledger, where it is an invalidation,
-/// is taken as one that may have been applied, and excuses the miss of its key. A record that names no key
-/// asks no read.
+/// is taken as one that may have been applied, and excuses the miss of its key where the key's last fill
+/// stands ahead of that act's place in the pattern: a fill that the owner acknowledged behind that place, a
+/// refill among them, stands behind whatever the act removed, and its miss is a loss. A record that names no
+/// key asks no read.
 ///
 /// # Errors
 ///
@@ -4172,9 +4174,15 @@ fn recorded_alone(
         let mut read = ledger.clone();
         read.lines
             .truncate(usize::try_from(*rows).unwrap_or(usize::MAX));
-        let last = read.lines.iter().rev().find(|line| line.key == *key);
-        let own = last.is_some_and(|line| line.op == Op::Fill && line.session == session);
-        let excused = in_flight(pattern, &read, &[])?.is_some_and(|(_, flown)| flown == *key);
+        let last = read.lines.iter().rposition(|line| line.key == *key);
+        let own = last.is_some_and(|at| {
+            let line = &read.lines[at];
+            line.op == Op::Fill && line.session == session
+        });
+        // The act in flight stands at its place in the pattern, and a fill whose row stands at or behind that
+        // place was acknowledged behind whatever the act removed.
+        let flight = in_flight(pattern, &read, &[])?.zip(last);
+        let excused = flight.is_some_and(|((place, flown), at)| flown == *key && at < place);
         if own && !excused {
             failing.insert(*key);
         }

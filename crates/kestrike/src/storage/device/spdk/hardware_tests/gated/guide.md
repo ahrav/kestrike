@@ -2526,7 +2526,8 @@ What a verdict of `check` rests on, beside the rules above:
   one that read the miss among them, where the key's last fill ahead of the miss was one of that start's own
   session, which one accepted open of the cycle alone names. Where two name it, the record does not show whose
   fill was lost: unless a failure stands without it the cycle is no result, and the words name the record,
-  the first such key and the session.
+  the first such key and the session. The act in flight excuses such a key only where that fill stands ahead
+  of the act's place in the pattern: a fill that the tenure acknowledged behind that place is owed.
 - **A miss right behind an acknowledged refill.** The cell's check reads a key again behind the refill of it
   that the owner acknowledged. Where that read misses, the owner of the judged start took a fill in its own
   tenure and did not serve it: the cycle fails with `check:missed-fill` and the key is counted under
