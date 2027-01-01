@@ -626,7 +626,15 @@
 //! `--arm` names the owner change the checked run went through, `control`,
 //! `restart` or `takeover`; a check that names no arm is a control's, and
 //! an arm of another name exits 2. The arm is held to the status's
-//! `session`, the owners of the start's last two puts. Under `control` two
+//! `session`, the owners of the start's last two puts. The check reads an
+//! owner only as a start states one. Its endpoint is an index that a
+//! driver can hold, below 65535, or `-`. Its session is `-` for the nonce
+//! and the tenure together or, beside an endpoint alone, the session an
+//! owner announced: a nonce that is not zero, a generation of 1 to
+//! 4294967295 and an even epoch of 2 to 4294967292. A `session` that
+//! states any other owner holds under no arm, as one of another form
+//! does not, and its code is `check:session`: no start wrote it. Under
+//! `control` two
 //! endpoints that were both read and differ fail the check, whatever was
 //! read of their sessions, and so do two owners read whole that differ in
 //! owner boot nonce or
