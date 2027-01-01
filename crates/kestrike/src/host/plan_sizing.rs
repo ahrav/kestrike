@@ -91,7 +91,8 @@ impl Sizing {
     }
 
     /// The figures of a start over a volume whose record holds the layout `recorded` ([`Plan::recorded`]), or of a
-    /// start over a new volume where it is `None` ([`Plan::starting`]).
+    /// first start over a new volume where it is `None` ([`Plan::starting`]). `kind` is an entry of the volume's kind,
+    /// `None` for `ebs`.
     pub fn over(
         volume_bytes: u64,
         keys_max: u64,
@@ -107,12 +108,9 @@ impl Sizing {
             volume_bytes_per_sec,
             ..configured(volume_bytes, keys_max, object_bytes, engine_bytes).map_err(unkeyed)?
         };
-        // A start over a volume that stands has mapped its device, on `ebs` as on the other kinds.
-        let standing = NvmeBinding::of_kind(AttachShape::UNMAPPED.name());
-        let mapped = match recorded {
-            Some(_) => kind.or(standing.as_ref()),
-            None => kind.filter(|entry| entry.kind != AttachShape::UNMAPPED),
-        };
+        // A start has mapped its device when it plans, on `ebs` as on the other kinds.
+        let ebs = NvmeBinding::of_kind(AttachShape::UNMAPPED.name());
+        let mapped = kind.or(ebs.as_ref());
         let plan = match recorded {
             Some(recorded) => Plan::recorded(&config, CpuSet::empty(), mapped, recorded)?,
             None => Plan::starting(&config, CpuSet::empty(), mapped)?,
