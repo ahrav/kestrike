@@ -14,8 +14,7 @@ use super::DISPATCH;
 use super::run::{PortClaim, at, claim_port, clean_apalache, free_port, mkdir, plain, write_new};
 use crate::fixtures::args::{Options, Parsed, parse};
 use crate::fixtures::quint::{Failure, run as ran};
-use crate::json::Value;
-use crate::judge_quint::{REGISTRY, read_json};
+use crate::judge_quint::declared_version;
 use crate::process;
 use crate::stream::emit;
 
@@ -86,12 +85,18 @@ fn compare(top: &Path, options: &Options, mut differs: impl FnMut(String)) -> Re
     let output = fs::canonicalize(output).map_err(|error| at(output, error))?;
     let home = std::env::var_os("QUINT_HOME").ok_or("QUINT_HOME is unset")?;
     let home = Path::new(&home);
-    // `quint` and `jar` start in each text's directory, and Quint reads the variable itself.
+    // `quint` and `jar` start in each text's directory, and Quint reads the variable itself. A name with no
+    // `/` is looked for on `PATH`.
     if home.is_relative() {
         return Err("QUINT_HOME is no absolute path".into());
     }
+    let quint = &options.quint;
+    if quint.as_encoded_bytes().contains(&b'/') && Path::new(quint).is_relative() {
+        return Err("--quint is a relative path".into());
+    }
+    let version = declared_version(top, "apalache").map_err(|error| error.to_string())?;
     let jar = home
-        .join(format!("apalache-dist-{}", declared_apalache(top)?))
+        .join(format!("apalache-dist-{version}"))
         .join("apalache/lib/apalache.jar");
     let source = top.join("quint");
     for text in &TEXTS {
@@ -229,18 +234,4 @@ fn differing(held: &[u8], made: &[u8]) -> Option<usize> {
         .take_while(|(held, made)| held == made)
         .count();
     (held != made).then(|| 1 + made[..same].iter().filter(|&&byte| byte == b'\n').count())
-}
-
-fn declared_apalache(top: &Path) -> Result<String, String> {
-    let registry = read_json(top, Path::new(REGISTRY))
-        .map_err(|error| error.to_string())?
-        .0;
-    match registry.get("apalache") {
-        Some(Value::Object(apalache)) => match apalache.get("version") {
-            Some(Value::String(version)) => version.to_str().map(str::to_owned),
-            _ => None,
-        },
-        _ => None,
-    }
-    .ok_or_else(|| format!("{REGISTRY} declares no version of apalache as a string"))
 }

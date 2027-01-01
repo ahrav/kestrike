@@ -393,8 +393,8 @@ const HANDOFF_RUNS: &[(&str, Recipe, &str)] = &[
 #[rustfmt::skip]
 const UNSEALED: &[&str] = &[FILL_X, "seal", COMPLETE, "certify", "stopFills", "publish", EVICT_X, "stopMutations"];
 const SEALS_OPEN: (&str, &str) = (
-    "    val sealed = open.length() == 0\n",
-    "    val sealed = true\n",
+    "    val sealed = open.length() == 0",
+    "    val sealed = true",
 );
 const STANDING: &str = r#"phase == "fillsStopped" and named and cut >= start and passCut < 0"#;
 const ANY_CHECKPOINT: (&str, &str) = (

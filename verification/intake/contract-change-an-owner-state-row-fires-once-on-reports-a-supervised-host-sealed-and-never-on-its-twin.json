@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-an-owner-state-row-fires-once-on-reports-a-supervised-host-sealed-and-never-on-its-twin",
+  "kind": "contract-change",
+  "changed": "Two clauses of the invariant of an-owner-state-row-fires-once-on-reports-a-supervised-host-sealed-and-never-on-its-twin in verification/obligations.json, and one clause of its transition; no production line changes. First, the invariant's clause on the last report of the positive of fresh-refused gains strength with the case. It said that the last report read carries the third refusal's count, and says that both reports that the script read behind the third end in the record carry it. The case asserts that over the last two reports of its run, so a shell that takes the third refusal's status too late for the first of those two reports, whose run of counts reads 1, 2, 2, 3, fails the case where it passed. Second, the clause on the script's early stop said that the script stops at a report behind the first refusal that carries no entry. The stop is at each report from which the case reads no count of a refusal, behind the first report from which it reads one: one that carries no entry, one that carries several, one whose entry is no refusal and one whose refusal says no count of attempts; the clause now says that the report does not carry one entry alone, a refusal's with a count of attempts, and stands behind the first report that does. The transition said that the script reads each change of the report file's bytes. The script reads the changes that its looks at the file find, and a seal that the next one replaced between two looks reaches no reader, which the transition now says.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "an-owner-state-row-fires-once-on-reports-a-supervised-host-sealed-and-never-on-its-twin",
+    "reason": "The record's invariant states the added hold in the first clause this row names: both reports that the script of the positive of fresh-refused read behind the third end in the record carry the third refusal's count, which bind::supervise::tests::a_fresh_refusal_at_every_start_fires_fresh_refused_once_on_the_reports_its_supervised_host_sealed asserts. The second clause and the transition say what the case's script does and add no property."
+  }
+}

@@ -148,6 +148,31 @@ fn the_unit_bounds_a_core_at_one_byte() {
     }
 }
 
+/// The unit is of `Type=exec`: the service manager then reads it active only behind the main process's `execve`
+/// of the program (`systemd.service(5)`), which the word `running-file` rests on for the file it names. The
+/// type stands in the `[Service]` section, once. Two other texts are refused: the unit's lines with `Type=exec`
+/// moved under `[Install]`, which leave the service with the manager's default type, and the unit's lines with
+/// `Type=simple` behind `Type=exec`, which state two types. A reading that matched `Type=exec` anywhere in the
+/// file would pass both, and one that took a section's first value would pass the second.
+#[test]
+fn the_unit_s_service_section_states_the_type_exec_once() {
+    assert_eq!(setting(UNIT, "Type"), Ok("exec"));
+    let (line, section) = ("\nType=exec\n", "[Install]\n");
+    for text in [line, section] {
+        assert_eq!(UNIT.matches(text).count(), 1, "{text:?}");
+    }
+    let moved = (UNIT.replace(line, "\n")).replace(section, "[Install]\nType=exec\n");
+    assert_eq!(
+        setting(&moved, "Type"),
+        Err("the unit's [Service] section holds no Type".to_owned())
+    );
+    let twice = UNIT.replace(line, "\nType=exec\nType=simple\n");
+    assert_eq!(
+        setting(&twice, "Type"),
+        Err("the unit holds Type twice".to_owned())
+    );
+}
+
 #[test]
 fn check_and_install_take_their_optional_words_in_any_order_and_each_at_most_once() {
     let digest = "ab".repeat(32);
