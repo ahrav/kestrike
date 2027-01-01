@@ -596,9 +596,9 @@ pub use aside::{ESCALATE, Unmoved, move_kept};
 pub(crate) use aside::{kept_record, kept_stage};
 pub use authority::FreshRecords;
 pub(crate) use authority::{
-    ASSIGNMENT_NAME, AUTHORITY_NAME, AttachAuthority, HOST_KEY_NAME, REFUSAL_PREFIX,
-    STATE_DIRECTORY_RULE, UNCONFIRMED_PREFIX, held_authority_directory, named_volatile,
-    state_file_cause,
+    ASSIGNMENT_NAME, AUTHORITY_NAME, AttachAuthority, HOST_KEY_NAME, OWNER_LOG_NAME,
+    REFUSAL_PREFIX, STATE_DIRECTORY_RULE, UNCONFIRMED_PREFIX, held_authority_directory,
+    named_volatile, owner_log_entry, state_file_cause,
 };
 #[cfg(test)]
 pub(crate) use authority::{authority_directory, private_read};

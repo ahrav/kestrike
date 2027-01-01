@@ -626,7 +626,7 @@ const UNSEEDED: &str = "owner store: the state directory holds no watermark log,
 /// seeds or opens through the door with no `reset` ahead of it, and returns the log's bytes: the library's
 /// own first record of a log, which no word of the binary wrote.
 fn first_log(state: &Path) -> Vec<u8> {
-    let log = state.join("watermark");
+    let log = state.join("owner-watermark");
     let recorded = FileLog::new(log.clone()).and_then(|mut log| log.seed());
     recorded.expect("the watermark log's first record");
     read_own(&log).expect("the fixture's own log")
@@ -786,7 +786,10 @@ fn the_lab_store_session_refuses_each_unserved_mapping_ahead_of_the_log_and_open
         };
         let table = Tabled::default();
         let store = || Dynamo(table.clone());
-        let (log, staged) = (state.join("watermark"), state.join("watermark.tmp"));
+        let (log, staged) = (
+            state.join("owner-watermark"),
+            state.join("owner-watermark.tmp"),
+        );
         std::fs::write(&staged, b"").expect("the log's staging entry");
         let seed = (seed_layout(), 1024);
         let unseeded = lab_store(&mut lock, &nvme, store(), 0).map(drop);
@@ -2116,7 +2119,7 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
             .map(|path| std::fs::read(path).expect("an identity"))
     };
     let kept = bytes();
-    let (first, log) = (first_log(&state), state.join("watermark"));
+    let (first, log) = (first_log(&state), state.join("owner-watermark"));
     let mut lock = OwnerLock::acquire(&state).expect("the owner lock");
     let (nvme, table) = (mapping(DeviceKind::Ebs, 0x8061), tabled(&state));
     let seed = (seed_layout(), 1024);
@@ -2237,7 +2240,7 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
     let config = path.to_str().expect("a path of text");
     let (table, log, local) = (
         tabled(&state),
-        state.join("watermark"),
+        state.join("owner-watermark"),
         state.join("authority"),
     );
     let fresh = || invoked(&["reset", "--config", config, "fresh"], Some(INSTANCE));
@@ -2779,7 +2782,7 @@ fn the_act_words_run_over_the_configuration_s_store_and_report_its_versions() {
         (Some(FAILED), String::new(), line)
     };
     let done = |line: &str| (Some(DONE), format!("{line}\n"), String::new());
-    let (table, log) = (tabled(&state), state.join("watermark"));
+    let (table, log) = (tabled(&state), state.join("owner-watermark"));
     for (status, _, err) in [retire("1", STRAY), abandon(MADE, "0")] {
         assert_eq!(status, Some(FAILED));
         assert!(err.contains(": the assignment: "), "{err}");

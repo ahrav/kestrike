@@ -5,7 +5,7 @@ the DynamoDB table that the configuration names, in `run`, in `retire`,
 in `abandon` and in `reset --config FILE fresh`: the AWS client with the
 host role's credentials, the table by `Table::open`, the kernel crate's
 `Dynamo` over it (`table.rs` of the owner program), and the store
-session's client under a file-backed watermark log, `watermark`, in the
+session's client under a file-backed watermark log, `owner-watermark`, in the
 state directory. The one function that opens the session is the kernel
 crate's (`opened`, in `crates/kestrike/src/host/owner_store.rs`), generic
 over the store and compiled for tests and under the lab cfg. A lab build

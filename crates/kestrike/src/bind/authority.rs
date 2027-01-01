@@ -19,6 +19,31 @@ pub(crate) const AUTHORITY_NAME: &str = "authority";
 pub(crate) const HOST_KEY_NAME: &str = "host.key";
 pub(crate) const ASSIGNMENT_NAME: &str = "assignment";
 
+/// The name of a lab owner's store session log in its state directory (`host::owner_store`): a name of the
+/// owner's own. The reconciler keeps its watermark log under `watermark` in its state directory and the soak
+/// store under that name in its store directory, and a reset removes the owner's log by its name, so the
+/// owner's log shares a name with neither. The name stands beside the other records of a state directory
+/// since the soak receipt's admission reserves it in every build, where the session's module is compiled for
+/// tests and under the lab cfg alone.
+pub(crate) const OWNER_LOG_NAME: &str = "owner-watermark";
+
+/// Whether `name` is an entry of a lab owner's store session log in a state directory, in any ASCII case:
+/// the log, its staging entry, or the entry a converting record displaces the log to. A file named
+/// `watermark`, its staging entry and its displaced entry are none of them.
+pub(crate) fn owner_log_entry(name: &[u8]) -> bool {
+    let displaced = super::DISPLACED_SUFFIX.as_bytes();
+    let stem = super::staged_record(name).or_else(|| {
+        let at = name.len().checked_sub(displaced.len())?;
+        name[at..]
+            .eq_ignore_ascii_case(displaced)
+            .then_some(&name[..at])
+    });
+    name.is_ascii()
+        && stem
+            .unwrap_or(name)
+            .eq_ignore_ascii_case(OWNER_LOG_NAME.as_bytes())
+}
+
 /// State directory refusals quote the rule that [`authority_directory`] enforces.
 pub(crate) const STATE_DIRECTORY_RULE: &str = "a 0700 directory of this user under ancestors only root or this user can write, outside /run and /var/run, on ext2, ext3, ext4, XFS, Btrfs, F2FS, bcachefs or overlayfs";
 

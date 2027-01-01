@@ -2167,6 +2167,86 @@ fn a_receipt_in_another_owner_s_store_or_at_a_reserved_name_of_its_state_directo
     assert_eq!(kept, [(); 6].map(|()| Some(b"an existing file".to_vec())));
 }
 
+/// The soak store's mark is the store's own log, `watermark`, and a lab owner's session log is none. A
+/// receipt in a directory that holds an owner's log alone, as a lab owner's state directory holds it,
+/// opens and leaves the log its bytes; the control is the same receipt beside a file `watermark`, which the
+/// admission takes for an entry of a soak store's directory. An owner's log that carried the soak store's
+/// name would end every ordinary receipt beside it as that control ends.
+#[test]
+fn an_ordinary_receipt_beside_a_standing_owner_log_opens() {
+    let state = state("receipt-beside-owner-log");
+    let own = crate::host::owner_store::WATERMARK_NAME;
+    let [owned, stored] = ["owned", "stored"].map(|name| state.with_extension(name));
+    for (directory, log) in [(&owned, own), (&stored, "watermark")] {
+        fs::create_dir(directory).unwrap();
+        fs::write(directory.join(log), b"a log").unwrap();
+    }
+    let lock = Held::acquire(&state).unwrap();
+    let opened = [&owned, &stored]
+        .map(|directory| open_receipt(&directory.join("receipt"), &lock).map(drop));
+    drop(lock);
+    let kept = fs::read(owned.join(own)).unwrap();
+    for directory in [&owned, &stored] {
+        fs::remove_dir_all(directory).unwrap();
+    }
+    remove(&state);
+    let stored = "KESTRIKE_SOAK_RECEIPT names the soak-store/receipt record";
+    assert_eq!(opened, [Ok(()), Err(stored.to_owned())]);
+    assert_eq!(kept, b"a log", "the owner's log keeps its bytes");
+}
+
+/// The admission reserves a lab owner's store session log in the locked state directory, as it reserves the
+/// authority record: a receipt at the log's name, at its staging entry, at the entry a conversion displaces
+/// it to and at the name in capitals is refused by that entry's own spelling, and the entry keeps its bytes.
+/// The same names in a directory beside the state directory, which holds no lock file, open. The log's own
+/// name does not carry the soak store's mark, so an admission that left the log to that mark would publish a
+/// run's receipt over the owner's log.
+#[test]
+fn a_receipt_at_an_entry_of_the_owner_s_log_in_the_locked_directory_is_refused_and_keeps_its_bytes()
+{
+    let state = state("receipt-owner-log");
+    let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let log = crate::host::owner_store::WATERMARK_NAME;
+    let names = [
+        log.to_owned(),
+        format!("{log}{STAGING_SUFFIX}"),
+        format!("{log}{}", crate::bind::DISPLACED_SUFFIX),
+        log.to_ascii_uppercase(),
+    ];
+    let mut results = Vec::new();
+    for name in names {
+        let (inside, beside) = (state.join(&name), outside.join(&name));
+        for file in [&inside, &beside] {
+            fs::write(file, b"an owner's log").unwrap();
+        }
+        let refused = open_receipt(&inside, &lock).err();
+        let kept = fs::read(&inside).ok();
+        let opened = open_receipt(&beside, &lock).map(drop);
+        for file in [&inside, &beside] {
+            fs::remove_file(file).unwrap();
+        }
+        results.push((name, refused, kept, opened));
+    }
+    drop(lock);
+    fs::remove_dir(&outside).unwrap();
+    remove(&state);
+    for (name, refused, kept, opened) in results {
+        assert_eq!(
+            refused,
+            Some(format!("KESTRIKE_SOAK_RECEIPT names the {name} record")),
+            "{name}: a receipt at the log's entry in the locked directory"
+        );
+        assert_eq!(
+            kept.as_deref(),
+            Some(&b"an owner's log"[..]),
+            "{name}: the refused entry keeps its bytes"
+        );
+        assert_eq!(opened, Ok(()), "{name}: the same name elsewhere opens");
+    }
+}
+
 #[test]
 fn a_receipt_whose_directory_fails_the_look_at_a_record_s_name_is_refused_and_keeps_its_bytes() {
     let state = state("receipt-look-fails");

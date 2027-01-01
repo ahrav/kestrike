@@ -33,7 +33,7 @@ use std::io;
 use std::num::{NonZeroU16, NonZeroU32};
 use std::os::fd::AsFd;
 
-use crate::bind::{KEPT_ACT, KeptStaging, Mappings, NvmeBinding, OwnerLock, staged_record};
+use crate::bind::{KEPT_ACT, KeptStaging, Mappings, NvmeBinding, OwnerLock};
 use crate::failover::attachments::InstanceId;
 use crate::failover::reconcile::Reconciler;
 use crate::failover::records::{
@@ -49,27 +49,21 @@ use crate::storage::store::{
     Client, FileLog, Key, Resends, Store, StoreError, Tallied, Tracked, Version, WatermarkLog,
 };
 
-/// The name of the session's watermark log in the state directory.
-pub(crate) const WATERMARK_NAME: &str = "watermark";
+/// The name of the session's watermark log in the state directory: a name of the owner's own
+/// (`bind::OWNER_LOG_NAME`, which stands beside the other names of a state directory's records and says
+/// why the log shares a name with no other watermark log).
+pub(crate) const WATERMARK_NAME: &str = crate::bind::OWNER_LOG_NAME;
 
 /// The shard of a lab cell's one volume.
 const SHARD: u32 = 1;
 
 /// Whether `name` is an entry of the session's watermark log in the state directory, in any ASCII case: the
 /// log, its staging entry, or the entry a converting record displaces the log to. A reset removes each, and
-/// the admission of a configuration's places refuses a file under one.
+/// the admission of a configuration's places refuses a file under one. A file named `watermark`, its
+/// staging entry and its displaced entry are none of them. The rule of the three forms is
+/// `bind::owner_log_entry`, which the soak receipt's admission asks as well.
 pub(crate) fn log_entry(name: &[u8]) -> bool {
-    let displaced = crate::bind::DISPLACED_SUFFIX.as_bytes();
-    let stem = staged_record(name).or_else(|| {
-        let at = name.len().checked_sub(displaced.len())?;
-        name[at..]
-            .eq_ignore_ascii_case(displaced)
-            .then_some(&name[..at])
-    });
-    name.is_ascii()
-        && stem
-            .unwrap_or(name)
-            .eq_ignore_ascii_case(WATERMARK_NAME.as_bytes())
+    crate::bind::owner_log_entry(name)
 }
 
 /// What an opened session names beside its client: the cell's one shard, and the lines of the log's staging

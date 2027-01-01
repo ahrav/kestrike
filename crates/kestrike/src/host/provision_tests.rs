@@ -1576,8 +1576,8 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
         "HOST.KEY",
         "authority-refused-0a1b",
         "authority-unconfirmed-0a1b",
-        "watermark",
-        "WaterMark",
+        "owner-watermark",
+        "Owner-WaterMark",
     ];
     for name in entries {
         let refused = with_keys(state.join(name));
@@ -1592,6 +1592,8 @@ fn a_configuration_whose_path_or_key_file_is_misplaced_is_refused_ahead_of_the_l
         assert_eq!(refused, Some(Unplaced::Staging(Place::Keys)), "{staged:?}");
     }
     assert_eq!(with_keys(state.join("principals.1")), None);
+    // The session's log stands under a name of the owner's own: `watermark` is no entry of the owner.
+    assert_eq!(with_keys(state.join("watermark")), None);
     // The state directory reached under another spelling is the state directory still.
     let alias = rig.files.path("alias");
     symlink(&state, &alias).unwrap();
@@ -2950,7 +2952,7 @@ fn a_provision_leaves_a_whole_file_at_the_host_key_s_displaced_name_and_ends_as_
 
 /// The watermark the log of the rig's state directory holds, with that file's links.
 fn looked(rig: &Rig) -> Result<(Watermark, u64), String> {
-    let log = FileLog::new(rig.state.path("watermark"));
+    let log = FileLog::new(rig.state.path(crate::host::owner_store::WATERMARK_NAME));
     let looked = log.and_then(|log| log.looked());
     looked.map_err(|error| error.to_string())
 }
@@ -2981,7 +2983,8 @@ fn a_reset_that_cannot_create_its_log_ends_with_that_error_behind_each_removal_a
     let opening = "owner store: the watermark log's first record: ";
     assert!(ended.starts_with(opening), "{ended}");
     let stands = |name: &str| fs::exists(rig.state.path(name)).unwrap();
-    assert_eq!((stands("watermark"), stands("authority")), (false, false));
+    let log = crate::host::owner_store::WATERMARK_NAME;
+    assert_eq!((stands(log), stands("authority")), (false, false));
     let emptied = "the record is emptied ahead of the log";
     assert_eq!(
         fs::read(rig.state.path("supervisor")).unwrap(),
@@ -3023,6 +3026,36 @@ fn a_reset_whose_log_is_renamed_and_not_synced_ends_with_the_error_over_a_log_th
     let nvme = sample(None).nvme.expect("the sample's controller");
     let opened = crate::host::owner_store::opened(&mut lock, &nvme, Shared::new()).map(drop);
     assert_eq!(opened, Ok(()), "the log that stands opens");
+}
+
+/// The session's log stands under a name of the owner's own, and a reset removes no file named `watermark`.
+/// The reconciler keeps its watermark log under `watermark` in its state directory (`WATERMARK` of
+/// `crates/kestrike-reconciler/src/state.rs`), and a reset removes the owner's log by its name alone. Over a
+/// state directory in which a file `watermark` and its staging entry stand, as a reconciler leaves them, a
+/// plain reset removes the owner's log, records a new one, which holds the empty watermark under one link,
+/// and keeps both files byte for byte. A reset that told the owner's log by the name `watermark` unlinks the
+/// reconciler's file here and writes its own first record in its place.
+#[test]
+fn a_plain_reset_keeps_a_file_named_watermark_as_a_reconciler_leaves_it() {
+    let (rig, provision) = reset_rig();
+    let mut lock = rig.lock();
+    assert_eq!(provision.reset(&mut lock), Ok(1), "the cycle's first reset");
+    let theirs = [
+        (rig.state.path("watermark"), &b"a reconciler's marks"[..]),
+        (
+            rig.state.path("watermark.tmp"),
+            &b"a reconciler's staging"[..],
+        ),
+    ];
+    for (path, bytes) in &theirs {
+        fs::write(path, bytes).unwrap();
+    }
+    let removed = provision.reset(&mut lock);
+    for (path, bytes) in &theirs {
+        assert_eq!(fs::read(path).ok().as_deref(), Some(*bytes), "{path:?}");
+    }
+    assert_eq!(removed, Ok(1), "the owner's own log alone");
+    assert_eq!(looked(&rig), Ok((Watermark::default(), 1)));
 }
 
 /// A reset empties no record of the table, so behind a wipe and a reset alone a shard that has served is

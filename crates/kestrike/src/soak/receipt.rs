@@ -38,7 +38,7 @@ use super::store::{Hold, Locked, PRIVATE_STORE, RESTORE, STORE_DIR, shard_record
 use crate::bind::{
     ASSIGNMENT_NAME, AUTHORITY_NAME, BOOT_MARK_NAME, HOST_KEY_NAME, HeldDirectory, LOCK_NAME,
     MAPPINGS_NAME, OPEN_RETRIES, OwnerLock, OwnerLockShare, Place, REFUSAL_PREFIX, STAGING_SUFFIX,
-    UNCONFIRMED_PREFIX, kept_record, kept_stage, staged_record,
+    UNCONFIRMED_PREFIX, kept_record, kept_stage, owner_log_entry, staged_record,
 };
 
 impl Locked<'_> {
@@ -1400,8 +1400,14 @@ fn record_name(name: &[u8]) -> bool {
         || name.eq_ignore_ascii_case(STORE_DIR.as_bytes())
 }
 
+/// A receipt at a reserved name of a state directory would replace that directory's record. The names: the
+/// fixed records with their staging files, the names told by how they open, the store directory, each name
+/// a kept staging entry is moved to, and the entries of a lab owner's store session log
+/// (`bind::owner_log_entry`): the log, its staging entry and the entry a conversion displaces it to. The
+/// log stands under a name of the owner's own, which the soak store's mark `watermark` does not tell, so
+/// the admission reserves it by that name.
 fn reserved(name: &[u8]) -> bool {
-    record_name(name) || kept_record(name)
+    record_name(name) || kept_record(name) || owner_log_entry(name)
 }
 
 /// `listed_record` selects the listed state names that the alias scan compares by device and inode: the fixed

@@ -832,7 +832,7 @@ fn a_mapping_of_another_binding_or_of_a_single_reach_is_refused_ahead_of_the_log
     let (state, nvme) = host("owner-store-mapping");
     let store = Shared::new();
     let mut lock = lock(&state);
-    let (recorded, staged) = (nvme.clone(), state.path("watermark.tmp"));
+    let (recorded, staged) = (nvme.clone(), state.path("owner-watermark.tmp"));
     fs::write(&staged, b"").unwrap();
     let moved = NvmeBinding {
         bdf: "0000:00:1e.0".into(),
@@ -1098,14 +1098,14 @@ fn a_reset_removes_the_watermark_log_ahead_of_the_local_records() {
     }),);
 
     fs::write(state.path(WATERMARK_NAME), b"a log").unwrap();
-    fs::write(state.path("watermark.tmp"), b"a staged log").unwrap();
-    fs::write(state.path("watermark.displaced"), b"a displaced log").unwrap();
+    fs::write(state.path("owner-watermark.tmp"), b"a staged log").unwrap();
+    fs::write(state.path("owner-watermark.displaced"), b"a displaced log").unwrap();
     assert_eq!(crate::soak::store::emptied(&mut lock, &[]), Ok(4));
     let left = [
         "authority",
-        "watermark",
-        "watermark.tmp",
-        "watermark.displaced",
+        "owner-watermark",
+        "owner-watermark.tmp",
+        "owner-watermark.displaced",
     ]
     .map(stands);
     assert_eq!((left, stands("mappings")), ([false; 4], true));
@@ -1113,26 +1113,32 @@ fn a_reset_removes_the_watermark_log_ahead_of_the_local_records() {
 
 /// The names of the log's entries: the log, its staging entry and its displaced entry, in any ASCII case and
 /// with a trailing period behind the staging suffix, as the staging names of every record are told. A name
-/// that only begins with the log's, and the staging name of another record, are none.
+/// that only begins with the log's, and the staging name of another record, are none, and neither are the
+/// three names under the stem `watermark`, which a reconciler's state directory and a soak store's
+/// directory hold: a log told by that stem would have a reset remove a reconciler's file.
 #[test]
 fn the_log_s_entries_are_the_log_its_staging_entry_and_its_displaced_entry_in_any_ascii_case() {
+    assert_eq!(WATERMARK_NAME, "owner-watermark");
     for name in [
-        "watermark",
-        "WaterMark",
-        "watermark.tmp",
-        "WATERMARK.TMP",
-        "watermark.tmp.",
-        "watermark.displaced",
-        "Watermark.Displaced",
+        "owner-watermark",
+        "Owner-WaterMark",
+        "owner-watermark.tmp",
+        "OWNER-WATERMARK.TMP",
+        "owner-watermark.tmp.",
+        "owner-watermark.displaced",
+        "Owner-Watermark.Displaced",
     ] {
         assert!(log_entry(name.as_bytes()), "{name}");
     }
     for name in [
-        "watermarks",
-        "watermark.old",
+        "owner-watermarks",
+        "owner-watermark.old",
         "authority.tmp",
-        "a-watermark",
-        "watermark\u{e9}",
+        "an-owner-watermark",
+        "owner-watermark\u{e9}",
+        "watermark",
+        "watermark.tmp",
+        "watermark.displaced",
     ] {
         assert!(!log_entry(name.as_bytes()), "{name}");
     }
