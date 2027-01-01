@@ -1849,6 +1849,106 @@ fn the_body_that_set_the_floor_is_trusted_by_no_reading_and_an_update_dated_at_t
     }
 }
 
+/// A reader that trusts generation 4 at the instant of its date, `MONO`, where the clock then stands: its first reading read a body dated before construction and set its floor there, and generation 4 took that body's place behind that reading.
+fn trusting_at_its_date(recorded: Option<ClockWriter>) -> (Reader<Fake>, Rc<Cell<u64>>) {
+    let now = Rc::new(Cell::new(CONSTRUCTED));
+    let host = Fake {
+        recorded,
+        ..ticking(before_construction(SYNCED), &now)
+    };
+    let mut reader = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).expect("a valid reader");
+    assert_eq!(
+        cause(reader.read()),
+        Some(Untrusted::NoWriterUpdate),
+        "writer {recorded:?}, premise: the first reading reads a body dated before construction"
+    );
+    reader.host_mut().current = Some(image(update(4, MONO)));
+    now.set(MONO);
+    assert_eq!(
+        cause(reader.read()),
+        None,
+        "writer {recorded:?}, premise: generation 4, read at the instant of its date"
+    );
+    (reader, now)
+}
+
+/// Fails the next clock sample. Behind a trusted reading on a host that admits its writer that sample opens the bracket that judges the held sample again, so the next reading takes a new attempt.
+fn unheld(reader: &mut Reader<Fake>) {
+    let read = reader.host_mut().clock_reads;
+    reader.host_mut().failing = vec![read + 1];
+}
+
+/// Behind a bracket that shows a suspend the reader trusts only a snapshot dated after that bracket's second monotonic sample, on a host with no recorded writer as on one that admits its writer. A reader trusts generation 4 at the instant of its date, on a clock that stands there, and the boot clock then gains one second, so both monotonic samples of the bracket that shows the suspend equal that date. The bytes that the reader read and trusted ahead of the suspend read `Suspended` at that bracket: judged behind a new attempt, and on the host that admits its writer also from its held sample, with no read of the segment. Generation 6 with the same date reads `Suspended` as well, since a stamp at that sample does not say on which side of the suspend the body was written. Generation 8, dated one nanosecond later and read 1 ms on, is trusted. A reader that trusts a snapshot dated at that sample trusts the first reading behind the suspend.
+#[test]
+fn behind_a_detected_suspend_only_a_snapshot_dated_after_the_bracket_that_showed_it_is_trusted() {
+    for (recorded, held) in [
+        (None, false),
+        (Some(ClockWriter::Admitted), true),
+        (Some(ClockWriter::Admitted), false),
+    ] {
+        let (mut reader, now) = trusting_at_its_date(recorded);
+        if recorded.is_some() && !held {
+            unheld(&mut reader);
+        }
+        reader.host_mut().slept = NANOS_PER_SECOND;
+        let sampled = reader.host_mut().segment_reads;
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::Suspended),
+            "writer {recorded:?}, held {held}: generation 4, trusted ahead of the suspend, at the bracket that shows it"
+        );
+        assert_eq!(
+            reader.host_mut().segment_reads - sampled,
+            if held { 0 } else { 3 },
+            "writer {recorded:?}, held {held}, premise: the held sample is judged with no read of the segment, and a new attempt reads it three times"
+        );
+        reader.host_mut().current = Some(image(update(6, MONO)));
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::Suspended),
+            "writer {recorded:?}, held {held}: another generation dated at that bracket's second sample"
+        );
+        reader.host_mut().current = Some(image(update(8, MONO + 1)));
+        now.set(MONO + MS);
+        assert_eq!(
+            cause(reader.read()),
+            None,
+            "writer {recorded:?}, held {held}: an update dated 1 ns after that sample"
+        );
+    }
+}
+
+/// A reading that sets the floor over an ordered snapshot does not lower the floor that a suspend shown by its own bracket set, on a host with no recorded writer as on one that admits its writer. A reader trusts generation 4 at the instant of its date, on a clock that stands there. Each attempt of the next reading reads a header of generation zero, so the next ordered snapshot sets the floor, and the boot clock then gains one second. The reading that judges generation 6, dated at that instant, shows the suspend and sets the floor over generation 6, which it keeps and reads as `Suspended`. Generation 4 then returns with its date and reads `Suspended`: the reader read and trusted those bytes ahead of the suspend. A reader that sets the floor at that bracket's second sample, below the floor the suspend set, trusts them.
+#[test]
+fn a_reading_that_sets_the_floor_at_a_bracket_that_shows_a_suspend_leaves_the_floor_after_that_bracket()
+ {
+    for recorded in [None, Some(ClockWriter::Admitted)] {
+        let (mut reader, _now) = trusting_at_its_date(recorded);
+        if recorded.is_some() {
+            unheld(&mut reader);
+        }
+        reader.host_mut().current = Some(image(update(0, MONO)));
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::NoSnapshot),
+            "writer {recorded:?}, premise: three attempts that each read a header of generation zero"
+        );
+        reader.host_mut().slept = NANOS_PER_SECOND;
+        reader.host_mut().current = Some(image(update(6, MONO)));
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::Suspended),
+            "writer {recorded:?}: generation 6, judged by the reading that shows the suspend and sets the floor"
+        );
+        reader.host_mut().current = Some(image(update(4, MONO)));
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::Suspended),
+            "writer {recorded:?}: generation 4 again, which the reader trusted ahead of the suspend"
+        );
+    }
+}
+
 #[test]
 fn a_restarted_writer_is_trusted_only_behind_its_own_admission_and_update() {
     let (mut reader, now) = trusting();

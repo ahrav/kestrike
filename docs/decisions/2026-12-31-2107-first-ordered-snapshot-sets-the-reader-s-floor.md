@@ -21,8 +21,9 @@ on neither target. The reader is `Reader` of
 reading that judges an ordered snapshot, on a host with no recorded writer as
 on one that admits its writer: `Reader::new` starts `admitting` as `true`,
 whatever `Host::writer` reads. The reader trusts only a snapshot whose `as_of`
-lies at or after that floor, and no reading trusts the generation and body
-whose judgment set the floor while the reader keeps that pair. Until an
+lies at or after that floor and, behind a detected suspend, after the bracket
+that showed it, and no reading trusts the generation and body whose judgment
+set the floor while the reader keeps that pair. Until an
 ordered snapshot is judged, the floor stands at the bracket that construction
 takes, where it decides only the cause that an unordered snapshot reports.
 
@@ -31,15 +32,17 @@ the ordered snapshot whose judgment set the floor, in its field `floored`,
 beside the pair it last found ahead of the clock, which stays as it is. No
 reading trusts the kept generation and body while the reader keeps them: not
 the reading that set the floor, and not a later one. The floor is the second
-monotonic sample of the bracket that judged the pair. A pair that its attempt
-did not find ahead of the clock is dated at or below that floor, and at it
-where the closing sample of the attempt and both samples of the bracket equal
-the pair's `as_of`: the floor alone then passes a body that stood in the
-segment before the reading. The verdict refuses the pair at the check
-that refuses the pair found ahead, with the same causes: `Suspended` where a
-bracket has shown a suspend and `NoWriterUpdate` otherwise, and each earlier
-cause comes first. The floor is not raised: another update dated at the floor,
-one that differs in its generation or in one field of its body, is trusted.
+monotonic sample of the bracket that judged the pair, or one nanosecond after
+that sample where a bracket with that second sample has shown a suspend. A
+pair that its attempt did not find ahead of the clock is dated at or below
+that floor, and at it where the floor is that sample and the closing sample of
+the attempt and both samples of the bracket equal the pair's `as_of`: the
+floor alone then passes a body that stood in the segment before the reading.
+The verdict refuses the pair at the check that refuses the pair found ahead,
+with the same causes: `Suspended` where a bracket has shown a suspend and
+`NoWriterUpdate` otherwise, and each earlier cause comes first. The floor is
+not raised: another update dated at the floor, one that differs in its
+generation or in one field of its body, is trusted.
 
 The refusal lasts while the reader keeps the pair. A later reading puts
 another pair in its place only where it sets the floor over an ordered
@@ -48,7 +51,35 @@ unordered or read a wiped header. That reading keeps the generation and body
 it judges, and the earlier pair is judged by its `as_of` against the new floor
 if it returns. An unordered attempt alone keeps the pair. A reading behind a
 detected suspend keeps it as well: the bracket that shows the suspend moves
-the floor and replaces no pair, and the pair then reads `Suspended`.
+the floor to one nanosecond after its second monotonic sample and replaces no
+pair, and the pair then reads `Suspended`.
+
+**Behind a detected suspend.** The bracket that shows a suspend moves the
+floor to one nanosecond after its second monotonic sample, so behind it the
+reader trusts only a snapshot whose `as_of` lies after that sample. A reading
+that sets the floor over an ordered snapshot never lowers the floor: it takes
+the later of the floor that stands and its bracket's second sample, so the
+floor that a suspend set stays where a bracket with the same second sample
+also judges the snapshot that sets the floor. Where no bracket with that
+second sample has shown a suspend, the floor that such a reading sets is that
+sample, as before, and another update dated at it is trusted. The reason: a
+body dated at exactly that sample can have stood in the segment ahead of the
+suspend, where the reader can have read and trusted it. With the floor on the
+sample itself the same bytes read trusted behind the suspend with no update of
+the writer, where `Suspended` is due; on a host that admits its writer the
+reader's held sample gave that answer with no read of the segment. A reading
+that sets the floor over an ordered snapshot at such a bracket would put the
+floor back on the sample, so it keeps the later floor. A reading trusted
+behind a suspend therefore rests on a publication dated after the bracket that
+showed the suspend. The cost: an update that the writer stamps at exactly that
+sample behind the resume reads `Suspended`, and the writer's next publication
+is trusted.
+`behind_a_detected_suspend_only_a_snapshot_dated_after_the_bracket_that_showed_it_is_trusted`
+of `segment_v2_tests.rs` holds the rule on both kinds of host, from the held
+sample and behind a new attempt, and
+`a_reading_that_sets_the_floor_at_a_bracket_that_shows_a_suspend_leaves_the_floor_after_that_bracket`
+holds that the reading which shows the suspend and sets the floor leaves the
+floor after its bracket.
 
 **Reason.** Construction takes a clock bracket and reads no segment. On a host
 with no recorded writer the floor stood at that bracket until an attempt read
