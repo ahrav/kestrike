@@ -351,11 +351,12 @@ fn push(top: &Path, destination: &OsStr) -> Result<Exit, Exit> {
         cancel::check()?;
         match rows {
             Ok(rows) => {
-                for row in &rows.held {
-                    let said = say(&format!(
-                        "pre-push: {}: stale at a base too: {row}",
-                        short(tip)
-                    ));
+                let listed = rows.held.iter().map(|row| ("stale at a base too", row));
+                let unknown = rows.unknown.iter();
+                let unknown =
+                    unknown.map(|refusal| ("a commit of main lists unknown rows", refusal));
+                for (what, line) in unknown.chain(listed) {
+                    let said = say(&format!("pre-push: {}: {what}: {line}", short(tip)));
                     cancel::check()?;
                     said?;
                 }

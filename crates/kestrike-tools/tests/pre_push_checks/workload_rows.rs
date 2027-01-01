@@ -40,6 +40,14 @@ fn gone(workload: &str, path: &str) -> String {
     format!("{workload}: {path}: the workload file lists this row no more")
 }
 
+/// The tool's refusal of `{}` as the workload file [`ONE`] of `commit`, behind its command.
+fn refused(commit: &str) -> String {
+    format!(
+        "scripts/tool.sh workload-inputs --commit {commit} {ONE}: {ONE}: the workload file holds no array \
+         inputs"
+    )
+}
+
 fn held(tip: &str, row: &str) -> String {
     format!("pre-push: {}: stale at a base too: {row}", &tip[..12])
 }
@@ -326,7 +334,7 @@ fn a_replace_ref_over_a_listed_file_s_blob_excuses_no_row() {
 
 /// Rejects a step that takes a workload file the tool refuses for one with no row, at the tip and at the
 /// base. The second tip's one row holds its file, but what the base listed is unread, so nothing shows
-/// that the range took no row away.
+/// that the range took no row away. `main` holds neither broken commit here.
 #[test]
 fn a_workload_file_that_the_tool_refuses_at_the_tip_or_at_the_base_fails_the_push() {
     let fx = Fixture::checking();
@@ -334,11 +342,45 @@ fn a_workload_file_that_the_tool_refuses_at_the_tip_or_at_the_base_fails_the_pus
     let base = fx.commit(&[("a.rs", "a1"), (ONE, &good)]);
     let broken = fx.commit(&[(ONE, "{}")]);
     let tip = fx.commit(&[(ONE, &good)]);
-    let refusal = [failed(&format!(
-        "scripts/tool.sh workload-inputs --commit {broken} {ONE}: {ONE}: the workload file holds no array \
-         inputs"
-    ))];
     for (tip, base) in [(&broken, &base), (&tip, &broken)] {
-        says(&fx, &[(tip, base, &[])], 1, &refusal);
+        says(&fx, &[(tip, base, &[])], 1, &[failed(&refused(&broken))]);
     }
+}
+
+/// Rejects a step that refuses the change which repairs a workload file that `main` holds broken, where
+/// every branch has that base: the base of the first range and the commit of `main` that the second one
+/// merges are broken, and each push names the commit. Rejects one that takes the unread rows for an excuse:
+/// a tip whose repaired file has a stale row, still broken or without the file is refused.
+#[test]
+fn a_workload_file_that_main_holds_broken_passes_with_a_line_where_the_tip_repairs_it() {
+    let fx = Fixture::checking();
+    let good = workload(&[("a.rs", "a1")]);
+    let fork = fx.commit(&[("a.rs", "a1"), (ONE, &good)]);
+    let broken = fx.commit(&[(ONE, "{}")]);
+    fx.git(&["update-ref", MAIN, &broken]);
+    let unknown = |tip: &str| {
+        let refusal = refused(&broken);
+        format!(
+            "pre-push: {}: a commit of main lists unknown rows: {refusal}",
+            &tip[..12]
+        )
+    };
+    let tip = fx.commit(&[(ONE, &good)]);
+    says(&fx, &[(&tip, &broken, &[unknown(&tip)])], 0, &[]);
+    let tip = fx.commit(&[(ONE, &workload(&[("a.rs", "a0")]))]);
+    let end = [failed(&row(ONE, "a.rs", "a1", "a0")), RECORDING.to_owned()];
+    says(&fx, &[(&tip, &broken, &[unknown(&tip)])], 1, &end);
+    fx.git(&["checkout", "-q", "--detach", &broken]);
+    let tip = fx.commit(&[("other.rs", "o\n")]);
+    says(&fx, &[(&tip, &broken, &[])], 1, &[failed(&refused(&tip))]);
+    fx.git(&["rm", "-q", "--", ONE]);
+    let tip = fx.commit(&[("more.rs", "m\n")]);
+    says(
+        &fx,
+        &[(&tip, &broken, &[])],
+        1,
+        &[failed(&refused(&broken))],
+    );
+    let (base, tip) = merged(&fx, &fork, &[("other.rs", "o\n")], &broken, &["-s", "ours"]);
+    says(&fx, &[(&tip, &base, &[unknown(&tip)])], 0, &[]);
 }

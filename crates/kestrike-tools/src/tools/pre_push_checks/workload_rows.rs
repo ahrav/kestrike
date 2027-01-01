@@ -15,6 +15,11 @@
 //! among them, and a row that was stale already is listed. No word of a push says that a row is meant to
 //! go: a range that takes one away is refused, also where the row's file goes with it.
 //!
+//! Where the tool refuses a workload file at a commit, the rows that the commit lists are unknown. That
+//! fails the push at the tip and at a base that `main` does not hold. At a commit that `main` holds it
+//! excuses no row, and the push goes on with a line that names the commit where the tool takes the tip's
+//! file: every branch cut there has that base, and the change that repairs the file has to pass.
+//!
 //! The range brings in a commit of `main` that is a merge base of the tip and `refs/remotes/origin/main`
 //! and no ancestor of the range's base. That commit changed a row where the row has another state there
 //! than at each merge base of that commit and the range's base.
@@ -42,9 +47,18 @@ pub(super) const RECORDING: &str = "record the row in the same change where the 
 /// What a refusal says of a row that the tip does not list, behind the row's path.
 const GONE: &str = "the workload file lists this row no more";
 
-/// The rows that one commit lists, each by its workload file's path and its own, with the tool's line
-/// where the row is stale.
-type Rows = BTreeMap<(String, String), Option<String>>;
+/// The rows that one workload file lists at one commit, each by its path, with the tool's line where the
+/// row is stale.
+type Rows = BTreeMap<String, Option<String>>;
+
+/// The workload files of one commit, each with its rows or with the tool's refusal behind its command.
+type Files = BTreeMap<String, Result<Rows, String>>;
+
+static NO_ROWS: Rows = Rows::new();
+
+/// The workload files of each commit of `main` that a range brings in, beside those at each merge base of
+/// that commit and the range's base.
+type Brought = Vec<(Files, Vec<Files>)>;
 
 /// The refused and the listed rows of one range, each as its workload file's path and a line.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -53,17 +67,20 @@ pub(super) struct Stale {
     pub(super) held: Vec<String>,
     /// The rows that the range left stale or took away.
     pub(super) fresh: Vec<String>,
+    /// The refusals of the tool at commits that `main` holds, each behind its command.
+    pub(super) unknown: BTreeSet<String>,
 }
 
 /// `stale` holds each row that `tip`, `base` or a commit of `main` that the range brings in lists to the
 /// state that the range from `base` to `tip` took over, both ids as a ref line gives them. Where the two
-/// ends of the range have the same stale rows, it lists none that passes.
+/// ends of the range have the same stale rows, it lists none that passes. Where neither end has a workload
+/// file, it finds no row and reads nothing of `main`.
 ///
 /// # Errors
 ///
-/// `stale` returns the reason, behind the tool's command, where the tool refuses a workload file of a
-/// commit that the comparison reads: which rows the range took over is then unknown. It returns Git's
-/// error where a read of a commit, of a tree's names or of the merge bases fails.
+/// `stale` returns the reason, behind the tool's command, where the tool refuses a workload file of the
+/// tip, one of a base that `main` does not hold, or one of a commit of `main` that the tip lacks. It
+/// returns Git's error where a read of a commit, of a tree's names or of the merge bases fails.
 pub(super) fn stale(environ: &Environ, base: &str, tip: &str) -> Result<Stale, String> {
     let start = |args: &[&str], piped: bool| {
         git_spawned(environ, |git| {
@@ -78,66 +95,125 @@ pub(super) fn stale(environ: &Environ, base: &str, tip: &str) -> Result<Stale, S
         })
     };
     let (base, tip) = (commit(&start, base)?, commit(&start, tip)?);
-    let (from, now) = (rows(&start, &base)?, rows(&start, &tip)?);
-    let brought = brought(&start, &base, &tip)?;
-    let mut listed: BTreeSet<_> = from.keys().chain(now.keys()).collect();
-    listed.extend(brought.iter().flat_map(|(main, _)| main.keys()));
-    let mut stale = Stale::default();
-    for row in listed {
-        let state = now.get(row);
-        let mut changed = brought
-            .iter()
-            .filter(|(main, olds)| olds.iter().all(|old| old.get(row) != main.get(row)))
-            .map(|(main, _)| main.get(row));
-        let taken_over = match changed.next() {
-            Some(first) => first == state && changed.all(|other| other == first),
-            None => from.get(row) == state,
-        };
-        let (workload, path) = row;
-        let line = match state {
-            Some(None) => continue,
-            None if taken_over => continue,
-            Some(Some(line)) => line.clone(),
-            None => format!("{}: {GONE}", escaped(path)),
-        };
-        let rows = match taken_over {
-            true => &mut stale.held,
-            false => &mut stale.fresh,
-        };
-        rows.push(format!("{}: {line}", escaped(workload)));
+    let (from, now) = (files(&start, &base)?, files(&start, &tip)?);
+    if from.is_empty() && now.is_empty() {
+        return Ok(Stale::default());
     }
-    let lines = |rows: &Rows| {
-        let stale = rows.iter().filter(|(_, line)| line.is_some());
-        stale
-            .map(|(row, line)| (row.clone(), line.clone()))
-            .collect::<Vec<_>>()
-    };
+    let (base_on_main, brought) = of_main(&start, &base, &tip)?;
+    let mut commits = vec![(&now, false), (&from, base_on_main)];
+    for (main, olds) in &brought {
+        commits.extend(olds.iter().chain([main]).map(|files| (files, true)));
+    }
+    let mut stale = Stale::default();
+    let workloads: BTreeSet<_> = commits.iter().flat_map(|(files, _)| files.keys()).collect();
+    for workload in workloads {
+        for (files, on_main) in &commits {
+            if let Some(Err(refusal)) = files.get(workload) {
+                if !on_main || !now.contains_key(workload) {
+                    return Err(refusal.clone());
+                }
+                stale.unknown.insert(refusal.clone());
+            }
+        }
+        let now = rows(&now, workload).unwrap_or(&NO_ROWS);
+        let brought: Vec<_> = (brought.iter())
+            .filter_map(|(main, olds)| {
+                let olds: Option<Vec<_>> = olds.iter().map(|old| rows(old, workload)).collect();
+                Some((rows(main, workload)?, olds?))
+            })
+            .collect();
+        for (line, taken_over) in compared(now, rows(&from, workload), &brought) {
+            let rows = match taken_over {
+                true => &mut stale.held,
+                false => &mut stale.fresh,
+            };
+            rows.push(format!("{}: {line}", escaped(workload)));
+        }
+    }
     if lines(&from) == lines(&now) {
         stale.held.clear();
     }
     Ok(stale)
 }
 
-/// The rows of each workload file in the tree of the commit `id`.
-fn rows(start: Start<'_>, id: &str) -> Result<Rows, String> {
-    let mut rows = Rows::new();
-    for workload in workloads(start, id)? {
-        let refused = |reason: String| {
-            let reason = format!("workload-inputs --commit {id} {workload}: {reason}");
-            format!("scripts/tool.sh {}", escaped(&reason))
+/// The rows of `workload` in `files`, none where no such file stands there, and `None` where the tool
+/// refuses it.
+fn rows<'a>(files: &'a Files, workload: &str) -> Option<&'a Rows> {
+    files
+        .get(workload)
+        .map_or(Some(&NO_ROWS), |rows| rows.as_ref().ok())
+}
+
+/// The stale rows of `files`, each with its line.
+fn lines(files: &Files) -> Vec<(&String, &String, &String)> {
+    let rows = files.iter().flat_map(|(workload, rows)| {
+        let rows = rows.iter().flatten();
+        rows.map(move |(path, line)| Some((workload, path, line.as_ref()?)))
+    });
+    rows.flatten().collect()
+}
+
+/// The line of each row of one workload file that is stale at the tip or gone from it, and whether the
+/// range took that state over. `now` and `from` are the rows at the tip and at the range's base, and
+/// `brought` those at each commit of `main` that the range brings in, beside those at the merge bases of
+/// that commit and the range's base. A `from` of `None` is unknown and excuses nothing. A row that is
+/// gone as the range took it over gives no line.
+fn compared(
+    now: &Rows,
+    from: Option<&Rows>,
+    brought: &[(&Rows, Vec<&Rows>)],
+) -> Vec<(String, bool)> {
+    let mut paths: BTreeSet<_> = now
+        .keys()
+        .chain(from.iter().flat_map(|from| from.keys()))
+        .collect();
+    paths.extend(brought.iter().flat_map(|(main, _)| main.keys()));
+    let mut found = Vec::new();
+    for path in paths {
+        let state = now.get(path);
+        let mut changed = brought
+            .iter()
+            .filter(|(main, olds)| olds.iter().all(|old| old.get(path) != main.get(path)))
+            .map(|(main, _)| main.get(path));
+        let taken_over = match changed.next() {
+            Some(first) => first == state && changed.all(|other| other == first),
+            None => from.is_some_and(|from| from.get(path) == state),
         };
-        let lines = committed(start, id, &workload).map_err(refused)?;
-        let mut lines = lines.into_iter().peekable();
-        for path in paths(start, id, &workload).map_err(refused)? {
-            let opening = format!("{path}: ");
-            let line = lines.next_if(|line| line.starts_with(&opening));
-            rows.insert((workload.clone(), path), line);
-        }
-        if let Some(line) = lines.next() {
-            return Err(refused(format!("no row of the file has the line {line}")));
+        match state {
+            Some(None) => {}
+            None if taken_over => {}
+            Some(Some(line)) => found.push((line.clone(), taken_over)),
+            None => found.push((format!("{}: {GONE}", escaped(path)), false)),
         }
     }
-    Ok(rows)
+    found
+}
+
+/// The workload files in the tree of the commit `id`.
+fn files(start: Start<'_>, id: &str) -> Result<Files, String> {
+    let read = |workload: String| {
+        let rows = listed(start, id, &workload).map_err(|reason| {
+            let reason = format!("workload-inputs --commit {id} {workload}: {reason}");
+            format!("scripts/tool.sh {}", escaped(&reason))
+        });
+        (workload, rows)
+    };
+    Ok(workloads(start, id)?.into_iter().map(read).collect())
+}
+
+/// The rows of the workload file at `workload` in the tree of the commit `id`.
+fn listed(start: Start<'_>, id: &str, workload: &str) -> Result<Rows, String> {
+    let mut lines = committed(start, id, workload)?.into_iter().peekable();
+    let mut rows = Rows::new();
+    for path in paths(start, id, workload)? {
+        let opening = format!("{path}: ");
+        let line = lines.next_if(|line| line.starts_with(&opening));
+        rows.insert(path, line);
+    }
+    match lines.next() {
+        None => Ok(rows),
+        Some(line) => Err(format!("no row of the file has the line {line}")),
+    }
 }
 
 /// The `path` of each row of the workload file, in the rows' order, which is the order of the lines that
@@ -189,25 +265,26 @@ fn commit(start: Start<'_>, id: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&reply).trim_end().to_owned())
 }
 
-/// The rows of each commit of `main` that the range from `base` to `tip` brings in, beside the rows of
-/// each merge base of that commit and `base`; none where this clone lists no ref of the full name
-/// [`MAIN`]. A commit that shares no history with `base` is left out, since nothing shows which rows it
-/// changed, so it excuses none.
-fn brought(start: Start<'_>, base: &str, tip: &str) -> Result<Vec<(Rows, Vec<Rows>)>, String> {
+/// Whether `main` holds `base`, and what the range from `base` to `tip` brings in of `main`. Where this
+/// clone lists no ref of the full name [`MAIN`], nothing shows what `main` holds: `false` and no commit.
+/// A commit that shares no history with `base` is left out, since nothing shows which rows it changed, so
+/// it excuses none.
+fn of_main(start: Start<'_>, base: &str, tip: &str) -> Result<(bool, Brought), String> {
     let listed = output(start, &["for-each-ref", "--format=%(refname)", MAIN])?;
     let mut names = listed.split(|&byte| byte == b'\n');
     if !names.any(|name| name == MAIN.as_bytes()) {
-        return Ok(Vec::new());
+        return Ok((false, Vec::new()));
     }
-    let mut brought = Vec::new();
+    let base_on_main = merge_bases(start, MAIN, base)? == [base];
+    let mut brought = Brought::new();
     for main in merge_bases(start, MAIN, tip)? {
         let olds = merge_bases(start, base, &main)?;
         if !olds.is_empty() && !olds.contains(&main) {
-            let olds: Result<_, _> = olds.iter().map(|old| rows(start, old)).collect();
-            brought.push((rows(start, &main)?, olds?));
+            let olds: Result<_, _> = olds.iter().map(|old| files(start, old)).collect();
+            brought.push((files(start, &main)?, olds?));
         }
     }
-    Ok(brought)
+    Ok((base_on_main, brought))
 }
 
 /// Each merge base of `one` and `other`, none where the two share no history: `git rev-parse
