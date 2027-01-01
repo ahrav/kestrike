@@ -3509,13 +3509,55 @@ fn a_window_that_closes_with_the_read_back_s_read_owed_on_a_key_already_whole_en
     }
 }
 
-/// A closure behind the read-back's return yields no `Unrenewed`. The window's end comes inside the close, at
-/// the flush of the cut it takes behind its read-back, and the close ends with no failure. A close that samples
-/// the window for this verdict behind its cut fails this run `Unrenewed`.
+/// A closure behind the read-back's return yields no `Unrenewed`. In one leg the read-back returns on an open
+/// window with every record whole, the window's end is set just behind that return, and the steps the close takes
+/// behind its read-back run on the closed window: the cut, the collection ahead of the cancels, the cancels and
+/// the drain's polls. None of them samples the window for this verdict, so the soak holds no failure. A drain
+/// step that fails a closed window fails this case `Unrenewed`. That leg calls the pass and the steps, and not
+/// the close. The other leg runs the close: the window's end comes at the flush of the cut it takes behind its
+/// read-back, and the run ends with no failure. A close that samples the window for this verdict behind its cut
+/// fails that leg `Unrenewed`.
 #[test]
 fn a_window_that_closes_just_behind_the_read_back_s_return_yields_no_unrenewed() {
     let _assumed = crate::storage::device::assume_supplies(DeviceKind::Nvme);
     let (state, mut lock) = scratch("reach-closure-behind-read-back");
+    let device = media(MEDIA);
+    attached_over(&mut lock, &device, WINDOW, |mut scene, _, _| {
+        assert!(
+            scene.until(4000, |soak| one_and_two(soak, false).is_some()),
+            "premise: published records to read back, with no read in flight"
+        );
+        assert!(scene.soak.witnesses.served, "premise: the volume served");
+        let _ = scene.soak.read_back();
+        assert_eq!(
+            (scene.soak.failure(), scene.soak.reads.len(), scene.soak.paused()),
+            (None, 0, false),
+            "premise: (the failure, the reads the ledger holds, whether the window reads closed): the \
+             read-back returned on an open window with every record whole"
+        );
+        scene.now.set(WINDOW);
+        assert!(
+            scene.soak.paused(),
+            "premise: the window's end lies just behind the return"
+        );
+        scene.soak.checkpoint();
+        scene.soak.collect_ready(None, true, None, true);
+        for at in 0..scene.soak.reads.len() {
+            scene.soak.cancel(at);
+        }
+        for _ in 0..8 {
+            scene.soak.poll();
+        }
+        assert_eq!(
+            scene.soak.failure(),
+            None,
+            "no step of the drain samples the window for `Unrenewed`"
+        );
+    })
+    .unwrap();
+    drop(lock);
+    remove(&state);
+    let (state, mut lock) = scratch("reach-closure-behind-read-back-in-the-close");
     let device = media(MEDIA);
     let flushes = Rc::new(Cell::new(0));
     let run = run_over(&mut lock, &device, WINDOW, |scene, _| {
