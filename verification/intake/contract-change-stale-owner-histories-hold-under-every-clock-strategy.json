@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-stale-owner-histories-hold-under-every-clock-strategy",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of stale-owner-histories-hold-under-every-clock-strategy in verification/obligations.json, which states what the control net::takeover_history_tests::stale_owner::control_a_get_that_sends_only_its_cancel_fails_the_delivery_premise plants. The old words: \"a GET started with a zero deadline, of which C receives the CANCEL alone, fails the delivery premise beside a GET that reaches C and completes\". The planted get had a wait of zero: the client's first poll ended it at its deadline and sent its CANCEL, the one datagram C received. Since a get that reached no owner owes no CANCEL, a get with a wait of zero is ended with no GET handed to a send and sends nothing, so C receives no datagram of it and the old plant yields no witness. The new words: \"a GET whose wait is two rounds and whose GET frame is taken off the link behind the poll that sent it, of which C receives the CANCEL alone, fails the delivery premise beside a GET that reaches C and completes\". The planted get now waits two rounds, one poll sends its GET, the case clears the link toward C and steps without the client, and the poll of the delivery check ends the get at its deadline and sends the CANCEL, which C receives alone. The delivery premise, what fails it and what passes beside it are as they were, and no other word of the record changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "stale-owner-histories-hold-under-every-clock-strategy",
+    "reason": "The invariant states the plant in the clause that begins \"a GET whose wait is two rounds\". The control runs both arms over one world: the planted get's GET leaves in one poll and is taken off the link, C's receive count rises by one for the CANCEL, the delivery check reads false, and the get ends TimedOut with no byte; the get beside it reaches C and completes with the object's bytes."
+  }
+}
