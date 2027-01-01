@@ -7,9 +7,11 @@
 //! up, a budget one byte below it refuses `Envelope` and charges nothing, and a budget of that total attaches and
 //! is charged in full. A read's command after its first is submitted only while the serving authority admits it
 //! on a reading taken for that submit.
+//! `Volume::count_again` stands here for the fill cases, since it reads the owner that the attach module binds to a
+//! command token.
 
 use super::super::super::device::sim::{SimDisk, media};
-use super::super::super::device::{Disk, Operation, ReservationLimits};
+use super::super::super::device::{CommandToken, Disk, Operation, ReservationLimits};
 use super::super::super::recovery::{MetadataOutcome, Root, Session, Slot};
 use super::super::super::volume_fixture::{MEDIA, TestVolume, fixture_format};
 use super::super::authority_tests::Clock;
@@ -997,17 +999,32 @@ fn a_failed_report_a_deposing_report_and_a_lost_device_end_the_gate() {
 /// A driver without reservation commands ends the attach `Unfenced(Unsupported)` with no medium command once the test-build pass-through is off.
 #[test]
 fn a_driver_without_reservations_refuses_unsupported() {
-    refuses_unsupported(crate::storage::ServingAuthority::fixture());
+    refuses_unsupported(crate::storage::ServingAuthority::fixture(), false);
 }
 
 #[test]
 fn a_restart_value_over_a_driver_without_reservations_refuses_unsupported() {
-    let mut authority = crate::storage::ServingAuthority::fixture();
-    authority.pending_fence = Some(super::super::fence::Fenced::assumed());
-    refuses_unsupported(authority);
+    refuses_unsupported(restart_value(), false);
 }
 
-fn refuses_unsupported(authority: crate::storage::ServingAuthority) {
+/// The planted gate is the test build's pass-through left on, which passes a pending value on a driver that states neither
+/// reservation limits nor single reach.
+#[test]
+#[should_panic(expected = "a driver that states neither statement refuses Unsupported")]
+fn negative_control_a_gate_that_passes_any_pending_value_opens_a_driver_without_reservations() {
+    refuses_unsupported(restart_value(), true);
+}
+
+/// An authority that holds a restart's value for the gate.
+fn restart_value() -> crate::storage::ServingAuthority {
+    let mut authority = crate::storage::ServingAuthority::fixture();
+    authority.pending_fence = Some(super::super::fence::Fenced::assumed());
+    authority
+}
+
+/// Attaches under `authority` over a driver that states neither reservation limits nor single reach, with the test build's
+/// pass-through of the gate on where `ungated`.
+fn refuses_unsupported(authority: crate::storage::ServingAuthority, ungated: bool) {
     use super::super::super::readiness::State;
     use super::super::GateRefusal;
     use super::super::fence::UNGATED;
@@ -1019,7 +1036,7 @@ fn refuses_unsupported(authority: crate::storage::ServingAuthority) {
         }
     }
     let _ungated = Ungated;
-    UNGATED.set(false);
+    UNGATED.set(ungated);
     let arena = arena();
     let storage = plain(2);
     let (disk, control) = super::super::super::volume_fixture::device_with(
@@ -1030,7 +1047,8 @@ fn refuses_unsupported(authority: crate::storage::ServingAuthority) {
     ticks(&mut volume, &control, 8);
     assert_eq!(
         volume.metadata_outcome(),
-        MetadataOutcome::Unfenced(GateRefusal::Unsupported)
+        MetadataOutcome::Unfenced(GateRefusal::Unsupported),
+        "a driver that states neither statement refuses Unsupported"
     );
     assert_eq!(medium(&control), 0);
     assert_eq!(volume.readiness(), State::Withheld);
@@ -1823,4 +1841,22 @@ fn an_attach_at_a_join_size_of_zero_charges_the_bytes_main_charges() {
         "the write record and its entry of the write-set array"
     );
     assert_eq!(charge_without_limits(), 417_488);
+}
+
+impl<D: Disk> super::super::Volume<'_, '_, TestPlatform, D> {
+    /// Applies a written terminal of `units` units to the write set of `token`'s command once more, as a volume that
+    /// compares no token with the commands it has ended does. The set that the token was bound to still holds its slot, with
+    /// a command and at least `units` units outstanding: the slot is used without a look at its generation.
+    pub(crate) fn count_again(&mut self, token: CommandToken, units: u32) {
+        use super::super::super::extent::ExtentLocator;
+        use super::super::write::Ending;
+        use super::Bound;
+
+        let set = self.bound.iter().find_map(|&(bound, owner)| match owner {
+            Bound::Write { set, .. } if bound == token => Some(set),
+            _ => None,
+        });
+        let slot = set.expect("the token of a write").slot;
+        self.apply_write(slot, Ending::Written, ExtentLocator::new(0, units).unwrap());
+    }
 }

@@ -2143,10 +2143,12 @@ fn the_owner_lock_local_source_refuses_each_unusable_record() {
     }
 }
 
-#[test]
-fn fb_value_passes_the_attach_gate_without_a_gate_command() {
+/// Attaches under the authority that `authority` builds from a restart that reached FB, over a device that reads the own
+/// pair as the holder. The gate passes and issues the token of the restart's session and pair with no gate command.
+fn passes_the_attach_gate(authority: fn(Restarted) -> crate::storage::ServingAuthority) {
     use crate::failover::serving::State;
-    use crate::storage::gate_fixture::{arena, attach_reserving, ticks};
+    use crate::storage::gate_fixture::{arena, registry, reserving_as, ticks};
+    use crate::storage::volume_fixture::{BUFFER, DEPTH, TICK, device_with};
     let store = store(shard_record(2), volume_record());
     let mut card = Card::new();
     let restarted = reach_fb(&store, &mut card, &sample());
@@ -2154,20 +2156,27 @@ fn fb_value_passes_the_attach_gate_without_a_gate_command() {
         restarted.session().generation(),
         restarted.session().epoch(),
     );
-    let (authority, _) = crate::storage::ServingAuthority::restarted(
-        restart().bounds,
-        Box::new(ZeroClock),
-        restarted,
-    );
     let arena = arena();
     let storage = crate::storage::owner_fixture::storage(8);
-    let (mut volume, control, registry) = attach_reserving(&storage, &arena, authority);
+    let (disk, control) = device_with(7, BUFFER);
+    let registry = registry();
+    let volume = crate::storage::Volume::attach(
+        &storage,
+        &arena,
+        reserving_as(disk, &registry, own(), 10),
+        crate::storage::portable::scripted::ScriptedClock::trusted(),
+        authority(restarted),
+        DEPTH,
+        TICK,
+        &mut crate::storage::EngineBudget::new(1 << 25),
+    );
+    let mut volume = volume.map_err(|(error, _)| error).expect("attach");
     {
         let mut registry = registry.borrow_mut();
         registry.entries.push(holder(own(), 10));
         registry.rtype = 2;
     }
-    ticks(&mut volume, &control, 4);
+    ticks(&mut volume, &control, 8);
     assert_eq!(
         (volume.authority_state(), volume.authority_withdrawal()),
         (State::Recovering, None)
@@ -2178,10 +2187,33 @@ fn fb_value_passes_the_attach_gate_without_a_gate_command() {
     assert_eq!((token.exhid, token.key), (own().exhid, own().key));
     assert_eq!((token.generation, token.epoch), expected);
     let log = registry.borrow().log.clone();
+    assert!(!log.is_empty(), "the periodic Reports reach the device");
     assert!(
-        !log.is_empty() && log.iter().all(|command| command.is_report()),
+        log.iter().all(|command| command.is_report()),
         "no Register, Acquire or Preempt-and-Abort at the gate; only the periodic Reports after the crossing: {log:?}"
     );
+}
+
+#[test]
+fn fb_value_passes_the_attach_gate_without_a_gate_command() {
+    passes_the_attach_gate(|restarted| {
+        let clock = Box::new(ZeroClock);
+        crate::storage::ServingAuthority::restarted(restart().bounds, clock, restarted).0
+    });
+}
+
+/// The planted authority holds no FB value, and its machine was issued the token of the restart's session and pair ahead of
+/// the gate. The gate registers and acquires under that token; without one it sends no command.
+#[test]
+#[should_panic(expected = "no Register, Acquire or Preempt-and-Abort at the gate")]
+fn negative_control_a_restart_whose_token_is_issued_ahead_sends_the_gate_its_commands() {
+    passes_the_attach_gate(|restarted| {
+        crate::storage::ServingAuthority::fixture_pair_under(
+            limits(),
+            restarted.into_parts().session,
+            own(),
+        )
+    });
 }
 
 pub(crate) fn standby_host() -> Host {
