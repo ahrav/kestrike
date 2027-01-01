@@ -314,9 +314,17 @@ pub(super) fn log_open(storage: &Storage<TestPlatform>) -> bool {
     storage.with_suffix(|log| log.is_open()).unwrap_or(false)
 }
 
+/// The warm volume whose recorded suffix is uncertified and reserves one block past the one block on the media, so
+/// the end a load reads whole and the reserved end differ.
+fn warm_volume_reserved_past_its_block() -> (Shared, Media) {
+    use crate::host::serve::tests::warm_volume_holding;
+    let (store, media, _) = warm_volume_holding((0, 2), false, |replace, _| vec![replace]);
+    (store, media)
+}
+
 #[test]
 fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
-    staged_over(warm_volume_certified(0), |mut stage| {
+    staged_over(warm_volume_reserved_past_its_block(), |mut stage| {
         let (mut duties, calls) = inline_duties(&stage);
         let (store, storage) = (stage.store.clone(), stage.storage);
         let before = shard_commits(&store);
@@ -371,7 +379,7 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
         );
         assert_eq!(
             ends.as_ref().map(LoadedEnds::as_slice),
-            Some(&[(recorded.session, recorded.end)][..]),
+            Some(&[(recorded.session, recorded.start + 1)][..]),
             "the warm load read the predecessor's one block whole"
         );
         assert_eq!(
@@ -396,7 +404,11 @@ fn the_tenure_open_confirms_certifies_and_reserves_before_a_fill_publishes() {
             .iter()
             .find(|suffix| suffix.session == recorded.session)
             .unwrap();
-        assert_eq!(predecessor.certified, recorded.end);
+        assert_eq!(
+            (predecessor.certified, predecessor.end),
+            (recorded.start + 1, recorded.start + 2),
+            "the predecessor is certified to the end read whole, one block short of its reserved end"
+        );
         let last = chain.last().copied().unwrap();
         assert_eq!(last.session, session, "the tenure recorded its own suffix");
     });
@@ -984,7 +996,7 @@ fn a_reservation_the_chain_refuses_stops_the_open() {
 
 #[test]
 fn an_open_over_a_busy_capture_mutex_reserves_nothing_and_its_repeat_reserves_and_opens() {
-    staged_over(warm_volume_certified(0), |mut stage| {
+    staged_over(warm_volume_reserved_past_its_block(), |mut stage| {
         let before = shard_commits(&stage.store);
         let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), bounds());
         let storage = stage.storage;
