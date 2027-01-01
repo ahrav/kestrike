@@ -2871,6 +2871,11 @@ fn the_sizing_page_states_the_plan_s_figures() {
             "| i9g.{size} | {interfaces} | {vcpus} | {drives} | {owners} |"
         ));
     }
+    page.states(&format!(
+        "The column counts no drive: one drive takes {} owners at most, so a host of a larger count divides them among \
+         its drives.",
+        Split::MOST
+    ));
     let divided =
         |interfaces: u64, drives: u64| ((interfaces - 1) / drives, (interfaces - 1) % drives);
     let ((of_four, two_left), (of_eight, seven_left)) = (divided(15, 4), divided(24, 8));
@@ -3091,8 +3096,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         crate::storage::store::SLOW_CALL_US / 1_000
     ));
     page.states(
-        "An `ebs` volume whose file states its bytes keeps what that rate fills in 172 ms in place of its kind's \
-         figure, and at most one part in 32",
+        "What an `ebs` volume keeps whose file states its bytes stands in one place, \
+         [Under a stated rate](#under-a-stated-rate).",
     );
     let (room, mib) = (
         rates[0].units,

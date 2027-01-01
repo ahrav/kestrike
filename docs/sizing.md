@@ -1556,7 +1556,8 @@ slots each. A mapped `ebs` volume therefore keeps its 167,968 units under every
 rate below 3,999,982,140 bytes a second. Where its file states
 none, the volume can be of any speed, and its owner keeps what 4,000,000,000
 bytes a second retire in 172 ms: 167,968 units and 10,058 objects, at most one
-part in 16.
+part in 16. A volume that does not hold its marks with that room beside one largest
+object plans without the room.
 
 <!-- figures: bound -->
 That room has a cost and a limit. An owner of 956,874 keys that states
@@ -1953,9 +1954,8 @@ end, one part in 16 of the payload. That part is the whole reserve of a table
 under 241,344 slots on `nvme`, 160,928 on `ebs` and 21,712 on `hdd`, and of a
 payload under 4,031,248, 2,687,488 and 362,800 units. A larger volume keeps
 what its kind's rate retires in 172 ms: 15,084, 10,058 and 1,357 slots and
-251,953, 167,968 and 22,675 units. An `ebs` volume whose file states its bytes keeps what
-that rate fills in 172 ms in place of its kind's figure, and at most one part
-in 32 ([Under a stated rate](#under-a-stated-rate)). The mark falls with `object_bytes`,
+251,953, 167,968 and 22,675 units. What an `ebs` volume keeps whose file states its
+bytes stands in one place, [Under a stated rate](#under-a-stated-rate). The mark falls with `object_bytes`,
 since the plan builds it from the units of the largest object. So fewer
 objects rest on the volume than the table above gives, and the plan refuses a
 volume whose units do not hold the mark and one largest object beside it.
@@ -2186,9 +2186,10 @@ tree take for each owner of one `nvme` drive:
 
 The instance types bound the count twice, by interfaces and by processors.
 The last column is the lesser of the interfaces less one and of the
-processors less one over five:
+processors less one over five. The column counts no drive: one drive takes 8 owners
+at most, so a host of a larger count divides them among its drives.
 
-| Type | Interfaces | vCPUs | Drives | Owners of a local drive, at most |
+| Type | Interfaces | vCPUs | Drives | Owners that the host's interfaces and processors carry, at most |
 | --- | --- | --- | --- | --- |
 | i9g.2xlarge | 4 | 8 | 1 | 1 |
 | i9g.4xlarge | 8 | 16 | 2 | 3 |
@@ -2256,7 +2257,7 @@ At 14 touches for each page of its extent (`PAGE_TOUCHES` in
 `crates/kestrike/src/storage/volume/touches.rs`), under the count at which a
 drive's rate fell, an object
 is written once more in place, and again behind each further 14. The first time
-behind its fill, or behind a start, comes sooner: its slot and the tenure draw a
+behind its fill, or behind a start, can come sooner: its slot and the tenure draw a
 count below the whole that is taken off, so that objects laid together do not come
 due together. At a rewrite the owner sends the record that a hit has just
 read and verified back over the same range. Nothing else changes:
@@ -2341,8 +2342,9 @@ times a day. A hit of such a body reads all three pages, 12 KiB. No run gave
 these figures. They hold for records that start equally often at each page of a block
 of 64 KiB, and hits that ask again and again for records that lie across two blocks
 write more. They count a rewrite behind each full 14 touches a page. The first one
-of an object comes sooner, so a volume whose objects are replaced often, or whose
-owner starts often, writes more than they say. Read `percentage_used` of the
+of an object can come sooner, so a volume whose objects are replaced often, or whose
+owner starts often, can write more than they say, where hits bring those objects to
+that count before they leave. Read `percentage_used` of the
 drive's own health log ahead of
 a long run and behind it. A rewrite goes only while a write slot beyond the
 fills' next is free and no fill waits, and at most two stand at once. The
