@@ -823,6 +823,9 @@ fn the_records_helper_keeps_another_entry_s_records_and_the_hold_to_an_entry_is_
 ///   ID's file still reads the recorded value, so a step that reads the two files and judges no mount
 ///   connects and starts over each. The words of these rows end with the read's reason, which names a path
 ///   of the fixture's host and is cut from the row.
+/// - The host with a mount over the instance ID's file again, over a directory with no `assignment`, no
+///   local record and no `host.key`. A step that reads the host's identity only beside an assignment
+///   connects, and its records helper then refuses the host behind the connection.
 #[test]
 fn a_state_directory_of_another_attach_entry_is_refused_with_nothing_started_asked_or_written() {
     use crate::bind::authority_tests::{covering_tables, reject_mount_table, remove_mount_table};
@@ -910,10 +913,10 @@ fn a_state_directory_of_another_attach_entry_is_refused_with_nothing_started_ask
         symlink("absent", setup.state.join(name)).unwrap();
         run(setup, 1)
     };
-    // A run as entry 1 over the fixture's own records on the fixture's host as `cover` leaves it, with the
-    // words of its refusal cut ahead of the read's reason.
-    let covered = |cover: &dyn Fn(&Setup)| {
-        let setup = laid(1, 0o700, &[]);
+    // A run as entry 1 over the fixture's directory behind `edits`, on the fixture's host as `cover` leaves
+    // it, with the words of its refusal cut ahead of the read's reason.
+    let covered = |edits: &[(&str, Option<&[u8]>)], cover: &dyn Fn(&Setup)| {
+        let setup = laid(1, 0o700, edits);
         cover(&setup);
         let (behind, asked, starts, kept) = run(setup, 1);
         let cut = |words: String| words.split(": ").next().map(str::to_owned).unwrap();
@@ -1002,10 +1005,11 @@ fn a_state_directory_of_another_attach_entry_is_refused_with_nothing_started_ask
             hung("assignment", &bare),
             hung("host.key", &keyless),
             hung("authority", &[("authority", None)]),
-            covered(&|setup| setup.cover(&over_instance)),
-            covered(&|setup| setup.cover(&over_boot)),
-            covered(&remove_mount_table),
-            covered(&reject_mount_table),
+            covered(&[], &|setup| setup.cover(&over_instance)),
+            covered(&[], &|setup| setup.cover(&over_boot)),
+            covered(&[], &remove_mount_table),
+            covered(&[], &reject_mount_table),
+            covered(&keyless, &|setup| setup.cover(&over_instance)),
         ],
         [
             other("records carry", 2, 0),
@@ -1030,6 +1034,7 @@ fn a_state_directory_of_another_attach_entry_is_refused_with_nothing_started_ask
             refused("the state directory's assignment does not verify: Assignment(Length)"),
             refused("the state directory's host key is no private file of 32 bytes of this user"),
             refused("the state directory's local record does not read: Unreadable"),
+            unshown.clone(),
             unshown.clone(),
             unshown.clone(),
             unshown.clone(),
