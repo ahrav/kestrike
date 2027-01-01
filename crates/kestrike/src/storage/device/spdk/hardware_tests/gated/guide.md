@@ -2123,15 +2123,19 @@ What a verdict of `check` rests on, beside the rules above:
   earlier start can have read a miss, or other bytes, of a key that the next owner then serves right, and
   nothing keeps the answer of a pass that left no record.
 - **A miss in a tenure that no interruption stands ahead of.** A miss that the reuse record of the
-  pattern's own tenure names, or of a tenure behind clean stops alone, is charged by what that pass could
-  read: the ledger's rows ahead of the record's own `pass`. Of those rows a fill under the record's own
-  session binds the tenure, and so does a fill of an earlier session, down to the latest open of the cycle
-  up to that start that reads as emptied, a warm open that loaded nothing under an untrusted reading of
-  the segment clock: the cache may omit at such an open what the sessions below it filled, and the cell's
-  own rule on that open judges it. The miss of a key whose fill binds fails the cycle with
-  `check:missed-fill` and is counted under `missed_carried`, at that start's own `check` and at each later
-  one, whatever a later recovery serves. A row behind the record's pass charges nothing: not a refill by a
-  later `check`, and not the fill of a later open, also one under the same session. Behind an older
+  pattern's own tenure names, or of a tenure behind clean stops alone, is judged by what that pass could
+  read: the ledger's rows ahead of the record's own `pass`. A row behind the record's pass charges nothing:
+  not a refill by a later `check`, and not the fill of a later open. The miss reads one of two words.
+  *A failure:* the key's last act among those rows is a fill under the record's own session, which one
+  accepted open of the cycle alone names. The tenure's own owner acknowledged that fill, so the miss fails
+  the cycle with `check:missed-fill` and is counted under `missed_carried`, at that start's own `check` and
+  at each later one, whatever a later recovery serves; the pattern's first act with no row, where it is an
+  invalidation, excuses its key. *No result:* those rows show the key as filled by an earlier session, or
+  under a session that two accepted opens name. That is no failure: a later open may rightly load less than
+  a clean stop settled, as a cold open does and a warm one under an untrusted reading of the segment clock,
+  and the crash check holds no record of that load that it can hold to the ledger, while the rows of two
+  opens under one session cannot be told apart. And it is no pass, since the key may have been owed. The
+  words name the start, the first such key and the session of its fill. Behind an older
   interruption the misses of such a record are judged by no rule. A record of such a start that names a
   miss and that the check refuses is unread evidence, at the judged start as at a start below it: its
   cycle is no result.

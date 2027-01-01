@@ -74,11 +74,13 @@
 //!   lookup fails, a record that names a hit is held to its own list and to the exercise's count of keys, and
 //!   a record that carries a miss is a refusal. A miss that a record at a start behind no interrupted start
 //!   names is judged where no start below that start was interrupted, the pattern's own tenure among them,
-//!   by what its pass could read: a fill among the ledger's rows ahead of the record's own `pass`, under
-//!   the record's own session or under a session below it down to the latest open that reads as emptied,
-//!   binds that tenure, so the miss of such a key fails there as a
+//!   by what its pass could read, the ledger's rows ahead of the record's own `pass`. Where the key's last
+//!   act among those rows is a fill under the record's own session, which one accepted open alone names,
+//!   the miss fails there as a
 //!   carried miss does, also at that start's own `check` and whatever a later recovery serves
-//!   ([`unserved_alone`]). Behind an older interruption no rule judges the misses of such a record: where
+//!   ([`unserved_alone`]). Where those rows show the key as filled by an earlier session, or under a
+//!   session that two accepted opens name, the cycle is no result: a later open may rightly load less than
+//!   a clean stop settled, and no record of this check proves what the cache owed at that open. Behind an older interruption no rule judges the misses of such a record: where
 //!   it names no
 //!   hit it asks no lookup: it is held to the filled keys of the ledger where
 //!   an earlier record of the same judgment found the name, and else to its own list, and to the exercise's
@@ -3512,9 +3514,10 @@ pub(super) fn read_start(
 /// the sum of those that fail. The record of `last` itself carries none: the rules of its own `check` read it.
 /// A miss that a record of a start behind no interrupted start names is judged where no start below that
 /// start was interrupted, as [`uninterrupted`] reads the end records: in the pattern's own tenure, with no
-/// start below it, and behind clean stops alone. [`unserved_alone`] counts the misses that fail there, by
-/// the rows that the record's pass could read and the sessions whose fills bind its tenure, and
-/// `changed` adds them to its count, for the record of `last` as for a record below it: no rule of that
+/// start below it, and behind clean stops alone. [`unserved_alone`] counts the misses that fail there, those
+/// of a key whose last act ahead of the record's pass is a fill under the record's own session, and names
+/// as unread the miss of a key that an earlier session filled, which no record of this check judges;
+/// `changed` adds the count to its own, for the record of `last` as for a record below it: no rule of that
 /// start's own `check` reads them otherwise, so a filled key that missed in such a tenure and is served again
 /// behind a restart would leave the verdict. The judgment reads the ledger, so for such a record a ledger
 /// that has left its name is an error. Behind an older interruption the misses of such a record are judged
@@ -3659,8 +3662,8 @@ fn changed(held: &Held<'_>, pattern: &Pattern, last: u64) -> Result<Carried, Str
                 Ok(()) if hit => Ok(Carried::Hit),
                 Ok(()) if whole => {
                     let own = (recovery, session, &opens[..]);
-                    let failing = unserved_alone(held, pattern, own, &reused).map_err(unread)?;
-                    Ok(Carried::Misses(failing, None))
+                    let judged = unserved_alone(held, pattern, own, &reused).map_err(unread)?;
+                    Ok(Carried::Misses(judged.0, judged.1.map(unread)))
                 }
                 Ok(()) => Ok(Carried::Misses(0, None)),
                 Err(why)
@@ -3759,43 +3762,40 @@ fn ran_under(dir: &Path, start: u64, base: &Base, loaded: &str) -> Result<(), St
     }
 }
 
-/// `unserved_alone` counts the keys whose miss fails among those that `reused` names as missed, the admitted
-/// reuse record of start `recovery`, which opened under `session` and which no interruption stands ahead of
-/// ([`uninterrupted`]). A miss is charged by what that pass could read: the ledger's rows ahead of the
-/// record's own `pass`, its first count, under a session up to `session`. A row behind that count is one
-/// that the pass, a later `check` that refilled a key or a later start appended, and charges nothing: not
-/// the refill of a key that the pass missed, and not the fill of a later open, also one that names the same
-/// session.
+/// `unserved_alone` judges the keys that `reused` names as missed, the admitted reuse record of start
+/// `recovery`, which opened under `session` and which no interruption stands ahead of ([`uninterrupted`]). It
+/// reads the ledger's rows ahead of the record's own `pass`, its first count: a row behind that count is one
+/// that the pass, a later `check` that refilled a key or a later start appended, and charges nothing.
 ///
-/// Of those rows a fill under the record's own session binds the tenure: its owner serves what it
-/// acknowledged. A fill of an earlier session binds it as well, since each start of `opens` below it stopped
-/// clean and a clean stop settles each act that its owner acknowledged, down to the latest start of `opens`
-/// up to `recovery` whose open record reads as emptied ([`Opening::emptied`]: a warm open that loaded
-/// nothing under an untrusted reading of the segment clock). The cache may omit at such an open what the
-/// sessions below it filled, and the cell's own rule on that open judges it, so a fill of a session below an
-/// emptied open charges nothing. A filled key that misses among the fills that bind was lost by an owner
-/// that no kill interrupted, and the miss fails whatever a later recovery serves. The count takes the
-/// pattern's first act with no row among the rows it reads, where it is an invalidation, as one that may
-/// have been applied: it excuses the miss of its key.
+/// It returns the count of the misses that fail, and beside it the refusal of the misses that no record of
+/// this check judges. A miss fails where the key's last act among those rows is a fill under the record's
+/// own session and one accepted open of the cycle alone names that session: the tenure's own owner
+/// acknowledged the fill and serves what it acknowledged, so the key was lost by an owner that no kill
+/// interrupted, whatever a later recovery serves. The pattern's first act with no row among those rows,
+/// where it is an invalidation, may have been applied and excuses the miss of its key. Each other missed
+/// key that those rows show as filled, by an earlier session or under a session that two accepted opens
+/// name, is neither a failure nor a pass. A clean stop settles what its owner acknowledged, but the next
+/// open may rightly load less, as a cold open does and a warm one under an untrusted clock, and this check
+/// holds no record of that load that it can hold to the ledger; and the rows of two opens under one session
+/// cannot be told apart. So whether the cache owed such a key at the record's open, no record of this check
+/// proves: the refusal names the start, the first such key and the session of its fill.
 ///
 /// # Errors
 ///
-/// The refusal of a ledger that has left its name, the error of [`ran_under`] for the record's start, the
-/// refusal of a row under a session that no start of `opens` names, as [`unbound`] reads the rows, and the
-/// refusal of an open record that it reads, which is an error where it left its name.
+/// The refusal of a ledger that has left its name, the error of [`ran_under`] for the record's start, and
+/// the refusal of a row under a session that no start of `opens` names, as [`unbound`] reads the rows.
 fn unserved_alone(
     held: &Held<'_>,
     pattern: &Pattern,
     (recovery, session, opens): (u64, u64, &[(u64, u64)]),
     reused: &Reused,
-) -> Result<u64, String> {
+) -> Result<(u64, Option<String>), String> {
     let base = &held.exercise.base;
-    let dir = base.state.as_path();
     let any_launch = Base {
         launch: None,
         ..base.clone()
     };
-    ran_under(dir, recovery, &any_launch, &held.loaded)?;
+    ran_under(base.state.as_path(), recovery, &any_launch, &held.loaded)?;
     // The rows that the pass could read: those ahead of its own first count.
     let mut read = held.ledger()?.clone();
     let began = usize::try_from(reused.pass[0]).unwrap_or(usize::MAX);
@@ -3804,25 +3804,34 @@ fn unserved_alone(
     if let Some(why) = unbound(&read, opens) {
         return Err(why);
     }
-    // The sessions whose fills bind the tenure: its own, and each one below it down to the latest open that
-    // reads as emptied.
-    let mut sessions = Vec::new();
-    let below = opens.iter().filter(|(ordinal, _)| *ordinal <= recovery);
-    for &(ordinal, bound) in below.rev() {
-        sessions.push((bound, u64::MAX));
-        let Some((opening, _)) = opened(dir, ordinal, &any_launch)? else {
-            return Err(format!(
-                "{} left its name behind the listing of the open records",
-                record_name("open", ordinal)
+    let flight = in_flight(pattern, &read, &[])?;
+    // The record's own session binds where one accepted open alone names it. Every session of the rows
+    // binds only to tell a miss that no session's fill accounts for from one that this check cannot judge.
+    let sole = opens.iter().filter(|(_, named)| *named == session).count() == 1;
+    let own: Vec<(u64, u64)> = sole.then_some((session, u64::MAX)).into_iter().collect();
+    let written: BTreeSet<u64> = read.lines.iter().map(|line| line.session).collect();
+    let every: Vec<(u64, u64)> = written.into_iter().map(|under| (under, u64::MAX)).collect();
+    let fails = |sessions: &[(u64, u64)], key: u64| {
+        misses(&read, sessions, &BTreeSet::from([key]), flight).0 > 0
+    };
+    let (mut failing, mut unproven) = (0, None);
+    for &key in &reused.missed {
+        if fails(&own, key) {
+            failing += 1;
+        } else if fails(&every, key) && unproven.is_none() {
+            let under = read.last(key).map_or(session, |line| line.session);
+            let whose = match under == session {
+                true => "which more than one accepted open of the cycle names",
+                false => "an earlier session than the start's own",
+            };
+            unproven = Some(format!(
+                "start {recovery} names the miss of key {key}, whose last fill ahead of its pass stands \
+                 under session {under}, {whose}: whether the cache owed that key at the open of start \
+                 {recovery}, no record of this check proves"
             ));
-        };
-        if opening.emptied() {
-            break;
         }
     }
-    let flight = in_flight(pattern, &read, &[])?;
-    let missed = reused.missed.iter().copied().collect();
-    Ok(misses(&read, &sessions, &missed, flight).0)
+    Ok((failing, unproven))
 }
 
 /// What the reuse records of a cycle's starts carry to a `check`, as [`changed`] reads them.

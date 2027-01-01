@@ -90,15 +90,19 @@ so no run of this form meets one.
 **Two rows of the same read.** A miss that the first tenure's own
 `reuse` names is counted, where no start below that tenure was
 interrupted: a filled key could miss there, be served again behind a
-restart and leave the verdict. The miss is charged by what that pass
-could read: a fill among the ledger's rows ahead of the record's own
-`pass`, under the record's own session or under an earlier session
-down to the latest open that reads as emptied. Reason: a row behind
-the pass, a refill by the check or the fill of a later open, is none
-that the pass could have found, and at a warm open that loaded nothing
-under an untrusted clock the cache may omit the earlier fills, which
-the cell's own rule on that open judges; charged otherwise, a sound
-cycle behind an emptied open read as a failure. A record of such a
+restart and leave the verdict. The miss is judged by what that pass
+could read, the ledger's rows ahead of the record's own `pass`, and it
+reads one of two words. It is a failure where the key's last act among
+those rows is a fill under the record's own session, which one accepted
+open alone names: the tenure's own owner acknowledged that fill. It is
+no result where those rows show the key as filled by an earlier
+session, or under a session that two accepted opens name. Reason: a
+later open may rightly load less than a clean stop settled, as a cold
+open does and a warm one under an untrusted clock, and the check holds
+no record of that load that it can hold to the ledger; an open record's
+own word on its load is none that this check can prove, so a rule that
+charged the earlier sessions by it failed a sound cycle or passed a
+lost key, whichever way the word was read. A record of such a
 tenure that names a miss and is refused is unread evidence at the
 judged start too, and its cycle is no result. An answer that counts
 fewer owed acts
