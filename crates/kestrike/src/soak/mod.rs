@@ -872,9 +872,10 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             && !self.volume.record_window_open()
     }
 
-    /// Each turn calls `observed_pause()`, and so does each observation with a live read or an open fill
-    /// ([`observe`](Self::observe)). If an observation sees an open-to-closed transition, `closures` differs from
-    /// the read's admission count even if renewal reopens the window before the next turn.
+    /// A turn that its shard read does not end calls `observed_pause()`, and so does each sample with a live read
+    /// or an open fill ([`observe`](Self::observe)). Where a call sees an open-to-closed transition, `closures`
+    /// differs from the admission count of each read admitted ahead of it, even if renewal reopens the window
+    /// before the next turn.
     fn observed_pause(&mut self) -> bool {
         let paused = self.paused();
         self.closures += u64::from(paused && !self.was_paused);
@@ -882,22 +883,15 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         paused
     }
 
-    /// The observation of the record window with a live read or an open fill: it counts an open-to-closed
-    /// transition once and pauses the open fill at a closure, and on each call once the fill is paused.
+    /// The sample of the record window with a live read or an open fill: it counts an open-to-closed transition
+    /// once and returns whether the window read closed. It touches no fill.
     ///
-    /// It stands behind each place where the soak gives a read its next command: behind a poll's events, whose
-    /// chunks [`gather`](Self::gather) grants, and behind the grants a deadline's collection held back
-    /// ([`collect_ready`](Self::collect_ready)). Such a grant can be the first call to meet the window's end, and
-    /// the next turn's shard read can reopen the window, so the closure is counted here, ahead of that read.
-    fn observe(&mut self) {
-        let closed = (!self.reads.is_empty() || self.filling.is_some()) && self.observed_pause();
-        if self
-            .filling
-            .as_ref()
-            .is_some_and(|filling| closed || filling.paused)
-        {
-            self.pause();
-        }
+    /// [`gather`](Self::gather) takes it behind a poll's events, whose chunks it grants, and services the open fill
+    /// behind it. [`collect_ready`](Self::collect_ready) takes it behind the held grants it attempted: such a grant
+    /// can be the first call to meet the window's end, and the next turn's shard read can reopen the window, so
+    /// the closure is counted ahead of that read.
+    fn observe(&mut self) -> bool {
+        (!self.reads.is_empty() || self.filling.is_some()) && self.observed_pause()
     }
 
     pub(crate) fn fill(&mut self, n: u8) -> Result<(), Inconclusive> {
@@ -1476,7 +1470,14 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             }
         }
         self.events = events;
-        self.observe();
+        let closed = self.observe();
+        if self
+            .filling
+            .as_ref()
+            .is_some_and(|filling| closed || filling.paused)
+        {
+            self.pause();
+        }
         self.check_metadata(records);
         // The replay inside `check_metadata` can take the authority to `Serving`.
         self.witness_serving();
@@ -1536,11 +1537,10 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// did not end Stalled, except where `whole` is set: the close cancels its reads next, and a grant there would
     /// submit a command for the close to abandon.
     ///
-    /// Behind those grants, given or not, the collection observes the record window as its poll did
-    /// ([`observe`](Self::observe)): the window can reach its end at a reading of the takes or of a held grant's
-    /// submit, and that grant is then the first call to meet it. The close's collection gives no grant and observes
-    /// nothing of its own: no read of the shard record stands inside the close, so a window that closes there reads
-    /// closed at every later look.
+    /// Where the collection attempted a held grant, it samples the record window behind the grants
+    /// ([`observe`](Self::observe)). At a sample that reads closed it pauses an open fill that is not paused yet,
+    /// as the poll does; a fill paused ahead of that sample is serviced at the poll alone. A call that attempted no
+    /// held grant takes no such sample, the close's collection among them.
     fn collect_ready(
         &mut self,
         records: Option<&mut Renewal<'_>>,
@@ -1570,14 +1570,21 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         // Terminals retire obligations before the same boundary sweeps deadlines.
         self.overdue(at(now));
         if !whole {
+            let mut attempted = false;
             for op in ungranted {
                 // A grant goes to a read the ledger still holds and the judgment did not end Stalled: a command
                 // for any other would be device work for a read with a verdict.
                 if (self.reads.iter()).any(|read| read.op == op && !read.stalled) {
                     let _ = self.volume.grant_read(op);
+                    attempted = true;
                 }
             }
-            self.observe();
+            if attempted
+                && self.observe()
+                && (self.filling.as_ref()).is_some_and(|filling| !filling.paused)
+            {
+                self.pause();
+            }
         }
     }
 
@@ -1869,10 +1876,11 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// `read_back` issues one read at a time for each published key until a complete read has matched its bytes
     /// since the call began, and returns the instant of its first submit attempt.
     ///
-    /// It looks at the record window where a pass owes nothing or is blocked, and fails the run
-    /// [`SoakFailure::Unrenewed`] where the window reads closed there, so it returns with nothing owed only under a
-    /// window that read open at that look. Its return is the line behind which a closure belongs to the close's
-    /// drain, which fails no run.
+    /// A pass that owes nothing and is not blocked ends the read-back. On the record basis that pass first samples
+    /// the record window and fails the run [`SoakFailure::Unrenewed`] where the sample reads closed and no
+    /// withdrawal stands behind it; a blocked pass fails the run so where the window reads closed. A return from
+    /// such a pass with no failure, on the record basis and with no withdrawal standing, therefore follows a sample
+    /// that read open. The close takes no sample for this verdict behind the return.
     fn read_back(&mut self) -> Option<Instant> {
         if !self.witnesses.served || self.failure.is_some() {
             return None;
@@ -1943,19 +1951,26 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                 }
             }
             let first = begun.map(|(first, _)| first);
-            let ended = owed.is_empty() && !blocked;
-            // No failure stands at this look: the loop returns at its head on one, so a run that failed keeps its
-            // first failure.
-            if (ended || blocked) && self.paused() {
+            if owed.is_empty() && !blocked {
+                // The sample comes first, since it can be the first to see a withdrawal: the close reports a
+                // withdrawal, and `Unrenewed` is the verdict of a closed window with none. The pass recorded no
+                // failure ahead of this sample. A closure behind this return is the drain's, which takes no sample
+                // for this verdict.
+                let closed = self.volume.window_basis() == Some(crate::storage::Basis::Record)
+                    && !self.volume.record_window_open();
+                if closed && self.volume.authority_withdrawal().is_none() {
+                    self.fail(SoakFailure::Unrenewed {
+                        reads: self.closed_reads,
+                        store: self.closed_store,
+                    });
+                }
+                return first;
+            }
+            if blocked && self.paused() {
                 self.fail(SoakFailure::Unrenewed {
                     reads: self.closed_reads,
                     store: self.closed_store,
                 });
-                return first;
-            }
-            if ended {
-                // The read-back ends here, under a window that read open. A closure behind this line belongs to
-                // the drain.
                 return first;
             }
             if blocked && owed.is_empty() && expired {
