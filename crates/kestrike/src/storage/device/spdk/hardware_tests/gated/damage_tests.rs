@@ -2150,6 +2150,23 @@ fn a_record_that_no_step_writes_gets_no_verdict() {
 
     let block = Behind::of(Left::Suffix, Word::JournalUncertified);
     otherwise(&block, "journal-uncertified", "journal-certified");
+    for behind in [&unit, &block] {
+        let bytes = behind.cycle.base().bytes;
+        let [start, end] = behind.record.damage.as_ref().unwrap().range;
+        let moved = |text: &str| {
+            let own = format!("[{start},{end}]");
+            assert_eq!(text.matches(&own).count(), 1, "{text}");
+            let beyond = format!("[{bytes},{}]", bytes + (end - start));
+            Some(text.replacen(&own, &beyond, 1))
+        };
+        let both: [Change<'_>; 2] = [("damage", 2, &moved), ("struck", 2, &moved)];
+        assert_eq!(
+            behind.changed(&both, &behind.served),
+            (2, None),
+            "{:?}: a record and an attempt that agree on a range behind the volume's end",
+            behind.word
+        );
+    }
     unformed(&block, "a refill", &|record| {
         let damage = record.damage.as_mut().unwrap();
         damage.refilled.push(damage.takes[0]);

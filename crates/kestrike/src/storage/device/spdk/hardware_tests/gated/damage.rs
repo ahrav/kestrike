@@ -324,8 +324,8 @@ impl Damaged {
         })
     }
 
-    /// Whether the members are ones that the step writes together over `pattern`.
-    fn formed(&self, pattern: &Pattern) -> bool {
+    /// Whether the members are ones that the step writes together over `pattern`, on a volume of `bytes`.
+    fn formed(&self, pattern: &Pattern, bytes: u64) -> bool {
         let named = Shard::new(self.shard).is_some() && VolumeId::new(&self.volume).is_some();
         if !named || self.units == 0 {
             return false;
@@ -363,6 +363,7 @@ impl Damaged {
             && start % UNIT == 0
             && start / UNIT >= FIRST_SLOT_UNIT + lowest
             && start.checked_add(UNIT) == Some(end)
+            && end <= bytes
             && sum(&damage.before)
             && sum(&damage.after)
             && damage.before != damage.after
@@ -384,7 +385,7 @@ impl Damaged {
         let name = record_name(RECORD, ordinal);
         let read: Option<Self> = recorded(dir, RECORD, ordinal, base)?;
         let read = read.ok_or_else(|| format!("{name} is missing: no step ran ahead of it"))?;
-        if !read.formed(pattern) {
+        if !read.formed(pattern, base.bytes) {
             return Err(format!("{name} holds members that the step does not write"));
         }
         match read.word == word {
