@@ -806,6 +806,57 @@ struct Missed {
     ),
 }
 
+/// An owner that withholds its reads answers a GET of a resident key `Missing`. That answer says nothing of what the
+/// volume holds, so it stands out of `missed`, and `served` stays as well.
+#[test]
+fn gets_answered_under_a_withhold_stand_out_of_missed() {
+    use super::fetch::Outcome;
+    use crate::failover::withhold::{M_US, W_US};
+    struct Clock(std::rc::Rc<std::cell::Cell<u64>>);
+    impl crate::storage::ServingClock for Clock {
+        fn now_us(&self) -> Option<u64> {
+            Some(self.0.get())
+        }
+    }
+    let storage = crate::storage::owner_fixture::storage(8);
+    scene_over(storage, OWNER, &[], |mut scene| {
+        viewed(&mut scene, active());
+        let whole = scene.read(0, 1, 0).0;
+        assert_eq!(
+            whole,
+            Some(Outcome::Complete),
+            "premise: the resident reads whole"
+        );
+        let fresh = entry(&scene, scene.turn * 100, &Observed::UNAVAILABLE);
+        let time = std::rc::Rc::new(std::cell::Cell::new(0));
+        (scene.owner).set_serving_clock(Box::new(Clock(std::rc::Rc::clone(&time))));
+        let now = scene.turn * 100;
+        (scene.owner).authority_event(Event::Refresh { at: 0 }, now);
+        (scene.owner).authority_event(Event::ReadFailed { sent_at: 1 }, now);
+        time.set(W_US + 1);
+        let peer = Event::Peer {
+            read_at: Some(M_US + 2),
+        };
+        (scene.owner).authority_event(peer, now);
+        assert!(
+            scene.owner.authority_report().withheld,
+            "premise: the owner withholds"
+        );
+        let (outcome, bytes, statuses) = read_seeing(&mut scene, 1);
+        assert_eq!(
+            (outcome, bytes.len(), statuses),
+            (Some(Outcome::Missing), 0, vec![Status::Missing as u16]),
+            "premise: the withheld GET of the resident is answered missing"
+        );
+        let behind = entry(&scene, scene.turn * 100, &Observed::UNAVAILABLE);
+        assert_eq!((behind.withheld, behind.served), (true, fresh.served));
+        assert_eq!(
+            behind.missed, fresh.missed,
+            "a withheld answer is no miss of the cache"
+        );
+    });
+}
+
 /// A GET whose lookup reaches a first extent that names another key answers `Missing` with no byte and counts one
 /// read defect, for another key's whole record at the resident's first extent and for a collision of made keys
 /// alike. For each such GET, as for the plain GET, the owner's one ERROR frame toward the client carries `Missing`
