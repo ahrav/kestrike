@@ -520,7 +520,8 @@ impl FormatSet {
 /// # Errors
 ///
 /// [`compatible`] reports the first incompatible family in [`Family::ALL`] order. The refusal identifies which
-/// build cannot read a version the other writes.
+/// build cannot read a version the other writes, and for [`Family::Link`] the build whose reading the command
+/// needs.
 pub fn compatible(
     present: &FormatSet,
     target: &FormatSet,
@@ -534,7 +535,8 @@ pub fn compatible(
         let (old, new) = (present.versions(family), target.versions(family));
         let (reads, read) = (old.reads_all(&new), new.reads_all(&old));
         let ordered = family == Family::Link && if rollback { reads } else { read };
-        if !reads && !ordered {
+        // A start over `Link` rests on the target's reader alone, which the refusal below names.
+        if !reads && !ordered && (rollback || family != Family::Link) {
             return Err(FormatRefusal::PresentReads(family));
         }
         if !read && !ordered {

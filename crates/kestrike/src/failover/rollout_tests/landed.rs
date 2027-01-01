@@ -915,7 +915,7 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
         );
     }
     let apart = with(Versions::one(written + 1), current.versions(report));
-    let neither = FormatRefusal::PresentReads(link);
+    let neither = FormatRefusal::TargetReads(link);
     assert_eq!(compatible(&current, &apart, false), Err(neither));
     assert_eq!(compatible(&apart, &current, false), Err(neither));
 }
