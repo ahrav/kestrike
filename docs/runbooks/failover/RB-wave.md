@@ -1558,7 +1558,7 @@ Beside this step: [what the code does](#the-code-at-step-4).
   the old gate judged (What the code does) that still stands at the reopen, and that reopen is the controller's
   owner's. A reopen sent for any other cause meets this condition too: step 3's rebuild rule has the controller rule this cause out ahead of every `open_deploy` on an open phase, since a gate that latched it while `Idle`, `Halted` or unrebuilt shows no `inventory`. A shard listed again with no record of it, or on ticks the gate refused whole alone, counts as
   omitted for this condition. Fewer names in the reports are no such condition
-  (What the code does). The readback of the names
+  ([What the code does](#what-the-code-does)). The readback of the names
   the gate keeps is no proof of that condition either.
   The proof is a read of every volume of every shard the directory omits and of every listed shard whose listing
   no tick of the old gate judged, from the volume listing by shard and the store's volume records, which is
@@ -1568,8 +1568,8 @@ Beside this step: [what the code does](#the-code-at-step-4).
   they hold now, so the reports alone reopen no phase. A new gate names anew each
   volume that only the earlier gate read
   retired or deleted and that a stale or
-  a retired host's report still lists (What
-  the code does). The reopen therefore also waits until the loop holds none of those
+  a retired host's report still lists ([What
+  the code does](#what-the-code-does)). The reopen therefore also waits until the loop holds none of those
   reports. Read the report the loop
   holds of each of the zone's hosts, fresh or stale, a host the directory
   retired included, for an entry whose
