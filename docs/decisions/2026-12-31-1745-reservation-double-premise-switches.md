@@ -20,8 +20,11 @@ table and lets each queued command complete in its own order, as it did.
 A rule ends a command at the device, so its two words hold for each input
 that the device takes:
 
-- A command that the device runs in parts ends in every part and completes
-  once. The count of a rule counts the parts.
+- A command that the device runs in parts ends in every part that the device
+  holds waiting without a fault when the rule acts, and completes once on
+  final delivery. The count of a rule counts those parts. A part that executed
+  ahead of an abort keeps the bytes it moved. Where the device refused a later
+  part, the command completes with `Unsent` in the place of the rule's status.
 - A write that a rule ended lands no byte at a power cut ahead of its
   completion. The device keeps the end on the command
   (`SimControl::try_end`), where a scripted `Fault::Status` alone leaves a
@@ -33,9 +36,10 @@ so a model is as small as a refusal and leaves no case with a bound to know.
 
 Three things stand ahead of a rule:
 
-- A command that the double or its device refuses is no command of a rule. A
-  double that no gate value has opened refuses its reads and writes with
-  `NotVerified` in every state of the table.
+- A command that the double or its device refuses is no command of a rule.
+  While it runs, a double with reservation limits refuses its reads and writes
+  with `NotVerified` in every state of the table unless already admitted; a
+  gate value for its own pair opens it.
 - The abort leaves a command that already carries a scripted fault to that
   fault, so a write scripted to land under an error status lands. The
   exclusion acts as the device accepts a command, ahead of any script.
