@@ -87,6 +87,39 @@ const ROW_KEYS: [&str; 15] = [
 ];
 const BASES: [&str; 3] = ["assumed", "owner", "derived"];
 const AGAIN: &str = "again";
+/// The row key of a command's profile. It names the command, `read` or `write`, whose failed executions the row
+/// counts in one of the two forms that an entry states, and makes the row one of that command's pair.
+const COMMAND: &str = "command_counter";
+
+/// One command whose failures an entry of the report contract counts twice: in a wide count, which an entry states
+/// from link version 14 on, and in the older byte count.
+struct Command {
+    name: &'static str,
+    wide: &'static str,
+    byte: &'static str,
+}
+
+/// The two commands of [`COMMAND`], each with the two counts of the report contract's entry that count it.
+static COMMANDS: [Command; 2] = [
+    Command {
+        name: "read",
+        wide: "entries.read_failed",
+        byte: "entries.read_errors",
+    },
+    Command {
+        name: "write",
+        wide: "entries.write_failed",
+        byte: "entries.write_errors",
+    },
+];
+
+impl Command {
+    /// The command whose pair `row` states itself a row of, `None` for a row that states none.
+    fn of(row: &Value) -> Option<&'static Command> {
+        COMMANDS.iter().find(|command| row[COMMAND] == command.name)
+    }
+}
+
 /// The validator refuses a `page` row that reads this signal, because a sender without a key can raise the count.
 const KEYLESS: &str = "other_version_frames";
 /// The conditions a run counts: the row fires when one holds on its window of consecutive records. `flat` holds
@@ -400,6 +433,7 @@ pub(crate) fn validate(catalog: &Value, histories: &BTreeSet<String>) -> Vec<Ref
     };
     let mut ids = BTreeSet::new();
     let mut used = BTreeMap::<String, usize>::new();
+    let mut paired = BTreeMap::<(&str, &str), Vec<String>>::new();
     for (at, row) in rows.iter().enumerate() {
         let kebab = |id: &&str| {
             *id != "head"
@@ -440,6 +474,28 @@ pub(crate) fn validate(catalog: &Value, histories: &BTreeSet<String>) -> Vec<Ref
             );
         }
         validate_row(row, &id, &pinned, &routes, &mut out);
+        if let Some(command) = Command::of(row) {
+            let signal = row["signal"].as_str().unwrap_or_default();
+            paired.entry((command.name, signal)).or_default().push(id);
+        }
+    }
+    for command in &COMMANDS {
+        let rows = |count| {
+            paired
+                .get(&(command.name, count))
+                .map_or(&[][..], Vec::as_slice)
+        };
+        for (count, other) in [(command.wide, command.byte), (command.byte, command.wide)] {
+            let name = command.name;
+            for id in rows(count).iter().skip(1) {
+                let reason = format!("a second row of {COMMAND} {name} on {count}");
+                refuse(&mut out, id, reason);
+            }
+            for id in rows(other).iter().filter(|_| rows(count).is_empty()) {
+                let reason = format!("{COMMAND} {name} lacks its row on {count}");
+                refuse(&mut out, id, reason);
+            }
+        }
     }
     for name in histories {
         let count = used.get(name).copied().unwrap_or_default();
@@ -461,7 +517,7 @@ fn validate_row(
         return refuse(out, id, "not an object".into());
     }
     let keys = keys_of(row);
-    let shape: BTreeSet<&str> = ROW_KEYS.into_iter().chain([AGAIN]).collect();
+    let shape: BTreeSet<&str> = ROW_KEYS.into_iter().chain([AGAIN, COMMAND]).collect();
     for key in keys.difference(&shape) {
         refuse(out, id, format!("key {key} outside the row shape"));
     }
@@ -522,6 +578,7 @@ fn validate_row(
         );
     }
     validate_filters(row, contract, signal, id, out);
+    validate_command(row, contract, signal, id, out);
     let mut numbers = validate_condition(row, contract, signal, id, out);
     numbers.extend(validate_window(row, op, signal, id, out));
     numbers.extend(validate_again(row, op, signal, id, out));
@@ -665,10 +722,86 @@ fn validate_filters(
             } else if scope_of(field).is_none() {
                 let reason = format!("known on {field}, which is no count of the row's series");
                 refuse(out, id, reason);
+            } else if !contract.counters.contains_key(field) {
+                refuse(out, id, format!("known on {field}, which is no counter"));
             } else if row["condition"]["op"] != "delta" {
                 refuse(out, id, "known on a row that is no delta".into());
             }
         }
+    }
+}
+
+/// Refuses a row of a command's pair that does not hold the pair's form, and a `delta` row on one of a command's
+/// two counts that states no [`COMMAND`]: two such rows would each keep a memory of their own, and a rise that one
+/// of them read would be unknown to the other. A row of the pair names `read` or `write` and reads one of that
+/// command's two counts, both numbers that the report contract resets at the tenure; it tickets each rise, a
+/// `delta` of at least 1 over one report under [`AGAIN`] 0; and its guard is the pair's, none on the wide count
+/// and on the byte count the one filter that finds the command's own wide count known, so both rows read the
+/// same records and the byte row stands aside exactly where the wide count is the report's reading.
+/// [`validate`] holds each command's pair to one row on each count.
+fn validate_command(
+    row: &Value,
+    contract: &Contract,
+    signal: &str,
+    id: &str,
+    out: &mut Vec<Refusal>,
+) {
+    let counted = (COMMANDS.iter()).find(|command| [command.wide, command.byte].contains(&signal));
+    let delta = row["source"] == "report" && row["condition"]["op"] == "delta";
+    let Some(stated) = row.get(COMMAND) else {
+        if let Some(command) = counted.filter(|_| delta) {
+            let name = command.name;
+            refuse(
+                out,
+                id,
+                format!("a delta on {signal} states {COMMAND} {name}"),
+            );
+        }
+        return;
+    };
+    let Some(command) = COMMANDS.iter().find(|command| stated == command.name) else {
+        return refuse(out, id, format!("{COMMAND} names read or write"));
+    };
+    let name = command.name;
+    if !delta || counted.is_none_or(|counted| counted.name != name) {
+        let reason = format!("{COMMAND} {name} on a row that is no delta on a count of {name}");
+        return refuse(out, id, reason);
+    }
+    let tenured = |count: &str| {
+        let reset = contract.counters.get(count).map(String::as_str);
+        reset == Some("tenure") && contract.kind(count) == Some(Kind::Number)
+    };
+    if !tenured(command.wide) || !tenured(command.byte) {
+        let reason = format!("the counts of {name} are no numbers that reset at the tenure");
+        refuse(out, id, reason);
+    }
+    let each_rise = row["condition"]["at_least"] == 1
+        && row["window"]
+            .as_object()
+            .is_some_and(|window| window.len() == 1)
+        && row["window"]["reports"] == 1
+        && row[AGAIN].as_object().is_some_and(|again| again.len() == 1)
+        && row[AGAIN]["reports"] == 0;
+    if !each_rise {
+        let reason = format!("{COMMAND} tickets each rise: at least 1 over one report, again 0");
+        refuse(out, id, reason);
+    }
+    let guard = filters(&row["guard"]);
+    let own = |filter: &Value| {
+        keys_of(filter) == BTreeSet::from(["field", "known"])
+            && filter["field"] == command.wide
+            && filter["known"] == true
+    };
+    match signal == command.byte {
+        true if !matches!(guard, [filter] if own(filter)) => {
+            let wide = command.wide;
+            let reason = format!("the byte count of {name} stands aside for {wide} alone");
+            refuse(out, id, reason)
+        }
+        false if !guard.is_empty() => {
+            refuse(out, id, format!("the wide count of {name} takes no guard"))
+        }
+        _ => {}
     }
 }
 
@@ -3239,6 +3372,97 @@ fn each_planted_row_fails_validation() {
             },
         ),
         (
+            "read-failed",
+            "a delta on entries.read_failed states command_counter read",
+            &|c| {
+                let at = row_at(c, "read-failed");
+                c["rows"][at].as_object_mut().unwrap().remove(COMMAND);
+            },
+        ),
+        (
+            "read-failed-byte",
+            "command_counter read lacks its row on entries.read_failed",
+            &|c| {
+                let at = row_at(c, "read-failed");
+                c["rows"][at].as_object_mut().unwrap().remove(COMMAND);
+            },
+        ),
+        (
+            "write-failed",
+            "command_counter write lacks its row on entries.write_errors",
+            &|c| {
+                let at = row_at(c, "write-failed-byte");
+                c["rows"].as_array_mut().unwrap().remove(at);
+            },
+        ),
+        (
+            "read-failed-twice",
+            "a second row of command_counter read on entries.read_failed",
+            &|c| {
+                let mut second = row(c, "read-failed");
+                second["id"] = "read-failed-twice".into();
+                c["rows"].as_array_mut().unwrap().push(second);
+            },
+        ),
+        (
+            "write-failed",
+            "command_counter names read or write",
+            &|c| set(c, "write-failed", COMMAND, "erase".into()),
+        ),
+        (
+            "write-failed",
+            "command_counter read on a row that is no delta on a count of read",
+            &|c| set(c, "write-failed", COMMAND, "read".into()),
+        ),
+        (
+            "command-unanswered",
+            "command_counter read on a row that is no delta on a count of read",
+            &|c| set(c, "command-unanswered", COMMAND, "read".into()),
+        ),
+        (
+            "read-failed",
+            "command_counter tickets each rise: at least 1 over one report, again 0",
+            &|c| {
+                let at = row_at(c, "read-failed");
+                c["rows"][at].as_object_mut().unwrap().remove(AGAIN);
+            },
+        ),
+        (
+            "read-failed-byte",
+            "command_counter tickets each rise: at least 1 over one report, again 0",
+            &|c| set(c, "read-failed-byte", "window", json!({"us": 600_000_000})),
+        ),
+        (
+            "write-failed",
+            "command_counter tickets each rise: at least 1 over one report, again 0",
+            &|c| {
+                let at = row_at(c, "write-failed");
+                c["rows"][at]["condition"]["at_least"] = 2.into();
+            },
+        ),
+        (
+            "read-failed",
+            "the wide count of read takes no guard",
+            &|c| {
+                let hold = json!([{"field": "entries.role", "in": ["owner"]}]);
+                set(c, "read-failed", "guard", hold);
+            },
+        ),
+        (
+            "write-failed-byte",
+            "the byte count of write stands aside for entries.write_failed alone",
+            &|c| set(c, "write-failed-byte", "guard", json!([])),
+        ),
+        (
+            "write-failed-byte",
+            "the byte count of write stands aside for entries.write_failed alone",
+            &|c| {
+                let at = row_at(c, "write-failed-byte");
+                let more = json!({"field": "entries.role", "in": ["owner"]});
+                c["rows"][at]["guard"].as_array_mut().unwrap().push(more);
+            },
+        ),
+        (
             "checkpoint-stale",
             "where filter keys {\"field\", \"known\"}",
             &|c| {
@@ -3513,6 +3737,45 @@ fn each_planted_row_fails_validation() {
         validate(&held, &names),
         [],
         "a delta row takes a guard on a hold flag"
+    );
+    let peer = "the byte count of read stands aside for entries.read_failed alone";
+    let guards: [(&str, &[&str]); 4] = [
+        (
+            "entries.tenure",
+            &["known on entries.tenure, which is no number", peer],
+        ),
+        (
+            "entries.shard",
+            &["known on entries.shard, which is no counter", peer],
+        ),
+        (
+            "sequence",
+            &[
+                "known on sequence, which is no count of the row's series",
+                peer,
+            ],
+        ),
+        ("entries.write_failed", &[peer]),
+    ];
+    let mut wrong = Vec::new();
+    for (field, reasons) in guards {
+        let mut catalog = catalog();
+        let at = row_at(&catalog, "read-failed-byte");
+        catalog["rows"][at]["guard"][0]["field"] = field.into();
+        let refusals = validate(&catalog, &names);
+        let said: Vec<_> = (refusals.iter())
+            .map(|refusal| (refusal.row.as_str(), refusal.reason.as_str()))
+            .collect();
+        let due: Vec<_> = (reasons.iter())
+            .map(|reason| ("read-failed-byte", *reason))
+            .collect();
+        if said != due {
+            wrong.push(format!("known on {field}: {said:?}, not {due:?}"));
+        }
+    }
+    assert_eq!(
+        wrong, [""; 0],
+        "a known guard of a byte row names its own wide count"
     );
 }
 

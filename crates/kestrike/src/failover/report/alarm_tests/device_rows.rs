@@ -651,9 +651,13 @@ fn a_byte_row_is_set_aside_by_its_own_wide_count_alone_at_each_schema_that_can_s
     }
 }
 
+/// A wide row of a command's pair holds no latch: it fires on each report whose count shows a rise, a rise on the
+/// report behind a rise among them, and on each report that reads the count's largest value, a first reading
+/// among them, where the count can show no rise. It stays silent on a count that stands below that value and on
+/// a count that a report does not state. A row that fired on the first of consecutive rises alone would leave
+/// out report 2 of the second history.
 #[test]
-fn a_wide_row_fires_on_the_first_of_consecutive_rises_and_on_each_report_at_its_count_s_largest_value()
- {
+fn a_wide_row_fires_on_each_rise_and_on_each_report_at_its_count_s_largest_value() {
     const MOST: u32 = 4_294_967_294;
     let states = |counts: &[Option<u32>]| {
         let steps: Vec<Step> = (counts.iter())
@@ -673,7 +677,7 @@ fn a_wide_row_fires_on_the_first_of_consecutive_rises_and_on_each_report_at_its_
             places(id, "ticket", &states(&counts))
         };
         assert_eq!(on(&[0, 1, 1]), [1], "{id}");
-        assert_eq!(on(&[0, 1, 2, 2, 3]), [1, 4], "{id}");
+        assert_eq!(on(&[0, 1, 2, 2, 3]), [1, 2, 4], "{id}");
         assert_eq!(on(&[253, 254, 254, 254]), [1], "{id}");
         assert_eq!(on(&[MOST - 1; 3]), NEVER, "{id}");
         assert_eq!(on(&[MOST - 1, MOST, MOST]), [1, 2], "{id}");
