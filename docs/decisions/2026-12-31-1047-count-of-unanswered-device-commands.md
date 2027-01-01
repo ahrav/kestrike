@@ -17,17 +17,19 @@ in `crates/kestrike/src/failover/report/observed.rs`, read in
 `Owner::report_entry_at` of `crates/kestrike/src/net/owner.rs`); that
 sentence stands on for the second owner.
 
-**The duties count, and the SPDK driver's count of timed-out
-commands stays unread.** The unit's specification named the
+**The duties count, and the report's producer leaves the SPDK driver's
+count of timed-out commands unread.** The unit's specification named the
 driver's count (`SpdkDisk::timeouts`). No plan of an owner names
 a timeout for I/O commands (`timeout_io_us` of `Plan::spdk` in
 `crates/kestrike/src/host/plan.rs` reads none, and the plan
 names one for admin commands alone), so the driver registers
 no timeout at its attach and that count reads 0 in every owner
-that a host's plan starts. One start of this tree names such a
-timeout, the late rig of the measurement cell's gated owner (`config` of
+that a host's plan starts. Other starts of this tree name such a
+timeout, and no host's plan starts them. One is the late rig of the
+measurement cell's gated owner (`config` of
 `crates/kestrike/src/storage/device/spdk/hardware_tests/gated/late_completion/rig.rs`),
-and no host's plan starts it. Naming one would have the driver time
+which reads the driver's count itself; the soak's attach is another
+(`spdk_for` in `crates/kestrike/src/soak/bound.rs`). Naming one would have the driver time
 every command of the request path. So each status the duties build takes
 a sighting (the first, each periodic one, one at a change of phase, the
 one that ends the tenure, and the one built again behind a status the held
@@ -74,11 +76,20 @@ count below the largest value raises nothing more. A first count of zero
 fires nothing, so a restart's fresh zero raises nothing, and an unknown
 count is no rise. The host agent keeps a tenure's last status for a
 rise of the count, as it does for each other count it keeps one for
-(`Agent::kept_counts` in `crates/kestrike/src/host/agent.rs`), since
-a device that stops answering ends tenures. This extends the entry of
+(`Agent::kept_counts` in `crates/kestrike/src/host/agent.rs`), so a
+count that first stands in the status that ends a tenure reaches the
+next report. That matters if the tenure ends, and a device's silence
+ends none: the serving loop ends a tenure on a lost device, a poisoned
+owner, a closed transport, a failed metadata write or a withdrawal
+(`ended` in `crates/kestrike/src/host/serve.rs`), and a tenure whose
+device stalls can serve on once the device answers. This extends the entry of
 2026-12-28 on that page on the kept last status: its three counts are
-four with this one. The row opens the section "A device command that the
-device held with no answer" of `docs/runbooks/failover/RB-hold-device.md`,
+four with this one. The catalog's row names the procedure and no section
+of it: `RB-hold-device` in the row's `runbook` member
+(`crates/kestrike/src/failover/report/alarms.json`), which
+`docs/runbooks/failover/index.json` gives the file
+`docs/runbooks/failover/RB-hold-device.md`. The section of that file for
+this row is "A device command that the device held with no answer",
 whose three steps read and route. Reason: the count says that a device
 held a command and not why, and a ticket costs no tenure. Step 5 of
 `docs/runbooks/failover/RB-activation.md` names the row as its seventh
@@ -98,12 +109,30 @@ knowledge that a command sent and the count each wait for a proven turn,
 and the send itself waits for none, so a held command stays uncounted while
 each status turn's pick delivers a completion or has no room. A command
 short of its count at the tenure's end stays uncounted, and the tenure's
-last status still counts one that qualifies on it. A counted command may
+last status still counts one that qualifies on it. A command that is
+answered behind its thirtieth second and ahead of a status turn that
+qualifies to count it is never counted, so a count of zero does not show
+that no command took longer than 30 s. A counted command may
 still be answered, and the count does not fall. The 30 s is the bound a
 bootstrap gives each of its metadata commands (`BOOTSTRAP_COMMAND_BOUND_US`
 in `crates/kestrike/src/storage/volume/metadata.rs`), so the tree holds
 one number for a command its device does not answer. That number is
 adopted for a served command with no measurement of its own.
+
+**What the count costs, none of it measured.** Each linked tenure holds
+one sighting for each slot of its command table, in an array that the
+first status turn allocates on the serving thread, outside the start's
+budget (`Unanswered::turn`). Each status the duties build, one built
+again behind a status the held cell refused among them, reads every slot
+of the table on the owner's thread. The host agent holds a fourth 64-bit
+count for each volume's row (`Received::sealed` in
+`crates/kestrike/src/host/agent.rs`). A kept last status is a boxed
+status that stands in the next sealed report in the place of its
+volume's row, which by then holds the successor's status, and a later
+kept status of the volume or the restart grace can take it out before a
+report carried it. No device command and no act on the tenure follows
+the count. What it changes is which entry a report carries, and a count
+that stands at the largest value tickets on each report.
 
 **Not taken, each with its cost.** The driver's count behind a timeout
 named in the plan: the driver then times every command of the request
