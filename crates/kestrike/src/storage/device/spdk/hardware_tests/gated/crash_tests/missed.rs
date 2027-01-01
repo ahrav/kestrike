@@ -383,7 +383,10 @@ fn a_check_behind_a_warm_open_refills_nothing_and_writes_no_record_and_a_second_
 /// report of the start with a null `result` and a reason that names the record and the row's own rule. Over
 /// the first of them and over the record of another launch, a check whose connection misses another owed
 /// key ends ahead of its first refill: it exits 1 with no line, the ledger gains no row and the text under
-/// the record's name keeps its bytes. A reader that takes a record it cannot read for none passes the cycle
+/// the record's name keeps its bytes. So does a check that misses the record's own key over a count of no
+/// row under that key: the record that stands is held to the ledger ahead of the merge of the new miss. A
+/// writer that merges first puts the new count in the place of the one that no check wrote, refills the key
+/// and replaces the record. A reader that takes a record it cannot read for none passes the cycle
 /// at the second check, and a writer that does so loses the keys that the record named. A reader without
 /// one of the three rules on a member gives its row the reason of another rule or none.
 #[test]
@@ -430,6 +433,11 @@ fn a_record_of_the_missed_keys_that_does_not_read_is_no_result_at_a_second_check
         );
         let unplaced =
             format!("names key {key} at a count of rows at which the ledger holds no fill of it");
+        // A count of no row under the key that the first check missed.
+        let none = stated(
+            format!("\"keys\":{{\"{key}\":{read}}}"),
+            format!("\"keys\":{{\"{key}\":0}}"),
+        );
         let texts = [
             (
                 "no record of its form",
@@ -462,25 +470,25 @@ fn a_record_of_the_missed_keys_that_does_not_read_is_no_result_at_a_second_check
                 unplaced.clone(),
                 beyond.clone(),
             ),
-            (
-                "a count of no row",
-                unplaced,
-                stated(
-                    format!("\"keys\":{{\"{key}\":{read}}}"),
-                    format!("\"keys\":{{\"{key}\":0}}"),
-                ),
-            ),
+            ("a count of no row", unplaced, none.clone()),
         ];
         let rows = texts.map(|(what, rule, text)| {
             state::publish(dir, &name, text.as_bytes()).unwrap();
             let (exit, out) = check(exercise);
             (what, rule, exit, out, standing_under(dir, 2))
         });
-        let unsent = ["{}\n".to_owned(), another, beyond].map(|text| {
+        // The last row misses the record's own key, whose count of no row a new miss of it would replace.
+        let unsent = [
+            ("{}\n".to_owned(), other),
+            (another, other),
+            (beyond, other),
+            (none, key),
+        ]
+        .map(|(text, missed)| {
             state::publish(dir, &name, text.as_bytes()).unwrap();
             let before = ledger().lines.len();
             let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
-                missing(exercise, acts, opening, other)
+                missing(exercise, acts, opening, missed)
             };
             let ended = checked_over(exercise, connect);
             let kept = state::read(dir, &name).unwrap();
@@ -509,8 +517,9 @@ fn a_record_of_the_missed_keys_that_does_not_read_is_no_result_at_a_second_check
         assert_eq!(
             ended,
             ((1, String::new()), 0, true),
-            "a check that would refill over a record that does not read, over another launch's, or over \
-             one of a count that the ledger does not hold ends ahead of its refill: its exit and lines, the \
+            "a check that would refill over a record that does not read, over another launch's, over \
+             one of a count that the ledger does not hold, or over one whose count of no row stands under \
+             the key that it misses, ends ahead of its refill: its exit and lines, the \
              rows it appended, and whether the text under the record's name kept its bytes"
         );
     }

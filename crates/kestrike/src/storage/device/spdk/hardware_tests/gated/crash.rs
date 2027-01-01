@@ -1725,13 +1725,15 @@ impl Missed {
     /// `noted` writes the record of start `ordinal` with `keys`, each at the count of the rows of `ledger`,
     /// the ledger as the calling check read it, beside the keys that the record already names, by one
     /// replacing publication. A key that the record names already takes that count, the one at its latest
-    /// miss. The standing check calls it under the ledger's lock, so one writer at a time reads the record and
-    /// writes it.
+    /// miss. The record that stands is held to `ledger` as it stands, ahead of the merge: a new miss of a key
+    /// replaces that key's count, so a count that no check wrote would else leave with no word. The standing
+    /// check calls it under the ledger's lock, so one writer at a time reads the record and writes it.
     ///
     /// # Errors
     ///
     /// The error of [`Missed::read`] for a record that stands, a record of another launch among them, the
-    /// error of [`Missed::placed`] for a count that `ledger` does not hold, and the kind of the publication's
+    /// error of [`Missed::placed`] for a count that `ledger` does not hold, in the record that stands and
+    /// among the new keys, and the kind of the publication's
     /// error with the record's name. Behind an error of the read or of a count the record that stood is the
     /// one that stands.
     fn noted(
@@ -1742,9 +1744,11 @@ impl Missed {
     ) -> Result<(), String> {
         let base = &exercise.base;
         let mut all = Self::read(exercise, (ordinal, launch), session)?;
-        let rows = ledger.lines.len() as u64;
-        all.extend(keys.iter().map(|key| (*key, rows)));
         Self::placed(&all, ledger, ordinal)?;
+        let rows = ledger.lines.len() as u64;
+        let new: BTreeMap<u64, u64> = keys.iter().map(|key| (*key, rows)).collect();
+        Self::placed(&new, ledger, ordinal)?;
+        all.extend(new);
         let record = Self {
             form: FORM,
             run: base.run.clone(),
