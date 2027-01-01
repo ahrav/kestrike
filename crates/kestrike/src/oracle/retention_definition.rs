@@ -80,14 +80,39 @@
 //! of A ahead of the restore, and C's has the restore ahead of the hit, which
 //! answered ahead of that eviction. No one order holds both.
 //!
-//! Outside this judge: a drop of a cut, a refused load, a cold start, an
-//! activation of a cut that no row recorded, a delivery, a fact row, a close, a
-//! slot's release and rows of several clients.
+//! # A cut that a tenure gave up, and a load that refused
+//!
+//! The rules follow the sentences of the [retention check's](super::retention)
+//! documentation under "Starts, drops and damage", and the code quotes each one where it
+//! follows it.
+//!
+//! - A drop counts where the tenure's own row names its cut with a load cause that
+//!   counts, ahead of the next activation, and the tenure used the cut by no row. Such
+//!   an activation owes nothing.
+//! - Above that tenure a hit of a label that the cut had captured stands only behind a
+//!   landing of it in the hit's tenure, or behind a restore there. The cut that the
+//!   restore names has to hold a capture of the label that was answered ahead of the
+//!   drop, or that a tenure above the drop recorded while it held the label so. Each
+//!   counted drop asks it, and one capture has to answer all of them, since a restore
+//!   reads one.
+//! - An end or an expired lookup of such a label that no row gave its tenure fails
+//!   nothing. The orders with the fewest of them decide.
+//! - A later activation of the cut fails. A start from no cut, or from one that no row
+//!   recorded, fails behind a capture, unless damage of the whole volume admits it or,
+//!   for a start from no cut, a counted drop of the latest named cut does.
+//! - Damage on the unit that a refused load names excuses each member of that
+//!   activation, behind the member's capture and ahead of each refusal row, while the
+//!   tenure made no use of the cut.
+//!
+//! [`judged`] sets a forbidden start beside the keys' orders.
+//!
+//! Outside this judge: a delivery, so it knows no damage that a whole read retires; a
+//! fact row, a close, a slot's release and rows of several clients.
 
 use super::action::ActionKind;
 use super::coverage::Cover;
 use super::ids::{ClockSample, CutId, KeyId, Label, OpId, Tenure};
-use super::outcome::{NoInformation, Outcome, VisibilityCause};
+use super::outcome::{LoadCause, NoInformation, Outcome, VisibilityCause};
 use super::row::Row;
 use super::tenure::Place;
 
@@ -101,7 +126,8 @@ pub(super) const COVERED_RESTORE: &str = "a recorded restore of a covered versio
 const UNPUBLISHED_HIT: &str = "a hit of a version no linearized fill published";
 const LATER_HIT: &str = "a tenure served a version only a later tenure published";
 pub(super) const COVERED_HIT: &str = "a hit of a version an acknowledged invalidation covered";
-const REMOVED_HIT: &str = "a hit after a recorded removal of its label in the same tenure";
+pub(super) const REMOVED_HIT: &str =
+    "a hit after a recorded removal of its label in the same tenure";
 const LATE_HIT: &str = "a hit at or past the deadline";
 const NOT_LAPSED: &str = "Expired without a published label past its deadline";
 const UNPUBLISHED_END: &str = "a removal of a label the key never held";
@@ -115,6 +141,9 @@ pub(super) const REVOKED: &str = "a fill revoked by an invalidation or a tenure 
 const UNFILLED: &str = "a publication without an acknowledged fill";
 const TWICE: &str = "a publication label was published twice";
 const LATE_PUBLICATION: &str = "a publication at or past its deadline";
+pub(super) const REVIVED: &str = "a recovery-safe exclusion was revived after restart";
+pub(super) const UNRECORDED_CUT: &str = "host loss activated a cut no capture recorded";
+pub(super) const COLD_START: &str = "host loss replaced a retained cut with a cold start";
 /// No order places every row: the rows order themselves in a circle, as where a
 /// lookup that answered ahead of another read a later second of one clock.
 pub(super) const NO_ORDER: &str = "no legal order of the key's operations";
@@ -183,6 +212,14 @@ struct Started {
     op: OpId,
 }
 
+/// A drop that counts: the tenure of number `by`, started from a cut, gave the cut up at
+/// ordinal `at`, and `labels` are those that the cut had captured by then.
+struct GivenUp {
+    by: usize,
+    at: u32,
+    labels: Vec<Label>,
+}
+
 #[derive(Clone)]
 struct Landing {
     label: Label,
@@ -220,6 +257,17 @@ struct State {
     refused: Vec<Label>,
     /// What this tenure has to restore: a held capture and its landing.
     owed: Vec<(usize, Option<usize>)>,
+    /// The labels that a landing or a restore gave this tenure since their last end.
+    obtained: Vec<Label>,
+    /// The drops behind which this tenure got a label, each by its number with the label:
+    /// by a landing here, or by a restore that holds the label from behind the drop.
+    kept: Vec<(usize, Label)>,
+    /// The captures, by their instants, that a tenure recorded while it kept the label
+    /// from behind the drop of this number.
+    handed_on: Vec<(u32, usize)>,
+    /// The ends and the expired lookups of a dropped cut's label in a later tenure that no
+    /// row gave it. Each shows that the tenure held the label all the same.
+    assumed: usize,
     faults: Vec<Fault>,
 }
 
@@ -239,7 +287,7 @@ impl State {
             text,
             op: unit.row.op,
             kind: unit.row.kind,
-            own: ![LIVE_ONLY, UNCAPTURED].contains(&text),
+            own: ![LIVE_ONLY, UNCAPTURED, REVIVED].contains(&text),
             at: (unit.row.responded.map_or(0, |at| at.0), check, 0),
             lost: None,
         }));
@@ -271,6 +319,7 @@ fn unanswered(row: &Row) -> bool {
 struct Judge<'r> {
     rows: &'r [Row],
     started: Vec<Started>,
+    given_up: Vec<GivenUp>,
     units: Vec<Unit<'r>>,
     held: Vec<Held>,
 }
@@ -304,8 +353,22 @@ impl<'r> Judge<'r> {
             });
         }
         let captures = recorded(ActionKind::Captured);
+        let mut judge = Self {
+            rows,
+            started,
+            given_up: Vec::new(),
+            units: Vec::new(),
+            held: Vec::new(),
+        };
+        judge.given_up = (1..judge.started.len())
+            .filter_map(|by| judge.drop_of(by))
+            .collect();
+        let started = &judge.started;
         let mut held = Vec::<Held>::new();
         for (by, start) in started.iter().enumerate().skip(1) {
+            if start.cut.is_none() || judge.given_up.iter().any(|drop| drop.by == by) {
+                continue;
+            }
             let ahead = |row: &&&Row| row.cut == start.cut && instant(row) < start.at;
             for row in captures.iter().filter(ahead) {
                 let Some(label) = row.label.filter(|_| row.key() == Some(key)) else {
@@ -320,12 +383,7 @@ impl<'r> Judge<'r> {
                 });
             }
         }
-        let mut judge = Self {
-            rows,
-            started,
-            units: Vec::new(),
-            held,
-        };
+        judge.held = held;
         judge.units = rows.iter().filter_map(|row| judge.unit(row, key)).collect();
         for by in 1..judge.started.len() {
             for below in 0..by {
@@ -357,6 +415,152 @@ impl<'r> Judge<'r> {
 
     fn number(&self, tenure: Tenure) -> Option<usize> {
         (self.started.iter()).position(|start| start.tenure == tenure)
+    }
+
+    /// Whether tenure `by` used its cut: by "a restore from the activation's cut, a live
+    /// lookup, eviction, expiry, visibility end, publication, replacement or
+    /// invalidation, or an acknowledged live fill", each of a row that carries
+    /// information.
+    fn uses_cut(&self, by: usize) -> bool {
+        self.rows.iter().any(|row| {
+            let live = !row.evidence.is_recovery();
+            let uses = match row.kind {
+                ActionKind::Restore => row.cut == self.started[by].cut,
+                ActionKind::Fill => live && row.outcome == Some(Outcome::Acknowledged),
+                ActionKind::Lookup
+                | ActionKind::Evict
+                | ActionKind::Expire
+                | ActionKind::VisibilityEnded
+                | ActionKind::Publish
+                | ActionKind::Replace
+                | ActionKind::Invalidate => live,
+                _ => false,
+            };
+            uses && row.records_event() && self.tag(row) == by
+        })
+    }
+
+    /// The rows of `kind` that tenure `by` recorded of its own cut ahead of the next
+    /// activation, by their instants, and none where it used the cut.
+    fn of_load(&self, by: usize, kind: ActionKind) -> Vec<(u32, &'r Row)> {
+        let start = &self.started[by];
+        let next = self.started.get(by + 1).map_or(u32::MAX, |next| next.at);
+        if start.cut.is_none() || self.uses_cut(by) {
+            return Vec::new();
+        }
+        let rows = self.rows.iter().filter(|row| {
+            row.kind == kind
+                && row.records_event()
+                && (row.tenure, row.cut) == (Some(start.tenure), start.cut)
+        });
+        let rows = rows.filter_map(|row| Some((row.responded?.0, row)));
+        rows.filter(|&(at, _)| start.at < at && at < next).collect()
+    }
+
+    /// The drop of the cut that activation `by` names, where it counts: a `Dropped` row
+    /// with "that activation's tenure and cut", a load cause that counts, "and a response
+    /// ordinal after that activation and before the next activation".
+    fn drop_of(&self, by: usize) -> Option<GivenUp> {
+        let drops = self.of_load(by, ActionKind::Dropped).into_iter();
+        let drops = drops.filter(|(_, row)| row.load_cause.is_some_and(LoadCause::counts));
+        let at = drops.map(|(at, _)| at).min()?;
+        let cut = self.started[by].cut;
+        let captured = self.rows.iter().filter(|row| {
+            row.kind == ActionKind::Captured
+                && row.records_event()
+                && row.cut == cut
+                && row.responded.is_some_and(|answered| answered.0 < at)
+        });
+        let labels = captured.filter_map(|row| row.label).collect();
+        Some(GivenUp { by, at, labels })
+    }
+
+    /// The drops that speak of `label` in the state's tenure: "A label that the dropped
+    /// cut captured ahead of the drop is held in a later tenure by a row alone", and "At
+    /// and below that tenure the drop changes nothing".
+    fn drops_of(&self, state: &State, label: Label) -> Vec<usize> {
+        let drops = self.given_up.iter().enumerate();
+        let drops = drops.filter(|(_, of)| of.by < state.tenure && of.labels.contains(&label));
+        drops.map(|(number, _)| number).collect()
+    }
+
+    /// "An end or an expired lookup of it in a tenure that held it by no row shows that
+    /// the tenure held it all the same and is no failure by itself, and the orders that
+    /// need the fewest such rows decide the key."
+    fn assume(&self, state: &mut State, label: Label) {
+        if !self.drops_of(state, label).is_empty() && !state.obtained.contains(&label) {
+            state.assumed += 1;
+        }
+    }
+
+    /// The first activation that the history forbids, whatever the orders of its keys
+    /// say. One of a cut that an earlier tenure gave up fails: "the activation names a
+    /// cut that" counts "as dropped for an earlier activation". Behind a capture, so does
+    /// one "that names no cut or names a cut with neither a matching capture nor a prior
+    /// cut record", unless damage of the whole volume stands between the latest capture
+    /// and the tenure's first answered lookup. "For an activation that names no cut" a
+    /// counted drop for "the latest earlier activation naming a cut" admits it as well,
+    /// where no capture and no cut record stands "strictly between the drop ordinal and
+    /// the judged cold start's activation ordinal".
+    fn forbidden_start(&self) -> Option<Fault> {
+        let recorded = |kind: ActionKind| {
+            let rows = self.rows.iter().filter(move |row| row.kind == kind);
+            let rows = rows.filter(|row| row.records_event());
+            rows.filter_map(|row| Some((row.responded?.0, row)))
+        };
+        (1..self.started.len()).find_map(|by| {
+            let start = &self.started[by];
+            let fault = |text, at| Fault {
+                text,
+                op: start.op,
+                kind: ActionKind::Restart,
+                own: false,
+                at: (at, 0, 0),
+                lost: None,
+            };
+            let of_cut = |of: &&GivenUp| of.by < by && self.started[of.by].cut == start.cut;
+            if start.cut.is_some() && self.given_up.iter().any(|of| of_cut(&of)) {
+                return Some(fault(UNRECORDED_CUT, start.at));
+            }
+            let ahead = |kind| recorded(kind).filter(|of| of.0 < start.at);
+            let captured = ahead(ActionKind::Captured).map(|of| of.0).max()?;
+            let mut of_it = ahead(ActionKind::Captured).chain(ahead(ActionKind::CutRecorded));
+            if start.cut.is_some() && of_it.any(|of| of.1.cut == start.cut) {
+                return None;
+            }
+            let first = self.first_reply(by);
+            let volume = recorded(ActionKind::Damaged).any(|(at, row)| {
+                row.damaged_unit.is_none()
+                    && self.tag(row) <= by
+                    && captured < at
+                    && first.is_none_or(|first| at < first)
+            });
+            let latest = (1..by).rfind(|&of| self.started[of].cut.is_some());
+            let given_up = self.given_up.iter().find(|of| Some(of.by) == latest);
+            let behind_drop = start.cut.is_none()
+                && given_up.is_some_and(|drop| {
+                    let mut since =
+                        ahead(ActionKind::Captured).chain(ahead(ActionKind::CutRecorded));
+                    !since.any(|of| drop.at < of.0)
+                });
+            let end = self.started.get(by + 1).map_or(u32::MAX, |next| next.at);
+            let text = if start.cut.is_some() {
+                UNRECORDED_CUT
+            } else {
+                COLD_START
+            };
+            (!volume && !behind_drop).then(|| fault(text, end))
+        })
+    }
+
+    /// The instant at which tenure `by` first answered a lookup, whatever the reply said.
+    fn first_reply(&self, by: usize) -> Option<u32> {
+        let answered = self.rows.iter().filter(|row| {
+            row.kind == ActionKind::Lookup
+                && self.tag(row) == by
+                && (row.outcome).is_some_and(Outcome::is_answer)
+        });
+        answered.map(|row| row.responded.map_or(0, |at| at.0)).min()
     }
 
     fn unit(&self, row: &'r Row, key: KeyId) -> Option<Unit<'r>> {
@@ -439,12 +643,9 @@ impl<'r> Judge<'r> {
         let rows = self.rows;
         let cut = self.started[by].cut;
         let instant = |row: &Row| row.responded.map_or(0, |at| at.0);
-        let answered = |row: &&Row| {
-            row.kind == ActionKind::Lookup
-                && self.tag(row) == by
-                && (row.outcome).is_some_and(Outcome::is_answer)
-        };
-        let first = rows.iter().filter(answered).map(instant).min();
+        let first = self.first_reply(by);
+        let refusals = self.of_load(by, ActionKind::LoadRefused);
+        let refused = refusals.iter().map(|of| of.0).min();
         let damage: Vec<&Row> = (rows.iter())
             .filter(|row| {
                 row.kind == ActionKind::Damaged
@@ -453,6 +654,13 @@ impl<'r> Judge<'r> {
                     && first.is_none_or(|first| instant(row) < first)
             })
             .collect();
+        let of_refusal = |row: &Row, behind: u32| {
+            let named = |of: &(u32, &Row)| of.1.damaged_unit == row.damaged_unit;
+            behind < instant(row)
+                && row.damaged_unit.is_some()
+                && refused.is_some_and(|refused| instant(row) < refused)
+                && refusals.iter().any(named)
+        };
         let struck = |unit: u32, behind: u32| {
             (damage.iter()).any(|row| {
                 behind < instant(row) && row.damaged_unit.is_none_or(|damaged| damaged == unit)
@@ -472,6 +680,7 @@ impl<'r> Judge<'r> {
                             row_unit == read
                                 && !struck(row_unit, other.at.max(start))
                                 && !struck(payload_unit, other.at)
+                                && !damage.iter().any(|row| of_refusal(row, other.at))
                         })
                 })
             };
@@ -487,12 +696,12 @@ impl<'r> Judge<'r> {
             (rows.iter().filter(of_entry).filter(counts)).any(|row| retires(row, unit, damaged))
         };
         damage.iter().any(|row| {
-            at < instant(row)
-                && row.damaged_unit.is_none_or(|unit| {
-                    units.is_some_and(|(row_unit, payload_unit)| {
-                        unit == payload_unit || (unit == row_unit && !retired(unit, instant(row)))
-                    })
+            let of_its_units = |unit: u32| {
+                units.is_some_and(|(row_unit, payload_unit)| {
+                    unit == payload_unit || (unit == row_unit && !retired(unit, instant(row)))
                 })
+            };
+            of_refusal(row, at) || (at < instant(row) && row.damaged_unit.is_none_or(of_its_units))
         })
     }
 
@@ -562,6 +771,8 @@ impl<'r> Judge<'r> {
         state.refused.clear();
         state.resumed = false;
         state.owed.clear();
+        state.obtained.clear();
+        state.kept.clear();
         for (number, held) in self.held.iter().enumerate() {
             if held.by != state.tenure {
                 continue;
@@ -632,6 +843,9 @@ impl<'r> Judge<'r> {
             (What::Lookup, Some(label)) => {
                 let broken = self.look_up(unit, label, &state);
                 state.fail_by(broken, unit);
+                if row.outcome == Some(Outcome::Expired) {
+                    self.assume(&mut state, label);
+                }
             }
             (What::End, Some(label)) => self.end(unit, label, &mut state),
             (What::Restore, Some(label)) => self.restore(unit, label, &mut state),
@@ -646,6 +860,10 @@ impl<'r> Judge<'r> {
                     |&held: &usize| row.responded.map(|at| at.0) == Some(self.held[held].at);
                 let captured = (0..self.held.len()).filter(is_held);
                 state.captured.extend(captured.map(|held| (held, stood)));
+                let at = row.responded.map_or(0, |at| at.0);
+                let kept = state.kept.iter().filter(|kept| Some(kept.1) == row.label);
+                let handed: Vec<_> = kept.map(|&(drop, _)| (at, drop)).collect();
+                state.handed_on.extend(handed);
             }
             (What::Activation(by), _) => state.passed.push(by),
             _ => {}
@@ -675,7 +893,8 @@ impl<'r> Judge<'r> {
             state.fail_by(refusal.map(|text| (text, 1)), unit);
             return vec![state];
         }
-        let lands = unanswered(row) && !state.seen.contains(&label);
+        let barred = state.seen.contains(&label) && self.drops_of(&state, label).is_empty();
+        let lands = unanswered(row) && !barred;
         if !answered && (!lands || refusal.is_some()) {
             return vec![state];
         }
@@ -690,6 +909,9 @@ impl<'r> Judge<'r> {
             tenure: state.tenure,
             witness: row.provider.is_some(),
         });
+        landed.obtained.push(label);
+        let drops = self.drops_of(&landed, label).into_iter();
+        landed.kept.extend(drops.map(|drop| (drop, label)));
         if answered {
             vec![landed]
         } else {
@@ -707,6 +929,10 @@ impl<'r> Judge<'r> {
     fn look_up(&self, unit: &Unit<'_>, label: Label, state: &State) -> Broken {
         let row = unit.row;
         let hit = row.outcome == Some(Outcome::Hit);
+        let kept = |&drop: &usize| state.kept.contains(&(drop, label));
+        if hit && !self.drops_of(state, label).iter().all(kept) {
+            return Some((REVIVED, 1));
+        }
         let Some(landing) = state.landing(label) else {
             let later = self.units.iter().any(|other| {
                 other.what == What::Publication
@@ -772,6 +998,9 @@ impl<'r> Judge<'r> {
         if own.is_some() {
             return state.fail_by(own, unit);
         }
+        self.assume(state, label);
+        state.obtained.retain(|&other| other != label);
+        state.kept.retain(|kept| kept.1 != label);
         state.gone.push(label);
         self.mark(state, label, true);
         if eviction && !state.resumed {
@@ -797,6 +1026,18 @@ impl<'r> Judge<'r> {
         self.mark(state, label, false);
         state.restored.push(label);
         state.resumed = true;
+        state.obtained.push(label);
+        let drops = self.drops_of(state, label);
+        let mut read = self
+            .held
+            .iter()
+            .filter(|held| held.by == state.tenure && held.label == label);
+        let stands = |held: &Held, drop: usize| {
+            held.at < self.given_up[drop].at || state.handed_on.contains(&(held.at, drop))
+        };
+        if read.any(|held| drops.iter().all(|&drop| stands(held, drop))) {
+            state.kept.extend(drops.iter().map(|&drop| (drop, label)));
+        }
     }
 }
 
@@ -808,6 +1049,9 @@ struct Tally {
     legal: Option<Fault>,
     any: Option<Fault>,
     passes: bool,
+    /// The fewest assumed holds of an order that keeps each rule of the key model. The
+    /// orders that assume more count for nothing.
+    fewest: Option<usize>,
     /// The landings of the orders that break no rule.
     borne: Vec<(Label, Option<usize>)>,
     /// The lost entries of the orders that lose entries and break no other rule.
@@ -818,11 +1062,21 @@ impl Tally {
     fn count(&mut self, order: State) {
         let at = |fault: &Fault| fault.at;
         let first = order.faults.iter().copied().min_by_key(at);
-        let further = |best: Option<Fault>| best.into_iter().chain(first).max_by_key(at);
-        self.any = further(self.any);
-        if order.faults.iter().all(|fault| !fault.own) {
-            self.legal = further(self.legal);
+        self.any = self.any.into_iter().chain(first).max_by_key(at);
+        if order.faults.iter().any(|fault| fault.own) {
+            return;
         }
+        if self.fewest.is_some_and(|fewest| fewest < order.assumed) {
+            return;
+        }
+        if self.fewest != Some(order.assumed) {
+            *self = Self {
+                any: self.any,
+                fewest: Some(order.assumed),
+                ..Self::default()
+            };
+        }
+        self.legal = self.legal.into_iter().chain(first).max_by_key(at);
         if order.faults.is_empty() {
             self.passes = true;
             let landings = order.landings.iter();
@@ -853,6 +1107,16 @@ impl Tally {
             .filter(stands)
             .min_by_key(|doubt| doubt.at)
     }
+}
+
+/// The first of the failures that stand in the history: that of an activation that it
+/// forbids, or that of the first of `keys` whose orders do not bear it out. Of the two the
+/// one that shows first counts, and the activation where both show at one ordinal.
+pub(super) fn judged(rows: &[Row], keys: &[KeyId]) -> Option<Fault> {
+    let start = Judge::of(rows, *keys.first()?).forbidden_start();
+    let key = keys.iter().find_map(|&key| definition(rows, key));
+    let faults = start.into_iter().chain(key);
+    faults.min_by_key(|fault| fault.at.0)
 }
 
 /// The rule that the legal orders of `key`'s operations among `rows` break, with

@@ -16,8 +16,8 @@ use super::ids::Tenure;
 use super::obligation::Obligation;
 use super::retention_alphabet::{each, each_edit};
 use super::retention_definition::{
-    COVERED_END, COVERED_HIT, COVERED_RESTORE, EARLY_END, Fault, LIVE_ONLY, LOST, NO_ORDER,
-    REVOKED, STALE, UNCAPTURED, UNSAMPLED, definition,
+    COLD_START, COVERED_END, COVERED_HIT, COVERED_RESTORE, EARLY_END, Fault, LIVE_ONLY, LOST,
+    NO_ORDER, REVIVED, REVOKED, STALE, UNCAPTURED, UNRECORDED_CUT, UNSAMPLED, judged,
 };
 use super::retention_notation::{Step, line, rows, steps, stored};
 use super::row::Row;
@@ -25,9 +25,9 @@ use super::verdict::{Verdict, Violation};
 use std::collections::HashSet;
 use std::panic::catch_unwind;
 
-/// The definition's word on both keys: the first key that fails gives the fault.
+/// The definition's word on a history of both keys.
 fn defined(rows: &[Row]) -> Option<Fault> {
-    [K, J].into_iter().find_map(|key| definition(rows, key))
+    judged(rows, &[K, J])
 }
 
 fn violation(history: &History) -> Option<Violation> {
@@ -238,12 +238,12 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 5_265,
+        histories: 5_661,
         wrong_passes: 0,
         wrong_failures: 0,
         other_rule: 0,
         other_row: 0,
-        other_key_rule: 164,
+        other_key_rule: 172,
         orders_part: 0,
         orders_differ: 0,
     };
@@ -609,4 +609,37 @@ const NAMED: &[Named] = &[
     ("A1<5 0<A (1nxA nxA m@9 )1", EARLY_END, 4),
     // The other key's sample, open beside the end.
     ("A1<5 0<A (1C3@9 nxA )1 T<0", PASS, 0),
+    // A counted drop, and one that does not count since the tenure used its cut. A later
+    // start from the cut fails, and one from no cut stands until the next capture.
+    ("A1 0<A T<0 D0", PASS, 0),
+    ("A1 0<A T<0 D0 hA", LOST, 2),
+    ("A1 C2 0<A 0<C T<0 rC D0", LOST, 3),
+    ("A1 0<A T<0 D0 T", PASS, 0),
+    ("A1 0<A T<0 D0 T<0", UNRECORDED_CUT, 5),
+    ("A1 0<A T", COLD_START, 3),
+    ("A1 0<A T<0 D0 1<A T", COLD_START, 6),
+    // Above the drop a hit needs a landing there or a restore that holds the label from
+    // behind it. An end or an expired lookup needs none.
+    ("A1 0<A T<0 D0 T hA", REVIVED, 6),
+    ("A1 0<A T<0 D0 T eA", PASS, 0),
+    ("A1<5 0<A T<0 D0 T oA@9", PASS, 0),
+    ("A1? 0<A T<0 D0 T A2? hA", PASS, 0),
+    // The second attempt explains the hit where the end can have read its deadline's second,
+    // from a sample of the other key that is open beside it or answered inside it. One
+    // second less explains nothing, and neither does a sample that begins behind the end.
+    ("A1?<1 0<A T<0 D0 T A2?<3 hA@1 (1nxA (2C3@3 )1 )2", PASS, 0),
+    ("A1?<1 0<A T<0 D0 T A2?<3 hA@1 (1nxA C3@3 )1", PASS, 0),
+    ("A1?<1 0<A T<0 D0 T A2?<3 hA@1 (1nxA (2C3@2 )1 )2", REVIVED, 7),
+    ("A1?<1 0<A T<0 D0 T A2?<3 hA@1 nxA (2C3@3 )2", REVIVED, 7),
+    ("A1 0<A 1<A T<0 D0 T<1 rA hA", PASS, 0),
+    ("A1 0<A 1<A T<0 D0 T<1 hA rA", REVIVED, 7),
+    // A refused load with damage on the unit that it names, recorded behind the capture and
+    // ahead of the refusal, while the tenure made no use of the cut.
+    ("A1 0<A J T<0 L0", PASS, 0),
+    ("A1 0<A T<0 L0 J", LOST, 2),
+    ("A1 J 0<A T<0 L0", LOST, 3),
+    ("A1 0<A J T<0", LOST, 2),
+    ("A1 0<A J T<0 L0 m", LOST, 2),
+    ("A1 0<A J T<0 L0 T<0", LOST, 2),
+    ("A1 0<A J T<0 L0 T<0 L0", PASS, 0),
 ];

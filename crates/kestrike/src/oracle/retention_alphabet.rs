@@ -189,6 +189,7 @@ impl Ahead {
 /// - a fill apart from its publication, a request with no recorded target, and a row
 ///   other than that one miss that a tenure records behind a later activation;
 /// - two operations open at once, and one open across more steps than these;
+/// - a drop of a cut, a refused load and a start from no cut;
 /// - a label of the other key, and a label's second pair of units;
 /// - a publication with no deadline;
 /// - an operation that begins between two captures of one cut;
@@ -230,8 +231,9 @@ pub(super) fn each_edit(steps: &[Step], visit: &mut impl FnMut(&[Step])) {
             let (Step::Whole(op) | Step::Open(_, op)) = step else {
                 return true;
             };
-            let starts =
-                |ahead: &&Step| matches!(ahead, Step::Whole(other) if other.act == Act::Activate);
+            let starts = |ahead: &&Step| {
+                matches!(ahead, Step::Whole(other) if matches!(other.act, Act::Activate | Act::ColdStart))
+            };
             let started = edited[..at].iter().filter(starts).count() as u64;
             if op.tenure.is_some_and(|tenure| tenure > started) {
                 return false;
