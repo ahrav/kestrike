@@ -91,8 +91,10 @@ impl Clocks {
         let reported = view.hosts.iter().any(|held| fresh(held.entry.host));
         let gone = |host: Host| {
             let own = !foreign || reports.read_at(host, now_us);
-            let mut hosts = view.hosts.iter().filter(|held| held.entry.host == host);
-            own && !fresh(host) && hosts.any(|held| held.verdict == HostEvidence::Lost && held.down)
+            let at = (view.hosts).binary_search_by_key(&host, |held| held.entry.host);
+            let held = at.ok().map(|at| &view.hosts[at]);
+            own && !fresh(host)
+                && held.is_some_and(|held| held.verdict == HostEvidence::Lost && held.down)
         };
         for held in &view.shards {
             let Some(owner) = held.owner else {
