@@ -945,6 +945,38 @@ fn a_line_names_its_record_s_kind_by_the_shape_of_the_key() {
     );
 }
 
+/// A checkpoint unit's allocation word holds its capture's number over its unit number, and its line names both so;
+/// the golden record's line above holds the words of an object. The values are the header bytes of the two fixtures at
+/// the fields' offsets: capture 5 of shard 7, one chunk of 3,980 bytes behind a header of 116.
+#[test]
+fn a_checkpoint_unit_s_line_names_its_capture_and_its_unit() {
+    let lines = |bytes: &[u8]| -> Vec<String> {
+        let findings = scan(bytes, 0, bytes.len() as u64).findings;
+        findings.iter().map(Finding::to_string).collect()
+    };
+    let whole = lines(include_bytes!("../recovery/fixtures/checkpoint-1.slot"));
+    let sealed = lines(include_bytes!(
+        "../recovery/fixtures/checkpoint-sealed-1.slot"
+    ));
+    assert_eq!(
+        [&whole[..], &sealed[..1]].concat(),
+        [
+            "record at 0 metadata 0 body 3980 chunk-len 4096 len 4096 kind checkpoint-unit key \
+             494d47434b434b31000000070000000000000000000000000000000000000000 capture 5 unit 0 \
+             session 12884901892 version 5 header-crc 0bd82e10 chunk-crcs [48ff79fd] valid",
+            "record at 4096 metadata 0 body 3980 chunk-len 4096 len 4096 kind checkpoint-unit key \
+             494d47434b434b31000000070000000000000000000000000000000000000000 capture 5 unit 1 \
+             session 12884901892 version 5 header-crc c1201de7 chunk-crcs [0caf958f] valid",
+            "record at 8192 metadata 0 body 3980 chunk-len 4096 len 4096 kind checkpoint-unit key \
+             494d47434b434b31000000070000000000000000000000000000000000000000 capture 5 unit 2 \
+             session 12884901892 version 5 header-crc 549679e8 chunk-crcs [56f0e201] valid",
+            "record at 0 metadata 0 body 3980 chunk-len 4096 len 4096 kind checkpoint-unit key \
+             494d47434b435331000000070000000000000000000000000000000000000000 capture 5 unit 0 \
+             session 12884901892 version 5 header-crc 9970d8b5 chunk-crcs [622c5d27] valid",
+        ]
+    );
+}
+
 #[test]
 fn a_verdict_prints_labeled_words_with_its_checksums_in_hex() {
     use HeaderMismatch as H;
