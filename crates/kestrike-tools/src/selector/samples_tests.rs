@@ -1426,15 +1426,56 @@ const MOVED: [[&str; 4]; 7] = [
     ],
 ];
 
-/// A line counts from the test of its row that prints it. For each row of [`MOVED`], the lane's
-/// sample run is credited, and the run that differs from it by the row's last sample line, moved
-/// into the test beside its printer, is refused for that line: both tests still pass and the row's
-/// joined lines stand as they were, so the bound, each witness and the member expression hold.
+/// The cases of the row `row` alone, built from the inventory and the stored sample and from no run
+/// the tool writes: each test of the row in the row's order, with the lines of `lines`, the row's
+/// sample, that a pattern of the test in the row's `printed` matches, in the sample's order. Each
+/// line has one such test.
+fn printed_cases(row: &Value, lines: &[Text]) -> Vec<Case> {
+    let tests = super::text_list(super::at(row, &["tests"]));
+    let Some(Value::Object(printed)) = super::at(row, &["printed"]) else {
+        panic!("the row names its printers");
+    };
+    let mut cases: Vec<Case> = tests
+        .iter()
+        .map(|test| (test.clone(), Vec::new()))
+        .collect();
+    for line in lines {
+        let shown = line.to_str().expect("a sample line of scalar values");
+        let prints = |test: &Text| {
+            let Some(Value::Array(patterns)) = printed.get_text(test) else {
+                return false;
+            };
+            patterns.iter().any(|pattern| {
+                let Value::String(pattern) = pattern else {
+                    panic!("a pattern is a string");
+                };
+                let pattern = pattern.to_str().expect("a pattern of scalar values");
+                let compiled = crate::selector::Pattern::compile(pattern).expect("it compiles");
+                matches!(compiled.search(shown), Ok(Some(_)))
+            })
+        };
+        let owners: Vec<usize> = (0..tests.len()).filter(|at| prints(&tests[*at])).collect();
+        assert_eq!(owners.len(), 1, "one test of the row prints {line}");
+        cases[owners[0]].1.push(line.clone());
+    }
+    cases
+}
+
+/// A line counts from the test of its row that prints it. The input of each row of [`MOVED`] is built
+/// here from the inventory and the stored sample, apart from the tool's own sample run: the row's
+/// tests alone, each with the sample lines its patterns in `printed` match. That run is credited. The
+/// run that differs from it by the row's last sample line, moved into the test beside its printer, is
+/// refused for that line. Ahead of each judgment the case holds the move to the two tests that
+/// [`MOVED`] names and the row's joined lines to what they were: both tests still pass, and the bound,
+/// each witness and the member expression search the same lines. The lane's sample run holds each
+/// row's tests with the same lines as the input built here.
 #[test]
 fn a_line_moved_to_the_test_beside_its_printer_is_refused_though_the_joined_lines_stand() {
+    const WORKER: &str = "     Running src/worker.rs (target/debug/deps/sim_worker-0123abcd)";
+    const LIBRARY: &str = "     Running unittests src/lib.rs (target/debug/deps/kestrike-0123abcd)";
     let inventory = declared();
     let all = samples(&inventory).expect("every row has sample lines");
-    let (mut found, mut refused, mut moves) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut found, mut refused, mut built) = (Vec::new(), Vec::new(), Vec::new());
     for [lane_name, id, printer, taker] in MOVED {
         let lanes = test_lanes(&inventory).into_iter();
         let (_, lane) = lanes
@@ -1442,36 +1483,40 @@ fn a_line_moved_to_the_test_beside_its_printer_is_refused_though_the_joined_line
             .find(|(name, _)| **name == lane_name)
             .expect("the lane");
         let libtest = crate::selector::libtest_lane(&top(), lane).expect("the lane's harness");
-        let sample = super::lane_run(&top(), &inventory, lane, &all, None).expect("the sample");
-        let run = Text::from(format!("{}\n{}", sample.header, sample.outcomes));
-        let cases = crate::selector::test_outputs(&run, !libtest);
-        let cases = cases.expect("the sample's outputs read");
-        let placed = lane_text(&sample.header, &cases, libtest);
-        assert_eq!(row_verdict(lane, id, &placed), (true, Vec::new()), "{id}");
+        let header = if libtest { LIBRARY } else { WORKER };
         let row = super::lane_rows(lane)
             .iter()
-            .find(|row| super::row_id(row) == id);
-        let tests = super::text_list(super::at(row.expect("the row"), &["tests"]));
+            .find(|row| super::row_id(row) == id)
+            .expect("the row");
+        let tests = super::text_list(super::at(row, &["tests"]));
         let (_, lines) = all
             .iter()
             .find(|(held, _)| *held == id)
             .expect("its sample");
+        let cases = printed_cases(row, lines);
+        let placed = lane_text(header, &cases, libtest);
+        assert_eq!(row_verdict(lane, id, &placed), (true, Vec::new()), "{id}");
         let line = lines.last().expect("a sample line");
         let (moved, from, to) = moved_beside(&cases, &tests, line);
+        assert_eq!([from.as_str(), to.as_str()], [printer, taker], "{id}");
         assert_eq!(joined_lines(&moved, &tests), joined_lines(&cases, &tests));
-        found.push(row_verdict(
-            lane,
-            id,
-            &lane_text(&sample.header, &moved, libtest),
-        ));
+        found.push(row_verdict(lane, id, &lane_text(header, &moved, libtest)));
         refused.push((
             false,
             vec![format!("{taker} prints 1 lines that {printer} prints")],
         ));
-        moves.push([from, to]);
+        built.push((lane, libtest, cases));
     }
     assert_eq!(found, refused);
-    assert_eq!(moves, MOVED.map(|[_, _, printer, taker]| [printer, taker]));
+    for (lane, libtest, cases) in built {
+        let sample = super::lane_run(&top(), &inventory, lane, &all, None).expect("the sample");
+        let run = Text::from(format!("{}\n{}", sample.header, sample.outcomes));
+        let ran = crate::selector::test_outputs(&run, !libtest);
+        let ran = ran.expect("the sample's outputs read");
+        for case in &cases {
+            assert!(ran.contains(case), "the sample run holds {} so", case.0);
+        }
+    }
 }
 
 /// The long-run lane of the checkout's inventory with the `fleet-scenarios` row alone, the lines of
