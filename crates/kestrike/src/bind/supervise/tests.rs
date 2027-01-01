@@ -166,6 +166,7 @@ case $act in
     echo "open volume=vol-0a incarnation=$n opened-fresh tenure=1.1"
     echo "open volume=vol-0a incarnation=$n opened-cold tenure=2.1"
     echo "registrant volume=vol-0a incarnation=$n local=0a own=0a holder=0a"
+    echo "registrant and no field"
     serve 'exit 0' ;;
   parked) echo "retirement volume=vol-0a request=flip target=3.7.2"; serve 'exit 0' ;;
   held) echo "open volume=vol-0a incarnation=$n refused LoadRefusal::Unreadable unread_units=1"; began; exit 4 ;;
@@ -1680,7 +1681,10 @@ fn the_open_file_holds_the_newest_open_line_and_a_line_of_another_tag_goes_into_
 /// open file for it. A shell
 /// that read a registrant line as an open line, or wrote it to both files, would leave one in the open file, one that kept the first
 /// registrant line or appended each would leave another text in the registrant file, and one that kept the
-/// line out of the record would leave the record with no line between its start and its end.
+/// line out of the record would leave the record with no line between its start and its end. The child's last
+/// line carries the registrant tag and no field behind it: the shell reads a registrant line for its tag
+/// alone, so that line replaces the registrant file and stands in the record as the two ahead of it do, and
+/// a shell that read the fields would keep the second line in the file.
 #[test]
 fn the_registrant_file_holds_the_newest_registrant_line_beside_the_open_file_and_the_record_keeps_each()
  {
@@ -1698,14 +1702,13 @@ fn the_registrant_file_holds_the_newest_registrant_line_beside_the_open_file_and
             assert_eq!(said, "");
             let n = stage.starts()[0].incarnation;
             let read = |name: &str| fs::read_to_string(stage.state.join(name)).unwrap();
-            let newest =
-                format!("registrant volume=vol-0a incarnation={n} local=0a own=0a holder=0a\n");
+            let newest = "registrant and no field\n";
             assert_eq!(read(REGISTRANT_NAME), newest);
             let open = format!("open volume=vol-0a incarnation={n} opened-cold tenure=2.1\n");
             assert_eq!(read(OPEN_NAME), open);
             let record = stage.record();
-            let [start, first, second, counts, end] = &record[..] else {
-                panic!("five lines: {record:#?}");
+            let [start, first, second, third, counts, end] = &record[..] else {
+                panic!("six lines: {record:#?}");
             };
             assert!(start.starts_with("start "), "{start}");
             assert!(counts.starts_with("counts "), "{counts}");
@@ -1715,6 +1718,9 @@ fn the_registrant_file_holds_the_newest_registrant_line_beside_the_open_file_and
                 assert!(line.starts_with(&head), "{line}");
                 assert!(line.ends_with(&format!("{tail}{digests}")), "{line}");
             }
+            let formless =
+                third.starts_with(&head) && third.ends_with(" text=registrant and no field");
+            assert!(formless, "{third}");
             assert!(end.ends_with(" exit=0 label=stopped"), "{end}");
             let mut names: Vec<OsString> = fs::read_dir(&stage.state)
                 .unwrap()

@@ -524,4 +524,12 @@ fn an_open_s_registrant_digests_name_the_own_row_by_its_identifier_and_the_holde
         (None, None),
         "no row of the identifier and no holding row"
     );
+    // Two rows with the holder bit: the holder is the first of them in the Report's order. A read that took
+    // the last holding row would name the local pair here.
+    let rows = [entry(1, other, true), entry(2, local, true)];
+    assert_eq!(
+        of(Some(&report(&rows))),
+        (Some(local.digest()), Some(other.digest())),
+        "the first of two holding rows"
+    );
 }

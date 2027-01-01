@@ -143,6 +143,20 @@ fn a_session_seeds_with_its_host_number_reads_back_across_a_reopen_and_refuses_a
         (recorded.layout, recorded.shard, recorded.events),
         (LAYOUT, Some(shard()), vec![attach])
     );
+    // The attach a creating seed records binds the seed's instance and not the mappings': over a new store,
+    // a seed that names another instance than the sample mappings' records that one.
+    let (apart, mapped) = host("owner-store-seed-instance");
+    let (created, named) = (
+        Shared::new(),
+        InstanceId::new("i-0fedcba9876543210").unwrap(),
+    );
+    let another = Seed {
+        owner: (Host::new(7).unwrap(), named),
+        ..seed(7)
+    };
+    seeded(&mut reset(&apart), &mapped, created.clone(), &another).expect("the seed");
+    let (_, bound) = held::<VolumeRecord>(&created, Key::Volume(volume()));
+    assert_eq!(bound.events[0].instance, Some(named));
     assert_eq!(
         store.0.borrow().commit_count(&Key::Page(shard(), 0)),
         1,
@@ -231,6 +245,13 @@ fn a_second_host_s_seed_is_refused_over_the_first_s_record_and_its_session_reads
     let store = Shared::new();
     seeded(&mut reset(&first), &nvme, store.clone(), &seed(7)).expect("the first host's seed");
     let mut theirs = reset(&second);
+    let keys = [
+        Key::Shard(shard()),
+        Key::Page(shard(), 0),
+        Key::Volume(volume()),
+    ];
+    let commits = |store: &Shared| keys.map(|key| store.0.borrow().commit_count(&key));
+    let stood = commits(&store);
     let conflict = format!(
         "owner store: the seed of shard 1 and of volume {VOLUME}: Conflict; a record of the volume may \
          stand in the table"
@@ -239,6 +260,7 @@ fn a_second_host_s_seed_is_refused_over_the_first_s_record_and_its_session_reads
         seeded(&mut theirs, &nvme, store.clone(), &seed(8)),
         Err(conflict)
     );
+    assert_eq!(commits(&store), stood, "the refused seed writes nothing");
     let (_, mut client, _) = opened(&mut theirs, &nvme, store.clone()).unwrap();
     let read = client.read::<ShardRecord>(Key::Shard(shard())).unwrap();
     assert_eq!(
