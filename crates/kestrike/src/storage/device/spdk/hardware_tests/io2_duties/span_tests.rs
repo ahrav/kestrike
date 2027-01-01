@@ -146,27 +146,40 @@ fn a_hit_span_stands_by_its_witness_and_states_its_bound_where_the_premise_held(
 }
 
 /// A span whose reads bound no share states in `RECORD` what they show: its adoptions, the duties' counts and the witness's
-/// figures. It states no share and no word on a premise, and prints no row. A record that drops the reads, or that computes
-/// a share from them, fails here.
+/// figures. It states no share, no word on a premise and no count of gaps, is selected for no print, and prints no row.
+/// The member's figures are written here, each by hand from the span's reads: a record that drops a read whenever it
+/// holds the reads of a span with no bound, or that computes a share from them, fails here.
 #[test]
 fn a_span_with_no_bound_states_what_its_reads_show_and_no_share() {
     let judged = [JUDGED.to_owned()];
     let mut span = spanned();
     span.part = span.flight.clone().ok();
-    let whole = span.json("io2", None, None);
     let why = "captures of the span: 1 refused, 0 abandoned, 0 skipped by the report";
     span.flight = Err(why.to_owned());
     assert_eq!(span.lines("io2", &judged), Err("passes"));
     let stated = span.json("io2", None, None);
-    let mut expected = whole["flight"].clone();
-    for member in ["in_flight_us", "in_flight_percent", "premise", "gaps"] {
-        assert!(!expected[member].is_null(), "{member}");
-        expected[member] = json!(null);
-    }
-    assert_eq!(
-        (&stated["flight"], &stated["why"]),
-        (&expected, &json!(why))
-    );
+    let expected = json!({
+        "length_us": 8_000_000,
+        "in_flight_us": null,
+        "in_flight_percent": null,
+        "premise": null,
+        "gaps": null,
+        "gap_us": 100_000,
+        "late_us": 0,
+        "longest_turn_us": 5_000,
+        "adopted": 2,
+        "captures_refused": 3,
+        "captures_abandoned": 1,
+        "seen_us": 7_900_000,
+        "seen_percent": 98.75,
+        "longest_unseen_us": 100_000,
+        "capture_shown_us": 1_500_000,
+        "asked": 4_000,
+        "asked_held": 2,
+    });
+    assert_eq!(stated["flight"], expected);
+    let told = ["selected", "withheld", "why", "relayed"].map(|member| &stated[member]);
+    assert_eq!(json!(told), json!([false, "passes", why, null]));
 }
 
 /// The two lines ahead of the judge's hold the load's two figures, the time between its phase's marks and the end of its
@@ -189,6 +202,14 @@ fn the_lines_ahead_of_the_row_state_the_load_s_length_and_the_longest_time_one_c
     assert_eq!(span.lengths("io2"), whole);
     (span.load, span.flight) = (None, Err("the span did not close".to_owned()));
     assert_eq!(span.lengths("io2"), lines("null", "null", "null"));
+    // Each of the two lines stands by its own reading: a load with no bound span, and a bound span with no load.
+    let mut loaded = spanned();
+    loaded.flight = Err("the span did not close".to_owned());
+    let loaded = loaded.lengths("io2");
+    assert_eq!(loaded, lines("171000000", "170999000", "null"));
+    let mut flown = spanned();
+    flown.load = None;
+    assert_eq!(flown.lengths("io2"), lines("null", "null", "1500000"));
     let mut unshown = spanned();
     unshown
         .flight
