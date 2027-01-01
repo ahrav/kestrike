@@ -60,10 +60,12 @@ pub const LATE_MS: u64 = 15 * 60_000;
 pub const LOCK_WAIT: Duration = Duration::from_secs(10);
 
 /// The facts of one snapshot that trend views and detectors compare over
-/// time. `attempts` counts finished attempts; `identities` holds each
-/// failure group's [`key`](crate::snapshot::FailureGroup::key). Samples
-/// compare only with samples of the same state directory read on the same
-/// host, because `observed_ms` is that host's wall clock.
+/// time. `attempts` counts finished attempts; `identities` holds the
+/// [`key`](crate::snapshot::FailureGroup::key) of each failure group with an
+/// unresolved finding. A group whose findings are all resolved has none here,
+/// so it is new to a later snapshot in which it fails again. Samples compare
+/// only with samples of the same state directory read on the same host,
+/// because `observed_ms` is that host's wall clock.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sample {
     pub observed_ms: u64,
@@ -164,6 +166,7 @@ impl Sample {
             identities: snapshot
                 .failure_groups
                 .iter()
+                .filter(|group| group.unresolved > 0)
                 .map(|group| group.key())
                 .collect(),
             free_bytes: snapshot.space.map(|space| space.free_bytes),

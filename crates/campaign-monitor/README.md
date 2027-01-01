@@ -144,6 +144,12 @@ promise of an hour on screen: a gap in the samples and a snapshot that comes
 again make it longer, and a reset and a full history that reaches back less
 than an hour make it shorter.
 
+A sample holds a group only while one of its findings is unresolved, so a
+group that was resolved in the sample compared and fails again reads `NEW`.
+A failure identity names no build: a rule that fails again on the build of
+its fix joins the group of the old failure. The line of each finding on the
+Findings tab therefore names its build, by the first twelve digits.
+
 The history key of a joined group names its build with its place or its
 profile, so a group that an earlier sample keyed by its first finding
 reads `NEW` like one that came since. A row that lacks its place or its

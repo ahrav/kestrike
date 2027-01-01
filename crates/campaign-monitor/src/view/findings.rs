@@ -243,6 +243,10 @@ pub(super) fn group_detail(
         let run = row
             .and_then(|row| row.run())
             .map_or("?".to_owned(), |run| run.to_string());
+        let build = row
+            .and_then(|row| row.build())
+            .map(|build| format!(" · build {}", prefix(build, 12)))
+            .unwrap_or_default();
         let triage = row.map_or("?", |row| row.triage_state());
         let decision = row.and_then(|row| row.decision()).unwrap_or("undisposed");
         let marker = if target.as_ref() == Some(id) {
@@ -251,7 +255,7 @@ pub(super) fn group_detail(
             " "
         };
         vec![Line::from(format!(
-            "{marker} {} · {} run {run} · triage {triage} · {}",
+            "{marker} {} · {} run {run}{build} · triage {triage} · {}",
             clip(id, 17),
             profile,
             decision

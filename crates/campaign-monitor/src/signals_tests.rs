@@ -124,6 +124,38 @@ fn an_unresolved_failure_group_is_new_when_the_newest_earlier_sample_lacks_its_i
     );
 }
 
+/// A rule fails on one build, its findings are resolved, and hours later it
+/// fails on the build of the fix; a second rule keeps one of two findings open.
+/// Rejects a sample that keeps the key of a group with nothing unresolved.
+#[test]
+fn a_rule_that_fails_again_behind_resolved_findings_reads_new() {
+    let with = |identity: &str, findings: Value, unresolved: u64| {
+        let mut row = group(Some(identity));
+        row["findings"] = findings;
+        row["unresolved"] = json!(unresolved);
+        row
+    };
+    let open = with("03bb", json!(["d-0001", "e-0001"]), 1);
+    let fixed = with("02aa", json!(["a-0001", "b-0001"]), 0);
+    let earlier = Sample::of(&snapshot(
+        json!({"observed_ms": 1, "failure_groups": [fixed, open.clone()]}),
+    ));
+    let again = with("02aa", json!(["a-0001", "b-0001", "c-0001"]), 1);
+    let shown = snapshot(json!({"failure_groups": [again, open]}));
+    let signals = detect(&shown, std::slice::from_ref(&earlier));
+    let titles: Vec<&str> = of(&signals, "failure-group")
+        .iter()
+        .map(|signal| signal.title.as_str())
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            "NEW violation, violating Progress in get",
+            "violation, violating Progress in get"
+        ]
+    );
+}
+
 #[test]
 fn a_crash_group_is_titled_by_its_place_and_keyed_by_its_build_and_place() {
     let line = "the run panicked at src/net/owner.rs:10:9: a pair is held";

@@ -1297,6 +1297,38 @@ fn visible_members_include_the_replay_targets_updated_triage() {
     }
 }
 
+/// One rule that failed in the same run of two builds, with both findings
+/// open, so they stand in one group whose own `build` is null.
+/// Rejects a line with no build, and one with the build of its group.
+#[test]
+fn a_finding_s_line_names_the_build_that_failed() {
+    let builds = ["0123456789abcdef".repeat(4), "fedcba9876543210".repeat(4)];
+    let rows: Vec<Value> = ["a-0001", "b-0001"]
+        .iter()
+        .zip(&builds)
+        .map(|(id, build)| {
+            json!({"id": id, "triage": null,
+                   "verified": {"kind": "violation", "admission": {"job": {"experiment":
+                       {"profile": "get", "run": 3, "pins": {"build": build}}}}}})
+        })
+        .collect();
+    let group = json!({"kind": "violation", "identity": "02aa", "build": null,
+                       "findings": ["a-0001", "b-0001"], "profiles": ["get"], "runs": [3],
+                       "unresolved": 2});
+    let mut app = app(
+        Vec::new(),
+        json!({"findings": rows, "failure_groups": [group]}),
+    );
+    app.tab = Tab::Findings;
+    let shown = screen(&app, 120, 40);
+    for line in [
+        "a-0001 · get run 3 · build 0123456789ab · triage none",
+        "b-0001 · get run 3 · build fedcba987654 · triage none",
+    ] {
+        assert!(shown.contains(line), "lacks {line:?}: {shown}");
+    }
+}
+
 /// A failed run that two signals name, its outcome and the seed change of its
 /// workload, with one attempt. At 120x18 the pane has two rows behind the
 /// identity, and at 60x16 none. Rejects a pane that drops a signal and the

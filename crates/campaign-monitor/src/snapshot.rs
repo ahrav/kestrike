@@ -449,6 +449,10 @@ impl FindingRow {
         self.verified.as_ref()?["admission"]["job"]["experiment"]["run"].as_u64()
     }
 
+    pub fn build(&self) -> Option<&str> {
+        self.verified.as_ref()?["admission"]["job"]["experiment"]["pins"]["build"].as_str()
+    }
+
     pub fn decision(&self) -> Option<&str> {
         self.dispositions.last()?["decision"].as_str()
     }
