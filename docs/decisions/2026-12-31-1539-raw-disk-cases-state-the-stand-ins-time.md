@@ -50,11 +50,16 @@ inside is raised: it follows the event.
 A retry discards an attempt only on evidence that the attempt did not
 observe its event, and it reads that attempt's record before the
 discard. The room that grows from attempt to attempt is the room of the
-thing the case waits for. What each case holds, by hit and by miss:
+thing the case waits for. A thread of the case that looks for a mark
+beside the command ends its look with the command, whether that returns
+or panics; one case holds a panic ahead of the mark to its case's
+failure, in a process of the test program of its own with a bound.
+What each case holds, by hit and by miss:
 
 - **The limit's case.** Every attempt: the thread has no child left,
-  running or ended and not reaped, and a fio that was seen is ended and
-  reaped whichever thread started it. A miss, fio not seen running
+  running or ended and not reaped, and a fio that was seen has ended,
+  whether or not it is a child of the test program, and is reaped
+  whichever thread started it. A miss, fio not seen running
   ahead of the limit's end: the command ran as long as its limit by its
   own thread's reading, the refusal is the limit's sentence whole,
   alone or with the words for a child it killed, and the record ends 1
@@ -113,9 +118,13 @@ thing the case waits for. What each case holds, by hit and by miss:
   process id that fio's stand-in writes, found whole by a thread of the
   case ahead of the limit's end, on the clock from which the command
   counts that limit. The look that finds the id opens a process
-  descriptor on it, and at the command's return the case asks through
-  that descriptor whether the fio it saw is a child that any thread of
-  the process has yet to reap. Whether the thread has a child left is asked of
+  descriptor on it, which names that fio whether or not it is a child
+  of the test program. At the command's return the case asks two
+  things through that descriptor: whether the fio it saw has ended,
+  which the descriptor answers for any process, and whether it is a
+  child that any thread of the process has yet to reap. A fio whose id
+  the look found only behind the return is asked the same ahead of any
+  discard. Whether the thread has a child left is asked of
   the kernel by a wait that reaps nothing, the form that other suites
   of the tools crate hold; one case holds that wait to its three
   answers.
@@ -178,9 +187,13 @@ thing the case waits for. What each case holds, by hit and by miss:
   counting commands and a handoff by bash alone, with a count in its
   environment and a signal ahead of the handoff, and holds the
   behavior's record to one signal. Above 40 s the binder
-  holds each bind until 40 s or less are left of the limit: fio's own
-  bound on this road is 42 s, and the command's limit is the cause of
-  a cut only where less than that is left as fio is granted its time.
+  holds each bind until 40 s are left of the limit and no longer: fio's
+  own bound on this road is 42 s, and the command's limit is the cause
+  of a cut only where less than that is left as fio is granted its
+  time. The binder waits by the kernel's uptime to an instant that the
+  case reads behind the one its command counts from, so a binder that
+  enters behind that instant holds nothing and the row's whole room
+  above the hold is the start's.
   Each of the five arms a guard ahead of its command that ends and
   reaps, where the attempt ends or unwinds, every child that the
   case's thread has left; the kernel names those children, and no file
@@ -190,13 +203,19 @@ thing the case waits for. What each case holds, by hit and by miss:
   counts fio's own 42 s from ahead of fio's start, so a start that
   outlasts them cuts a run that no case asked to be cut. Eight cases
   that expect their point to be taken run it through one helper, which
-  builds a new cell and runs the point once more, and no more, only
+  asks for a new cell and runs the point once more, and no more, only
   where the refusal is the command's sentence for that bound, whole,
-  the record ends 1 with it and holds no rung, and the stand-in's first
-  line was not found ahead of the bound's end. The end is the instant
+  with one of its three ends of fio, the record ends 1 with it and
+  holds no rung, and the line that the stand-in writes as it begins its
+  run through SPDK was not found ahead of the bound's end. Only that
+  run writes the line, so a fio that the condition ran ahead of the
+  point does not stand for it. The end is the instant
   that the command hands the fixture's clock for the run and 42 s. A
   run that was cut though its stand-in had begun, any other refusal and
-  a second cut fail the case with what each attempt showed. The helper
+  a second cut fail the case with what each attempt showed. The case
+  of a file-size limit runs its point in the cell of its refusal, on
+  the drive that the refusal left; the helper's new cell is only for a
+  run that was cut. The helper
   covers those cases and leaves the tool's bound to the open issue on
   the disk words' bounds that count a start.
 
