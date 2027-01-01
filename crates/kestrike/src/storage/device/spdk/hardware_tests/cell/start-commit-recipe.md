@@ -241,9 +241,17 @@ recorded address into its host inside the macro, with the record's PCI pair, sin
 claims that function ahead of its checks and the start form's `claimed` holds nothing.
 Five files stand whole in the macro behind their `//!` lines, as `cell/counted.rs` stands in it: `cell/ahead.rs`,
 `cell/memory.rs` and `cell/peer.rs`, the peer of the product's own owner with its rings, and their cases' files
-`cell/memory_tests.rs` and `cell/peer_tests.rs`. The five name one another. Beside them only `cell/counted.rs`, `cell/owners.rs` and `cell/shipped.rs`,
-whole in the macro themselves, and two cases of `cell/loads_tests.rs` name them, and those two cases stand in
-the macro as well. `cell/arrival_tests.rs` stands whole in the macro in the same way, so that the cell start
+`cell/memory_tests.rs` and `cell/peer_tests.rs`. One search of the cell's Rust files for each of the five
+names as a module's path, the name ahead of `::` or behind `mod`, finds these lines beside the five `mod` lines
+of `cell/mod.rs`. `ahead` is named by `cell/peer.rs`, `cell/peer_tests.rs` and one case of
+`cell/loads_tests.rs`, `an_answer_that_contradicts_its_send_fails_the_phase`. `memory` is named by
+`cell/ahead.rs`, `cell/peer.rs`, `cell/memory_tests.rs`, `cell/peer_tests.rs`, `cell/counted.rs`,
+`cell/owners.rs` and `cell/shipped.rs`. `peer` is named by `cell/ahead.rs`, `cell/peer_tests.rs`,
+`cell/counted.rs`, `cell/counted/sealed_tests.rs`, `cell/owners.rs`, `cell/owners_tests.rs`,
+`cell/shipped.rs`, `cell/shipped_tests.rs` and the same case of `cell/loads_tests.rs`. No file names
+`memory_tests` or `peer_tests`. Each of those lines stands in a body of the macro: the files beside the five
+hold their items in it, and the case of `cell/loads_tests.rs` stands in a body of its own.
+`cell/arrival_tests.rs` stands whole in the macro in the same way, so that the cell start
 scan reads the file's cases as items and credits the one start among them to the crate's spawner. Its macro
 `over` is defined in `cell/mod.rs`, under `cfg(test)`: the test selector admits no macro's definition among the
 tokens of a call. `cell/arrival.rs` holds its engine in one body: the buffers, the body checker, the lends and
@@ -2493,8 +2501,8 @@ as no pair.
   publishing. Two cases of that filter fail in the start tree:
   `phases_tests::an_ungated_run_writes_the_bytes_its_build_form_seals` and
   `phases_tests::an_ungated_run_keeps_its_rows_and_the_restart_s_intended_instants`. Each pins a SHA-256 of an
-  ungated run's samples for the start form, and the start tree's run gives another value: the rows are the
-  same, and their instants are not. While they fail, the block ends at its dev run and publishes nothing. A
+  ungated run's samples for the start form, and the start tree's run gives another value. While they fail, the
+  block ends at its dev run and publishes nothing. A
   reader holds the names of the failing cases against these two: a run that fails in these two alone has met
   this stop and no fault of the lay, and the reader publishes nothing from it and takes none of the block's
   later lines by hand; any other failing case is a fault of its own. Two cases more need a premise of the
