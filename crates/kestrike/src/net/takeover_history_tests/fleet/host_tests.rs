@@ -15398,13 +15398,15 @@ fn received_reports(run: &Declared) -> Vec<(u64, u64, serde_json::Value)> {
 }
 
 /// The three-declarations script on root 1, read through the sealed reports. While the three owners' declarations
-/// stand, from one report period behind the round in which all three had declared until the heal, every report
-/// of every host reads `detector.declared` 3 of 3: H0, H1 and H5 count the three declaring peers, and H2, H3 and
-/// H4, whose reports read unhealthy, count the two other declaring peers and themselves. `declared-brake` pages
-/// once for each host, on the first of those reports, and no nomination is published while the count reads full.
-/// Behind the owners' healthy heartbeats the last report of each host reads 0 of 3, and the row raises nothing
-/// more. A report that stated no count, a count that left the writer's own declaration out, which would read 2 of
-/// 3 on the three declaring hosts, and a row that read another field each fail here. The control judges the same
+/// stand, from one report period behind the round in which all three had declared until the heal, the fleet
+/// receives one report of each host in each period of ten rounds, rounds 20 to 150, and every one reads
+/// `detector.declared` 3 of 3: H0, H1 and H5, whose reports read `healthy`, count the three declaring peers, and
+/// H2, H3 and H4, whose reports read `unhealthy`, count the two other declaring peers and themselves.
+/// `declared-brake` pages once for each host, on the first of those reports, and no nomination is published while
+/// the count reads full. Behind the owners' healthy heartbeats the last report of each host reads 0 of 3, and the
+/// row raises nothing more. A report that stated no count, a count that left the writer's own declaration out,
+/// which would read 2 of 3 on the three declaring hosts, a host whose due report was refused or lost, a health
+/// label that a report left out and a row that read another field each fail here. The control judges the same
 /// reports with no count in each, once as a report of schema 17 prints a count that its producer did not state,
 /// `unavailable`, and once with the member taken out, as the view of an earlier schema holds none: under each the
 /// judgment fails by its rule, and the row pages nobody.
@@ -15427,22 +15429,24 @@ fn three_standing_declarations_read_full_on_every_host_s_report_and_page_once_a_
         json!({ "used": 3, "limit": 3 }),
         json!({ "used": 0, "limit": 3 }),
     );
+    // One report of each period of ten rounds: a due report that was refused or lost leaves its round out.
+    let due: Vec<u64> = (20..=150).step_by(10).collect();
     for host in observers {
         let of_host = || reports.iter().filter(|(_, writer, _)| *writer == host);
         let stood: Vec<_> = (of_host())
             .filter(|(round, ..)| standing.contains(round))
             .collect();
-        assert!(stood.len() >= 2, "host {host}: {run:?}");
+        let rounds: Vec<u64> = stood.iter().map(|(round, ..)| *round).collect();
+        assert_eq!(rounds, due, "host {host}: {run:?}");
+        let health = match declaring.contains(&host) {
+            true => "unhealthy",
+            false => "healthy",
+        };
         for (round, _, view) in stood {
             assert_eq!(view["schema"], 17, "host {host} round {round}");
             let gauge = &view["detector"]["declared"];
             assert_eq!(*gauge, full, "host {host} round {round}");
-            let unhealthy = view["health"] == "unhealthy";
-            assert_eq!(
-                unhealthy,
-                declaring.contains(&host),
-                "host {host} round {round}"
-            );
+            assert_eq!(view["health"], health, "host {host} round {round}");
         }
         let (last, _, view) = of_host().next_back().expect("a report of each host");
         assert!(*last > run.healed, "host {host}: {run:?}");
