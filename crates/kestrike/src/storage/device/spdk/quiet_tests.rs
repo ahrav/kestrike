@@ -663,7 +663,7 @@ fn refuses_at_an_unread_shape(relisted: fn(&mut Vec<u8>), command: u16) {
     assert_eq!(left.log, ["config: open", "config: shape"]);
 }
 
-/// Step 2: a function that lists no PCI Express capability has not shown its function-level-reset bit, which stands in that capability alone. A `config` that reads all zeroes lists no capabilities. A status word whose list bit alone reads clear lists none either, over the fixture's list, which leads on to its PCI Express capability with the function-level-reset bit clear: a walk that did not read the status word's bit would follow that list and read "no function-level reset", where the all-zero image still ends it on a first pointer of zero. A list whose last entry is a second power-management capability ends without one. A walk that took any of the three for "no function-level reset" would go on to the device file's open, where the kernel resets the function.
+/// Step 2: a function that lists no PCI Express capability has not shown its function-level-reset bit, which stands in that capability alone. A `config` that reads all zeroes lists no capabilities. A status word whose list bit alone reads clear lists none either, over the fixture's list, which leads on to its PCI Express capability with the function-level-reset bit clear: a walk that did not read the status word's bit would follow that list and read "no function-level reset", where the all-zero image still ends it on a first pointer of zero. A list whose last entry is a second power-management capability ends without one. A walk that took any of the three for "no function-level reset" would go on to the device file's open, where the kernel may attempt a reset of the function.
 #[test]
 fn a_function_that_lists_no_pci_express_capability_is_refused_at_its_shape() {
     refuses_at_an_unread_shape(|config| config.fill(0), 0);
@@ -671,7 +671,7 @@ fn a_function_that_lists_no_pci_express_capability_is_refused_at_its_shape() {
     refuses_at_an_unread_shape(|config| config[0x50] = 0x01, LEFT);
 }
 
-/// Step 2: a `config` that reads all ones, as a failed read of the function's configuration space reaches its reader, shows no shape. A walk that took its end for "no function-level reset" would go on to the device file's open, where the kernel resets the function.
+/// Step 2: a `config` that reads all ones, as a failed read of the function's configuration space reaches its reader, shows no shape. A walk that took its end for "no function-level reset" would go on to the device file's open, where the kernel may attempt a reset of the function.
 #[test]
 fn a_config_that_reads_all_ones_is_refused_at_its_shape() {
     refuses_at_an_unread_shape(|config| config.fill(0xff), u16::MAX);
@@ -789,7 +789,7 @@ fn a_command_register_that_is_invalid_or_not_quiet_behind_the_open_is_refused() 
     }
 }
 
-/// Step 5: the open returned, the kernel's reset behind it, and a register of the controller reads all ones or cannot be read: the open showed nothing, and the proof is refused at that read with nothing written.
+/// Step 5: the open returned, at which the kernel may attempt a reset, and a register of the controller reads all ones or cannot be read: the open showed nothing, and the proof is refused at that read with nothing written.
 #[test]
 fn registers_that_read_invalid_behind_an_open_that_returned_are_refused() {
     let ones = Planted::Reads(u32::MAX);
