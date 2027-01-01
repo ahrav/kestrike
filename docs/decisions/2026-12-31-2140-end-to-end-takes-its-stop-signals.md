@@ -112,7 +112,12 @@ thread unwinds between its client's start and its stop, the runtime's drop
 takes the stop's path under the guard, so a `SIGTERM` during that stop ends
 nothing; and where that drop parks the thread on a containment's notice, the
 guard stands for the life of the process. `SIGTERM` then sets the record,
-which nothing reads, and `SIGKILL` ends the process. A signal that the
+which nothing reads, and `SIGKILL` ends the process. A fourth park does not
+keep the guard: no other unwind of the program's thread through `run` keeps
+it, so behind a stop that hands a panic on, and behind a drop of the runtime
+that returns, the unwind gives the guard back, and the process that then
+parks in `main` meets `SIGTERM` at the action the program was started with.
+A signal that the
 handler takes while the client's stop runs changes nothing: the stop goes on
 and the status stays the run's. The park's own line already names what ends
 such a custody: `SIGKILL`, another fatal signal or a unit's stop timeout.

@@ -181,7 +181,11 @@
 //!   that was started with the signal blocked. Where the program's
 //!   thread unwinds between its client's start and its stop, the runtime's drop takes the
 //!   stop's path under the guard, and where that drop parks the thread, the guard stands:
-//!   `SIGTERM` then sets the record, which nothing reads, and ends no process.
+//!   `SIGTERM` then sets the record, which nothing reads, and ends no process. No other
+//!   unwind of the program's thread through [`run`] keeps the guard: behind a stop that
+//!   hands a panic on, and behind a drop of the runtime that returns, the unwind gives it
+//!   back, and the process that then parks in [`main`] meets `SIGTERM` at the action the
+//!   program was started with.
 //! - THE THREE FILES ARE READ WHOLE: the settings file, the plan and the tape are each read
 //!   into memory to their end, with no check of the file's owner, mode or kind and no bound on
 //!   its size.
