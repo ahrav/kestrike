@@ -95,10 +95,9 @@ pub(super) struct Table {
     pub(super) cpu_reads: u64,
     /// The made turns of the polling thread, in the order of their count: each turn's length
     /// in microseconds, and `None` for a turn that is counted and has not published its
-    /// length. A double with `None` here leaves what each queued snapshot holds of the longest
-    /// turn as it stands; one with made turns states the longest turn as the hosted handle
-    /// does: of the span that the last opening snapshot began, where a turn is counted in it
-    /// and the last counted turn has published its length.
+    /// length. A double with made turns states the longest turn as the hosted handle does: of
+    /// the span that the last opening snapshot began, where a turn is counted in it and the
+    /// last counted turn has published its length.
     pub(super) made: Option<Vec<Option<u64>>>,
     /// The count of made turns at the last opening snapshot, and `None` while none was taken.
     pub(super) opened: Option<usize>,

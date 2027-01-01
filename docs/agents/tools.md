@@ -5376,7 +5376,7 @@ turn above the phase's opening count and the runtime states no longest turn, fro
 snapshot that counts the same turns and whose last counted turn has published its length. For that
 length the bound starts a further snapshot only while less than the settings file's `port_wait_us`
 has passed since its reading of the clock. Where a later snapshot counts a further turn ahead of
-that length, or that time ends first, the closing line states the first count and no longest turn,
+that length, the closing line states the first count and no longest turn,
 and `measure-pair` refuses a file that states the thread's times at such a closing line of `load`,
 `steady` or `saturation`. The phase lines state them: `poll_turns`
 and `poll_cpu_us` on each opening and closing line and `poll_longest_us` on each closing line,
