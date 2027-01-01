@@ -1981,6 +1981,9 @@ pub(crate) fn start_kinded<U: super::super::cell::units::Units>(
             if let Err(why) = ahead_of_launch(exercise, workload_sha256, &crash) {
                 return usage(&why);
             }
+            if let Err(why) = reached(var, exercise) {
+                return usage(&why);
+            }
             let base = &exercise.base;
             if let Err(why) = clock::held(clock, &base.state, base, u64::MAX) {
                 return usage(&why);
@@ -2056,6 +2059,12 @@ pub(super) fn ahead_of_launch(
     carried(exercise, workload_sha256, crash, None)?;
     takeover::next(&exercise.base, crash.takeover)?;
     instants::same_stream(&exercise.base.state, &exercise.base, crash)
+}
+
+/// `reached` holds the workload of `exercise` to the state of a fill that the words of `var` name, ahead
+/// of the start's bind. It refuses no workload: no rule of a state's reach stands here yet.
+pub(super) fn reached(_var: Var<'_>, _exercise: &Exercise) -> Result<(), String> {
+    Ok(())
 }
 
 /// `behind_launch` is the start's exit behind a launch that returned `exit`: [`armed`]'s exit behind a launch that

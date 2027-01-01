@@ -39,6 +39,7 @@ use std::ffi::OsString;
 use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use super::super::cell::binding::{Host, Manifest, OwnerLock, Recorded};
@@ -59,7 +60,7 @@ use super::super::cell::rules::{Arm, Opening};
 use super::super::cell::tools::{Clock, Printed, PrintedWithin, window};
 use super::super::cell::units::{Live, Runner, Stopped, Units, Unlaunched, unit_name};
 use super::super::cell::{binding, measure, replace, returned, said, state};
-use super::crash::failed;
+use super::crash::{self, Shared, failed};
 use super::hold::{self, TRIP};
 use super::point;
 
@@ -499,7 +500,7 @@ fn held_launched(
             given,
             units,
             &clock_us,
-            (instant, out),
+            (instant, out, &state::sync_directory),
             release,
         )
     };
@@ -508,30 +509,33 @@ fn held_launched(
 }
 
 /// `held_submitted` submits the owner of the held start `ordinal` as the cell's [`submitted`] does, with one
-/// wait and one ending more. While the wait for the open record runs, the units it lists leave the start's
-/// own unit out from the look at which the confirmed trip record of that start and of `instant` stands
-/// ([`point::held`]): the cell's wait takes a unit it does not list as ended and hands the ending no open
-/// record. The ending then reads the trip record again ([`held_or_opened`]): it writes `HELD` with the
-/// state's name to `out` and leaves the unit at its hold, with no open record and nothing released, so the
-/// start exits 0. Every other ending is the cell's ([`opened_by`]): an owner that opened with no hold
-/// prints its `OPEN` line, and a unit that ended with neither record, or left none inside the limit, is
-/// stopped and its device handed back by `release`, as at every start. From the ending on, the units are
-/// listed as they stand, so the unwind of a failed ending waits for the unit's real end.
+/// wait and one ending more. While the wait for the open record runs, each listing of the units is taken
+/// behind a read of the start's trip record ([`point::held`]). Where the confirmed trip record of that
+/// start and of `instant` stands, the listing leaves the start's own
+/// unit out: the cell's wait takes a unit it does not list as ended and hands
+/// the ending no open record. The ending then writes `HELD` with the state's name to `out`, behind the last
+/// look ([`lined_behind`]), and leaves the unit at its hold, with no open
+/// record and nothing released, so the start exits 0. Every other ending is the cell's ([`opened_by`]): an
+/// owner that opened with no hold prints its `OPEN` line, and a unit that ended with neither record, or
+/// left none inside the limit, is stopped and its device handed back by `release`, as at every start. From the
+/// ending on, the units are listed as they stand, so the unwind of a failed ending waits for the unit's real
+/// end.
 ///
 /// # Errors
 ///
-/// As [`submitted`], and the refusal of a trip record of another run, cycle, start or state.
+/// As [`submitted`], [`point::held`] and [`lined_behind`].
 pub(super) fn held_submitted(
     var: Var<'_>,
     binder: &dyn Owner,
     given: (&Base, u64, &str, &str),
     units: &mut impl Runner,
     clock: &dyn Fn() -> Option<u64>,
-    (instant, out): (Instant, &mut impl Write),
+    (instant, out, sync): (Instant, &mut impl Write, Synced<'_>),
     release: impl FnOnce(u64) -> bool,
 ) -> Result<(), Vec<String>> {
     let (base, ordinal) = (given.0, given.1);
-    let stands = || point::held(&base.state, (base, ordinal), instant).map(|line| line.is_some());
+    let held = (base.state.as_path(), (base, ordinal), instant);
+    let stands = || point::held(held.0, held.1, instant).map(|line| line.is_some());
     let waiting = Cell::new(true);
     let mut parked = Parked {
         units,
@@ -541,33 +545,75 @@ pub(super) fn held_submitted(
     };
     let write_open = |opened| {
         waiting.set(false);
-        held_or_opened(opened, stands, instant, out)
+        let look = Look {
+            fill: false,
+            sync,
+            within: (&Mutex::new(None), &|| None),
+            word: None,
+        };
+        let line = |out: &mut _| lined_behind("HELD", held, &look, out);
+        held_or_opened(opened, line, out)
     };
     submitted(var, binder, given, &mut parked, clock, write_open, release)
 }
 
 /// `held_or_opened` is the ending of a held start's wait, which gave `opened`. Where the wait gave no open
-/// record and `stands` reads the start's trip record as confirmed, it writes `HELD` with the state's name.
-/// Every other ending is the cell's ([`opened_by`]).
+/// record, it writes the start's `HELD` line by `line`, and where `line` wrote none, and at every other
+/// ending, it is the cell's ending ([`opened_by`]).
 ///
 /// # Errors
 ///
-/// As [`opened_by`]; the refusal of `stands`, where the wait gave no open record; and the failure of the
-/// line's write.
-fn held_or_opened(
+/// As [`opened_by`], and the error of `line`.
+fn held_or_opened<W: Write>(
     opened: Result<Option<(Opening, String)>, String>,
-    stands: impl FnOnce() -> Result<bool, String>,
-    instant: Instant,
-    out: &mut impl Write,
+    line: impl FnOnce(&mut W) -> Result<bool, String>,
+    out: &mut W,
 ) -> Result<(), Option<String>> {
     match opened {
-        Ok(None) => match stands() {
-            Ok(true) => lined("HELD", instant, out).map_err(Some),
+        Ok(None) => match line(out) {
+            Ok(true) => Ok(()),
             Ok(false) => opened_by(Ok(None), out),
             Err(why) => Err(Some(why)),
         },
         opened => opened_by(opened, out),
     }
+}
+
+/// The sync of a directory, as [`state::sync_directory`] gives it.
+pub(super) type Synced<'s> = &'s (dyn Fn(&Path) -> std::io::Result<()> + Sync);
+
+/// What the last look ahead of a line of a hold holds the line to, beside the hold's own records.
+pub(super) struct Look<'l> {
+    /// Whether the line is a fill's, which stands behind the cycle's pattern record as well.
+    pub(super) fill: bool,
+    /// The sync of the state directory.
+    pub(super) sync: Synced<'l>,
+    /// The end of the wait that the line stands inside, once that wait began, and the clock it is read by.
+    pub(super) within: (&'l Mutex<Option<u64>>, Shared<'l>),
+    /// The word of a fill that sends acts.
+    pub(super) word: Option<&'l OnceLock<crash::Word>>,
+}
+
+/// `lined_behind` is the last look ahead of a line of a hold, and the one place such a line is written
+/// from: the `HELD` of a held start and the `INSTANT` of a fill. It writes the line `tag` with the state's
+/// name to `out` and returns `true` only where the confirmed trip record of the start and of `instant`
+/// stands ([`point::held`]).
+///
+/// It returns `false`, with no line, where no trip record stands.
+///
+/// # Errors
+///
+/// As [`point::held`], and the failure of the line's write. Each gives no line.
+fn lined_behind(
+    tag: &str,
+    (dir, start, instant): (&Path, (&Base, u64), Instant),
+    _look: &Look<'_>,
+    out: &mut impl Write,
+) -> Result<bool, String> {
+    if point::held(dir, start, instant)?.is_none() {
+        return Ok(false);
+    }
+    lined(tag, instant, out).map(|()| true)
 }
 
 /// `lined` writes the line `tag` with the state's name to `out`.
@@ -576,7 +622,7 @@ fn lined(tag: &str, instant: Instant, out: &mut impl Write) -> Result<(), String
 }
 
 /// The units of a held start's wait: `units`, with the start's own unit left out of a listing while
-/// `waiting` is set and `stands` reads the start's trip record as confirmed.
+/// `waiting` is set and `stands` read the start's records as a hold's ahead of that listing.
 struct Parked<'p, U> {
     units: &'p mut U,
     unit: String,
@@ -586,8 +632,9 @@ struct Parked<'p, U> {
 
 impl<U: Runner> Units for Parked<'_, U> {
     fn active(&mut self, prefix: &str, limit_us: u64) -> Result<Vec<Live>, String> {
+        let held = self.waiting.get() && (self.stands)()?;
         let mut live = self.units.active(prefix, limit_us)?;
-        if self.waiting.get() && (self.stands)()? {
+        if held {
             live.retain(|live| !live.may_be(&self.unit));
         }
         Ok(live)
@@ -630,16 +677,18 @@ impl<U: Runner> Runner for Parked<'_, U> {
 /// A held fill reads for the trip record once per `WATCH`.
 const WATCH: Duration = Duration::from_millis(20);
 
-/// The gated fill's command: [`fill_under`] as root on this host, over the cell's connection.
+/// The gated fill's command: [`fill_under`] as root on this host, over the cell's connection, under the
+/// host's clock and the sync of the state directory.
 pub(super) fn fill_command(var: Var<'_>) -> i32 {
     let caller = (0, (own_euid(), &Host::system()));
-    fill_under(var, caller, commands::remote, (&mut Printed, &mut clock_us))
+    let seams: (Shared<'_>, Synced<'_>) = (&clock_us, &state::sync_directory);
+    fill_under(var, caller, commands::remote, seams)
 }
 
 /// `fill_under` is the fill of a cycle of the gated owner under the two words of `var`, which it reads
 /// once each. With no state, which the control arm, an unset or empty word and a word of a crash's
 /// instant give ([`super::commands::named`]), it is the cell's fill ([`commands::fill_as`]) and prints
-/// that fill's `FILLED` line. With a state it is [`held_filled`] for the exercise the cell's reader
+/// that fill's `FILLED` line. With a state it is [`held_printed`] for the exercise the cell's reader
 /// admits for the caller.
 ///
 /// It exits 2 for a word [`super::commands::named`] refuses and for an exercise or a caller the cell's
@@ -648,7 +697,7 @@ fn fill_under<C: Call>(
     var: Var<'_>,
     (owner, caller): (u32, (u32, &Host)),
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
-    out: (&mut (impl Write + Send), &mut dyn FnMut() -> Option<u64>),
+    seams: (Shared<'_>, Synced<'_>),
 ) -> i32 {
     let var: Var<'_> = &once_each(var, read_names().to_vec());
     let instant = match super::commands::named(var) {
@@ -657,17 +706,29 @@ fn fill_under<C: Call>(
         Err(why) => return usage(&why),
     };
     match stated_as(var, (owner, caller)) {
-        Ok(exercise) => held_filled((exercise, owner), instant, connect, out),
+        Ok(exercise) => held_printed((exercise, owner), instant, connect, seams),
         Err(why) => usage(&why),
     }
 }
 
+/// `held_printed` is [`held_filled`] with its line on standard output.
+pub(super) fn held_printed<C: Call>(
+    (exercise, owner): (Exercise, u32),
+    instant: Instant,
+    connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+    (now, sync): (Shared<'_>, Synced<'_>),
+) -> i32 {
+    let mut out = Printed;
+    held_filled((exercise, owner), instant, connect, (&mut out, now), sync)
+}
+
 /// `held_filled` is the fill of `exercise` under the state `instant`, run by the user `owner`. It prints
-/// `INSTANT` with the state's name to `out` once the confirmed trip record of the cycle's last start and
-/// of that state stands: for a state whose write the open issues ([`Instant::opens`]) it sends no act and
-/// looks once ([`at_open`]), and for a state of a fill it sends the pattern through the cell's fill and
-/// reads for the record beside it ([`held_fill`]), under a limit of `clock`. It reads the state directory
-/// through the directory it holds, whatever the configured path names later.
+/// `INSTANT` with the state's name to `out` behind the last look at the hold of the cycle's last start
+/// and of that state ([`lined_behind`]): for a
+/// state whose write the open issues ([`Instant::opens`]) it sends no act
+/// and looks once ([`at_open`]), and for a state of a fill it sends the pattern through the cell's
+/// fill and reads for the record beside it ([`held_fill`]). It reads the state directory through the
+/// directory it holds, whatever the configured path names later.
 ///
 /// It exits 2 for a state directory the cell's rules refuse and as the cell's fill does ahead of its
 /// acts, 1 with no line where the state was not reached, and 0 behind the line.
@@ -675,7 +736,8 @@ pub(super) fn held_filled<C: Call>(
     (mut exercise, owner): (Exercise, u32),
     instant: Instant,
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
-    (out, clock): (&mut (impl Write + Send), &mut dyn FnMut() -> Option<u64>),
+    (out, now): (&mut (impl Write + Send), Shared<'_>),
+    sync: Synced<'_>,
 ) -> i32 {
     let held = outside_state(&exercise.base.state, &inputs(&exercise))
         .and_then(|()| state_held(&exercise.base.state, owner));
@@ -685,9 +747,10 @@ pub(super) fn held_filled<C: Call>(
     };
     exercise.base.state = pinned(&held);
     if instant.opens() {
-        return match at_open(&exercise.base, instant, out) {
+        return match at_open(&exercise, instant, (out, now), sync) {
             Ok(()) => 0,
-            Err(why) => failed(&why),
+            Err((2, why)) => usage(&why),
+            Err((_, why)) => failed(&why),
         };
     }
     let acts = |call: &mut C,
@@ -695,7 +758,7 @@ pub(super) fn held_filled<C: Call>(
                 (_, last, session): (&Opening, u64, u64),
                 pattern: &Pattern| {
         let start = (&exercise.base, last, session);
-        held_fill(call, book, start, pattern, instant, (out, clock))
+        held_fill(call, book, start, pattern, instant, (out, now), sync)
     };
     commands::filled_by(&exercise, connect, acts)
 }
@@ -709,20 +772,35 @@ fn unreached(ordinal: u64, instant: Instant) -> String {
     )
 }
 
-/// `at_open` writes the line of `instant`, a state whose hold stands in the cycle's first start, where the
-/// confirmed trip record of the state directory's last start and of that state stands ([`point::held`]).
-/// The held start left its unit at that hold and no open record, so this fill sends no act.
+/// `at_open` is the fill of `exercise` at `instant`, a state whose hold stands in the cycle's first start.
+/// The held start left its unit at that hold and no open record, so this fill connects to no owner and
+/// sends no act. It writes the line behind the last look at the hold of the state directory's last start
+/// and of that state ([`lined_behind`]).
 ///
 /// # Errors
 ///
-/// The start history that does not read, the refusal of a trip record of another run, cycle, start or
-/// state, [`unreached`] where no confirmed trip record stands, and the failure of the line's write.
-fn at_open(base: &Base, instant: Instant, out: &mut impl Write) -> Result<(), String> {
-    let dir = base.state.as_path();
-    let last = last_start(dir).map_err(|error| format!("the start history: {:?}", error.kind()))?;
-    match point::held(dir, (base, last), instant)? {
-        Some(_) => lined("INSTANT", instant, out),
-        None => Err(unreached(last, instant)),
+/// With 1, the start history that does not read, the errors of [`lined_behind`], and [`unreached`] where
+/// no confirmed trip record stands.
+fn at_open(
+    exercise: &Exercise,
+    instant: Instant,
+    (out, now): (&mut impl Write, Shared<'_>),
+    sync: Synced<'_>,
+) -> Result<(), (i32, String)> {
+    let failure = |why: String| (1, why);
+    let (base, dir) = (&exercise.base, exercise.base.state.as_path());
+    let last = last_start(dir)
+        .map_err(|error| failure(format!("the start history: {:?}", error.kind())))?;
+    let held = (dir, (base, last), instant);
+    let look = Look {
+        fill: true,
+        sync,
+        within: (&Mutex::new(None), now),
+        word: None,
+    };
+    match lined_behind("INSTANT", held, &look, out).map_err(failure)? {
+        true => Ok(()),
+        false => Err(failure(unreached(last, instant))),
     }
 }
 
@@ -737,39 +815,46 @@ impl Drop for Ended<'_> {
 }
 
 /// `held_fill` sends the pattern's acts as the cell's fill sends them, each row behind its
-/// acknowledgment, while a second thread reads for the confirmed trip record of start `ordinal` and of
-/// `instant` and writes the line `INSTANT` with the state's name to `out` once it stands ([`watched`]).
-/// The owner parks at its hold and answers no act behind it, so the act in flight at the hold ends with
-/// its channel or at its limit; the line is written while that call waits. Where every act was
-/// acknowledged with no line yet, the hold can still come, at a suffix block behind the last
-/// acknowledgment, and `held_fill` waits one limit of `clock` for the line.
+/// acknowledgment, while a second thread reads for the hold of start `ordinal` and of `instant` and
+/// writes the line `INSTANT` with the state's name to `out` behind its last look ([`watched`]). The owner
+/// parks at its hold and answers no act behind it, so the act in flight at the hold ends with its channel
+/// or at its limit; the line is written while that call waits. Where every act was acknowledged with no
+/// line yet, the hold can still come, at a suffix block behind the last acknowledgment, and `held_fill`
+/// waits one limit of `now` for the line.
 ///
 /// # Errors
 ///
-/// The refusal of the trip record and the failure of the line's write; and, with no line written,
-/// [`unreached`], behind the error of the act that failed where one did.
+/// The errors of the last look ([`lined_behind`]); and, with no line written, [`unreached`], behind the
+/// error of the act that failed where one did.
 pub(super) fn held_fill(
     call: &mut dyn Call,
     book: &mut Book,
     (base, ordinal, session): (&Base, u64, u64),
     pattern: &Pattern,
     instant: Instant,
-    (out, clock): (&mut (impl Write + Send), &mut dyn FnMut() -> Option<u64>),
+    (out, now): (&mut (impl Write + Send), Shared<'_>),
+    sync: Synced<'_>,
 ) -> Result<(), String> {
-    let dir = base.state.as_path();
-    let done = AtomicBool::new(false);
+    let held = (base.state.as_path(), (base, ordinal), instant);
+    let (done, word, end) = (AtomicBool::new(false), OnceLock::new(), Mutex::new(None));
+    let look = Look {
+        fill: true,
+        sync,
+        within: (&end, now),
+        word: Some(&word),
+    };
     let (sent, printed) = std::thread::scope(|scope| {
-        let watcher = scope.spawn(|| watched(dir, (base, ordinal), instant, &done, out));
-        let _ended = Ended(&done);
+        let watcher = scope.spawn(|| watched(held, &done, &look, out));
+        let ended = Ended(&done);
         let sent = (pattern.acts().into_iter())
             .try_for_each(|act| acted(call, book, session, pattern, act));
         if sent.is_ok() {
-            let end = window(clock, base.limit_s);
-            while !watcher.is_finished() && end.is_some_and(|end| inside(clock(), end)) {
+            let stop = window(&mut || now(), base.limit_s);
+            while !watcher.is_finished() && stop.is_some_and(|stop| inside(now(), stop)) {
                 std::thread::sleep(WATCH);
             }
         }
-        done.store(true, Ordering::Release);
+        drop(ended);
         (sent, watcher.join())
     });
     let printed = printed.map_err(|_| "the reader of the trip record panicked")??;
@@ -780,26 +865,23 @@ pub(super) fn held_fill(
     }
 }
 
-/// `watched` reads for the confirmed trip record of start `ordinal` and of `instant` in `dir` once per
-/// [`WATCH`] until it stands or `done` is raised, and reads once more behind `done`. For a record that
-/// stands it writes the line `INSTANT` with the state's name to `out` and returns `true`. It returns
-/// `false` where none stands behind `done`.
+/// `watched` looks for the hold `held`, its state directory, its start and its state, once per [`WATCH`]
+/// until a look writes the line `INSTANT` ([`lined_behind`]) or `done` is raised, and looks once more
+/// behind `done`. It returns `true` behind the line, and `false` where no look wrote one behind `done`.
 ///
 /// # Errors
 ///
-/// The refusal of a trip record of another run, cycle, start or state ([`point::held`]) and the failure
-/// of the line's write.
-fn watched(
-    dir: &Path,
-    start: (&Base, u64),
-    instant: Instant,
+/// As [`lined_behind`].
+pub(super) fn watched(
+    held: (&Path, (&Base, u64), Instant),
     done: &AtomicBool,
+    look: &Look<'_>,
     out: &mut impl Write,
 ) -> Result<bool, String> {
     loop {
         let last = done.load(Ordering::Acquire);
-        if point::held(dir, start, instant)?.is_some() {
-            return lined("INSTANT", instant, out).map(|()| true);
+        if lined_behind("INSTANT", held, look, out)? {
+            return Ok(true);
         }
         if last {
             return Ok(false);
