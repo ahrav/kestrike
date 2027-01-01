@@ -3090,6 +3090,12 @@ fn one_digest(text: &str, digits: usize) -> bool {
     })
 }
 
+/// The lines by which a stand-in `cc` answers the digest script's `cc -v` as GCC does: the line
+/// GCC's driver writes of itself, on standard error. The stand-in's own lines follow them and
+/// print its listing.
+const AS_GCC: &str =
+    "case \" $* \" in *' -v '*) echo 'gcc version 11.5.0 (stand-in)' >&2; exit 0 ;; esac\n";
+
 /// The build script, `regenerate.sh` and `record` start `native/header-digest.sh` by that relative
 /// path and compare the one line it prints, so a `CDPATH` of the caller changes neither the
 /// bindings it reads nor its output.
@@ -3140,7 +3146,8 @@ fn the_header_digest_keeps_the_headers_the_compiler_names_under_the_physical_inc
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/header-digest.sh");
     std::fs::copy(script, krate.join("native/header-digest.sh")).unwrap();
     // The stand-in compiler prints the dependency line of the file `deps` beside it.
-    executable(&stub, "cc", "cat \"$(dirname \"$0\")/deps\"\n");
+    let printing = std::format!("{AS_GCC}cat \"$(dirname \"$0\")/deps\"\n");
+    executable(&stub, "cc", &printing);
     let path = std::env::join_paths(
         std::iter::once(stub.clone())
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
@@ -3408,7 +3415,9 @@ esac
     executable(
         stub,
         "cc",
-        "echo \"x: bindings.h $(cd \"$(dirname \"$0\")/../include\" && pwd)/own.h\"\n",
+        &std::format!(
+            "{AS_GCC}echo \"x: bindings.h $(cd \"$(dirname \"$0\")/../include\" && pwd)/own.h\"\n"
+        ),
     );
     executable(
         stub,
@@ -8210,7 +8219,7 @@ fn the_header_digest_stops_where_its_sort_fails() {
     std::fs::write(include.join("a.h"), "int a;\n").unwrap();
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/header-digest.sh");
     std::fs::copy(script, krate.join("native/header-digest.sh")).unwrap();
-    let named = std::format!("echo 'x: bindings.h {}/a.h'\n", include.display());
+    let named = std::format!("{AS_GCC}echo 'x: bindings.h {}/a.h'\n", include.display());
     executable(&stub, "cc", &named);
     let path = std::env::join_paths(
         std::iter::once(stub.clone())
@@ -9461,27 +9470,37 @@ fn the_regeneration_starts_bindgen_without_a_target_and_keeps_a_relative_tmpdir_
     );
 }
 
-/// The build script starts its own `cc` from the crate's directory, and the digest script changes
-/// into `native/` ahead of its compiler. The digest script makes a relative entry of `PATH`
-/// absolute against its caller's directory, so both find one compiler through it.
+/// The digest script changes into the crate's directory ahead of its compiler, where the build
+/// script starts its own `cc`, whatever directory its caller stands in. The digest script makes a
+/// relative entry of `PATH` absolute against its caller's directory, so it finds the compiler its
+/// caller finds through that entry, and not the one under the same entry of the crate's directory.
 #[test]
 fn the_header_digest_finds_its_compiler_through_a_relative_path_entry_of_its_caller() {
     let tree = Tree::new("header-digest-relative-path");
     let root = &tree.0;
     let (krate, include) = (root.join("crate"), root.join("include"));
-    for dir in [&krate.join("native/bin"), &krate.join("bin"), &include] {
+    for dir in [
+        &krate.join("native"),
+        &krate.join("bin"),
+        &root.join("bin"),
+        &include,
+    ] {
         std::fs::create_dir_all(dir).unwrap();
     }
     std::fs::write(krate.join("native/bindings.h"), "").unwrap();
-    for name in ["caller.h", "native.h"] {
-        std::fs::write(include.join(name), std::format!("int {};\n", &name[..1])).unwrap();
+    for name in ["caller.h", "crate.h"] {
+        std::fs::write(include.join(name), std::format!("int {};\n", &name[..2])).unwrap();
     }
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("native/header-digest.sh");
     std::fs::copy(script, krate.join("native/header-digest.sh")).unwrap();
-    let named =
-        |header: &str| std::format!("echo 'x: bindings.h {}/{header}'\n", include.display());
-    executable(&krate.join("bin"), "cc", &named("caller.h"));
-    executable(&krate.join("native/bin"), "cc", &named("native.h"));
+    let named = |header: &str| {
+        std::format!(
+            "{AS_GCC}echo 'x: bindings.h {}/{header}'\n",
+            include.display()
+        )
+    };
+    executable(&root.join("bin"), "cc", &named("caller.h"));
+    executable(&krate.join("bin"), "cc", &named("crate.h"));
     let inherited = std::env::var_os("PATH").unwrap();
     let digest = |first: &Path| {
         let path = std::env::join_paths(
@@ -9489,9 +9508,9 @@ fn the_header_digest_finds_its_compiler_through_a_relative_path_entry_of_its_cal
         )
         .unwrap();
         let output = Command::new("bash")
-            .arg("native/header-digest.sh")
+            .arg("crate/native/header-digest.sh")
             .arg(&include)
-            .current_dir(&krate)
+            .current_dir(root)
             .env_remove("CDPATH")
             .env("PATH", &path)
             .output()
@@ -9500,9 +9519,9 @@ fn the_header_digest_finds_its_compiler_through_a_relative_path_entry_of_its_cal
         assert!(output.status.success(), "{}: {stderr}", first.display());
         String::from_utf8(output.stdout).unwrap()
     };
-    let by_full_path = digest(&krate.join("bin"));
+    let by_full_path = digest(&root.join("bin"));
     assert!(one_digest(&by_full_path, 64), "{by_full_path:?}");
-    assert_ne!(by_full_path, digest(&krate.join("native/bin")));
+    assert_ne!(by_full_path, digest(&krate.join("bin")));
     assert_eq!(digest(Path::new("bin")), by_full_path);
 }
 
