@@ -633,7 +633,10 @@ The stating places of DEPLOYED-COMPOSITION are HOST-GATE, STANDBY-GATE and the c
   `OperatorRelease::diagnosed` (`crates/kestrike/src/failover/reconcile.rs`) each stand under `#[cfg(test)]`,
   with the sentence
   "Public visibility makes `#[cfg(test)]` the access boundary for the external `compile_fail` doctest on"
-  the gate's type. `HostGate::serving` stands under `#[cfg(test)]` beside `HostGate::qualified`.
+  the gate's type. `HostGate::qualified` admits every attach shape; `HostGate::serving` and `HostGate::lab`
+  use `AttachShape::admit_serving`, which derives the admitted shape rather than requiring a fixed
+  `AttachShape::EBS`. `HostGate::lab` and `StandbyGate::lab` take `&LabQualification`; `OperatorRelease` has
+  no lab constructor. `HostGate::serving` stands under `#[cfg(test)]` beside `HostGate::qualified`.
   `HostGate::lab` (`crates/kestrike/src/host/gate.rs`) and `StandbyGate::lab`
   (`crates/kestrike/src/failover/reconcile.rs`) each stand under `#[cfg(kestrike_lab)]`, with the sentence
   "Public visibility makes `#[cfg(kestrike_lab)]` the access boundary:".
