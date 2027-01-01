@@ -46,9 +46,10 @@ use crate::storage::volume_fixture::{MEDIA, prefix_layout};
 use crate::storage::{CacheVersion, EngineBudget, ServingAuthority, Storage};
 
 use super::{
-    Driver, ENTRIES, LIMITS, OPEN_US, OperationId, Outcome, POLICY, Plant, ROUND_US, Request,
-    SHAPE, STAND, Stand, Submit, Taken, Terminal, config, fixed, home, plant, refusal_and_table,
-    refusal_over, rows_kept, sealed_holder, sealed_holder_of, sealed_invalidated,
+    Driver, ENTRIES, InvalidateRefusals, LIMITS, OPEN_US, OperationId, Outcome, POLICY, Plant,
+    PutRefusals, ROUND_US, Request, SHAPE, STAND, Stand, Submit, Taken, Terminal, config, fixed,
+    home, plant, refusal_and_table, refusal_over, rows_kept, sealed_holder, sealed_holder_of,
+    sealed_invalidated,
 };
 
 /// What a case launches an owner under: its shard number, its shard generation and its count of attempts, which order two tenures of one shard.
@@ -1000,6 +1001,74 @@ fn a_get_that_both_endpoints_of_its_slot_refuse_for_no_session_counts_once() {
             "the one get, once for no session"
         );
     });
+}
+
+/// The check of a put and an invalidate that both endpoints of their slot refuse: slot 0 lists endpoints 0 and 1 and no owner stands at either, so neither client holds a session. The first turn offers the put to endpoint 0 and then to endpoint 1, and the invalidate alike; each client refuses each for no session, and past the slot's last endpoint each ends `OwnerUnavailable`. The driver counts the put once and the invalidate once, each under its own member, at the first endpoint that refused it.
+fn a_put_and_an_invalidate_that_both_endpoints_refuse_each_count_once() {
+    owners(0xC0A8, &one_slot(&[0, 1]), 2, 0, |mut scene| {
+        let put = scene.submit(key(100), put_of(1, b"refused"), b"refused", 400_000);
+        let asked = Request::Invalidate { low: 0, high: 9 };
+        let invalidate = scene.submit(key(101), asked, &[], 400_000);
+        scene.round();
+        for id in [put, invalidate] {
+            let Taken::Done(ended) = scene.driver.take(id) else {
+                panic!("premise: the walk passed both endpoints in the first turn");
+            };
+            assert_eq!(
+                (ended.outcome, ended.admitted_us),
+                (Outcome::OwnerUnavailable, None),
+                "premise: each endpoint refused the request with nothing sent"
+            );
+        }
+        let counters = scene.driver.counters();
+        let counted = [
+            counters.put_refusals.no_session,
+            counters.invalidate_refusals.no_session,
+        ];
+        assert_eq!(
+            counted,
+            [1, 1],
+            "two endpoints refused the put and the invalidate for no session, and the driver counted them {counted:?} times"
+        );
+        let once = (
+            PutRefusals {
+                no_session: 1,
+                ..PutRefusals::default()
+            },
+            InvalidateRefusals {
+                no_session: 1,
+                ..InvalidateRefusals::default()
+            },
+        );
+        assert_eq!(
+            (counters.put_refusals, counters.invalidate_refusals),
+            once,
+            "no other cause counts either"
+        );
+        assert_eq!(
+            (counters.refusals, counters.put_source_waits),
+            (Default::default(), 0),
+            "no get and no wait for a source slot is counted"
+        );
+    });
+}
+
+/// A put and an invalidate that both endpoints of their slot refuse for no session each count once: [`a_put_and_an_invalidate_that_both_endpoints_refuse_each_count_once`]. A mark kept for the engine's room alone, or one that an operation lost where the walk moved it, reads two for each.
+#[test]
+fn a_put_and_an_invalidate_that_both_endpoints_of_their_slot_refuse_for_no_session_each_count_once()
+{
+    a_put_and_an_invalidate_that_both_endpoints_refuse_each_count_once();
+}
+
+/// The control: a driver that counts at each refused offer reads two for the put and two for the invalidate, one for each endpoint of the slot.
+#[test]
+#[should_panic(
+    expected = "two endpoints refused the put and the invalidate for no session, and the driver counted them [2, 2] times"
+)]
+fn negative_control_a_put_and_an_invalidate_counted_at_each_refused_offer_read_two_over_two_endpoints()
+ {
+    let _planted = plant(Plant::EveryRefusalCounted);
+    a_put_and_an_invalidate_that_both_endpoints_refuse_each_count_once();
 }
 
 /// A get refused for one cause, then for another, then for the first again counts once under each. Slot 0 lists endpoint 1 ahead of endpoint 0. No owner stands at endpoint 1; endpoint 0's owner serves and then takes no turn, and four gets hold every request its engine admits. A fifth get passes endpoint 1, whose client refuses it for no session, and waits at endpoint 0, whose engine refuses it for receive room in that turn and in the next. Endpoint 0's session is then ended as a spent send sequence ends it: the next turn has endpoint 0's client refuse the get for no session, and past the slot's last endpoint it ends `OwnerUnavailable`. Each client counts its own refused offer for no session, and the driver counts the get once for no session and once for receive room. A mark that is set in the place of added forgets the first cause at the second, and the driver counts the get twice for no session.

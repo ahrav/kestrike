@@ -1,4 +1,4 @@
-//! The waits for local buffer capacity that no datagram brings back, held through the driver over the simulated link: what a turn returns while an INVALIDATE stays unsent and while a put waits for a source slot, the turn that offers each again, what a get that waits for receive room leaves as it was, and what bounds an offer taken behind a poll whose send took nothing.
+//! The waits for local buffer capacity that no datagram brings back, held through the driver over the simulated link: what a turn returns while an INVALIDATE stays unsent and while a put waits for a source slot, the turn that offers each again, what the driver counts of a put that waits for a source slot, what a get that waits for receive room leaves as it was, and what bounds an offer taken behind a poll whose send took nothing.
 //!
 //! Every case turns one driver beside one owner, as the scenes of the parent module do, and asserts its premise ahead of its claim: that the transport took no frame, that a device reference holds every source slot, that no datagram stands toward the driver. The interval is the lesser of the client's fetch and upload retry intervals, which the fixtures set to 3,000 microseconds each and three cases set apart.
 
@@ -15,7 +15,10 @@ use crate::net::session::Caps;
 use crate::storage::owner_fixture::Shape;
 
 use super::sessions::put_of;
-use super::{POLICY, ROUND_US, SIZES, Scene, Sizes, failed_polls, scene, scene_sized, slot_zero};
+use super::{
+    POLICY, ROUND_US, SIZES, Scene, Sizes, TurnedDown, failed_polls, scene, scene_sized, slot_zero,
+    turned_down,
+};
 
 /// The interval of the fixtures' client: its fetch and its upload retry interval, 3,000 microseconds each.
 const INTERVAL_US: u64 = 3_000;
@@ -120,7 +123,7 @@ fn held(scene: &Scene<'_, '_>) -> (usize, usize) {
     (pieces.count(), lent.count())
 }
 
-/// A put of five fragments under `sizes`, with a wait of `wait_us`, driven over a link that withholds the device's reference to each delivered PUT DATA until `body` finds each of the client's four source slots holding a fragment the owner's receipt has passed, under a device reference, with the owner still and no datagram toward the driver. `body` gets the put's deadline. On the way the owner answers the BEGIN and then takes no turn for one round: the engine holds the put's lengths and refuses its first fragment as not ready, ahead of the owner's grant, and that turn returns the engine's own time, which lies more than the client's interval out where that interval lies inside the put's wait: NO ADDED WAKE. Behind `body` the link returns every reference and the put publishes.
+/// A put of five fragments under `sizes`, with a wait of `wait_us`, driven over a link that withholds the device's reference to each delivered PUT DATA until `body` finds each of the client's four source slots holding a fragment the owner's receipt has passed, under a device reference, with the owner still and no datagram toward the driver. `body` gets the put's deadline. On the way the owner answers the BEGIN and then takes no turn for one round: the engine holds the put's lengths and refuses its first fragment as not ready, ahead of the owner's grant, which the driver counts as no wait for a source slot, and that turn returns the engine's own time, which lies more than the client's interval out where that interval lies inside the put's wait: NO ADDED WAKE. Behind `body` the link returns every reference and the put publishes.
 fn with_a_put_that_waits_for_a_source_slot(
     sizes: Sizes,
     wait_us: u64,
@@ -151,6 +154,11 @@ fn with_a_put_that_waits_for_a_source_slot(
         assert!(
             next == own && (interval >= wait_us || next.is_some_and(|at| at > now + interval)),
             "a put ahead of its grant returned {next:?} at {now}, beside the engine's own {own:?}"
+        );
+        assert_eq!(
+            turned_down(&scene),
+            TurnedDown::default(),
+            "a fragment the engine refuses ahead of the owner's grant waits for no source slot"
         );
         scene.silent = false;
         // The owner takes its turns until it holds the first four fragments and its receipt of them reached the driver.
@@ -227,6 +235,36 @@ fn a_put_without_a_source_slot_is_supplied_within_the_lesser_retry_interval_of_i
         assert!(
             alone > 0,
             "premise: the engine's own time stood more than the interval out"
+        );
+    });
+}
+
+/// A put's wait for a source slot counts once, at the first supply the engine refuses for want of a slot, and a supply the engine refuses ahead of the owner's grant counts nothing, which the fixture holds at the turn of that refusal. With every source slot under a device reference the put's fifth fragment has been refused a slot, and the count reads one. Each of 40 further turns has the engine refuse that fragment again, and the count stays at one: it tells neither how many turns a put waited nor how long.
+#[test]
+fn a_put_that_waits_for_a_source_slot_counts_once_through_forty_turns_that_wait() {
+    // The fixture's premise on the turn ahead of the grant asks a client interval inside the engine's own upload timer.
+    let sizes = Sizes {
+        retries: Some((1_000, 3_000)),
+        ..SIZES
+    };
+    with_a_put_that_waits_for_a_source_slot(sizes, 400_000, |scene, _| {
+        let once = TurnedDown {
+            source_waits: 1,
+            ..TurnedDown::default()
+        };
+        assert_eq!(
+            turned_down(scene),
+            once,
+            "the put, once, at the first supply that found no source slot"
+        );
+        for _ in 0..40 {
+            scene.round();
+        }
+        assert_eq!(held(scene), (4, 4), "premise: the put waited throughout");
+        assert_eq!(
+            turned_down(scene),
+            once,
+            "40 turns that each refused the fragment a slot add nothing"
         );
     });
 }

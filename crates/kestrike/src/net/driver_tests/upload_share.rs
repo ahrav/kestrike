@@ -1,15 +1,17 @@
-//! The driver admits a GET on its first turn even when three uploads fill the session's upload share.
+//! The driver admits a GET on its first turn even when three uploads fill the session's upload share, counts once the put that the share turns away, and counts a put's wait for a source slot at the supply that fails, its admission's among them.
 
 use crate::net::OwnerConfig;
 use crate::net::datagram::PeerId;
-use crate::net::driver::{OperationId, Outcome, Request, Taken};
+use crate::net::driver::{OperationId, Outcome, PutRefusals, Request, Taken};
 use crate::net::frame::Status;
+use crate::net::geometry::FRAGMENT_LEN;
+use crate::net::link::TxRelease;
 use crate::net::owner_tests::{FOUR_SLOTS, key, payload};
 use crate::net::put::PutConfig;
 use crate::storage::owner_fixture::Shape;
 
 use super::sessions::put_of;
-use super::{SIZES, Scene, Sizes, scene_of, scene_sized, slot_zero};
+use super::{SIZES, Scene, Sizes, TurnedDown, scene_of, scene_sized, slot_zero, turned_down};
 
 const WAIT_US: u64 = 400_000;
 
@@ -266,4 +268,103 @@ fn an_owner_that_states_a_share_holds_the_newer_client_to_it_and_leaves_the_olde
         );
         assert_eq!(pair_of_builds(1, Some(older)), filled, "both ends older");
     }
+}
+
+/// A put that the session's upload share turns away counts once for request pressure, while a request slot stands free. Under a share of three uploads, five puts are submitted beside an owner that takes no turn. Two turns pass: the engine admits three puts, which leaves one of the client's four request slots free, and refuses the fourth in each turn because the live uploads hold their share. The pass offers the fifth in no turn behind that refusal. The driver counts one put, the fourth, and no other member moves: the engine gives the share's gate as request pressure, and the fifth was refused by no engine.
+#[test]
+fn a_put_the_upload_share_turns_away_counts_once_for_request_pressure_beside_a_free_request_slot() {
+    beside(sharing(4), |scene| {
+        scene.silent = true;
+        let before = turned_down(scene);
+        let puts = puts(scene, 5);
+        scene.round();
+        scene.round();
+        let (census, _) = scene.driver.client().admission_state();
+        assert_eq!(
+            (admitted(scene, &puts), census.active, census.draining),
+            (3, 3, 0),
+            "premise: the share admits three puts, which hold three of the four request slots"
+        );
+        let once = TurnedDown {
+            puts: PutRefusals {
+                request_pressure: 1,
+                ..before.puts
+            },
+            ..before
+        };
+        assert_eq!(
+            turned_down(scene),
+            once,
+            "the fourth put, once behind two turns, and the fifth, which no turn offered, not at all"
+        );
+        scene.silent = false;
+        all_published(scene, &puts);
+    });
+}
+
+/// The source slots under a device reference, and those that hold a fragment under none: a fragment that a step copied and that no send has handed to the link.
+fn sources(scene: &Scene<'_, '_>) -> (usize, usize) {
+    let sources = scene.driver.client().sources();
+    let lent = sources.iter().filter(|slot| slot.device_held());
+    let copied = sources
+        .iter()
+        .filter(|slot| slot.piece().is_some() && !slot.device_held());
+    (lent.count(), copied.count())
+}
+
+/// THE WAIT IS COUNTED AT THE SUPPLY THAT FAILS: a put of one fragment that finds no source slot at its admission counts its wait there, though the step of the next turn supplies it. The link withholds the device's reference to each delivered PUT DATA. A put of three fragments publishes, so device references hold three of the client's four source slots and the fourth is the last free one. The owner then takes no turn. A put of one fragment is admitted in its first turn, and that admission supplies its fragment ahead of the owner's READY: the engine keeps the last free slot for an upload that holds its READY and refuses the fragment, which is the put's wait for a source slot. The link then returns one reference, with no datagram, and the step of the next turn copies the fragment into a slot. The count reads one behind the admission's turn and one behind the step's. A count read from the wait that a turn's step leaves reads zero behind both turns: the first turn's step ran ahead of the admission, and the second's left no wait.
+#[test]
+fn a_put_of_one_fragment_that_finds_no_source_slot_at_its_admission_counts_its_wait_there() {
+    beside(sharing(4), |scene| {
+        scene.net.borrow_mut().set_tx_release(TxRelease::Withheld);
+        let (asked, bytes) = put_of(3 * FRAGMENT_LEN as usize, 7);
+        let first = scene.submit(key(2), asked, &bytes, WAIT_US);
+        assert_eq!(scene.end(first, 4_000).outcome, Outcome::Published);
+        scene.silent = true;
+        scene.round();
+        let before = turned_down(scene);
+        assert_eq!(
+            (
+                sources(scene),
+                scene.net.borrow().withheld(),
+                before.source_waits
+            ),
+            ((3, 0), 3, 0),
+            "premise: device references hold three of the four source slots, no other slot holds a fragment, and the put of three fragments waited for none"
+        );
+        let (asked, bytes) = put_of(300, 8);
+        let second = scene.submit(key(3), asked, &bytes, WAIT_US);
+        let offered = scene.now();
+        scene.round();
+        assert_eq!(
+            (scene.driver.admitted_us(second), sources(scene)),
+            (Some(offered), (3, 0)),
+            "premise: the engine admitted the put in its first turn and took no fragment of it"
+        );
+        let once = TurnedDown {
+            source_waits: 1,
+            ..before
+        };
+        assert_eq!(
+            turned_down(scene),
+            once,
+            "the supply at the put's admission found the last free slot kept"
+        );
+        scene.net.borrow_mut().return_tx(0);
+        scene.round();
+        assert_eq!(
+            sources(scene),
+            (2, 1),
+            "premise: one reference returned, and the next turn's step copied the put's fragment into a slot"
+        );
+        assert_eq!(
+            turned_down(scene),
+            once,
+            "the step that supplied the fragment counts nothing more"
+        );
+        scene.net.borrow_mut().release_tx();
+        (scene.net.borrow_mut()).set_tx_release(TxRelease::AtDelivery);
+        scene.silent = false;
+        assert_eq!(scene.end(second, 4_000).outcome, Outcome::Published);
+    });
 }

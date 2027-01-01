@@ -386,7 +386,7 @@ pub(super) struct Operation {
     attempted_us: u64,
     admission: Option<Turn>,
     cancelled: bool,
-    /// The causes an engine has refused this get for at an admission offer, one bit a [`GetRefused`] cause. A new operation starts with none, whatever its entry held and whatever its key was refused for before.
+    /// The causes an engine has turned this operation down for, one bit a cause: a get's by its [`GetRefused`], a put's and an invalidate's by its [`PutRefused`], each at an admission offer, and for a put [`WAITED`] beside them, its first wait for a source slot. An operation is of one kind for its life, so the three kinds share the byte. A new operation starts with none, whatever its entry held and whatever its key was refused for before.
     refused: u8,
     engine: Engine,
     /// Held until the terminal is written, which takes it.
@@ -583,9 +583,13 @@ impl Operation {
     }
 
     #[cold]
-    pub(super) fn supply_ahead<'m, D: Datagrams<'m>>(&mut self, client: &mut Client<'m, D>) {
+    pub(super) fn supply_ahead<'m, D: Datagrams<'m>>(
+        &mut self,
+        client: &mut Client<'m, D>,
+        waits: &mut u64,
+    ) {
         if self.starved() && !self.cancelled {
-            let _ = self.progress(client);
+            let _ = self.progress(client, waits);
         }
     }
 
@@ -682,12 +686,13 @@ impl Operation {
         });
     }
 
-    /// One turn's step, after the client's poll. At or after its deadline a pending operation ends: `NotStarted` where it is a put the engine never admitted, and `Expired` otherwise, a put the engine admitted also where no frame of it was yet offered to a send call, since a due operation takes no ending from the engine. Else a cancelled one ends, a put the engine holds through the engine's own cancel; else the engine's request moves forward and its outcome ends it. An ended operation shows the session policy how its engine request ended and retires that request. Returns whether the deadline or the cancel dropped a result the owner had decided, and what the policy is shown.
+    /// One turn's step, after the client's poll. At or after its deadline a pending operation ends: `NotStarted` where it is a put the engine never admitted, and `Expired` otherwise, a put the engine admitted also where no frame of it was yet offered to a send call, since a due operation takes no ending from the engine. Else a cancelled one ends, a put the engine holds through the engine's own cancel; else the engine's request moves forward and its outcome ends it, and a put whose supply first finds no source slot there adds one to `waits`, as [`progress`](Self::progress) states. An ended operation shows the session policy how its engine request ended and retires that request. Returns whether the deadline or the cancel dropped a result the owner had decided, and what the policy is shown.
     pub(super) fn advance<'m, D: Datagrams<'m>>(
         &mut self,
         client: &mut Client<'m, D>,
         turn: Turn,
         gets: &mut Gets,
+        waits: &mut u64,
     ) -> (bool, Option<Signal>) {
         let now_us = turn.now_us;
         let mut dropped = false;
@@ -708,11 +713,11 @@ impl Operation {
                     };
                 Some(Ending::local(outcome))
             } else if !self.cancelled {
-                self.progress(client)
+                self.progress(client, waits)
             } else if settles {
                 // The engine sends the put's cancel and settles it on the owner's reply, or `Unknown`, or `NotStarted` at once where no frame of it was handed to a send call.
                 self.stop(client);
-                self.progress(client)
+                self.progress(client, waits)
             } else if matches!(self.request, Request::Put { .. }) {
                 Some(Ending::local(Outcome::NotStarted))
             } else {
@@ -799,7 +804,13 @@ impl Operation {
     }
 
     /// Moves the engine's request forward and returns the ending its outcome gives, once it has one. A put declares its lengths once the owner's authority arrived and then copies its fragments, in order, into the source slots the engine has free; a sent invalidate has nothing to move.
-    fn progress<'m, D: Datagrams<'m>>(&mut self, client: &mut Client<'m, D>) -> Option<Ending> {
+    ///
+    /// THE WAIT IS COUNTED AT THE SUPPLY THAT FAILS: a put adds one to `waits` at the first supply of one of its fragments that the engine refuses for want of a source slot, `Slots` or `Prefix`, in whichever call makes that supply, the admission's among them, and nothing at a later one. The turn reads the wait that a step leaves behind the step alone, and a later call clears it, so a count taken there would miss a put that its admission found no slot for and the next step supplied. A fragment the engine refuses ahead of the owner's grant, `NotReady`, lacks no slot and adds nothing.
+    fn progress<'m, D: Datagrams<'m>>(
+        &mut self,
+        client: &mut Client<'m, D>,
+        waits: &mut u64,
+    ) -> Option<Ending> {
         let buffer = self.buffer.as_deref_mut()?;
         #[cfg(test)]
         let endpoint = self.endpoint;
@@ -900,6 +911,9 @@ impl Operation {
                     if let Err(refused) = client.supply(*id, *supplied, bytes) {
                         *starved =
                             matches!(refused, SupplyRefused::Slots | SupplyRefused::Prefix(_));
+                        if *starved {
+                            count_once(waits, &mut self.refused, WAITED);
+                        }
                         break;
                     }
                     *supplied += 1;
@@ -977,12 +991,13 @@ impl Operation {
         }
     }
 
-    /// Ends a pending operation at `turn`'s time with an outcome the engine has decided for its get or its put, and asks the engine to retire that request, which the operation keeps until the engine lets it go, in this call or in a later turn's step; an operation the engine has not decided is left as it stands, with no fragment copied or supplied. The driver calls it behind the turn's step, where an offer of this turn may have ended the session inside the engine, so an outcome the engine decided there is written in the turn that produced it, ahead of a later turn's deadline or cancel. Returns what the engine request of an operation this call ended shows the session policy, read ahead of its retirement as the step reads it.
+    /// Ends a pending operation at `turn`'s time with an outcome the engine has decided for its get or its put, and asks the engine to retire that request, which the operation keeps until the engine lets it go, in this call or in a later turn's step; an operation the engine has not decided is left as it stands, with no fragment copied or supplied, so the call adds nothing to `waits`, which it hands to the one function that moves a request. The driver calls it behind the turn's step, where an offer of this turn may have ended the session inside the engine, so an outcome the engine decided there is written in the turn that produced it, ahead of a later turn's deadline or cancel. Returns what the engine request of an operation this call ended shows the session policy, read ahead of its retirement as the step reads it.
     pub(super) fn settle<'m, D: Datagrams<'m>>(
         &mut self,
         client: &mut Client<'m, D>,
         turn: Turn,
         gets: &mut Gets,
+        waits: &mut u64,
     ) -> Option<Signal> {
         let decided = match self.engine {
             Engine::Get { id, .. } => client.terminal(id).is_some(),
@@ -993,7 +1008,7 @@ impl Operation {
         let mut shown = None;
         if self.pending()
             && decided
-            && let Some(ending) = self.progress(client)
+            && let Some(ending) = self.progress(client, waits)
         {
             self.end(ending, turn.now_us);
             shown = self.shown(client, turn);
@@ -1002,7 +1017,7 @@ impl Operation {
         shown
     }
 
-    fn state_lengths<'m, D: Datagrams<'m>>(&mut self, client: &mut Client<'m, D>) {
+    fn state_lengths<'m, D: Datagrams<'m>>(&mut self, client: &mut Client<'m, D>, waits: &mut u64) {
         let (
             Engine::Put { id, .. },
             Request::Put {
@@ -1018,19 +1033,19 @@ impl Operation {
         let prepared = client.prepare(*id, metadata_len, body_len, ttl_ms);
         let total = u64::from(metadata_len) + u64::from(body_len);
         if prepared.is_ok() && FragmentGeometry::fragments(total) == 1 {
-            let _ = self.progress(client);
+            let _ = self.progress(client, waits);
         }
     }
 
     /// Offers a waiting operation to `client`, the engine client of the endpoint it stands at, at `turn`, with the engine's wait ending at the operation's deadline. An admitted operation keeps `turn` as its admission, and an invalidate the epoch of the session that sent its INVALIDATE beside its request field; the engine's pressure leaves it waiting at this endpoint, a get or a put with the room it was refused for and an invalidate as unsent; and a refusal for no session or no route, with no send call that reported a frame of it taken, leaves it waiting for the router to stand it at a later endpoint of its slot, at an earlier one that holds the slot's route where it [`revisits`](Self::revisits), or to end it, and carries what the session policy is shown. An invalidate whose client has spent its request numbers is refused alike, with nothing sent, and is left for the router to stand at a later endpoint or to end; that refusal carries nothing for the policy.
     ///
-    /// A GET COUNTS ONCE A CAUSE: a get the engine refuses adds one to `counted` under the refusal's cause where no engine refused this get for that cause before, at this endpoint or at another, and nothing where one did. One get can count under more than one cause, and an offer that is not made counts nothing.
+    /// AN OPERATION COUNTS ONCE A CAUSE: an operation the engine refuses adds one to `counted`, under its kind and the refusal's cause, where no engine refused this operation for that cause before, at this endpoint or at another, and nothing where one did. One operation can count under more than one cause, and an offer that is not made counts nothing. A crossed interval has no count: no operation of the table meets it. A put of one fragment that the engine admits and whose supply here finds no source slot adds its wait, as [`progress`](Self::progress) states.
     pub(super) fn offer<'m, D: Datagrams<'m>>(
         &mut self,
         client: &mut Client<'m, D>,
         limits: Limits,
         turn: Turn,
-        counted: &mut AdmissionRefusals,
+        counted: &mut TurnedDown,
     ) -> Offered {
         debug_assert!(self.waiting());
         let now_us = turn.now_us;
@@ -1060,25 +1075,22 @@ impl Operation {
                     filled: 0,
                 })
                 .map_err(|refused| {
+                    let gets = &mut counted.gets;
                     let (count, offered) = match refused {
                         GetRefused::NoSession => {
-                            (&mut counted.no_session, Offered::Refused(Signal::Lost))
+                            (&mut gets.no_session, Offered::Refused(Signal::Lost))
                         }
                         GetRefused::Unrouted => {
-                            (&mut counted.unrouted, Offered::Refused(Signal::Unrouted))
+                            (&mut gets.unrouted, Offered::Refused(Signal::Unrouted))
                         }
                         GetRefused::ReceivePressure => {
-                            (&mut counted.receive_pressure, Offered::Waits(Room::Receive))
+                            (&mut gets.receive_pressure, Offered::Waits(Room::Receive))
                         }
                         GetRefused::RequestPressure => {
-                            (&mut counted.request_pressure, Offered::Waits(Room::Request))
+                            (&mut gets.request_pressure, Offered::Waits(Room::Request))
                         }
                     };
-                    let mark = 1 << refused as u8;
-                    if self.refused & mark == 0 {
-                        self.refused |= mark;
-                        *count += 1;
-                    }
+                    count_once(count, &mut self.refused, 1 << refused as u8);
                     offered
                 }),
             Request::Put { version, .. } => client
@@ -1090,6 +1102,9 @@ impl Operation {
                     copying: false,
                 })
                 .map_err(|cause| {
+                    if let Some(count) = counted.puts.of(cause) {
+                        count_once(count, &mut self.refused, 1 << cause as u8);
+                    }
                     let room = match client.has_upload_share() {
                         true => Room::Upload,
                         false => Room::Request,
@@ -1103,18 +1118,98 @@ impl Operation {
                     request: sent.request,
                     epoch: sent.epoch,
                 })
-                .map_err(|cause| refused(cause, Offered::Unsent)),
+                .map_err(|cause| {
+                    if let Some(count) = counted.invalidates.of(cause) {
+                        count_once(count, &mut self.refused, 1 << cause as u8);
+                    }
+                    refused(cause, Offered::Unsent)
+                }),
         };
         match offered {
             Ok(engine) => {
                 self.engine = engine;
                 self.admission = Some(turn);
-                self.state_lengths(client);
+                self.state_lengths(client, &mut counted.source_waits);
                 Offered::Admitted
             }
             Err(refused) => refused,
         }
     }
+}
+
+/// The bit of [`Operation::refused`] that marks a put's first wait for a source slot, above the bit of every [`PutRefused`] cause.
+const WAITED: u8 = 1 << 7;
+
+/// ONCE A CAUSE: adds one to `count` where `marks`, the causes an engine turned one operation down for, do not hold `bit`, and marks `bit`. So the first refusal of an operation for a cause counts the operation, and a later one for that cause reads the mark and writes nothing. The count stands at its largest value once it has reached it.
+fn count_once(count: &mut u64, marks: &mut u8, bit: u8) {
+    if *marks & bit != 0 {
+        return;
+    }
+    *count = count.saturating_add(1);
+    // A negative control's planted defect: the mark is not kept, so each later refusal for the cause counts again.
+    #[cfg(test)]
+    if planted(Plant::EveryRefusalCounted) {
+        return;
+    }
+    *marks |= bit;
+}
+
+/// The puts an engine refused at admission, by cause, as the driver counts them over every endpoint. A put counts once under a cause, at the first admission offer an engine refuses for that cause: later refusals of that put for that cause add nothing, at that endpoint or at another of its slot; one put can count under more than one cause; and a turn that does not offer a put does not refuse it. So each field is the number of puts an engine refused at least once for its cause, at most the puts submitted, and tells neither how many puts waited nor how long: behind a put that an engine refused for its room, a turn offers that engine no later put.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PutRefusals {
+    /// No session was active.
+    pub no_session: u64,
+    /// The engine had no room for the put: the session's live uploads hold the share its owner stated for them, or the session's slot cap, the request table or the wire generations refuse the request. The engine gives one cause for the four, and the count does not tell them apart.
+    pub request_pressure: u64,
+    /// The shard's route does not admit the session's tenure.
+    pub unrouted: u64,
+}
+
+impl PutRefusals {
+    /// The count of `cause`, and none for the two causes that the engine returns to no put: the crossed interval and the spent request numbers are an invalidate's.
+    fn of(&mut self, cause: PutRefused) -> Option<&mut u64> {
+        match cause {
+            PutRefused::NoSession => Some(&mut self.no_session),
+            PutRefused::RequestPressure => Some(&mut self.request_pressure),
+            PutRefused::Unrouted => Some(&mut self.unrouted),
+            PutRefused::Interval | PutRefused::RequestNumbersSpent => None,
+        }
+    }
+}
+
+/// The invalidates an engine refused at admission, by the cause the engine returned, as the driver counts them over every endpoint: an invalidate once under a cause, at the first admission offer an engine refuses for that cause, as [`PutRefusals`] counts a put. An invalidate that a turn does not offer adds nothing: one that waits behind a sent invalidate of its key and interval, and one that a turn holds back behind an INVALIDATE that its endpoint's transport refused. One invalidate can count under two causes in two turns: its send finds the session's send sequence spent, which ends the session, and its next offer finds no session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InvalidateRefusals {
+    /// No session was active.
+    pub no_session: u64,
+    /// The INVALIDATE did not leave: the session had spent its send sequence, the frame failed to seal, or the transport refused the frame or failed to send it. The engine gives one cause for all of them, and the count does not tell them apart.
+    pub request_pressure: u64,
+    /// The shard's route does not admit the session's tenure.
+    pub unrouted: u64,
+    /// The endpoint's client had spent its request numbers, which no later session restores.
+    pub request_numbers_spent: u64,
+}
+
+impl InvalidateRefusals {
+    /// The count of `cause`, and none for the crossed interval, which no invalidate of the table meets: [`Limits::admits`] refuses its submit.
+    fn of(&mut self, cause: PutRefused) -> Option<&mut u64> {
+        match cause {
+            PutRefused::NoSession => Some(&mut self.no_session),
+            PutRefused::RequestPressure => Some(&mut self.request_pressure),
+            PutRefused::Unrouted => Some(&mut self.unrouted),
+            PutRefused::RequestNumbersSpent => Some(&mut self.request_numbers_spent),
+            PutRefused::Interval => None,
+        }
+    }
+}
+
+/// The driver's counts of what an engine turned down, which an operation's offer and its supply write: the gets, the puts and the invalidates an engine refused at admission, each operation once a cause, and the puts whose supply an engine refused for want of a source slot, each put once. [`Counters`](super::Counters) gives each under a member of its own.
+#[derive(Default)]
+pub(super) struct TurnedDown {
+    pub(super) gets: AdmissionRefusals,
+    pub(super) puts: PutRefusals,
+    pub(super) invalidates: InvalidateRefusals,
+    pub(super) source_waits: u64,
 }
 
 /// What one endpoint's engine client made of a waiting operation.

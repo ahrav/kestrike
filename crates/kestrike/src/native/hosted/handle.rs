@@ -23,7 +23,7 @@ use super::config::PrincipalKey;
 use super::lock::{Monotonic, Shared, Tell};
 use super::runtime::{StartError, Told};
 use crate::net::driver::rekey_slot::Rekey;
-use crate::net::driver::{self, Request, table};
+use crate::net::driver::{self, InvalidateRefusals, PutRefusals, Request, table};
 use crate::net::{AdmissionRefusals, FetchReport};
 use crate::storage::{CacheVersion, serialize_before_sample};
 
@@ -417,6 +417,12 @@ pub struct Counters {
     pub key_epoch: u32,
     /// The rekeys that a turn claimed and decided, the refused ones among them. A rekey's own number, the `decision` of its [`Rekeyed`], is the value this count takes when that decision is finished.
     pub rekeys_decided: u64,
+    /// The puts the engine refused at admission, by cause, as the last finished turn left them; absent until a turn has finished, and present from then on, a zero being a count of zero. This member and the two behind it are the request driver's counts over the runtime's life and over all its clients: no read, session or stop sets one back, and behind a stop each reads as the last finished turn left it. Each field counts a put once, at its first admission offer that the engine refuses for that cause: no session, request pressure or no route. For a put, request pressure means that the engine had no room for it: the session's live uploads hold the share the owner stated for them, or the session's slot cap, the request table or the wire generations refuse the request; the engine gives one cause for the four, and the field does not tell them apart. Later refusals of that put for that cause add nothing, one put can count in more than one field, and a turn that does not offer a put does not refuse it: behind a put the engine refused for its room a turn offers that engine no later put, so no field tells how many puts waited or how long one waited.
+    pub put_refusals: Option<PutRefusals>,
+    /// The invalidates the engine refused at admission, by the cause the engine returned, as the last finished turn left them; absent until a turn has finished. Each field counts an invalidate once, at its first admission offer that the engine refuses for that cause: no session, request pressure, no route, or request numbers that its client has spent. Request pressure means that the INVALIDATE did not leave: the session had spent its send sequence, the frame failed to seal, or the transport refused the frame or failed to send it; the field does not tell those apart. An invalidate that a turn does not offer adds nothing, one that waits behind a sent invalidate of its key and interval and one held back behind a frame the transport refused in that turn among them. One invalidate can count in two fields: where its send finds the send sequence spent it counts for request pressure, and for no session at its next offer.
+    pub invalidate_refusals: Option<InvalidateRefusals>,
+    /// The puts whose fragment the engine refused for want of a source slot, as the last finished turn left the count; absent until a turn has finished. A put counts once, the first time the engine refuses one of its fragments because no source slot is free for it, the last free slot that the engine keeps for another fragment among them; a fragment the engine refuses ahead of the owner's grant adds nothing. The count holds no admission refusal and no time spent waiting.
+    pub put_source_waits: Option<u64>,
 }
 
 /// A handle to one runtime's requests, for any thread: `Send`, `Sync` and `Clone`.
@@ -637,6 +643,9 @@ impl Handle {
             poll_longest_us: longest,
             key_epoch: table.key_epoch,
             rekeys_decided: table.rekeys_decided,
+            put_refusals: engine.map(|engine| engine.put_refusals),
+            invalidate_refusals: engine.map(|engine| engine.invalidate_refusals),
+            put_source_waits: engine.map(|engine| engine.put_source_waits),
         }
     }
 

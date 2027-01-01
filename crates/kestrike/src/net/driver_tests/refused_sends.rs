@@ -1,16 +1,18 @@
-//! The stop of a turn's INVALIDATE offers behind a send the transport refused, held through the driver over the simulated link: the order in which the invalidates behind a refused one leave, the request fields the refused offers spend, the engine's own refusal for a spent send sequence, the gets and puts of the refusing turn, what the stop leaves of the stops for the engine's room, and one seeded history beside a link that refuses.
+//! The stop of a turn's INVALIDATE offers behind a send the transport refused, held through the driver over the simulated link: the order in which the invalidates behind a refused one leave, the request fields the refused offers spend, the engine's own refusal for a spent send sequence, the gets and puts of the refusing turn, what the stop leaves of the stops for the engine's room, what the driver counts of an invalidate that an engine refused, and one seeded history beside a link that refuses.
 //!
 //! Every case turns one driver beside one owner, as the scenes of the parent module do, over a link whose direction toward the owner carries 64 datagrams and takes nothing more until the owner receives. While the owner takes no turn, what the driver sent stands on the link, where a case reads each INVALIDATE's key and request field. The engine raises its request field ahead of each send, so an INVALIDATE the transport refuses spends one: the fields on the link show how many offers were refused. The case of two endpoints, one of whose links refuses, stands among the cases for several owners.
 
 use crate::net::datagram::PeerId;
-use crate::net::driver::{OperationId, Outcome, Request, Taken};
+use crate::net::driver::{InvalidateRefusals, OperationId, Outcome, Request, Taken};
 use crate::net::frame::Kind;
 use crate::net::owner_tests::key;
 use crate::net::rules::Message;
 use crate::storage::seeded::SplitMix64;
 
 use super::sessions::put_of;
-use super::{Plant, ROUND_US, SIZES, Scene, Sizes, plant, scene_sized, slot_zero};
+use super::{
+    Plant, ROUND_US, SIZES, Scene, Sizes, TurnedDown, plant, scene_sized, slot_zero, turned_down,
+};
 
 /// The interval of every invalidate that names no other.
 const ASKED: Request = Request::Invalidate { low: 0, high: 9 };
@@ -256,6 +258,129 @@ fn an_invalidate_the_transport_refused_lifts_the_stops_for_the_engine_s_room_and
         );
         let all = holders.into_iter().chain(filling).chain(waiting);
         finish(&mut scene, all);
+    });
+}
+
+/// An invalidate that the transport refuses counts once for request pressure, and one that the pass holds back behind it is refused by no engine and counts nothing. The link toward the owner is full, and two invalidates are submitted. Each of three turns offers the first, whose frame the transport refuses, and holds the second back. The driver counts the first invalidate once. The owner then receives, and the next turn sends both: the link filled under the request fields 1 to 64, each refused offer spent one field, so the two leave under 68 and 69, which shows the three calls that the engine refused. A count of refused offers reads three, and one that counted the invalidate held back reads two.
+#[test]
+fn an_invalidate_the_transport_refuses_in_three_turns_counts_once_and_the_one_held_back_counts_nothing()
+ {
+    wide_scene(0x575, |mut scene| {
+        open_beside_a_silent_owner(&mut scene);
+        let filling = fill_the_link(&mut scene);
+        assert_eq!(filling.len(), LINK, "premise: the link was empty");
+        let before = turned_down(&scene);
+        let [refused, behind] = [101, 102].map(|n| scene.submit(key(n), ASKED, &[], WAIT_US));
+        for _ in 0..3 {
+            scene.round();
+        }
+        assert_eq!(
+            [refused, behind].map(|id| scene.driver.admitted_us(id)),
+            [None, None],
+            "premise: the full link took neither INVALIDATE"
+        );
+        let once = TurnedDown {
+            invalidates: InvalidateRefusals {
+                request_pressure: 1,
+                ..before.invalidates
+            },
+            ..before
+        };
+        assert_eq!(
+            turned_down(&scene),
+            once,
+            "the refused invalidate, once behind three refused offers"
+        );
+        the_owner_receives(&mut scene);
+        scene.round();
+        let frames = standing(&scene);
+        assert_eq!(
+            frames[frames.len() - 2..],
+            [(101, 68), (102, 69)],
+            "the three refused offers spent the fields 65 to 67, and the turn with room sent both"
+        );
+        assert_eq!(
+            turned_down(&scene),
+            once,
+            "the invalidate held back was refused by no engine"
+        );
+        finish(&mut scene, filling.into_iter().chain([refused, behind]));
+    });
+}
+
+/// One invalidate counts under two causes where its send finds the session's send sequence spent: once for request pressure there, and once for no session at its next offer. The send sequence stands at its end, and three invalidates of distinct keys are submitted. The first turn offers the first, whose send finds no sequence: the engine ends the session and leaves the INVALIDATE unsent, which it reports as request pressure. The second and the third are offered behind it and are refused for no session. The next turn offers the first again, which meets no session as well. The driver counts one invalidate for request pressure and three for no session.
+#[test]
+fn an_invalidate_whose_send_finds_the_sequence_spent_counts_for_request_pressure_and_then_for_no_session()
+ {
+    wide_scene(0x576, |mut scene| {
+        open_beside_a_silent_owner(&mut scene);
+        let before = turned_down(&scene);
+        let sessions = scene.driver.client_mut().sessions_mut();
+        sessions.set_send(PeerId(0), u64::MAX);
+        let [unsent, second, third] = [1, 2, 3].map(|n| scene.submit(key(n), ASKED, &[], WAIT_US));
+        scene.round();
+        assert_eq!(
+            [unsent, second, third].map(|id| scene.driver.ended(id)),
+            [false, true, true],
+            "premise: the first invalidate waits, and the two behind it ended in that turn"
+        );
+        let first_turn = TurnedDown {
+            invalidates: InvalidateRefusals {
+                request_pressure: 1,
+                no_session: 2,
+                ..before.invalidates
+            },
+            ..before
+        };
+        assert_eq!(
+            turned_down(&scene),
+            first_turn,
+            "the first for the spent sequence, the two behind it for no session"
+        );
+        assert_eq!(scene.end(unsent, 1).outcome, Outcome::OwnerUnavailable);
+        let both_causes = TurnedDown {
+            invalidates: InvalidateRefusals {
+                no_session: 3,
+                ..first_turn.invalidates
+            },
+            ..first_turn
+        };
+        assert_eq!(
+            turned_down(&scene),
+            both_causes,
+            "the first invalidate's next offer meets no session, its second cause"
+        );
+        for id in [second, third] {
+            assert!(matches!(scene.take(id), Taken::Done(_)));
+        }
+        scene.silent = false;
+        scene.drain();
+    });
+}
+
+/// An invalidate whose client has spent its request numbers counts once for them. The client's count of invalidate request fields stands at its last value beside a session that stands. The turn behind an invalidate's submit has the engine refuse it unsent for the spent numbers, and it ends `OwnerUnavailable` there, the slot listing one endpoint.
+#[test]
+fn an_invalidate_whose_client_spent_its_request_numbers_counts_once_for_them() {
+    wide_scene(0x577, |mut scene| {
+        open_beside_a_silent_owner(&mut scene);
+        scene.driver.client_mut().seed_invalidate_request(u64::MAX);
+        let before = turned_down(&scene);
+        let invalidate = scene.submit(key(1), ASKED, &[], WAIT_US);
+        let ended = scene.end(invalidate, 1);
+        assert_eq!(
+            (ended.outcome, ended.admitted_us),
+            (Outcome::OwnerUnavailable, None)
+        );
+        let spent = TurnedDown {
+            invalidates: InvalidateRefusals {
+                request_numbers_spent: 1,
+                ..before.invalidates
+            },
+            ..before
+        };
+        assert_eq!(turned_down(&scene), spent);
+        scene.silent = false;
+        scene.drain();
     });
 }
 

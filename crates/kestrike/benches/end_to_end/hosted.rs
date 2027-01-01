@@ -165,7 +165,10 @@ impl Done for Completion {
 /// other count stands under its field path, with an array's places numbered from zero, and a
 /// member that is absent gives no name: a counter the handle does not have is never a zero.
 /// `last_failure` is an error number, `link` a state and `key_epoch` a key's epoch, and none of
-/// them is a count, so none has a name. The count of the polling thread's turns stands as the
+/// them is a count, so none has a name. The request driver's counts of the puts and the
+/// invalidates that an engine refused at admission and of the puts' waits for a source slot
+/// have no name either: the seam names the three members and hands none of them on. The count
+/// of the polling thread's turns stands as the
 /// snapshot's turns and the longest turn of the open span as its longest turn, as the handle
 /// states it or states none, each under no name. The thread's CPU time is no member of the
 /// handle's counters, and the seam takes it apart from the snapshot. Each pattern
@@ -197,6 +200,9 @@ pub(crate) fn mapped(counters: &Counters) -> Snapshot {
         poll_longest_us,
         key_epoch: _,
         rekeys_decided,
+        put_refusals: _,
+        invalidate_refusals: _,
+        put_source_waits: _,
     } = *counters;
     let mut names = BTreeMap::from([
         ("entries_in_use".to_owned(), entries_in_use),

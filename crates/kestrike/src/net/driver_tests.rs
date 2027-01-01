@@ -18,12 +18,12 @@ use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::{CacheVersion, EngineBudget, Storage};
 
 use super::client::route::ShardRoutes;
-use super::client::{Client, ClientConfig, ClientError, SessionState};
+use super::client::{AdmissionRefusals, Client, ClientConfig, ClientError, SessionState};
 use super::datagram::{Datagrams, PeerId};
 use super::driver::{
-    Counters, Driver, DriverConfig, DriverError, DriverMemory, KeyFunction, Limits, Object,
-    OperationId, Outcome, PeerMemory, PeerRow, Refusal, Request, SessionPolicy, Slot, Standing,
-    Submit, Taken, Terminal,
+    Counters, Driver, DriverConfig, DriverError, DriverMemory, InvalidateRefusals, KeyFunction,
+    Limits, Object, OperationId, Outcome, PeerMemory, PeerRow, PutRefusals, Refusal, Request,
+    SessionPolicy, Slot, Standing, Submit, Taken, Terminal,
 };
 use super::fetch::{FetchCoreError, Releases};
 use super::frame::{Kind, Status};
@@ -188,6 +188,8 @@ pub(super) enum Plant {
     RestedUndrained,
     /// The rekey asks and commits each client ahead of the next one's check.
     ClientByClient,
+    /// An operation keeps no mark of a cause an engine turned it down for, so it counts at each refusal for that cause.
+    EveryRefusalCounted,
 }
 
 thread_local! {
@@ -213,6 +215,26 @@ impl Drop for Planted {
 fn plant(plant: Plant) -> Planted {
     PLANT.set(Some(plant));
     Planted
+}
+
+/// The driver's counts of what an engine turned down: the gets, the puts and the invalidates it refused at admission, by cause, and the puts whose supply found no source slot. A case holds the four whole against what it worked out, so a count that moved under another member shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct TurnedDown {
+    gets: AdmissionRefusals,
+    puts: PutRefusals,
+    invalidates: InvalidateRefusals,
+    source_waits: u64,
+}
+
+/// The four counts of [`TurnedDown`] as the driver's counters of `scene` give them.
+fn turned_down(scene: &Scene<'_, '_>) -> TurnedDown {
+    let counters = scene.driver.counters();
+    TurnedDown {
+        gets: counters.refusals,
+        puts: counters.put_refusals,
+        invalidates: counters.invalidate_refusals,
+        source_waits: counters.put_source_waits,
+    }
 }
 
 /// THE ROWS' WORD, held behind a turn of `driver`: takes the word and reads the rows, and where the word read false holds the rows equal to `kept`, the rows behind the turn before; it then keeps this turn's rows there and returns the word. Each scene's round calls it behind its driver's turn, so a case that drives a path in a turn whose word reads false rejects a driver that writes a member of a row on that path and sets no word.

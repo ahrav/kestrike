@@ -34,6 +34,7 @@ use crate::native::bringup_tests::{
 use crate::native::env::Reservation;
 use crate::native::hosted_tests::QUIET;
 use crate::net::driver::table::{Table, Work};
+use crate::net::driver::{InvalidateRefusals, PutRefusals};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, Tenure};
 use crate::net::{
     ActiveSession, AdmissionRefusals, FetchReport, OutcomeCounts, SessionObserved, SessionState,
@@ -1871,7 +1872,7 @@ fn the_clock_and_the_counters_answer_while_a_stop_waits_on_its_thread() {
 /// A number above every 32-bit one, so a counter that lost its high half on the way reads another value.
 const WIDE: u64 = 1 << 32;
 
-/// The counters' record holds each counter in the member of its name: every counter of the handle, of the engine's fetch report and of the driver's counts of refused gets holds a number no other holds, each above the 32-bit ones, and the record holds that number under the same name. An absent report reads absent by its own presence member, whatever the other report is, and its members read zero. The client port's seven members and the four behind them, the driver's failed polls with its last failure and the port's two counts of recoveries, hold numbers of their own, and the port's link reads lost: no member of the record holds one of them, since the record maps none of them. The datagrams received, the frames refused as too late, the count of turns and the longest turn hold numbers of their own, and the record maps none of the four.
+/// The counters' record holds each counter in the member of its name: every counter of the handle, of the engine's fetch report and of the driver's counts of refused gets holds a number no other holds, each above the 32-bit ones, and the record holds that number under the same name. An absent report reads absent by its own presence member, whatever the other report is, and its members read zero. The client port's seven members and the four behind them, the driver's failed polls with its last failure and the port's two counts of recoveries, hold numbers of their own, and the port's link reads lost: no member of the record holds one of them, since the record maps none of them. The datagrams received, the frames refused as too late, the count of turns and the longest turn hold numbers of their own, and the record maps none of the four. The request driver's counts of the puts and the invalidates an engine refused at admission, by cause, and of the puts' waits for a source slot hold numbers of their own as well, and the record maps none of the eight.
 #[test]
 fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
     let counters = Counters {
@@ -1925,6 +1926,18 @@ fn a_snapshot_holds_each_counter_in_the_member_of_its_name() {
         poll_longest_us: Some(WIDE + 39),
         key_epoch: (1 << 16) + 37,
         rekeys_decided: WIDE + 38,
+        put_refusals: Some(PutRefusals {
+            no_session: WIDE + 41,
+            request_pressure: WIDE + 42,
+            unrouted: WIDE + 43,
+        }),
+        invalidate_refusals: Some(InvalidateRefusals {
+            no_session: WIDE + 44,
+            request_pressure: WIDE + 45,
+            unrouted: WIDE + 46,
+            request_numbers_spent: WIDE + 47,
+        }),
+        put_source_waits: Some(WIDE + 48),
     };
     // SAFETY: the record is integers alone, and zero is a value of each.
     let nothing: CountersRecord = unsafe { std::mem::zeroed() };

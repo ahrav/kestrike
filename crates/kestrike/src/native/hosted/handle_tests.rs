@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use super::handle::{
-    Completion, Handle, Lent, PeerRow, PortRead, Recoveries, Refusal, Shell, Submitted, Taken,
-    Ticket, micros,
+    Completion, Counters, Handle, Lent, PeerRow, PortRead, Recoveries, Refusal, Shell, Submitted,
+    Taken, Ticket, micros,
 };
 use super::lock::Report;
 use super::runtime::StartError;
@@ -14,7 +14,9 @@ use crate::failover::identity::Exhid;
 use crate::native::bringup;
 use crate::native::{Link, PortCounts};
 use crate::net::driver::table::{Started, Table, Work};
-use crate::net::driver::{self, Limits, Object, Outcome, Request, Submit, Terminal};
+use crate::net::driver::{
+    self, InvalidateRefusals, Limits, Object, Outcome, PutRefusals, Request, Submit, Terminal,
+};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, Tenure};
 use crate::net::{
     ActiveSession, AdmissionRefusals, FetchReport, SessionObserved, SessionState, Status,
@@ -573,6 +575,9 @@ fn the_counters_join_the_table_s_with_the_engine_s_last_report() {
         strangers: 0,
         received: 0,
         stale: 0,
+        put_refusals: PutRefusals::default(),
+        invalidate_refusals: InvalidateRefusals::default(),
+        put_source_waits: 0,
     };
     shell.report(engine, None, 0);
     assert_eq!(shell.refused_reports(), 0);
@@ -588,6 +593,72 @@ fn the_counters_join_the_table_s_with_the_engine_s_last_report() {
     // The entries in use are a count, published at the width the contract gives every count.
     let in_use: u64 = counters.entries_in_use;
     assert_eq!(in_use, 0);
+}
+
+/// The snapshot carries the request driver's counts of what an engine turned down, each absent until a turn has finished and equal to the driver's behind it: a put's three refusals and an invalidate's four, by cause, and the puts' waits for a source slot. A shell that no turn has reported to reads the three members absent. A report that counted nothing makes each present and zero: a present zero is a count of zero. A second report gives each of the eight counts a number of its own, so a member that read another member's count would show; the snapshot holds each as the driver gave it and differs from the one before in those three members and the count of turns alone. A read sets no count back, and behind a stop each member reads as the last report wrote it.
+#[test]
+fn the_snapshot_carries_each_count_of_a_put_and_an_invalidate_turned_down_absent_until_a_turn_has_finished()
+ {
+    let shell = shell(1);
+    let handle = shell.handle();
+    let three = |handle: &Handle| {
+        let counters = handle.counters();
+        (
+            counters.put_refusals,
+            counters.invalidate_refusals,
+            counters.put_source_waits,
+        )
+    };
+    assert_eq!(three(&handle), (None, None, None), "no turn has finished");
+    shell.report(quiet(), None, 0);
+    let zero = handle.counters();
+    assert_eq!(
+        three(&handle),
+        (
+            Some(PutRefusals::default()),
+            Some(InvalidateRefusals::default()),
+            Some(0)
+        ),
+        "a finished turn that counted nothing"
+    );
+    let puts = PutRefusals {
+        no_session: 11,
+        request_pressure: 12,
+        unrouted: 13,
+    };
+    let invalidates = InvalidateRefusals {
+        no_session: 21,
+        request_pressure: 22,
+        unrouted: 23,
+        request_numbers_spent: 24,
+    };
+    let counted = driver::Counters {
+        put_refusals: puts,
+        invalidate_refusals: invalidates,
+        put_source_waits: 31,
+        ..quiet()
+    };
+    shell.report(counted, None, 0);
+    let carried = Counters {
+        put_refusals: Some(puts),
+        invalidate_refusals: Some(invalidates),
+        put_source_waits: Some(31),
+        poll_turns: 2,
+        ..zero
+    };
+    assert_eq!(
+        handle.counters(),
+        carried,
+        "each count as the driver gave it, and no other member moved but the count of turns"
+    );
+    assert_eq!(handle.counters(), carried, "a read sets no count back");
+    shell.lock.close();
+    shell.lock.stop();
+    assert_eq!(
+        three(&handle),
+        (Some(puts), Some(invalidates), Some(31)),
+        "behind a stop each member reads as last written"
+    );
 }
 
 /// The table's own late result: the result of a get published behind its cancel, which is dropped and counted.
@@ -627,6 +698,9 @@ fn the_late_count_saturates_where_the_table_s_and_the_driver_s_sum_would_pass_th
         strangers: 0,
         received: 0,
         stale: 0,
+        put_refusals: PutRefusals::default(),
+        invalidate_refusals: InvalidateRefusals::default(),
+        put_source_waits: 0,
     };
     shell.report(largest, None, 0);
     assert_eq!(
@@ -742,6 +816,9 @@ fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
         strangers: pressure + 3,
         received: pressure + 20,
         stale: pressure + 40,
+        put_refusals: PutRefusals::default(),
+        invalidate_refusals: InvalidateRefusals::default(),
+        put_source_waits: 0,
     };
     shell.report(finished(4), None, 0);
     let first = handle.counters();
@@ -823,6 +900,9 @@ pub(super) fn quiet() -> driver::Counters {
         strangers: 0,
         received: 0,
         stale: 0,
+        put_refusals: PutRefusals::default(),
+        invalidate_refusals: InvalidateRefusals::default(),
+        put_source_waits: 0,
     }
 }
 
@@ -951,6 +1031,9 @@ fn each_of_the_four_behind_the_port_s_seven_is_absent_until_the_write_that_carri
         strangers: 0,
         received: 0,
         stale: 0,
+        put_refusals: PutRefusals::default(),
+        invalidate_refusals: InvalidateRefusals::default(),
+        put_source_waits: 0,
     };
     shell.report(finished, None, 0);
     let failed = (Some(3), Some(Some(libc::ESTALE)));

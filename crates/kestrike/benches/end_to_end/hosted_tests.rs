@@ -53,6 +53,9 @@ fn the_handle_s_counters_stand_under_their_field_paths_and_an_absent_member_has_
         poll_longest_us: None,
         key_epoch: 8,
         rekeys_decided: 9,
+        put_refusals: None,
+        invalidate_refusals: None,
+        put_source_waits: None,
     };
     let five = [
         ("busy", 4),

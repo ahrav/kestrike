@@ -384,7 +384,7 @@ pub(super) fn row(row: &PeerRow) -> abi::PeerRow {
     }
 }
 
-/// The record of `counters`. Every field of the handle's counters, of the engine's fetch report and of the request driver's counts of refused gets is named here with no rest pattern, so a later member of one stops the build until the record maps it or this pattern names it as one the record does not map. The pattern names and does not map the members that rulings on the contract's row of the counters keep out of the record, the client port's seven, the four behind them and the port's link, and the count of the polling thread's turns with the longest turn of the span a snapshot opened, for which the record has no member.
+/// The record of `counters`. Every field of the handle's counters, of the engine's fetch report and of the request driver's counts of refused gets is named here with no rest pattern, so a later member of one stops the build until the record maps it or this pattern names it as one the record does not map. The pattern names and does not map the members that rulings on the contract's row of the counters keep out of the record, the client port's seven, the four behind them and the port's link, and the count of the polling thread's turns with the longest turn of the span a snapshot opened, for which the record has no member. It names in the same way the request driver's counts of the puts and the invalidates the engine refused at admission and of the puts' waits for a source slot: the record has no member for the three.
 pub(super) fn snapshot(counters: &Counters) -> abi::CountersRecord {
     let Counters {
         fetch,
@@ -417,6 +417,10 @@ pub(super) fn snapshot(counters: &Counters) -> abi::CountersRecord {
         poll_longest_us: _,
         key_epoch,
         rekeys_decided,
+        // The request driver's counts of the puts and the invalidates the engine refused at admission, by cause, and of the puts' waits for a source slot: the record maps none of the three and has no member for them, and a C mapping of them is a change of its own, with a test of the record's layout and of the exported symbols.
+        put_refusals: _,
+        invalidate_refusals: _,
+        put_source_waits: _,
     } = *counters;
     let FetchReport {
         get_retries,

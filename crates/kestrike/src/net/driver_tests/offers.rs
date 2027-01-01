@@ -1,16 +1,21 @@
-//! The stops of a turn's offers and the driver's counts of refused gets, held through the driver over the simulated link: what a second turn asks of the engine behind gets that wait for its room, what the stops leave as it was, and what each field of the driver's refusals counts.
+//! The stops of a turn's offers and the driver's counts of refused gets, puts and invalidates, held through the driver over the simulated link: what a second turn asks of the engine behind gets that wait for its room, what the stops leave as it was, what each field of the driver's refusals counts, and what a put and an invalidate that an engine refuses leave in the counts of their own.
 //!
 //! Every case turns one driver beside one owner, as the scenes of the parent module do. Two readings stand side by side: the engine client's own count of refused get calls, which counts every refused offer, and the driver's [`Counters::refusals`](crate::net::driver::Counters::refusals), which counts a get once a cause. The fixtures' client holds 16 receive boxes and reserves four for a get's window, and it takes the owner's session slot cap of four as its request slots, so four gets in flight hold every box and the engine refuses a fifth for receive room, which it checks ahead of its request table. Under two request slots two gets in flight hold both slots and eight boxes, and the engine refuses a third for a request slot. The cases of several endpoints stand among the cases for several owners: one get that both endpoints of its slot refuse, a refusal for room at one endpoint beside an offer to another, and a signal at one endpoint that lifts the stop of another.
 
 use crate::net::client::AdmissionRefusals;
 use crate::net::datagram::PeerId;
-use crate::net::driver::{OperationId, Outcome, Request, Taken};
+use crate::net::driver::{
+    Counters, InvalidateRefusals, OperationId, Outcome, PutRefusals, Request, Taken,
+};
 use crate::net::frame::Status;
 use crate::net::link::TxRelease;
 use crate::net::owner_tests::{key, payload};
 
 use super::sessions::put_of;
-use super::{ROUND_US, SIZES, Scene, Sizes, WIDE, scene_sized, slot_zero};
+use super::{
+    Plant, ROUND_US, SIZES, Scene, Sizes, TurnedDown, WIDE, plant, scene_sized, slot_zero,
+    turned_down,
+};
 
 /// The wait of every request of these cases, 4,000 rounds: no deadline comes inside a case.
 const WAIT_US: u64 = 400_000;
@@ -454,6 +459,209 @@ fn a_new_operation_in_a_counted_operation_s_entry_is_counted_anew() {
             "each of the two gets, once"
         );
         finish(&mut scene, held.into_iter().chain([second]));
+    });
+}
+
+/// The driver's counters behind six turns beside four gets that hold the engine's four request slots under an owner that takes no turn. Where `put`, a put is submitted ahead of the six turns, waits through five of them and is cancelled, and the sixth ends it `NotStarted` and its terminal is taken; otherwise the six turns pass with no fifth operation. Both runs share one seed and the instant of every turn, so the put is their one difference.
+fn counters_behind_six_turns(put: bool) -> Counters {
+    let mut read = None;
+    scene_sized(0x0DE, slot_zero, &[], SIZES, |mut scene| {
+        let held = hold_room(&mut scene, 4);
+        let waiting = put.then(|| {
+            let (asked, body) = put_of(300, 5);
+            scene.submit(key(2), asked, &body, WAIT_US)
+        });
+        for _ in 0..5 {
+            scene.round();
+        }
+        match waiting {
+            Some(id) => {
+                assert_eq!(
+                    scene.driver.admitted_us(id),
+                    None,
+                    "premise: the engine admitted the put in none of the five turns"
+                );
+                assert!(scene.cancel(id));
+                assert_eq!(scene.end(id, 1).outcome, Outcome::NotStarted);
+            }
+            None => {
+                scene.round();
+            }
+        }
+        read = Some(scene.driver.counters());
+        finish(&mut scene, held);
+    });
+    read.expect("the scene ran")
+}
+
+/// A put that an engine turned down shows in the driver's counters. Four gets in flight hold the engine's four request slots, and a put waits five turns, in each of which the engine refuses it a slot, and is cancelled unadmitted. The counters behind that run differ from those of the run that holds no put: counters that read alike under both tell a service nothing of a put that never started for want of the engine's room.
+#[test]
+fn a_put_refused_a_request_slot_in_five_turns_reads_otherwise_than_a_run_with_no_put() {
+    assert_ne!(
+        counters_behind_six_turns(true),
+        counters_behind_six_turns(false),
+        "the driver's counters behind a put the engine refused in five turns, beside those of the run with no put"
+    );
+}
+
+/// The check of the put that waits five turns: the run with the put reads the counters of the run without it, with one put more under request pressure and no other member moved. The put was admitted by no engine, so behind its terminal's take it left no frame, no entry and no count of the engine's.
+fn the_put_refused_in_five_turns_counts_once() {
+    let (with, without) = (
+        counters_behind_six_turns(true),
+        counters_behind_six_turns(false),
+    );
+    assert_eq!(
+        without.put_refusals,
+        PutRefusals::default(),
+        "a run with no put counts none"
+    );
+    let counted = with.put_refusals.request_pressure;
+    assert_eq!(
+        counted, 1,
+        "the engine refused the put in five turns, and the driver counted the put {counted} times for request pressure"
+    );
+    let once = Counters {
+        put_refusals: PutRefusals {
+            request_pressure: 1,
+            ..without.put_refusals
+        },
+        ..without
+    };
+    assert_eq!(
+        with, once,
+        "the two runs differ in the put's one count for request pressure alone"
+    );
+}
+
+/// A put that waits for a request slot counts once for request pressure, though the engine refused its offer in each of five turns: [`the_put_refused_in_five_turns_counts_once`]. The count is the number of puts an engine refused at least once for that cause, and no count of refused offers.
+#[test]
+fn a_put_the_engine_refuses_in_five_turns_counts_once_for_request_pressure_and_moves_no_other_member()
+ {
+    the_put_refused_in_five_turns_counts_once();
+}
+
+/// The control: a driver that counts a put at each refused offer reads five behind the five turns, one for each call of the engine that the engine refused.
+#[test]
+#[should_panic(
+    expected = "the engine refused the put in five turns, and the driver counted the put 5 times for request pressure"
+)]
+fn negative_control_a_put_counted_at_each_refused_offer_reads_five_behind_five_turns() {
+    let _planted = plant(Plant::EveryRefusalCounted);
+    the_put_refused_in_five_turns_counts_once();
+}
+
+/// One put counts once under each cause it meets. Four gets in flight hold the engine's four request slots and a put waits, refused for a request slot in each of three turns. The shard's route is then raised above the session's tenure: the next turn's poll ends the four gets by their session, and the put, offered behind them, is refused for no route and ends `OwnerUnavailable`. The driver counts that one put once for request pressure and once for no route, and counts no get, no invalidate and no wait for a source slot.
+#[test]
+fn one_put_counts_once_under_each_cause_it_meets() {
+    scene_sized(0x0DF, slot_zero, &[], SIZES, |mut scene| {
+        let held = hold_room(&mut scene, 4);
+        let before = turned_down(&scene);
+        let (asked, body) = put_of(300, 5);
+        let put = scene.submit(key(2), asked, &body, WAIT_US);
+        for _ in 0..3 {
+            scene.round();
+        }
+        let waited = TurnedDown {
+            puts: PutRefusals {
+                request_pressure: 1,
+                ..before.puts
+            },
+            ..before
+        };
+        assert_eq!(
+            turned_down(&scene),
+            waited,
+            "the put, once for request pressure behind three turns that refused it a slot"
+        );
+        scene.withdraw_route();
+        let ended = scene.end(put, 1);
+        assert_eq!(
+            (ended.outcome, ended.admitted_us),
+            (Outcome::OwnerUnavailable, None)
+        );
+        let unrouted = TurnedDown {
+            puts: PutRefusals {
+                unrouted: 1,
+                ..waited.puts
+            },
+            ..waited
+        };
+        assert_eq!(
+            turned_down(&scene),
+            unrouted,
+            "the one put, once for request pressure and once for no route"
+        );
+        for get in held {
+            let ended = scene.end(get, 2);
+            assert_eq!(
+                (ended.outcome, ended.status),
+                (Outcome::Failed, Some(Status::SessionMismatch)),
+                "the route's withdrawal ended each get in flight by its session"
+            );
+        }
+        scene.silent = false;
+        scene.drain();
+    });
+}
+
+/// A put and an invalidate ahead of any session each count once for no session, each under its own member. The scene's first turn finds no session at the slot's one endpoint: the engine refuses the put and the invalidate for no session, with nothing sent, and each ends `OwnerUnavailable` in that turn. A count that held an invalidate under the put's member, or either under the gets', reads otherwise.
+#[test]
+fn a_put_and_an_invalidate_ahead_of_any_session_each_count_once_for_no_session() {
+    scene_sized(0x0E1, slot_zero, &[], SIZES, |mut scene| {
+        let (asked, body) = put_of(300, 5);
+        let put = scene.submit(key(2), asked, &body, WAIT_US);
+        let asked = Request::Invalidate { low: 0, high: 9 };
+        let invalidate = scene.submit(key(3), asked, &[], WAIT_US);
+        scene.round();
+        for id in [put, invalidate] {
+            let Taken::Done(ended) = scene.take(id) else {
+                panic!("premise: a request offered ahead of any session ends in that turn");
+            };
+            assert_eq!(
+                (ended.outcome, ended.admitted_us),
+                (Outcome::OwnerUnavailable, None)
+            );
+        }
+        let counted = TurnedDown {
+            puts: PutRefusals {
+                no_session: 1,
+                ..PutRefusals::default()
+            },
+            invalidates: InvalidateRefusals {
+                no_session: 1,
+                ..InvalidateRefusals::default()
+            },
+            ..TurnedDown::default()
+        };
+        assert_eq!(turned_down(&scene), counted);
+        scene.drain();
+    });
+}
+
+/// An invalidate behind a withdrawn route counts once for no route. The session stands and the shard's route is raised above its tenure. The turn behind that offers an invalidate, which the engine refuses for no route with nothing sent, and the invalidate ends `OwnerUnavailable` there.
+#[test]
+fn an_invalidate_behind_a_withdrawn_route_counts_once_for_no_route() {
+    scene_sized(0x0E2, slot_zero, &[], SIZES, |mut scene| {
+        scene.open(1);
+        scene.round();
+        let before = turned_down(&scene);
+        scene.withdraw_route();
+        let asked = Request::Invalidate { low: 0, high: 9 };
+        let invalidate = scene.submit(key(3), asked, &[], WAIT_US);
+        let ended = scene.end(invalidate, 1);
+        assert_eq!(
+            (ended.outcome, ended.admitted_us),
+            (Outcome::OwnerUnavailable, None)
+        );
+        let unrouted = TurnedDown {
+            invalidates: InvalidateRefusals {
+                unrouted: 1,
+                ..before.invalidates
+            },
+            ..before
+        };
+        assert_eq!(turned_down(&scene), unrouted);
+        scene.drain();
     });
 }
 

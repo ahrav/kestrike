@@ -91,9 +91,10 @@ use hub::{Hub, Port};
 use invalidates::Invalidates;
 use occupied::{Occupied, Walk};
 pub use operation::{
-    Limits, Object, OperationId, Outcome, Refusal, Refused, Request, Submit, Taken, Terminal,
+    InvalidateRefusals, Limits, Object, OperationId, Outcome, PutRefusals, Refusal, Refused,
+    Request, Submit, Taken, Terminal,
 };
-use operation::{Offered, Operation};
+use operation::{Offered, Operation, TurnedDown};
 pub use policy::SessionPolicy;
 #[cfg(test)]
 pub(super) use policy::{Action, Record};
@@ -240,6 +241,12 @@ pub struct Counters {
     pub received: u64,
     /// Of `received`, the frames of an endpoint's active session that its client refused because their sequence lies below the session's replay window, summed over the endpoints. Such a frame arrived whole and too late.
     pub stale: u64,
+    /// The puts an engine refused at admission, by cause, a put once a cause, as [`PutRefusals`] states.
+    pub put_refusals: PutRefusals,
+    /// The invalidates an engine refused at admission, by the cause the engine returned, an invalidate once a cause, as [`InvalidateRefusals`] states.
+    pub invalidate_refusals: InvalidateRefusals,
+    /// The puts whose supply an engine refused for want of a source slot, a put once, at the first of its fragments that the engine refuses so: no source slot is free, or the engine keeps the last free one for another fragment. A fragment the engine refuses ahead of the owner's grant adds nothing. The count holds no admission refusal, and it tells neither how many turns a put waited for a slot nor how long.
+    pub put_source_waits: u64,
 }
 
 /// A request driver over transport `D`, borrowing its clients' receive pool and release boards for `'m`.
@@ -270,8 +277,8 @@ pub struct Driver<'m, D> {
     invalidates: Invalidates,
     /// Each endpoint's stops of the offers' pass under way: behind a get or a put its engine refused for room, the pass offers that engine no later request it could not admit for want of that room, until a lift.
     stops: Stops,
-    /// The gets an engine refused at admission, a get once a cause, which [`Counters::refusals`] gives.
-    refusals: AdmissionRefusals,
+    /// What the engines turned down: the gets, the puts and the invalidates an engine refused at admission, each once a cause, and the puts' waits for a source slot, which [`Counters`] gives in `refusals`, `put_refusals`, `invalidate_refusals` and `put_source_waits`.
+    turned_down: TurnedDown,
     /// The place of one boot nonce for each client, in endpoint order, which a rekey draws into ahead of its checks. The build allocates it, from its own draws, and charges it, so a rekey allocates nothing. What it holds means nothing outside a rekey's call.
     nonces: Box<[[u8; 16]]>,
     /// The records the turns' deferral tests read so far, for a case to hold against the invalidates sent and pending.
@@ -448,7 +455,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             waiting: VecDeque::with_capacity(entries),
             invalidates: Invalidates::new(config.entries),
             stops: Stops::new(endpoints),
-            refusals: AdmissionRefusals::default(),
+            turned_down: TurnedDown::default(),
             nonces: drawn.into(),
             #[cfg(test)]
             deferral_reads: 0,
@@ -646,7 +653,10 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             && let Some(at) = self.served.next()
             && let Some((_, operation)) = self.operations.slot_mut(at)
         {
-            operation.supply_ahead(&mut self.clients[operation.endpoint()]);
+            operation.supply_ahead(
+                &mut self.clients[operation.endpoint()],
+                &mut self.turned_down.source_waits,
+            );
         }
         let mut walk = Walk::default();
         while let Some(at) = self.read(&self.stepped, &mut walk) {
@@ -669,8 +679,12 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                 opened |= (self.router).signal(&mut self.clients, endpoint, shown, now_us);
                 continue;
             }
-            let (dropped, shown) =
-                operation.advance(&mut self.clients[endpoint], turn, &mut self.gets);
+            let (dropped, shown) = operation.advance(
+                &mut self.clients[endpoint],
+                turn,
+                &mut self.gets,
+                &mut self.turned_down.source_waits,
+            );
             self.late_results += u64::from(dropped);
             let unheard = operation.unheard(turn);
             if let Some(admitted_us) = unheard {
@@ -800,7 +814,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                                 }
                                 let turn = router.turn(endpoint, now_us);
                                 let (client, counted) =
-                                    (&mut clients[endpoint], &mut self.refusals);
+                                    (&mut clients[endpoint], &mut self.turned_down);
                                 match operation.offer(client, self.limits, turn, counted) {
                                     Offered::Admitted => {
                                         joined(&mut self.invalidates, at, operation);
@@ -871,7 +885,12 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                 };
                 let endpoint = operation.endpoint();
                 let turn = self.router.turn(endpoint, now_us);
-                let settled = operation.settle(&mut self.clients[endpoint], turn, &mut self.gets);
+                let settled = operation.settle(
+                    &mut self.clients[endpoint],
+                    turn,
+                    &mut self.gets,
+                    &mut self.turned_down.source_waits,
+                );
                 // `settle` can end a resting get or put; selecting its entry lets a later step retire its request.
                 if !operation.pending() {
                     self.stepped.set(at);
@@ -1010,14 +1029,14 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         self.router.peer(endpoint).record
     }
 
-    /// An owned snapshot of the counters: the engines' fetch counters summed over every endpoint's client, the driver's counts of the gets an engine refused at admission, the late results, the failed polls with the last failure and the strangers as the last turn left them, and the entries in use at this call, which a submit and a take change between turns.
+    /// An owned snapshot of the counters: the engines' fetch counters summed over every endpoint's client, the driver's counts of the gets, the puts and the invalidates an engine refused at admission and of the puts' waits for a source slot, the late results, the failed polls with the last failure and the strangers as the last turn left them, and the entries in use at this call, which a submit and a take change between turns.
     pub fn counters(&self) -> Counters {
         let clients = self.clients.iter();
         Counters {
             fetch: (clients.map(Client::fetch_report))
                 .reduce(summed)
                 .unwrap_or_default(),
-            refusals: self.refusals,
+            refusals: self.turned_down.gets,
             entries_in_use: self.operations.live(),
             late_results: self.late_results,
             failed_polls: self.failed_polls,
@@ -1025,6 +1044,9 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             strangers: self.hub.borrow().strangers(),
             received: self.hub.borrow().received(),
             stale: self.clients.iter().map(Client::stale).sum(),
+            put_refusals: self.turned_down.puts,
+            invalidate_refusals: self.turned_down.invalidates,
+            put_source_waits: self.turned_down.source_waits,
         }
     }
 
