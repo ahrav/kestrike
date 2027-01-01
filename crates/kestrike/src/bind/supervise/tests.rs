@@ -5698,9 +5698,9 @@ fn decided(
 /// behind the third line, so behind such runs a supervision that meets the bound read no report of a fourth
 /// child, and no count of a fourth refusal stands in for the count of the third. The readings do not hold
 /// the runs to that grace: a first run past it would leave the fourth start a backoff of 2 s behind the
-/// third end, inside the bound. The stub's children exit at once. The case's script stops two reports
-/// behind the third end, which holds it inside the bound where nothing stalled, or sooner, at a report from
-/// which [`refusal_count`] reads no count, behind the first from which it reads one.
+/// third end, which can fall inside the bound. The stub's children exit at once. The case's script stops
+/// two reports behind the third end, which holds it inside the bound where nothing stalled, or sooner, at a
+/// report from which [`refusal_count`] reads no count, behind the first from which it reads one.
 fn lapsed(sealed: &Sealed) -> Option<String> {
     let at_us = |line: &String| field(line, "at_us=").parse::<u64>().expect("a line's time");
     let record = sealed.stage.record();
@@ -5886,8 +5886,9 @@ const REFUSES_AT_ONCE: &str = "f=final,b,x=3";
 /// `fresh-refused` fires once on the reports a supervised host sealed from a fresh acquisition that refuses
 /// at every start: each stub child writes the final status the refusal's own builder made for its run
 /// ([`REFUSES_AT_ONCE`]) and exits as a rerun, and the shell starts the next one behind its backoff, 1 s and
-/// then 2 s. So the agent's one row of the volume holds a refusal's entry from the first end on: the first
-/// child's until the second's replaces it, and the second's until the third's does, each while it is fresh.
+/// then 2 s where each run ends inside the restart grace. So the agent's one row of the volume holds a
+/// refusal's entry from the first end on: the first child's until the second's replaces it, and the
+/// second's until the third's does, each while it is fresh.
 /// The script looks at the report file again and again and gives one reader of the report each change of
 /// its bytes that a look finds, on past the row's firing, until it has read two reports behind the third
 /// end in the record ([`two_reports_behind`]), whatever those reports carry, so no count the case asserts
@@ -5912,7 +5913,7 @@ const REFUSES_AT_ONCE: &str = "f=final,b,x=3";
 /// read the third refusal fresh at both seals. And behind such runs the fourth start is not due until a
 /// backoff of 4 s behind the third end, which is past that bound, so no later status had replaced the third
 /// refusal. The stub's children exit at once, which makes such runs likely, and no reading holds the runs to
-/// that grace: behind a first run past it the fourth start is due inside the bound, and a report that
+/// that grace: behind a first run past it the fourth start can be due inside the bound, and a report that
 /// carries a fourth refusal's count fails the assertion on the order of the counts, which stands ahead of
 /// the one on those two reports. The refusal is a bump that the client did not send: a store request the
 /// class refused ends no cycle, so an owner's process behind it exits as the rerun the stub exits with. The
