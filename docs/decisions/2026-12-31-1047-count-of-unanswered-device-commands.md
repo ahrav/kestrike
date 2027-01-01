@@ -96,9 +96,10 @@ held a command and not why, and a ticket costs no tenure. Step 5 of
 and keeps its gate closed until the evaluator a deployment runs fires
 the row on a report that the deployment's own build sealed.
 
-**What the count misses stands where an operator reads it, in the
-runbook's section; the contract's unit text of `entries.unanswered`
-states the count's meaning in short.** The count misses an admin command,
+**The runbook's section lists three misses of the count, where an
+operator reads them, and a fourth stands in the code's text and here;
+the contract's unit text of `entries.unanswered` states the count's
+meaning in short.** The count misses an admin command,
 which the driver sends outside the table, and a command whose driver call
 never returned. It never counts a command ahead of its thirtieth second,
 and no bound holds on how far behind that second it counts one: the first
@@ -109,7 +110,14 @@ knowledge that a command sent and the count each wait for a proven turn,
 and the send itself waits for none, so a held command stays uncounted while
 each status turn's pick delivers a completion or has no room. A command
 short of its count at the tenure's end stays uncounted, and the tenure's
-last status still counts one that qualifies on it. A command that is
+last status still counts one that qualifies on it. Those are the three
+items of the list "The count misses" in the runbook's section: the admin
+command, the command whose driver call never returned, and the held
+command for as long as no status turn proves the queue empty, with the
+tenure's end in that third item. The module's text of
+`crates/kestrike/src/host/duties_unanswered.rs` states the three and a
+fourth, which stands there, in the text of the field
+`Observed::unanswered` and here: a command that is
 answered behind its thirtieth second and ahead of a status turn that
 qualifies to count it is never counted, so a count of zero does not show
 that no command took longer than 30 s. A counted command may
