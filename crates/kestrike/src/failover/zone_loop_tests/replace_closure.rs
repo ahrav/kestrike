@@ -21,6 +21,7 @@ use crate::failover::zone_loop::evidence::loss_run;
 use crate::host::lane::admits_transfer;
 use crate::storage::store::sim::{Arm, MemLog, Shared};
 use crate::storage::store::{Client, Key, Outcome as Written, Outgoing, Read, Refusal, StoreError};
+use crate::storage::warm_sim::{stated, stating, storage};
 use crate::storage::{LineagePreempt, Session};
 
 use super::super::super::super::actuate::{
@@ -1175,6 +1176,9 @@ impl Transfer {
     fn of(cell: &Cell, to: Host) -> Self {
         let checkpoint = crate::failover::takeover::tests::shard_record().checkpoint;
         plant_shard(cell, |record| record.checkpoint = checkpoint);
+        plant_record(cell, cell.shard(1).active, |held| {
+            *held = stating(held.clone())
+        });
         let mut client = super::super::super::super::actuate::owner(cell.store());
         let read = client.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
         let session = Session::activate(client.bump(&read).unwrap()).unwrap();
@@ -1188,7 +1192,8 @@ impl Transfer {
     fn reads(&mut self) -> Option<Read<ShardRecord>> {
         let read = (self.client).read::<ShardRecord>(Key::Shard(shard(1)));
         let read = read.unwrap();
-        let admitted = admits_transfer(&mut self.client, read.value(), self.to, None);
+        let own = stated(&storage(1));
+        let admitted = admits_transfer(&mut self.client, read.value(), self.to, Some(&own));
         admitted.is_ok().then_some(read)
     }
 

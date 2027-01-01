@@ -1839,8 +1839,9 @@ fn transfers(planned: &Planned) -> bool {
     matches!(planned.kind(), ExitKind::Transfer { .. })
 }
 
-/// `None` where the latest complete view read no stated pair of the standby, or the owner's storage is not live or
-/// holds no block-write encoding.
+/// `None` has two meanings, and a transfer resumes on either. The latest complete view read no stated limits in the
+/// pair of the standby, or the owner has no limits of its own to compare: its storage is not live or holds no
+/// block-write encoding.
 fn limits_read<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     roll: &Roll,
     owner: &Owner<'_, 'a, '_, P, D, T>,

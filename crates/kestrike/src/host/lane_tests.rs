@@ -1411,10 +1411,10 @@ fn a_drop_queued_before_a_takeover_runs_after_it_and_leaves_the_shard_recoverabl
 #[test]
 fn a_transfer_runs_on_the_lane_thread_and_returns_its_gate() {
     use crate::failover::reconcile::StandbyGate;
-    use crate::failover::takeover::tests::{c_host, shard_record, with_c};
+    use crate::failover::takeover::tests::{c_host, shard_record};
     use crate::storage::Session;
     use crate::storage::store::Outgoing;
-    let shared = crate::failover::restart::tests::store(shard_record(), with_c());
+    let shared = crate::failover::restart::tests::store(shard_record(), c_states());
     let mut owner = client(&shared);
     let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
     let session = Session::activate(owner.bump(&read).unwrap()).unwrap();
@@ -1427,7 +1427,7 @@ fn a_transfer_runs_on_the_lane_thread_and_returns_its_gate() {
             read: read.clone(),
             outgoing: Outgoing::of(&session),
             target: c_host(),
-            own: None,
+            own: Some(limits_of(40)),
         })
         .unwrap();
         let Some(Done::Transfer {
@@ -1485,7 +1485,7 @@ fn transfer_with(
     Vec<(bool, Key)>,
     Locked,
 ) {
-    transfer_stating(shared, arms, None)
+    transfer_stating(shared, arms, Some(limits_of(40)))
 }
 
 fn transfer_stating(
@@ -1537,13 +1537,13 @@ fn transfer_stating(
 fn a_transfer_whose_enrollment_read_fails_or_finds_no_pair_on_the_active_volume_writes_nothing() {
     use crate::failover::records::VolumeId;
     use crate::failover::retire::Stale;
-    use crate::failover::takeover::tests::{c_host, shard_record, with_c};
-    let failing = crate::failover::restart::tests::store(shard_record(), with_c());
-    let mut unpaired = with_c();
+    use crate::failover::takeover::tests::{c_host, shard_record};
+    let failing = crate::failover::restart::tests::store(shard_record(), c_states());
+    let mut unpaired = c_states();
     unpaired.pairs.retain(|recorded| recorded.host != c_host());
     assert!(unpaired.live(c_host()).is_some() && unpaired.enrolled(c_host()).is_none());
     let elsewhere = crate::failover::restart::tests::store(shard_record(), unpaired);
-    let mut other = with_c();
+    let mut other = c_states();
     other.volume = VolumeId::new("vol-0b").unwrap();
     assert_ne!(other.volume, volume_id());
     client(&elsewhere)
@@ -1577,6 +1577,15 @@ fn limits_of(largest: u32) -> crate::failover::records::StatedLimits {
     }
 }
 
+/// C's pair states the limits that [`transfer_with`] gives its job as the owner's.
+fn c_states() -> VolumeRecord {
+    use crate::failover::takeover::tests::{c_host, with_c};
+    let mut volume = with_c();
+    let own = |pair: &&mut crate::failover::records::RecordedPair| pair.host == c_host();
+    volume.pairs.iter_mut().find(own).unwrap().limits = Some(limits_of(40));
+    volume
+}
+
 fn state_c(shared: &Shared, limits: crate::failover::records::StatedLimits) {
     use crate::failover::takeover::tests::{c_host, rewrite_volume};
     rewrite_volume(shared, |volume| {
@@ -1595,19 +1604,10 @@ fn a_transfer_judges_the_limits_its_volume_read_returns_and_none_stated_behind_t
     use crate::storage::store::Outgoing;
     let (own, large, small) = (limits_of(40), limits_of(62), limits_of(17));
     let stale = Some(StoreError::Stale(Stale::Target));
-    let rows = [
-        (None, Some(own), None),
-        (Some(large), Some(own), None),
-        (Some(own), Some(own), None),
-        (Some(small), None, None),
-        (Some(small), Some(own), stale),
-    ];
-    for (stated, own, refused) in rows {
+    for (stated, refused) in [(large, None), (own, None), (small, stale)] {
         let shared = crate::failover::restart::tests::store(shard_record(), with_c());
-        if let Some(stated) = stated {
-            state_c(&shared, stated);
-        }
-        let (transferred, keys, _) = transfer_stating(&shared, None, own);
+        state_c(&shared, stated);
+        let (transferred, keys, _) = transfer_stating(&shared, None, Some(own));
         let case = format!("{stated:?} against {own:?}");
         assert_eq!(transferred.map(drop).err(), refused, "{case}");
         match refused {
@@ -1640,10 +1640,34 @@ fn a_transfer_judges_the_limits_its_volume_read_returns_and_none_stated_behind_t
 }
 
 #[test]
+fn a_transfer_with_no_statement_of_its_target_or_of_its_owner_is_refused_over_an_unchanged_store() {
+    use crate::failover::restart::tests::shard_now;
+    use crate::failover::retire::Stale;
+    use crate::failover::takeover::tests::{shard_record, volume_now, with_c};
+    let limits = limits_of(40);
+    for (stated, own) in [(None, Some(limits)), (Some(limits), None)] {
+        let shared = crate::failover::restart::tests::store(shard_record(), with_c());
+        if let Some(stated) = stated {
+            state_c(&shared, stated);
+        }
+        let (transferred, keys, store) = transfer_stating(&shared, None, own);
+        let case = format!("{stated:?} against {own:?}");
+        let refused = Some(StoreError::Stale(Stale::Target));
+        assert_eq!(transferred.map(drop).err(), refused, "{case}");
+        assert_eq!(keys, [(false, Key::Volume(volume_id()))], "{case}");
+        let mut store = locked_client(&store);
+        let record = store.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+        let volume = (store.read::<VolumeRecord>(Key::Volume(volume_id()))).unwrap();
+        assert_eq!(*record.value(), shard_now(&shared), "{case}");
+        assert_eq!(*volume.value(), volume_now(&shared), "{case}");
+    }
+}
+
+#[test]
 fn a_transfer_over_a_volume_with_a_recorded_modification_writes_nothing() {
     use crate::failover::records::Modification;
     use crate::failover::retire::Stale;
-    use crate::failover::takeover::tests::{c_host, shard_record, with_c};
+    use crate::failover::takeover::tests::{c_host, shard_record};
     let rows = [
         (None, None),
         (Some(Modification::InProgress), Some(Stale::Target)),
@@ -1652,7 +1676,7 @@ fn a_transfer_over_a_volume_with_a_recorded_modification_writes_nothing() {
     for (modification, stale) in rows {
         let held = VolumeRecord {
             modification,
-            ..with_c()
+            ..c_states()
         };
         assert!(held.enrolled(c_host()).is_some());
         let shared = crate::failover::restart::tests::store(shard_record(), held);
@@ -1668,7 +1692,7 @@ fn a_transfer_over_a_volume_with_a_recorded_modification_writes_nothing() {
 fn a_transfer_reads_the_receipt_of_a_named_spare_and_refuses_the_one_that_awaits_its_flip() {
     use crate::failover::loss::{Decision, Health, Phase, Receipt, decide};
     use crate::failover::retire::Stale;
-    use crate::failover::takeover::tests::{shard_record, with_c};
+    use crate::failover::takeover::tests::shard_record;
     let record = shard_record();
     let (spare, _) = record.spare.expect("the fixture's spare");
     let Decision::Provision(request) = decide(&record, (record.active, Health::Lost), 0) else {
@@ -1709,7 +1733,7 @@ fn a_transfer_reads_the_receipt_of_a_named_spare_and_refuses_the_one_that_awaits
         (None, Some(Arm::Unavailable), Some(StoreError::Unavailable)),
     ];
     for (stored, arm, expected) in rows {
-        let shared = crate::failover::restart::tests::store(record, with_c());
+        let shared = crate::failover::restart::tests::store(record, c_states());
         if let Some(stored) = &stored {
             let key = Key::Replacement(shard());
             client(&shared).create(key, stored.clone()).unwrap();
@@ -1727,11 +1751,11 @@ fn a_transfer_reads_the_receipt_of_a_named_spare_and_refuses_the_one_that_awaits
 fn a_transfer_refuses_an_owner_behind_a_detach_or_a_force_detach_with_no_mark() {
     use crate::failover::records::{ERA, EventKind};
     use crate::failover::retire::Stale;
-    use crate::failover::takeover::tests::{c_host, instance_of, shard_record, with_c};
+    use crate::failover::takeover::tests::{c_host, instance_of, shard_record};
     let owner = crate::failover::restart::tests::host();
     for kind in [EventKind::Detach, EventKind::Force] {
         for bound in [false, true] {
-            let mut held = with_c();
+            let mut held = c_states();
             let at = held.live(owner).unwrap();
             let entry = held.events.iter_mut().find(|event| event.seq == at);
             entry.unwrap().instance = bound.then(|| instance_of(owner));
@@ -1756,10 +1780,10 @@ fn a_transfer_refuses_while_the_owner_s_entry_reads_ended_and_commits_once_the_f
     use crate::failover::records::EventKind;
     use crate::failover::retire::Stale;
     use crate::failover::takeover::tests::{
-        c_host, fence_owner, instance_of, shard_record, volume_now, with_c,
+        c_host, fence_owner, instance_of, shard_record, volume_now,
     };
     let owner = crate::failover::restart::tests::host();
-    let mut ended = with_c();
+    let mut ended = c_states();
     let at = ended.live(owner).unwrap();
     let entry = ended
         .events
@@ -1771,7 +1795,7 @@ fn a_transfer_refuses_while_the_owner_s_entry_reads_ended_and_commits_once_the_f
     let (refused, keys, _) = transfer_on_lane(&deposing, None);
     assert_eq!(refused.err(), Some(StoreError::Stale(Stale::Target)));
     assert_eq!(keys, [(false, Key::Volume(volume_id()))], "no shard write");
-    let marked = crate::failover::restart::tests::store(shard_record(), with_c());
+    let marked = crate::failover::restart::tests::store(shard_record(), c_states());
     fence_owner(&marked);
     assert!(volume_now(&marked).deposed(owner).is_some());
     let (transferred, _, _) = transfer_on_lane(&marked, None);
@@ -1784,7 +1808,7 @@ fn a_transfer_over_a_volume_record_that_reads_retired_or_deleted_writes_nothing(
     use crate::failover::records::VolumeState;
     use crate::failover::restart::tests::shard_now;
     use crate::failover::retire::Stale;
-    use crate::failover::takeover::tests::{c_host, holder_of, shard_record, with_c};
+    use crate::failover::takeover::tests::{c_host, holder_of, shard_record};
     use crate::host::{Role, role};
     let rows = [
         (VolumeState::Active, Role::Restart),
@@ -1792,7 +1816,10 @@ fn a_transfer_over_a_volume_record_that_reads_retired_or_deleted_writes_nothing(
         (VolumeState::Deleted, Role::Retired),
     ];
     for (state, by_the_role_read) in rows {
-        let held = || VolumeRecord { state, ..with_c() };
+        let held = || VolumeRecord {
+            state,
+            ..c_states()
+        };
         assert!(held().enrolled(c_host()).is_some());
         let shared = crate::failover::restart::tests::store(shard_record(), held());
         let (transferred, issued, store) = transfer_on_lane(&shared, None);
@@ -1837,7 +1864,7 @@ fn a_transfer_behind_another_shard_s_name_on_the_volume_record_writes_nothing_an
  {
     use crate::failover::restart::tests::shard_now;
     use crate::failover::retire::Stale;
-    use crate::failover::takeover::tests::{c_host, holder_of, shard_record, with_c};
+    use crate::failover::takeover::tests::{c_host, holder_of, shard_record};
     use crate::host::{Role, role};
     let another = crate::net::ownership::Shard::new(shard().get() + 1).unwrap();
     let rows = [
@@ -1846,7 +1873,7 @@ fn a_transfer_behind_another_shard_s_name_on_the_volume_record_writes_nothing_an
         (Some(another), false, Role::Retired),
     ];
     for (named, commits, by_the_role_read) in rows {
-        let shared = crate::failover::restart::tests::store(shard_record(), with_c());
+        let shared = crate::failover::restart::tests::store(shard_record(), c_states());
         crate::failover::restart::tests::rename(&shared, named);
         let stored = client(&shared)
             .read::<VolumeRecord>(Key::Volume(volume_id()))

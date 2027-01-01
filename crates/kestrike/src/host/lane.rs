@@ -563,8 +563,9 @@ pub(crate) fn admits_transfer<S: Store, L: WatermarkLog>(
     if !transferable(record, volume.value(), target) {
         return Err(refused);
     }
+    // `None` where the owner has no limits of its own or the target's pair states none.
     let stated = own.zip(volume.value().stated(target));
-    if stated.is_some_and(|(own, stated)| !stated.holds(own)) {
+    if stated.is_none_or(|(own, stated)| !stated.holds(own)) {
         return Err(refused);
     }
     if record.spare.is_none() {

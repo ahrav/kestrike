@@ -36,7 +36,9 @@
 //! [`Step::Withdraw`]. A passed deadline resumes `deadline`; a record naming another tenure or leaving no room for
 //! the exit's attempt bumps, and a failed store request, resume `store`; a transfer's record whose standby is not its
 //! target resumes `standby`; a refused or unusable Publish or certify, a transfer whose capture finds no free slot, and a W1 to W4
-//! failure resume `cut`. WITHDRAWN-EXITS-ONLY-TO-CLOSED: from `Withdrawn` the machine leaves only by an exit or one
+//! failure resume `cut`. For a transfer the cut compares the limits that the target states with the owner's. It
+//! resumes `target` where the target's limits do not hold the owner's set and where either side states none.
+//! WITHDRAWN-EXITS-ONLY-TO-CLOSED: from `Withdrawn` the machine leaves only by an exit or one
 //! restart.
 
 use std::num::{NonZeroU32, NonZeroU64};
@@ -789,8 +791,8 @@ impl Planned {
     /// The resume `record` forces before the withdrawal. [`Resume::Store`] comes first: the record names another
     /// shard or tenure, or `self.budgeted()` returns false. [`Resume::Standby`] follows for a transfer's record whose
     /// standby is not the target (W5).
-    /// After the store and standby checks pass, a limits reading that names another host or cannot hold the owner's
-    /// set resumes a transfer for [`Resume::Target`]. With no reading the transfer goes on.
+    /// After the store and standby checks pass, a transfer resumes for [`Resume::Target`] unless the latest limits
+    /// reading names its target and states limits that hold the owner's set. No reading resumes it as well.
     fn refusal(&self, record: &ShardRecord) -> Option<Resume> {
         let own = record.shard == self.shard && Target::of(record) == self.own;
         if !own || !self.budgeted() {
@@ -809,7 +811,7 @@ impl Planned {
             (ExitKind::Transfer { target }, Some(limits)) => {
                 limits.host == target && limits.stated.holds(&limits.own)
             }
-            (ExitKind::Transfer { .. }, None) => true,
+            (ExitKind::Transfer { .. }, None) => false,
             (ExitKind::Restart | ExitKind::Roll { .. }, _) => true,
         };
         (!holds).then_some(Resume::Target)

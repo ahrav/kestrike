@@ -568,22 +568,76 @@ fn a_handoff_to_a_target_of_the_owner_s_other_limits_and_a_smaller_largest_objec
     });
 }
 
+/// The transfer toward a target of the storage `make` builds resumes while the target's pair states no limits.
+fn assert_unstated_resumes(volume: Volume, (make, wanted): (Make, Limits), held: &Held) {
+    assert_eq!(limits(&make()), wanted, "premise: the target's storage");
+    let before = record_of(&volume.0);
+    let (left, _, asked_on) = requested_stating(volume, None, at_open, (before, held));
+    let enrolled = crate::failover::takeover::tests::volume_now(&left.volume.0);
+    let pair = (enrolled.pairs.iter()).find(|pair| pair.host == c_host());
+    assert_eq!(
+        pair.expect("C's pair").limits,
+        None,
+        "premise: the standby's pair states no limits"
+    );
+    assert_resumed(&left, &asked_on, held);
+}
+
+/// The transfer toward a target of the owner's limits lands once the target's pair states them.
+fn assert_stated_lands(volume: Volume, held: &Held) {
+    let (left, before, asked_on) = requested_toward(volume, (|| storage(1), OWNER), at_open, held);
+    assert_eq!(resumed(&left, &asked_on), Err(UNRESUMED));
+    assert_landed(&left, &before, held);
+}
+
 #[test]
-fn a_handoff_to_a_target_whose_pair_states_no_limits_hands_the_shard_over() {
+fn a_handoff_to_a_target_whose_pair_states_no_limits_resumes_ahead_of_the_withdrawal() {
     let held = warm_objects();
     inline(|| {
-        let volume = warm();
-        let before = record_of(&volume.0);
-        let (left, before, asked_on) = requested_stating(volume, None, at_open, (before, &held));
-        let enrolled = crate::failover::takeover::tests::volume_now(&left.volume.0);
-        let unstated =
-            (enrolled.pairs.iter()).any(|pair| pair.host == c_host() && pair.limits.is_none());
-        assert!(unstated, "premise: the standby's pair states no limits");
+        assert_unstated_resumes(warm(), (|| storage(1), OWNER), &held);
+        let (left, before, asked_on) =
+            requested_toward(warm(), (|| storage(1), OWNER), at_open, &held);
         assert_eq!(
             resumed(&left, &asked_on),
             Err("the owner's exit did not resume for the target's limits")
         );
         assert_landed(&left, &before, &held);
+    });
+}
+
+#[test]
+fn a_handoff_to_a_target_whose_pair_states_no_limits_and_whose_reserve_is_larger_resumes_ahead_of_the_withdrawal()
+ {
+    const FITS: u64 = PAYLOAD_UNITS - UNITS_NAMED;
+    let raised = |reserve_units| Limits {
+        reserve_units,
+        ..OWNER
+    };
+    let held = warm_objects();
+    inline(|| {
+        assert_unstated_resumes(warm(), (|| reserving(FITS + 1), raised(FITS + 1)), &held);
+        assert_unstated_resumes(warm(), (|| reserving(FITS), raised(FITS)), &held);
+        assert_stated_lands(warm(), &held);
+    });
+}
+
+#[test]
+fn a_handoff_to_a_target_whose_pair_states_no_limits_and_whose_missing_pool_slot_is_empty_resumes_ahead_of_the_withdrawal()
+ {
+    let narrow = Limits {
+        slots: TARGET_SLOTS,
+        ..OWNER
+    };
+    let placed = || {
+        let placement = placement_tenure(&last_window_keys(LAST_SLOT - FIRST_SLOT));
+        assert_placed(&placement, LAST_SLOT - 1);
+        placement
+    };
+    inline(|| {
+        let (unstated, stated) = (placed(), placed());
+        let make: Make = || storage_of(TARGET_SLOTS, [61, 61]);
+        assert_unstated_resumes(unstated.volume.clone(), (make, narrow), &unstated.held);
+        assert_stated_lands(stated.volume.clone(), &stated.held);
     });
 }
 
@@ -617,8 +671,7 @@ fn refused_at_the_target(
 }
 
 #[test]
-fn a_handoff_to_a_target_whose_pair_states_no_limits_and_whose_reserve_is_larger_lands_and_starts_the_target_cold()
- {
+fn a_handoff_to_a_target_that_holds_less_than_its_pair_states_lands_and_starts_the_target_cold() {
     let raised = Limits {
         reserve_units: PAYLOAD_UNITS - UNITS_NAMED + 1,
         ..OWNER
@@ -626,13 +679,8 @@ fn a_handoff_to_a_target_whose_pair_states_no_limits_and_whose_reserve_is_larger
     let make: Make = || reserving(PAYLOAD_UNITS - UNITS_NAMED + 1);
     let held = warm_objects();
     inline(|| {
-        let volume = warm();
-        let before = record_of(&volume.0);
-        let (left, before, asked_on) = requested_stating(volume, None, at_open, (before, &held));
-        let enrolled = crate::failover::takeover::tests::volume_now(&left.volume.0);
-        let unstated =
-            (enrolled.pairs.iter()).any(|pair| pair.host == c_host() && pair.limits.is_none());
-        assert!(unstated, "premise: the standby's pair states no limits");
+        let (left, before, asked_on) =
+            requested_toward(warm(), (|| storage(1), OWNER), at_open, &held);
         assert_eq!(resumed(&left, &asked_on), Err(UNRESUMED));
         assert!(transferred(&left, before.attempts), "{:?}", left.record);
         drained(&left, before.checkpoint, &held);
