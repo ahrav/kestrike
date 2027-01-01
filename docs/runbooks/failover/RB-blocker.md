@@ -5870,10 +5870,10 @@ that counts at least `self_suspect` such peers starts the arbiter's dwell again.
   Read `closed` on each kept row: where it reads `EntryCap`, the volume record has no row for a mark the
   takeover fence owes and the ticket `attach-closed` does not count the row, so open
   [RB-attach-slots step 1](RB-attach-slots.md#step-1-name-the-bound) beside this step.
-- **Expected invariant:** while the dwell lasts, the host's detector gives no new witness and renews none. A takeover
-  still starts at the mark of a fence that has already ended the owner's attach, or on a witness that the process took
-  ahead of the dwell. One of the second kind completes at such a mark alone, and without it refuses `Unfenced` ahead of
-  every write. Read the owner entry of that shard and the volume record of its active volume
+- **Expected invariant:** while the dwell lasts, the host's detector gives no new witness and renews none. A matching,
+  unexpired witness from ahead of the dwell can still start an attempt. It cannot write without the required fence
+  marks: where the earlier checks pass and the mark is absent, it refuses `Unfenced`. The separate path at a mark needs
+  no live witness. Read the owner entry of that shard and the volume record of its active volume
   ([reading a store record](README.md#reading-a-store-record)) ahead of calling a new owner a fault.
 - **Timeout:** the arbiter's dwell.
 - **Deviation:** a shard with a failed owner reads `SelfSuspect` past the dwell: escalate to `{escalation_network}`

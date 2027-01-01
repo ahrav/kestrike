@@ -79,10 +79,11 @@
   [step 4's precondition](#step-4-retire-the-old-host), which lists the shard records by the scan of
   [RB-orphan-cleanup step 2](RB-orphan-cleanup.md#step-2-prove-the-target-by-the-stores-records): where one does, stop here, ahead of the drain and of any
   added host number, and escalate to `{escalation_owner}` as that precondition states. Ahead of the drain look at
-  step 4's last round of checks. Its least time is, once for each shard that the host owns now or has handed off
-  ahead of this drain, the time between the two seals that the serving check asks for: four report periods where the
-  writer seals each second. Where that time does not fit inside the age that the check admits for the first pair, start
-  no drain and escalate to `{escalation_owner}`.
+  step 4's last round of checks, one for each shard that the host owns now or has handed off ahead of this drain. Hold
+  point 5 of the serving check over that whole round: the oldest seal that it needs can still be inside the age that
+  the check admits at the stop, behind the later seals, the last reads of the records and the checks of the other
+  shards. The seals of the shards overlap, so add no spans up. Where the site cannot show it, start no drain and
+  escalate to `{escalation_owner}`.
 - **Target proof:** the host's number and instance in `{directory_file}`, and the proof
   [editing the directory file](README.md#editing-the-directory-file) asks, in which the file's `zone` is
   `{zone_name}`'s number. Record the number and the instance: step 4 retires the host that this edit left
@@ -358,9 +359,11 @@
   shard whose owner's latest entry on the active volume record is a live attach, with no ended entry and no mark:
   another host's live or unmarked entry refuses it too, and the loop can end and mark that entry at any tick.
   The target proof and the read after the stop read the active volume record of each shard whose record names the
-  old host standby for that entry. Where the owner's latest entry reads ended or marked, do not retire the host: keep
-  its processes stopped until the loop has enrolled another standby for that shard or the takeover has settled, and
-  escalate to `{escalation_owner}` with the shard record and the volume record. The role ends when
+  old host standby for that entry. Where the owner's latest entry reads ended or marked, do not retire the host. If this
+  is the read ahead of the stop, make no stop and escalate to `{escalation_owner}` with the shard record and the volume
+  record. If the processes have already been stopped, keep them stopped until the loop has enrolled another standby for
+  that shard or the takeover has settled, and
+  escalate to `{escalation_owner}` with the same records. The role ends when
   the loop reads that standby lost and enrolls another (`need_of`, `Need::Standby`; `TBD - BLOCKS EXECUTION` on this
   tree, behind `StandbyGate`). So this step stops the old host's processes before the edit, and each such shard then
   runs without a standby that can act until that enrollment; record the list and watch its rows.
@@ -393,14 +396,15 @@
   from ahead of the wait, or from the handoff itself, can be older at the stop than the age that the serving check
   admits. The shards are read one behind the other. Set the round's deadline when the round begins, by the shards
   that it checks: `{recovery_wait}` once for each, one of an earlier handoff and one that the host took over during
-  the drain included. That deadline is the longest that the round may take. Where the set has grown since step 1 and
-  the round's least time, as step 1 counts it, no longer fits inside that age for the first pair, keep the host
+  the drain included. That deadline is the longest that the round may take. Ahead of the round hold point 5 of the
+  serving check over all of these shards once more, as step 1 did: where the site cannot show it, keep the host
   running and escalate to `{escalation_owner}`.
   The stop rests on the last round alone. A shard that does not pass in it holds the stop: escalate it to
   `{escalation_owner}` with the record and the entries read.
   Right ahead of the stop, make the Target proof's reads again, since a standby role of the old host can have
   become an owner role in the wait: where a record names the old host owner, make no stop and go back to step 2.
-  Then measure the age of each pair of the round at the stop, by point 5 of the serving check. Where one is older than
+  Then compare each moved shard's owner, active volume, `g` and `E` with its pair, and measure the age of each pair at
+  the stop, by point 5 of the serving check. Where one differs or is older than
   the check admits, make no stop and take the round once again, with a deadline of its own and these reads behind it.
   Where the second round ends so too, keep the host running and escalate to `{escalation_owner}`.
   The stop ends new nominations of the old host. The loop

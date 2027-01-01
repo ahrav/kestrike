@@ -4476,8 +4476,8 @@ lineage registrant set, which C reads from tenure arithmetic:
   issued tenure, the latest record and complete coverage.
 
 For a start of production, `END` is a premise about the whole start sequence
-and not about its preempt: at the fencing boundary every attempt of an
-earlier tenure has ended, by the step of that start's road. At a same-host
+and not about its preempt: at the fencing boundary the open writes of the
+preceding tenure have ended, by the step of that road. At a same-host
 restart behind a killed process the step is the first disable of the
 controller behind the kill, by a start's proof under a mark of the boot or
 else by the first connect behind the kill, whether or not its start goes on
