@@ -43,8 +43,8 @@ use crate::host::link::tests::run;
 use crate::host::link::{Inbound, Status};
 use crate::host::time_namespace::Source;
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
-use crate::storage::Session;
 use crate::storage::store::{Key, Outgoing};
+use crate::storage::{Readiness, Session};
 
 use super::actuate::{Cell, advanced, shard, take_over};
 use super::directory::{host_key, host_keys, instance};
@@ -845,11 +845,16 @@ const WAITS: Option<Shown> = Some((
     None,
 ));
 
-fn shown(walk: &Walk, survey: &Survey, of: Host) -> Option<Shown> {
+/// The entry of the shard's active volume in the report of `of` that `survey` read.
+fn stated<'s>(walk: &Walk, survey: &'s Survey, of: Host) -> Option<&'s VolumeEntry> {
     let record = walk.cell.shard(1);
     let report = view_of(survey, of).report.as_ref()?;
     let own = |entry: &&VolumeEntry| (entry.shard, entry.volume) == (record.shard, record.active);
-    let entry = report.entries.iter().find(own)?;
+    report.entries.iter().find(own)
+}
+
+fn shown(walk: &Walk, survey: &Survey, of: Host) -> Option<Shown> {
+    let entry = stated(walk, survey, of)?;
     Some((entry.phase, entry.role, entry.tenure, entry.serving))
 }
 
@@ -1007,6 +1012,10 @@ fn new_loop(unread: bool) -> NewLoop {
         assert_eq!(named, (protected, first, Some(third)), "at {at}");
         let shows = (shown(walk, &survey, third), anybody_serves(&survey));
         assert_eq!(shows, (WAITS, false), "at {at}");
+        // The loop dates a wait by an entry that the record names and that reads its device (WAITS-SEEN).
+        let wait = stated(walk, &survey, third).unwrap();
+        let dated = (wait.named, wait.readiness == Some(Readiness::Detached));
+        assert_eq!(dated, (Some(true), false), "at {at}");
         assert_eq!(pinned(walk), [pair], "at {at}");
     }
     assert!(walk.served.iter().all(|&(at, _)| at < end - HOUR));
