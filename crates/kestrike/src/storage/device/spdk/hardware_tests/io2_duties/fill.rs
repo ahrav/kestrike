@@ -94,7 +94,7 @@ pub(super) struct Filled {
     pub(super) session: u64,
     pub(super) opening: Sampling,
     pub(super) closing: Sampling,
-    /// The gets of a loaded key that missed.
+    /// The gets of a loaded key that missed, of those that the samples file holds.
     pub(super) loaded: u64,
     /// The reading at which the span opened, directly behind the sample that read the log open.
     pub(super) opened_us: Option<u64>,
@@ -173,8 +173,10 @@ impl<'r> FillSpan<'r> {
         let population = self.filling.population;
         let mut take = |sample: Timed| {
             let missed = sample.op == Op::Get && sample.outcome == Outcome::Miss;
-            *loaded += u64::from(missed && sample.key < population);
-            samples.take(sample)
+            let counts = missed && sample.key < population;
+            samples.take(sample)?;
+            *loaded += u64::from(counts);
+            Ok(())
         };
         // A front whose rows have ended turns the client alone, which keeps its session.
         let ended = (self.front).step(&mut turn.client.borrow_mut(), clock, &mut take);

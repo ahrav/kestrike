@@ -500,6 +500,33 @@ fn a_fill_span_opens_behind_an_open_log_and_records_each_fill_of_it() {
     assert_eq!(span.withheld(), Some("share"));
 }
 
+/// A span whose samples file refuses a row at its bound counts no loaded key's miss that the file does not hold. Eight gets
+/// of loaded keys are due at once and all miss, and the file has room for a few of their rows. The refusal cuts the span,
+/// and `RECORD` states as many such misses as the file has rows of them.
+#[test]
+fn a_loaded_key_s_miss_that_the_samples_file_refuses_is_not_counted() {
+    let (sized, rows) = (mixed(80), gets(0..8, 0, 4));
+    let play = Play {
+        sized: &sized,
+        loads: 0,
+        population: 8,
+        rows: &rows,
+        slots: 1_024,
+        pace_ns: None,
+        samples: 600,
+    };
+    let left = played(&play, &mut |_, _, span| span());
+    let cut = left.span.span.cut.as_ref().unwrap();
+    assert_eq!(cut.what, "samples: the file would pass 600 bytes");
+    let text = left.samples.text();
+    let held = text.lines().filter(|line| line.ends_with("\"miss\"]"));
+    let held = held.count() as u64;
+    assert!((1..8).contains(&held), "{text}");
+    assert_eq!(left.span.loaded, held, "{text}");
+    let stated = left.span.json("io2", None, None);
+    assert_eq!(stated["loaded_missed"], held);
+}
+
 /// A sample that finds the capture mutex held at its turn and at 1,024 later ones is left unread, and the span is held back
 /// by the gate: at the opening the span sends no request, and at the close its fills stand acknowledged. A span that never
 /// opened states no share, no owner's report ahead of an opening and no movement of the log, though the hit span ahead of
