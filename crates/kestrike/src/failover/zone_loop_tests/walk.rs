@@ -139,6 +139,10 @@ struct Walk {
     refused: Option<(Host, u64)>,
     fell: Vec<Option<u64>>,
     nominated: Vec<(u64, Host, bool)>,
+    /// Each nomination that an agent sends, whatever it names: the time, the agent's host and the target it names.
+    sent: Vec<(u64, Host, Target)>,
+    /// The turn at which the agents first read each record of another owner or attempt.
+    synced: Vec<(u64, Target)>,
     /// Each heartbeat of the owner to the standby its record names: the time it left, and its health bit.
     beats: Vec<(u64, bool)>,
     named: Vec<Host>,
@@ -198,6 +202,8 @@ impl Walk {
             refused: None,
             fell: vec![None; HOSTS as usize],
             nominated: Vec::new(),
+            sent: Vec::new(),
+            synced: Vec::new(),
             beats: Vec::new(),
             named: Vec::new(),
             moves: Vec::new(),
@@ -273,6 +279,10 @@ impl Walk {
         let now = self.now;
         let statuses = self.published();
         let records = [self.cell.shard(1)];
+        let target = Target::of(&records[0]);
+        if self.synced.last().is_none_or(|&(_, read)| read != target) {
+            self.synced.push((now, target));
+        }
         let mut next = vec![Mail::default(); HOSTS as usize];
         let mut nominations: Vec<(Host, VolumeId, Revalidated, bool)> = Vec::new();
         for (at, agent) in self.agents.iter_mut().enumerate() {
@@ -321,6 +331,7 @@ impl Walk {
             }
             for (to, message) in out.messages {
                 if let Inbound::Nominate(witness) = message {
+                    self.sent.push((now, own, witness.target));
                     nominations.push((own, to, witness, heard));
                 }
             }
@@ -748,9 +759,11 @@ const HELD: u64 = 600 * S;
 /// reading of the hold the case reads that nothing else keeps `third` out: the warm-up is over, every report advanced
 /// on this tick, the census and the host have room, and the host is listed active and reads live and healthy.
 ///
-/// Phase two: a new loop holds no count of the moves and names `third`. The agent of the first owner lives on and
-/// holds the mark of its takeover, so its heartbeats read healthy (HOST-HEALTH in `host::agent`) and `third` sends no
-/// nomination up to the hour's end. With that mark unread, `third` nominates inside one tick of the loop.
+/// Phase two: a new loop holds no count of the moves and names `third`. The agent of the first owner lives on, and it
+/// first read the record of its takeover one attempt above the nomination that it sent, so it marked that takeover
+/// (`took_over` in `host::agent`). Its heartbeats therefore read healthy (HOST-HEALTH) and `third` sends no nomination,
+/// to whatever volume, shard or target, up to the hour's end. With that mark unread, `third` nominates inside one tick
+/// of the loop.
 ///
 /// `second` takes no place as a standby: the fence ended its attach, and no owner serves behind the transfer, so no
 /// owner's Report shows its key absent and its pair stays recorded (ENDED-NEVER-RETIRES). At equal rank the loop takes
@@ -789,6 +802,14 @@ fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_na
     }
     let road: Vec<(Host, Host)> = walk.moves.iter().map(|one| (one.from, one.to)).collect();
     assert_eq!(road, [(first, second), (second, first)]);
+    let &(_, by, target) = walk.sent.last().unwrap();
+    let read = Target {
+        owner: first,
+        attempts: target.attempts + 1,
+        ..target
+    };
+    let synced = (walk.moves[1].at + TURN, read);
+    assert_eq!((by, walk.synced.last()), (first, Some(&synced)));
     walk.cell.list(other, DirectoryState::Active);
     let pinned = |walk: &Walk| -> Vec<Host> {
         let held = walk.cell.volume(1);
@@ -854,15 +875,16 @@ fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_na
     }
     let waited_us = walk.now - named_us;
     assert!(waited_us > TICK, "waited {waited_us}");
-    let by_third = |walk: &Walk| {
-        let sent = walk.nominated.iter().filter(|&&(_, by, _)| by == third);
+    let sends = |walk: &Walk| {
+        let sent = walk.sent.iter().filter(|&&(_, by, _)| by == third);
         sent.count()
     };
-    assert_eq!(by_third(&walk), 0);
+    assert_eq!(sends(&walk), 0);
     let beats = walk.beats.iter().filter(|&&(at, _)| at >= named_us);
     let healthy: Vec<bool> = beats.map(|&(_, healthy)| healthy).collect();
     assert_eq!(healthy, vec![true; (waited_us / WINDOW) as usize]);
 
     planted("unmarked", || walk.tick());
-    assert_ne!(by_third(&walk), 0, "with the takeover's mark unread");
+    let mut nominated = walk.nominated.iter().map(|&(_, by, _)| by);
+    assert!(nominated.any(|by| by == third), "with the mark unread");
 }
