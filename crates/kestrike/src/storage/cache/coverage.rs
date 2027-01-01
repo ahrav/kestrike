@@ -92,19 +92,18 @@
 //! - FENCE-TURN: a pass of [`Fencing::fenced`] chooses its pages from a place of an order on, going round it:
 //!   the unfenced pages in page order, or under the reading of every unfenced page (PLACEMENT) the pages the pass
 //!   read, those of format 1 ahead of the others. The place is the first page until a pass stalls: it left pages
-//!   out of its choice, fenced none of the pages it chose and left the page limit as it was. The next pass would
+//!   out of its choice, fenced none of the pages it chose and left the page limit as it was. The next pass could
 //!   choose the same pages, so its choice begins behind the last page the stalled pass chose in the order,
 //!   whatever kept the pages unfenced and whichever pages that pass reads. The place returns to the first page
 //!   where the reading of every unfenced page begins or ends, since the order changes there, and behind a pass
-//!   under that reading that fenced a page, so that a page of format 1 that a stalled pass left behind is offered
-//!   first again; where such a page is still throttled, each gain costs a pass more that offers it. Behind every
-//!   other pass the place stands, a pass that changed the page limit among them: while the limit changes in every
-//!   pass, each choice begins where the last did. A page's turn comes only while the fence starts passes: a page
-//!   that lies more passes behind the place than [`FENCE_SPAN_US`] holds with no page gained is not offered again
-//!   in that start, and a start can end unresolved that ended fenced while every pass offered the lowest pages.
-//!   The place names a page and keeps nothing the page held: each write stays conditioned on the version its own
-//!   pass read, and under the reading of every unfenced page the reads, each page's check and the hold of
-//!   PLACEMENT stand ahead of the choice.
+//!   under that reading that fenced a page, so that the pages of format 1 that the next pass reads come first
+//!   again. Behind every other pass the place stands, a pass that changed the page limit among them: while the
+//!   limit changes in every pass, each choice begins where the last did. A page's turn comes only while the fence
+//!   starts passes: a page that lies more passes behind the place than [`FENCE_SPAN_US`] holds with no page
+//!   gained is not offered again in that start, and a start can end unresolved that ended fenced while every pass
+//!   offered the lowest pages. The place names a page and keeps nothing the page held: each write stays
+//!   conditioned on the version its own pass read, and under the reading of every unfenced page the reads, each
+//!   page's check and the hold of PLACEMENT stand ahead of the choice.
 
 use std::fmt;
 use std::hash::{BuildHasher, RandomState};
@@ -2383,7 +2382,7 @@ impl Fencing {
         // unfenced pages in page order, and under `whole` the pages the pass read, those of format 1 ahead of the
         // others and each group in page order. A pass's choice begins behind `turn` and goes round the order, from
         // the first page while there is none. A pass stalls where it left pages out of its choice, fenced none
-        // and left the page limit as it was: the next pass would choose the same pages, so it begins behind them.
+        // and left the page limit as it was: the next pass could choose the same pages, so it begins behind them.
         // A pass that changed the limit moves no place, since the next pass chooses by another limit.
         let mut turn: Option<Place> = None;
         // A write of this start was throttled or failed its condition.
@@ -2432,8 +2431,8 @@ impl Fencing {
             let rose = passed.prefixed && !whole;
             whole = passed.prefixed || (whole && !passed.every);
             // The order changes with `whole`, so a place in the one names no page of the other. Behind a gain
-            // under `whole` the choice begins at the first page again: the pages of format 1 that a stalled pass
-            // left behind are offered first, since each of them holds every pass to the whole read.
+            // under `whole` the choice begins at the first page again, so that the pages of format 1 the next
+            // pass reads come first: each of them holds every pass to the whole read.
             if whole != began || (began && fencing.fenced > before) {
                 turn = None;
             }

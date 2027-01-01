@@ -10,7 +10,7 @@
 
 use std::num::NonZeroU16;
 
-use super::super::super::store::sim::{Arm, Counting, MemLog, Requests, Shared};
+use super::super::super::store::sim::{Arm, Counting, MemLog, Recorder, Request, Requests, Shared};
 use super::super::super::store::{Client, Item, Key, Outcome, Store, Unavailable, Write};
 use super::super::super::store_tests::{record, shard, stored_page};
 use super::{Entry, FenceRefused, Fencing, Interval, Progress, Withdraw, encode_entries};
@@ -496,18 +496,20 @@ fn a_pass_at_a_narrow_width_is_held_by_a_format_1_page_it_would_not_write() {
 /// A pass that its width cuts takes its pages round the order from behind the place. The shard holds five empty
 /// pages, pages 1 and 3 in format 1, and the pass reads all five at a width of two. The order is pages 1 and 3 and
 /// then pages 0, 2 and 4; behind page 2 the round goes page 4, page 1, page 3, page 0, page 2. So the pass writes
-/// page 4 and, round the end of the order, page 1, and sends them in page order; pages 0, 2 and 3 stand as planted,
-/// and page 3, of format 1 and unwritten, keeps the passes to the whole read. A choice that ended at the end of
-/// the order would write page 4 alone; one that began at the first page would write pages 1 and 3, and one that
-/// took the pages behind the place in page order would write pages 3 and 4.
+/// page 4 and, round the end of the order, page 1, and sends them in page order, behind its five reads; pages 0, 2
+/// and 3 stand as planted, and page 3, of format 1 and unwritten, keeps the passes to the whole read. A choice
+/// that ended at the end of the order would write page 4 alone; one that began at the first page would write
+/// pages 1 and 3, one that took the pages behind the place in page order would write pages 3 and 4, and one that
+/// sent its pages in the order of the round would send page 4 ahead of page 1.
 #[test]
 fn a_cut_pass_behind_a_place_takes_its_width_round_the_end_of_the_order() {
     let formats = [2, 1, 2, 1, 2];
     let pages = formats.map(|format| stored(format, earlier().get(), false, &[]));
     let (store, record) = planted(&pages);
-    let (mut client, requests) = counted(&store);
+    let recorder = Recorder::new(&store);
+    let mut client = Client::open(recorder.clone(), MemLog::default()).unwrap();
     let mut fencing = Fencing::new(&record, &later(), INTERVALS).unwrap();
-    let opened = requests.seen();
+    recorder.take();
     let passed = fencing
         .fence_pages(&mut client, &[0, 1, 2, 3, 4], 2, Some((true, 2)))
         .unwrap();
@@ -517,7 +519,14 @@ fn a_cut_pass_behind_a_place_takes_its_width_round_the_end_of_the_order() {
     );
     assert!(passed.prefixed && passed.every && !passed.held_back);
     assert_eq!(passed.ended, Some((false, 1)), "the round's last choice");
-    assert_eq!(requests.seen(), (opened.0 + 5, opened.1 + 2));
+    let sent = recorder.take().into_iter().map(|request| match request {
+        Request::Read(Key::Page(_, page)) => (false, page),
+        Request::Write(Key::Page(_, page), _) => (true, page),
+        other => panic!("a fence pass asks pages alone: {other:?}"),
+    });
+    let reads = (0..5).map(|page| (false, page));
+    let asked: Vec<(bool, u16)> = reads.chain([(true, 1), (true, 4)]).collect();
+    assert_eq!(sent.collect::<Vec<_>>(), asked);
     let fenced = stored(2, later().get(), false, &[]);
     for at in [1, 4] {
         assert_eq!(held(&store, at), (fenced.clone(), 2), "page {at}");
