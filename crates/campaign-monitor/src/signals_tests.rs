@@ -1001,8 +1001,10 @@ fn every_finding_kind_the_supervisor_writes_is_a_failure_group_until_it_is_resol
 
 /// Three queues that `dispatch` leaves as they are: free space under the need
 /// of one start, one unresolved failure pin at `backlog` 1, and the job of a
-/// stopped calibration. Rejects the bare advice to start `dispatch`, which
-/// each of the three meets with a start that runs no job.
+/// stopped calibration. Rejects advice that opens with the start of
+/// `dispatch`, which each of the three meets with a start that runs no job,
+/// a member of the report under the limit of another, and advice that turns on
+/// who reads the lock.
 #[test]
 fn a_queue_that_dispatch_cannot_start_names_what_stops_it() {
     let queued = |campaign: &str| {
@@ -1033,17 +1035,32 @@ fn a_queue_that_dispatch_cannot_start_names_what_stops_it() {
             json!({"config": config(small, 100), "jobs": [queued("calibration")]}),
         ),
     ] {
-        for holders in [
+        let advice = [
             json!([]),
             json!([{"command": "report", "mode": "shared", "pid": 7}]),
-        ] {
+        ]
+        .map(|holders| {
             let mut fields = fields.clone();
             fields["lock"] = json!({"holders": holders});
             let signals = detect(&snapshot(fields), &[]);
             let detail = &of(&signals, "idle-queue")[0].detail;
-            if !detail.contains(stop) {
-                missed.push(format!("{stop}: {detail}"));
-            }
+            let (_, advice) = detail.split_once(". ").unwrap();
+            advice.to_owned()
+        });
+        assert_eq!(advice[0], advice[1]);
+        let places = [
+            "read its report",
+            "`paused` names a limit such as `disk`",
+            "`refusals` one such as `backlog`",
+            "`unfit` a job too large to start",
+            "lear that hold or turn that limit",
+            "then start `campaign dispatch` for jobs that have not started",
+            "`campaign calibrate` for those of a calibration",
+        ]
+        .map(|step| advice[0].find(step));
+        let in_order = places.iter().all(Option::is_some) && places.is_sorted();
+        if !in_order || !advice[0].contains(stop) {
+            missed.push(format!("{stop}: {places:?}: {}", advice[0]));
         }
     }
     assert!(missed.is_empty(), "{}", missed.join("\n"));
