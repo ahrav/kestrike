@@ -5238,6 +5238,76 @@ fn a_warm_tenures_view_of_the_name_of_its_unsent_publish_stops_the_open() {
     });
 }
 
+/// A View reconciles with an unsettled Publish by the whole name that Publish submitted. A warm tenure's Publish
+/// commits with its reply lost, and the record the next View shows names a higher capture in the submitted slot,
+/// written by another writer. The open stops on that View and no settling Confirm commits over that pointer; a
+/// reconciliation that compared the slot alone would confirm it.
+#[test]
+fn a_warm_tenures_view_of_a_higher_capture_in_the_slot_of_its_unsettled_publish_stops_the_open() {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let unanswered = Unanswered::over(&stage.store, Arm::Timeout { commit: true });
+        let armed = Rc::clone(&unanswered.armed);
+        let mut duties = capturing_on(&stage, unanswered, MemLog::default());
+        let store = stage.store.clone();
+        let commits = || store.0.borrow().commit_count(&Key::Shard(shard()));
+        let (mut warm, mut submitted, mut planted) = (None, None, None);
+        let mut refusal = None;
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                warm.get_or_insert(owner.warm_layout().is_some());
+                let exit = duties.turn(owner, now);
+                let capture = duties.capture.as_ref().unwrap();
+                refusal = refusal.or(capture.refusal);
+                if submitted.is_none()
+                    && let Pass::Proving { staged, .. } = &capture.pass
+                {
+                    submitted = Some(staged.named());
+                    armed.set(true);
+                }
+                // The lane ran the Publish, which committed with its reply lost; the duties adopt it next turn.
+                let ran = matches!(capture.pass, Pass::Publishing { .. }) && !armed.get();
+                if planted.is_none() && ran {
+                    let named = submitted.expect("the Publish follows its proof");
+                    assert_eq!(
+                        shard_record(&store).checkpoint,
+                        Some(named),
+                        "premise: the Publish committed"
+                    );
+                    replaced_record(&store, |record| {
+                        record.checkpoint = Some(NamedCheckpoint {
+                            capture: named.capture + 1,
+                            ..named
+                        });
+                    });
+                    planted = Some((now, commits()));
+                }
+                ended.set(planted.is_some_and(|(at, _)| now >= at + 6 * VIEW_US));
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert_eq!(warm, Some(true), "premise: the tenure loaded warm");
+        assert_eq!(
+            refusal,
+            Some(WriteRefused::Store(StoreError::Unknown)),
+            "premise: the Publish's reply was lost"
+        );
+        let (_, planted) = planted.expect("premise: the Publish ran");
+        assert_eq!(
+            (duties.open, commits()),
+            (Open::Stopped, planted),
+            "the View of another capture in the unsettled Publish's slot stops the open, and no settling Confirm \
+             commits over it"
+        );
+    });
+}
+
 /// LOAD-BEFORE-CHAIN compares the whole name of the record's checkpoint. A cold tenure's first Publish is
 /// acknowledged and the Open behind it ends on a store error, so the open returns to its View with no Publish
 /// unsettled. The record that View shows names a higher capture in the slot of the tenure's own checkpoint, at a
