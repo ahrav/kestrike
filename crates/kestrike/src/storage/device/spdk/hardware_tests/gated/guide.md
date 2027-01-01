@@ -2102,12 +2102,21 @@ What a verdict of `check` rests on, beside the rules above:
   not excluded. At a point of the crash exercise's kill the point's own rules still withhold a result ahead
   of a counted miss.
 - **Failures that stand beside what does not read.** A reuse record that names a hit with other bytes
-  and a miss is judged by its hit first, on its own list where the ledger has left its name. A hit with
+  and a miss is judged by its hit first, by the bytes of the ledger that the standing check holds, also
+  where the ledger has left its name. A hit with
   other bytes that the judged start's own record names fails the cycle with `check:1` also where the listing
   of the reuse records does not read, with the listing's refusal under `refused`. Behind `late`, a check
   whose scan ended ahead of its report fails the cycle with `check:missed-fill` where a reuse record of the
   cycle carries a miss that fails at the recovery that read it, as it fails the cycle on a hit with other
   bytes, and its report states the count under `missed_carried`.
+- **Which keys a pass could read.** A reuse record is held to the filled keys of the ledger's rows ahead
+  of its first count, the first member of its `pass`: those alone its pass could read. One rule holds them
+  at the record's admission and at the charge of its misses, behind an interrupted start and behind none.
+  So a record that names a key over a first count of 0 is refused, a miss of a key that a later round
+  invalidated is admitted and charged as the pass read it, and a hit of a key whose last row ahead of the
+  pass is an invalidation is no read. A record that those rows refuse names evidence that is not read. The
+  keys are read from the bytes of the ledger that the standing check holds, so a ledger that has left its
+  name changes nothing of them.
 - **One `reuse` for each start.** At its head, ahead of the ledger's opening, `reuse` exits 2 and changes
   no entry where `cell-reuse-attempt.<ordinal>` or `cell-reuse.<ordinal>` of the last start stands. A
   reuse record that stands ends the attempt in the reservation's words, whatever it names, a hit with other

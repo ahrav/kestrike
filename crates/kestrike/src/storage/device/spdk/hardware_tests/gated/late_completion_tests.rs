@@ -2825,7 +2825,9 @@ fn raised(record: &Reused, by: u64) -> Reused {
 }
 
 /// The record of a cycle's last `reuse`, behind start 2: the pass read `keys` in their order, each an exact hit
-/// with one refill behind it, of which the owner left those of the keys `unacked` with no acknowledgment.
+/// with one refill behind it, of which the owner left those of the keys `unacked` with no acknowledgment. It
+/// began behind the four rows of [`owed_rows`], and a case whose ledger holds more rows ahead of the pass
+/// states that count itself.
 fn reuse_record(keys: std::ops::Range<u64>, unacked: &[u64]) -> Reused {
     let keys: Vec<u64> = keys.collect();
     assert!(
@@ -2835,7 +2837,7 @@ fn reuse_record(keys: std::ops::Range<u64>, unacked: &[u64]) -> Reused {
     let exact = keys.len() as u64;
     let record = json!({
         "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2, "earlier": 1,
-        "read": exact, "keys": keys, "exact": exact, "other": [], "missed": [], "ranges": 0, "covered": 0, "pass": [0, u64::MAX],
+        "read": exact, "keys": keys, "exact": exact, "other": [], "missed": [], "ranges": 0, "covered": 0, "pass": [4, u64::MAX],
         "unacked": unacked, "acked": exact - unacked.len() as u64,
     });
     serde_json::from_value(record).unwrap()
@@ -3993,6 +3995,8 @@ fn a_late_reuse_record_holds_its_refills_to_its_exact_hits_and_one_fewer_only_wh
     let mut missing = equal.clone();
     missing.keys.insert(1, 4);
     (missing.missed, missing.read) = (vec![4], 4);
+    // The pass began behind the five fills of the interrupted session.
+    missing.pass[0] = 5;
     let unowed = |refilled: &[u64]| {
         let mut ledger = refilled_rows(0, refilled);
         let fill = |session: u64| super::super::cell::ledger::Line {
@@ -4080,7 +4084,9 @@ fn behind_late_a_credited_key_that_the_standing_check_missed_fails_the_cycle_and
     // so the record credits that key and names each other one in `unacked`.
     let crediting = |key: u64| {
         let unacked: Vec<u64> = (0..5).filter(|other| *other != key).collect();
-        let record = reuse_record(0..5, &unacked);
+        let mut record = reuse_record(0..5, &unacked);
+        // The pass began behind the five fills of the interrupted session.
+        record.pass[0] = 5;
         assert_eq!((record.exact, record.acked), (5, Some(1)));
         record
     };

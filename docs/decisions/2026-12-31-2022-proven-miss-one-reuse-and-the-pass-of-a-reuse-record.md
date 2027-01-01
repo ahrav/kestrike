@@ -37,8 +37,9 @@ of the judged start, that does not read is a refusal beside a miss that
 the rules count, and ends no history ahead of that count. A check
 behind `late` whose scan did not finish keeps a miss that a reuse
 record carries, as it keeps a hit with other bytes. A record that names
-a hit with other bytes and a miss is judged by its hit first, on its
-own list where the ledger has left its name. A hit that the rules find
+a hit with other bytes and a miss is judged by its hit first, by the
+bytes of the ledger that the standing check holds, also where the
+ledger has left its name. A hit that the rules find
 in the judged start's own record stands beside a listing of the reuse
 records that does not read. Reason: each of these failures is read from
 records that read, and needs none of what did not.
@@ -86,6 +87,18 @@ inside the span. A record without the member gives no result, with
 words that name the member. Reason: such a record does not say which
 rows are its pass's, and the check and the commands are one executable,
 so no run of this form meets one.
+
+The first count also bounds the keys of the record: it is held to the
+filled keys of the ledger's rows ahead of that count, at its admission
+and at the charge of its misses, behind an interrupted start and behind
+none, and by the bytes of the ledger that the standing check holds,
+whatever stands under the ledger's name. Reason: a record was admitted
+by every row up to its start's session and its misses were charged by
+the rows ahead of its pass. So a record whose first count was 0 was
+admitted with its keys and charged nothing, a miss of a key that a
+later round invalidated was refused on a sound cache, and where the
+ledger had left its name a hit of an invalidated key failed a sound
+cycle.
 
 **Two rows of the same read.** A miss that the first tenure's own
 `reuse` names is counted, where no start below that tenure was
