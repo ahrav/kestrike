@@ -28128,7 +28128,7 @@
         "oracle::drop_tests::the_only_restore_of_a_warm_tenure_that_spans_its_hit_holds_the_member_before_the_hit",
         "oracle::drop_tests::a_pending_publication_whose_deadline_has_passed_at_second_0_leaves_the_captured_entry_retained",
         "oracle::drop_tests::a_cover_that_an_expiry_end_of_another_label_orders_ahead_of_the_hit_leaves_it_unexplained",
-        "oracle::drop_tests::an_expiry_end_whose_only_sample_follows_the_restore_ends_the_hold_of_that_restore",
+        "oracle::drop_tests::a_restore_over_an_attempt_of_its_own_tenure_is_refused_wherever_the_open_end_reads_its_second",
         "oracle::drop_tests::a_capture_carried_by_one_retry_and_a_removal_supplied_by_another_are_not_credited_together",
         "oracle::drop_tests::a_retry_whose_deadline_has_passed_at_second_0_holds_no_member_at_the_capture",
         "oracle::drop_tests::the_expiry_end_rules_agree_with_the_key_search_of_the_retry_alone",

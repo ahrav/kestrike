@@ -258,12 +258,12 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 6_229,
+        histories: 6_616,
         wrong_passes: 0,
         wrong_failures: 0,
         other_rule: 0,
         other_row: 0,
-        other_key_rule: 212,
+        other_key_rule: 225,
         orders_part: 0,
         orders_differ: 0,
     };
@@ -694,6 +694,28 @@ const NAMED: &[Named] = &[
     ("A1? 0<A 1<A T<0 D0 T<1 A2? rA hA", PASS, 0),
     // A tenure that dropped its cut beside an invalidation of unknown outcome.
     ("A1 0<A x1? T<0 D0", PASS, 0),
+    // What ends a hold, in frames where the tenure restores nothing that landed in it. An
+    // early end by expiry stands behind a cover that may have landed, and a restore in the
+    // next tenure shows that it did not.
+    ("A1<3 0<A (1x1? nxA T<0 )1", PASS, 0),
+    ("A1<3 0<A (1x1? nxA T<0 rA )1", COVERED_RESTORE, 6),
+    // It stands as well behind an eviction, which it then reports.
+    ("A1? 0<A T<0 D0 T A2?<3 hA@1 eA nxA", PASS, 0),
+    ("A1? 0<A T<0 D0 T A2?<3 hA@1 nxA", REVIVED, 7),
+    // A cover of the attempt that the later capture needs, and of the other one.
+    ("A1? 0<A T<0 D0 T A2? 1<A T<1 x2 rA hA", REVIVED, 11),
+    ("A1? 0<A T<0 D0 T A2? 1<A T<1 x1 rA hA", PASS, 0),
+    // A removal that is open across a restore takes what that restore gave, unless an
+    // earlier restore supplies it. Two removals take two.
+    ("A1? 0<A 1<A T<0 D0 T<1 (1dA rA )1 2<A T<2 rA hA", REVIVED, 13),
+    ("A1? 0<A 1<A T<0 D0 T<1 rA (1dA rA )1 2<A T<2 rA hA", PASS, 0),
+    ("A1? 0<A 1<A T<0 D0 T<1 rA dA (1dA rA )1 2<A T<2 rA hA", REVIVED, 15),
+    // An eviction waits for the key's current fill, so it stands behind the restore.
+    ("A1? 0<A 1<A T<0 D0 T<1 rA fB (1eA rA pB3 )1 2<A T<2 rA hA", REVIVED, 16),
+    ("A1? 0<A 1<A T<0 D0 T<1 rA (1eA rA B3 )1 2<A T<2 rA hA", PASS, 0),
+    // An invalidation of no named version, above the tenure that the label landed in.
+    ("A1? 0<A T<0 D0 T A2? 1<A T<1 rA T<1 rA hA", PASS, 0),
+    ("A1? 0<A T<0 D0 T A2? 1<A T<1 rA x* T<1 rA hA", COVERED_RESTORE, 12),
     // A refused load with damage on the unit that it names, recorded behind the capture and
     // ahead of the refusal, while the tenure made no use of the cut.
     ("A1 0<A J T<0 L0", PASS, 0),
@@ -877,11 +899,11 @@ fn the_account_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Accounts {
-        histories: 1_933,
+        histories: 2_061,
         parted: 0,
-        bound: 503,
+        bound: 519,
         bound_parted: 0,
-        told: 4_865,
+        told: 5_221,
         told_parted: 0,
     };
     assert_eq!(accounts, registered);
