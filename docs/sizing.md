@@ -78,8 +78,8 @@ of 1,100 blocks 24,200, above the share on a rotating disk
 PUT takes a free slot while the slot of
 the object it evicts waits for the journal's block. On `nvme` the mark is higher
 while small fills come faster than the kind's rate
-([What small fills ask of a local drive](#on-a-local-nvme-device)). An owner's
-start with objects of 1,000 bytes on 64 GiB rests:
+([What small fills ask of a local drive](#on-a-local-nvme-device)). The start of
+an owner over its mapped volume of 64 GiB, with objects of 1,000 bytes, rests:
 
 | `keys_max` | `ebs`, no stated rate | `ebs`, 4,000,000,000 stated bytes a second | `nvme` | `hdd` |
 | --- | --- | --- | --- | --- |
@@ -177,8 +177,10 @@ rate without the other and exits 2.
 The table gives, for a volume size, the largest `keys_max` that the plan
 admits and, at that count, the most objects that rest for four values of
 `object_bytes`. One key more is refused at the engine budget. The counts
-are those of an owner on the device kind `ebs` with no stated rate, which
-holds 4 puts in all. Each row is of a new volume, whose delta region follows
+are those of a plan that maps no device, as `kestrike-inspect plan` makes it
+for a new volume of the kind `ebs` with no stated rate, which holds 4 puts in
+all. Count no owners by them: an owner's start rests fewer objects, as the list
+behind the table states. Each row is of a new volume, whose delta region follows
 its keys: at these counts a volume of 16 GiB to 256 GiB lays out 65,539 delta
 blocks, and one of 4 GiB or of 1 TiB 16,387.
 
@@ -377,7 +379,13 @@ what is read again and again stays below nine tenths of its objects.
   or the volume's stated bytes. At 1,831,821 keys on 16 GiB with objects of
   1,000 bytes 1,820,803 rest on `ebs` with no stated rate, 1,812,705 on
   `nvme` and 1,820,773 on `hdd`, where the table's plan rests 1,829,223 at
-  those keys.
+  those keys. So count the owners of a workload by the start's plan. For a
+  volume of the kind `ebs` run `kestrike-inspect plan` twice, the second time
+  with `--layout 'units <n> slots <n> slot_units <n> entries <n>'` and the four
+  counts of the first run's line `layout`. Its line `rest` then gives the objects
+  that rest at an owner's start. The two plans of an `ebs` volume have one layout,
+  one sum of budgets, one arena and the same counts of requests, so the other
+  tables of this page hold for a start as well.
 - **A volume as large as a drive plans.** The warm load's guard holds one
   bit for each object slot and each unit of 4 KiB, and the start's
   allowance counts it in the recovery's input bytes and in the slot's
@@ -3827,7 +3835,8 @@ which an owner is dark across a restart.
 
 ## How many owners a rate of changes takes
 
-The first table counts the owners of a workload by its keys. A rate of
+A workload's keys count its owners: its objects over those that rest at one
+owner's start ([What one owner holds](#what-one-owner-holds)). A rate of
 changes adds no owner to that count by an owner's restarts: a tenure takes
 each delta block and each checkpoint slot again, so an owner ends no tenure
 under its own load ([How a tenure ends](#how-a-tenure-ends)). In simulation
@@ -3882,8 +3891,13 @@ second:
 **Two workloads,** of no measured service. A session store of 50,000,000
 objects of 2,048 bytes takes 5,000 changes a second, and a feature store
 of 400,000,000 objects of 200 bytes takes 2,000. By their keys they take
-28 and 219 owners on volumes of 16 GiB, where an owner rests `keys_max` less
-2,598 objects. Each row spreads the workload evenly over its owners. The two
+28 and 220 owners on volumes of 16 GiB of the kind `ebs` with no stated rate.
+The start of such an owner over its mapped volume rests `keys_max` less 11,018
+objects, 1,820,863 of them at the most keys, and with one owner fewer neither
+workload rests whole. An even share leaves each owner room for 35,148 objects
+more in the session store and for 2,681 in the feature store: take more owners
+where the keys spread less evenly. Each row spreads the workload evenly over its
+owners, and no row gives an owner more objects than that start rests. The two
 last columns give the time with no answer, in 100 of the time, where the
 device answers a read command in 1 ms and in 10 ms.
 
@@ -3894,7 +3908,7 @@ device answers a read command in 1 ms and in 10 ms.
 | 56 | 892,858 | 89.3 | 172.1 | 20.9 | 341 | 0.01 | 0.12 |
 | 70 | 714,286 | 71.4 | 215.1 | 16.7 | 273 | 0.01 | 0.08 |
 | 100 | 500,000 | 50.0 | 307.3 | 11.7 | 191 | 0.00 | 0.04 |
-| 219 | 1,826,485 | 9.1 | 1682.2 | 2.1 | 697 | 0.00 | 0.03 |
+| 220 | 1,818,182 | 9.1 | 1689.9 | 2.1 | 694 | 0.00 | 0.03 |
 | 300 | 1,333,334 | 6.7 | 2304.5 | 1.6 | 509 | 0.00 | 0.01 |
 | 438 | 913,243 | 4.6 | 3364.5 | 1.1 | 349 | 0.00 | 0.01 |
 
@@ -3904,7 +3918,7 @@ answers nothing for under 1 in 100 of the time on both workloads. The read
 commands are the checkpoint slot's, and the restarts an hour are those at 1 ms.
 Each row is over a region of 16,387 blocks. The owners of the two counts by
 keys hold more keys than the plan gives that region: over their own 65,539
-blocks their tenures last 361.3 s and 7,064 s, and their shares are a fourth
+blocks their tenures last 361.3 s and 7,096 s, and their shares are a fourth
 of the row's.
 
 **What the rule leaves out.**
@@ -3943,11 +3957,13 @@ of the row's.
 
 ## A worked example
 
-For 200,000,000 objects of 20,000 bytes: an owner on 64 GiB rests 1,815,073
-of them, so the workload takes 111 owners with every slot full and no room
-for skew. That is 111 volumes of 64 GiB and 222 processes with a standby for
-each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
-1 TiB rest 6,125,120 objects, under 4 percent of the workload.
+For 200,000,000 objects of 20,000 bytes: the start of an owner over its mapped
+`ebs` volume of 64 GiB with no stated rate rests 1,806,653 of them, so the
+workload takes 111 owners. An even share is 1,801,802 objects, so each owner has
+room for 4,851 more, under 3 in 1,000 of skew. That is 111 volumes of 64 GiB and
+222 processes with a standby for each shard, on 23 hosts or more at a
+`host_roles_max` of 10. The starts of 4 owners over volumes of 1 TiB rest
+6,091,440 objects, under 4 percent of the workload.
 
 - **Hosts.** 23 hosts leave 8 roles free. A shard's owner and its standby
   stand on hosts of two colors, so where the hosts have two colors each color
@@ -3961,9 +3977,9 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   Where the owners' files state 64,000 operations and 4,000,000,000 bytes a
   second, the 10 roles take about 44,856 MB of memory and 690 hugepages,
   and each owner a CPU more for the thread that checks its bodies
-  ([The delta region of a volume](#the-delta-region-of-a-volume)). Such an
-  owner rests 1,798,135 objects over its 262,147 delta blocks, so the workload
-  takes 112 of them. The
+  ([The delta region of a volume](#the-delta-region-of-a-volume)). The start of
+  such an owner over its mapped volume rests 1,798,135 objects over its 262,147
+  delta blocks, so the workload takes 112 of them. The
   coverage of 10 owners adds at most 7,633,631,200 bytes where each shard's
   pages stand at the create's ceiling.
 - **Volumes.** An `io2` volume is created with a provisioned IOPS count
@@ -3983,7 +3999,7 @@ each shard, on 23 hosts or more at a `host_roles_max` of 10. 4 volumes of
   one tenure. Where each tenure takes each block once, as behind a write of
   its metadata area that ended without a success the device posted, and one
   client fills it behind the log's opening, an owner of
-  1,815,073 objects takes at least 28 tenures over its 65,539 delta blocks,
+  1,806,653 objects takes at least 28 tenures over its 65,539 delta blocks,
   and 29 where each rolls 1,024 blocks ahead of the last. On a full owner each PUT also brings an
   eviction. In simulation the two records shared a block
   where no read fell between the PUTs, so a tenure took one PUT for each

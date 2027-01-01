@@ -313,6 +313,18 @@ fn most_keys(volume: u64, object: u64) -> u64 {
     )
 }
 
+/// The most objects of `object` bytes that rest at the start of an owner over its mapped `ebs` volume, at the most keys
+/// that the plan of a new volume admits with no rate stated.
+fn ebs_start_rests(volume: u64, object: u64, rates: Option<(u64, u64)>) -> u64 {
+    let (volume_iops, volume_bytes_per_sec) = rates.unzip();
+    let config = Config {
+        volume_iops,
+        volume_bytes_per_sec,
+        ..configured(volume, most_keys(volume, object), object, None).expect("the values")
+    };
+    rest(&mapped_plan(&config, DeviceKind::Ebs).storage).expect("the plan's watermarks")
+}
+
 fn grouped(count: u64) -> String {
     let digits = count.to_string();
     let mut text = String::new();
@@ -440,6 +452,68 @@ fn step_nine_of_the_activation_runbook_states_the_sum_of_an_owner_whose_file_sta
         sum(None, nvme.as_ref())
     );
     assert!(step.contains(&sentence), "step 9 states: {sentence}");
+}
+
+/// An operator buys owners by these counts, so each rests its workload at the starts over the volumes that the page names,
+/// and one owner fewer does not. By hand, where the slots bind: the keys and the 64 slots above them, less the kind's
+/// share of them and the slots that removals hold for 172 ms. On `ebs` those are 1,024 and 10,058 slots, or 18,576 beside
+/// the small puts of a stated rate, and on `nvme` 4,096 and 15,084. A count by the plan of a volume that maps no device,
+/// which keeps 1,638 slots for removals, gives the feature store 219 owners.
+#[test]
+fn each_count_of_owners_that_the_sizing_page_gives_rests_its_workload_and_one_owner_fewer_does_not()
+{
+    let ebs = |keys: u64| keys + 64 - 1_024 - 10_058;
+    let nvme = |keys: u64| keys + 64 - 4_096 - 15_084;
+    let of = |gib: u64, keys: u64, object: u64, engine: Option<u64>| {
+        configured(gib * GIB, keys, object, engine).expect("the values")
+    };
+    let example = of(64, 1_817_671, 20_000, None);
+    let (volume_iops, volume_bytes_per_sec) = RATES.unzip();
+    let rated = Config {
+        volume_iops,
+        volume_bytes_per_sec,
+        ..example.clone()
+    };
+    let (session, feature) = (of(16, 1_831_881, 2_048, None), of(16, 1_831_881, 200, None));
+    let drive = of(16, 1_831_821, 1_000, None);
+    let larger = of(64, 10_004_096, 1_000, Some(1_557_237_088));
+    let of_rates = 1_817_671 + 64 - 1_024 - 18_576;
+    let (wanted, shared, local) = (200_000_000_u64, DeviceKind::Ebs, DeviceKind::Nvme);
+    let rows = [
+        (shared, session, 50_000_000, 28_u64, ebs(1_831_881)),
+        (shared, feature, 400_000_000, 220, ebs(1_831_881)),
+        (shared, example, wanted, 111, ebs(1_817_671)),
+        (shared, rated, wanted, 112, of_rates),
+        (local, drive, wanted, 111, nvme(1_831_821)),
+        (local, larger, wanted, 21, nvme(10_004_096) + 7_016),
+    ];
+    for (kind, config, objects, owners, by_hand) in rows {
+        let keys = config.keys_max;
+        let start = mapped_plan(&config, kind);
+        let rests = rest(&start.storage).expect("the plan's watermarks");
+        assert_eq!(rests, by_hand, "{kind:?} {keys}");
+        assert!(
+            owners * rests >= objects && (owners - 1) * rests < objects,
+            "{owners} owners of {keys} keys rest {rests} each of {objects}"
+        );
+        if kind == DeviceKind::Ebs {
+            let figures = |plan: &Plan| {
+                let arena = plan.dataplane().arena.validate();
+                let arena = arena.expect("the arena validates").backing_len();
+                (plan.layout(), plan.budgets(), arena, plan.shaped())
+            };
+            assert_eq!(
+                figures(&start),
+                figures(&new_plan(&config)),
+                "the page gives these figures of both plans"
+            );
+        }
+    }
+    let mut page = Page::read();
+    page.states(
+        "The two plans of an `ebs` volume have one layout, one sum of budgets, one arena and the same counts of \
+         requests, so the other tables of this page hold for a start as well.",
+    );
 }
 
 /// Of two colors each holds one role of every shard, so 111 shards take 111 places in the smaller color. By hand: 11
@@ -2410,8 +2484,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
     assert_eq!((hdd.0, hdd.1, hdd.2), ((32, 16), ebs.1, 6_050 + kept));
     let unmapped = shared.expect("the table's plan has watermarks");
     page.states(&format!(
-                "The counts are those of an owner on the device kind `ebs` with no stated rate, which holds {} puts \
-         in all.",
+        "The counts are those of a plan that maps no device, as `kestrike-inspect plan` makes it for a new volume of the \
+         kind `ebs` with no stated rate, which holds {} puts in all. Count no owners by them: an owner's start rests \
+         fewer objects, as the list behind the table states.",
         ebs.0.0
     ));
     let entry = crate::host::recover_reach_tests::mapped(DeviceKind::Nvme);
@@ -4551,12 +4626,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "so more of them rest, up to the slots the floor leaves. Each count is the rule's upper bound",
     );
 
-    let (wanted, owners) = (200_000_000_u64, 200_000_000_u64.div_ceil(example.rest));
+    let wanted = 200_000_000_u64;
+    let resting = ebs_start_rests(64 * GIB, 20_000, None);
+    let owners = wanted.div_ceil(resting);
+    let even = wanted.div_ceil(owners);
+    assert!((resting - even) * 1_000 < 3 * even);
     page.states(&format!(
-        "For {} objects of 20,000 bytes: an owner on 64 GiB rests {} of them, so the workload takes \
-         {owners} owners",
+        "For {} objects of 20,000 bytes: the start of an owner over its mapped `ebs` volume of 64 GiB with no stated \
+         rate rests {} of them, so the workload takes {owners} owners. An even share is {} objects, so each owner has \
+         room for {} more, under 3 in 1,000 of skew.",
         grouped(wanted),
-        grouped(example.rest)
+        grouped(resting),
+        grouped(even),
+        grouped(resting - even)
     ));
     let roles = 2 * owners;
     let hosts = roles.div_ceil(u64::from(HOST_ROLES_MAX));
@@ -4584,11 +4666,13 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let rated = Sizing::of(64 * GIB, example_keys, 20_000, ENGINE_BYTES, RATES);
     let rated = rated.expect("the rated sizing plans");
+    let rated_rests = ebs_start_rests(64 * GIB, 20_000, RATES);
     page.states(&format!(
-        "Such an owner rests {} objects over its {} delta blocks, so the workload takes {} of them.",
-        grouped(rated.rest),
+        "The start of such an owner over its mapped volume rests {} objects over its {} delta blocks, so the workload \
+         takes {} of them.",
+        grouped(rated_rests),
         grouped(rated.delta_blocks),
-        wanted.div_ceil(rated.rest)
+        wanted.div_ceil(rated_rests)
     ));
     let rated_config = Config {
         volume_iops: RATES.map(|(operations, _)| operations),
@@ -4639,17 +4723,15 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "an owner of {} objects takes at least {} tenures over its {} delta blocks, and {} where each rolls {} blocks \
          ahead of the last",
-        grouped(example.rest),
-        grouped(example.rest.div_ceil(example.delta_blocks)),
+        grouped(resting),
+        grouped(resting.div_ceil(example.delta_blocks)),
         grouped(example.delta_blocks),
-        grouped(example.rest.div_ceil(example.delta_blocks - margin)),
+        grouped(resting.div_ceil(example.delta_blocks - margin)),
         grouped(margin)
     ));
-    let four = 4 * new_volume(1024 * GIB, most_keys(1024 * GIB, 20_000), 20_000)
-        .unwrap()
-        .rest;
+    let four = 4 * ebs_start_rests(1024 * GIB, 20_000, None);
     page.states(&format!(
-        "4 volumes of 1 TiB rest {} objects, under {} percent of the workload.",
+        "The starts of 4 owners over volumes of 1 TiB rest {} objects, under {} percent of the workload.",
         grouped(four),
         four * 100 / wanted + 1
     ));
@@ -5347,17 +5429,22 @@ fn the_sizing_page_states_the_plan_s_figures() {
 
     let (session, feature) = ((50_000_000_u64, 5_000_u64), (400_000_000_u64, 2_000_u64));
     let small = most_keys(16 * GIB, 4096);
-    let rests = [2_048, 200].map(|object| new_volume(16 * GIB, small, object).unwrap().rest);
+    let rests = [2_048, 200].map(|object| ebs_start_rests(16 * GIB, object, None));
     let resting = rests[0];
+    // The share of 1,024 slots and the 10,058 that removals hold on `ebs`, less the 64 slots above the keys.
     assert_eq!(
         (rests, small - resting),
-        ([resting; 2], 2_598),
+        ([resting; 2], 1_024 + 10_058 - 64),
         "the keys bind for both object sizes, less the slots that stay free"
     );
     let by_keys = |(objects, _): (u64, u64)| objects.div_ceil(resting);
+    let spare = |workload: (u64, u64)| resting - workload.0.div_ceil(by_keys(workload));
     page.states(&format!(
         "A session store of {} objects of {} bytes takes {} changes a second, and a feature store of {} objects of \
-         200 bytes takes {}. By their keys they take {} and {} owners on volumes of 16 GiB, where an owner rests `keys_max` less {} objects.",
+         200 bytes takes {}. By their keys they take {} and {} owners on volumes of 16 GiB of the kind `ebs` with no \
+         stated rate. The start of such an owner over its mapped volume rests `keys_max` less {} objects, {} of them at \
+         the most keys, and with one owner fewer neither workload rests whole. An even share leaves each owner room for {} objects \
+         more in the session store and for {} in the feature store: take more owners where the keys spread less evenly.",
         grouped(session.0),
         grouped(2_048),
         grouped(session.1),
@@ -5365,7 +5452,10 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(feature.1),
         by_keys(session),
         by_keys(feature),
-        grouped(small - resting)
+        grouped(small - resting),
+        grouped(resting),
+        grouped(spare(session)),
+        grouped(spare(feature))
     ));
     let of_session = by_keys(session);
     let (hits, changes_in_ten_s) = (
