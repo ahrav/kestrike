@@ -414,8 +414,10 @@ fn judged<'b>(
     }
 }
 
-/// Judges each mark of `directory` as [`OwnerLock::admit_boot`] does, and changes no entry.
-pub(super) fn judged_marks<'b>(
+/// Judges each mark of `directory` as [`OwnerLock::admit_boot`] does, and changes no entry. It takes no lock
+/// and asks for none: [`OwnerLock::unmarked_boot`] judges the directory its lock holds, and the measurement
+/// cell's check of the stop mark judges the directory at the path it is handed.
+pub(crate) fn judged_marks<'b>(
     directory: &HeldDirectory,
     boot: Option<&'b str>,
 ) -> Result<Option<(File, &'b str)>, BootMarkRefusal> {

@@ -61,6 +61,11 @@ pub(crate) fn claimed(_: &Host, _: &Recorded) -> Result<(), Refused> {
     Ok(())
 }
 
+/// `unmarked_boot` stands where the head form asks an owner's admission for its judgment of the stop marks of a state directory. The start commit's crate holds no admission, so the start form turns no entry down, and its check of the stop mark is the read of the mark's own name alone.
+pub(crate) fn unmarked_boot(_: &Path, _: &str) -> Result<(), (bool, String)> {
+    Ok(())
+}
+
 pub(crate) const KIND: &str = "ebs";
 const KERNEL_DRIVER: &str = "nvme";
 const MANIFEST_BYTES: u64 = 1 << 20;
