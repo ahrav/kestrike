@@ -476,13 +476,12 @@ fn a_run_over_the_rig_ends_with_its_row_and_its_record_by_one_judge_run() {
         "{fills_us} of {load_us}"
     );
     // The checkpoint of 130 objects takes one unit and four of 41 entries, and a pace stands ahead of each but the first.
-    // What the answers showed of one capture is one pass and not two.
+    // The answers showed one capture for those four paces or longer. The case sets no upper end, which a helper or a
+    // lane that the host holds back would pass: the witness's own cases hold the figure to the longest of its captures,
+    // on a time line of theirs.
     let paced_us = 4 * PACE_NS / 1_000;
     let pass_us = length(pass, "SHOWN ", "capture_shown_us");
-    assert!(
-        (paced_us..2 * paced_us).contains(&pass_us),
-        "{pass_us} of {paced_us}"
-    );
+    assert!(pass_us >= paced_us, "{pass_us} of {paced_us}");
     let published: Value = serde_json::from_str(&stand.read(RECORD).unwrap()).unwrap();
     assert_eq!(published, record);
     let spanned = &record["duties"]["spans"][0];
@@ -495,6 +494,15 @@ fn a_run_over_the_rig_ends_with_its_row_and_its_record_by_one_judge_run() {
     assert_eq!(working["passes_planned"], plan.layout.slots);
     assert_eq!(working["last_named_capture"], used);
     assert_eq!(working.get("passes_used"), None);
+    // A span opens at the second of two namings, and a naming stands behind its close: the capture named last is the
+    // third or a later one behind the captures that the span's own reads count.
+    let adopted = spanned["flight"]["adopted"].as_u64().unwrap();
+    assert!(
+        u64::from(used) >= adopted + 3,
+        "capture {used} of {adopted}"
+    );
+    let paced = &working["capture_policy"]["paced_unit_us"];
+    assert_eq!(paced, &json!(PACE_NS / 1_000));
     assert_eq!(record["commit"], "0123456789".repeat(4));
     assert_eq!(record["shape"]["read_ops"], 16);
     // One run's name, kind, seed and workload stand in the samples' header and in `RECORD`.
