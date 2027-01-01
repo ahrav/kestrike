@@ -392,13 +392,16 @@ const REQUESTED: u64 = 20;
 #[cfg(target_os = "linux")]
 const OWN_END: u64 = REQUESTED * 3 / 2;
 
-/// The case's own cutoff for the writer's whole run: its start, the requested limit and the stop
-/// of its job, beside other cases. It rests on no limit of the writer's.
+/// The case's own cutoff for the writer's run: its start behind the spawn, the requested limit
+/// and the stop of its job, beside other cases. `bounded` holds the writer to it once the
+/// writer's spawn has returned, so the watch begins behind that spawn. It rests on no limit of
+/// the writer's.
 #[cfg(target_os = "linux")]
 const WITHIN: std::time::Duration = std::time::Duration::from_secs(180);
 
-/// The writer gives its job the limit it was asked for, whole and no longer, and the stop at
-/// that limit ends the job's process group.
+/// The writer gives its job the limit it was asked for, whole, and the stop at that limit ends
+/// the job's process group. On a timely host the case also tells the requested limit from twice
+/// that limit.
 ///
 /// The stand-in starts a descendant in the job's process group and becomes a sleeper that ends
 /// by itself [`OWN_END`] seconds behind its start. The descendant carries the case's token,
@@ -412,14 +415,15 @@ const WITHIN: std::time::Duration = std::time::Duration::from_secs(180);
 /// which the SIGKILL of the group's stop alone brings about.
 ///
 /// A writer that gives its job a shorter limit than it was asked for returns inside the
-/// requested seconds. A writer that waits longer than it was asked for, up to twice the limit,
-/// meets a leader that has ended by itself: it stops no group, whatever sentence it writes, and
-/// the descendant lives at the case's look.
+/// requested seconds. A writer that waits for twice the limit, or for any span past
+/// [`OWN_END`] seconds, meets a leader that has ended by itself: it stops no group, whatever
+/// sentence it writes, and the descendant lives at the case's look. A wait that overruns the
+/// limit by less than that is not told apart.
 ///
-/// The writer runs under `bounded` with the case's cutoff [`WITHIN`], so a writer that never
-/// returns fails the case there, ahead of any look at the descendant. The job leads a process
-/// group of its own, which that cutoff's signal does not reach: its leader ends by itself, and
-/// the drop of the gate's writer and of the pin end the descendant.
+/// The writer runs under `bounded` with the case's cutoff [`WITHIN`], so a writer that has
+/// started and never returns fails the case there, ahead of any look at the descendant. The job
+/// leads a process group of its own, which that cutoff's signal does not reach: its leader ends
+/// by itself, and the drop of the gate's writer and of the pin end the descendant.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_requested_limit_runs_whole_and_its_stop_ends_the_job_s_descendant() {

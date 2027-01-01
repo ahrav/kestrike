@@ -1159,10 +1159,10 @@ fn the_limit_stops_the_process_group_of_a_pooled_job() {
     );
 }
 
-/// The pool gives a job's limit to the wait behind the job's start, whatever the start took, and
-/// decides the stop at that limit: a stand-in that sleeps an hour is stopped no sooner than two
-/// seconds behind the return of its start and sooner than twice that, with the limit as the
-/// cause.
+/// The pool gives a job's limit to the wait behind the job's start, whatever the start took: a
+/// stand-in that sleeps an hour is stopped no sooner than two seconds behind the return of its
+/// start, with the limit as the cause. On a timely host the case also tells that limit from
+/// twice the limit.
 ///
 /// The case holds the start on the start's own thread, ahead of the fork, until the host's clock
 /// stands more than the limit behind the case's first reading, and then releases it. The cut's
