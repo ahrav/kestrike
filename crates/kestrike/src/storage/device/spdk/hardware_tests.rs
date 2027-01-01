@@ -153,9 +153,9 @@ pub fn measure() -> ! {
 /// reader or the cell, one word of the line enters each reader, and the line holds the word of each
 /// subcommand of the cell.
 ///
-/// The case rejects a line that leaves out a word the dispatch enters, as the cell's own list leaves out the
-/// readers' words, and a line one of whose words enters nothing. A further entry of [`Entered`] fails this
-/// case's build until the case counts the words that enter it.
+/// The case rejects a line that leaves out a word of the cell's table, a line of which no word, or more than
+/// one, enters one of the two readers, as no word of the cell's own list enters either, and a line one of
+/// whose words enters nothing. A further variant of [`Entered`] requires another match arm.
 #[test]
 fn the_program_s_line_names_each_word_its_dispatch_enters_and_no_other() {
     const LINE: &str = "kestrike-measure: give one subcommand of measure, merge, owner, start, stop, fill, \
