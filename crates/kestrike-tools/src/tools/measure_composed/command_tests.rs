@@ -1182,10 +1182,10 @@ fn the_filled_run_s_files_give_a_record_with_its_phase_of_fills_and_no_judgment(
         head.starts_with("{\"form\":1,\"kind\":\"made-filled\",\"run\":\"made-run-2\",\"seed\":7,"),
         "{head}"
     );
-    let load = "\"load\",\"open\":0,\"evicted\":51,\"replaces\":0,\"removals\":0,\"refused\":{},\"read_commands\":0,\"write_commands\":964,\"hit_bytes\":0,\"fill_bytes\":14492855,\"elapsed_us\":277250";
-    let steady = "\"steady\",\"open\":0,\"evicted\":107,\"replaces\":39,\"removals\":13,\"refused\":{},\"read_commands\":997,\"write_commands\":643,\"hit_bytes\":15015776,\"fill_bytes\":7531149,\"elapsed_us\":3992500";
-    let saturation = "\"saturation\",\"open\":0,\"evicted\":110,\"replaces\":0,\"removals\":0,\"refused\":{},\"read_commands\":2243,\"write_commands\":525,\"hit_bytes\":34362913,\"fill_bytes\":8027320,\"elapsed_us\":1017000";
-    let fills = "\"fills-reads\",\"open\":0,\"evicted\":858,\"replaces\":0,\"removals\":0,\"refused\":{},\"read_commands\":0,\"write_commands\":3371,\"hit_bytes\":0,\"fill_bytes\":52511096,\"elapsed_us\":1008250";
+    let load = "\"load\",\"open\":0,\"evicted\":51,\"replaces\":0,\"removals\":0,\"requests\":236,\"refused\":{},\"failed\":0,\"read_commands\":0,\"write_commands\":964,\"hit_bytes\":0,\"fill_bytes\":14492855,\"elapsed_us\":277250";
+    let steady = "\"steady\",\"open\":0,\"evicted\":107,\"replaces\":39,\"removals\":13,\"requests\":499,\"refused\":{},\"failed\":0,\"read_commands\":997,\"write_commands\":643,\"hit_bytes\":15015776,\"fill_bytes\":7531149,\"elapsed_us\":3992500";
+    let saturation = "\"saturation\",\"open\":0,\"evicted\":110,\"replaces\":0,\"removals\":0,\"requests\":756,\"refused\":{},\"failed\":0,\"read_commands\":2243,\"write_commands\":525,\"hit_bytes\":34362913,\"fill_bytes\":8027320,\"elapsed_us\":1017000";
+    let fills = "\"fills-reads\",\"open\":0,\"evicted\":858,\"replaces\":0,\"removals\":0,\"requests\":864,\"refused\":{},\"failed\":0,\"read_commands\":0,\"write_commands\":3371,\"hit_bytes\":0,\"fill_bytes\":52511096,\"elapsed_us\":1008250";
     assert_eq!(entries, [load, steady, saturation, fills]);
     let product = "\"shape\":null,\"shape_selected\":true,\"shape_run\":{\"queue_pairs\":8},\"shape_product\":{\"queue_pairs\":8},\"compare\":\"whole\",\"clock\":\"scripted\",\"clock_cause\":null,";
     assert_eq!(head.matches(product).count(), 1, "{head}");
@@ -1401,7 +1401,7 @@ fn each_cause_of_a_phase_of_fills_stands_in_the_record_under_its_name_and_anothe
         let line = caused.recorded(RECORD).unwrap();
         let (_, entries) = phase_entries(&line);
         let held = format!(
-            "\"fills-load\",\"open\":0,\"evicted\":880,\"replaces\":0,\"removals\":0,{one},"
+            "\"fills-load\",\"open\":0,\"evicted\":880,\"replaces\":0,\"removals\":0,\"requests\":903,{one},\"failed\":0,"
         );
         assert!(entries[1].starts_with(&held), "{cause}: {}", entries[1]);
     }
@@ -1467,6 +1467,44 @@ fn each_cause_of_a_phase_of_fills_stands_in_the_record_under_its_name_and_anothe
     assert_eq!(
         open.refusal(),
         "the composed file holds the phase fills-reads left open"
+    );
+}
+
+#[test]
+fn a_phase_s_entry_counts_the_rows_it_issued_and_those_that_ended_in_error() {
+    let whole = files();
+    let last = "[6853833,6855500,6856250,\"replace\",2,4096,\"acked\"]";
+    let failed = changed(&whole.composed, last, &last.replace("acked", "error"));
+    let failed = lined(
+        &failed,
+        10,
+        "\"replace\":{\"acked\":4,\"error\":0,",
+        "\"replace\":{\"acked\":3,\"error\":1,",
+    );
+    let files = Files {
+        composed: failed,
+        ..files()
+    };
+    let record = changed(RECORD, ASKED_BOTH, ASKED_NONE);
+    let record = [
+        "\"fills-load\":{\"reads\":0,\"writes\":1806},",
+        "\"fills-reads\":{\"reads\":0,\"writes\":500},",
+    ]
+    .iter()
+    .fold(record, |record, commands| changed(&record, commands, ""));
+    let line = files.recorded(&record).unwrap();
+    let (_, entries) = phase_entries(&line);
+    let steady = "\"steady\",\"open\":0,\"evicted\":0,\"replaces\":3,\"removals\":3,\"requests\":15,\"refused\":{},\"failed\":1,";
+    assert!(
+        entries[1].starts_with(steady),
+        "line 10 counts 5 gets, 3 fills, 3 invalidations and 4 replaces as issued, and one replace ends in error: {}",
+        entries[1]
+    );
+    let saturation = "\"saturation\",\"open\":0,\"evicted\":0,\"replaces\":0,\"removals\":0,\"requests\":213,\"refused\":{},\"failed\":0,";
+    assert!(
+        entries[2].starts_with(saturation),
+        "line 11 counts 212 gets and 1 fill as issued, and none ends in error: {}",
+        entries[2]
     );
 }
 

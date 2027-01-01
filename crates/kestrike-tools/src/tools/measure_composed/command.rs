@@ -12,7 +12,8 @@ use super::member::{MEMBER, Member, Split, YOUNG_KEYS, split};
 use super::spells::spells;
 use super::tape::{self, Refusal, mutation};
 use super::third::{
-    ACKED, Composed, Fills, FillsName, PRESSURES, REFUSED, WORDS, counts, exactly, number, text,
+    ACKED, Composed, ERROR, Fills, FillsName, PRESSURES, REFUSED, WORDS, counts, exactly, number,
+    text,
 };
 use crate::json;
 use crate::measure::judge::{self, Line, MEASURES, Unit, Verdict};
@@ -120,10 +121,13 @@ seed, workload_sha256, commit, executable_sha256, shape, shape_selected, shape_r
 clock, clock_cause, journal, drive, boot, span_bytes, condition, marks, settings and phases. It prints shape,
 shape_selected, shape_run, shape_product and clock_cause as the record states them: shape_run holds the bounds
 the run attached and shape_product the product's for the kind, and the line states both where they differ. phases holds, for each phase line in the file's order, its phase, open,
-evicted, replaces (its acknowledged replaces), removals (its held keys), refused (the count of each cause by
-its name), read_commands and write_commands (the record's counts for the phase), hit_bytes and fill_bytes (the
-summed bytes of the phase's hit gets and of its acknowledged fills in the samples file; for a phase of fills 0
-and the line's fill_bytes) and elapsed_us.
+evicted, replaces (its acknowledged replaces), removals (its held keys), requests (the rows that the phase
+issued, of the four words together), refused (the count of each cause by its name), failed (its rows that
+ended in error), read_commands and write_commands (the record's counts for the phase), hit_bytes and
+fill_bytes (the summed bytes of the phase's hit gets and of its acknowledged fills in the samples file; for a
+phase of fills 0 and the line's fill_bytes) and elapsed_us. measure-host share reads requests, refused and
+failed of a full side: the refusals by pressure and the other refused and failed rows, each as a share of
+requests.
 spells reads the cell's record file cell-record alone, and of it the member drive_seconds: for each phase a
 list of the phase's seconds, counted from the timed loop's reading ahead of its first poll of the drive, each
 second a list of nine members, or of the first four alone in the record of a build that counts no sizes.
@@ -923,9 +927,16 @@ pub fn recorded(
             let sum = bytes.try_fold(0u64, |sum, bytes| sum.checked_add(bytes));
             sum.ok_or_else(|| format!("the bytes of phase {word} sum past 2^64 - 1"))
         };
+        let mut issued = phase.issued.iter();
+        let issued = issued.try_fold(0u64, |sum, &count| sum.checked_add(count));
+        let mut errors = phase.ended.iter().map(|outcomes| outcomes[ERROR]);
+        let errors = errors.try_fold(0u64, |sum, count| sum.checked_add(count));
+        let asked = issued.zip(errors);
+        let asked = asked.ok_or_else(|| format!("the rows of phase {word} sum past 2^64 - 1"))?;
         phases.push(entry(
             word,
             [phase.open, phase.evicted, phase.ended[3][ACKED], phase.held],
+            asked,
             &phase.causes,
             commanded(word)?,
             [
@@ -939,6 +950,7 @@ pub fn recorded(
             phases.push(entry(
                 fills.name.word(),
                 [0, fills.evicted, 0, 0],
+                (fills.issued, 0),
                 &fills.causes,
                 commanded(fills.name.word())?,
                 [0, fills.fill_bytes],
@@ -984,9 +996,11 @@ pub fn recorded(
     Ok(line + "\n")
 }
 
+/// `requests` counts the rows that the phase issued and `failed` those of them that ended in error.
 fn entry(
     word: &str,
     [open, evicted, replaces, removals]: [u64; 4],
+    (requests, failed): (u64, u64),
     causes: &[(String, u64)],
     [reads, writes]: [u64; 2],
     [hit_bytes, fill_bytes]: [u64; 2],
@@ -1002,7 +1016,9 @@ fn entry(
         ("evicted", evicted.to_string()),
         ("replaces", replaces.to_string()),
         ("removals", removals.to_string()),
+        ("requests", requests.to_string()),
         ("refused", object(&causes)),
+        ("failed", failed.to_string()),
         ("read_commands", reads.to_string()),
         ("write_commands", writes.to_string()),
         ("hit_bytes", hit_bytes.to_string()),
