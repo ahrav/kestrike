@@ -8,10 +8,11 @@
 //! write to a standard output that refuses it reaches a real process.
 //!
 //! An expected text is written out whole in its case. A digest in it is the one `sha256sum` prints for the
-//! file, and the running process is this test binary, a copy of the built program or the built program itself.
-//! A file that a case starts is one `/bin/cp` made, or a program of the host: a child that another case forks
-//! holds a copy of each descriptor this process has open for writing until its exec, and the kernel starts no
-//! file that is open for writing.
+//! file, and a path in it is spelled by [`spelled`], which states the rule of the word's lines and calls no
+//! function of the program. The running process is this test binary, a copy of the built program or the built
+//! program itself. A file that a case starts is one `/bin/cp` made, or a program of the host: a child that
+//! another case forks holds a copy of each descriptor this process has open for writing until its exec, and
+//! the kernel starts no file that is open for writing.
 
 use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
@@ -95,15 +96,35 @@ fn running(pid: u32, digest: &str) -> String {
     format!("running invocation={INVOCATION} pid={pid} executable-sha256={digest}\n")
 }
 
+/// A path as the word's lines spell it, byte by byte, by the rule of `escape_ascii`: a backslash stands ahead of
+/// a backslash, a single quote and a double quote; a tab, a carriage return and a line feed read `\t`, `\r` and
+/// `\n`; every other byte from a blank to `~` stands as itself; and any other byte reads `\x` and its two
+/// lowercase hexadecimal digits.
+fn spelled(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt as _;
+    let mut spelled = String::new();
+    for &byte in path.as_os_str().as_bytes() {
+        match byte {
+            b'\\' | b'\'' | b'"' => spelled.extend(['\\', char::from(byte)]),
+            b'\t' => spelled.push_str("\\t"),
+            b'\r' => spelled.push_str("\\r"),
+            b'\n' => spelled.push_str("\\n"),
+            b' '..=b'~' => spelled.push(char::from(byte)),
+            _ => spelled.push_str(&format!("\\x{byte:02x}")),
+        }
+    }
+    spelled
+}
+
 /// The line of a file whose digest was read: `from` is `unit` or `kept`.
 fn can_start(from: &str, digest: &str, path: &Path) -> String {
-    let path = path.display();
+    let path = spelled(path);
     format!("can-start from={from} executable-sha256={digest} path={path}\n")
 }
 
 /// The line of a file whose digest was not read, with the `cause`.
 fn unread(from: &str, cause: &str, path: &Path) -> String {
-    let path = path.display();
+    let path = spelled(path);
     format!("can-start from={from} executable-sha256=unread cause={cause} path={path}\n")
 }
 
@@ -375,10 +396,11 @@ fn a_manager_that_fails_or_names_no_one_path_leaves_its_lines_unread_and_the_kep
 /// entry, a link to a file that reads, a directory and that file itself; in two further runs the unit's path
 /// is the link, and a relative path at which a file stands in this process's working directory. An open that
 /// followed the link would print the digest of the link's file, and one that took a relative path the digest
-/// of that file.
+/// of that file. The scratch directory's name holds a quote, so the path on the line of a file that reads, and
+/// on the line of one that does not, holds an escape.
 #[test]
 fn a_named_path_that_is_absent_a_link_or_no_regular_file_reads_unread_and_the_other_lines_stand() {
-    let scratch = Scratch::new("running-file-unread");
+    let scratch = Scratch::new("running-file-unread's");
     let (unit, installed) = written(&scratch, "unit", "the file at the unit's path\n");
     let (good, held) = written(&scratch, "good", "a kept file\n");
     let [absent, link, directory] =
@@ -423,12 +445,15 @@ fn a_named_path_that_is_absent_a_link_or_no_regular_file_reads_unread_and_the_ot
 /// STARTS-NOTHING-IT-NAMES: the word starts no file that it names. A script that writes a mark when it is
 /// started is the file at the unit's path and a kept file. The case starts it once itself and reads the mark,
 /// so the mark shows a start, and takes the mark away: the word then prints the script's digest twice, ends 0
-/// and leaves no mark.
+/// and leaves no mark. The script names its mark between single quotes, with each quote of the path as
+/// `'\''`, and the scratch directory's name holds one: a script that held the path as it is would end at the
+/// shell's refusal of it, in the case's own start.
 #[test]
 fn the_word_starts_no_file_that_it_names() {
-    let scratch = Scratch::new("running-file-starts-none");
+    let scratch = Scratch::new("running-file-starts-none's");
     let mark = scratch.path().join("mark");
-    let text = scratch.write("script.text", "#!/bin/sh\n: > '@DIR@/mark'\n");
+    let quoted = mark.to_str().unwrap().replace('\'', "'\\''");
+    let text = scratch.write("script.text", &format!("#!/bin/sh\n: > '{quoted}'\n"));
     let script = scratch.path().join("script");
     let digest = copied(&text, &script);
     fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
@@ -451,12 +476,13 @@ fn the_word_starts_no_file_that_it_names() {
 /// Two runs over one invocation and unchanged files print equal bytes, each file's line holds that file's own
 /// digest, the kept files stand in the command line's order, a path is spelled in the escapes of
 /// `escape_ascii`, and the word writes nothing. The two kept files are named against the order of their names,
-/// and the name of the first holds a quote. The scratch directory is held to its entries, their modes, times
-/// and bytes across both runs. A word that printed one digest for all, a time in a line or the kept files in
-/// sorted order would print another text, and each reply holds the time of the unit's start.
+/// and the name of the first holds a quote, as the scratch directory's does, so each line's path holds an
+/// escape in its directory's part. The scratch directory is held to its entries, their modes, times and bytes
+/// across both runs. A word that printed one digest for all, a time in a line or the kept files in sorted
+/// order would print another text, and each reply holds the time of the unit's start.
 #[test]
 fn two_runs_print_equal_lines_in_the_command_line_s_order_and_write_nothing() {
-    let scratch = Scratch::new("running-file-twice");
+    let scratch = Scratch::new("running-file-twice's");
     let (unit, installed) = written(&scratch, "unit", "the file at the unit's path\n");
     let (later, first) = written(&scratch, "kept-b's", "the kept file named first\n");
     let (earlier, second) = written(&scratch, "kept-a", "the kept file named second\n");
@@ -467,7 +493,7 @@ fn two_runs_print_equal_lines_in_the_command_line_s_order_and_write_nothing() {
     );
     assert!(installed != first && first != second && second != installed);
     let pid = std::process::id();
-    let dir = scratch.path().display();
+    let dir = spelled(scratch.path());
     let expected = format!(
         "running invocation={INVOCATION} pid={pid} executable-sha256={}\n\
          can-start from=unit executable-sha256={installed} path={dir}/unit\n\
