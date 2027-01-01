@@ -186,6 +186,8 @@ fn version_answers_with_the_build_s_revision_and_the_formats_of_its_commands_ahe
             // Behind a word of `formats` and a path at which nothing stands: a check for the version word
             // directly behind `formats` alone would read the path and refuse it.
             &["formats", "compare", "absent.set", asked],
+            // Ahead of a path: a check of a command line's last word alone would take the word for a file.
+            &["formats", "compare", asked, "other.set"],
             &["version", asked],
         ] {
             let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
@@ -5202,7 +5204,7 @@ mod formats {
     const USAGE: &str = "give formats listed <file>, formats compare <listed file> <printed file> or formats built --record <file> [--laid <file>]... [--printed <file>]...
   each file of listed and compare and each --printed file of built holds sets as format-set prints them, none, one or several
   listed prints each entry of its file
-  compare prints one verdict for each set of the printed file, behind that set's digest line: absent where no listed entry has the set's digest; equal only where each listed entry of that digest and the set hold every family of this inspector's build with the same row, and each further family that either names stands in both with the same row; and otherwise differs with the first unequal listed entry of that digest, its first differing family, the side that holds it, listed, printed, both or neither, and the row on each side that holds it; a printed file of no set gets the one line absent: the printed file states no build; a listed entry whose digest no printed set states gets no line
+  compare prints one verdict for each set of the printed file, behind that set's digest line: absent where no listed entry has the set's digest; equal only where each listed entry of that digest and the set hold every family of this inspector's build with the same row, and each further family that either names stands in both with the same row; and otherwise differs with the first unequal listed entry of that digest, its first differing family, taken over the families of this inspector's build in the build's order, then each further name in the listed rows and then in the printed rows, the side that holds it, listed, printed, both or neither, and the row on each side that holds it; a printed file of no set gets the one line absent: the printed file states no build; a listed entry whose digest no printed set states gets no line
   compare says nothing of whether two builds' sets are compatible, which format-compare answers
   built reads a build record, the file that the tool build-record writes of one build, and computes the SHA-256 of each --laid file; each --laid path has a last name, and no two --laid paths share one
   built prints the record's SHA-256 and revision; each output's line of the record with one verdict, by the --laid file whose last name is the output's: equal where the SHA-256 of that file is the line's executable-sha256, differs with the digest computed, unread where the file cannot be opened as a regular file or is not read whole, each with the file's path, and missing where no --laid file has that name; unrecorded for each --laid file of no output's name; for each --printed file the lines that compare prints for it, with the record's sets as the listed entries; and the counts laid=, the outputs that read equal of all outputs, and printed=, the record's sets that an equal set of a --printed file states of all its sets
@@ -5636,7 +5638,9 @@ family=SuffixBound reads=1-2 writes=2-2
     /// how a bound is written: a reader that took `01` for 1 would read the file and print a verdict. So is
     /// a row with a bound written `1.0`, which a reader that took the digits ahead of the point would read. A
     /// line of 129 bytes in 128 characters is quoted by its start: a word that counted characters would quote
-    /// it whole.
+    /// it whole. A line of 129 bytes whose byte 128 ends a character of two bytes is quoted through that
+    /// character: a word that dropped a character of two bytes from the end of what it quotes would quote
+    /// one character less.
     #[test]
     fn compare_ends_2_for_a_file_its_reader_refuses() {
         /// What the sentence says of a line that is no line of an entry in its place, behind the line's number.
@@ -5674,6 +5678,8 @@ family=SuffixBound reads=1-2 writes=2-2
         let above = format!("{bound}z\n{whole}");
         // 127 bytes and a character of two bytes: 129 bytes in 128 characters.
         let counted = format!("{}\u{e9}\n{whole}", "x".repeat(127));
+        // 126 bytes, a character of two bytes that ends at byte 128, and one byte more: 129 in all.
+        let clipped = format!("{}\u{e9}z\n{whole}", "x".repeat(126));
         // 127 bytes, then a character of two bytes that ends at byte 129, then ten bytes more: 139 in all.
         let long = format!("{}\u{e9}{}\n{whole}", "x".repeat(127), "y".repeat(10));
         for (file, refusal) in [
@@ -5748,6 +5754,13 @@ family=SuffixBound reads=1-2 writes=2-2
                 format!(
                     "line 1 {PLACE}; the line holds 129 bytes and opens \"{}\"",
                     "x".repeat(127)
+                ),
+            ),
+            (
+                &clipped,
+                format!(
+                    "line 1 {PLACE}; the line holds 129 bytes and opens \"{}\u{e9}\"",
+                    "x".repeat(126)
                 ),
             ),
             (
@@ -6448,7 +6461,9 @@ family=SuffixBound reads=1-2 writes=2-2
     /// count. A `built` that passed over the captures it was given would end 0 over the last two. A capture
     /// that holds no set gets the one line `absent: the printed file states no build` beside seven equal
     /// outputs, and the run ends 1 with nothing on standard error: a `built` that asked only that each set
-    /// of a capture be equal would end 0 over a capture of no set.
+    /// of a capture be equal would end 0 over a capture of no set. It ends 1 as well where an equal capture
+    /// stands beside the one of no set, with that capture's verdict and one printed set of six in its last
+    /// line: a `built` that counted the equal sets over all its captures together would end 0 there.
     #[test]
     fn built_ends_1_for_a_further_laid_file_and_for_a_capture_that_is_not_equal_to_the_record_s_set()
      {
@@ -6513,6 +6528,22 @@ family=SuffixBound reads=1-2 writes=2-2
                     &record,
                     equal,
                     "absent: the printed file states no build\nlaid=7/7 printed=0/6\n"
+                )
+            )
+        );
+        assert_eq!(
+            files.said(&built(
+                &outputs(),
+                &[empty, OsStr::new("kestrike-bind.set")]
+            )),
+            reported(
+                1,
+                &report(
+                    &record,
+                    equal,
+                    &format!(
+                        "absent: the printed file states no build\n{binder} equal\nlaid=7/7 printed=1/6\n"
+                    )
                 )
             )
         );
