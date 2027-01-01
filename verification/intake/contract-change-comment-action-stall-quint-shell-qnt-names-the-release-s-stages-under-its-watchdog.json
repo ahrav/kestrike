@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-comment-action-stall-quint-shell-qnt-names-the-release-s-stages-under-its-watchdog",
+  "kind": "contract-change",
+  "changed": "The comment on the action stall of quint/shell.qnt, and the paragraph of quint/README.md that says the shell model checks no liveness, said that a watchdog bounds the release's watched steps from the registration's undo to the environment's finish and that the release's stop of the port and its pools' release stand ahead of that watchdog, where a stall has none. Both now say that the watchdog bounds, where its thread started, the release's stages from its first to the environment's finish, the port's stop among them, and that a stall outside those has none: in a turn of the request driver, in the stop by which the body's hand-back settles a quarantined chain, in the stops of a release whose watchdog could not start, or behind the environment's finish.",
+  "property_action": {
+    "action": "none",
+    "reason": "The change to quint/shell.qnt is comment lines alone, and the change to the guide is one paragraph. No step, invariant or witness of the model changes: stall parks a running polling side and contain ends the request that has no terminal, from whichever thread contains, so the model already holds a polling side that stalls in a stage of the release with a watchdog's containment over it, as it holds a stall that nothing contains. The release of the dataplane's bring-up now asks for its teardown watchdog ahead of its first stage, and the two texts follow it."
+  }
+}
