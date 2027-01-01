@@ -1411,7 +1411,7 @@ fn turned_get(class: usize, turn: &mut dyn for<'e> FnMut(&mut ReadEvent<'e>)) ->
     ended.ran.expect("the run's value")
 }
 
-/// A hit's chunks are held to contiguous ranges and to one response, as the ordinary arm of the cell's operations holds them. A get of an object of the second class, which arrives in more than three chunks, reads `Hit` where the rig changes nothing. Each of the next gets is handed the same bytes in the same order, with a read's end that states the object as it is, and reads `Mismatched`: one whose first, second or last chunk states a range one byte on, one whose second chunk states a range that ends a byte short, and one whose second chunk states another response's information, that of an object of the first class under the same key and version in a tenure of its own, which differs in its split. Operations that held a chunk to the key and the version alone, and the split to the read's end, would read each of them `Hit`, and a span would print a row for a hit whose parts were not shown to be one object's.
+/// A hit's chunks are held to contiguous ranges and to one response, as the ordinary arm of the cell's operations holds them. A get of an object of the second class, which arrives in more than three chunks, reads `Hit` where the rig changes nothing. Each of the next gets is handed the same bytes in the same order, with a read's end that states the object as it is, and reads `Mismatched`: one whose first, second or last chunk states a range one byte on, one whose second chunk states a range that ends a byte short, and one whose second chunk states another response's information, that of an object of the first class under the same key and version in a tenure of its own, which differs in its split. The range's bound refuses that chunk as well, since it ends past the lent response's length, so the case lends a response the other way round too: the chunk of an object of the first class states the information of the second class's object, whose length it ends inside, and that get reads `Mismatched` by the response alone, the first chunk's against the read's end. Operations that held a chunk to the key and the version alone, and the split to the read's end, would read each of them `Hit`, and a span would print a row for a hit whose parts were not shown to be one object's.
 #[test]
 fn a_get_whose_chunk_states_another_range_or_another_response_reads_mismatched() {
     let (whole, unchanged) = turned_get(1, &mut |_| ());
@@ -1462,6 +1462,28 @@ fn a_get_whose_chunk_states_another_range_or_another_response_reads_mismatched()
         (whole, mismatched),
         "the split"
     );
+
+    // The other way round the range's bound admits the lent response: a chunk of the first class's object ends inside the length that the second class's response states, so the response alone shows that the chunk is no part of it.
+    let mut larger = None;
+    let mut kept = |event: &mut ReadEvent<'_>| {
+        if let ReadEvent::Chunk { info, .. } = event {
+            larger.get_or_insert(*info);
+        }
+    };
+    assert_eq!(turned_get(1, &mut kept).1, Outcome::Hit, "the second class");
+    let larger = larger.expect("a chunk of the second class's object");
+    let mut ended = 0;
+    let mut lent = |event: &mut ReadEvent<'_>| {
+        if let ReadEvent::Chunk { info, range, .. } = event {
+            assert!(range.end <= larger.payload_len(), "premise: inside it");
+            assert_ne!(info.body_len(), larger.body_len(), "premise: another split");
+            *info = larger;
+            ended += 1;
+        }
+    };
+    let (chunks, relabelled) = turned_get(0, &mut lent);
+    assert_eq!(relabelled, mismatched, "a lent response");
+    assert_eq!(ended, chunks, "premise: each chunk was relabelled");
 }
 
 /// The retention of a hit's bytes is set between gets alone. A get of an object of the second class starts with the retention off. Its read has handed a chunk on, with more to come, when the case asks for the retention: the change is refused, and the get reads `Hit` and leaves nothing for `verified`, where a change taken there would hand back the object's tail as the verified bytes of a hit. Asked ahead of a second get of that object, the retention is taken, and that get hands back the version and every byte of the pattern.
