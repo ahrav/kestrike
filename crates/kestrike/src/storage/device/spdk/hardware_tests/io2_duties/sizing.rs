@@ -399,14 +399,16 @@ impl Plan {
     }
 
     /// Holds a rig to what the plan and a driver of `limits` ask of it: `cap`, the bytes the owner may write, its
-    /// `planner`, whose storage poll is the plan's, and its `arena`. That arena lies on the plan's memory nodes and on huge
-    /// pages of the plan's size, its pools are the plan's in count and length, its response buffers are all free at this
-    /// reading, as the owner's start asks, and it has a receive buffer free, as the fencer asks. The volume's attach, that
-    /// start and the fencer refuse a rig short of these as well, but behind the store's first records and the driver, and
-    /// they take a larger pool, any poll with no zero field and an arena on any node and of any page size. The rig runs at
-    /// the depth and the buffer lengths that the shape's record states and at the poll and the pools that the plan states,
-    /// so a run's record names what it ran at. A record names neither the nodes nor the page size, so this check alone holds
-    /// the arena to the plan's.
+    /// `planner`, whose storage poll is the plan's, and its `arena`. That arena is configured for the plan's memory nodes and
+    /// for huge pages of the plan's size, and its pools are the plan's in count and length. Its response buffers and its
+    /// packets are all free at this reading, the first as the owner's start asks and the second since the plan states how
+    /// many the owner receives into, and it has a receive buffer free, as the fencer asks. The volume's attach, that start and
+    /// the fencer refuse a rig short of these as well, but behind the store's first records and the driver. They take a larger
+    /// pool, any poll with no zero field, an arena on any node and of any page size, and a pool whose packets another holder
+    /// has, over which the owner would hear no client. The rig runs at the depth and the buffer lengths that the shape's
+    /// record states and at the poll and the pools that the plan states, so a run's record names what it ran at. A record
+    /// names neither the nodes nor the page size, so this check alone holds the arena to the plan's. It reads the arena's
+    /// configuration and not where its pages lie: a caller over a device owes a platform that places them.
     ///
     /// # Errors
     ///
@@ -470,18 +472,18 @@ impl Plan {
                 "arena: {reserving} commands and a Report of {report} bytes, and the rig holds {held:?}"
             ));
         }
-        let (responses, receive) = (
-            arena.report(PoolKind::ReadResponse),
-            arena.report(PoolKind::ReceiveWrite),
-        );
-        if responses.free != responses.count {
-            let (free, count) = (responses.free, responses.count);
-            return Err(format!(
-                "arena: {free} of {count} response buffers are free"
-            ));
+        for (kind, buffers) in [
+            (PoolKind::ReadResponse, "response buffers"),
+            (PoolKind::PacketReceive, "packets"),
+        ] {
+            let report = arena.report(kind);
+            if report.free != report.count {
+                let (free, count) = (report.free, report.count);
+                return Err(format!("arena: {free} of {count} {buffers} are free"));
+            }
         }
         // The fencer writes its activation block from one.
-        if receive.free == 0 {
+        if arena.report(PoolKind::ReceiveWrite).free == 0 {
             return Err("arena: no receive buffer is free".to_owned());
         }
         Ok(())

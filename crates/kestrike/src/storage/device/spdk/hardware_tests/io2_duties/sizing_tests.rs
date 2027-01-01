@@ -372,10 +372,12 @@ fn a_plan_s_storage_takes_its_record_s_members_and_its_layout_the_least_slots() 
 /// plans is 8. So a record of that depth is carried by a rig of it, and one that states the plan's own depth is not. A
 /// Report of 63 registrants takes 64 bytes and 64 for each, 4,160, past the reservation buffer's 4,096.
 ///
-/// Buffers that another holder has refuse the rig where a step of the open needs them: one response buffer at the plan's
-/// own check, since the owner's start asks for every one, and all of the maintenance or of the reservation buffers at the
-/// dry attach, which asks for one free buffer a command. One lent receive buffer comes back to its pool and refuses
-/// nothing. With all of them lent the fencer has none for its activation block, and the plan's own check refuses the rig.
+/// Buffers that another holder has refuse the rig where a step of the open needs them. One response buffer or one packet
+/// refuses it at the plan's own check: the owner's start asks for every response buffer, and the owner would receive into
+/// fewer packets than the plan states, and would hear no client where all of them are lent. All of the maintenance or of the
+/// reservation buffers refuse it at the dry attach, which asks for one free buffer a command. One lent receive buffer comes
+/// back to its pool and refuses nothing. With all of them lent the fencer has none for its activation block, and the plan's
+/// own check refuses the rig.
 #[test]
 fn a_rig_is_carried_at_its_record_s_figures_and_with_the_buffers_its_open_needs() {
     let shape = small(24, &[(48, 241_011)], RECORD).unwrap();
@@ -440,8 +442,13 @@ fn a_rig_is_carried_at_its_record_s_figures_and_with_the_buffers_its_open_needs(
     let count = |kind| plan.host.arena.pool(kind).count as usize;
     let responses = count(PoolKind::ReadResponse);
     let short = format!("arena: {} of {responses} response ", responses - 1);
+    let packets = count(PoolKind::PacketReceive);
+    let missed = format!("arena: {} of {packets} packets are free", packets - 1);
+    let deaf = format!("arena: 0 of {packets} packets are free");
     for (kind, lent, named) in [
         (PoolKind::ReadResponse, 1, Some(short.as_str())),
+        (PoolKind::PacketReceive, 1, Some(missed.as_str())),
+        (PoolKind::PacketReceive, packets, Some(deaf.as_str())),
         (
             PoolKind::Maintenance,
             count(PoolKind::Maintenance),
@@ -528,7 +535,8 @@ fn a_rig_with_one_buffer_more_than_the_plan_in_a_pool_is_refused() {
 /// pages of another size, where every pool of the arena is the plan's in count and length. The owner takes its buffers from
 /// the rig's arena, so on other nodes it would run at another distance from its memory than the plan's owner does, and no
 /// member of a record would show it. For the pages the case gives the plan the other size and keeps the rig's arena, since
-/// an arena on pages of 1 GiB takes a whole one.
+/// an arena on pages of 1 GiB takes a whole one. Each arena here is a heap, which takes the nodes and the page size as they
+/// are asked and places nothing by them, so the case is of the configuration alone.
 #[test]
 fn a_rig_whose_arena_lies_elsewhere_or_on_other_pages_than_the_plan_s_is_refused() {
     let shape = small(24, &[(48, 241_011)], RECORD).unwrap();
