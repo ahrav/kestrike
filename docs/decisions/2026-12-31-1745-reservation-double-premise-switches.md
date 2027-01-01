@@ -16,6 +16,13 @@ two switches.
 With both off the double passes each medium command in every state of its
 table and lets each queued command complete in its own order, as it did.
 
+A rule ends a command at the device, so its words hold for a command that
+the device runs in parts as well: the command ends in every part and
+completes once, and the count of a rule counts the parts. The double models
+the split and does not refuse it. The device names the parts of a command
+already, so a model is as small as a refusal and leaves no case with a
+bound to know.
+
 Reason: NEW-EXCLUSION and END-foreign are rows of
 `docs/storage-assumptions.md` with the word `external assumption`. The
 standing cases judge what the product does over a double that gives it no

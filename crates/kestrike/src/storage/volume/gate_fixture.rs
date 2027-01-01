@@ -439,18 +439,18 @@ pub(crate) struct Registry {
     /// Medium commands submitted, every admitted or refused read and write.
     pub(crate) medium: usize,
     /// While set, each medium command that a host double submits while the table excludes its pair
-    /// ([`Registry::excludes`]) completes with Reservation Conflict and moves no byte (NEW-EXCLUSION). The submit is
-    /// accepted as before. A command submitted ahead of the table's change completes in its own order, and one that
-    /// already carries a scripted fault keeps it.
+    /// ([`Registry::excludes`]) completes with Reservation Conflict and moves no byte (NEW-EXCLUSION), and so does
+    /// each part of one that the device splits. The submit is accepted as before. A command submitted ahead of the
+    /// table's change completes in its own order.
     pub(crate) exclusion: bool,
-    /// The medium commands that `exclusion` ended.
+    /// The medium commands that `exclusion` ended, a split one counted by its parts.
     pub(crate) excluded: usize,
     /// While set, a lineage preempt that completes with success ends each medium command that a host double of a
     /// registration it removes submitted ahead of it and that its device has not executed: the command completes
     /// with the status of a preempt's abort and moves no byte (END-foreign). A command that executed ahead of the
     /// preempt keeps its completion, and one that already carries a scripted fault keeps that.
     pub(crate) abort: bool,
-    /// The medium commands that `abort` ended.
+    /// The medium commands that `abort` ended, a split one counted by its parts.
     pub(crate) aborted: usize,
     /// The device of each host double built over this table whose device lives, with the pair the double issues as.
     pub(crate) devices: Vec<(Pair, WeakControl)>,
@@ -930,19 +930,22 @@ impl Reserving {
     }
 
     /// Behind a medium submit that the device accepted: the command stays unrung where the registry says so, and the
-    /// exclusion ends it where the table excludes this double's pair.
+    /// exclusion ends it, each part of a split one, where the table excludes this double's pair.
     fn medium_accepted(&mut self, token: CommandToken) {
         let mut registry = self.registry.borrow_mut();
         if registry.unrung {
             self.inner.leave_unrung(token);
         }
         if registry.exclusion && registry.excludes(self.own) {
-            let conflict = DeviceStatus::Nvme(RESERVATION_CONFLICT << 1);
-            let scripted = self
-                .inner
-                .control()
-                .try_fault(token, Fault::Status(conflict));
-            registry.excluded += usize::from(scripted.is_ok());
+            let conflict = Fault::Status(DeviceStatus::Nvme(RESERVATION_CONFLICT << 1));
+            let device = self.inner.control();
+            let parts = device.parts(token);
+            let whole = parts.is_empty().then_some(token);
+            for command in parts.into_iter().chain(whole) {
+                (device.try_fault(command, conflict))
+                    .expect("a command that the device just accepted waits with no fault");
+                registry.excluded += 1;
+            }
         }
     }
 
@@ -2121,4 +2124,166 @@ fn a_reserving_double_refuses_a_read_and_a_write_until_a_gate_value_names_its_ow
     let mut plain = reserving(disk).0.without_reservations();
     assert_eq!(sent(&mut plain, false), Ok(()));
     assert_eq!(plain_control.accepted(Operation::Read), 1);
+}
+
+/// A rule of the table that ends a medium command of [`own`]'s double.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
+enum Rule {
+    Exclusion,
+    Abort,
+}
+
+#[cfg(test)]
+impl Rule {
+    /// The status that the rule gives a command.
+    fn status(self) -> DeviceStatus {
+        match self {
+            Self::Exclusion => DeviceStatus::Nvme(RESERVATION_CONFLICT << 1),
+            Self::Abort => DeviceStatus::Nvme(PREEMPT_ABORTED << 1),
+        }
+    }
+}
+
+/// One 8 KiB command of [`own`]'s double over a device that runs it in `parts` parts, with what the rule `on` left
+/// of it. The command's memory holds `0x22` and its range of the medium `0x11`.
+#[cfg(test)]
+struct Ruling {
+    driver: Reserving,
+    control: super::super::device::sim::SimControl,
+    registry: Control,
+    bytes: Box<[u8; Self::LEN]>,
+}
+
+#[cfg(test)]
+impl Ruling {
+    const LEN: usize = 8192;
+    const TOKEN: CommandToken = CommandToken::from_raw(1);
+
+    /// Submits the command and lets the rule act. Under the exclusion [`foreign`] holds as the command comes. Under
+    /// the abort, and with no rule on, [`own`] holds then, and [`foreign`]'s lineage preempt completes behind it.
+    fn over(on: Option<Rule>, write: bool, parts: u32) -> Self {
+        use super::super::volume_fixture::{BUFFER, device_with};
+        let (disk, control) = device_with(7, BUFFER);
+        control.set_part(Self::LEN as u32 / parts);
+        control.shared_media().borrow_mut()[..Self::LEN].fill(0x11);
+        let (driver, registry) = reserving(disk);
+        let mut ruling = Self {
+            driver: driver.with_medium_open(),
+            control,
+            registry,
+            bytes: Box::new([0x22; Self::LEN]),
+        };
+        let foreign_holds = on == Some(Rule::Exclusion);
+        let mut table = ruling.registry.borrow_mut();
+        table.exclusion = on == Some(Rule::Exclusion);
+        table.abort = on == Some(Rule::Abort);
+        table.rtype = 2;
+        table.entries = [(own(), !foreign_holds), (foreign(), foreign_holds)]
+            .map(|(pair, holder)| Registrant {
+                cntlid: 1,
+                holder,
+                pair,
+            })
+            .to_vec();
+        drop(table);
+        let memory = std::ptr::NonNull::from(&mut *ruling.bytes).cast();
+        let memory = DmaRange::new(memory, 0, Self::LEN as u32);
+        let device = DeviceRange::new(0, Self::LEN as u32).unwrap();
+        // SAFETY: `bytes` backs this command alone at a stable address, and no reference to it is live while the
+        // device holds the command: a tick or a cut ends the command ahead of each read of `bytes`.
+        let accepted = unsafe {
+            match write {
+                true => ruling.driver.submit_write(Self::TOKEN, device, memory),
+                false => ruling.driver.submit_read(Self::TOKEN, device, memory),
+            }
+        };
+        accepted.expect("premise: the double's device accepts the command");
+        let held = ruling.control.held().len();
+        assert_eq!(held, parts as usize, "premise: the parts at the device");
+        if !foreign_holds {
+            ruling.preempts(memory);
+        }
+        ruling
+    }
+
+    /// [`foreign`]'s lineage preempt of [`own`], the holder, which completes with success. A preempt leaves `memory`
+    /// untouched.
+    fn preempts(&self, memory: DmaRange) {
+        let mut table = self.registry.borrow_mut();
+        let report = crate::failover::evidence::Report {
+            submitted_at: 0,
+            rtype: crate::failover::evidence::ReservationType::ExclusiveAccess,
+            regctl: 2,
+            entries: &table.entries.clone(),
+        };
+        let bounds = bounds_of(limits());
+        let preempt = crate::storage::LineagePreempt::resolve(
+            &report,
+            &[own()],
+            &[own()],
+            foreign(),
+            &bounds,
+        )
+        .expect("premise: the Report shows the recorded holder");
+        let preempt = ReservationCommand::PreemptLineage(preempt);
+        let status = table.execute(preempt, memory, foreign(), 1);
+        assert_eq!(status, DeviceStatus::Nvme(0), "premise: the preempt");
+    }
+
+    /// The completions of the command behind a tick of the device, its memory and its range of the medium where each
+    /// holds one byte throughout, and the counts of the two rules.
+    fn ends(mut self) -> (Vec<Completion>, [Option<u8>; 2], (usize, usize)) {
+        self.control.tick(64);
+        let mut out = Vec::with_capacity(4);
+        (self.driver).pick_completions(&mut CompletionSink::new(&mut out, 4));
+        let table = self.registry.borrow();
+        let sides = [uniform(&self.bytes[..]), self.medium()];
+        (out, sides, (table.excluded, table.aborted))
+    }
+
+    /// The byte that the command's range of the medium holds throughout.
+    fn medium(&self) -> Option<u8> {
+        uniform(&self.control.shared_media().borrow()[..Self::LEN])
+    }
+}
+
+/// The byte that `bytes` holds throughout.
+#[cfg(test)]
+fn uniform(bytes: &[u8]) -> Option<u8> {
+    let first = *bytes.first()?;
+    bytes.iter().all(|byte| *byte == first).then_some(first)
+}
+
+/// A rule of the table ends a command that the device runs in two parts as it ends a whole one: the command
+/// completes once, with the rule's status, and no byte moves, in its memory or on the medium. With no rule on the
+/// same command moves every byte. An exclusion that names the caller's token alone finds no such command at the
+/// device and lets both parts run.
+#[test]
+fn a_rule_that_ends_a_command_ends_each_part_of_a_split_one_and_no_byte_moves() {
+    for (write, parts) in [(false, 1), (false, 2), (true, 1), (true, 2)] {
+        let completes = |status| {
+            let token = Ruling::TOKEN;
+            vec![Completion { token, status }]
+        };
+        let arm = format!("write {write} in {parts} parts");
+        let moved = if write { 0x22 } else { 0x11 };
+        let whole = completes(DeviceStatus::Kernel(Ruling::LEN as i32));
+        assert_eq!(
+            Ruling::over(None, write, parts).ends(),
+            (whole, [Some(moved); 2], (0, 0)),
+            "control: no rule, {arm}"
+        );
+        for rule in [Rule::Exclusion, Rule::Abort] {
+            let counts = match rule {
+                Rule::Exclusion => (parts as usize, 0),
+                Rule::Abort => (0, parts as usize),
+            };
+            assert_eq!(
+                Ruling::over(Some(rule), write, parts).ends(),
+                (completes(rule.status()), [Some(0x22), Some(0x11)], counts),
+                "{rule:?}, {arm}"
+            );
+        }
+    }
 }
