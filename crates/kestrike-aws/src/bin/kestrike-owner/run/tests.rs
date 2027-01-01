@@ -4618,6 +4618,16 @@ const CALL: &str = "let paths = (Path::new(DEFAULT_SEGMENT), Path::new(DEFAULT_M
                     let clocks = match clocks(config.clock, paths, &plan::CLOCK, stop.flag()) { \
                     Ok(clocks) => clocks,";
 
+/// The call of the same function in the process of several ranges, from the closure that builds the clocks of
+/// one range's owner: the paths and the contract are the start's, and the first argument is the name that
+/// [`RANGES_WORD`] binds.
+const RANGES_CALL: &str = "let made = |stop: &AtomicBool| { \
+    let paths = (Path::new(DEFAULT_SEGMENT), Path::new(DEFAULT_MARKER)); \
+    let made = clocks(source, paths, &plan::CLOCK, stop);";
+
+/// Where that process takes its word: the key `clock` of the first planned owner's configuration.
+const RANGES_WORD: &str = "let (source, call_us) = (first.config.clock,";
+
 /// The function's arm for the word `segment`: the restart's judgment reads through a start's clock with the
 /// bound of the attachment's wait, and the reader that opens through that wait is the attachment's.
 const SEGMENT_ARM: &str = "ClockSource::Segment => { \
@@ -4651,6 +4661,9 @@ fn a_start_says_which_clock_source_it_loaded_directly_ahead_of_the_call_that_bui
 /// contract, keeps the result under the name `clocks`, binds that name nowhere else and hands it to the
 /// incarnation's parts. The incarnation takes the name from its parts, binds it nowhere else and gives
 /// `clocks.restart` to the restart's judgment and `clocks.attachment` to the attachment, each directly.
+/// The process of several ranges calls the same function once, in the closure that it hands to its owners,
+/// with the same paths and contract. Its first argument is the name that holds the word of the first planned
+/// owner's configuration, which that file binds nowhere else, and the closure returns both clocks as they came.
 /// In the function the field `restart` is the `StartClock` over the two paths, the contract, the read attempts,
 /// the bracket limit and the bound of the attachment's wait, and the field `attachment` is the reader that
 /// `SegmentV2::open_waiting` returns; the function opens no other reader and reads none. No other source of the
@@ -4687,9 +4700,10 @@ fn both_places_that_read_a_clock_take_it_from_the_one_function_and_the_start_pas
         let (_, text) = found.unwrap_or_else(|| panic!("{name} is no source of the binary"));
         tokens(text)
     };
-    let (start, tenure, clock) = (
+    let (start, tenure, ranges, clock) = (
         code("run/start.rs"),
         code("run/tenure.rs"),
+        code("run/ranges.rs"),
         code("run/clock.rs"),
     );
     let held = [
@@ -4721,6 +4735,33 @@ fn both_places_that_read_a_clock_take_it_from_the_one_function_and_the_start_pas
             1,
         ),
         ("run/tenure.rs", &tenure, "clocks", 4),
+        ("run/ranges.rs", &ranges, "use super::clock::clocks;", 1),
+        (
+            "run/ranges.rs",
+            &ranges,
+            "use kestrike::storage::portable::{DEFAULT_MARKER, DEFAULT_SEGMENT};",
+            1,
+        ),
+        ("run/ranges.rs", &ranges, "use kestrike::host::plan;", 1),
+        ("run/ranges.rs", &ranges, RANGES_CALL, 1),
+        ("run/ranges.rs", &ranges, "clocks(", 1),
+        (
+            "run/ranges.rs",
+            &ranges,
+            "let (planned, err) = (several.owners(),",
+            1,
+        ),
+        ("run/ranges.rs", &ranges, "let first = planned.first()", 1),
+        ("run/ranges.rs", &ranges, RANGES_WORD, 1),
+        ("run/ranges.rs", &ranges, "source", 3),
+        (
+            "run/ranges.rs",
+            &ranges,
+            "Ok(Clocks { restart: made.restart, attachment: made.attachment, })",
+            1,
+        ),
+        ("run/ranges.rs", &ranges, "clocks: &made,", 1),
+        ("run/ranges.rs", &ranges, "made", 7),
         ("run/clock.rs", &clock, SEGMENT_ARM, 1),
         ("run/clock.rs", &clock, "StartClock::new(", 1),
         ("run/clock.rs", &clock, "SegmentV2::", 1),
