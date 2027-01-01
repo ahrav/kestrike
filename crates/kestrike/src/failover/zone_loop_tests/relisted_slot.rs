@@ -327,25 +327,41 @@ fn the_survey_behind_the_loop_s_own_gone_write_releases_the_slot() {
 /// its own for each kind, a new entry of the candidate binds the instance, live or ended, on one survey whose
 /// listing omits it, and that survey drops the settled count of the first gone entry. Another writer then
 /// marks the new entry gone: the slot leaves behind two settled omissions counted from that mark, where the
-/// first entry's count, left standing, releases it on the next survey.
+/// first entry's count, left standing, releases it on the next survey. A third history reads the same entry
+/// live on one survey and ended on the next: a count begun at the second, while the entry still binds the
+/// instance, releases the slot one survey early.
 #[test]
 fn a_settled_count_does_not_outlive_a_new_entry_of_its_instance() {
-    for (bound, row) in [(EventKind::Attach, "attach"), (EventKind::Ended, "ended")] {
+    let histories: [(&str, &[EventKind]); 3] = [
+        ("attach", &[EventKind::Attach]),
+        ("ended", &[EventKind::Ended]),
+        ("attach, then ended", &[EventKind::Attach, EventKind::Ended]),
+    ];
+    for (row, kinds) in histories {
         let (mut cell, candidate, reserved) = behind_the_gone_mark();
-        let release = release_of(reserved);
+        let (release, shown) = (release_of(reserved), instance(candidate.get()));
         plant_volume(&cell, 1, |held| {
-            held.push(bound, candidate, ERA).unwrap();
-            held.events.last_mut().unwrap().instance = Some(instance(candidate.get()));
+            held.push(kinds[0], candidate, ERA).unwrap();
+            held.events.last_mut().unwrap().instance = Some(shown);
         });
-        let (survey, _) = round(&mut cell, None);
-        let steps = &survey.plan().steps;
-        assert!(!steps.contains(&release), "{row}: {steps:?}");
-        assert!(!shows(&cell, candidate), "{row}");
-        plant_volume(&cell, 1, |held| {
-            let (seq, _) = held.latest_entry(candidate).unwrap();
-            let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
-            entry.unwrap().kind = EventKind::Gone;
-        });
+        let reads = |cell: &Cell, kind: EventKind| {
+            plant_volume(cell, 1, |held| {
+                let (seq, _) = held.latest_entry(candidate).unwrap();
+                let entry = held.events.iter_mut().find(|entry| entry.seq == seq);
+                entry.unwrap().kind = kind;
+            });
+        };
+        for &bound in kinds {
+            reads(&cell, bound);
+            let (survey, _) = round(&mut cell, None);
+            let steps = &survey.plan().steps;
+            assert!(!steps.contains(&release), "{row}, {bound:?}: {steps:?}");
+            let view = survey.observation().zone.as_ref().unwrap();
+            let listing = view.listing(volume(1)).unwrap();
+            let omitted = !listing.iter().any(|id| id == shown.as_str());
+            assert!(!view.late_volumes && omitted, "{row}, {bound:?}");
+        }
+        reads(&cell, EventKind::Gone);
         let (_, outcomes) = settled_release_of(&mut cell, reserved, row);
         let released = Some((Verdict::Advance, None));
         assert_eq!(ran(&outcomes, release), released, "{row}");
