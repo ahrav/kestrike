@@ -7,7 +7,7 @@ use super::bound::{
 };
 use super::bound_tests::marked_tests::{HELD_ACT, Place};
 use super::release::{Releasing, released};
-use super::{AT_READ_BACK, FillCause, SMOKE, SoakConfig, SoakFailure};
+use super::{AT_FLUSH, FillCause, SMOKE, SoakConfig, SoakFailure};
 use crate::bind::{DeviceKind, HeldStart};
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Pair, Registrant};
@@ -795,11 +795,14 @@ fn the_owner_lock_is_taken_ahead_of_the_attach_and_held_until_the_run_returns_be
 const REPORT_US: u64 = 1_000_000;
 const PERIOD: Duration = Duration::from_millis(100);
 const LATE_POLLS: usize = 500;
+/// Each run's first line waits in its receipt for this many polls, which take the volume to serving ahead of the
+/// loop.
+const SERVING_POLLS: u32 = 1_000;
 
 struct Soaked {
     address: &'static str,
     device_applies_commands: bool,
-    /// The completion polls that each Report waits from the close's first read-back poll on.
+    /// The completion polls that each Report waits from the first flush of the close's cut on.
     late: Option<usize>,
     refuses_stop: bool,
     /// The run's patience, where the controller's stop outlasts it.
@@ -847,18 +850,28 @@ fn soaked(soak: &Soaked) -> Ended {
     let host = soak.device_applies_commands;
     let host = host.then(|| (own.exhid.bytes(), 0));
     scripted_registrants(host, encode_report(2, &[row(own, true)]));
-    let mut late = soak.late;
-    AT_READ_BACK.set(Some(Box::new(move || {
-        if let Some(polls) = late.take() {
+    let (mut flushes, late) = (0, soak.late);
+    AT_FLUSH.set(Some(Box::new(move || {
+        flushes += 1;
+        if flushes <= SERVING_POLLS {
+            return true;
+        }
+        // One flush lets the first line go. The next is the first of the close's cut, since the loop's one step
+        // cuts no window.
+        if flushes == SERVING_POLLS + 2
+            && let Some(polls) = late
+        {
             // The next poll finds the period past and sends a Report.
             std::thread::sleep(PERIOD);
             scripted_answers(&[], Some((Call::Report, polls)));
+            return true;
         }
+        false
     })));
     let period = u64::try_from(PERIOD.as_micros()).unwrap();
     let serving = Bounds::new(3, 1, 100_000_000, REPORT_US, period, 0).unwrap();
     let bound = BoundConfig {
-        run: Duration::from_millis(200),
+        run: Duration::ZERO,
         clock_wait: Duration::ZERO,
         ..SMOKE_BOUND
     };
@@ -880,7 +893,7 @@ fn soaked(soak: &Soaked) -> Ended {
         );
         driven.and_then(|(outcome, _watchdog)| outcome)
     });
-    AT_READ_BACK.take();
+    AT_FLUSH.take();
     let (sent, report) = scripted_reservations();
     let outcome = outcome.map(|failure| failure.map(|failure| (failure, Reach::Shared)));
     let (status, line) = soak_status(outcome, std::path::Path::new("receipt"));

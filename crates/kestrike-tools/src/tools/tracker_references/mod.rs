@@ -18,7 +18,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 pub use rule::{binary, exempt, found, known, listing};
-pub use tree::{Mode, entries, frozen, texts};
+pub use tree::{Entry, Mode, entries, frozen, texts};
 
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, any};
 use crate::git::caller_environ;
@@ -106,10 +106,10 @@ fn help() -> String {
 }
 
 /// `commit` resolves `rev` to a single commit's full object ID.
-fn commit(start: Start<'_>, rev: &OsStr) -> Result<String, String> {
+pub(crate) fn commit(start: Start<'_>, option: &str, rev: &OsStr) -> Result<String, String> {
     let rev = rev
         .to_str()
-        .ok_or("--commit names no commit in UTF-8".to_owned())?;
+        .ok_or_else(|| format!("{option} names no commit in UTF-8"))?;
     let peeled = format!("{rev}^{{commit}}");
     let reply = output(
         start,
@@ -117,14 +117,14 @@ fn commit(start: Start<'_>, rev: &OsStr) -> Result<String, String> {
     )?;
     match reply.strip_suffix(b"\n").map(std::str::from_utf8) {
         Some(Ok(id)) if is_object_id(id.as_bytes()) => Ok(id.to_owned()),
-        _ => Err(format!("--commit {rev:?} names no single commit")),
+        _ => Err(format!("{option} {rev:?} names no single commit")),
     }
 }
 
 /// `shown` writes a path for a finding's line: each printable character as it is, a backslash
 /// doubled, and each other character and each byte outside UTF-8 as an escape, so two paths print
 /// alike only where their bytes are alike.
-fn shown(path: &[u8]) -> String {
+pub(crate) fn shown(path: &[u8]) -> String {
     let mut out = String::with_capacity(path.len());
     for code in Text::from_os(OsStr::from_bytes(path)).code_points() {
         push_repr(code, &mut out);
@@ -201,7 +201,7 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let start = |args: &[&str], piped: bool| started(launch.environ(), args, piped);
     let lines = rev
         .map_or(Ok(Mode::Staged), |rev| {
-            commit(&start, &rev).map(Mode::Commit)
+            commit(&start, "--commit", &rev).map(Mode::Commit)
         })
         .and_then(|mode| judged(&start, &mode));
     let lines = match lines {

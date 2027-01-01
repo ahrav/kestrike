@@ -437,7 +437,7 @@ fn a_start_that_finds_no_mark_leaves_an_earlier_start_s_files_and_goes_on_where_
     ready(world.started(|_| Ok(())));
     let locks = world.setup.host().under_root(Path::new(DEVICE_LOCKS));
     let left = {
-        let lock = OwnerLock::acquire(&world.root).unwrap();
+        let lock = acquired_once_free(&world.root).unwrap();
         let two = std::num::NonZeroU32::new(2).unwrap();
         lock.held_ranges(&world.pool, two).unwrap()
     };
@@ -453,10 +453,14 @@ fn a_start_that_finds_no_mark_leaves_an_earlier_start_s_files_and_goes_on_where_
 
     let counted = format!("(ended, its files stand under {})", dir.display());
     let room = world.several.cost().unwrap().memory() / 1024;
+    let started = || {
+        let busy = |got: &Result<Readied, Unreadied>| matches!(got, Err(Unreadied::Failed(line)) if line.ends_with("lock is held"));
+        once_free(|| world.started(|_| Ok(())), busy)
+    };
     for mode in [0o1700, 0o5700] {
         fs::set_permissions(&start, fs::Permissions::from_mode(mode)).unwrap();
         world.memory(room);
-        let short = world.started(|_| Ok(())).map(drop);
+        let short = started().map(drop);
         let Err(Unreadied::Failed(short)) = short else {
             panic!("{mode:o}: the host has no room beside the file: {short:?}");
         };
@@ -465,7 +469,7 @@ fn a_start_that_finds_no_mark_leaves_an_earlier_start_s_files_and_goes_on_where_
             "{mode:o}: {short}"
         );
         world.memory(2 * room);
-        ready(world.started(|_| Ok(())));
+        ready(started());
         assert!(dir.join("arena").exists(), "{mode:o}: the file stays");
     }
 }

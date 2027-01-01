@@ -297,9 +297,8 @@ impl Staging {
         self.ranges[index as usize] = range;
     }
 
-    pub(crate) fn reading(&self) -> (u32, u32) {
-        let out = self.ranges.iter().filter(|&&range| range != NO_READ);
-        (out.count() as u32, self.free.len() as u32)
+    pub(crate) fn reading(&self, most: u32) -> (u32, u32) {
+        (self.standing(true, most), self.free.len() as u32)
     }
 
     pub(crate) fn standing(&self, reads: bool, most: u32) -> u32 {

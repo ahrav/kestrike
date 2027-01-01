@@ -33,6 +33,10 @@ struct Scene {
     span_us: u64,
     /// The time of each command of a pass behind the tenure's first publication.
     unit_us: u64,
+    /// The device serves one command of a pass at a time, in the order it took them.
+    one_arm: bool,
+    /// The first command of each pass takes this much longer.
+    late_us: Option<u64>,
     /// A restart is asked once the head stands more than this many blocks above the cut.
     stop: Option<u64>,
 }
@@ -89,12 +93,18 @@ fn ran(scene: Scene) -> Ran {
     let (mut from, mut offered, mut ended_us) = (None::<u64>, 0_u64, 0_u64);
     let (mut taken, mut refused, mut least_left) = (0_u64, (0_u64, 0_u64), u64::MAX);
     let mut asked = None::<(u64, u64)>;
-    let mut commands = UnitCommands::default();
+    let mut commands = UnitCommands::of(scene.one_arm);
+    let mut passing = false;
     let script = &mut |round: &mut Round<'_, '_>| {
         let now = round.now;
         ended_us = now;
+        let running = WHOLE_SLOT.get().is_some_and(|(_, run)| run.running);
+        if running && !passing {
+            commands.stall_us = scene.late_us;
+        }
+        passing = running;
         if open {
-            commands.answer(round, scene.unit_us, false);
+            commands.answer(round, scene.unit_us, true);
         }
         round.control.clear_capture();
         if round.stop.load(Ordering::Relaxed) {
@@ -115,7 +125,6 @@ fn ran(scene: Scene) -> Ran {
         let elapsed = now - *from.get_or_insert(now);
         volume.blank_behind(&plan.layout(), now);
         least_left = least_left.min(left);
-        let running = WHOLE_SLOT.get().is_some_and(|(_, run)| run.running);
         let above = head - volume.shard().cut;
         let met = (scene.stop).is_some_and(|blocks| running && above > blocks);
         if asked.is_none() && met {
@@ -179,6 +188,8 @@ const LARGE: Scene = Scene {
     fills: &[(0, 7_150)],
     span_us: 120_000_000,
     unit_us: ROUND_US,
+    one_arm: false,
+    late_us: None,
     stop: None,
 };
 
@@ -235,6 +246,8 @@ fn an_owner_on_a_new_rotating_volume_of_12_800_gib_takes_125_000_small_fills_a_s
         fills: &[(0, 125_000)],
         span_us: 60_000_000,
         unit_us: 10_000,
+        one_arm: false,
+        late_us: None,
         stop: None,
     };
     let run = ran(scene);
@@ -315,6 +328,44 @@ fn a_restart_past_half_the_region_waits_for_a_pass_at_the_paced_interval_on_a_ro
         assert!(
             run.stopped_us.is_some_and(|us| us < 9_000_000),
             "{scene:?}: {run:?}"
+        );
+    }
+}
+
+/// The passes ahead of the step leave the long interval between their runs. The first pass behind it starts in time
+/// where the owner reckons with all the time that the disk takes for their commands: a read-back and the write beside it
+/// one behind the other, and the first write, which goes out alone.
+#[test]
+fn a_pass_behind_a_step_to_small_fills_starts_ahead_by_the_time_that_a_rotating_disk_takes_for_its_commands()
+ {
+    const STEP_US: u64 = 130_000_000;
+    let row = |members, unit_us, late_us| Scene {
+        members,
+        fills: &[(0, 7_150), (STEP_US, 34_948)],
+        span_us: 230_000_000,
+        unit_us,
+        one_arm: true,
+        late_us,
+        ..LARGE
+    };
+    let runs = each([
+        row(480_000, 16_000, None),
+        row(480_000, 30_000, None),
+        row(20_000, ROUND_US, Some(5_000_000)),
+    ]);
+    for (scene, run) in runs {
+        let ahead = run.begun.iter().filter(|at| **at < STEP_US);
+        assert_eq!(ahead.count(), 2, "premise, {scene:?}: {run:?}");
+        let offered = sum(scene.fills, scene.span_us);
+        assert_eq!(
+            (&run.exit, run.taken, run.refused),
+            (&Exit::Stopped, offered, (0, 0)),
+            "{scene:?}: {run:?}"
+        );
+        assert!(
+            run.least_left < 2 * 1_024,
+            "a pass that starts by its own time ends with about its margin of 1,024 blocks left, and one that counts the \
+             time of two commands together twice starts sooner: {scene:?}: {run:?}"
         );
     }
 }

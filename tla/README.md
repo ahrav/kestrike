@@ -518,15 +518,19 @@ read-only token to the TLC step and none to the Quint step, so before the
 workflow is switched on its Quint step takes the same `GH_TOKEN` line.
 Locally, export `STABLE` with the value pinned in
 `.github/workflows/agent-checks.yml`, then run
-`GH_TOKEN=$(gh auth token) bash scripts/rust-lane.sh tlc pr`. To move the
-pin, publish a new release asset and update the declaration's URL, digest
-and version together. A new jar can change counts, so in the same change run
-the lane's `pr` profile under the new pin, compare each completing case's
-count with what `pins` prints, and update the `cases` counts that changed. A
-lane run whose counts differ from the pins fails at the judge, and `pins`
-still prints its entries. Save the evidence before starting another run.
-Once the lane accepts the invocation and evidence directory, it clears the
-previous TLC output tree and flat run records there before reading the lockfile.
+`GH_TOKEN=$(gh auth token) bash scripts/rust-lane.sh tlc pr`. To move the pin,
+publish a new release asset and update the declaration's `url`, `sha256`,
+`version` and `banner` together. The `banner` is the line with which the jar's
+TLC opens each log, `TLC2 Version` with its build and its revision: take it
+whole from the log of a run under the new jar. The `quint` lane's judge
+credits a temporal case only where its log holds that line. A new jar can
+change counts, so in the same change run the lane's `pr` profile under the new
+pin, compare each completing case's count with what `pins` prints, and update
+the `cases` counts that changed. A lane run whose counts differ from the pins
+fails at the judge, and `pins` still prints its entries. Save the evidence
+before starting another run. Once the lane accepts the invocation and evidence
+directory, it clears the previous TLC output tree and flat run records there
+before reading the lockfile.
 ## Request identity and replay
 
 [Identity.tla](Identity.tla) models the identities that bound every effect of

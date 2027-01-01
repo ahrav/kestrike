@@ -34,6 +34,34 @@ When editing instructions, use `/writing-for-agents` if available. Otherwise:
 
 Read the [review policy](../../REVIEW.md) before a code review.
 
+## Figures of a run
+
+This repository is public, and a page under `docs/` holds no time, rate or share
+that a run of ours read: of the product, of a drive or of a host. Take such a
+figure out and say what holds without it. A sentence that says what holds may
+add "measured" with the SHA-256 of the record's file, as
+[the decision on figures](../decisions/2026-12-31-0915-run-figures.md) states. A
+bracket in the place of a number tells a reader nothing, so write none.
+
+Five kinds of figure are free. Where the tool `scan-document-figures` refuses
+one of them, set its mark on a line of its own directly ahead of the paragraph
+or the table. The mark holds to the next blank line. A fenced block takes no
+mark, so write such a figure into a paragraph or a table.
+
+| Mark | The figure is |
+| --- | --- |
+| `<!-- figures: bound -->` | a number that the code or a stated configuration fixes |
+| `<!-- figures: input -->` | what a run or a case was given: how much, how long, how many |
+| `<!-- figures: tool-time -->` | a time of a tool, a test or a build |
+| `<!-- figures: fault-outcome -->` | the outcome of a fault test, such as how much a crash lost |
+| `<!-- figures: simulated MODULE::CASE -->` | a number that the named committed case gives again, digit for digit, at each start, with no drive and no host read |
+
+The tool cannot check that a mark is true. It lists each sentence and row that
+passed by a mark, so read that list in review. The pre-push hook runs it on a
+push that changes `docs/`; run it yourself with
+`bash scripts/tool.sh scan-document-figures --base origin/main`. Its help, `-h`,
+states what it refuses and what it misses.
+
 ## Enforcement
 
 `.github/workflows/agent-checks.yml` rejects comment-lint override markers
