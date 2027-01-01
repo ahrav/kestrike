@@ -36,7 +36,14 @@ fn a_port_s_stop_that_does_not_return_is_contained_and_the_release_gives_nothing
         let mastering = process.stages.pci.command() & BUS_MASTER;
         let memory = (process.unmaps(), process.mapped());
         let armed = process.stages.armed;
-        (ended.release, downs(&log), memory, armed, mastering)
+        let stops = process.watched_stops();
+        (
+            ended.release,
+            downs(&log),
+            memory,
+            (armed, stops),
+            mastering,
+        )
     });
     let steps = stood.recv_timeout(BOUND);
     let steps = steps.expect("the release reached its port's stop");
@@ -53,7 +60,7 @@ fn a_port_s_stop_that_does_not_return_is_contained_and_the_release_gives_nothing
     assert_eq!(steps.undone(), 0, "no registration was undone");
     let_go.send(()).expect("the stop stands in its driver");
     let returned = release.join().expect("the release returned");
-    let (release, called, memory, armed, mastering) = returned;
+    let (release, called, memory, (armed, stops), mastering) = returned;
     assert_eq!(called, ahead, "no stage behind the port's stop is called");
     let held = Held {
         stage: ReleaseStage::ReceivePool,
@@ -64,6 +71,16 @@ fn a_port_s_stop_that_does_not_return_is_contained_and_the_release_gives_nothing
     assert_eq!(steps.undone(), 0, "no registration was undone");
     assert_eq!(memory, (0, 1), "no unmap call, and the arena stays mapped");
     assert_eq!(armed, 1, "one teardown watchdog");
+    assert_eq!(
+        stops,
+        [
+            StopCall::Back,
+            StopCall::Caller,
+            StopCall::Port,
+            StopCall::Driver
+        ],
+        "each stop, the driver's among them, reads at its own call a watchdog armed"
+    );
     let asked = supervisor.requests();
     assert_eq!(asked, 1, "the stop that proved itself asked nothing");
     assert_eq!(mastering, 0, "the port's stop cleared bus mastering");

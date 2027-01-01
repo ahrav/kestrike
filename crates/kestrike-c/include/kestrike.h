@@ -627,6 +627,14 @@ typedef struct kestrike_slot {
  * neither behind the call; a read or a write the channel refuses is a
  * lost channel. The initializer's zero in the two names
  * descriptor 0, so a record that names the controller writes both.
+ *
+ * `teardown_us` is the deadline of the release's watched steps, which
+ * stands from the release's first stage where its watchdog's thread
+ * starts. By the sums of the source's constants, which are no readings
+ * of a run, the stop of the port waits at most 8.19 s where the
+ * function's own reset is shown and 29.18 s where the kernel's reset
+ * follows it. The driver's native calls come on top, and the value is
+ * set above them.
  */
 typedef struct kestrike_config {
 	uint32_t size;

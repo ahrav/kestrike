@@ -124,7 +124,14 @@
 //!     buffer of up to [`FRAME`] bytes.
 //! - Teardown runs under a [`Watchdog`]. Its expiry asks the [`Supervisor`]
 //!   to contain the devices and host, and every later step is skipped, so the
-//!   mapped memory stays held in the parked process.
+//!   mapped memory stays held in the parked process. The bring-up's release
+//!   asks for it once, ahead of its first stage. Where its thread starts, a
+//!   stop of the port that does not return is contained as a stalled undo
+//!   is, and a hold whose stage asked nothing has the supervisor asked all
+//!   the same where the release passed its deadline by then. Where it
+//!   cannot start, the release makes its stops with no watch and is held at
+//!   the undo, or at the environment's finish where it made no
+//!   registration.
 //! - The environment's probe of a network function turns its bus mastering
 //!   on and programs three pieces of the environment's own hugepage memory
 //!   into it that the device writes: the admin completion queue, the event

@@ -342,11 +342,19 @@ them at one moment, can each end at 1 by the third.
 ## The stop timeout
 
 `TimeoutStopSec` is how long the service manager waits, from the stop's
-signal, before it kills the process. It bounds no stop of the program: the
-port's stop and the pools' release run under no deadline, `--teardown-ms`
-covers the watched steps behind them alone, and a stop that reaches a start
-behind its signal guard and ahead of ready first waits out the rest of the
-bring-up. `--teardown-ms` and `--recovery-ms` each take 1000 to 86400000,
+signal, before it kills the process. It bounds no stop of the program.
+`--teardown-ms` covers the release from its first stage through the
+environment's finish, the port's stop and the pools' release among them,
+where the release's watchdog thread starts: behind it the client is asked
+to contain and parks, and it ends no stage that is under way. By the sums
+of the source's constants, which are no readings of a run, the port's stop
+waits at most 8.19 s where the function's own reset is shown and 29.18 s
+where the kernel's reset follows it. Its driver's native calls come on top,
+and the value is set above them: a `--teardown-ms` below those figures can
+park a client whose stop was right and slow. A stop that reaches
+a start behind its signal guard and ahead of ready first waits out the rest
+of the bring-up. `--teardown-ms` and `--recovery-ms` each take 1000 to
+86400000,
 and a value outside that range is refused with the usage, at 2, ahead of
 every lock and record. Each number of the client's words is decimal digits
 with no sign and no leading zero, so `07000` and `+7000` are refused the

@@ -14,8 +14,8 @@
 //! - Down, in [`ReleaseStage`]'s order: the burst gives the port back, the
 //!   caller's stage gives its stop proof, the port stops with its proof, the
 //!   receive, header and payload pools release behind that proof, the
-//!   registration takes the port's proof and is undone under the teardown
-//!   watchdog, the port closes on the undo's proof, the caller's stage
+//!   registration takes the port's proof and is undone, the port closes on
+//!   the undo's proof, the caller's stage
 //!   detaches, the environment finishes, the view drops and the arena
 //!   releases last. The undo stands ahead of the port's close because the
 //!   close takes the undo's proof.
@@ -36,14 +36,32 @@
 //!   supervisor is the caller's: the port and the
 //!   watchdog ask it to contain, and what containment does is the caller's
 //!   to decide.
+//! - A release asks for its teardown watchdog once, where it begins: ahead
+//!   of the burst's hand-back, where the body handed its transport back;
+//!   ahead of the caller's stop, where the body handed the port back
+//!   itself or a stage behind the caller's attach refused; and ahead of
+//!   the port's stop stage, where no caller's stage attached. Where the
+//!   watchdog starts, every stage from there through the environment's
+//!   finish stands under it, the port's stop among them: where one does
+//!   not return, the watchdog asks the supervisor to contain at its
+//!   deadline, and the release, which stands in that call, gives nothing
+//!   back. Where the watchdog cannot start, the release makes its stops
+//!   with no watch and is held at the undo, or at the environment's finish
+//!   where the start made no registration, with that refusal as its cause,
+//!   and asks no second time. A stop that a body makes of a port it took
+//!   back itself stands ahead of the release, under no watchdog.
 //! - Every exit behind the teardown watchdog's arming reads the deadline.
 //!   A release that runs to its end reads it at the environment's finish,
-//!   and a stage the deadline passed ahead of does not begin. A watched
-//!   stage that refuses, the undo, the port's close, the caller's detach
-//!   or the environment's finish, reads it at its return: where the
+//!   and a stage the deadline passed ahead of does not begin, so a stop of
+//!   the port that returns proven behind the deadline releases no pool. A
+//!   stage that refuses reads it at its return, behind the drop of a port
+//!   the refusal left running: where the
 //!   deadline has passed by then, the watchdog asks the supervisor to
 //!   contain before the release returns, and the held outcome keeps the
-//!   stage and its own cause.
+//!   stage and its own cause. A port whose stop stays unproven asks the
+//!   supervisor itself, on the calling thread, as it does under a recovery's
+//!   watch; the watchdog asks beside it only at or behind its own deadline,
+//!   which runs from the release's arm, and on its own thread.
 //! - A release makes no stop of a port that reaches it stopped, so it
 //!   writes no register of a stopped port's function. It takes the proof
 //!   such a port holds. A stopped port that holds no proof, as where the
@@ -57,8 +75,7 @@
 //!   device that the caller's stage returns retires the port's lease and
 //!   none of the caller's. A lease that a caller's failed attach kept holds
 //!   the release at [`ReleaseStage::Undo`], behind the proven stop of the
-//!   functions, where the release makes one, and ahead of the teardown
-//!   watchdog.
+//!   functions, where the release makes one, with no undo attempted.
 //! - A start that claimed no function and that its registration, its
 //!   caller's attach or its port's attach refuses holds no port, and the
 //!   environment's probe can have enabled the network function it was allowed.
@@ -286,13 +303,28 @@ pub struct DataplaneConfig<'a> {
     pub dma: DmaPolicy,
     /// The deadline of each in-place recovery of the port.
     pub recovery: Duration,
-    /// The teardown watchdog's deadline. The watchdog is armed ahead of the
-    /// undo and covers the undo, the port's close, the caller's detach and
-    /// the environment's finish. Its worker decides expiry and then asks
-    /// the supervisor to contain: a covered stage does not run once the
+    /// The teardown watchdog's deadline. A release of [`bring_up`] asks for
+    /// the watchdog once, ahead of its first stage, and where its thread
+    /// starts it covers every stage from there through the environment's
+    /// finish: the burst's hand-back, the caller's stop, the port's stop
+    /// with the pools' release, the undo, the port's close, the caller's
+    /// detach and the finish. A start of several
+    /// owners arms it later: ahead of the undo, behind the stops of its
+    /// owners' ports and behind a refused start's stop of its functions, or
+    /// ahead of the environment's finish where it made no registration. Its
+    /// worker decides expiry and then asks
+    /// the supervisor to contain: a covered stage does not begin once the
     /// watchdog expired, and a finish that disarms the watchdog first
     /// completes with nothing asked. So the deadline bounds when containment
-    /// is asked, not how long a release takes or when the call returns.
+    /// is asked, not how long a release takes or when the call returns, and
+    /// a value below what a right release takes has containment asked for
+    /// one. By the sums of the source's constants, which are no readings of
+    /// a run, a stop of the port that ends proven waits at most 8.19 s
+    /// where the function's own reset is shown and 29.18 s where the
+    /// kernel's reset follows it (`PENDING_READS` and `PENDING_PAUSE` of
+    /// `native/pci.rs`, `reset_awaited` and `kernel_reset_behind` of
+    /// `native/ena_reset.rs`). The driver's native calls and a caller's stop
+    /// come on top: set the value above them.
     pub teardown: Duration,
     /// Each peer's address and base UDP port, in [`PeerId`](crate::net::PeerId) order.
     pub peers: &'a [(Ipv4Addr, u16)],
@@ -393,8 +425,8 @@ pub enum ReleaseStage {
     ReceivePool,
     HeaderPool,
     PayloadPool,
-    /// The registration takes the port's proof and is undone under the teardown watchdog.
-    /// A lease that a caller's failed attach kept ends the release here, behind the functions' stop, where the release makes one, and ahead of the watchdog.
+    /// The registration takes the port's proof and is undone.
+    /// A lease that a caller's failed attach kept ends the release here, behind the functions' stop, where the release makes one, with no undo attempted.
     Undo,
     PortClose,
     CallerDetach,
@@ -564,7 +596,7 @@ pub enum Cause<E> {
     /// drop stops it, with its lease kept. Behind a caller's attach that
     /// failed with its lease kept, the release ends at
     /// [`ReleaseStage::Undo`], behind the proven stop of the functions,
-    /// where the release makes one, and ahead of the teardown watchdog.
+    /// where the release makes one, with no undo attempted.
     CallerUnstopped(u32),
     /// The port's stop gave no proof. Where the stop stayed unproven, the
     /// port keeps its lease and asked its supervisor to contain. Where the
@@ -583,7 +615,10 @@ pub enum Cause<E> {
     /// claimed its network function and the start attached no port, the
     /// claim's own stop of that function gave no proof, by the error of
     /// [`Stages::stop_function`]; the function may still reach memory, and
-    /// nothing was asked.
+    /// nothing was asked. Where the stop asked nothing, the teardown
+    /// watchdog of a release of [`bring_up`], which stands over that stop,
+    /// asks all the same where its deadline has passed by the stage's
+    /// return.
     Unproven,
     Unported,
     /// A pool came back from its release with this report. `outstanding` is
@@ -598,7 +633,11 @@ pub enum Cause<E> {
     /// The registration refused a stop proof, or its undo failed or was cut
     /// short by the watchdog, as the step says.
     Registration(RegistrationError),
-    /// The teardown watchdog could not start.
+    /// The teardown watchdog could not start. A release of [`bring_up`]
+    /// asks for it once, ahead of its first stage: where that arm is
+    /// refused the release makes its stops with no watch and is held at the
+    /// first stage that takes the watchdog, the undo, or the environment's
+    /// finish where the start made no registration, which is not called.
     Watchdog(std::io::ErrorKind),
     /// The port refused to close.
     Port(PortError),
@@ -727,8 +766,8 @@ pub trait CallerStage<P: Platform> {
     /// a detach. A refused attach whose own rollback detach was refused
     /// leaves its lease counted on the registration, and the release then
     /// holds at the undo with [`Cause::CallerUnstopped`], behind the proven
-    /// stop of the functions, where the release makes one, and ahead of the
-    /// teardown watchdog.
+    /// stop of the functions, where the release makes one, with no undo
+    /// attempted.
     fn attach(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), Self::Error>;
 
     /// Up, behind verify: checks the device over the verified registration.
@@ -1584,7 +1623,11 @@ impl<P: Platform> Stages<P> for Native {
 /// start that claimed no function, attached no port and could not prove
 /// the stop of a function its environment was allowed, and one whose
 /// caller claimed its network function, that attached no port and whose
-/// claim's stop of that function was not shown. The stages
+/// claim's stop of that function was not shown. Each of these holds
+/// stands behind the release's one ask for its teardown watchdog, which
+/// covers the release from its first stage on, the port's stop among them:
+/// where the watchdog stands and its deadline has passed by the hold, it
+/// asks. The stages
 /// charge `budget`, which the body then gets. `caller` is the role's own
 /// stage, `()` for a client, and the body gets it too. The environment's
 /// core is the calling thread's.
@@ -1968,7 +2011,7 @@ where
             let (body, devices) = match env.unheld() {
                 // The environment is live and not ready: its probe ran, so the stop of what it was allowed stands ahead of its finish, as for a start that attached no port.
                 Some(refused) => {
-                    let stopped = start.stop_allowed(&env, false).map(|()| None);
+                    let stopped = start.halted(&env);
                     let refused = StartError::Environment(EnvError::Pin(refused));
                     (Err(refused), stopped)
                 }
@@ -1977,7 +2020,12 @@ where
                     start.devices(budget, &env, &arena, &mut view, caller, body)
                 }
             };
-            let ended = devices.and_then(|watchdog| start.finish(env, view, watchdog));
+            // A release whose arm was refused made its stops with no watch, and the finish, a watched stage, does not begin: the arm is tried once in a release.
+            let ended = devices.and_then(|watch| {
+                let stage = ReleaseStage::EnvironmentFinish;
+                let watchdog = watch.map_err(|kind| (stage, Cause::Watchdog(kind)))?;
+                start.finish(env, view, Some(watchdog))
+            });
             (body, ended)
         }
     };
@@ -2093,6 +2141,28 @@ fn behind<E>(watchdog: &Watchdog, refused: Refused<E>) -> Refused<E> {
     refused
 }
 
+/// The teardown watchdog of a release, or why none stands: the kind of the
+/// error that refused its arm. The arm is tried once in a release, where
+/// the release begins.
+type Watch = Result<Watchdog, std::io::ErrorKind>;
+
+/// Arms the teardown watchdog of a release, over `supervisor`.
+fn armed<P: Platform, S: Stages<P>>(
+    stages: &mut S,
+    teardown: Duration,
+    supervisor: &Arc<dyn Supervisor>,
+) -> Watch {
+    stages
+        .watchdog(teardown, Arc::clone(supervisor))
+        .map_err(|error| error.kind())
+}
+
+/// Admits `stage` under `watch`: inside the deadline where a watchdog
+/// stands, by [`in_time`], and always where none does.
+fn begins<E>(watch: Option<&Watchdog>, stage: ReleaseStage) -> Result<(), Refused<E>> {
+    watch.map_or(Ok(()), |watchdog| in_time(watchdog, stage))
+}
+
 /// One start's fixed inputs and the release stages that completed so far.
 struct Start<'s, P, S> {
     stages: &'s mut S,
@@ -2131,8 +2201,9 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
     /// receive view, which outlives the environment's finish.
     ///
     /// Returns the body's value or the refusing stage's error, and the
-    /// release's outcome so far: the armed teardown watchdog, `None` where no
-    /// registration was made, or the release stage that refused. A refused
+    /// release's outcome so far: what the release's one ask for its
+    /// teardown watchdog gave, which the environment's finish takes, or the
+    /// release stage that refused. A refused
     /// registration runs one release stage here, the port's stop stage,
     /// which stands ahead of the environment's
     /// finish: the stop of the functions the environment was allowed for a
@@ -2152,7 +2223,7 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
         body: B,
     ) -> (
         Result<R, StartError<C::Error>>,
-        Result<Option<Watchdog>, Refused<C::Error>>,
+        Result<Watch, Refused<C::Error>>,
     )
     where
         's: 'e,
@@ -2163,14 +2234,15 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
         let mut registration = match self.stages.register(env, arena, config.dma) {
             Ok(registration) => registration,
             Err(error) => {
-                let release = self.stop_allowed(env, false).map(|()| None);
+                let release = self.halted(env);
                 return (Err(StartError::Registration(error)), release);
             }
         };
         caller.completed(Stage::Registration);
         if let Err(error) = caller.attach(&mut registration) {
-            let release = self.descend(env, caller, registration, false, None, [None, None, None]);
-            return (Err(StartError::CallerAttach(error)), release.map(Some));
+            let unattached = [None, None, None];
+            let release = self.descend(env, caller, registration, false, None, unattached, None);
+            return (Err(StartError::CallerAttach(error)), release.map(Ok));
         }
         caller.completed(Stage::CallerAttach);
         let mappings = self.mappings;
@@ -2188,9 +2260,9 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
         let mut port = match attached {
             Ok(port) => port,
             Err(error) => {
-                let release =
-                    self.descend(env, caller, registration, true, None, [None, None, None]);
-                return (Err(StartError::PortAttach(error)), release.map(Some));
+                let unattached = [None, None, None];
+                let release = self.descend(env, caller, registration, true, None, unattached, None);
+                return (Err(StartError::PortAttach(error)), release.map(Ok));
             }
         };
         caller.completed(Stage::PortAttach);
@@ -2219,15 +2291,18 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
             })
         };
         // Every outcome behind the port's attach hands the port to the one release.
-        let (outcome, port) = match started {
-            Err(error) => (Err(error), port),
+        let (outcome, back): (_, port::Back<'_>) = match started {
+            Err(error) => (Err(error), port.into()),
             Ok(rig) => {
                 let over = port::Over {
                     arena,
                     registration: &registration,
                     budget,
                 };
-                let (outcome, port) = port::lent(
+                // The release begins where the body returns: its watchdog is asked for ahead of the burst's hand-back.
+                let (teardown, supervisor) = (config.teardown, &self.supervisor);
+                let arm = |stages: &mut S| armed::<P, _>(stages, teardown, supervisor);
+                let (outcome, back) = port::lent(
                     self.stages,
                     config,
                     &self.supervisor,
@@ -2238,16 +2313,17 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
                     caller,
                     C::completed,
                     body,
-                    port::port_of,
+                    |stages, ran, returned| port::handed_back(stages, ran, returned, arm),
                 );
                 let (made, laid) = rig.into_parts();
                 (*view, pools) = (Some(made), laid);
-                (outcome, port)
+                (outcome, back)
             }
         };
+        let port::Back { port, watch } = back;
         let port = Some((port, leased));
-        let release = self.descend(env, caller, registration, true, port, pools);
-        (outcome, release.map(Some))
+        let release = self.descend(env, caller, registration, true, port, pools, watch);
+        (outcome, release.map(Ok))
     }
 
     /// The release from the caller's stop proof through the caller's detach,
@@ -2257,14 +2333,57 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
     /// functions the environment was allowed in its place, for a start that
     /// claimed none, with `env` as the environment whose port shows the
     /// start's control of its network function, and asks the claim's own
-    /// stop for a start whose caller claimed that function. Returns the
-    /// teardown watchdog,
-    /// armed ahead of the undo, which also covers the port's close, the
-    /// caller's detach and the environment's finish: a stage the watchdog
-    /// expired ahead of does not run, and a stage behind the arming that
-    /// refuses reads the deadline at its return, through [`behind`]. A lease of the caller's that no proof
-    /// retired ends the release ahead of that watchdog.
+    /// stop for a start whose caller claimed that function.
+    ///
+    /// The release stands under the teardown watchdog from its first stage
+    /// on. `watch` is what the burst's hand-back left, where that was the
+    /// first stage; with none, the watchdog is asked for here, ahead of the
+    /// caller's stop where the caller's stage attached and ahead of the
+    /// port's stop stage where it did not. The arm is tried once. Where it
+    /// is refused, the stops run with no watch and the release is held at
+    /// the undo, with the arm's refusal as its cause, unless a stop held it
+    /// first. Returns the watchdog, which the environment's finish reads.
+    /// EVERY EXIT UNDER THE WATCHDOG READS THE DEADLINE: a stage that
+    /// refuses, the lease a failed attach of the caller's kept among them,
+    /// leaves through [`behind`], behind the drop of a port the refusal left
+    /// running, whose stop so stands under the watchdog too.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "what the release takes down, and the watchdog where the release began ahead of this call"
+    )]
     fn descend<C: CallerStage<P>>(
+        &mut self,
+        env: &Environment,
+        caller: &mut C,
+        registration: ArenaRegistration<'_>,
+        attached: bool,
+        port: Option<(EnaPort<'_>, Option<DeviceId>)>,
+        pools: Pools<'_>,
+        watch: Option<Watch>,
+    ) -> Result<Watchdog, Refused<C::Error>> {
+        let watch = watch.unwrap_or_else(|| self.watch());
+        let watchdog = watch.as_ref().ok();
+        let released = self.released(env, caller, registration, attached, port, pools, watchdog);
+        match (released, watch) {
+            // With no watchdog the stages ended ahead of the undo, which does not begin.
+            (Ok(()), watch) => watch.map_err(|kind| (ReleaseStage::Undo, Cause::Watchdog(kind))),
+            (Err(refused), Ok(watchdog)) => Err(behind(&watchdog, refused)),
+            (Err(refused), Err(_)) => Err(refused),
+        }
+    }
+
+    /// The stages of [`descend`](Self::descend), in order. Under `watch`, a
+    /// stage the watchdog expired ahead of does not begin, and a stage that
+    /// refuses ends them with its own cause. With no watchdog, the stages
+    /// ahead of the undo run ungated, and the call returns ahead of the
+    /// undo, which takes the watchdog itself. A started port that a refusal
+    /// ahead of its stop leaves running is this call's, and stops as its
+    /// drop stops it where this call returns.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "what the release takes down, and the watchdog it stands under"
+    )]
+    fn released<C: CallerStage<P>>(
         &mut self,
         env: &Environment,
         caller: &mut C,
@@ -2272,11 +2391,13 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
         attached: bool,
         port: Option<(EnaPort<'_>, Option<DeviceId>)>,
         pools: Pools<'_>,
-    ) -> Result<Watchdog, Refused<C::Error>> {
+        watch: Option<&Watchdog>,
+    ) -> Result<(), Refused<C::Error>> {
         // The registration counts the port's lease until a proof of the port's device reaches it.
         let mut counted = port.as_ref().and_then(|(_, leased)| *leased);
         if attached {
             let stage = ReleaseStage::CallerStop;
+            begins(watch, stage)?;
             let proof = caller
                 .stop()
                 .map_err(|error| (stage, Cause::Caller(error)))?;
@@ -2297,6 +2418,7 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
             }
             self.ran.push(stage);
         }
+        begins(watch, ReleaseStage::PortStop)?;
         let port = match port {
             None => {
                 self.stop_allowed(env, registration.devices() > 0)?;
@@ -2304,7 +2426,9 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
             }
             Some((mut port, _)) => {
                 let stopped = port::stopped(self.stages, &mut port, &mut self.ran)?;
-                let (stopped, given) = port::given_back(self.stages, pools, stopped, &mut self.ran);
+                let begins = |stage| begins(watch, stage);
+                let (stopped, given) =
+                    port::given_back(self.stages, pools, stopped, &mut self.ran, begins);
                 given?;
                 registration
                     .device_stopped(stopped)
@@ -2312,58 +2436,77 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
                 Some(port)
             }
         };
-        // A caller's attach that failed with its lease kept leaves a device without a stop proof, which the undo refuses: the release holds ahead of the watchdog.
+        // A caller's attach that failed with its lease kept leaves a device without a stop proof, which the undo refuses: the release holds here, with no undo attempted.
         let kept = registration.devices();
         if kept > 0 {
             return Err((ReleaseStage::Undo, Cause::CallerUnstopped(kept)));
         }
-        let watchdog = self.watchdog(ReleaseStage::Undo)?;
+        // The undo takes the watchdog itself: with none, the stops are made and the release goes no further.
+        let Some(watchdog) = watch else {
+            return Ok(());
+        };
         let undone = self
             .stages
-            .unregister(registration, &watchdog)
-            .map_err(|retained| {
-                let cause = Cause::Registration(retained.error);
-                behind(&watchdog, (ReleaseStage::Undo, cause))
-            })?;
+            .unregister(registration, watchdog)
+            .map_err(|retained| (ReleaseStage::Undo, Cause::Registration(retained.error)))?;
         self.ran.push(ReleaseStage::Undo);
         if let Some(port) = port {
-            in_time(&watchdog, ReleaseStage::PortClose)?;
-            self.stages.close_port(port, &undone).map_err(|refused| {
-                let cause = Cause::Port(refused.error());
-                behind(&watchdog, (ReleaseStage::PortClose, cause))
-            })?;
+            in_time(watchdog, ReleaseStage::PortClose)?;
+            self.stages
+                .close_port(port, &undone)
+                .map_err(|refused| (ReleaseStage::PortClose, Cause::Port(refused.error())))?;
             self.ran.push(ReleaseStage::PortClose);
         }
         if attached {
-            in_time(&watchdog, ReleaseStage::CallerDetach)?;
-            caller.detach(&undone).map_err(|error| {
-                behind(
-                    &watchdog,
-                    (ReleaseStage::CallerDetach, Cause::Caller(error)),
-                )
-            })?;
+            in_time(watchdog, ReleaseStage::CallerDetach)?;
+            caller
+                .detach(&undone)
+                .map_err(|error| (ReleaseStage::CallerDetach, Cause::Caller(error)))?;
             self.ran.push(ReleaseStage::CallerDetach);
         }
-        Ok(watchdog)
+        Ok(())
+    }
+
+    /// Asks for the teardown watchdog of this start's release.
+    fn watch(&mut self) -> Watch {
+        armed::<P, _>(self.stages, self.config.teardown, &self.supervisor)
     }
 
     /// Arms the teardown watchdog; a refusal holds the release at `stage`.
     fn watchdog<E>(&mut self, stage: ReleaseStage) -> Result<Watchdog, Refused<E>> {
-        self.stages
-            .watchdog(self.config.teardown, Arc::clone(&self.supervisor))
-            .map_err(|error| (stage, Cause::Watchdog(error.kind())))
+        self.watch().map_err(|kind| (stage, Cause::Watchdog(kind)))
+    }
+
+    /// The release of a start that made no registration, behind a
+    /// registration that refused and behind an environment that a refused
+    /// page hold left live: the port's stop stage alone, under the teardown
+    /// watchdog, which is asked for ahead of it and which the environment's
+    /// finish then reads. Where the arm is refused the stop is made with no
+    /// watch, and the call returns the refusal for the finish, which then
+    /// does not begin. A stop that gives no proof under the watchdog leaves
+    /// through [`behind`], as every exit behind the arming does.
+    fn halted<E>(&mut self, env: &Environment) -> Result<Watch, Refused<E>> {
+        let watch = self.watch();
+        match (self.stop_allowed(env, false), watch) {
+            (Ok(()), watch) => Ok(watch),
+            (Err(refused), Ok(watchdog)) => Err(behind(&watchdog, refused)),
+            (Err(refused), Err(_)) => Err(refused),
+        }
     }
 
     /// The port's stop stage of a start that attached no port: the
     /// environment's probe can have enabled the network function it was allowed,
     /// and no port's stop clears one. A stop that gives no proof holds the
-    /// release here as unproven, with nothing asked of the supervisor. The
-    /// stage stands ahead of the teardown watchdog's arming, as a port's
-    /// stop does, and has no deadline: each clear is one write of a command
+    /// release here as unproven, and the stop itself asks nothing of the
+    /// supervisor. The stage stands under the release's teardown watchdog,
+    /// where its thread started, as a port's stop does: each clear is one
+    /// write of a command
     /// register between two reads of it and waits on no thread of this
     /// process, and a configuration access can wait while the kernel holds
     /// the function's configuration access locked, as during a reset. The
-    /// stage then waits with it, with nothing given back. Which stop the stage makes is
+    /// stage then waits with it, with nothing given back, and where the
+    /// wait passes the deadline the watchdog asks the supervisor to
+    /// contain. Which stop the stage makes is
     /// decided here, once, for every set of stages. Under a claim the stage
     /// speaks of the network function alone: it asks the claim's own stop
     /// ([`Stages::stop_function`]), which the start's caller then asks no
@@ -2396,8 +2539,10 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
         Ok(())
     }
 
-    /// The environment's finish under the teardown watchdog, armed here
-    /// where no registration armed it, and the view's drop behind it.
+    /// The environment's finish under the teardown watchdog, and the view's
+    /// drop behind it. The watchdog is the release's own, armed where the
+    /// release began; a caller whose release armed none hands none, and one
+    /// is armed here.
     fn finish<E>(
         &mut self,
         env: Environment,

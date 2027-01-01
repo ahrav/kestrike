@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::{
     Cause, Dataplane, DataplaneConfig, Pools, Refused, ReleaseStage, Returned, Stage, Stages,
-    StartError,
+    StartError, Watch,
 };
 use crate::bind::Mappings;
 use crate::native::burst::{BurstRefusal, Port, Unproven};
@@ -239,6 +239,34 @@ pub(super) fn port_of<'e, P: Platform, S: Stages<P>>(
     }
 }
 
+/// What a body's return leaves the release: the port, and what the arm of the teardown watchdog gave where the burst's hand-back was the release's first stage and asked for it.
+pub(super) struct Back<'e> {
+    pub(super) port: EnaPort<'e>,
+    pub(super) watch: Option<Watch>,
+}
+
+/// A port that reaches the release with no hand-back of a burst: the release asks for its watchdog at its next stage.
+impl<'e> From<EnaPort<'e>> for Back<'e> {
+    fn from(port: EnaPort<'e>) -> Self {
+        Self { port, watch: None }
+    }
+}
+
+/// [`port_of`] for the bring-up's own release, whose teardown watchdog is asked for ahead of its first stage. The burst's hand-back is that stage where the body handed its transport back: `arm` runs ahead of it, once, and the hand-back is made whatever the arm gave. A port the body handed back itself passes through with no arm made.
+pub(super) fn handed_back<'e, P: Platform, S: Stages<P>>(
+    stages: &mut S,
+    ran: &mut Vec<ReleaseStage>,
+    returned: Returned<'_, 'e>,
+    arm: impl FnOnce(&mut S) -> Watch,
+) -> Back<'e> {
+    let watch = match &returned {
+        Returned::Transport(_) => Some(arm(stages)),
+        Returned::Port(_) => None,
+    };
+    let port = port_of(stages, ran, returned);
+    Back { port, watch }
+}
+
 pub(super) fn stopped<P: Platform, S: Stages<P>, E>(
     stages: &mut S,
     port: &mut EnaPort<'_>,
@@ -258,11 +286,13 @@ pub(super) fn stopped<P: Platform, S: Stages<P>, E>(
     Ok(proof)
 }
 
+/// Releases the pools that exist, in release order, each behind `begins`, which a caller under a deadline answers from its watchdog: a pool whose stage `begins` refuses is not released, and the refusal holds the release there.
 pub(super) fn given_back<P: Platform, S: Stages<P>, E>(
     stages: &mut S,
     pools: Pools<'_>,
     mut proof: DeviceStopped,
     ran: &mut Vec<ReleaseStage>,
+    mut begins: impl FnMut(ReleaseStage) -> Result<(), Refused<E>>,
 ) -> (DeviceStopped, Result<(), Refused<E>>) {
     let order = [
         ReleaseStage::ReceivePool,
@@ -271,6 +301,9 @@ pub(super) fn given_back<P: Platform, S: Stages<P>, E>(
     ];
     for (stage, pool) in order.into_iter().zip(pools) {
         let Some(pool) = pool else { continue };
+        if let Err(held) = begins(stage) {
+            return (proof, Err(held));
+        }
         proof = match stages.release_pool(pool, proof) {
             Ok(proof) => proof,
             Err((pool, proof)) => {
