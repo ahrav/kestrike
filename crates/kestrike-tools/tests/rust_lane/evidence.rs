@@ -278,6 +278,18 @@ const JUDGED: [&[&str]; 26] = [
     &["tag-compare-aarch64"],
 ];
 
+/// The machines that the case below presents to a lane through `uname -m`, one start for each, where the lane reads
+/// the machine ahead of its first tool; `None` is the host's own `uname`. `tsan` and `litmus` end ahead of their first
+/// tool on any machine but AArch64. `asan` reads the machine ahead of its commit record and takes both, so it is
+/// started on both.
+fn machines(lane: &str) -> &'static [Option<&'static str>] {
+    match lane {
+        "tsan" | "litmus" => &[Some("aarch64")],
+        "asan" => &[Some("x86_64"), Some("aarch64")],
+        _ => &[None],
+    }
+}
+
 #[test]
 fn each_judged_lane_records_its_commit_ahead_of_its_first_tool_in_an_evidence_of_another() {
     let lane = Lane::new();
@@ -295,15 +307,20 @@ fn each_judged_lane_records_its_commit_ahead_of_its_first_tool_in_an_evidence_of
     ] {
         executable(&lane.bin().join(program), &failing);
     }
-    // The lanes `tsan` and `litmus` ask `uname -m` for an AArch64 host ahead of their first tool and end
-    // there on any other, so the stand-in answers `aarch64` on every host.
-    uname(&lane.bin(), "aarch64");
     let launcher = format!(
         "#!/bin/bash\ncase \"$1 ${{2-}}\" in\n  'lane-read evidence') exit 0 ;;\n  \
          'lane-read provisioned-apart') exit 0 ;;\n  \
          'lane-supervise '*) case $3 in git) shift 2; exec \"$@\" ;; esac ;;\nesac\n{first}\nexit 1\n"
     );
-    for (at, words) in JUDGED.into_iter().enumerate() {
+    let started = JUDGED.into_iter().flat_map(|words| {
+        let machines = machines(words[0]).iter();
+        machines.map(move |machine| (words, *machine))
+    });
+    for (at, (words, machine)) in started.enumerate() {
+        match machine {
+            Some(machine) => uname(&lane.bin(), machine),
+            None => drop(fs::remove_file(lane.bin().join("uname"))),
+        }
         let root = checkout(&lane, &format!("judged-{at}"));
         fs::create_dir(root.join("scripts")).expect("the scripts directory is made");
         executable(&root.join("scripts/tool.sh"), &launcher);
@@ -322,7 +339,7 @@ fn each_judged_lane_records_its_commit_ahead_of_its_first_tool_in_an_evidence_of
             .env("KANI", "0.68.0")
             .env("TMPDIR", lane.dir());
         let step = lane.run(command);
-        let shows = format!("{words:?}: {step:?}");
+        let shows = format!("{words:?} on {machine:?}: {step:?}");
         assert_ne!(step.code, Some(0), "{shows}");
         assert_eq!(read(&seen), Some(format!("{head}\n")), "{shows}");
         fs::remove_file(&seen).expect("the first tool's reading leaves");
