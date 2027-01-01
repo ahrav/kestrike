@@ -6703,6 +6703,7 @@ exec 8<"$hold" && flock --nonblock 8 && [ /dev/fd/8 -ef "$hold" ] && echo locked
   state=$(jq -er .state -- "$config") && [ -d "$state" ] && [ ! -e "$state/withdrawn" ] && [ ! -L "$state/withdrawn" ] &&
   echo 'no withdrawal' &&
   mv -T -- "$config.new" "$config" &&
+  sync -f -- "$config" &&
   install -m 0755 <the new file> /usr/local/bin/kestrike-reconciler &&
   install -m 0644 <the new build's unit file> /etc/systemd/system/kestrike-reconciler.service &&
   sync -f -- "$config" /usr/local/bin/kestrike-reconciler /etc/systemd/system/kestrike-reconciler.service &&
@@ -6723,7 +6724,9 @@ behind it, ended there with nothing renamed: start nothing by this order, and
 take
 [step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
 next. The first `sync`
-writes the new file out ahead of its rename. The second, ahead of the start,
+writes the new file out ahead of its rename. The second writes the rename
+out ahead of the first `install`, so that no power cut leaves the new
+executable under the former configuration. The third, ahead of the start,
 writes out the whole file system under each of the three paths: a power cut
 behind the start then brings back neither the former configuration nor the
 former executable or unit file. The unit file's line places the new
@@ -6756,11 +6759,11 @@ was lost, read where the order stands ahead of any further command:
 path. Where it prints 1, nothing was renamed and the former pair stands:
 behind the second block's lines up to the answer, start a unit that the
 block stopped, and take the order again from its first block. Where it prints 2, the rename was
-made: enter neither block from its top, and go on from the first `install`
-line of the second block, in the shell that holds the lock or, in a new
-shell of root, behind that block's lines up to the answer. On either road
+made: enter neither block from its top, and go on from the `sync -f` line
+behind the rename in the second block, in the shell that holds the lock or,
+in a new shell of root, behind that block's lines up to the answer. On either road
 make the block's lines from `ended=` to `no withdrawal` ahead of that start
-or that `install`, and go on only behind `no withdrawal`. From a file of
+or that `sync -f`, and go on only behind `no withdrawal`. From a file of
 format 2 under the former executable the way back below leads back as
 well.
 
@@ -6837,6 +6840,7 @@ exec 8<"$hold" && flock --nonblock 8 && [ /dev/fd/8 -ef "$hold" ] && echo locked
   state=$(jq -er .state -- "$config") && [ -d "$state" ] && [ ! -e "$state/withdrawn" ] && [ ! -L "$state/withdrawn" ] &&
   echo 'no withdrawal' &&
   mv -T -- "$config.kept" "$config" &&
+  sync -f -- "$config" &&
   install -m 0755 <the kept copy> /usr/local/bin/kestrike-reconciler &&
   install -m 0644 <the kept unit file> /etc/systemd/system/kestrike-reconciler.service &&
   sync -f -- "$config" /usr/local/bin/kestrike-reconciler /etc/systemd/system/kestrike-reconciler.service &&
@@ -6848,8 +6852,8 @@ exec 8<"$hold" && flock --nonblock 8 && [ /dev/fd/8 -ef "$hold" ] && echo locked
 A cut of the way back leads back. Where `jq -r .format -- "$config"`
 prints 2, nothing was renamed and the new pair stands: behind this block's
 lines up to the answer, start a unit that the block stopped. Where it prints 1,
-go on from the first `install` line of this block, as stated above for
-the upgrade, with the two conditions ahead of either as there. Take neither the upgrade's blocks nor a kept copy of the new
+go on from the `sync -f` line behind the rename in this block, as stated above
+for the upgrade, with the two conditions ahead of either as there. Take neither the upgrade's blocks nor a kept copy of the new
 build's file there: each puts the zone back on the build that is being
 taken back.
 
