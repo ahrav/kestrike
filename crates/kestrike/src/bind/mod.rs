@@ -452,6 +452,8 @@ mod lock_state_path_tests;
 mod mappings;
 #[cfg(test)]
 pub(crate) mod mappings_tests;
+#[cfg(test)]
+mod mappings_unlock_tests;
 mod mark_guard;
 #[cfg(test)]
 mod marked_directory_tests;
