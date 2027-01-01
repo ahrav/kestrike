@@ -11,22 +11,29 @@ control-plane calls are denied. They promise one behind that:
   fences that host, and the named standby takes each of its shards over on the
   same volume and generation.
 - A takeover inside the window disproves the run, and so do a host that
-  activates one of those shards inside it and a shard not taken over by the end
-  of an observation that the filled package fixes before the run. That
-  observation is no shorter than the fence and the takeover behind it need.
+  activates one of those shards or answers a get on one with a hit inside it,
+  and a shard not taken over by the end of an observation that the filled
+  package fixes before the run while what its length assumes of the provider
+  and the schedule held. That observation is no shorter than the fence and the
+  takeover behind it need.
 - The marks have to show ahead of the takeover's ownership write. A write ahead
   of them disproves the run, and an order that is not shown leaves the clause
   unobserved. A read at the end cannot tell a late mark, and the store keeps the
   last version of a record alone, so the run reads the volume record and the
   shard record again and again until the takeover.
 - Each stopped host stays stopped until the observation of its phase and the
-  standby repair behind it have ended. An owner that comes back with the
-  reconciler serves again on its own host, which is right and is no takeover.
+  standby repair behind it have ended. Where one of the two ends without what
+  it waits for, the verdict stands, the host stays stopped, and the escalation
+  rules when it starts again. An owner that comes back with the reconciler can
+  serve again on its own host while the shard's record names it and its attach
+  has not ended, which is right and is no takeover.
 - The run records two times for each of those shards and bounds neither: from
-  its host's stop to the standby's first activation of it, and from the deny's
-  end or the reconciler's return to its takeover.
-- A takeover whose marks stood complete ahead of the deny or of the stop is no
-  part of the claim. The run's reach reads that no such mark stood.
+  its host's stop to the standby's first hit on it, and from the deny's
+  end or the reconciler's return to its takeover. An activation stands ahead of
+  the device's readiness and of the warm load, so it does not show service.
+- A takeover whose marks stood complete ahead of the deny or of the stop, or
+  whose last mark the loop had sent by then, is no part of the claim. The run's
+  reach reads that no such mark stood.
 
 Reason: the fence of a takeover is the loop's mark of the lost owner, and no
 standby has another. Behind its earlier checks of the record and of its own
@@ -47,7 +54,8 @@ promised a takeover that the code refuses.
 
 The cost: while no loop acts, a lost host's shards are served by nobody and
 their clients read the origin. Nothing bounds that time. It ends where the
-owner serves again on its own host, or behind the deny's end or the
+owner serves again on its own host, which it can while the shard's record names
+it and its attach has not ended, or behind the deny's end or the
 reconciler's return once the fence has taken its own time. The alarms of that
 time name the zone and no shard, and each has a window of its own: a stopped
 loop can raise `status-late` and `status-absent`, a denied one
@@ -79,6 +87,11 @@ listing, the same for every other entry of the volume that the standby waits
 for, and behind the last mark the standby's next read of its role and its
 takeover. The verdict on the stopped owner's own host adds no time there, since
 the fence ends the attach of an owner that reads live, unknown or lost alike.
+All of that is a floor. A provider can carry a detach out late, and a listing
+that is unread or shows the instance again starts the count of settled listings
+anew, so the package states what its length assumes of the provider and of the
+schedule, the run records each, and a takeover that is missing where one of
+them failed leaves the clause unobserved.
 The silent window and the stopped dwell count elsewhere: the loop reads a
 stopped host lost, and replaces it as a standby, only behind both. So the
 re-enrollment drain, whose budget is null today, has to hold both.

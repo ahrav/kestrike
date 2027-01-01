@@ -1962,8 +1962,8 @@ fn enroll_outage_controls(report: &Report, (detach, release): (usize, usize), bo
 /// tick's plan that no outcome row of the reconcilers' log bears out fails the unplanned rule, with its census read
 /// counted in the tick and the window. A count row with more stopped requests than reads and writes fails its
 /// bound. The deferred witness reads the charged reconciler's tick rounds, the takeover witness of a control-plane
-/// outage the zone's owners at its two readings with the shards' record histories, and the release witness of the
-/// stuck enrollment the ticks' rounds.
+/// outage the zone's owners at its heal and at the run's end with the shards' record histories, and the release
+/// witness of the stuck enrollment the ticks' rounds.
 #[test]
 fn a_dependency_fault_report_is_bound_to_its_script_its_logged_ticks_and_the_reconcilers_log() {
     let texts = [
@@ -2059,9 +2059,9 @@ fn a_dependency_fault_report_is_bound_to_its_script_its_logged_ticks_and_the_rec
     counted.degraded.delayed = 1;
     assert!(!deferred(&counted));
 
-    // The takeover witness of a control-plane outage reads the zone's owners at the outage's two readings and the
-    // shards' record histories: one more takeover than shards that changed owner, and a count with no changed
-    // owner, reach none.
+    // The takeover witness of a control-plane outage reads the zone's count of takeovers and its owners at the heal
+    // and at the run's end, and the shards' record histories: one more takeover than shards that changed owner, and a
+    // count with no changed owner, reach none.
     let took = |report: &Report| {
         let witnesses = oracles::plane_witnesses(report);
         witnesses.contains(&(true, oracles::PLANE_TAKEOVER))
