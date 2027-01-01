@@ -5567,6 +5567,99 @@ fn two_exit_events_of_a_role_under_one_ordinal_leave_its_end_event_naming_neithe
     );
 }
 
+/// The lane looks for a custody notice in a case's output ahead of a kill and withholds the
+/// kill where it finds one: a line of either transcript that ends with the words of a park.
+/// The judge makes the same look over the transcripts of a case that records a kill. The killed
+/// set credits. With a notice appended to the killed owner's standard error behind the run,
+/// and then to its standard output, the owner is refused by the transcript that holds it: the
+/// owner had parked when the kill reached it. A judge that reads a kill from the receipt and
+/// the log alone credits both. The credit stands where a line of the killed owner's output
+/// holds the words ahead of its end, which is no notice, and where the notice stands in the
+/// output of the second owner, whose case records no kill.
+#[test]
+fn a_recorded_kill_of_a_case_whose_output_holds_a_custody_notice_earns_no_credit() {
+    let profile = "host-pair-two-owners-sigkill";
+    let tokens = [
+        "--profile",
+        profile,
+        "--manifest",
+        "@manifest:killed",
+        "--revision",
+        revision_of("killed-owner-a"),
+        "@run:killed-client-a",
+        "@run:killed-owner-a",
+        "@run:killed-owner-b",
+    ];
+    let notice = "kestrike: the device stopped; custody stays held until the host is contained";
+    let stem = OWNER_CASE.replace("::", "-");
+    let judged = |run: &str, extension: &str, line: &str| {
+        let mut written = Written::new();
+        let args: Vec<OsString> = tokens
+            .into_iter()
+            .map(|token| written.token(token))
+            .collect();
+        let transcript = resolved(&written.holder.0).join(run);
+        let transcript = transcript.join(format!("{stem}.{extension}"));
+        let mut printed = fs::read_to_string(&transcript).expect("the planted transcript reads");
+        printed.push_str(&format!("{line}\n"));
+        fs::write(&transcript, printed).expect("the transcript is written");
+        let judged = run_judge(&args, |_: &Value| Ok(()), "", &Cell::new(0));
+        (judged.code, judged.out, judged.err)
+    };
+    let credited = (
+        0,
+        format!("{profile}: credited on platform row x86_64-nitro-ebs\n"),
+        String::new(),
+    );
+    let refused = |stream: &str| {
+        let defect = format!("records a kill where its {stream} transcript holds a custody notice");
+        let reason = uncredited("owner-a", OWNER_CASE, &defect);
+        (
+            1,
+            format!("{profile}: not credited: {reason}\n"),
+            String::new(),
+        )
+    };
+    assert_eq!(
+        judged("killed-owner-a", "stderr", "a line of its own"),
+        credited,
+        "a line that is no notice"
+    );
+    assert_eq!(
+        judged("killed-owner-a", "stderr", notice),
+        refused("standard error"),
+        "a notice in the killed owner's standard error"
+    );
+    assert_eq!(
+        judged("killed-owner-a", "stdout", notice),
+        refused("standard output"),
+        "a notice in the killed owner's standard output"
+    );
+    assert_eq!(
+        judged("killed-owner-a", "stderr", &format!("{notice}, it said")),
+        credited,
+        "the words ahead of the line's end"
+    );
+    assert_eq!(
+        judged("killed-owner-b", "stderr", notice),
+        credited,
+        "a notice in the output of a case that records no kill"
+    );
+}
+
+/// The judge holds the words that end a custody notice again, since the lane's module is built
+/// on Linux alone: the lane's source declares them once, as the text the judge reads.
+#[test]
+fn the_judge_reads_a_custody_notice_by_the_words_the_kill_point_reads() {
+    let lane = include_str!("../hardware_run/supervise.rs");
+    let declared = format!(
+        "pub(super) const NOTICE_END: &str = \"{}\";",
+        super::run_files::NOTICE_END
+    );
+    let lines = lane.lines().filter(|line| *line == declared);
+    assert_eq!(lines.count(), 1, "{declared}");
+}
+
 /// The exit event of a case whose two reads of its mappings file gave one digest holds that
 /// digest as `mappings_unchanged`, and the judge holds the entry's two digests to it. The
 /// stopped owner's file stood at its recorded digest through the first case and at another

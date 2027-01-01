@@ -269,6 +269,20 @@
 //! which is the receipt's own word, so a receipt whose `closed` was set to null beside
 //! transcripts that print the line is refused here.
 //!
+//! A case whose entry records a kill is held to the look the lane makes ahead of a kill. The
+//! lane reads the case's two transcripts once, on the turn the kill point falls due, for a
+//! custody notice, a line of either that ends with the words of [`NOTICE_END`], and withholds
+//! the kill where it finds one: SIGKILL would free the memory that a parked case keeps. The
+//! receipt of a kill states no such look, so the reads repeat it over the transcripts beside
+//! the receipt, each stream apart and split by [`Text::splitlines`], and a recorded kill whose
+//! case's transcripts hold such a line has a defect. The transcripts hold no clock and no
+//! place against the kill's event, so the reads do not tell a notice that stood at the lane's
+//! look from one written between that look and the end of the case's process: every line of a
+//! killed case's transcripts was written before that end, so either says that the case had
+//! parked, or was parking, when the kill reached it, and the reads are stricter than the lane
+//! by that window. A notice that the case's stream refused is in no file, and a park that
+//! writes no notice is not read, as the lane reads neither.
+//!
 //! The judge reads no file of a run past a budget of bytes: [`RECEIPT_BYTES`] of a receipt,
 //! [`LOG_BYTES`] of the observer's log and [`TRANSCRIPT_BYTES`] of a transcript. A longer file
 //! is a defect in words of its own, and no part of it is judged. The three are the numbers of
@@ -405,6 +419,12 @@ const INVOCATION: &str = "invocation";
 /// digits it draws and a line feed.
 const WORD_BYTES: usize = 128;
 
+/// The words that end the line of a custody notice, which a case that parks with its device
+/// writes into its output, as `hardware_run/supervise.rs` holds them for the lane's look ahead
+/// of a kill. That module is built on Linux alone, so this one holds the words again, and a case
+/// holds them to the lane's declaration.
+pub(super) const NOTICE_END: &str = "custody stays held until the host is contained";
+
 /// The pairs of transcripts the cases of one judgment have claimed, each by the identity of the
 /// receipt's directory, its device and inode, and the case's stem. The identity is the directory's
 /// own, so another spelling of its path and a link to it name the same claim; a transcript's own
@@ -499,7 +519,9 @@ impl Events {
 ///    `test result:` must be the case's `summary`, whole and in order. The case's `closed` must
 ///    equal what the lane's writer reads out of that text: the `closing` of the section's role
 ///    among `roles`, where it is a text that is not empty and that text holds it, and null
-///    otherwise. The witnesses are those of
+///    otherwise. A case whose entry records a truthy `killed` has a defect where a line of
+///    either stream's decoded text, split by [`Text::splitlines`], ends with [`NOTICE_END`],
+///    and the defect names the stream. The witnesses are those of
 ///    the case of the same `id` that `roles`, the `roles` of the manifest's profile, declares for
 ///    the section's role: the count of each in that text, without overlap, must be the count the
 ///    case's `witness_counts` records for it, and a recorded case the manifest does not declare
@@ -1626,6 +1648,7 @@ fn told<'s>(
 ) -> Result<Vec<(&'s str, String, String)>, Text> {
     let mut output = Text::new();
     let mut printed = Vec::new();
+    let (notice, mut noticed) = (Text::from(NOTICE_END), None);
     for (at, (stream, path, file)) in opened.into_iter().enumerate() {
         let mut bytes = Vec::new();
         if let Err(error) = file.take(past(most)).read_to_end(&mut bytes) {
@@ -1656,7 +1679,23 @@ fn told<'s>(
             }
         }
         let decoded = newlines(String::from_utf8_lossy(&bytes).into_owned());
-        output.push_text(&Text::from(decoded).strip());
+        let decoded = Text::from(decoded).strip();
+        let lines = decoded.splitlines();
+        if noticed.is_none() && lines.iter().any(|line| line.ends_with(&notice)) {
+            noticed = Some(stream);
+        }
+        output.push_text(&decoded);
+    }
+    // The lane withholds its kill of a case whose output holds a custody notice at its look
+    // ahead of the kill. Each line of a killed case's transcripts was written before the case
+    // ended, so a notice there says that the case had parked when the kill reached it.
+    if let Some(stream) = noticed.filter(|_| truthy(keyed(entry, "killed"))) {
+        return Err(text!(
+            name,
+            " records a kill where its ",
+            stream,
+            " transcript holds a custody notice"
+        ));
     }
     let prefix = Text::from("test result:");
     let lines = output.splitlines().into_iter();

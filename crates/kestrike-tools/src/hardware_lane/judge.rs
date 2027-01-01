@@ -257,7 +257,8 @@ const OPTIONS: [Opt; 5] = [
 /// directory and the case's stem, as two receipts laid in one directory claim one pair where their
 /// cases share a stem; a transcript that cannot be read, or the two transcripts of a case where
 /// the `test result:` lines they print are not the case's `summary`, or where the role's closing
-/// line stands in them and the case's `closed` is null, or where a witness the
+/// line stands in them and the case's `closed` is null, or where a line of one of them ends
+/// with the words of a custody notice and the case records a kill, or where a witness the
 /// manifest declares for the case stands in them another number of times than the case's
 /// `witness_counts` records; an
 /// `episode` that is no log's name by [`is_episode_name`](crate::hardware_lane::is_episode_name),
