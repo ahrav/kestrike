@@ -1,0 +1,38 @@
+{
+  "key": {
+    "row": "i2-ebs-model-invalidation-not-reinstated",
+    "mode": "live",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i2-ebs-model-invalidation-not-reinstated",
+      "--job",
+      "quint",
+      "--record",
+      "join-coverage-ack-recovered-membership-model"
+    ],
+    "inputs": {
+      "quint/joins.qnt": "e62f06fbf4532f7b32d24865833d551c4365d0395f330081a53d3fffc975b983"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+    },
+    "outcome": "credited",
+    "detail": "join-coverage-ack-recovered-membership-model: quint credited at a131ec793089df6a134441aae75a8d140e292ae5; join-typecheck: ok; join-coverage-preserve-safety: ok safety; join-coverage-preserve-reach-witnessAckedExcludedRetained: violation unreached; join-coverage-preserve-reach-witnessSuccessorRefusesAcked: violation unreached; join-coverage-preserve-reach-witnessFailedCasRetained: violation unreached; join-coverage-preserve-reach-witnessLostReplyExcluded: violation unreached; join-coverage-preserve-reach-witnessFallbackKeepsAcked: violation unreached; control join-coverage-preserve-mutant-recover-before-page-fence: violation ExclusionCovered; control join-coverage-preserve-mutant-exclusion-at-submission: violation ExclusionCovered; control join-coverage-preserve-mutant-fallback-before-page-fence: violation DropCovered; control join-coverage-preserve-mutant-acknowledged-entry-stays-live: violation InvalidationNotReinstated; control join-coverage-preserve-mutant-recover-reads-acks-alone: violation CoveredExcluded; control join-coverage-preserve-mutant-cover-at-submission: violation ExclusionCovered"
+  },
+  "run": {
+    "started": "2026-12-31T20:58:00Z",
+    "seconds": 27.133,
+    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "evidence": "stored",
+    "lane_receipt_sha256": "4219f591420a7bc07ee9197c55c28137d73ce7fe2129dd7961dc330583e7c2b9"
+  }
+}

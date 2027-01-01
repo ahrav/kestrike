@@ -1,6 +1,6 @@
 //! One batch, its rows and the digest of their work.
 //!
-//! The fills are the keys from 0 up, one each at version 1 in the class the cell's pattern gives the key for the seed. The hits are keys that `SplitMix64` on the seed draws below the count of fills. [`work`] folds what each request moved in the order of the rows, so the digest is the same for every order in which the requests ended. A hit adds its key, the count of its bytes and their checksum. A fill adds its key and the record length of its class, so a row of fills follows the seed through the class the pattern draws for each key.
+//! The fills are the keys from 0 up, one each at version 1 in the class the cell's pattern gives the key for the seed. The hits are the gets of the batch's [`Hits`]: for a count, keys that `SplitMix64` on the seed draws below the count of fills, so keys repeat and a filled key can be drawn by none; for the word `each`, every filled key once, in key order from 0 up. [`work`] folds what each request moved in the order of the rows, so the digest is the same for every order in which the requests ended. A hit adds its key, the count of its bytes and their checksum. A fill adds its key and the record length of its class, so a row of fills follows the seed through the class the pattern draws for each key.
 
 use std::cell::Cell;
 
@@ -34,24 +34,51 @@ impl Row {
     }
 }
 
-/// One batch: the row, the pattern of the seed over its keys, which are the fills, the count of hits, the shape of the tenure and the reading of the monotonic clock at which the run's limit passes.
+/// What a run of row `hit` reads, as the hits' variable states it. A batch holds its hits as this one value, so the word `each` stands beside no count: its count is the count of the fills.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Hits {
+    /// That many gets, each of a key that `SplitMix64` on the seed draws below the count of fills.
+    Drawn(u64),
+    /// One get of each filled key, in key order from 0 up.
+    Each,
+}
+
+impl Hits {
+    /// The word of the hits' variable that states [`Self::Each`], which the record of a run with it names.
+    pub(super) const EACH: &'static str = "each";
+
+    /// The count of the gets over `filled` fills.
+    pub(super) fn count(self, filled: u64) -> u64 {
+        match self {
+            Self::Drawn(count) => count,
+            Self::Each => filled,
+        }
+    }
+}
+
+/// One batch: the row, the pattern of the seed over its keys, which are the fills, the hits, the shape of the tenure and the reading of the monotonic clock at which the run's limit passes.
 ///
-/// The count of fills stands once, as the pattern's count of keys: the fills are the keys `0..pattern.keys`. A batch that a run sends holds `pattern` over `shape.classes`, in their order, and counts one request or more: the pattern gives a request its class and the shape that class's lengths. The run refuses another batch ahead of its first act. Its caller bounds the two counts: the rows of a stretch stand in memory together, in room that is reserved ahead of the stretch's open.
+/// The count of fills stands once, as the pattern's count of keys: the fills are the keys `0..pattern.keys`. A batch that a run sends holds `pattern` over `shape.classes`, in their order, and counts one request or more: the pattern gives a request its class and the shape that class's lengths. The run refuses another batch ahead of its first act. Its caller bounds the count of fills and a count of hits: the rows of a stretch stand in memory together, in room that is reserved ahead of the stretch's open.
 #[derive(Debug, Clone)]
 pub(super) struct Batch {
     pub(super) row: Row,
     pub(super) pattern: Pattern,
-    pub(super) hits: u64,
+    pub(super) hits: Hits,
     pub(super) shape: Shape,
     pub(super) limit_us: u64,
 }
 
 impl Batch {
+    /// The count of the hits: the count that was given, and with the word `each` the count of the fills.
+    pub(super) fn hits(&self) -> u64 {
+        self.hits.count(self.pattern.keys)
+    }
+
     /// The count of the requests the row counts: the fills of row `fill`, which are the pattern's keys, and the hits of row `hit`.
     pub(super) fn count(&self) -> u64 {
         match self.row {
             Row::Fill => self.pattern.keys,
-            Row::Hit => self.hits,
+            Row::Hit => self.hits(),
         }
     }
 }
@@ -96,15 +123,20 @@ pub(super) fn fills(pattern: &Pattern, count: u64) -> Result<Vec<timed::Row>, Cu
     Ok(rows)
 }
 
-/// `count` gets in the order of the draws, each of a key below `filled`, in a vector reserved by [`room`].
+/// The gets of `hits` over the keys below `filled`, in a vector reserved by [`room`]: for a count, that many gets in the order of the draws, and for the word `each`, one get of each key in key order from 0 up.
 ///
 /// # Panics
 ///
-/// If `filled` is zero and `count` is not, behind a reservation of the rows' room that was granted.
-pub(super) fn hits(pattern: &Pattern, filled: u64, count: u64) -> Result<Vec<timed::Row>, Cut> {
-    let mut rows = room(count)?;
-    let mut draws = SplitMix64::new(pattern.seed);
-    rows.extend((0..count).map(|_| row(pattern, Op::Get, draws.below(filled))));
+/// If `filled` is zero and a count of draws is not, behind a reservation of the rows' room that was granted.
+pub(super) fn hits(pattern: &Pattern, filled: u64, hits: Hits) -> Result<Vec<timed::Row>, Cut> {
+    let mut rows = room(hits.count(filled))?;
+    match hits {
+        Hits::Drawn(count) => {
+            let mut draws = SplitMix64::new(pattern.seed);
+            rows.extend((0..count).map(|_| row(pattern, Op::Get, draws.below(filled))));
+        }
+        Hits::Each => rows.extend((0..filled).map(|key| row(pattern, Op::Get, key))),
+    }
     Ok(rows)
 }
 
