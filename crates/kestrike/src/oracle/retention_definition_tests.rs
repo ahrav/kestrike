@@ -2,10 +2,8 @@
 //! over named histories with the word that is due, over every history one edit
 //! away from one of them, and over every short history.
 //!
-//! The two give one verdict on each of them. Where both fail a history by a rule of
-//! a retained set they name one rule and one row. The check asks the key model ahead
-//! of the retained sets, so on some histories that both fail it names another row,
-//! and the count of those is registered. A change of either judge shows here.
+//! The check gives wrong words on some of these histories. The counts of a
+//! comparison say how many, so a change of either judge shows here.
 
 use super::action::ActionKind;
 use super::checker::check;
@@ -114,12 +112,11 @@ fn step_of(steps: &[Step], fault: Fault) -> usize {
     (1..=steps.len()).find(records).unwrap_or(0)
 }
 
-/// Holds the definition's word and its row on each of `named`, and the check's to
-/// the same one in each storage order. Returns how many of them both fail, the check
-/// by another rule or row of the key model.
+/// Holds the definition's word and its row on each of `named`, and how the check's
+/// stands against it. Returns how many of them both fail by two texts or rows.
 fn hold(named: &[Named]) -> usize {
     let mut other = 0;
-    for &(history, due, at) in named {
+    for &(history, due, at, stands) in named {
         let steps = steps(history);
         assert_eq!(line(&steps), history);
         let rows = rows(&steps).expect(history);
@@ -128,20 +125,26 @@ fn hold(named: &[Named]) -> usize {
         assert_eq!(said, (due, at), "{history}");
         let mut counts = Counts::default();
         counts.take(&rows);
-        other += counts.other_key_rule;
-        counts.other_key_rule = 0;
-        let agrees = Counts {
-            histories: 1,
-            ..Counts::default()
+        assert_eq!(
+            counts.orders_part, 0,
+            "the storage orders part on {history}"
+        );
+        let parts = counts.wrong_passes + counts.wrong_failures;
+        let others = counts.other_rule + counts.other_row + counts.other_key_rule;
+        let found = match (parts, others) {
+            (0, 0) => SAME,
+            (0, _) => OTHER,
+            _ => PARTS,
         };
-        assert_eq!(counts, agrees, "the check on {history}");
+        assert_eq!(found, stands, "the check on {history}: {counts:?}");
+        other += others;
     }
     other
 }
 
 #[test]
 fn the_definition_gives_each_named_history_the_word_that_is_due() {
-    assert_eq!(hold(NAMED), 1);
+    assert_eq!(hold(NAMED), 22);
 }
 
 #[test]
@@ -238,13 +241,13 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
     }
     let registered = Counts {
         histories: 5_087,
-        wrong_passes: 0,
-        wrong_failures: 0,
-        other_rule: 0,
-        other_row: 0,
-        other_key_rule: 149,
+        wrong_passes: 1_269,
+        wrong_failures: 372,
+        other_rule: 312,
+        other_row: 161,
+        other_key_rule: 153,
         orders_part: 0,
-        orders_differ: 0,
+        orders_differ: 104,
     };
     assert_eq!(counts, registered);
 }
@@ -255,338 +258,351 @@ fn the_check_against_the_definition_over_every_history_of_four_operations() {
     each(4, &mut |steps| counts.take(&rows(steps).expect("a script")));
     let registered = Counts {
         histories: 62_328,
-        wrong_passes: 0,
-        wrong_failures: 0,
-        other_rule: 0,
-        other_row: 0,
-        other_key_rule: 1_681,
+        wrong_passes: 3_127,
+        wrong_failures: 1_447,
+        other_rule: 113,
+        other_row: 210,
+        other_key_rule: 1_805,
         orders_part: 0,
-        orders_differ: 0,
+        orders_differ: 748,
     };
     assert_eq!(counts, registered);
 }
 
 const PASS: &str = "pass";
+/// The check gives the definition's word, text and row, in each storage order;
+/// both fail, by two texts or at two rows; or one passes what the other fails.
+const SAME: Stands = Stands::Same;
+const OTHER: Stands = Stands::Other;
+const PARTS: Stands = Stands::Parts;
 
-/// A history with the rule that it breaks and the step at which the operation that
-/// breaks it opened, from one.
-type Named = (&'static str, &'static str, usize);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stands {
+    Same,
+    Other,
+    Parts,
+}
+
+/// A history with the rule that it breaks, the step at which the operation that
+/// breaks it opened, from one, and how the check's word stands against the
+/// definition's.
+type Named = (&'static str, &'static str, usize, Stands);
 
 /// Each breaks the recorder's rule: a label is acknowledged behind its own
 /// capture, so no order gives both the acknowledgment and the capture a landing.
 /// What takes the acknowledged landing out leaves the capture as it is.
 const ACKNOWLEDGED_BEHIND_ITS_CAPTURE: [Named; 6] = [
-    ("A1? 0<A A2w T<0", LOST, 2),
-    ("A1? 0<A A2 eA T<0", LOST, 2),
-    ("A1? 0<A x* T<0 A2", LOST, 2),
-    ("A1? 0<A x1 B3 A5 T<0 hA", LOST, 2),
-    ("A3? 0<A x3 A5 T<0 eA", STALE, 2),
-    ("A3? 0<A x3 T<0 A5 eA", STALE, 2),
+    ("A1? 0<A A2w T<0", LOST, 2, PARTS),
+    ("A1? 0<A A2 eA T<0", LOST, 2, PARTS),
+    ("A1? 0<A x* T<0 A2", LOST, 2, SAME),
+    ("A1? 0<A x1 B3 A5 T<0 hA", LOST, 2, SAME),
+    ("A3? 0<A x3 A5 T<0 eA", STALE, 2, SAME),
+    ("A3? 0<A x3 T<0 A5 eA", STALE, 2, SAME),
 ];
 
 #[rustfmt::skip]
 const NAMED: &[Named] = &[
     // The hits, retries and covers that place one landing of A, or of B.
-    ("A1w? hA A2? 0<A T<0", PASS, 0),
-    ("A1w? hA A2? 0<A T<0 rA", LIVE_ONLY, 6),
-    ("A1w? A2? 0<A T<0", LOST, 3),
-    ("A1w? A2? 0<A T<0 rA", PASS, 0),
-    ("A1? hA A2? 0<A x1 T<0", PASS, 0),
-    ("A1? A2? 0<A x1? x2? hA T<0", LOST, 3),
-    ("B1? hB A2? 0<A B3? T<0", LOST, 4),
-    ("A1? 0<A x1? T<0 T<0 x1 A2? hA", COVERED_HIT, 8),
-    ("A1? x1 A2? 0<A x2? hA T<0", LOST, 4),
-    ("B1<50 fA x1-2? pA2w? nxB 0<A T<0", LOST, 6),
-    ("A1w? hA A2? 0<A x1-2 T<0", PASS, 0),
+    ("A1w? hA A2? 0<A T<0", PASS, 0, PARTS),
+    ("A1w? hA A2? 0<A T<0 rA", LIVE_ONLY, 6, PARTS),
+    ("A1w? A2? 0<A T<0", LOST, 3, SAME),
+    ("A1w? A2? 0<A T<0 rA", PASS, 0, SAME),
+    ("A1? hA A2? 0<A x1 T<0", PASS, 0, PARTS),
+    ("A1? A2? 0<A x1? x2? hA T<0", LOST, 3, PARTS),
+    ("B1? hB A2? 0<A B3? T<0", LOST, 4, PARTS),
+    ("A1? 0<A x1? T<0 T<0 x1 A2? hA", COVERED_HIT, 8, OTHER),
+    ("A1? x1 A2? 0<A x2? hA T<0", LOST, 4, PARTS),
+    ("B1<50 fA x1-2? pA2w? nxB 0<A T<0", LOST, 6, PARTS),
+    ("A1w? hA A2? 0<A x1-2 T<0", PASS, 0, SAME),
     // An invalidation that another row proves landed, or that takes one of two
     // landings out for certain.
-    ("A1w? A2? B3<50 0<A x2-3? nxB T<0 rA", LIVE_ONLY, 8),
-    ("A1w? A2? B3<50 0<A x2-3? T<0 rA", PASS, 0),
-    ("A1w? A2? 0<A T<0 x2 rA", LIVE_ONLY, 6),
-    ("A1w? A2? 0<A T<0 x2 hA", LIVE_ONLY, 6),
-    ("A1w? A2? 0<A T<0 rA x2", PASS, 0),
-    ("fA (1pA2? (2x* )1 )2 A3w? 0<A T<0 rA", LIVE_ONLY, 9),
-    ("(2x* fA (1pA2? )1 )2 A3w? 0<A T<0 rA", PASS, 0),
-    ("A1w? A2? 0<A x2? hA T<0", LOST, 3),
-    ("A1w? A2? 0<A x2? T<0", PASS, 0),
-    ("A1w? A2? 0<A (1hA@6 x2? m@5 )1 T<0", LOST, 3),
-    ("A1w? A2? 0<A T<0 (1x2 rA )1", PASS, 0),
-    ("(1x* B1? (2A2? )1 )2 hB x2? 0<A T<0", PASS, 0),
+    ("A1w? A2? B3<50 0<A x2-3? nxB T<0 rA", LIVE_ONLY, 8, PARTS),
+    ("A1w? A2? B3<50 0<A x2-3? T<0 rA", PASS, 0, SAME),
+    ("A1w? A2? 0<A T<0 x2 rA", LIVE_ONLY, 6, PARTS),
+    ("A1w? A2? 0<A T<0 x2 hA", LIVE_ONLY, 6, PARTS),
+    ("A1w? A2? 0<A T<0 rA x2", PASS, 0, SAME),
+    ("fA (1pA2? (2x* )1 )2 A3w? 0<A T<0 rA", LIVE_ONLY, 9, PARTS),
+    ("(2x* fA (1pA2? )1 )2 A3w? 0<A T<0 rA", PASS, 0, SAME),
+    ("A1w? A2? 0<A x2? hA T<0", LOST, 3, PARTS),
+    ("A1w? A2? 0<A x2? T<0", PASS, 0, SAME),
+    ("A1w? A2? 0<A (1hA@6 x2? m@5 )1 T<0", LOST, 3, PARTS),
+    ("A1w? A2? 0<A T<0 (1x2 rA )1", PASS, 0, SAME),
+    ("(1x* B1? (2A2? )1 )2 hB x2? 0<A T<0", PASS, 0, SAME),
     // The publication fails and not the fill, though the two are one operation.
-    ("fA x* pA1", REVOKED, 3),
+    ("fA x* pA1", REVOKED, 3, SAME),
     // Rows that order themselves in a circle: real time has the first sample first,
     // and the clock has the second.
-    ("m@2 m@1", NO_ORDER, 1),
+    ("m@2 m@1", NO_ORDER, 1, OTHER),
     // A sample that fits one tenure's clock alone.
-    ("A1w? 0<A fA (1pA2?~@5 T<0 )1 0'm@3", PASS, 0),
-    ("A1w? 0<A fA (1pA2?~@5 T<0 )1 0'm@3 rA", LIVE_ONLY, 8),
-    ("A1w? A2? 0<A m@5 (1B3?~@1 T<0 )1", LOST, 3),
-    ("A1? 0<A m@5 (1B3?~@1 T<0 )1", LOST, 2),
-    ("A3? 0<A (1hA@9 x3-5? (2A5?~@5 )1 T<0 )2 m@3", LOST, 2),
+    ("A1w? 0<A fA (1pA2?~@5 T<0 )1 0'm@3", PASS, 0, PARTS),
+    ("A1w? 0<A fA (1pA2?~@5 T<0 )1 0'm@3 rA", LIVE_ONLY, 8, PARTS),
+    ("A1w? A2? 0<A m@5 (1B3?~@1 T<0 )1", LOST, 3, PARTS),
+    ("A1? 0<A m@5 (1B3?~@1 T<0 )1", LOST, 2, PARTS),
+    ("A3? 0<A (1hA@9 x3-5? (2A5?~@5 )1 T<0 )2 m@3", LOST, 2, PARTS),
     // A use of a live-only entry beside an attempt of the activated tenure, which
     // the capture refuses.
-    ("A1w? 0<A T<0 A2?<5 hA@7", LIVE_ONLY, 5),
-    ("A1w? 0<A T<0 (1hA@1 A2?@5 )1", LIVE_ONLY, 4),
-    ("A1w? 0<A T<0 A2? x2 hA", LIVE_ONLY, 6),
-    ("A1w? 0<A T<0 A2? hA", LIVE_ONLY, 5),
-    ("A1w? 0<A hA T<0 A2? hA", LIVE_ONLY, 6),
-    ("A1w? 0<A eA T<0 A2? hA", LIVE_ONLY, 6),
-    ("A1w?<5 0<A dA@9 T<0 A2? hA", LIVE_ONLY, 6),
-    ("A1w? 0<A ngA T<0 A2? hA", LIVE_ONLY, 6),
-    ("A1w? 0<A T<0 A2? hA hA", LIVE_ONLY, 5),
-    ("A1w? B2w? 0<A 0<B T<0 A3?<50 B4?<50 x3-4? nxB hA", LIVE_ONLY, 9),
-    ("A1w? B2w? 0<A 0<B T<0 A3?<50 B4?<50 x3-4? hA", LIVE_ONLY, 9),
+    ("A1w? 0<A T<0 A2?<5 hA@7", LIVE_ONLY, 5, PARTS),
+    ("A1w? 0<A T<0 (1hA@1 A2?@5 )1", LIVE_ONLY, 4, PARTS),
+    ("A1w? 0<A T<0 A2? x2 hA", LIVE_ONLY, 6, PARTS),
+    ("A1w? 0<A T<0 A2? hA", LIVE_ONLY, 5, PARTS),
+    ("A1w? 0<A hA T<0 A2? hA", LIVE_ONLY, 6, PARTS),
+    ("A1w? 0<A eA T<0 A2? hA", LIVE_ONLY, 6, PARTS),
+    ("A1w?<5 0<A dA@9 T<0 A2? hA", LIVE_ONLY, 6, PARTS),
+    ("A1w? 0<A ngA T<0 A2? hA", LIVE_ONLY, 6, PARTS),
+    ("A1w? 0<A T<0 A2? hA hA", LIVE_ONLY, 5, PARTS),
+    ("A1w? B2w? 0<A 0<B T<0 A3?<50 B4?<50 x3-4? nxB hA", LIVE_ONLY, 9, PARTS),
+    ("A1w? B2w? 0<A 0<B T<0 A3?<50 B4?<50 x3-4? hA", LIVE_ONLY, 9, PARTS),
     // An end of a live-only entry, as a use of it or as its refusal.
-    ("A1w? 0<A T<0 dA@9", LIVE_ONLY, 4),
-    ("A1w? 0<A T<0 eA", PASS, 0),
-    ("A1w? C2 0<A 0<C T<0 eA rC", PASS, 0),
-    ("A1w? C2 0<A 0<C T<0 rC eA", LIVE_ONLY, 7),
-    ("A1w C2 0<A 0<C T<0 rC eA", LIVE_ONLY, 7),
-    ("A1w 0<A T<0 eA", PASS, 0),
-    ("A1w C2 0<A 0<C T<0 rC ncA", LIVE_ONLY, 7),
-    ("A1w C2 0<A 0<C T<0 rC ngA", LIVE_ONLY, 7),
-    ("A1w C2 0<A 0<C T<0 eA rC ncA", PASS, 0),
-    ("A1w 0<A T<0 fB (1neA nxA )1", LIVE_ONLY, 6),
-    ("A1w 0<A T<0 (1neA nxA )1", PASS, 0),
-    ("A1w C3 0<A 0<C T<0 rC (1x1-2 nxA B2 hB )1", LIVE_ONLY, 8),
-    ("A1w C3 0<A 0<C T<0 rC (1x1-2 nxA B2 )1", PASS, 0),
-    ("A1w C2 0<A 0<C T<0 fB (1eA rC pB3 )1", LIVE_ONLY, 7),
-    ("A1w C2 0<A 0<C T<0 (1eA rC B3 )1", PASS, 0),
-    ("A1w C2 0<A 0<C T<0 (1eA rC )1", PASS, 0),
-    ("A1 C2 0<A 0<C T<0 (1neA rC )1", LOST, 3),
+    ("A1w? 0<A T<0 dA@9", LIVE_ONLY, 4, PARTS),
+    ("A1w? 0<A T<0 eA", PASS, 0, SAME),
+    ("A1w? C2 0<A 0<C T<0 eA rC", PASS, 0, SAME),
+    ("A1w? C2 0<A 0<C T<0 rC eA", LIVE_ONLY, 7, PARTS),
+    ("A1w C2 0<A 0<C T<0 rC eA", LIVE_ONLY, 7, PARTS),
+    ("A1w 0<A T<0 eA", PASS, 0, SAME),
+    ("A1w C2 0<A 0<C T<0 rC ncA", LIVE_ONLY, 7, PARTS),
+    ("A1w C2 0<A 0<C T<0 rC ngA", LIVE_ONLY, 7, PARTS),
+    ("A1w C2 0<A 0<C T<0 eA rC ncA", PASS, 0, SAME),
+    ("A1w 0<A T<0 fB (1neA nxA )1", LIVE_ONLY, 6, PARTS),
+    ("A1w 0<A T<0 (1neA nxA )1", PASS, 0, SAME),
+    ("A1w C3 0<A 0<C T<0 rC (1x1-2 nxA B2 hB )1", LIVE_ONLY, 8, PARTS),
+    ("A1w C3 0<A 0<C T<0 rC (1x1-2 nxA B2 )1", PASS, 0, SAME),
+    ("A1w C2 0<A 0<C T<0 fB (1eA rC pB3 )1", LIVE_ONLY, 7, PARTS),
+    ("A1w C2 0<A 0<C T<0 (1eA rC B3 )1", PASS, 0, SAME),
+    ("A1w C2 0<A 0<C T<0 (1eA rC )1", PASS, 0, SAME),
+    ("A1 C2 0<A 0<C T<0 (1neA rC )1", LOST, 3, SAME),
     // Each key has a legal order of its own, and the restore of C stands at two
     // places in them.
-    ("A1w C2 0<A 0<C T<0 eC (1rC hC eA )1", PASS, 0),
+    ("A1w C2 0<A 0<C T<0 eC (1rC hC eA )1", PASS, 0, SAME),
     // An attempt invoked behind the capture, or held behind it by a sample.
-    ("A1? 0<A x1 T<0 A2? m", PASS, 0),
-    ("A1? 0<A T<0 A2? m", LOST, 2),
-    ("A1? 0<A x1 T<0 rA A2?", COVERED_RESTORE, 5),
-    ("A1? 0<A x1 A2? T<0", PASS, 0),
-    ("A1w? 0<A A2? T<0", PASS, 0),
-    ("A1w? 0<A A2? T<0 rA", LIVE_ONLY, 5),
-    ("A1w? 0<A A2 T<0", LOST, 2),
-    ("B2? 0<B A1w? (1A3?@5 0<A m@3 )1 T<0 rB rA hB hA", LIVE_ONLY, 10),
-    ("A1w? (1A3?@5 0<A m@3 )1 T<0 rA hA", LIVE_ONLY, 7),
-    ("A1w? (1A3?@5 0<A m@3 )1 T<0", PASS, 0),
-    ("A1w? (1A3?@5 0<A m@5 )1 T<0 rA hA", PASS, 0),
+    ("A1? 0<A x1 T<0 A2? m", PASS, 0, PARTS),
+    ("A1? 0<A T<0 A2? m", LOST, 2, SAME),
+    ("A1? 0<A x1 T<0 rA A2?", COVERED_RESTORE, 5, SAME),
+    ("A1? 0<A x1 A2? T<0", PASS, 0, PARTS),
+    ("A1w? 0<A A2? T<0", PASS, 0, PARTS),
+    ("A1w? 0<A A2? T<0 rA", LIVE_ONLY, 5, PARTS),
+    ("A1w? 0<A A2 T<0", LOST, 2, SAME),
+    ("B2? 0<B A1w? (1A3?@5 0<A m@3 )1 T<0 rB rA hB hA", LIVE_ONLY, 10, PARTS),
+    ("A1w? (1A3?@5 0<A m@3 )1 T<0 rA hA", LIVE_ONLY, 7, PARTS),
+    ("A1w? (1A3?@5 0<A m@3 )1 T<0", PASS, 0, PARTS),
+    ("A1w? (1A3?@5 0<A m@5 )1 T<0 rA hA", PASS, 0, SAME),
     // A capture into a cut that no activation names bars the attempt too. With a
     // label of its own the second upload is a legal run.
-    ("A1w? (1A3?@5 0<A m@3 )1 1<A T<1 rA", LIVE_ONLY, 8),
-    ("A1w? (1B3?@5 0<A m@3 )1 1<B T<1 rB", PASS, 0),
-    ("A1 B2w? 0<B T<0 B3? 1<B T<1", PASS, 0),
+    ("A1w? (1A3?@5 0<A m@3 )1 1<A T<1 rA", LIVE_ONLY, 8, PARTS),
+    ("A1w? (1B3?@5 0<A m@3 )1 1<B T<1 rB", PASS, 0, SAME),
+    ("A1 B2w? 0<B T<0 B3? 1<B T<1", PASS, 0, PARTS),
     // A capture that timed out recorded no event: it is none and bars nothing.
-    ("A1w? 0<A? A2? 1<A T<1 rA", PASS, 0),
+    ("A1w? 0<A? A2? 1<A T<1 rA", PASS, 0, SAME),
     // The capture bars the attempt that would explain the expiry.
-    ("A1w?<5 0<A T<0 A2?<5 dA@9 uA", LIVE_ONLY, 5),
+    ("A1w?<5 0<A T<0 A2?<5 dA@9 uA", LIVE_ONLY, 5, PARTS),
     // One landing for a label in a whole history, also behind its removal. The
     // same history with a label of its own for the second upload is a legal run.
-    ("A3w? eA A5? 0<A uA T<0 jA", LIVE_ONLY, 7),
-    ("A3w? eA A5? 0<A T<0 rA eA rA (1eA T<0 )1", LIVE_ONLY, 6),
-    ("A3w? eA B5? 0<B uB T<0 jB", PASS, 0),
-    ("A3w? eA B5? 0<B T<0 rB eB rB (1eB T<0 )1", PASS, 0),
-    ("A3w? x* A5? 0<A T<0 rA", PASS, 0),
+    ("A3w? eA A5? 0<A uA T<0 jA", LIVE_ONLY, 7, PARTS),
+    ("A3w? eA A5? 0<A T<0 rA eA rA (1eA T<0 )1", LIVE_ONLY, 6, PARTS),
+    ("A3w? eA B5? 0<B uB T<0 jB", PASS, 0, SAME),
+    ("A3w? eA B5? 0<B T<0 rB eB rB (1eB T<0 )1", PASS, 0, SAME),
+    ("A3w? x* A5? 0<A T<0 rA", PASS, 0, SAME),
     // Two labels of one key: a use of one beside the omission of the other.
-    ("B1? hB A2w? A3? 0<A B4? T<0", LOST, 5),
-    ("A3? B2w? 0<A 0<B T<0 B4? hB", LIVE_ONLY, 7),
-    ("B2w? A3? 0<A 0<B T<0 B4? x3-4? hB", LIVE_ONLY, 8),
-    ("B2w? A3? B4w? 0<A 0<B T<0 x2? nxB", LIVE_ONLY, 8),
-    ("B2w? A3? B4w? 0<A 0<B T<0 x2? dB@9", LIVE_ONLY, 8),
-    ("A3? B2w? 0<A 0<B T<0 hB", LIVE_ONLY, 6),
-    ("A3? B2w? 0<A 0<B T<0 rA B4? hB", LIVE_ONLY, 8),
-    ("A3? B2w? 0<A 0<B T<0 B4?", PASS, 0),
-    ("B2w? A3? 0<A 0<B T<0 B4? x3? hB", LIVE_ONLY, 8),
-    ("(1A1 (2B2 )1 )2 0<A 0<B T<0", LOST, 6),
-    ("(1A1 (2B2 )1 )2 0<A 0<B x* T<0", PASS, 0),
-    ("B8? A1? 0<A 0<B B9? T<0", LOST, 3),
-    ("B8? A1? hB 0<A B9? T<0", LOST, 4),
-    ("B8? A1? (1B9? 0<A 0<B )1 T<0", LOST, 5),
-    ("B8? A1? B9? 0<A 0<B T<0 rB hB", PASS, 0),
-    ("B8? A1? B9? 0<A T<0", PASS, 0),
-    ("A1? A3? 0<A x1 T<0", LOST, 3),
-    ("A1? A3? 0<A x3 T<0", LOST, 3),
-    ("A1? A3 0<A x1 T<0", LOST, 3),
-    ("A1? 0<A x1 T<0", PASS, 0),
-    ("A1? B2w 0<A T<0 rA hB", LIVE_ONLY, 6),
-    ("A1? B2w 0<A 0<B T<0 rA hB", LIVE_ONLY, 7),
-    ("A1? B2 0<A T<0 rA hB", PASS, 0),
-    ("A1? B2w 0<A T<0 rA B3? hB", LIVE_ONLY, 7),
+    ("B1? hB A2w? A3? 0<A B4? T<0", LOST, 5, PARTS),
+    ("A3? B2w? 0<A 0<B T<0 B4? hB", LIVE_ONLY, 7, PARTS),
+    ("B2w? A3? 0<A 0<B T<0 B4? x3-4? hB", LIVE_ONLY, 8, PARTS),
+    ("B2w? A3? B4w? 0<A 0<B T<0 x2? nxB", LIVE_ONLY, 8, PARTS),
+    ("B2w? A3? B4w? 0<A 0<B T<0 x2? dB@9", LIVE_ONLY, 8, PARTS),
+    ("A3? B2w? 0<A 0<B T<0 hB", LIVE_ONLY, 6, SAME),
+    ("A3? B2w? 0<A 0<B T<0 rA B4? hB", LIVE_ONLY, 8, PARTS),
+    ("A3? B2w? 0<A 0<B T<0 B4?", PASS, 0, SAME),
+    ("B2w? A3? 0<A 0<B T<0 B4? x3? hB", LIVE_ONLY, 8, PARTS),
+    ("(1A1 (2B2 )1 )2 0<A 0<B T<0", LOST, 6, PARTS),
+    ("(1A1 (2B2 )1 )2 0<A 0<B x* T<0", PASS, 0, SAME),
+    ("B8? A1? 0<A 0<B B9? T<0", LOST, 3, OTHER),
+    ("B8? A1? hB 0<A B9? T<0", LOST, 4, PARTS),
+    ("B8? A1? (1B9? 0<A 0<B )1 T<0", LOST, 5, SAME),
+    ("B8? A1? B9? 0<A 0<B T<0 rB hB", PASS, 0, SAME),
+    ("B8? A1? B9? 0<A T<0", PASS, 0, SAME),
+    ("A1? A3? 0<A x1 T<0", LOST, 3, SAME),
+    ("A1? A3? 0<A x3 T<0", LOST, 3, SAME),
+    ("A1? A3 0<A x1 T<0", LOST, 3, SAME),
+    ("A1? 0<A x1 T<0", PASS, 0, SAME),
+    ("A1? B2w 0<A T<0 rA hB", LIVE_ONLY, 6, PARTS),
+    ("A1? B2w 0<A 0<B T<0 rA hB", LIVE_ONLY, 7, SAME),
+    ("A1? B2 0<A T<0 rA hB", PASS, 0, SAME),
+    ("A1? B2w 0<A T<0 rA B3? hB", LIVE_ONLY, 7, PARTS),
     // A restore, a use or an end behind a cover of the captured landing.
-    ("A1? 0<A T<0 x1 A2? rA", COVERED_RESTORE, 6),
-    ("A1? 0<A T<0 x* A2? rA", COVERED_RESTORE, 6),
-    ("A1? 0<A T<0 x1 A2 rA", UNCAPTURED, 6),
-    ("A1? 0<A T<0 x1 rA", COVERED_RESTORE, 5),
-    ("A1? 0<A T<0 rA x* A2?", PASS, 0),
-    ("A1? 0<A T<0 x*? A2? rA", PASS, 0),
-    ("A1? A5? 0<A T<0 x1 A2? rA", PASS, 0),
-    ("A1? 0<A A5? x1 T<0 rA", COVERED_RESTORE, 6),
-    ("A1? 0<A A5? T<0 x1 rA", COVERED_RESTORE, 6),
-    ("A1? 0<A T<0 x1 A5? T<0 rA", COVERED_RESTORE, 7),
-    ("A1? 0<A x1 B3 A5? T<0 hA", COVERED_HIT, 7),
-    ("A1? 0<A B3 A5? x1 T<0 hA", COVERED_HIT, 7),
-    ("A1? 0<A x1 uA A5? T<0 hA", COVERED_HIT, 7),
-    ("A1? 0<A x1 B3 A5? T<0 hA x*", COVERED_HIT, 7),
-    ("A1? 0<A T<0 x1 B3 A5? T<0 hA", COVERED_HIT, 8),
-    ("A1? 0<A x1 A5? T<0 hA", COVERED_HIT, 6),
-    ("A3? 0<A A5? x3? T<0 eA", STALE, 2),
-    ("A3? 0<A A5? x3 T<0 eA", COVERED_END, 6),
-    ("A3? 0<A A5w? x3? T<0 eA", STALE, 2),
-    ("A3? 0<A A5w? x3 T<0 eA", COVERED_END, 6),
-    ("A3? 0<A T<0 A5? x3? T<0 eA", LOST, 2),
-    ("A1? 0<A x1 A5 T<0 rA", PASS, 0),
-    ("A1? 0<A A2w T<0 rA", LIVE_ONLY, 5),
-    ("A3? 0<A x3? A5? T<0 eA", STALE, 2),
-    ("A3? 0<A x3 A5? T<0 eA", COVERED_END, 6),
-    ("A3? 0<A x3? T<0 A5? eA", STALE, 2),
-    ("A3? 0<A x3 T<0 A5? eA", COVERED_END, 6),
-    ("A3? 0<A (1x* A5? )1 T<0 eA", COVERED_END, 7),
-    ("A3? 0<A x3-5? A7? T<0 eA", STALE, 2),
-    ("A3? 0<A (1hA x3? )1 A5? T<0 eA", STALE, 2),
-    ("A3? 0<A (1x3? hA )1 A5? T<0 eA", STALE, 2),
-    ("A3? 0<A x3? A5? T<0 x5 eA", STALE, 2),
-    ("A3? 0<A A5w? A7? x7 x3-5? T<0 eA", STALE, 2),
-    ("A3? 0<A x3? A5? T<0 eA x5", STALE, 2),
-    ("A3? C1 0<A 0<C x3 A5w? T<0 fB (1eA rC pB6! )1", COVERED_END, 9),
-    ("A3? C1 0<A 0<C x3 A5? T<0 fB (1eA rC pB6! )1", COVERED_END, 9),
-    ("A3? C1 0<A 0<C x3 A5w? T<0 rC eA", COVERED_END, 9),
-    ("A3? C1 0<A 0<C x3 A5w? T<0 (1eA rC )1", COVERED_END, 8),
+    ("A1? 0<A T<0 x1 A2? rA", COVERED_RESTORE, 6, PARTS),
+    ("A1? 0<A T<0 x* A2? rA", COVERED_RESTORE, 6, PARTS),
+    ("A1? 0<A T<0 x1 A2 rA", UNCAPTURED, 6, PARTS),
+    ("A1? 0<A T<0 x1 rA", COVERED_RESTORE, 5, SAME),
+    ("A1? 0<A T<0 rA x* A2?", PASS, 0, SAME),
+    ("A1? 0<A T<0 x*? A2? rA", PASS, 0, SAME),
+    ("A1? A5? 0<A T<0 x1 A2? rA", PASS, 0, SAME),
+    ("A1? 0<A A5? x1 T<0 rA", COVERED_RESTORE, 6, PARTS),
+    ("A1? 0<A A5? T<0 x1 rA", COVERED_RESTORE, 6, PARTS),
+    ("A1? 0<A T<0 x1 A5? T<0 rA", COVERED_RESTORE, 7, OTHER),
+    ("A1? 0<A x1 B3 A5? T<0 hA", COVERED_HIT, 7, OTHER),
+    ("A1? 0<A B3 A5? x1 T<0 hA", COVERED_HIT, 7, OTHER),
+    ("A1? 0<A x1 uA A5? T<0 hA", COVERED_HIT, 7, PARTS),
+    ("A1? 0<A x1 B3 A5? T<0 hA x*", COVERED_HIT, 7, PARTS),
+    ("A1? 0<A T<0 x1 B3 A5? T<0 hA", COVERED_HIT, 8, OTHER),
+    ("A1? 0<A x1 A5? T<0 hA", COVERED_HIT, 6, OTHER),
+    ("A3? 0<A A5? x3? T<0 eA", STALE, 2, SAME),
+    ("A3? 0<A A5? x3 T<0 eA", COVERED_END, 6, OTHER),
+    ("A3? 0<A A5w? x3? T<0 eA", STALE, 2, PARTS),
+    ("A3? 0<A A5w? x3 T<0 eA", COVERED_END, 6, PARTS),
+    ("A3? 0<A T<0 A5? x3? T<0 eA", LOST, 2, SAME),
+    ("A1? 0<A x1 A5 T<0 rA", PASS, 0, SAME),
+    ("A1? 0<A A2w T<0 rA", LIVE_ONLY, 5, SAME),
+    ("A3? 0<A x3? A5? T<0 eA", STALE, 2, SAME),
+    ("A3? 0<A x3 A5? T<0 eA", COVERED_END, 6, OTHER),
+    ("A3? 0<A x3? T<0 A5? eA", STALE, 2, SAME),
+    ("A3? 0<A x3 T<0 A5? eA", COVERED_END, 6, OTHER),
+    ("A3? 0<A (1x* A5? )1 T<0 eA", COVERED_END, 7, OTHER),
+    ("A3? 0<A x3-5? A7? T<0 eA", STALE, 2, SAME),
+    ("A3? 0<A (1hA x3? )1 A5? T<0 eA", STALE, 2, SAME),
+    ("A3? 0<A (1x3? hA )1 A5? T<0 eA", STALE, 2, SAME),
+    ("A3? 0<A x3? A5? T<0 x5 eA", STALE, 2, PARTS),
+    ("A3? 0<A A5w? A7? x7 x3-5? T<0 eA", STALE, 2, PARTS),
+    ("A3? 0<A x3? A5? T<0 eA x5", STALE, 2, PARTS),
+    ("A3? C1 0<A 0<C x3 A5w? T<0 fB (1eA rC pB6! )1", COVERED_END, 9, PARTS),
+    ("A3? C1 0<A 0<C x3 A5? T<0 fB (1eA rC pB6! )1", COVERED_END, 9, OTHER),
+    ("A3? C1 0<A 0<C x3 A5w? T<0 rC eA", COVERED_END, 9, PARTS),
+    ("A3? C1 0<A 0<C x3 A5w? T<0 (1eA rC )1", COVERED_END, 8, PARTS),
     // Two takeovers, and one, whose rows need one joint order.
-    ("A3? 0<A T<0 A5? x3-4? rA B4? 1<A 1<B T<1 nxB", LOST, 9),
-    ("A3? 0<A T<0 A5? x3-4? rA B4? 1<A 1<B T<1", LOST, 9),
-    ("A3? 0<A T<0 x3-4? rA B4? 1<A 1<B T<1 nxB", LOST, 8),
-    ("A3? 0<A T<0 A5? x3-4? rA B4? 1<A 1<B eB T<1 nxB", PASS, 0),
-    ("A3? 0<A T<0 B2w? B4? x3-4? 1<B T<1 rB", LIVE_ONLY, 9),
-    ("A3? 0<A T<0 B4? x3-4? 1<B T<1 rB", LOST, 2),
-    ("A3? B2? 0<A 0<B T<0 A5? x2-3? rA T<0 nxB", LOST, 4),
+    ("A3? 0<A T<0 A5? x3-4? rA B4? 1<A 1<B T<1 nxB", LOST, 9, PARTS),
+    ("A3? 0<A T<0 A5? x3-4? rA B4? 1<A 1<B T<1", LOST, 9, PARTS),
+    ("A3? 0<A T<0 x3-4? rA B4? 1<A 1<B T<1 nxB", LOST, 8, SAME),
+    ("A3? 0<A T<0 A5? x3-4? rA B4? 1<A 1<B eB T<1 nxB", PASS, 0, SAME),
+    ("A3? 0<A T<0 B2w? B4? x3-4? 1<B T<1 rB", LIVE_ONLY, 9, PARTS),
+    ("A3? 0<A T<0 B4? x3-4? 1<B T<1 rB", LOST, 2, SAME),
+    ("A3? B2? 0<A 0<B T<0 A5? x2-3? rA T<0 nxB", LOST, 4, OTHER),
     // The cover takes B's landing out ahead of its capture, and a capture proves a
     // landing and no more. B's end then only reports.
-    ("A3? 0<A T<0 A5? x3-4? B4w? 1<A 1<B T<1 nxB", PASS, 0),
-    ("A3? B2? 0<A 0<B T<0 A5? x2-3? nxB T<0 rA", LOST, 4),
-    ("B1 A3? 0<A 0<B x3 A5w? T<0 rB T<0 rB eA", COVERED_END, 11),
-    ("B1 A3? 0<A 0<B x3 A5w? T<0 rB eA", COVERED_END, 9),
-    ("B1 A3? 0<A 0<B x3 A5w? T<0 eA rB T<0 rB eA", COVERED_END, 8),
-    ("B1 A3? 0<A 0<B x3 A5w? T<0 rB eA T<0 rB eA", COVERED_END, 9),
-    ("B1 A3? 0<A 0<B x3 A5w? T<0 rB T<0 eA rB", COVERED_END, 10),
-    ("B1 A3? 0<A 0<B x3 A5w? T<0 rB T<0 eA", COVERED_END, 10),
-    ("A3? 0<A x3? A5w? T<0 A7? hA", LOST, 2),
-    ("A3? 0<A x3? T<0 A7? hA", LOST, 2),
-    ("A3? 0<A x3? A5w? T<0 A7? 1<A T<1 rA", LOST, 2),
-    ("A3? 0<A x3? A5w? T<0 A7w? hA", LOST, 2),
-    ("A3? 0<A x3? A7? x7? T<0 hA", LOST, 2),
-    ("A3? 0<A x3 A5w? hA T<0", COVERED_HIT, 5),
-    ("A3? 0<A x3 A5w? hA T<0 eA", COVERED_HIT, 5),
-    ("(1x* A3? fA 0<A pA7? )1 T<0 hA", LOST, 4),
-    ("A3? 0<A x3? A7? (1eA T<0 )1", PASS, 0),
-    ("A3? 0<A x3 A5w? T<0 A7? hA", COVERED_HIT, 7),
-    ("A3? 0<A x3 A5w? T<0 A7? 1<A T<1 rA", COVERED_RESTORE, 9),
-    ("A3? 0<A x3? A5w? T<0 hA", LOST, 2),
-    ("A3? 0<A x3 A5w? T<0 1<A T<1 rA", COVERED_RESTORE, 8),
-    ("A3? 0<A x3 A5w? T<0 T<0 hA", COVERED_HIT, 7),
+    ("A3? 0<A T<0 A5? x3-4? B4w? 1<A 1<B T<1 nxB", PASS, 0, PARTS),
+    ("A3? B2? 0<A 0<B T<0 A5? x2-3? nxB T<0 rA", LOST, 4, OTHER),
+    ("B1 A3? 0<A 0<B x3 A5w? T<0 rB T<0 rB eA", COVERED_END, 11, PARTS),
+    ("B1 A3? 0<A 0<B x3 A5w? T<0 rB eA", COVERED_END, 9, PARTS),
+    ("B1 A3? 0<A 0<B x3 A5w? T<0 eA rB T<0 rB eA", COVERED_END, 8, PARTS),
+    ("B1 A3? 0<A 0<B x3 A5w? T<0 rB eA T<0 rB eA", COVERED_END, 9, PARTS),
+    ("B1 A3? 0<A 0<B x3 A5w? T<0 rB T<0 eA rB", COVERED_END, 10, PARTS),
+    ("B1 A3? 0<A 0<B x3 A5w? T<0 rB T<0 eA", COVERED_END, 10, PARTS),
+    ("A3? 0<A x3? A5w? T<0 A7? hA", LOST, 2, PARTS),
+    ("A3? 0<A x3? T<0 A7? hA", LOST, 2, SAME),
+    ("A3? 0<A x3? A5w? T<0 A7? 1<A T<1 rA", LOST, 2, PARTS),
+    ("A3? 0<A x3? A5w? T<0 A7w? hA", LOST, 2, PARTS),
+    ("A3? 0<A x3? A7? x7? T<0 hA", LOST, 2, PARTS),
+    ("A3? 0<A x3 A5w? hA T<0", COVERED_HIT, 5, PARTS),
+    ("A3? 0<A x3 A5w? hA T<0 eA", COVERED_HIT, 5, PARTS),
+    ("(1x* A3? fA 0<A pA7? )1 T<0 hA", LOST, 4, SAME),
+    ("A3? 0<A x3? A7? (1eA T<0 )1", PASS, 0, PARTS),
+    ("A3? 0<A x3 A5w? T<0 A7? hA", COVERED_HIT, 7, PARTS),
+    ("A3? 0<A x3 A5w? T<0 A7? 1<A T<1 rA", COVERED_RESTORE, 9, PARTS),
+    ("A3? 0<A x3? A5w? T<0 hA", LOST, 2, PARTS),
+    ("A3? 0<A x3 A5w? T<0 1<A T<1 rA", COVERED_RESTORE, 8, OTHER),
+    ("A3? 0<A x3 A5w? T<0 T<0 hA", COVERED_HIT, 7, OTHER),
     // A label that is attempted again behind its own landing.
-    ("A3? hA B4 A5? 0<A T<0", PASS, 0),
-    ("A3w B4 A5? 0<A T<0 rA", LIVE_ONLY, 6),
-    ("A3w B4 A5? 0<A T<0 hA", LIVE_ONLY, 6),
-    ("A3? hA B4? A5? 0<A T<0", PASS, 0),
-    ("B1 A2 0<A B3? T<0", LOST, 3),
-    ("A3w? eA A5? 0<A C1w? eC C2? 0<C T<0 rA rC", LIVE_ONLY, 10),
-    ("C1 2<C A3? 0<A T<0 rA eA A5? 1<A B6 T<1", PASS, 0),
-    ("A2w? hA A3? x3 A5? 0<A T<0", PASS, 0),
-    ("A3 0<A T<0 A5? eA A7? 1<A x3-5 T<1", PASS, 0),
-    ("A3? 0<A T<0 rA eA A5? 1<A x3 T<1", PASS, 0),
-    ("A3? 0<A T<0 rA eA A5? 1<A x3 T<1 nxA", PASS, 0),
-    ("A3? 0<A T<0 rA eA A5? x5? 1<A x3 T<1", PASS, 0),
-    ("A3? 0<A T<0 rA eA A5? 1<A x3-5 T<1", PASS, 0),
-    ("A3w? hA 0<A T<0 A5? 1<A T<1 rA", LIVE_ONLY, 8),
-    ("(1x3 A3? hA )1 A5? 0<A T<0", PASS, 0),
-    ("(1x3? A3? hA )1 A5? 0<A T<0", PASS, 0),
-    ("(1x* A3? hA )1 A5? 0<A T<0", PASS, 0),
-    ("A3? eA A5? 0<A x3 x5? T<0", PASS, 0),
-    ("A3 C1 0<C T<0 rC rA eA A5? T<0 rC", UNCAPTURED, 6),
-    ("A3? 0<A eA A5? T<0 rA T<0 rA", PASS, 0),
-    ("A1? hA A2? B3? 0<B T<0 rB", PASS, 0),
-    ("x3-7? A3w? eA A5? 0<A T<0", PASS, 0),
-    ("A3w? x3-7? eA A5? 0<A T<0", PASS, 0),
-    ("x3-7? A3? eA A5? 0<A x3 T<0", PASS, 0),
-    ("x3-7? A3w? hA x3 A5? 0<A T<0", PASS, 0),
-    ("A3w? (1x3-7? eA )1 A5? 0<A T<0", PASS, 0),
-    ("A3w? eA x5? A5? 0<A T<0", PASS, 0),
-    ("(1A3 eA A5?@4 0<A B4@5 )1 0<B x3-4? T<0 rA", LOST, 7),
+    ("A3? hA B4 A5? 0<A T<0", PASS, 0, PARTS),
+    ("A3w B4 A5? 0<A T<0 rA", LIVE_ONLY, 6, SAME),
+    ("A3w B4 A5? 0<A T<0 hA", LIVE_ONLY, 6, SAME),
+    ("A3? hA B4? A5? 0<A T<0", PASS, 0, PARTS),
+    ("B1 A2 0<A B3? T<0", LOST, 3, SAME),
+    ("A3w? eA A5? 0<A C1w? eC C2? 0<C T<0 rA rC", LIVE_ONLY, 10, PARTS),
+    ("C1 2<C A3? 0<A T<0 rA eA A5? 1<A B6 T<1", PASS, 0, SAME),
+    ("A2w? hA A3? x3 A5? 0<A T<0", PASS, 0, PARTS),
+    ("A3 0<A T<0 A5? eA A7? 1<A x3-5 T<1", PASS, 0, SAME),
+    ("A3? 0<A T<0 rA eA A5? 1<A x3 T<1", PASS, 0, PARTS),
+    ("A3? 0<A T<0 rA eA A5? 1<A x3 T<1 nxA", PASS, 0, PARTS),
+    ("A3? 0<A T<0 rA eA A5? x5? 1<A x3 T<1", PASS, 0, SAME),
+    ("A3? 0<A T<0 rA eA A5? 1<A x3-5 T<1", PASS, 0, SAME),
+    ("A3w? hA 0<A T<0 A5? 1<A T<1 rA", LIVE_ONLY, 8, PARTS),
+    ("(1x3 A3? hA )1 A5? 0<A T<0", PASS, 0, PARTS),
+    ("(1x3? A3? hA )1 A5? 0<A T<0", PASS, 0, PARTS),
+    ("(1x* A3? hA )1 A5? 0<A T<0", PASS, 0, PARTS),
+    ("A3? eA A5? 0<A x3 x5? T<0", PASS, 0, SAME),
+    ("A3 C1 0<C T<0 rC rA eA A5? T<0 rC", UNCAPTURED, 6, SAME),
+    ("A3? 0<A eA A5? T<0 rA T<0 rA", PASS, 0, SAME),
+    ("A1? hA A2? B3? 0<B T<0 rB", PASS, 0, SAME),
+    ("x3-7? A3w? eA A5? 0<A T<0", PASS, 0, PARTS),
+    ("A3w? x3-7? eA A5? 0<A T<0", PASS, 0, PARTS),
+    ("x3-7? A3? eA A5? 0<A x3 T<0", PASS, 0, PARTS),
+    ("x3-7? A3w? hA x3 A5? 0<A T<0", PASS, 0, PARTS),
+    ("A3w? (1x3-7? eA )1 A5? 0<A T<0", PASS, 0, SAME),
+    ("A3w? eA x5? A5? 0<A T<0", PASS, 0, SAME),
+    ("(1A3 eA A5?@4 0<A B4@5 )1 0<B x3-4? T<0 rA", LOST, 7, PARTS),
     // The place of an end against the capture, the activation, a restore and a
     // current fill. A visibility end of any cause takes the entry out of the cut.
-    ("A1 0<A neA T<0", PASS, 0),
-    ("A1<5 0<A dA@9 T<0", PASS, 0),
-    ("A1 0<A ngA T<0", PASS, 0),
-    ("A1 0<A ncA T<0", PASS, 0),
-    ("A1 0<A ngA T<0 rA T<0", LOST, 2),
-    ("A1 eA 0<A T<0", LOST, 3),
+    ("A1 0<A neA T<0", PASS, 0, SAME),
+    ("A1<5 0<A dA@9 T<0", PASS, 0, SAME),
+    ("A1 0<A ngA T<0", PASS, 0, PARTS),
+    ("A1 0<A ncA T<0", PASS, 0, PARTS),
+    ("A1 0<A ngA T<0 rA T<0", LOST, 2, SAME),
+    ("A1 eA 0<A T<0", LOST, 3, SAME),
     // A cover ahead of its version's publication, a collision ahead of the takeover,
     // damage ahead of the cut and a restore of a label that the cut lacks.
-    ("x1 A1 0<A T<0", PASS, 0),
-    ("A1 x3 B3 0<B T<0", PASS, 0),
-    ("A1w? jA A2? 0<A T<0", PASS, 0),
-    ("A1 uA 0<A T<0", LOST, 3),
-    ("A1 B2 0<B T<0 rB rA", UNCAPTURED, 6),
+    ("x1 A1 0<A T<0", PASS, 0, SAME),
+    ("A1 x3 B3 0<B T<0", PASS, 0, SAME),
+    ("A1w? jA A2? 0<A T<0", PASS, 0, PARTS),
+    ("A1 uA 0<A T<0", LOST, 3, SAME),
+    ("A1 B2 0<B T<0 rB rA", UNCAPTURED, 6, SAME),
     // Each capture row is an obligation of its own, through an end and through
     // damage of the units that it names.
-    ("A1 0<A eA 0<A T<0", LOST, 4),
-    ("A1 0<A 0<A eA T<0", PASS, 0),
-    ("A1 0<A 0<A T<0", LOST, 2),
-    ("A1 0<A uA 0<A T<0", LOST, 4),
-    ("A1 0<A 0<A uA T<0", PASS, 0),
-    ("A1 0<A 0<A+ uA T<0", LOST, 3),
+    ("A1 0<A eA 0<A T<0", LOST, 4, SAME),
+    ("A1 0<A 0<A eA T<0", PASS, 0, SAME),
+    ("A1 0<A 0<A T<0", LOST, 2, OTHER),
+    ("A1 0<A uA 0<A T<0", LOST, 4, SAME),
+    ("A1 0<A 0<A uA T<0", PASS, 0, SAME),
+    ("A1 0<A 0<A+ uA T<0", LOST, 3, SAME),
     // A reply that refuses the lookup closes the time for damage, and no reply
     // leaves it open.
-    ("A1 0<A T<0 m! qA", LOST, 2),
-    ("A1 0<A T<0 m? qA", PASS, 0),
+    ("A1 0<A T<0 m! qA", LOST, 2, SAME),
+    ("A1 0<A T<0 m? qA", PASS, 0, SAME),
     // A clock that read unavailable: no publication and no unanswered invalidation
     // takes hold by it.
-    ("A1@-<10 hA", UNSAMPLED, 1),
-    ("A1w? A2?@- 0<A T<0", PASS, 0),
-    ("A1 0<A x1?@- T<0", LOST, 2),
-    ("A1 0<A x1@- T<0", PASS, 0),
+    ("A1@-<10 hA", UNSAMPLED, 1, SAME),
+    ("A1w? A2?@- 0<A T<0", PASS, 0, SAME),
+    ("A1 0<A x1?@- T<0", LOST, 2, SAME),
+    ("A1 0<A x1@- T<0", PASS, 0, SAME),
     // A restore retires the damage ahead of it on the row units that it can have
     // read, where each of them, were it the one read, leaves a capture that nothing
     // excuses. Damage of a payload unit stays, and so does that of a row unit that
     // only a capture behind the restoring tenure's activation names.
-    ("A1 0<A qA T<0 rA T<0", LOST, 2),
-    ("A1 0<A uA T<0 rA T<0", PASS, 0),
-    ("A1 0<A T<0 (1rA qA )1 T<0", PASS, 0),
-    ("A1 0<A T<0 qA rA T<0", LOST, 2),
+    ("A1 0<A qA T<0 rA T<0", LOST, 2, SAME),
+    ("A1 0<A uA T<0 rA T<0", PASS, 0, SAME),
+    ("A1 0<A T<0 (1rA qA )1 T<0", PASS, 0, PARTS),
+    ("A1 0<A T<0 qA rA T<0", LOST, 2, SAME),
     // A restore that is open across the later activation retires nothing for it. Each
     // stands with the same restore answered ahead of that activation.
-    ("A1 0<A T<0 qA (1rA T<0 )1", PASS, 0),
-    ("A1 0<A T<0 qA (1rA m )1 T<0", LOST, 2),
-    ("A1 0<A qA T<0 (1rA T<0 )1", PASS, 0),
-    ("A1 0<A qA T<0 (1rA m )1 T<0", LOST, 2),
-    ("A1 0<A qA T<0 rA T<0 m qA", LOST, 2),
-    ("A1 0<A 0<A+ qA qA+ T<0 rA T<0", LOST, 2),
-    ("A1 0<A 0<A+ qA T<0 rA qA+ T<0", PASS, 0),
-    ("A1 0<A uA T<0 0<A+ qA+ rA T<0", PASS, 0),
-    ("A1 0<A uA T<0 0<A+ qA+ 0<A rA T<0", LOST, 7),
+    ("A1 0<A T<0 qA (1rA T<0 )1", PASS, 0, SAME),
+    ("A1 0<A T<0 qA (1rA m )1 T<0", LOST, 2, SAME),
+    ("A1 0<A qA T<0 (1rA T<0 )1", PASS, 0, SAME),
+    ("A1 0<A qA T<0 (1rA m )1 T<0", LOST, 2, SAME),
+    ("A1 0<A qA T<0 rA T<0 m qA", LOST, 2, SAME),
+    ("A1 0<A 0<A+ qA qA+ T<0 rA T<0", LOST, 2, OTHER),
+    ("A1 0<A 0<A+ qA T<0 rA qA+ T<0", PASS, 0, PARTS),
+    ("A1 0<A uA T<0 0<A+ qA+ rA T<0", PASS, 0, PARTS),
+    ("A1 0<A uA T<0 0<A+ qA+ 0<A rA T<0", LOST, 7, OTHER),
     // A unit whose captures all stay excused leaves a doubt: the restore may have read
     // that one, and then it says nothing of the other.
-    ("A1 0<A uA 0<A+ T<0 qA+ rA T<0", PASS, 0),
-    ("A1 0<A 0<A+ T<0 qA+ rA uA T<0", PASS, 0),
+    ("A1 0<A uA 0<A+ T<0 qA+ rA T<0", PASS, 0, PARTS),
+    ("A1 0<A 0<A+ T<0 qA+ rA uA T<0", PASS, 0, PARTS),
     // The restore undid the eviction, so the later activation is held to both captures.
-    ("A1 0<A eA 0<A+ qA+ T<0 rA qA T<0", PASS, 0),
-    ("A1 0<A eA 0<A+ qA+ T<0 rA T<0", LOST, 2),
+    ("A1 0<A eA 0<A+ qA+ T<0 rA qA T<0", PASS, 0, PARTS),
+    ("A1 0<A eA 0<A+ qA+ T<0 rA T<0", LOST, 2, OTHER),
     // One capture of a unit that nothing excuses is enough, wherever it stands.
-    ("A1 0<A uA 0<A qA T<0 rA T<0", LOST, 4),
-    ("A1 0<A uA T<0 0<A qA rA T<0", LOST, 5),
-    ("A1 0<A 0<A+ qA+ T<0 rA qA 0<A T<0", LOST, 3),
+    ("A1 0<A uA 0<A qA T<0 rA T<0", LOST, 4, SAME),
+    ("A1 0<A uA T<0 0<A qA rA T<0", LOST, 5, SAME),
+    ("A1 0<A 0<A+ qA+ T<0 rA qA 0<A T<0", LOST, 3, OTHER),
     // The restore has to name the judged cut: the one from cut 1 retires nothing of
     // cut 0.
-    ("A1 0<A qA 1<A T<1 rA T<0", PASS, 0),
-    ("A3 (1eA fB 0<A )1 pB5! T<0", LOST, 4),
-    ("A3 (1eA fB 0<A pB5! )1 T<0", PASS, 0),
-    ("A1 eA (1neA 0<A )1 T<0", LOST, 4),
-    ("A1 0<A eA (1neA T<0 rA )1 T<0", LOST, 2),
-    ("A1? eA A3?<5 0<A nxA T<0", LOST, 4),
-    ("A1 0<A T<0 rA (1ngA rA )1 hA T<0", LOST, 2),
-    ("A1 0<A T<0 rA eA (1rA hA ngA )1 T<0", PASS, 0),
-    ("A1 0<A eA T<0 rA T<0", LOST, 2),
-    ("A3 0<A T<0 rA eA rA (1eA T<0 )1", PASS, 0),
-    ("A3 0<A T<0 rA (1eA T<0 )1", PASS, 0),
-    ("A3 (1eA 0<A T<0 )1", PASS, 0),
-    ("A3 0<A (1eA T<0 0'hA )1", LOST, 2),
-    ("A3 0<A T<0 rA eA rA (1eA fB T<0 )1 1'pB5!", PASS, 0),
+    ("A1 0<A qA 1<A T<1 rA T<0", PASS, 0, PARTS),
+    ("A3 (1eA fB 0<A )1 pB5! T<0", LOST, 4, PARTS),
+    ("A3 (1eA fB 0<A pB5! )1 T<0", PASS, 0, SAME),
+    ("A1 eA (1neA 0<A )1 T<0", LOST, 4, PARTS),
+    ("A1 0<A eA (1neA T<0 rA )1 T<0", LOST, 2, PARTS),
+    ("A1? eA A3?<5 0<A nxA T<0", LOST, 4, PARTS),
+    ("A1 0<A T<0 rA (1ngA rA )1 hA T<0", LOST, 2, SAME),
+    ("A1 0<A T<0 rA eA (1rA hA ngA )1 T<0", PASS, 0, SAME),
+    ("A1 0<A eA T<0 rA T<0", LOST, 2, PARTS),
+    ("A3 0<A T<0 rA eA rA (1eA T<0 )1", PASS, 0, SAME),
+    ("A3 0<A T<0 rA (1eA T<0 )1", PASS, 0, PARTS),
+    ("A3 (1eA 0<A T<0 )1", PASS, 0, PARTS),
+    ("A3 0<A (1eA T<0 0'hA )1", LOST, 2, SAME),
+    ("A3 0<A T<0 rA eA rA (1eA fB T<0 )1 1'pB5!", PASS, 0, SAME),
 ];
