@@ -217,8 +217,8 @@ pub(super) struct Struck {
 }
 
 /// Whether the step writes the lists `takes` and `refilled` together for `target` over `pattern`: rising fills of the
-/// pattern, for a unit one a key, no more than its rows and with a refill of a taken key alone, and for a block no
-/// refill.
+/// pattern, for a unit one a key, no more than its rows, with a refill of a taken key alone and with a key of the pattern
+/// left for the other units, and for a block no refill.
 fn listed(target: Target, [takes, refilled]: [&[Fill]; 2], pattern: &Pattern) -> bool {
     let fills = filled(pattern);
     let rising = |list: &[Fill]| {
@@ -234,6 +234,7 @@ fn listed(target: Target, [takes, refilled]: [&[Fill]; 2], pattern: &Pattern) ->
             once(takes)
                 && once(refilled)
                 && (1..=UNIT_ENTRIES).contains(&(takes.len() as u64))
+                && fills.iter().any(|(key, _)| !taken.contains_key(key))
                 && refilled.iter().all(again)
         }
     };

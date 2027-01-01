@@ -2190,11 +2190,54 @@ fn a_record_that_no_step_writes_gets_no_verdict() {
         "a record and a status that agree on another volume than the cycle's device"
     );
     let place = control.cycle.dir().join("cell-struck.2");
-    std::fs::write(&place, attempt).unwrap();
+    std::fs::write(&place, &attempt).unwrap();
     let judged = control.judged(Word::None, &control.served);
     assert_eq!(judged, (2, None), "an attempt beside no damage");
     std::fs::remove_file(&place).unwrap();
     holds(&control, "opened warm", Value::Null);
+
+    // The fills of a small pattern fit on one data unit. A record that takes them all leaves no entry that the other
+    // units could keep, so a recovery that lost the whole slot would pass.
+    let small = Behind::of(Left::Suffix, Word::None);
+    let acts = small.cycle.acts.acts();
+    let fills: BTreeMap<u64, u64> = acts
+        .iter()
+        .filter(|act| act.op == Op::Fill)
+        .map(|act| (act.key, act.version))
+        .collect();
+    let survivor = *small.served.held.keys().next().expect("a served key");
+    let damaged = |_: &str| {
+        small.status(2, |status, _| {
+            let kept = status.entry.as_mut().unwrap().retention.as_mut().unwrap();
+            (kept.first_damage, kept.failed_units) = (Some(Damage::Chunk), 1);
+        })
+    };
+    let place = |kind: &str| small.cycle.dir().join(record_name(kind, 2));
+    let status = std::fs::read_to_string(place("status")).unwrap();
+    std::fs::write(place("status"), damaged(&status).unwrap()).unwrap();
+    std::fs::write(place("struck"), &attempt).unwrap();
+    let taking = |keeps: Option<u64>| {
+        let mut record = small.record.clone();
+        let mut damage = unit.record.damage.clone().unwrap();
+        let taken = fills.iter().filter(|(key, _)| Some(**key) != keeps);
+        damage.takes = taken.map(|(&key, &version)| (key, version)).collect();
+        (record.word, record.units, record.changed) = (Word::CheckpointUnit, 3, 4);
+        record.damage = Some(damage);
+        std::fs::write(place("damage"), line(&record)).unwrap();
+        let mut served = small.served.clone();
+        served.held.retain(|key, _| Some(*key) == keeps);
+        small.judged(Word::CheckpointUnit, &served)
+    };
+    assert_eq!(
+        taking(None),
+        (2, None),
+        "a unit that takes the whole pattern"
+    );
+    assert_eq!(
+        taking(Some(survivor)),
+        (0, Some("opened warm".to_owned())),
+        "control: a unit that leaves one key for the others"
+    );
 }
 
 /// P-DM-6. A key that answers other bytes than its last acknowledged fill's fails the cycle under each word, also

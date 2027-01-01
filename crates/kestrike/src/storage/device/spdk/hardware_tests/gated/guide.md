@@ -3874,8 +3874,9 @@ starts it judges:
   or is of another run, cycle, start or word than the check's, or of another volume than the cycle's identity record.
   The check holds the members to each other and to the pattern: a target of the word, a range of one whole unit at
   or behind the slots' first, two different sums of 64 lower-case digits, and lists of the pattern's fills in the
-  form that the table above gives. A damaged unit also needs a second data unit in the slot, and a refill of one a
-  suffix. It cannot hold the range to the device's layout, or the lists to the device;
+  form that the table above gives. A damaged unit also needs a second data unit in the slot and a key of the pattern
+  that it does not take, and a refill of one a suffix. It cannot hold the range to the device's layout, or the lists to
+  the device;
 - an attempt stands beside a record of `none`, or another attempt than its own beside a record of damage: the check
   reads the attempt and holds its word, target and range to the record's;
 - the cycle has an event or a peer, is a takeover's, or holds the armed record of a start or a writes record, which a
