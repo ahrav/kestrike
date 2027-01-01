@@ -20,17 +20,18 @@
 //! The cases start the first `bash` on `PATH`, so a run under another release puts that release's
 //! directory first there.
 //!
-//! A case runs each launcher call through [`finish`], which at a limit panics, behind a signal to
-//! the call's process group and a kill of the leader it holds where it finds that leader unreaped.
-//! Eight cases start stand-ins of their own through [`finish_within`], the loop of [`finish`]: one
-//! holds that the limit's group signal finds an ended leader unreaped, one that the leader makes the
-//! one open of a pidfd in the helper's call, and that the helper kills and waits through its handle
-//! and sends nothing where a look through it finds no child, two that a link and a FIFO at the name of
-//! the sleeper's id change nothing for two stand-ins, one that a call that hangs still ends in the
-//! limit's kill and panic, one that a leader that no group signal reaches ends in the helper's own
-//! kill of it, one that a member of the call's group that the signal function spares outlives the
-//! call, and one that a call whose leader ends ahead of a late writer returns the leader's status and
-//! every byte.
+//! A case runs each launcher call through [`finish`], which panics at a limit. Where it finds the
+//! call's leader unreaped there, it first tries a signal to the call's process group and a kill of the
+//! leader it holds, and waits for that leader with no limit. Nine cases start stand-ins of their own
+//! through [`finish_within`], the loop of [`finish`]: one holds that the limit's group signal finds an
+//! ended leader unreaped, one that the leader makes the one open of a pidfd in the helper's call, and
+//! that the helper kills and waits through its handle and sends nothing where a look through it finds
+//! no child, one that the helper's end of its socket pair keeps a free standard slot until the handle
+//! is checked, two that a link and a FIFO at the name of the sleeper's id change nothing for two
+//! stand-ins, one that a call that hangs still ends in the limit's kill and panic, one that a leader
+//! that no group signal reaches ends in the helper's own kill of it, one that a member of the call's
+//! group that the signal function spares outlives the call, and one that a call whose leader ends ahead
+//! of a late writer returns the leader's status and every byte.
 //!
 //! [`kept`] is the part of a test process's environment that a case of another module hands a launcher
 //! of the checkout that it starts under a cleared environment. Its case starts the launcher's copy with
@@ -247,7 +248,9 @@ use rustix::process::{PidfdFlags, getpgrp, getpid, pidfd_open, setpgid};
 
 use crate::chaos_receipt_replay::collected;
 use crate::pre_push_checks::push::{self, waited};
-use crate::process_support::{Pinned, Stat, answering, continued, failure, hearing, report};
+use crate::process_support::{
+    Pinned, Stat, answering, closed, continued, failure, hearing, leg_of, report,
+};
 use crate::stand_in::executable as script;
 
 /// The absolute path of `bash` on the test process's own `PATH`, resolved against the test process's
@@ -275,14 +278,14 @@ fn kill_group(group: u32) {
 }
 
 /// Runs `command` in a process group of its own with `stdin` on its standard input and both streams
-/// captured. `finish` panics in the pass of its loop that has no completed result of the call and
-/// finds [`LIMIT`] past, on a clock that starts behind the call's start. Where it then finds the leader
-/// unreaped, it first tries a `SIGKILL` of the whole group and one of the leader it holds, and waits
-/// for that leader with no limit of its own. A group signal that is not sent, or that misses a leader
-/// that has left its group, leaves the members it did not reach running; the helper tries its own kill
-/// of the leader it holds either way.
+/// captured. The pass of its loop that has no completed result of the call and finds [`LIMIT`] past,
+/// on a clock that starts behind the call's start, looks at the leader. Where that look finds no
+/// unreaped leader, `finish` panics. Otherwise it tries a `SIGKILL` of the whole group and one of the
+/// leader it holds, waits for that leader with no limit of its own, and panics if that wait returns. A
+/// group signal that is not sent, or that misses a leader that has left its group, leaves the members
+/// it did not reach running; the helper tries its own kill of the leader it holds either way.
 ///
-/// `finish` ends the leader and waits for it through a descriptor that the leader opened on itself
+/// `finish` signals the leader and waits for it through a descriptor that the leader opened on itself
 /// ahead of its program and handed over ([`handing_itself`]), and it opens no process by a number. The
 /// record of that descriptor named the leader's id when the helper checked it ([`Pinned::handed`]),
 /// and a pidfd names one process for good, whatever becomes of that process's number. The helper's
@@ -291,9 +294,8 @@ fn kill_group(group: u32) {
 /// its number, so at that look the number names no group but the call's. The look shows nothing of
 /// that group's members: it also passes a leader that has left its group. Ahead of the limit no call
 /// of the helper reaps an ended leader until the writer and both readers have ended, and a process
-/// that keeps one of the three running holds the call to its limit. At the limit the helper looks
-/// and, where it finds the leader unreaped, signals the group, sends the leader `SIGKILL` and waits
-/// for it, also while one of the three still runs.
+/// that keeps one of the three running holds the call to its limit. What the helper does at the limit
+/// it does also while one of the three still runs.
 ///
 /// Other waits than the helper's can take the leader. Where `SIGCHLD` is ignored or carries
 /// `SA_NOCLDWAIT`, the kernel reaps an ended leader itself. A wait of another thread can take its
@@ -485,11 +487,11 @@ fn handing_itself(command: &mut Command) -> UnixStream {
     end
 }
 
-/// Takes the one descriptor that the message in `end` carries, and closes `end`. It waits for no
-/// message: a child sends ahead of its exec, so the message stands in `end` once the spawn has
-/// returned, or none comes. The descriptor closes on exec. The control bytes have room for one
-/// descriptor: of a message that carries more, the kernel gives the first, closes the others and
-/// sets `MSG_CTRUNC`. A refusal closes the descriptor that came.
+/// Takes the one descriptor that the message in `end` carries. It waits for no message: a child sends
+/// ahead of its exec, so the message stands in `end` once the spawn has returned, or none comes. The
+/// descriptor closes on exec. The control bytes have room for one descriptor: of a message that
+/// carries more, the kernel gives the first, closes the others and sets `MSG_CTRUNC`. A refusal closes
+/// the descriptor that came.
 ///
 /// # Errors
 ///
@@ -498,7 +500,7 @@ fn handing_itself(command: &mut Command) -> UnixStream {
 /// a child that another thread forks does until its exec. `InvalidData` for a message that carries more
 /// than one descriptor or gives none: the kernel drops a descriptor where this process can open no
 /// further one.
-fn received(end: UnixStream) -> io::Result<OwnedFd> {
+fn received(end: &UnixStream) -> io::Result<OwnedFd> {
     let mut rights = Rights::new([-1]);
     let flags = libc::MSG_DONTWAIT | libc::MSG_CMSG_CLOEXEC;
     let (count, length, left) = carried(&mut rights, |message| {
@@ -528,9 +530,10 @@ fn received(end: UnixStream) -> io::Result<OwnedFd> {
 /// none, and one that carries two, whose descriptors it leaves closed. Each message carries the write
 /// ends of pipes, and the case closes its own copies ahead of the receipt, so a pipe's read end meets
 /// the end of the file only once no copy stands. What the case writes through the descriptor that it
-/// took comes out of that row's pipe. The receipt also closes its end of the pair: a further send
-/// fails. A child that another thread forks can hold a copy until its exec, so the case polls for
-/// each of these ends.
+/// took comes out of that row's pipe. The receipt leaves its end of the pair to its caller, so the row
+/// closes that end, as [`finish_within`] does behind its check of the handle, and then finds the end's
+/// slot free. The rows run in a process of the case's own: no other thread takes the slot there, or
+/// forks a child that holds a copy of an end.
 #[test]
 fn a_receipt_takes_one_descriptor_and_closes_each_that_it_refuses() {
     fn row<const COUNT: usize>() {
@@ -538,7 +541,7 @@ fn a_receipt_takes_one_descriptor_and_closes_each_that_it_refuses() {
         let pipes = [(); COUNT].map(|()| io::pipe().expect("the case makes its pipe"));
         sent(&far, pipes.each_ref().map(|(_, sink)| sink.as_raw_fd())).expect("the message goes");
         let pipes = pipes.map(|(pipe, _)| pipe);
-        let taken = received(near).map(|handle| File::from(handle).write_all(b"taken").is_ok());
+        let taken = received(&near).map(|handle| File::from(handle).write_all(b"taken").is_ok());
         let (said, through): (_, &[u8]) = match COUNT {
             1 => (Ok(true), b"taken"),
             _ => (Err(io::ErrorKind::InvalidData), b""),
@@ -548,19 +551,52 @@ fn a_receipt_takes_one_descriptor_and_closes_each_that_it_refuses() {
             fcntl_setfl(&pipe, OFlags::NONBLOCK).expect("the read end takes its flag");
             let mut bytes = Vec::new();
             assert!(
-                waited(|| pipe.read_to_end(&mut bytes).is_ok()),
+                pipe.read_to_end(&mut bytes).is_ok(),
                 "{COUNT} carried: a write end stands open behind the receipt"
             );
             assert_eq!(bytes, through, "{COUNT} carried");
         }
+        let slot = near.as_raw_fd();
+        drop(near);
         assert!(
-            waited(|| sent(&far, []).is_err()),
-            "{COUNT} carried: the receipt's end stands open behind it"
+            closed(slot),
+            "{COUNT} carried: the receipt's end stands open at the slot {slot}"
         );
+    }
+    let name = "a_receipt_takes_one_descriptor_and_closes_each_that_it_refuses";
+    if leg_of(module_path!(), name, &["rows"]).is_none() {
+        return;
     }
     row::<0>();
     row::<1>();
     row::<2>();
+}
+
+/// Where the process's standard input is closed, the helper's end of its socket pair takes the slot 0.
+/// It keeps that slot until the handle is checked: [`Pinned::handed`] refuses an open of `/proc` that
+/// returns 0. The end closes ahead of the limit, whose signal function finds the slot free.
+#[test]
+fn the_helper_s_end_keeps_the_slot_of_a_closed_standard_input_until_the_handle_is_checked() {
+    let name =
+        "the_helper_s_end_keeps_the_slot_of_a_closed_standard_input_until_the_handle_is_checked";
+    if leg_of(module_path!(), name, &["closed"]).is_none() {
+        return;
+    }
+    // SAFETY: no value of this process owns the descriptor 0.
+    let shut = unsafe { libc::close(0) };
+    assert_eq!(shut, 0, "premise: standard input closes");
+    let mut command = Command::new("sleep");
+    command.arg("5");
+    let mut free = None;
+    let ended = catch_unwind(AssertUnwindSafe(|| {
+        finish_within(command, b"", Duration::ZERO, |_| free = Some(closed(0)))
+    }));
+    let ended = ended.map_err(|payload| payload.downcast_ref::<String>().cloned());
+    assert_eq!(
+        free,
+        Some(true),
+        "whether the limit's signal finds the slot 0 free; the call: {ended:?}"
+    );
 }
 
 /// [`finish`] with `limit` in the place of [`LIMIT`] and `signal` in the place of [`kill_group`]: at
@@ -568,35 +604,33 @@ fn a_receipt_takes_one_descriptor_and_closes_each_that_it_refuses() {
 ///
 /// The child opens the helper's handle on itself ahead of its program ([`handing_itself`]). Behind
 /// the spawn the helper takes that handle from the socket, [`Pinned::handed`] checks it against the
-/// child's id, and [`held`] looks through it: no call of the helper opens a process by its number.
-/// Where the child cannot open or send its handle, its program does not start and the helper panics
-/// with the spawn's error. Where a signal ends the child ahead of its send, or the check refuses the
-/// handle, as it refuses that of a child reaped by then, the helper panics with the child's number
-/// and the error, and it waits for nothing from the child in either case. There, and where that
-/// first look fails, the helper sends nothing and leaves the call's processes to end by
-/// themselves. A pass of the loop polls the child, through the handle, only once the writer and
-/// both readers have ended, and the loop ends at the poll that reaps the child. Until then no call
-/// of the helper reaps it, and a poll that fails panics with its error: it finds no child where
-/// the leader was reaped outside the helper. The pass reads the clock behind its poll, so a call
+/// child's id, the helper closes its end of the socket, and [`held`] looks through the handle: no call
+/// of the helper opens a process by its number. Where the child cannot open or send its handle, its
+/// program does not start and the helper panics with the spawn's error. Where a signal ends the child
+/// ahead of its send, or the check refuses the handle, as it refuses that of a child reaped by then,
+/// the helper panics with the child's number and the error, and it waits for nothing from the child in
+/// either case. There, and where that first look fails, the helper sends nothing and leaves the call's
+/// processes to end by themselves. A pass of the loop polls the child, through the handle, only once
+/// the writer and both readers have ended, and the loop ends at the poll that reaps the child. Until
+/// then no call of the helper reaps it, and a poll that fails panics with its error: it finds no child
+/// where the leader was reaped outside the helper. The pass reads the clock behind its poll, so a call
 /// that has ended and is drained by the first pass at or behind the limit returns; the clock starts
 /// behind the first look and the start of the three threads. A panic of the helper between its first
 /// look and a release of the handle, as of a thread that does not start, of a failed poll or of a
-/// signal function that panics, drops the handle armed: the drop sends `SIGKILL` through the handle
-/// and does not wait. Where the leader is unreaped, that kills it, and its entry stays with the test
-/// process until a wait takes it; where the poll found it reaped, the send reaches no process.
-/// The helper's own panics at the limit and its joins behind the loop come behind a release. At
-/// the limit [`held`] looks first, and panics with the limit and the leader's number where the
-/// leader was reaped; where that look fails with another error, it releases the handle and the
-/// helper leaves the call running. Behind a look that finds the leader unreaped, whether it still
-/// runs or has ended, `signal` runs and the helper sends the leader `SIGKILL` through the handle,
-/// so the wait behind that returns once the leader has ended, which that kill brings about also
-/// where `signal` reached nobody: a leader that has left its group, or a signal that could not be
-/// sent. The wait has no limit of its own, and the helper drops what the send and the wait
-/// return. The wait reaps the leader unless the kernel or a wait outside the helper has taken it
-/// behind the look, and the panic follows with no further signal and with the same words in both
-/// cases. Behind that wait, and behind the poll that ends the loop, the helper releases the
-/// handle, whose drop then sends nothing. The child is one that the test process does not trace:
-/// to the poll, a traced child's stop reads as its end.
+/// signal function that panics, drops the handle armed: the drop tries a `SIGKILL` through the handle
+/// and does not wait, so the entry of an unreaped leader stays with the test process until a wait
+/// takes it; where the poll found the leader reaped, the send reaches no process. The helper's own
+/// panics at the limit and its joins behind the loop come behind a release. At the limit [`held`]
+/// looks first, and panics with the limit and the leader's number where the leader was reaped; where
+/// that look fails with another error, it releases the handle and the helper leaves the call running.
+/// Behind a look that finds the leader unreaped, whether it still runs or has ended, the helper calls
+/// `signal`, sends the leader `SIGKILL` through the handle, also where `signal` reached nobody, and
+/// waits for the leader through the handle with no limit of its own. It drops what the send and the
+/// wait return. A leader that outlives the send holds the helper in that wait. If the wait returns,
+/// with the leader's end or with an error, the helper panics with the same words and sends nothing
+/// further. Behind that wait, and behind the poll that ends the loop, the helper releases the handle,
+/// whose drop then sends nothing. The child is one that the test process does not trace: to the poll,
+/// a traced child's stop reads as its end.
 fn finish_within(
     mut command: Command,
     stdin: &[u8],
@@ -616,9 +650,12 @@ fn finish_within(
     // or with `WouldBlock` where a child that another thread forked still holds that end.
     drop(command);
     let group = child.id();
-    let handle = received(end)
-        .and_then(|handle| Pinned::handed(group, handle))
-        .unwrap_or_else(|error| panic!("the leader {group} hands over no handle: {error}"));
+    // Where this process's standard input is closed, the end can stand at 0, and the check refuses an
+    // open of `/proc` that returns 0. So the end keeps its slot until the check has returned.
+    let handle = received(&end).and_then(|handle| Pinned::handed(group, handle));
+    drop(end);
+    let handle =
+        handle.unwrap_or_else(|error| panic!("the leader {group} hands over no handle: {error}"));
     let handle = held(handle, "");
     // The standard child waits and kills by its number, so the helper keeps the handle and the
     // three pipes, and no standard child stands behind this line.

@@ -1473,17 +1473,20 @@ const ANSWERED: &str = "KESTRIKE_PROCESS_SUPPORT_ANSWERED";
 /// each later reported call with `ENOSYS`, so a filtered thread ends.
 const LISTENS: Duration = Duration::from_secs(30);
 
-/// In a process that [`ANSWERED`] marks, `leg` returns the leg to run. Otherwise it runs the
-/// case `name` once per leg in a child of the test executable, each within 60 seconds, and
-/// returns `None`.
+/// [`leg_of`] for a case of this module.
 fn leg(name: &str, legs: &[&str]) -> Option<String> {
+    leg_of(module_path!(), name, legs)
+}
+
+/// In a process that [`ANSWERED`] marks, `leg_of` returns the leg to run. Otherwise it runs the
+/// case `name` of `module` once per leg in a child of the test executable, each within 60 seconds,
+/// and returns `None`.
+pub(crate) fn leg_of(module: &str, name: &str, legs: &[&str]) -> Option<String> {
     use std::process::{Command, Stdio};
     if let Some(leg) = std::env::var_os(ANSWERED) {
         return Some(leg.to_string_lossy().into_owned());
     }
-    let module = module_path!()
-        .split_once("::")
-        .map_or("", |(_, module)| module);
+    let module = module.split_once("::").map_or("", |(_, module)| module);
     let id = format!("{module}::{name}");
     for leg in legs {
         let mut child = Command::new(std::env::current_exe().expect("the test executable"))
@@ -1724,7 +1727,7 @@ fn open_descriptors() -> usize {
 }
 
 /// Whether no descriptor stands at `number`.
-fn closed(number: libc::c_int) -> bool {
+pub(crate) fn closed(number: libc::c_int) -> bool {
     // SAFETY: `F_GETFD` reads a descriptor's flags and takes its number by value.
     let flags = unsafe { libc::fcntl(number, libc::F_GETFD, 0) };
     flags == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::EBADF)
