@@ -28551,6 +28551,7 @@
         "storage::recovery::root_tests::a_continuation_root_carries_its_history_in_the_block_trailer"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls, each planted alone. On Linux aarch64 at 38b3f72a1c062b80a7cb8966ca8b43ea33fc7194 the record's case passed unpatched and failed with each patch in each of three runs. The encoder writes a zero trailer for a continuation root: storage::recovery::root_tests::a_continuation_root_carries_its_history_in_the_block_trailer failed at crates/kestrike/src/storage/recovery/root_tests.rs:481, with a first byte of 0 for 6. The decoder takes a history beside a nonzero sequence: the same case failed at line 491, `a continuation root carries sequence zero`.",
       "reference": "hand-built root blocks"
     },
     {
@@ -29733,6 +29734,7 @@
         "storage::volume::authority_tests::completing_fill_outside_the_window_refuses_publication_as_closed"
       ],
       "controls": [],
+      "no_control": "A disposable source patch, not a compiled control: a round of control replies asks for the serving authority's admission neither ahead of the round nor at each reply. On Linux aarch64 at 38b3f72a1c062b80a7cb8966ca8b43ea33fc7194 the three cases passed unpatched. With the patch net::owner::authority_tests::a_reply_queued_before_expiry_or_withdrawal_sends_nothing failed in each of three runs at crates/kestrike/src/net/owner.rs:1216 with Left(7, 3) for Refused, behind the expired window. No patch was run against the two cases of storage::volume.",
       "reference": "simulated media and the production metadata prefix"
     },
     {
