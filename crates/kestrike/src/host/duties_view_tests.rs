@@ -3006,5 +3006,55 @@ fn a_view_sent_behind_a_port_s_recovery_judges_its_report_at_a_sample_taken_behi
     );
 }
 
+/// LAPSE-UNVERIFIED behind a port's recovery: a machine withdrawn with `Cause::Unverified` retires a lapsed pair
+/// only on a Report that lay inside its window when the view's reads were sent, on a sample taken behind every
+/// hold of the thread that precedes that send. The tenure's reads fail until its deferral of a foreign pair lapses
+/// and it withdraws. Its next view is due on a turn whose reclaim recovers the port; the pair leaves the table
+/// inside the recovery's hold, and the store answers from that turn on. Behind a hold of no length the last
+/// Report stored ahead of the recovery, which lists the pair, and the volume record read behind it retire the
+/// volume with one flip request. Behind a hold of two windows that Report is past its window at the send: the
+/// view's poll takes no Report and requests no flip, and the tenure ends verified, with no flip request, on a
+/// later Report that lists no deferred pair. A view that stamped its reads with the deadline sample of the turn
+/// before would retire the volume on the Report past its window.
+#[test]
+fn a_lapsed_pair_retires_on_no_report_past_its_window_at_a_send_behind_a_port_s_recovery() {
+    let (inside, past) = inside_and_past(true, true);
+    assert_eq!(
+        (inside.adopted, inside.exit, inside.flips),
+        (Some((true, false)), Exit::Retire(inside.target), 1),
+        "control: a Report inside its window at the send retires the volume"
+    );
+    assert_eq!(
+        (past.adopted, past.exit, past.flips),
+        (Some((false, false)), Exit::Rerun(Rerun::Withdrawn), 0),
+        "a Report past its window at the send retires nothing, and a later Report verifies the lapse"
+    );
+}
+
+/// LAPSE-UNVERIFIED behind a port's recovery: a Report that lists no deferred pair verifies a lapse only where it
+/// lay inside its window when the view's reads were sent. The lapsed pair of
+/// [`a_lapsed_pair_retires_on_no_report_past_its_window_at_a_send_behind_a_port_s_recovery`] leaves the table at
+/// the tenure's withdrawal, so the Reports stored from then on list no deferred pair while the reads still fail,
+/// and it registers again inside the recovery's hold. Behind a hold of no length the last Report stored ahead of
+/// the recovery verifies the lapse beside the shard read that names the tenure, and the tenure ends with no flip
+/// request. Behind a hold of two windows that Report is past its window at the send and verifies nothing: the
+/// tenure ends retired, with one flip request, on a later Report that lists the pair and the volume record read
+/// behind it. A view that stamped its reads with the deadline sample of the turn before would verify the lapse on
+/// the Report past its window and end the tenure beside a registrant no record names.
+#[test]
+fn a_lapse_is_verified_on_no_report_past_its_window_at_a_send_behind_a_port_s_recovery() {
+    let (inside, past) = inside_and_past(true, false);
+    assert_eq!(
+        (inside.adopted, inside.exit, inside.flips),
+        (Some((false, true)), Exit::Rerun(Rerun::Withdrawn), 0),
+        "control: a Report inside its window at the send verifies the lapse"
+    );
+    assert_eq!(
+        (past.adopted, past.exit, past.flips),
+        (Some((false, false)), Exit::Retire(past.target), 1),
+        "a Report past its window at the send verifies nothing, and a later Report retires the volume"
+    );
+}
+
 #[path = "duties_view_exposure_tests.rs"]
 mod exposure_tests;

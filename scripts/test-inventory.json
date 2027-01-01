@@ -5042,6 +5042,8 @@
             "host::duties::transfer_tests::the_transfer_conditions_on_the_certified_version_whatever_later_views_read",
             "host::duties::transfer_tests::two_seeded_handoff_cycles_hold_every_acknowledged_mutation_across_both_hosts",
             "host::duties::transfer_tests::a_withdrawn_owner_cut_off_behind_its_committed_transfer_reports_its_planned_exit_until_it_is_stopped",
+            "host::duties::view_tests::a_lapse_is_verified_on_no_report_past_its_window_at_a_send_behind_a_port_s_recovery",
+            "host::duties::view_tests::a_lapsed_pair_retires_on_no_report_past_its_window_at_a_send_behind_a_port_s_recovery",
             "host::duties::view_tests::a_later_tenure_in_the_view_ends_the_incarnation_deposed",
             "host::duties::view_tests::a_record_absent_from_the_first_view_ends_the_tenure",
             "host::duties::view_tests::a_regressed_first_view_after_a_force_detach_keeps_the_retirement",
