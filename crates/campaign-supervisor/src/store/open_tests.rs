@@ -386,9 +386,7 @@ fn a_directory_the_contract_refuses_is_refused_under_a_held_lock_before_the_lock
 /// one of the two write bits alone.
 ///
 /// The walks by names refuse `level` too where an error is scripted at a step
-/// that reads an ID, and pass an absent path. The walk by handles refuses a
-/// directory with more levels above it than the path has. No walk makes an
-/// entry.
+/// that reads an ID, and pass an absent path. No walk makes an entry.
 #[test]
 fn an_entry_below_a_sticky_directory_is_refused_unless_both_read_one_mount_id() {
     let case = Case::new();
@@ -471,9 +469,6 @@ fn an_entry_below_a_sticky_directory_is_refused_unless_both_read_one_mount_id() 
         assert_eq!(told(view::ancestors_by(&spelled, planted)), expected);
         assert_eq!(told(view::given_ancestors_by(&spelled, planted)), expected);
     }
-    let dir = File::open(&inner).expect("the directory opens");
-    let fewer = view::ancestors_of(Path::new("/state"), &dir);
-    assert!(matches!(fewer, Err(Error::Replaced)), "{fewer:?}");
     let absent = sticky.join("absent");
     let found = |path: &Path| match path == absent {
         true => Err(std::io::ErrorKind::NotFound.into()),
@@ -499,6 +494,62 @@ fn an_entry_below_a_sticky_directory_is_refused_unless_both_read_one_mount_id() 
             let (walked, _) = scripted(unread, || walk(&inner));
             refused(walked.expect("the walk ran"), &format!("step {at}"));
         }
+    }
+}
+
+/// The walk by handles takes a directory only where its handles come to the
+/// root directory at the level where the path ends. It refuses a path of
+/// fewer levels than the directory has above it and one of more, the root's
+/// own path for another directory and another path for the root. A root that
+/// the reader gives another mount ID at each read is no root, as where a bind
+/// mount of it shares its device and inode, and one whose ID is unread fails
+/// the walk. Rejects a walk that looks at the last level alone, and one that
+/// tells the root by device and inode.
+#[test]
+fn a_directory_at_another_depth_than_its_path_is_refused_by_the_walk_by_handles() {
+    let case = Case::new();
+    let stands = case.root.canonicalize().expect("the directory resolves");
+    let root = Path::new("/");
+    let names = stands.strip_prefix(root).expect("the path is absolute");
+    let shorter: PathBuf = root.join(names.components().skip(1).collect::<PathBuf>());
+    let longer = Path::new("/more").join(names);
+    let walked = |path: &Path, dir: &Path, mount: &dyn Fn(&Path) -> std::io::Result<u64>| {
+        let dir = File::open(dir).expect("the directory opens");
+        view::ancestors_of_by(path, &dir, |handle| {
+            let level = fs::read_link(format!("/proc/self/fd/{}", handle.as_raw_fd()))?;
+            mount(&level)
+        })
+    };
+    for (path, dir, passes) in [
+        (&*stands, &*stands, true),
+        (root, root, true),
+        (&*shorter, &*stands, false),
+        (&*longer, &*stands, false),
+        (root, &*stands, false),
+        (Path::new("/more"), root, false),
+    ] {
+        let found = walked(path, dir, &|_| Ok(7));
+        let held = match passes {
+            true => found.is_ok(),
+            false => matches!(found, Err(Error::Replaced)),
+        };
+        assert!(held, "{} as {}: {found:?}", dir.display(), path.display());
+    }
+    for path in [&*stands, root] {
+        let reads = std::cell::Cell::new(7);
+        let apart = walked(path, path, &|level| {
+            reads.set(reads.get() + u64::from(level == root));
+            Ok(reads.get())
+        });
+        assert!(matches!(apart, Err(Error::Replaced)), "{apart:?}");
+        let unread = walked(path, path, &|level| match level == root {
+            true => Err(std::io::Error::from_raw_os_error(libc::ENOSYS)),
+            false => Ok(7),
+        });
+        assert!(
+            matches!(&unread, Err(Error::Io(error)) if error.raw_os_error() == Some(libc::ENOSYS)),
+            "{unread:?}"
+        );
     }
 }
 

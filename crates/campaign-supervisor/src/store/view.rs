@@ -60,7 +60,8 @@ impl View {
     /// read that directory's mount ID; [`Error::Replaced`] when the
     /// directory opened does not stand as many levels deep as the path, as
     /// after a change of the path during the open; [`Error::Io`] when the
-    /// mount table or an ancestor's status cannot be read.
+    /// mount table, an ancestor's status or the root directory's mount ID
+    /// cannot be read.
     pub fn open(path: &Path) -> Result<Self, Error> {
         let unreadable = |error| Error::Unreadable(Unreadable::from(error));
         let path = step::call(Step::Open, || path.canonicalize()).map_err(unreadable)?;
@@ -521,10 +522,18 @@ pub(super) fn ancestors_by(
 /// the caller goes on to use, whatever its names lead to by then. `path`
 /// names the levels in a refusal.
 ///
+/// The handles must come to the root directory at the level where `path`
+/// ends and at no level below it, `dir` itself included, so each name in a
+/// refusal is of the level it is judged at. A handle is the root where it
+/// has the device, the inode and the mount ID of `/`: a bind mount of the
+/// root shares the first two. This asks for the ID of the root alone and is
+/// no part of the rule on a sticky ancestor's mount.
+///
 /// # Errors
 ///
-/// As [`ancestors`], and [`Error::Replaced`] where the levels of `path` do
-/// not end at the root directory.
+/// As [`ancestors`]; [`Error::Replaced`] where the handles come to the root
+/// at another level or not at all; and [`Error::Io`] where the mount ID of
+/// `/`, or of a handle with its device and inode, cannot be read.
 pub(super) fn ancestors_of(path: &Path, dir: &std::fs::File) -> Result<(), Error> {
     ancestors_of_by(path, dir, sys::mount_id)
 }
@@ -535,6 +544,18 @@ pub(super) fn ancestors_of_by(
     dir: &std::fs::File,
     mount: impl Fn(&std::fs::File) -> std::io::Result<u64>,
 ) -> Result<(), Error> {
+    let id = |handle: &std::fs::File| step::call(Step::Stat, || mount(handle));
+    let flags = libc::O_PATH | libc::O_DIRECTORY;
+    let root = step::call(Step::Open, || sys::open_nofollow(c"/", flags))?;
+    let top = step::call(Step::Stat, || root.metadata())?;
+    let placed = |level: &Path, handle: &std::fs::File, status: &std::fs::Metadata| {
+        let same = (status.dev(), status.ino()) == (top.dev(), top.ino());
+        match (same && id(handle)? == id(&root)?) == level.parent().is_none() {
+            true => Ok(()),
+            false => Err(Error::Replaced),
+        }
+    };
+    placed(path, dir, &step::call(Step::Stat, || dir.metadata())?)?;
     let (mut level, mut held) = (path, None);
     for ancestor in path.ancestors().skip(1) {
         let below = held.as_ref().unwrap_or(dir);
@@ -542,12 +563,9 @@ pub(super) fn ancestors_of_by(
         let status = step::call(Step::Stat, || above.metadata())?;
         admit(ancestor, &status)?;
         held_to(ancestor, &status, level, false, |name| {
-            let handle = if name == level { below } else { &above };
-            step::call(Step::Stat, || mount(handle))
+            id(if name == level { below } else { &above })
         })?;
-        if ancestor.parent().is_none() && !names(ancestor, (status.dev(), status.ino()))? {
-            return Err(Error::Replaced);
-        }
+        placed(ancestor, &above, &status)?;
         (level, held) = (ancestor, Some(above));
     }
     Ok(())
