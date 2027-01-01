@@ -177,13 +177,8 @@ pub(super) fn appended_by(file: &Path, overflow: &Path) -> io::Result<File> {
     }
     let directory = open_at(None, &named(home)?, libc::O_PATH | libc::O_DIRECTORY)?;
     let held = directory.metadata()?;
-    if held.uid() != user {
-        return Err(io::Error::other("its directory is another user's"));
-    }
-    if held.mode() & SHARED != 0 {
-        return Err(io::Error::other(
-            "its directory can be written by its group or by other users",
-        ));
+    if let Some(why) = home_refusal(held.uid(), held.mode(), user) {
+        return Err(io::Error::other(why));
     }
     let checked = open_at(Some(&directory), &named(leaf)?, libc::O_PATH)?;
     // The directory has been judged and has given the look, which holds the file from here on.
@@ -193,6 +188,19 @@ pub(super) fn appended_by(file: &Path, overflow: &Path) -> io::Result<File> {
         return Err(io::Error::other(why));
     }
     appended_within(Path::new(DESCRIPTORS), on_procfs, &checked, &found)
+}
+
+/// Why the entry of the effective user `user` takes no file of a directory of the owner `owner` and the
+/// mode `mode`, or `None` where it does: a directory of that user that neither its group nor other
+/// users can write.
+pub(super) fn home_refusal(owner: u32, mode: u32, user: u32) -> Option<&'static str> {
+    if owner != user {
+        Some("its directory is another user's")
+    } else if mode & SHARED != 0 {
+        Some("its directory can be written by its group or by other users")
+    } else {
+        None
+    }
 }
 
 /// Why the entry of the effective user `user` takes no file of the owner `owner` that has `names`

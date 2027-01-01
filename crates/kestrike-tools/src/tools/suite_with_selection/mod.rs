@@ -388,7 +388,7 @@ pub use linux::{refused, run};
 #[cfg(target_os = "linux")]
 mod linux {
     use std::ffi::{OsStr, OsString};
-    use std::fs::{self, File};
+    use std::fs::{self, File, Metadata};
     use std::io::{self, BufWriter, Read, Seek, Write};
     use std::ops::Range;
     use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
@@ -1258,17 +1258,21 @@ mod linux {
         // copy that finds no byte among them, and none while the chain's text holds no byte. No write
         // follows a write that failed, so a line feed stands only behind a text that was written whole.
         let mut last = None;
+        // Writes `bytes` to standard output and, behind that write, to the judge's text where one is given.
+        let both = |judged: &mut Option<Judged<'_>>, bytes: &[u8]| {
+            put(OUT, bytes)?;
+            judged.as_mut().map_or(Ok(()), |judged| {
+                judged.text.write_all(bytes).map_err(unjudged)
+            })
+        };
         let mut pass = |over: &[bool]| {
             while let Some(text) = texts.get_mut(at) {
                 // A chain that was over ahead of this copy wrote no byte behind it, so the copy reaches
                 // the end of the chain's text and the next chain's text may follow.
                 let whole = over[at];
                 pieces(&mut text.written, |piece| {
-                    last = piece.last().copied().or(last);
-                    put(OUT, piece)?;
-                    judged.as_mut().map_or(Ok(()), |judged| {
-                        judged.text.write_all(piece).map_err(unjudged)
-                    })
+                    last = piece.last().copied();
+                    both(&mut judged, piece)
                 })?;
                 if !whole {
                     break;
@@ -1280,10 +1284,7 @@ mod linux {
                 // chain's first line starts at a line's start for the reader and for the judge.
                 let open = last.take().is_some_and(|byte| byte != b'\n');
                 if open && at + 1 < count {
-                    put(OUT, b"\n")?;
-                    if let Some(judged) = judged.as_mut() {
-                        judged.text.write_all(b"\n").map_err(unjudged)?;
-                    }
+                    both(&mut judged, b"\n")?;
                 }
                 if let (Some((name, errors)), Some(judged)) = (&mut text.apart, &mut judged) {
                     section(name, errors, &mut judged.markers)?;
@@ -1553,19 +1554,12 @@ mod linux {
         }
     }
 
-    /// The refusal of the work directory's parent `parent`, or `None` where the tool may make its
-    /// directory there: the parent is a directory that [`refused`] passes for `user`, the tool's effective
-    /// user.
-    fn parent_refusal(parent: &Path, user: u32) -> Option<String> {
+    /// The refusal of the work directory's parent `parent`, whose status is `found`, or `None` where the
+    /// tool may make its directory there: the parent is a directory that [`refused`] passes for `user`,
+    /// the tool's effective user. It looks nothing up, so it judges the directory that the caller's
+    /// lookup found.
+    pub(super) fn parent_refusal(parent: &Path, found: &Metadata, user: u32) -> Option<String> {
         let shown = parent.display();
-        let found = match fs::metadata(parent) {
-            Ok(found) => found,
-            Err(error) => {
-                return Some(format!(
-                    "the work directory's parent {shown} cannot be read: {error}"
-                ));
-            }
-        };
         if !found.is_dir() {
             return Some(format!(
                 "the work directory's parent {shown} is no directory"
@@ -1609,8 +1603,9 @@ mod linux {
         });
     }
 
-    /// The directory the work directory is made in, as an absolute path with its links resolved:
-    /// `TMPDIR` where it is set and not empty, else `/tmp`. A relative `TMPDIR` is taken from the tool's
+    /// The directory the work directory is made in for a tool whose effective user is `user`, as an
+    /// absolute path with its links resolved: `TMPDIR` where it is set and not empty, else `/tmp`. A
+    /// relative `TMPDIR` is taken from the tool's
     /// working directory: the runner word names a file under it to a test program, which Cargo starts
     /// in its package's directory. The links are resolved in this process, so a component that names
     /// another directory in another process, as `/proc/self` does, names this process's in the word.
@@ -1620,16 +1615,22 @@ mod linux {
     /// process file system, as `/proc/PID/root` is, can read as a path that names another directory
     /// than a lookup of the spelling reaches. So the resolved path is taken only where a lookup of
     /// it and a lookup of the spelling find one device and inode. That holds the two lookups to
-    /// one directory when they are made; it holds no mount, and no later lookup.
-    fn parent(tmpdir: Option<&OsStr>) -> Result<PathBuf, String> {
-        parent_by(tmpdir, |named| fs::canonicalize(named))
+    /// one directory when they are made; it holds no mount, and no later lookup. The status that the
+    /// lookup of the resolved path read is the one that [`parent_refusal`] judges.
+    fn parent(tmpdir: Option<&OsStr>, user: u32) -> Result<PathBuf, String> {
+        let (real, found) = parent_by(tmpdir, |named| fs::canonicalize(named))?;
+        match parent_refusal(&real, &found, user) {
+            Some(refusal) => Err(refusal),
+            None => Ok(real),
+        }
     }
 
-    /// [`parent`] with `resolved` as the resolution of the links of a path.
+    /// The path of [`parent`] ahead of its judgment, with the status that the lookup of that path read,
+    /// and with `resolved` as the resolution of the links of a path.
     pub(super) fn parent_by(
         tmpdir: Option<&OsStr>,
         resolved: impl FnOnce(&Path) -> io::Result<PathBuf>,
-    ) -> Result<PathBuf, String> {
+    ) -> Result<(PathBuf, Metadata), String> {
         let named = std::path::absolute(
             tmpdir
                 .filter(|path| !path.is_empty())
@@ -1643,21 +1644,20 @@ mod linux {
             format!("the work directory's parent {shown} cannot be resolved: {error}")
         })?;
         let found = |path: &Path| {
-            fs::metadata(path)
-                .map(|entry| (entry.dev(), entry.ino()))
-                .map_err(|error| {
-                    let shown = path.display();
-                    format!("the work directory's parent {shown} cannot be read: {error}")
-                })
+            fs::metadata(path).map_err(|error| {
+                let shown = path.display();
+                format!("the work directory's parent {shown} cannot be read: {error}")
+            })
         };
-        if found(&named)? != found(&real)? {
+        let (spelled, found) = (found(&named)?, found(&real)?);
+        if (spelled.dev(), spelled.ino()) != (found.dev(), found.ino()) {
             return Err(format!(
                 "the work directory's parent {shown} names another directory than {}, the path \
                  its links resolve to by their text",
                 real.display()
             ));
         }
-        Ok(real)
+        Ok((real, found))
     }
 
     /// The tool's exit code for the status `code`: a status is 0 to 255, and any other reads 1.
@@ -1694,17 +1694,13 @@ mod linux {
             say(&format!("{NAME}: {refusal}\n"));
             return 1;
         }
-        let parent = match parent(tmpdir) {
+        let parent = match parent(tmpdir, user) {
             Ok(parent) => parent,
             Err(refusal) => {
                 say(&format!("{NAME}: {refusal}\n"));
                 return 1;
             }
         };
-        if let Some(refusal) = parent_refusal(&parent, user) {
-            say(&format!("{NAME}: {refusal}\n"));
-            return 1;
-        }
         let work = match make_temp_dir(PREFIX, &parent) {
             Ok(work) => work,
             Err(error) => {

@@ -21,7 +21,7 @@ use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt, symlink};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::mpsc;
@@ -30,11 +30,12 @@ use std::time::{Duration, Instant};
 use rustix::fs::{MemfdFlags, memfd_create};
 
 use super::linux::{
-    End, Markers, ended, ended_by, parent_by, pieces, read_of, run_tool, section, send, status_of,
+    End, Markers, ended, ended_by, parent_by, parent_refusal, pieces, read_of, run_tool, section,
+    send, status_of,
 };
 use super::runner::{
     OVERFLOW, appended, appended_by, appended_within, caller_refusal, ends_line, entered,
-    leaf_refusal,
+    home_refusal, leaf_refusal,
 };
 use crate::paths::tests::Scratch;
 use crate::process::tests::sole_waiter;
@@ -1422,28 +1423,25 @@ fn a_parent_that_does_not_resolve_or_resolves_to_another_directory_is_refused() 
     fs::create_dir(&other).unwrap();
     symlink(&named, &link).unwrap();
     let real = |path: &Path| fs::canonicalize(path);
-    assert_eq!(
-        parent_by(Some(link.as_os_str()), real),
-        Ok(real(&named).unwrap())
-    );
-    let unresolved = parent_by(Some(absent.as_os_str()), real).unwrap_err();
+    let parent = |tmpdir: &Path, resolved: &dyn Fn(&Path) -> io::Result<PathBuf>| {
+        parent_by(Some(tmpdir.as_os_str()), resolved).map(|(path, _)| path)
+    };
+    assert_eq!(parent(&link, &real), Ok(real(&named).unwrap()));
+    let unresolved = parent(&absent, &real).unwrap_err();
     let lead = format!(
         "the work directory's parent {} cannot be resolved: ",
         absent.display()
     );
     assert!(unresolved.starts_with(&lead), "{unresolved}");
     assert_eq!(
-        parent_by(Some(named.as_os_str()), |_| Err(io::Error::other(
-            "no resolution"
-        ))),
+        parent(&named, &|_| Err(io::Error::other("no resolution"))),
         Err(format!(
             "the work directory's parent {} cannot be resolved: no resolution",
             named.display()
         ))
     );
-    let elsewhere = other.clone();
     assert_eq!(
-        parent_by(Some(named.as_os_str()), move |_| Ok(elsewhere)),
+        parent(&named, &|_| Ok(other.clone())),
         Err(format!(
             "the work directory's parent {} names another directory than {}, the path its links \
              resolve to by their text",
@@ -1451,6 +1449,50 @@ fn a_parent_that_does_not_resolve_or_resolves_to_another_directory_is_refused() 
             other.display()
         ))
     );
+}
+
+/// The parent is judged on the status that the lookup of its resolved path read, and no later lookup
+/// of the path enters the judgment. The case's directory is one that the tool refuses, since every user
+/// can write it and it is not sticky, when [`parent_by`] looks it up, and one that the tool takes by
+/// the time of the judgment: the judgment refuses it. The control is the status of a lookup behind the
+/// change, which the judgment takes. A judgment that looks the path up again takes the parent in both.
+#[test]
+fn a_parent_is_judged_on_the_status_that_its_resolved_lookup_read() {
+    let scratch = Scratch::new("suite-parent-status");
+    let parent = scratch.0.join("parent");
+    fs::create_dir(&parent).unwrap();
+    // SAFETY: `geteuid` takes no argument, touches no memory of the caller and always succeeds.
+    let user = unsafe { libc::geteuid() };
+    let looked_up = |mode| {
+        fs::set_permissions(&parent, fs::Permissions::from_mode(mode)).unwrap();
+        parent_by(Some(parent.as_os_str()), |named| fs::canonicalize(named)).unwrap()
+    };
+    let (shared, private) = (looked_up(0o777), looked_up(0o700));
+    let refusal = parent_refusal(&shared.0, &shared.1, user).expect("the first lookup is judged");
+    assert!(refusal.contains("is not sticky"), "{refusal}");
+    assert_eq!(parent_refusal(&private.0, &private.1, user), None);
+}
+
+/// The entry takes a file's directory as one of its own user that neither its group nor other users can
+/// write, and each refusal rests on one thing of the directory: a row that differs from the admitted
+/// one in the owner alone is refused as another user's, root's among them, and a row whose group or
+/// whose other users can write it is refused as that. A sticky bit changes no row.
+#[test]
+fn the_entry_takes_a_directory_of_its_own_user_that_no_other_can_write_and_no_other() {
+    let directory = libc::S_IFDIR;
+    for mode in [0o700, 0o755, 0o500, 0o1700] {
+        assert_eq!(home_refusal(7, directory | mode, 7), None, "{mode:o}");
+    }
+    let another = Some("its directory is another user's");
+    assert_eq!(home_refusal(8, directory | 0o700, 7), another);
+    assert_eq!(home_refusal(0, directory | 0o700, 7), another);
+    for mode in [0o720, 0o702, 0o1777] {
+        assert_eq!(
+            home_refusal(7, directory | mode, 7),
+            Some("its directory can be written by its group or by other users"),
+            "{mode:o}"
+        );
+    }
 }
 
 /// Whether the judge, which reads the judged text through the selector's reader of an input, reads

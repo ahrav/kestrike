@@ -365,6 +365,13 @@ fn marker(stream: &str) -> String {
     )
 }
 
+/// Ends the last line of `text` with a line feed where it holds a byte and the last is none.
+fn ended_line(text: &mut String) {
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+}
+
 /// The stand-in Cargo's plan: one step for each call of a run, by the step's name.
 #[derive(Clone, Debug)]
 struct Plan {
@@ -389,23 +396,37 @@ impl Plan {
         names.iter().map(|name| self.of(name).printed()).collect()
     }
 
+    /// What the tool prints of the calls `calls` of one stream: the text of each, with one line feed
+    /// behind a text that another call follows, that holds a byte and that ends at no line feed.
+    fn joined(&self, calls: &[&str]) -> String {
+        let mut joined = String::new();
+        for call in calls {
+            ended_line(&mut joined);
+            joined.push_str(&self.of(call).printed());
+        }
+        joined
+    }
+
     /// What the tool prints on standard output ahead of the judge's report: the build step's text, then
-    /// for each stream in the table's order the text of its calls and, where its test programs wrote to
-    /// standard error, the tool's line and what they wrote, ended at a line end.
+    /// for each stream in the table's order the text of its calls, with one line feed behind a text that
+    /// another stream follows, that holds a byte and that ends at no line feed; and, where its test
+    /// programs wrote to standard error, the tool's line and what they wrote, ended at a line end.
     fn printed(&self) -> String {
         let mut printed = self.text(&BUILD);
-        for (stream, calls) in STREAMS {
-            printed.push_str(&self.text(calls));
-            let apart: String = calls
+        for (at, (stream, calls)) in STREAMS.into_iter().enumerate() {
+            let mut text = self.joined(calls);
+            if at + 1 < STREAMS.len() {
+                ended_line(&mut text);
+            }
+            printed.push_str(&text);
+            let mut apart: String = calls
                 .iter()
                 .map(|call| self.of(call).text(&[Writer::Program]))
                 .collect();
             if !apart.is_empty() {
                 printed.push_str(&marker(stream));
+                ended_line(&mut apart);
                 printed.push_str(&apart);
-                if !apart.ends_with('\n') {
-                    printed.push('\n');
-                }
             }
         }
         printed
@@ -2465,12 +2486,7 @@ fn a_stream_s_text_that_ends_at_no_line_end_gets_one_line_feed_ahead_of_the_next
         started.stderr.take().expect("standard error is a pipe"),
     );
     let code = ends(&mut started, "the first stream's end");
-    // The report is the last line of standard output, whatever stands between two streams' texts.
-    let (behind, reported) = rest
-        .strip_suffix('\n')
-        .and_then(|rest| rest.rsplit_once('\n'))
-        .expect("the report is the last line of standard output");
-    let judged = parse(reported).expect("the judge's report is JSON");
+    let judged = report(&planned, &(lead.clone() + &rest));
     assert_eq!(
         field(&judged, &["credited"]),
         &Value::Bool(false),
@@ -2492,9 +2508,9 @@ fn a_stream_s_text_that_ends_at_no_line_end_gets_one_line_feed_ahead_of_the_next
         .collect();
     assert!(later.starts_with(finished), "{later}");
     assert!(
-        format!("{behind}\n") == format!("\n{later}"),
-        "standard output holds one line feed behind the first stream's text, and the later streams' \
-         texts as they were written"
+        planned.printed() == format!("{lead}\n{later}"),
+        "the case holds standard output to one line feed behind the first stream's text, and to the later \
+         streams' texts as they were written"
     );
     let judged_text = fs::read_to_string(kept).expect("the listing call copied the judged text");
     assert!(
@@ -2531,12 +2547,7 @@ fn a_call_s_text_that_ends_at_no_line_end_gets_one_line_feed_ahead_of_its_stream
         .chunks
         .insert(0, err(finished.to_owned()));
     let ended = case.judged(&planned, &[]);
-    let (printed, reported) = ended
-        .out
-        .strip_suffix('\n')
-        .and_then(|out| out.rsplit_once('\n'))
-        .expect("the report is the last line of standard output");
-    let judged = parse(reported).expect("the judge's report is JSON");
+    let judged = report(&planned, &ended.out);
     assert_eq!(
         field(&judged, &["credited"]),
         &Value::Bool(false),
@@ -2556,8 +2567,8 @@ fn a_call_s_text_that_ends_at_no_line_end_gets_one_line_feed_ahead_of_its_stream
         planned.text(&["library-doc", "others", "others-doc"])
     );
     assert!(
-        format!("{printed}\n") == planned.text(&BUILD) + &streams,
-        "standard output holds one line feed between the two calls' texts and no other byte"
+        planned.printed() == planned.text(&BUILD) + &streams,
+        "the case holds standard output to one line feed between the two calls' texts and no other byte"
     );
     let judged_text = fs::read_to_string(kept).expect("the listing call copied the judged text");
     assert!(
