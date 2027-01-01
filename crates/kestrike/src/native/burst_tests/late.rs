@@ -10,7 +10,8 @@ struct Left {
     link: Link,
     poisoned: bool,
     stages: Vec<RecoveryStage>,
-    contained: u32,
+    /// The supervisor's requests when `reclaim` returned, and behind the fixture's drop, which joins the worker.
+    contained: [u32; 2],
 }
 
 fn episode(late: RecoveryStage, reading: Duration) -> Left {
@@ -46,6 +47,7 @@ fn episode(late: RecoveryStage, reading: Duration) -> Left {
     }
     quarantine(&mut f);
     f.burst.reclaim();
+    let contained = containment.count();
     let (report, link, poisoned) = (f.burst.report(), f.burst.link(), f.burst.poisoned());
     let stages = f.burst.port_mut().stages.clone();
     drop(f);
@@ -55,7 +57,7 @@ fn episode(late: RecoveryStage, reading: Duration) -> Left {
         link,
         poisoned,
         stages,
-        contained: containment.count(),
+        contained: [contained, containment.count()],
     }
 }
 
@@ -96,7 +98,11 @@ fn a_stage_that_returns_at_the_deadline_ahead_of_the_worker_ends_the_episode_con
         assert_eq!(left.link, Link::Lost, "{late:?}");
         assert_eq!(left.report.recoveries, 0, "{late:?}");
         assert_eq!(left.report.restart_error, None, "{late:?}");
-        assert_eq!(left.contained, 1, "{late:?}: containment requested once");
+        assert_eq!(
+            left.contained,
+            [1, 1],
+            "{late:?}: containment requested once, ahead of the reclaim's return"
+        );
         let stop = late == RecoveryStage::Stop;
         assert_eq!(
             left.poisoned, stop,
@@ -131,7 +137,7 @@ fn a_stage_that_returns_a_nanosecond_short_of_the_deadline_leaves_the_episode_ru
         assert_eq!(left.stages, through(RecoveryStage::Restart), "{late:?}");
         assert_eq!(left.link, Link::Up, "{late:?}");
         assert_eq!(left.report.recoveries, 1, "{late:?}");
-        assert_eq!(left.contained, 0, "{late:?}");
+        assert_eq!(left.contained, [0, 0], "{late:?}");
         assert!(!left.poisoned, "{late:?}: the proven stop reconciled");
         assert_eq!(
             (
