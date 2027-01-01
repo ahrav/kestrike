@@ -103,5 +103,6 @@ entries of that day, and now names the one it means by its opening
 words. One of those references stands outside the words that the landing
 changed: the entry of 2026-12-17 names "the entry of 2026-12-25 below"
 in a sentence that the landing left as it was. The reading narrowed it
-with the others of its kind and held no other word of that entry outside
-the words the landing changed.
+with the others of its kind. Outside the words the landing changed it
+narrowed no other word of that entry, and it read one sentence more
+there, the closing one that opens "This entry changed on".
