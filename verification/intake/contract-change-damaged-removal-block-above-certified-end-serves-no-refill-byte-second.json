@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-damaged-removal-block-above-certified-end-serves-no-refill-byte-second",
+  "kind": "contract-change",
+  "changed": "The invariant of damaged-removal-block-above-certified-end-serves-no-refill-byte in verification/obligations.json changes in one clause, on who constructs a HostGate, which read \"test builds alone construct the HostGate that every entry point driving a device or a store write for an owner process takes, so the claim is about the storage and the takeover as the fixture composes them\" and reads \"test builds and builds under the lab cfg `kestrike_lab` can construct the HostGate taken by the owner composition's entry points in `kestrike::host`; the claim is about the storage and the takeover as the fixture composes them\": a build under the lab cfg can construct one from a qualification, as HOST-GATE of crates/kestrike/src/host/mod.rs states, and the clause left those builds out.",
+  "property_action": {
+    "action": "none",
+    "reason": "The clause names the builds that can construct the gate of the record's deployment assumption. No property, judgment, test, control or expected outcome changes."
+  }
+}

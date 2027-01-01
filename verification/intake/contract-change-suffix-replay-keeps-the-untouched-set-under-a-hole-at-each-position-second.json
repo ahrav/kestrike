@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-suffix-replay-keeps-the-untouched-set-under-a-hole-at-each-position-second",
+  "kind": "contract-change",
+  "changed": "The invariant of suffix-replay-keeps-the-untouched-set-under-a-hole-at-each-position in verification/obligations.json changes in one clause, on who constructs a HostGate, which read \"only test builds construct one):\" and reads \"test builds and builds under the lab cfg `kestrike_lab` can construct one):\": a build under the lab cfg can construct one from a qualification, as HOST-GATE of crates/kestrike/src/host/mod.rs states, and the clause left those builds out.",
+  "property_action": {
+    "action": "none",
+    "reason": "The clause names the builds that can construct the gate of the record's deployment assumption. No property, judgment, test, control or expected outcome changes."
+  }
+}

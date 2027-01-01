@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-misread-uncertified-suffix-block-serves-every-judged-key-seventh",
+  "kind": "contract-change",
+  "changed": "The invariant of misread-uncertified-suffix-block-serves-every-judged-key in verification/obligations.json changes in one clause, on who constructs a HostGate, which read \"only test builds construct a HostGate, so no production path reaches the owner composition\" and reads \"test builds and builds under the lab cfg `kestrike_lab` can construct a HostGate; the default production build does not reach the owner composition\": a build under the lab cfg can construct one from a qualification, as HOST-GATE of crates/kestrike/src/host/mod.rs states, and the clause left those builds out.",
+  "property_action": {
+    "action": "none",
+    "reason": "The clause names the builds that can construct the gate of the record's deployment assumption. No property, judgment, test, control or expected outcome changes."
+  }
+}

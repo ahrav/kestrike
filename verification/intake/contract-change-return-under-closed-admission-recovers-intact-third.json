@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-return-under-closed-admission-recovers-intact-third",
+  "kind": "contract-change",
+  "changed": "The invariant of return-under-closed-admission-recovers-intact in verification/obligations.json changes in one clause, on who constructs a HostGate, which read \"test builds alone construct the HostGate the owner composition's entry points take, so the claim is about the storage and the takeover as the fixture composes them\" and reads \"test builds and builds under the lab cfg `kestrike_lab` can construct the HostGate the owner composition's entry points take; the claim is about the storage and the takeover as the fixture composes them\": a build under the lab cfg can construct one from a qualification, as HOST-GATE of crates/kestrike/src/host/mod.rs states, and the clause left those builds out.",
+  "property_action": {
+    "action": "none",
+    "reason": "The clause names the builds that can construct the gate of the record's deployment assumption. No property, judgment, test, control or expected outcome changes."
+  }
+}
