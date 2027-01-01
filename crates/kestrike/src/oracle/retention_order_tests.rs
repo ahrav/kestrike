@@ -76,6 +76,11 @@ fn each_control_and_legal_neighbour_reads_as_the_definition_has_it() {
         ("A1w? A2? 0<A (1hA@6 x2? m@7 )1 T<0", None),
         // An end by a grace or by a collision's collateral reports the refusal.
         ("A1w C2 0<A 0<C T<0 eA rC ngA", None),
+        // The request of A recorded no target tenure. It landed ahead of the miss.
+        ("A1?~ m@0 0<A", None),
+        // The second miss stands behind the restore. Ahead of the eviction it would put
+        // that one behind the restore too.
+        ("A1w C2 0<C T<0 m (1eA rC m )1", None),
         // The fill of B stays current and ended ahead of the restore, so the eviction
         // stands ahead of both.
         ("A1 C2 0<A 0<C T<0 (1eA fB rC )1", Some(STALE)),

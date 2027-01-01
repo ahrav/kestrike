@@ -166,7 +166,7 @@ pub(crate) fn ordered(
 ) -> Result<Result<(), Violation>, Inconclusive> {
     let step = mapped(ops, constraints);
     let complete = |_: usize, _: &KeyState| Ok(ControlFlow::Break(()));
-    let (found, _) = explore(ops, constraints, starts, budget, step, complete)?;
+    let (found, _) = explore(ops, constraints, starts, 0, budget, step, complete)?;
     Ok(match found {
         Explored::Stopped => Ok(()),
         Explored::Exhausted(best) => Err(fallback(best, first)),
@@ -208,7 +208,7 @@ pub(crate) fn frontier(
         Ok(ControlFlow::Continue(()))
     };
     let step = mapped(ops, constraints);
-    let (found, states) = explore(ops, constraints, starts, budget, step, complete)?;
+    let (found, states) = explore(ops, constraints, starts, 0, budget, step, complete)?;
     if reached.is_empty() {
         let best = match found {
             Explored::Stopped => None,
@@ -246,19 +246,11 @@ fn fallback(best: Option<(u32, Violation)>, first: OpId) -> Violation {
 /// What a search carries from one operation of a key to the next: the key's
 /// mapping, alone or beside what another judgment keeps of the order.
 pub(super) trait Mapping: Clone + Eq + Hash {
-    /// Whether the search takes a miss that changes nothing at once, and reads no
-    /// other order of it. Each other order of it gives the same states, and the key
-    /// search reads them all the same, since it names a failure by how many
-    /// operations stand ahead of it.
-    const IDLES: bool;
-
     fn key(&self) -> &KeyState;
     fn with_key(self, key: KeyState) -> Self;
 }
 
 impl Mapping for KeyState {
-    const IDLES: bool = false;
-
     fn key(&self) -> &KeyState {
         self
     }
@@ -283,13 +275,17 @@ fn mapped<'s>(
 /// the first start explored first, in the order the module states, with
 /// visited (linearized set, state) pairs memoized. `step` gives the
 /// transition of operation `i` in a segment, with the set linearized ahead of
-/// it. `complete` sees each state reached with every operation linearized, by
+/// it. An operation of `idle` that changes no state is taken at once, and no other
+/// order of it is read: the caller gives there what no step asks the place of. The
+/// key search gives none, since it names a failure by how many operations stand
+/// ahead of it. `complete` sees each state reached with every operation linearized, by
 /// its index among the states returned, and decides whether the search goes
 /// on. A step that fails with no violation is one that the order cannot take.
 pub(super) fn explore<S: Mapping>(
     ops: &[&Row],
     constraints: &[Constraint],
     starts: &[S],
+    idle: u128,
     budget: &mut SearchBudget,
     step: impl Fn(&S, usize, Tenure, u128) -> Result<Transition<S>, Option<Violation>>,
     mut complete: impl FnMut(usize, &S) -> Result<ControlFlow<()>, Inconclusive>,
@@ -321,10 +317,12 @@ pub(super) fn explore<S: Mapping>(
         let current = states.by_index[state].key().tenure();
         let segments = Segments::of(done, constraints, &intervals);
         let pending = (0..ops.len()).filter(|&i| done & (1 << i) == 0);
+        // An effect with an unrecorded target can need a place ahead of the miss.
+        let bound = |i: usize| matches!(constraints[i].place, Place::In(_));
+        let bound = idle != 0 && pending.clone().all(bound);
         let idle = pending.clone().find(|&i| {
-            S::IDLES
-                && ops[i].kind == ActionKind::Lookup
-                && !matches!(ops[i].outcome, Some(Outcome::Hit | Outcome::Expired))
+            bound
+                && idle & (1 << i) != 0
                 && constraints[i].place == Place::In(current)
                 && segments.admits(i, current, current, constraints, &intervals)
                 && ops[i].sample().is_none_or(|sample| {

@@ -147,8 +147,6 @@ impl Order {
 }
 
 impl Mapping for Order {
-    const IDLES: bool = true;
-
     fn key(&self) -> &KeyState {
         &self.key
     }
@@ -226,6 +224,8 @@ pub(super) struct Orders<'r, 'l> {
     /// them where it is one.
     passed: Vec<u128>,
     bounds: Vec<Bounds<'r>>,
+    /// The misses that no bound reads.
+    idle: u128,
 }
 
 /// What the orders of a key that stands keep: the count of members in one that breaks
@@ -554,7 +554,15 @@ impl<'r, 'l> Orders<'r, 'l> {
             ended: vec![0; self.bounds.len()],
             ..Order::default()
         }];
-        explore(ops, constraints, &start, &mut budget, step, complete)?;
+        explore(
+            ops,
+            constraints,
+            &start,
+            self.idle,
+            &mut budget,
+            step,
+            complete,
+        )?;
         Ok(())
     }
 
@@ -926,6 +934,10 @@ pub(super) fn orders<'r, 'l>(
         let first = drops.iter().find(|of| ahead(of, Some(of.cut)) != 0);
         given_up[at] = first.map(|of| (of.tenure, ahead(of, None)));
     }
+    let mut idle = mask(&|row| {
+        row.kind == ActionKind::Lookup
+            && !matches!(row.outcome, Some(Outcome::Hit | Outcome::Expired))
+    });
     let bounds = activations.iter().enumerate().map(|(index, activation)| {
         let here = |row: &Row| log.tag(row) == activation.tenure;
         let others: Vec<(u32, u32)> = rows
@@ -951,10 +963,15 @@ pub(super) fn orders<'r, 'l>(
                 capture: ops.iter().position(|row| std::ptr::eq(*row, claim.entry))?,
             })
         });
+        let opened = mask(&|row| here(row) && others.iter().any(|of| of.1 < row.interval().0));
+        let unopened = mask(&|row| here(row) && others.iter().all(|of| row.interval().1 < of.0));
+        if !others.is_empty() {
+            idle &= !(opened | unopened);
+        }
         Bounds {
             claims: claims.collect(),
-            opened: mask(&|row| here(row) && others.iter().any(|of| of.1 < row.interval().0)),
-            unopened: mask(&|row| here(row) && others.iter().all(|of| row.interval().1 < of.0)),
+            opened,
+            unopened,
         }
     });
     let bounds = bounds.collect();
@@ -968,5 +985,6 @@ pub(super) fn orders<'r, 'l>(
         given_up,
         passed,
         bounds,
+        idle,
     }
 }
