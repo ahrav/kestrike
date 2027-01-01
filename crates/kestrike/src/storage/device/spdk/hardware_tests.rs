@@ -636,7 +636,25 @@ fn address(bdf: &str) -> PciAddress {
     }
 }
 
-/// The mappings file `KESTRIKE_MAPPINGS` names, read by its path and held to the running instance and boot. The
+/// The instance ID and boot ID of `host` as an attach reads them (`Host::shown_instance_and_boot`): each is the
+/// kernel's text only where no mount covers its file, by the calling thread's mount table. A helper here holds a
+/// record to this pair, so it admits no host whose attach would refuse the pair. The attach also holds the
+/// instance to the `instance-id` the metadata service gives; this read asks no service, so a check that stands
+/// ahead of its case's connection to that service does not make that comparison.
+///
+/// # Errors
+///
+/// In words, with the read's own reason: an ID's file that cannot be read, exceeds its bound or stands under a
+/// mount, and a mount table that cannot be read or fails its check.
+#[cfg(test)]
+fn shown_identity(host: &Host) -> Result<(String, String), String> {
+    host.read_instance_and_boot().map_err(|why| {
+        format!("the host shows no instance and boot as an attach reads them: {why}")
+    })
+}
+
+/// The mappings file `KESTRIKE_MAPPINGS` names, read by its path and held to the running instance and boot as an
+/// attach reads them ([`shown_identity`]), whose refusal panics here. The
 /// read stands ahead of the owner lock, so its case holds it to the lock's own read ([`locked_as_read`]). A path
 /// whose last component is not `mappings` is refused ahead of the read, as [`locked_at`] refuses it: its case
 /// acts on this record ahead of the lock, and the lock reads no other entry of its directory.
@@ -650,7 +668,7 @@ fn mapped() -> Mappings {
         "KESTRIKE_MAPPINGS names the state directory's `mappings` file"
     );
     let mappings = Mappings::read(path).unwrap();
-    let (instance, boot) = Host::system().instance_and_boot().unwrap();
+    let (instance, boot) = shown_identity(&Host::system()).unwrap_or_else(|why| panic!("{why}"));
     mappings.check_current(&instance, &boot).unwrap();
     mappings
 }
@@ -682,7 +700,8 @@ fn locked() -> (OwnerLock, Mappings) {
 
 /// The half of [`bound_to`] ahead of the environment: the owner lock over the volume `KESTRIKE_MAPPINGS` names, and
 /// the mappings read through that lock and held there to the running instance and boot ([`locked_at`]). It
-/// reads the host's instance and boot, takes the lock and reads the mappings file through it: it
+/// reads the host's instance and boot as an attach reads them ([`shown_identity`]), whose refusal panics here
+/// ahead of the lock, takes the lock and reads the mappings file through it: it
 /// starts no environment and opens nothing of the mapped function, so a case that checks its records under the
 /// lock ahead of [`started`] ends a refused check with the function untouched. Where `expected` is given, the
 /// volume the case was handed, the record read through the lock is held to it under that lock
@@ -692,7 +711,7 @@ fn locked() -> (OwnerLock, Mappings) {
 fn locked_to(expected: Option<&OsStr>) -> (OwnerLock, Mappings) {
     let path =
         std::env::var("KESTRIKE_MAPPINGS").expect("set KESTRIKE_MAPPINGS; see the module docs");
-    let (instance, boot) = Host::system().instance_and_boot().unwrap();
+    let (instance, boot) = shown_identity(&Host::system()).unwrap_or_else(|why| panic!("{why}"));
     let (lock, mappings) = locked_at(Path::new(&path), (&instance, &boot), || {}).unwrap();
     if expected.is_some() {
         locked_as_read(&lock, &mappings, expected).unwrap_or_else(|why| panic!("{why}"));
@@ -3838,20 +3857,55 @@ fn arena_on<P: crate::storage::Platform>(platform: P, read: u32, receive: u32) -
     BufferArena::initialize(&config, platform, &mut EngineBudget::new(usize::MAX)).unwrap()
 }
 
+/// Whether the directory `state` holds an entry `name`, asked of the entry itself: the lookup follows no link, so
+/// a link whose target is absent stands, and only a lookup that finds no entry reads as none.
+///
+/// # Errors
+///
+/// In words: a lookup that failed for another reason, which shows neither an entry nor its absence.
+#[cfg(test)]
+fn entry_stands(state: &Path, name: &str) -> Result<bool, String> {
+    match std::fs::symlink_metadata(state.join(name)) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(format!(
+            "the state directory's entry `{name}` cannot be inspected: {error}"
+        )),
+    }
+}
+
+/// The host key of the directory `state`: the 32 bytes of its `host.key`, a private regular file of `owner`.
+///
+/// # Errors
+///
+/// In words: an entry that is no such file of 32 bytes, a link among them.
+#[cfg(test)]
+fn host_key(state: &Path, owner: u32) -> Result<[u8; 32], String> {
+    crate::bind::private_read(&state.join("host.key"), 32, owner)
+        .ok()
+        .and_then(|key| key.try_into().ok())
+        .ok_or_else(|| {
+            "the state directory's host key is no private file of 32 bytes of this user".to_owned()
+        })
+}
+
 /// The owner's records a production attach admits for the volume's attach entry `entry`, written where the state
 /// directory lacks them: a host key, an assignment signed under it that names this instance, the bound volume and
 /// the zone `metadata` gives and carries the entry's key incarnation, and the local record the fresh path writes
 /// at attempt 0. The state directory is the owner lock's: a 0700 directory of this user outside `/run`. Records
 /// that stood before the call are kept as they are, another attach entry's among them, and the attach behind the
-/// call then takes the pair they record. A case that attaches as `entry` and as no other holds the directory to
-/// it ahead of this call and behind it ([`recorded_as`]).
+/// call then takes the pair they record. A record stands where the directory holds an entry of its name
+/// ([`entry_stands`]), a link whose target is absent among them: the helper writes through no link and over no
+/// entry, and panics where it cannot tell whether one stands. The instance is the one an attach reads
+/// ([`shown_identity`]), and a host that shows none panics ahead of any write. A case that attaches as `entry`
+/// and as no other holds the directory to it ahead of this call and behind it ([`recorded_as`]).
 #[cfg(test)]
 fn recorded(lock: &mut OwnerLock, host: &Host, metadata: &dyn crate::bind::Metadata, entry: u32) {
     use crate::failover::assignment::{Assignment, Content};
     use crate::failover::identity::Incarnation;
     use std::fs;
     use std::os::unix::fs::OpenOptionsExt;
-    let (instance, _) = host.instance_and_boot().unwrap();
+    let (instance, _) = shown_identity(host).unwrap_or_else(|why| panic!("{why}"));
     let volume = lock.mappings().unwrap().nvme.unwrap().volume;
     let az = metadata
         .get("placement/availability-zone")
@@ -3862,16 +3916,16 @@ fn recorded(lock: &mut OwnerLock, host: &Host, metadata: &dyn crate::bind::Metad
         .check_authority_directory()
         .expect("a 0700 state directory of this user outside /run");
     let state = lock.state_dir().to_path_buf();
+    let stands = |name: &str| entry_stands(&state, name).unwrap_or_else(|why| panic!("{why}"));
     let private = |name: &str, bytes: &[u8]| {
-        let path = state.join(name);
-        if path.exists() {
+        if stands(name) {
             return;
         }
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(&path)
+            .open(state.join(name))
             .unwrap();
         std::io::Write::write_all(&mut file, bytes).unwrap();
         file.sync_all().unwrap();
@@ -3881,10 +3935,7 @@ fn recorded(lock: &mut OwnerLock, host: &Host, metadata: &dyn crate::bind::Metad
     crate::entropy::os_entropy(low.try_into().unwrap()).unwrap();
     crate::entropy::os_entropy(high.try_into().unwrap()).unwrap();
     private("host.key", &fresh);
-    let key: [u8; 32] = crate::bind::private_read(&state.join("host.key"), 32, owner)
-        .expect("a private host key of this user")
-        .try_into()
-        .expect("a 32-byte host key");
+    let key = host_key(&state, owner).unwrap_or_else(|why| panic!("{why}"));
     let assignment = Assignment {
         instance: instance.clone(),
         volume: volume.clone(),
@@ -3896,7 +3947,7 @@ fn recorded(lock: &mut OwnerLock, host: &Host, metadata: &dyn crate::bind::Metad
         ..crate::failover::assignment_tests::sample()
     };
     private("assignment", &assignment.sign(&key).unwrap());
-    if !state.join("authority").exists() {
+    if !stands("authority") {
         lock.prepare_fresh(
             host,
             0,
@@ -3907,20 +3958,15 @@ fn recorded(lock: &mut OwnerLock, host: &Host, metadata: &dyn crate::bind::Metad
     }
 }
 
-/// Holds the local record of `lock`'s state directory to the attach entry `entry`: the key of the record's pair
+/// Holds `record`, a state directory's local record, to the attach entry `entry`: the key of the record's pair
 /// carries that entry's key incarnation, `entry + 1`, as the entry's assignment does. A directory that another
 /// attach entry's run filled would give an attach that entry's pair.
 ///
 /// # Errors
 ///
-/// In words: a local record that does not read, or the incarnation its key carries where that is not the
-/// entry's.
+/// In words: the incarnation the record's key carries where that is not the entry's.
 #[cfg(test)]
-fn held_to_entry(lock: &OwnerLock, entry: u32) -> Result<(), String> {
-    use crate::failover::restart::LocalSource;
-    let record = lock
-        .local()
-        .map_err(|error| format!("the state directory's local record does not read: {error:?}"))?;
+fn held_to_entry(record: &crate::failover::record::LocalRecord, entry: u32) -> Result<(), String> {
     let held = record.pair().key.incarnation().get();
     if entry.checked_add(1) == Some(held) {
         return Ok(());
@@ -3934,31 +3980,37 @@ fn held_to_entry(lock: &OwnerLock, entry: u32) -> Result<(), String> {
 /// [`recorded`] for a case that attaches as `entry` and as no other: the case's check ahead of its
 /// environment's start ([`fence_premise::start_behind`]). Its holds stand ahead of `connect`, the case's
 /// connection to the metadata service, and of any write, in this order. The state directory passes the owner
-/// lock's rule: a 0700 directory of this user outside `/run`. A local record that stands is the entry's
-/// ([`held_to_entry`]). An `assignment` file that stands verifies under the directory's host key, carries
-/// the entry's key incarnation, names the instance of `host` and then the volume of `lock`'s mappings,
-/// the two [`recorded`] writes an assignment for, and owns the local record that stands beside it, by the
-/// record rule of the attach admission (`failover::admission::validate_record`): the record names the
-/// assignment's instance, volume and attachment. An attach entry's key incarnation is the same on every
-/// volume and instance, so a directory that a run of the entry filled for another volume or instance
-/// carries it, and the case's attach refuses such a directory only behind the environment's start.
-/// A local record that stands with no `assignment` file beside it is refused: no assignment owns it. A
-/// directory with no `assignment` file and no local record, an empty directory or one that holds a host key
-/// alone, passes the assignment's holds and is written as [`recorded`] writes it. Behind the write the local
-/// record is held to the entry again.
+/// lock's rule: a 0700 directory of this user outside `/run`. The host shows its instance and boot as an
+/// attach reads them ([`shown_identity`]): a host that shows none is turned down here, whatever the directory
+/// holds, since its attach refuses and no record is held or written for it. The local record is read once,
+/// and that one reading serves every hold ahead of `connect`: an absent record alone is none, and a record
+/// that stands is the entry's ([`held_to_entry`]). An `assignment` entry that stands ([`entry_stands`])
+/// verifies under the directory's host key, carries the entry's key incarnation, names the instance the host
+/// showed above and then the volume of `lock`'s mappings, the two [`recorded`] writes an assignment for, and
+/// owns the local record that stands beside it, by the record rule of the attach admission
+/// (`failover::admission::validate_record`): the record names the assignment's instance, volume and
+/// attachment. An attach entry's key incarnation is the same on every volume and instance, so a directory
+/// that a run of the entry filled for another volume or instance carries it, and the case's attach refuses
+/// such a directory only behind the environment's start.
+/// A local record that stands with no `assignment` entry beside it is refused: no assignment owns it. A
+/// directory with no `assignment` entry and no local record passes the assignment's holds, and a `host.key`
+/// entry that stands in it is the private key [`recorded`] signs under ([`host_key`]); the directory, an
+/// empty one or one that holds such a key alone, is then written as [`recorded`] writes it. Behind the write
+/// the local record is read anew and held to the entry again.
 ///
 /// # Errors
 ///
-/// In words: the directory the rule refuses, the refusal of [`held_to_entry`] ahead of the write or behind
-/// it, an assignment that does not verify, the key incarnation it carries where that is not the entry's, the
-/// instance or the volume it names where that is not the host's or the mappings', a local record it does
-/// not own, and a local record that stands with no assignment.
+/// In words: the directory the rule refuses, a host that shows no instance and boot, a local record that
+/// stands and does not read, ahead of the write or behind it, the refusal of [`held_to_entry`] at either
+/// place, an entry whose lookup fails, an assignment that does not verify, the key incarnation it carries
+/// where that is not the entry's, the instance or the volume it names where that is not the host's or the
+/// mappings', a local record it does not own, a local record that stands with no assignment, and a host key
+/// that stands with neither and is no private key.
 ///
 /// # Panics
 ///
-/// As [`recorded`] does. Where an assignment stands, a host whose instance ID or boot ID does not read, and
-/// mappings that do not read or record no volume, panic here ahead of `connect` as they would in
-/// [`recorded`] behind it.
+/// As [`recorded`] does. Where an assignment stands, mappings that do not read or record no volume panic here
+/// ahead of `connect` as they would in [`recorded`] behind it.
 #[cfg(test)]
 fn recorded_as<M: crate::bind::Metadata>(
     lock: &mut OwnerLock,
@@ -3966,18 +4018,48 @@ fn recorded_as<M: crate::bind::Metadata>(
     entry: u32,
     connect: impl FnOnce() -> M,
 ) -> Result<(), String> {
+    use crate::failover::restart::LocalSource;
+    recorded_by(
+        lock,
+        host,
+        entry,
+        connect,
+        <OwnerLock as LocalSource>::local,
+    )
+}
+
+/// [`recorded_as`] with `local` as its read of the lock's local record, which a case counts or answers in the
+/// record's place.
+#[cfg(test)]
+fn recorded_by<M: crate::bind::Metadata>(
+    lock: &mut OwnerLock,
+    host: &Host,
+    entry: u32,
+    connect: impl FnOnce() -> M,
+    local: impl Fn(
+        &OwnerLock,
+    ) -> Result<crate::failover::record::LocalRecord, crate::failover::restart::Local>,
+) -> Result<(), String> {
     use crate::failover::admission::validate_record;
     use crate::failover::identity::Key;
     use crate::failover::record::Binding;
-    use crate::failover::restart::{Local, LocalSource};
-    lock.check_authority_directory().map_err(|error| {
+    use crate::failover::restart::Local;
+    let owner = lock.check_authority_directory().map_err(|error| {
         format!("not a 0700 state directory of this user outside /run: {error:?}")
     })?;
-    let stands = lock.local() != Err(Local::Absent);
-    if stands {
-        held_to_entry(lock, entry)?;
+    let (instance, _) = shown_identity(host)?;
+    let unread =
+        |error: Local| format!("the state directory's local record does not read: {error:?}");
+    let standing = match local(lock) {
+        Ok(record) => Some(record),
+        Err(Local::Absent) => None,
+        Err(error) => return Err(unread(error)),
+    };
+    if let Some(record) = &standing {
+        held_to_entry(record, entry)?;
     }
-    if lock.state_dir().join("assignment").exists() {
+    let state = lock.state_dir().to_path_buf();
+    if entry_stands(&state, "assignment")? {
         let signed = lock.verified_assignment().map_err(|error| {
             format!("the state directory's assignment does not verify: {error:?}")
         })?;
@@ -3989,7 +4071,6 @@ fn recorded_as<M: crate::bind::Metadata>(
             ));
         }
         let named = signed.fields();
-        let (instance, _) = host.instance_and_boot().unwrap();
         if named.instance != instance {
             return Err(format!(
                 "the state directory's assignment names the instance {}, and this host is the instance \
@@ -4005,7 +4086,7 @@ fn recorded_as<M: crate::bind::Metadata>(
                 named.volume
             ));
         }
-        if let Ok(record) = lock.local() {
+        if let Some(record) = standing {
             let binding = Binding {
                 instance,
                 volume,
@@ -4018,13 +4099,15 @@ fn recorded_as<M: crate::bind::Metadata>(
                 )
             })?;
         }
-    } else if stands {
+    } else if standing.is_some() {
         return Err(
             "the state directory holds a local record and no assignment that owns it".to_owned(),
         );
+    } else if entry_stands(&state, "host.key")? {
+        host_key(&state, owner)?;
     }
     recorded(lock, host, &connect(), entry);
-    held_to_entry(lock, entry)
+    held_to_entry(&local(lock).map_err(unread)?, entry)
 }
 
 /// A production attach reaches Live and round-trips a record on the bound volume: the state directory holds a host

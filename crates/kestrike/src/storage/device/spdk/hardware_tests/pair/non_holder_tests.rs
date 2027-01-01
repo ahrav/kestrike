@@ -22,7 +22,10 @@ use super::super::super::disk_tests::{Call, SCRIPT, Script, Scripted, calls};
 use super::super::super::native::Native;
 use super::super::super::withheld::{Pending, StopCause};
 use super::super::fence_premise::start_behind;
-use super::super::{PATIENCE, held_to_entry, locked_as_read, masks, recorded, recorded_as};
+use super::super::{
+    PATIENCE, entry_stands, held_to_entry, locked_as_read, masks, recorded, recorded_as,
+    recorded_by,
+};
 use super::found::Found;
 use super::holder_tests::{parked, slow_stop_poll};
 use super::inputs::{End, Form, Run};
@@ -31,8 +34,8 @@ use super::seam::{self, Counts, Seam};
 use super::seam_tests::ignored;
 use super::station::{Station, limits, scripted};
 use crate::bind::authority_tests::{Placement, Setup};
-use crate::bind::fixture::data_opened;
-use crate::bind::{DeviceKind, INSTANCE_MARK, InstanceMark, NvmeBinding};
+use crate::bind::fixture::{OpenWatch, data_opened};
+use crate::bind::{DeviceKind, INSTANCE_MARK, InstanceMark, NvmeBinding, OwnerLock};
 use crate::failover::admission::AdmissionError;
 use crate::failover::restart::LocalSource;
 use crate::native::{Environment, registration_tests};
@@ -723,15 +726,15 @@ fn a_register_that_ends_behind_its_wait_still_prints_its_end() {
 #[test]
 fn a_state_directory_s_records_are_held_to_the_attach_entry_of_the_run() {
     let rig = rig("0000:d1:1c.0", left_enabled);
-    let own = rig.setup.lock.local().unwrap().pair();
+    let record = rig.setup.lock.local().unwrap();
     assert_eq!(
-        own.key.incarnation().get(),
+        record.pair().key.incarnation().get(),
         1,
         "premise: the fixture's records are entry 0's"
     );
-    assert_eq!(held_to_entry(&rig.setup.lock, 0), Ok(()));
+    assert_eq!(held_to_entry(&record, 0), Ok(()));
     assert_eq!(
-        held_to_entry(&rig.setup.lock, 1),
+        held_to_entry(&record, 1),
         Err(
             "the state directory's records carry key incarnation 1, and this run attaches as entry 1, whose key \
              incarnation is one above its number"
@@ -755,15 +758,19 @@ fn the_records_helper_keeps_another_entry_s_records_and_the_hold_to_an_entry_is_
         standing,
         "the standing records are entry 0's still"
     );
-    assert!(held_to_entry(&rig.setup.lock, 1).is_err());
+    assert!(held_to_entry(&rig.setup.lock.local().unwrap(), 1).is_err());
 }
 
 /// A state directory of another attach entry, one whose records are of another volume or instance than the
-/// run's, and one that the records' step cannot hold to its entry, is
+/// run's, one that the records' step cannot hold to its entry, one with an entry that is a link to no file,
+/// and each directory on a host whose instance and boot an attach would not take, is
 /// refused ahead of the environment's start, of the request to the metadata service and of any write. The step
 /// runs through `start_behind` as each case runs it, with stand-ins that count the connections to the metadata
 /// service and the environment's starts. A refused row gives its words, calls neither stand-in and leaves
-/// each file as it read. The rows in their order, each with the step it refuses:
+/// the directory as it stood: each entry's bytes, a link's own text, the two times a write moves and the inode
+/// number, and the directory's own. Ahead of its run a row sets the times of each file and of the directory
+/// back to a fixed past, so a file written anew with the bytes it held reads as written whatever the clock's
+/// step. The rows in their order, each with the step it refuses:
 ///
 /// - Entry 0 over entry 1's local record, then entry 1 over entry 0's, each with no host key and no
 ///   assignment. A step that holds the directory to its entry only behind the records helper connects once
@@ -795,22 +802,73 @@ fn the_records_helper_keeps_another_entry_s_records_and_the_hold_to_an_entry_is_
 /// - Entry 1 over a local record of another volume, with no host key and no assignment. A step that holds a
 ///   local record only to an assignment that stands beside it connects, writes a host key and an assignment
 ///   of this run beside the record, and starts an environment whose attach then refuses the record.
+/// - Entry 1 over a local record of another instance, then over one of another volume, each beside the
+///   fixture's assignment, which names the host's instance and the mapped volume. A step that holds the
+///   record's attachment to the assignment's, and not its instance or its volume, starts an environment over
+///   each, whose attach then refuses the record.
+/// - Entry 1 over its own local record and the host key, with no assignment. A step that refuses a record
+///   with no assignment only where the record is of another binding connects, writes an assignment beside
+///   the record and starts.
+/// - Entry 1 with no local record beside the fixture's assignment, which is the run's own: one connection
+///   and no result, the stand-in's end. A step that asks a local record of each directory that holds an
+///   assignment refuses this one.
+/// - An `assignment` that is a link to no file, with no local record. A step that asks whether the entry
+///   stands by a lookup that follows the link takes the directory for one with no assignment and connects.
+/// - A `host.key` that is a link to no file, with no assignment and no local record. A step that holds no
+///   host key ahead of its connection connects, and its records helper then fails at the key.
+/// - An `authority` that is a link to no file, beside the fixture's assignment. A step that takes a local
+///   record it cannot read for an absent one connects.
+/// - The fixture's own records on a host whose identity an attach would not take: a mount over the instance
+///   ID's file, one over the boot ID's, no mount table to read, and a mount table the binder rejects. Each
+///   ID's file still reads the recorded value, so a step that reads the two files and judges no mount
+///   connects and starts over each. The words of these rows end with the read's reason, which names a path
+///   of the fixture's host and is cut from the row.
+/// - The host with a mount over the instance ID's file again, over a directory with no `assignment`, no
+///   local record and no `host.key`. A step that reads the host's identity only beside an assignment
+///   connects, and its records helper then refuses the host behind the connection.
 #[test]
 fn a_state_directory_of_another_attach_entry_is_refused_with_nothing_started_asked_or_written() {
+    use crate::bind::authority_tests::{covering_tables, reject_mount_table, remove_mount_table};
     use crate::failover::assignment::Assignment;
     use crate::failover::assignment_tests::{HOST_KEY, sample};
     use crate::failover::record::{Binding, LocalRecord};
     use crate::failover::records::attachment_key;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-    use std::{fs, os::unix::fs::PermissionsExt};
-    let read = |path: std::path::PathBuf| (path.clone(), fs::read(path).ok());
-    let files = |state: &Path| -> std::collections::BTreeMap<_, _> {
+    use std::{fs, time::UNIX_EPOCH};
+    // The entries of `state` and the directory itself.
+    let entries = |state: &Path| {
         let listed = fs::read_dir(state).unwrap();
-        listed.map(|entry| read(entry.unwrap().path())).collect()
+        let listed = listed.map(|entry| entry.unwrap().path());
+        listed.chain([state.to_path_buf()])
     };
-    // A run as `entry` over the fixture's directory with a local record of the entry `standing`, behind
-    // `edits`, each a file written or, with no bytes, removed, and under the directory's mode `mode`.
-    let begun = |entry: u32, standing: u32, mode: u32, edits: &[(&str, Option<&[u8]>)]| {
+    // An entry as a run may not change it: the link's own text where it is a link, its bytes where they
+    // read, the times of its last write and of its last change, and its inode number.
+    let read = |path: std::path::PathBuf| {
+        let meta = fs::symlink_metadata(&path).unwrap();
+        let stamps = (
+            meta.modified().unwrap(),
+            meta.ctime(),
+            meta.ctime_nsec(),
+            meta.ino(),
+        );
+        let held = (fs::read_link(&path).ok(), fs::read(&path).ok());
+        (path, (held, stamps))
+    };
+    let files =
+        |state: &Path| -> std::collections::BTreeMap<_, _> { entries(state).map(read).collect() };
+    // The times of each file of `state` and of the directory itself, set back to a fixed past. A link keeps
+    // its own times: a link laid anew is another inode and moves the directory's.
+    let aged = |state: &Path| {
+        let past = UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        let times = fs::FileTimes::new().set_accessed(past).set_modified(past);
+        for path in entries(state).filter(|path| !path.is_symlink()) {
+            fs::File::open(path).unwrap().set_times(times).unwrap();
+        }
+    };
+    // The fixture's directory with a local record of the entry `standing`, behind `edits`, each a file
+    // written or, with no bytes, removed, and under the directory's mode `mode`.
+    let laid = |standing: u32, mode: u32, edits: &[(&str, Option<&[u8]>)]| {
         let mut setup = Setup::new();
         let binding = setup.lock.local().unwrap().binding().clone();
         let key = attachment_key(standing).unwrap();
@@ -822,9 +880,15 @@ fn a_state_directory_of_another_attach_entry_is_refused_with_nothing_started_ask
             edited.unwrap();
         }
         fs::set_permissions(&setup.state, fs::Permissions::from_mode(mode)).unwrap();
+        setup
+    };
+    // A run as `entry` over the directory of `setup`: its result, its metadata connections, its
+    // environment's starts, and whether it left the directory as it stood.
+    let run = |mut setup: Setup, entry: u32| {
+        aged(&setup.state);
         let (before, host) = (files(&setup.state), setup.host().clone());
         let (asked, starts) = (Cell::new(0), Cell::new(0));
-        let fresh = !setup.state.join("authority").exists();
+        let fresh = fs::symlink_metadata(setup.state.join("authority")).is_err();
         let connect = || {
             asked.set(asked.get() + 1);
             if fresh {
@@ -837,6 +901,26 @@ fn a_state_directory_of_another_attach_entry_is_refused_with_nothing_started_ask
         let behind = catch_unwind(AssertUnwindSafe(behind)).ok();
         let kept = files(&setup.state) == before;
         (behind, asked.get(), starts.get(), kept)
+    };
+    // A run as `entry` over the fixture's directory as `laid` lays it.
+    let begun = |entry: u32, standing: u32, mode: u32, edits: &[(&str, Option<&[u8]>)]| {
+        run(laid(standing, mode, edits), entry)
+    };
+    // A run as entry 1 over the fixture's directory behind `edits`, which remove the entry `name`, with that
+    // entry laid again as a link to a file that does not stand.
+    let hung = |name: &str, edits: &[(&str, Option<&[u8]>)]| {
+        let setup = laid(1, 0o700, edits);
+        symlink("absent", setup.state.join(name)).unwrap();
+        run(setup, 1)
+    };
+    // A run as entry 1 over the fixture's directory behind `edits`, on the fixture's host as `cover` leaves
+    // it, with the words of its refusal cut ahead of the read's reason.
+    let covered = |edits: &[(&str, Option<&[u8]>)], cover: &dyn Fn(&Setup)| {
+        let setup = laid(1, 0o700, edits);
+        cover(&setup);
+        let (behind, asked, starts, kept) = run(setup, 1);
+        let cut = |words: String| words.split(": ").next().map(str::to_owned).unwrap();
+        (behind.map(|ended| ended.map_err(cut)), asked, starts, kept)
     };
     let refused = |words: &str| (Some(Err(words.to_owned())), 0, 0, true);
     // The files of entry 1's local record and of an assignment signed under the fixture's host key, both of
@@ -874,6 +958,13 @@ fn a_state_directory_of_another_attach_entry_is_refused_with_nothing_started_ask
         ("host.key", None),
         ("assignment", None),
     ];
+    let bare: [(&str, Option<&[u8]>); 2] = [("authority", None), ("assignment", None)];
+    let keyless: [(&str, Option<&[u8]>); 3] = [
+        ("authority", None),
+        ("assignment", None),
+        ("host.key", None),
+    ];
+    let [over_instance, over_boot] = covering_tables();
     let other_volume = refused(&format!(
         "the state directory's assignment names the volume {elsewhere}, and the owner lock's mappings record \
          the volume {VOLUME}"
@@ -887,6 +978,9 @@ fn a_state_directory_of_another_attach_entry_is_refused_with_nothing_started_ask
              whose key incarnation is one above its number"
         ))
     };
+    let unowned =
+        refused("the state directory's assignment does not own its local record: Binding");
+    let unshown = refused("the host shows no instance and boot as an attach reads them");
     assert_eq!(
         [
             begun(0, 1, 0o700, &[("host.key", None), ("assignment", None)]),
@@ -904,6 +998,18 @@ fn a_state_directory_of_another_attach_entry_is_refused_with_nothing_started_ask
             over(None, &assigned_there),
             begun(1, 1, 0o700, &[("authority", Some(&record_earlier))]),
             begun(1, 1, 0o700, &alone),
+            begun(1, 1, 0o700, &[("authority", Some(&record_there))]),
+            begun(1, 1, 0o700, &[("authority", Some(&record_elsewhere))]),
+            begun(1, 1, 0o700, &[("assignment", None)]),
+            begun(1, 1, 0o700, &[("authority", None)]),
+            hung("assignment", &bare),
+            hung("host.key", &keyless),
+            hung("authority", &[("authority", None)]),
+            covered(&[], &|setup| setup.cover(&over_instance)),
+            covered(&[], &|setup| setup.cover(&over_boot)),
+            covered(&[], &remove_mount_table),
+            covered(&[], &reject_mount_table),
+            covered(&keyless, &|setup| setup.cover(&over_instance)),
         ],
         [
             other("records carry", 2, 0),
@@ -919,10 +1025,150 @@ fn a_state_directory_of_another_attach_entry_is_refused_with_nothing_started_ask
             other_volume,
             other_instance.clone(),
             other_instance,
-            refused("the state directory's assignment does not own its local record: Binding"),
+            unowned.clone(),
             refused("the state directory holds a local record and no assignment that owns it"),
+            unowned.clone(),
+            unowned,
+            refused("the state directory holds a local record and no assignment that owns it"),
+            (None, 1, 0, true),
+            refused("the state directory's assignment does not verify: Assignment(Length)"),
+            refused("the state directory's host key is no private file of 32 bytes of this user"),
+            refused("the state directory's local record does not read: Unreadable"),
+            unshown.clone(),
+            unshown.clone(),
+            unshown.clone(),
+            unshown.clone(),
+            unshown,
         ],
-        "each run's result, its metadata connections, its environment's starts, and its files kept"
+        "each run's result, its metadata connections, its environment's starts, and its directory kept"
+    );
+}
+
+/// The records' step reads the local record once ahead of its connection, and that one reading serves its
+/// three holds: whether a record stands, the entry its key carries, and the assignment's ownership of it.
+/// The case counts the reads the step makes through its reader, the `local` that `recorded_by` is handed, over
+/// the fixture's records, which are entry 1's: one read stands at the connection, and one more behind the
+/// records helper, which reads no record there: the step itself reads anew behind the helper's return. The
+/// counts observe reads through that reader alone: a step that asked its reader again for a later hold would
+/// count more at the connection, and a step that read the lock itself for that hold would count the same.
+/// The case therefore holds the ownership hold to the first reading by what that reading gave: the reader
+/// gives a record of entry 1's key and of another instance, the directory keeps its own record and its
+/// assignment, and the start is turned down as not owned, with no connection and one read. A step whose
+/// ownership hold read the lock itself would judge the directory's record in place of the one its first
+/// reading gave, find it owned and connect. A step that read the lock itself only to decide whether it makes
+/// a hold, and made the hold on its first reading, would give those three values as well and let a record
+/// pass with its ownership unjudged where that second reading failed; a step whose entry hold read the lock
+/// would give them too, since both records carry entry 1's key. A watch on the directory's `authority` file,
+/// which holds the lock's local record, turns both down. The premise holds that the watch sees the lock's
+/// read of that record, here the case's own read that builds the foreign record, so that an unopened file
+/// says that no such read was made. The observation holds that the file stays unopened over the step's call
+/// alone: the reader gives its record from memory, so a step that reads the local record through its reader
+/// alone opens the file at no time, and a step that reads the lock itself for any purpose ahead of its
+/// connection opens it. A read that refuses for another reason than an absent record turns the start down
+/// in the refusal's words with no connection, where a step that took each refusal for an absent record would
+/// connect. A read that gives the record once and refuses from then on turns the start down behind the
+/// connection: the hold behind the write takes no earlier reading.
+#[test]
+fn the_records_step_reads_the_local_record_once_ahead_of_its_connection() {
+    use crate::failover::record::{LocalRecord, RecordError};
+    use crate::failover::records::attachment_key;
+    use crate::failover::restart::Local;
+    let mut setup = Setup::new();
+    let host = setup.host().clone();
+    let (reads, asked) = (Cell::new(0), Cell::new(None));
+    let counted = |lock: &OwnerLock| {
+        reads.set(reads.get() + 1);
+        lock.local()
+    };
+    let connect = || {
+        asked.set(Some(reads.get()));
+        Placement
+    };
+    let ended = recorded_by(&mut setup.lock, &host, 1, connect, counted);
+    assert_eq!(
+        (ended, asked.get(), reads.get()),
+        (Ok(()), Some(1), 2),
+        "the step's end, its reads at the connection and its reads in all"
+    );
+    let authority = setup.state.join("authority");
+    let watch = OpenWatch::on(&authority);
+    let mut elsewhere = setup.lock.local().unwrap().binding().clone();
+    assert!(
+        watch.opened(),
+        "premise: the watch sees the lock's read of its local record, so a `false` behind the step's call \
+         says that the step did not read the lock itself"
+    );
+    elsewhere.instance = "i-0fffffffffffffff0".into();
+    let foreign =
+        LocalRecord::fresh(elsewhere, attachment_key(1).unwrap(), || Some([6; 16])).unwrap();
+    reads.set(0);
+    asked.set(None);
+    let other = |_: &OwnerLock| {
+        reads.set(reads.get() + 1);
+        Ok(foreign.clone())
+    };
+    let connect = || {
+        asked.set(Some(reads.get()));
+        Placement
+    };
+    let watch = OpenWatch::on(&authority);
+    let ended = recorded_by(&mut setup.lock, &host, 1, connect, other);
+    let opened = watch.opened();
+    let unowned = "the state directory's assignment does not own its local record: Binding";
+    assert_eq!(
+        (ended, asked.get(), reads.get(), opened),
+        (Err(unowned.to_owned()), None, 1, false),
+        "over a first reading of another instance: the step's end, its reads at the connection, its \
+         reads in all, and whether its call opened the directory's `authority` file"
+    );
+    let unread =
+        |refusal: Local| format!("the state directory's local record does not read: {refusal:?}");
+    for refusal in [
+        Local::Unreadable,
+        Local::Invalid(RecordError::Torn),
+        Local::Retained,
+    ] {
+        asked.set(None);
+        let connect = || {
+            asked.set(Some(0));
+            Placement
+        };
+        let ended = recorded_by(&mut setup.lock, &host, 1, connect, |_| Err(refusal));
+        assert_eq!((ended, asked.get()), (Err(unread(refusal)), None));
+    }
+    reads.set(0);
+    let once = |lock: &OwnerLock| {
+        reads.set(reads.get() + 1);
+        lock.local().and_then(|record| match reads.get() {
+            1 => Ok(record),
+            _ => Err(Local::Unreadable),
+        })
+    };
+    let connect = || {
+        asked.set(Some(reads.get()));
+        Placement
+    };
+    let ended = recorded_by(&mut setup.lock, &host, 1, connect, once);
+    assert_eq!(
+        (ended, asked.get(), reads.get()),
+        (Err(unread(Local::Unreadable)), Some(1), 2)
+    );
+}
+
+/// An entry whose lookup fails reads neither as standing nor as absent. The fixture's `assignment` stands and
+/// a name the directory does not hold is absent; a lookup below `assignment`, a regular file, fails as the
+/// lookup of no absent entry does, and the answer is the failure in words. A check that took each failed
+/// lookup for an absent entry would answer that nothing stands there.
+#[test]
+fn an_entry_whose_lookup_fails_reads_neither_as_standing_nor_as_absent() {
+    let setup = Setup::new();
+    assert_eq!(entry_stands(&setup.state, "assignment"), Ok(true));
+    assert_eq!(entry_stands(&setup.state, "absent"), Ok(false));
+    let below = entry_stands(&setup.state.join("assignment"), "assignment");
+    let failed = below.expect_err("a lookup below a regular file");
+    assert!(
+        failed.starts_with("the state directory's entry `assignment` cannot be inspected: "),
+        "{failed}"
     );
 }
 
