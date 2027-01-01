@@ -4436,10 +4436,11 @@ bash scripts/tool.sh --fresh-build DIR readiness decide --inputs F --receipt F \
   --zone N --color N --launch-agent NAME --change-author NAME --until SECONDS --output DIRECTORY
 ```
 
-`readiness decide` turns a receipt of `readiness judge` into the two decision files of one deploy wave,
-`rollback.txt` and `start.txt` in DIRECTORY, or it refuses with exit 2 and one line, and writes neither. It
-prints the SHA-256 and the path of each file in the form that `sha256sum -c` reads. It writes no directory
-file: whoever holds the zone's directory names the two digests there
+`readiness decide` turns a receipt of `readiness judge` into the decision files of one deploy wave in the
+existing directory DIRECTORY: `rollback.txt` and `start.txt`, or `start.txt` alone under `--no-way-back`. It
+prints the SHA-256 and the path of each file in the form that `sha256sum -c` reads and exits 0. A run that
+refuses says why on standard error and exits 2, and it leaves neither file but for the failures named
+below. It writes no directory file: whoever holds the zone's directory names the two digests there
 ([the two decisions](reconciler.md#the-zones-two-decisions)). It fills no role, budget, age or gate. On
 the committed record it refuses, since both authority roles are null and gates are open.
 
@@ -4447,8 +4448,8 @@ Run it from the checkout that `judge` ran in, on the day that the inputs name. I
 decision stands on the record of the revision, and a receipt of another record is refused. It judges the
 inputs again, with every check of `judge`, and then refuses at the first of these:
 
-1. The inputs' `date` is not today, by the UTC day of the wall clock, which the run reads once. That
-   reading is also the decisions' time of issue.
+1. The inputs' `date` is not today, by the UTC day of the wall clock. The run reads the clock once, behind
+   the judgment, and that reading is also the decisions' time of issue. A clock ahead of 1970 is refused.
 2. The receipt differs in a byte from the one that this run gives.
 3. A gate is open, or the evidence contradicts a lifted one.
 4. An item is unresolved without an accepted exception, one past its age among them, or a failure class has
@@ -4456,20 +4457,30 @@ inputs again, with every check of `judge`, and then refuses at the first of thes
    nothing.
 5. The launch agent is not the record's launch role, or is the change author, with letter case, a leading
    `@` and surrounding space set aside. The record's check refuses a launch role that is the risk role.
-6. The release's `target` is not the `kestrike-owner` of the build record, or that record names another
-   commit than the receipt's `revision`.
-7. The release, or the one that a rollback returns to, does not order the color.
+6. The build record is not one whole record, the release's `target` is not the `kestrike-owner` that it
+   names, or it names another commit than the receipt's `revision`.
+7. The release that a rollback returns to has the release ID of the start's, or one of the two does not
+   order the color.
 8. The start decision's end is past, or lies behind the receipt's last day, `valid_until`, which counts
    whole. A receipt that states none is refused. The rollback decision ends no earlier than the start's.
 
-A release with no way back takes `--no-way-back` in the place of the two rollback options. The run then
-makes `start.txt` alone, and that file reads `rollback=none`. An existing file is never replaced, and where
-the second file cannot be written the first is removed. A run that is killed between the two leaves
-`rollback.txt` alone: that file starts no wave, and the directory is the caller's to clear.
+A release with no way back takes `--no-way-back` in the place of the two rollback options, and its
+`start.txt` reads `rollback=none`.
+
+Each file is put at its name whole and synced, `rollback.txt` first, and an existing file is never replaced.
+Where the start cannot be put, the run removes its rollback again. Three failures at exit 2 leave a file,
+and each names it: that removal failed, the directory's sync failed behind both files, or the start's link
+failed in a way that does not tell whether the file stands. Once the start stands, or may stand, nothing is
+removed. Exit 120 says that a standard stream took no text, which can come behind two files that stand. So
+look into the directory ahead of another run wherever the exit is not 0. A run that is killed between the
+two files leaves `rollback.txt` alone: that file starts no wave. The directory is the caller's to clear, and
+no other writer works in it during the run.
 
 A release file holds the text that `release_text` of `crates/kestrike/src/failover/rollout/decision.rs`
-gives for the release; no program writes it to a file yet. The build record is the file that
-[`build-record write`](tools.md#the-tool-build-record) makes.
+gives for the release, with each format set whole; no program writes it to a file yet.
+`crates/kestrike/src/failover/wave_decision_examples/release.txt` is such a text. The run takes the list of
+the format families and the most colors of a release from the sources of its checkout. The build record is
+the file that [`build-record write`](tools.md#the-tool-build-record) makes.
 
 What a made file does not show:
 
@@ -4480,9 +4491,9 @@ What a made file does not show:
   rollback's target to no commit: the evidence for that release is that it ran.
 - That the zone's directory names the decision. The run makes no edit of that file.
 
-The two files of `crates/kestrike/src/failover/wave_decision_examples/` are what a made record with every
-gate lifted gives, and the cases of the gate's reader read the same two. They hold the digest of a made
-receipt, so a change of the receipt's form changes both files and the digests in
+The files `start.txt` and `rollback.txt` of `crates/kestrike/src/failover/wave_decision_examples/` are what
+a made record with every gate lifted gives, and the cases of the gate's reader read the same two. They hold
+the digest of a made receipt, so a change of the receipt's form changes both files and the digests in
 `crates/kestrike/src/failover/rollout_tests/decision_file.rs`.
 
 ### The game-day judge

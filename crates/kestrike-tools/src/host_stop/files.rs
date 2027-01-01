@@ -6,17 +6,26 @@
 //! implements [`Files`] to fail or observe one step
 //! and keeps the defaults for the rest; [`Disk`] keeps every default. Every descriptor opens with
 //! `O_CLOEXEC`.
+//!
+//! [`put`] puts a new file at a name of an open directory: the name holds every byte, synced, or is
+//! left as it was. It makes each step relative to that directory, so an exchange of the directory's own
+//! name moves none of them elsewhere. It writes the bytes to a hidden name drawn at random, syncs the
+//! file, links it to its name, which replaces no entry, and removes the hidden name. The caller syncs
+//! the directory. The game-day judge puts its record so, and the tool `readiness` the decision files of
+//! a wave.
 
-use std::ffi::{CString, OsStr};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 
-use crate::gameday::{FileId, ReadError, Standing, SyncSteps, read_file_with};
+use crate::gameday::{FileId, ReadError, Standing, SyncSteps, link_outcome, read_file_with};
+use crate::python::hex;
 use crate::text::Text;
 
 /// Whether [`Files::open_directory`] follows a link at the path's last component.
@@ -212,4 +221,132 @@ fn linkat(file: &File, directory: &File, name: &OsStr) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// A test implements `RecordFiles` to fail or observe one step of a record's publication, and keeps
+/// the system's call for every other step.
+pub trait RecordFiles: Files {
+    /// The file takes the mode the umask leaves of 0666, and an entry at `name` fails the call.
+    fn create_new(&self, directory: &File, name: &OsStr) -> io::Result<File> {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .mode(0o666)
+            .open(proc_path(directory).join(name))
+    }
+
+    fn directory_path(&self, directory: &File) -> io::Result<PathBuf> {
+        fs::read_link(proc_path(directory))
+    }
+
+    /// `link_name` preserves an existing entry at `to` and returns `EEXIST`.
+    fn link_name(&self, directory: &File, from: &OsStr, to: &OsStr) -> io::Result<()> {
+        let directory = proc_path(directory);
+        fs::hard_link(directory.join(from), directory.join(to))
+    }
+
+    /// `hold` returns a second descriptor of `file`. While it is open, the file's inode number stays
+    /// allocated after `close` takes the first descriptor and after the file's last name is removed.
+    fn hold(&self, file: &File) -> io::Result<File> {
+        file.try_clone()
+    }
+
+    /// `close` returns errors from `close(2)` that dropping `file` discards.
+    fn close(&self, file: File) -> io::Result<()> {
+        crate::fixtures::close(file)
+    }
+}
+
+impl RecordFiles for Disk {}
+
+/// Why [`put`] put no file at the name, or cannot say. The name is as `put` found it in every state but
+/// [`Unput::MayStand`].
+#[derive(Debug)]
+pub enum Unput {
+    /// No random name was drawn.
+    Undrawn(io::Error),
+    /// The file of the hidden name was not made.
+    Unmade(io::Error),
+    /// A write, the file's sync, its close or its link failed.
+    Unwritten(io::Error),
+    /// Another entry stands at the name, or stood there at the link.
+    Taken,
+    /// The link failed with `link`, and `look` is the error of [`link_outcome`]: the file may stand at
+    /// the name, whole.
+    MayStand { link: io::Error, look: io::Error },
+}
+
+/// Puts a new file with the bytes `data` at `name`, one plain component, in the open `directory`.
+///
+/// # Errors
+///
+/// [`Unput`] says what stands. The hidden name is removed in each case where its removal succeeds.
+pub fn put(
+    files: &impl RecordFiles,
+    directory: &File,
+    name: &OsStr,
+    data: &[u8],
+) -> Result<(), Unput> {
+    let temporary = temporary_name(name).map_err(Unput::Undrawn)?;
+    let file = (files.create_new(directory, &temporary)).map_err(Unput::Unmade)?;
+    let published = catch_unwind(AssertUnwindSafe(|| {
+        publish(files, directory, name, file, &temporary, data)
+    }));
+    let _ = files.unlink(directory, &temporary);
+    published.unwrap_or_else(|payload| resume_unwind(payload))
+}
+
+fn publish(
+    files: &impl RecordFiles,
+    directory: &File,
+    name: &OsStr,
+    file: File,
+    temporary: &OsStr,
+    data: &[u8],
+) -> Result<(), Unput> {
+    let written = write_all(files, &file, data).and_then(|()| files.fsync(&file));
+    let held = files.hold(&file).map(|held| (files.file_id(&held), held));
+    let closed = files.close(file);
+    closed.map_err(Unput::Unwritten)?;
+    written.map_err(Unput::Unwritten)?;
+    let Err(error) = files.link_name(directory, temporary, name) else {
+        return Ok(());
+    };
+    // `link_name` can create the destination entry and still report an error, so `link_outcome`
+    // reads what the link left. `held` stays open through the check, so the file system keeps
+    // that inode number allocated to the created file.
+    let exists = error.raw_os_error() == Some(libc::EEXIST);
+    let standing = held.and_then(|(created, held)| {
+        link_outcome(files, directory, &held, created, name, Some(temporary))
+    });
+    match (standing, exists) {
+        (Ok(Standing::Linked), _) => Ok(()),
+        (Ok(Standing::Absent), false) => Err(Unput::Unwritten(error)),
+        // `link_name` returned `EEXIST` and the later `standing` returned `Absent`. The answer keeps
+        // the report of `link_name` that an entry appeared.
+        (Ok(Standing::Absent), true) | (Ok(Standing::Other), _) => Err(Unput::Taken),
+        (Err(look), _) => Err(Unput::MayStand { link: error, look }),
+    }
+}
+
+fn write_all(files: &impl RecordFiles, file: &File, mut data: &[u8]) -> io::Result<()> {
+    while !data.is_empty() {
+        match files.write(file, data) {
+            Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
+            Ok(taken) => data = &data[taken..],
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+fn temporary_name(name: &OsStr) -> io::Result<OsString> {
+    let mut drawn = [0_u8; 8];
+    File::open("/dev/urandom").and_then(|mut source| source.read_exact(&mut drawn))?;
+    let mut temporary = OsString::from(".");
+    temporary.push(name);
+    temporary.push(format!(".{}", hex(&drawn)));
+    Ok(temporary)
 }

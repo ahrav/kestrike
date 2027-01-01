@@ -2,10 +2,13 @@
 
 use super::decision::{DecisionRefusal, Kind, Statement, release_text};
 use super::*;
-use crate::failover::rollout::print::entries;
 
 const START: &str = include_str!("../wave_decision_examples/start.txt");
 const ROLLBACK: &str = include_str!("../wave_decision_examples/rollback.txt");
+/// The text of a release with two builds, which the tools crate's reader of a release reads as well. Under the first
+/// build a family reads from 0 to its place in the list, counted from 1, and writes that version. Under the second it
+/// reads from its place to three above it and writes the two versions between.
+const RELEASE: &str = include_str!("../wave_decision_examples/release.txt");
 /// What `sha256sum` prints for the receipt that the two examples name, which a made record with every gate lifted gives
 /// under `readiness judge`, and for the text `[]` of its empty exception register.
 const RECEIPT_SHA256: &str = "76fa220167f19c1605fb7f89c46d5f5cc2acab4e8865ba42b78d3a551ca275b4";
@@ -344,69 +347,26 @@ fn a_decision_ends_at_its_own_end_or_the_caller_s_whichever_comes_first() {
     assert_eq!(ends(&endless, u64::MAX, u64::MAX), Ok(u64::MAX));
 }
 
-/// The block that the release's text holds for the build `NEW` under the set of the case below: a family reads from its
-/// place in the list, counted from 1, to three above it, and writes the two versions between.
-const BLOCK: &str = "\
-format-set=1
-executable-sha256=1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e
-family=ShardRecord reads=1-4 writes=2-3
-family=VolumeRecord reads=2-5 writes=3-4
-family=CoveragePage reads=3-6 writes=4-5
-family=Census reads=4-7 writes=5-6
-family=Receipt reads=5-8 writes=6-7
-family=HostRecord reads=6-9 writes=7-8
-family=Activation reads=7-10 writes=8-9
-family=RecordHeader reads=8-11 writes=9-10
-family=RecoveryBlock reads=9-12 writes=10-11
-family=CheckpointUnit reads=10-13 writes=11-12
-family=Watermark reads=11-14 writes=12-13
-family=Assignment reads=12-15 writes=13-14
-family=Frame reads=13-16 writes=14-15
-family=ClockContract reads=14-17 writes=15-16
-family=Mappings reads=15-18 writes=16-17
-family=Link reads=16-19 writes=17-18
-family=Report reads=17-20 writes=18-19
-family=Request reads=18-21 writes=19-20
-family=Heartbeat reads=19-22 writes=20-21
-family=Probe reads=20-23 writes=21-22
-family=AttachmentEra reads=21-24 writes=22-23
-family=TakeoverFence reads=22-25 writes=23-24
-family=WaveGrade reads=23-26 writes=24-25
-family=GenerationWait reads=24-27 writes=25-26
-family=SuffixRun reads=25-28 writes=26-27
-family=SuffixBound reads=26-29 writes=27-28
-";
-
-/// The release's text holds each build's own format set in the form that [`entries`] reads, ascending by the build's
-/// digest, so the order of the list changes nothing for distinct build digests, and each row of it does.
+/// The release's text holds each build's own format set, a row for each family, ascending by the build's digest, so the
+/// order of the list changes nothing for distinct build digests.
 #[test]
 fn a_release_s_text_holds_its_format_sets_in_digest_order() {
-    let own = FormatSet::new(std::array::from_fn(|at| {
-        let low = at as u32 + 1;
-        Versions {
-            reads: (low, low + 3),
-            writes: (low + 1, low + 2),
-        }
-    }));
-    let current = FormatSet::current();
-    let listed = Release {
-        formats: vec![(OLD, current), (NEW, own.unwrap())],
-        ..release(1, NEW)
+    let set = |ranges: fn(u32) -> Versions| {
+        FormatSet::new(std::array::from_fn(|at| ranges(at as u32 + 1))).unwrap()
     };
-    let mut reversed = listed.clone();
-    reversed.formats.reverse();
-    assert_ne!(listed, reversed);
-    let text = release_text(&listed);
-    assert_eq!(text, release_text(&reversed));
-    let (head, sets) = text.split_at(text.find("format-set=").unwrap());
-    assert!(head.ends_with("policy=1\ncolors=1,2\n"), "{head}");
-    let (earlier, block) = sets.split_at(sets.rfind("format-set=").unwrap());
-    assert_eq!(block, BLOCK);
-    assert!(earlier.ends_with('\n'), "{earlier}");
-    let [entry] = &entries(earlier).unwrap()[..] else {
-        panic!("one set ahead of it: {earlier}");
-    };
-    assert_eq!(entry.digest, OLD);
-    let rows: Vec<_> = entry.rows.iter().map(|(_, versions)| *versions).collect();
-    assert_eq!(rows, Family::ALL.map(|family| current.versions(family)));
+    let older = set(|place| Versions {
+        reads: (0, place),
+        writes: (place, place),
+    });
+    let own = set(|place| Versions {
+        reads: (place, place + 3),
+        writes: (place + 1, place + 2),
+    });
+    for formats in [[(OLD, older), (NEW, own)], [(NEW, own), (OLD, older)]] {
+        let listed = Release {
+            formats: formats.to_vec(),
+            ..release(1, NEW)
+        };
+        assert_eq!(release_text(&listed), RELEASE);
+    }
 }

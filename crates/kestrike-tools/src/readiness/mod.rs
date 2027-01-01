@@ -702,22 +702,24 @@
 //!
 //! `decide` judges an inputs file again, as `judge` does, and writes `rollback.txt` and `start.txt`
 //! in the directory `--output` names, the decision files that the deploy gate reads. It judges under
-//! the checkout's own record and takes no other. It prints the
-//! SHA-256 and the path of each and exits 0. It exits 2 and writes neither file where the judgment
-//! refuses or one of its own rules does. The head of `decide.rs` states what a made file does not
-//! show, and `decided` there states the rules in their order.
+//! the checkout's own record and takes no other. It prints the SHA-256 and the path of each and exits
+//! 0. It exits 2 where the judgment refuses or one of its own rules does, and then no file of the run
+//! stands. Where a step of the write fails, the sentence names each file that stands. The head of
+//! `decide.rs` states what a made file does not show, and `decided` there states the rules in their
+//! order.
 //!
-//! - The inputs are of today, by the UTC day of the one reading of the wall clock that [`run`] makes.
+//! - The inputs are of today, by the UTC day of the one reading of the wall clock, which `decide`
+//!   takes behind the judgment.
 //! - The receipt that `--receipt` names holds the bytes that this judgment gives.
 //! - No gate is open or contradicted, and no item is unresolved without an accepted exception:
 //!   `decide` asks [`verdict`] for the reasons that block, and reads neither `ready` nor
 //!   `recommended_verdict`. An accepted exception does not refuse a decision.
 //! - The launch agent is the record's launch role and is not the change author, by [`same_person`].
 //! - The release's target is the `kestrike-owner` of the build record that `--build-record` names,
-//!   and that record names the receipt's revision.
+//!   and that record, read whole, names the receipt's revision.
 //! - The start decision ends no later than the receipt's last day, which a receipt has to state.
-//! - The rollback decision is made in the same run. A release with no way back takes
-//!   `--no-way-back`, and its start decision reads `rollback=none`.
+//! - The rollback decision is made in the same run, for a release with an ID of its own. A release with
+//!   no way back takes `--no-way-back`, and its start decision reads `rollback=none`.
 
 mod adapters;
 mod check;

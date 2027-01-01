@@ -18,7 +18,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::decide::{self, Asked, NAMES, decided, laid};
+use super::decide::{self, Asked, NAMES};
 use super::{
     Adapters, CONFIRMS, Caller, Committed, DEFERRED, GAMEDAY_JUDGES, INPUT_LIMIT, OwningJudges,
     PINS, RECORD_LIMIT, SUBJECT, check, checkout_commit, context, entry_digest, guard_output,
@@ -30,6 +30,7 @@ use crate::environ::Environ;
 use crate::hardware_lane::{profile_lane, registry_rows};
 use crate::hit_gate::{self, Form, MANIFEST, OBLIGATIONS, Refusal, Watch};
 use crate::hook::LAUNCHER;
+use crate::host_stop::{Disk, RecordFiles};
 use crate::json::{self, Object, Value};
 use crate::judges;
 use crate::measurement_frame::{COMMIT, RECORDS_PATH, Sources, checkout_sources, unresolved};
@@ -156,6 +157,9 @@ const DECIDE_HELP: &str = concat!(
     "  --output DIRECTORY            where rollback.txt and start.txt are made; neither may stand\n",
 );
 
+/// The wall clock in seconds since 1970, or none ahead of that year, at the time of the call.
+type Clock<'a> = &'a dyn Fn() -> Option<u64>;
+
 const HELP_ROW: Opt = Opt {
     names: &["-h", "--help"],
     kind: Kind::Help,
@@ -191,7 +195,7 @@ const DECIDE: [Opt; 14] = [
     required(&["--launch-agent"], decide::named),
     required(&["--change-author"], decide::named),
     required(&["--until"], decide::spelled::<u64>),
-    required(&["--output"], any),
+    required(&["--output"], decide::printable),
 ];
 const DIGEST: [Opt; 2] = [
     HELP_ROW,
@@ -245,8 +249,8 @@ const fn required(names: &'static [&'static str], check: Check) -> Opt {
 /// SIGCHLD stays at its default disposition or at a handler without `SA_NOCLDWAIT`, and SIGPIPE stays
 /// ignored.
 ///
-/// `run` takes the wall clock once, from [`wall`], and hands the number down: `decide` takes today
-/// and a decision's time of issue from it.
+/// `run` hands the wall clock down as the function [`wall`]. `decide` alone calls it, once and behind the
+/// judgment, and takes today and a decision's time of issue from that reading.
 ///
 /// `run` returns 120 when a write to a standard stream returns an error. A write to a standard stream
 /// past the soft file size limit returns `EFBIG` where the process catches SIGXFSZ with the handler of
@@ -257,13 +261,13 @@ pub fn run(top: &Path, args: &[OsString]) -> u8 {
     let (stdout, stderr) = (io::stdout(), io::stderr());
     let (mut out, mut err) = (Unbuffered(stdout.as_fd()), Unbuffered(stderr.as_fd()));
     let environ = std::env::vars_os().collect();
-    started(top, args, environ, wall(), &mut out, &mut err)
+    started(top, args, environ, &wall, &mut out, &mut err)
 }
 
-/// The wall clock in whole seconds since 1970, or 0 where it stands ahead of that year.
-fn wall() -> u64 {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    now.unwrap_or_default().as_secs()
+/// The wall clock in whole seconds since 1970, or none where it stands ahead of that year.
+fn wall() -> Option<u64> {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    Some(now.as_secs())
 }
 
 /// `started` builds the `Sources` of the checkout at `top` over `environ` and runs [`command`], or
@@ -272,31 +276,54 @@ fn started(
     top: &Path,
     args: &[OsString],
     environ: Environ,
-    now: u64,
+    clock: Clock<'_>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
     match checkout_sources(top, environ) {
-        Ok(mut sources) => command(args, &mut sources, now, out, err),
+        Ok(mut sources) => command(args, &mut sources, clock, out, err),
         Err(error) => refused(err, &unresolved(top, &error)),
     }
 }
 
 /// `command` parses `args` before any read and runs the command over `sources`, whose root holds the
-/// record where `--record` is absent and every file the context reads. `now` is the wall clock in
-/// seconds since 1970, which `decide` alone reads. A command's text reaches `out`
+/// record where `--record` is absent and every file the context reads. `clock` is the wall clock, which
+/// `decide` alone reads. A command's text reaches `out`
 /// by one call of `written`, behind every read, check and write. `command` returns 0 behind help or the
 /// command's text, the exit of [`ready_exit`] behind a receipt of `judge`, 2 behind a usage text or the
 /// refusal line on `err`, and 120 where a write or a flush of `out` or `err` fails.
 fn command(
     args: &[OsString],
     sources: &mut Sources,
-    now: u64,
+    clock: Clock<'_>,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> u8 {
+    let words = words();
+    let (printed, exit) = match Commands::new(TOOL, USAGE, HELP, &words).parse(args) {
+        Parsed::Help(text) => (text, 0),
+        Parsed::Refused { code, text } => {
+            return written(err, &text).map_or(STREAM_FAILED, |()| code);
+        }
+        Parsed::Run((word, values)) => match commanded(words[word].word, &values, sources, clock) {
+            Ok(printed) => printed,
+            Err(refusal) => return refused(err, &refusal),
+        },
+    };
+    match written(out, &printed) {
+        Ok(()) => exit,
+        Err(error) => {
+            let line = format!("{TOOL}: standard output: {error}\n");
+            let _ = written(err, &line);
+            STREAM_FAILED
+        }
+    }
+}
+
+/// The tool's words, each with the reader of its options.
+fn words() -> [Word<'static>; 5] {
     let reader = |word, usage, help, table| Reader::new(word, usage, help, Prefixes::Select, table);
-    let words = [
+    [
         Word {
             word: "check",
             reader: reader("readiness check", CHECK_USAGE, CHECK_HELP, &RECORDED),
@@ -317,25 +344,7 @@ fn command(
             word: "decide",
             reader: reader("readiness decide", DECIDE_USAGE, DECIDE_HELP, &DECIDE),
         },
-    ];
-    let (printed, exit) = match Commands::new(TOOL, USAGE, HELP, &words).parse(args) {
-        Parsed::Help(text) => (text, 0),
-        Parsed::Refused { code, text } => {
-            return written(err, &text).map_or(STREAM_FAILED, |()| code);
-        }
-        Parsed::Run((word, values)) => match commanded(words[word].word, &values, sources, now) {
-            Ok(printed) => printed,
-            Err(refusal) => return refused(err, &refusal),
-        },
-    };
-    match written(out, &printed) {
-        Ok(()) => exit,
-        Err(error) => {
-            let line = format!("{TOOL}: standard output: {error}\n");
-            let _ = written(err, &line);
-            STREAM_FAILED
-        }
-    }
+    ]
 }
 
 /// `commanded` returns the output text for `word` with the command's exit.
@@ -343,7 +352,7 @@ fn commanded(
     word: &str,
     values: &Values,
     sources: &mut Sources,
-    now: u64,
+    clock: Clock<'_>,
 ) -> Result<(String, u8), Refusal> {
     let root = sources.root().to_path_buf();
     let record = || {
@@ -366,9 +375,9 @@ fn commanded(
             answered(values, judgment)
         }),
         "decide" => {
-            let asked = Asked::read(values)?;
+            let asked = Asked::read(values, &root)?;
             judged(values, &root.join(RECORD), &root, sources, |judgment| {
-                written_down(values, &asked, now, judgment).map(done)
+                written_down(values, &asked, clock, judgment).map(done)
             })
         }
         other => unreachable!("the reader returns a word of `command`'s table, not {other}"),
@@ -591,27 +600,34 @@ fn answered(values: &Values, judgment: Judgment<'_>) -> Result<(String, u8), Ref
 }
 
 /// `written_down` makes the decision files of `asked` from `judgment` in the directory that
-/// `--output` names and returns their lines. [`guard_output`] keeps them out of the evidence.
+/// `--output` names and returns their lines. It opens that directory once, and [`guard_output`] keeps
+/// the files of the directory that it holds out of the evidence.
 fn written_down(
     values: &Values,
     asked: &Asked,
-    now: u64,
+    clock: Clock<'_>,
     judgment: Judgment<'_>,
 ) -> Result<String, Refusal> {
-    let directory = values.get("--output");
-    let directory = Path::new(directory.expect("the reader requires the output of `decide`"));
+    let path = values.get("--output");
+    let path = Path::new(path.expect("the reader requires the output of `decide`"));
+    let directory = decide::opened(&Disk, path)?;
+    let held = Disk.directory_path(&directory).map_err(|error| {
+        let why = strerror(&error);
+        Refusal::fault(text!(
+            "the output directory's own path does not read: ",
+            why
+        ))
+    })?;
     for name in NAMES {
-        let path = Text::from_os(directory.join(name).as_os_str());
-        guard_output(&path, judgment.adapters, &judgment.named)?;
+        let file = Text::from_os(held.join(name).as_os_str());
+        guard_output(&file, judgment.adapters, &judgment.named)?;
     }
     let (Value::Object(record), Value::Object(receipt)) = (judgment.record, judgment.receipt)
     else {
         unreachable!("the judge gives an object as the receipt of a record that is an object");
     };
-    laid(
-        directory,
-        &decided(asked, record, receipt, &judgment.text, now)?,
-    )
+    let judged = (record, receipt, judgment.text.as_str());
+    decide::issued(&Disk, (&directory, path), asked, judged, clock)
 }
 
 /// `placed` adds a second line to `refusal` where the runbook index or the inputs check names the

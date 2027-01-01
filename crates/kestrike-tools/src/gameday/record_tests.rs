@@ -15,10 +15,10 @@ use crate::gameday::test_support::{
     planted, profiles, results, simulation, text, tree, update, value,
 };
 use crate::gameday::{
-    Command, FileId, FleetBounds, RecordFiles, Standing, Unrecorded, check_target, command, encode,
+    Command, FileId, FleetBounds, Standing, Unrecorded, check_target, command, encode,
     link_outcome, load_evidence, read_evidence, run, unknown_outcome, write_record,
 };
-use crate::host_stop::{Disk, Files, Links};
+use crate::host_stop::{Disk, Files, Links, RecordFiles};
 use crate::json::{Value, parse_strict};
 use crate::paths::tests::{Scratch, names_in};
 use crate::python::hexdigest;

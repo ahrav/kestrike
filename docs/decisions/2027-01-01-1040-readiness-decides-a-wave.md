@@ -15,11 +15,16 @@ they are. On the committed record it refuses.
   item that no gate reads and that is past its age.
 - **The build record ties the target to the revision.** Refused: a commit stated
   on the command line, which would repeat the receipt's own.
-- **The run reads the wall clock once,** for the day of the inputs and the time
-  of issue. No option or variable sets it; the cases hand the number in.
-- **Both files are made in one run.** Reason: an incident ends the evidence of a
-  start, so a rollback decided then would be refused when it is needed. A release
-  with no way back says so by an option of its own.
+- **The run reads the wall clock once, behind the judgment,** for the day of the
+  inputs, the time of issue and the ends. Reason: a judgment can outlast the day
+  or the asked end. No option or variable sets it; the cases hand a clock in.
+- **A release's text is taken where it equals the tool's own print of it,** over
+  the families that the checkout's source lists. Refused: the cache crate's own
+  types, which the tools crate does not link, and a list of families by hand.
+- **Both files are made in one run,** each put at its name whole, the rollback's
+  first. Reason: an incident ends the evidence of a start, so a rollback decided
+  then would be refused when it is needed. A release with no way back says so by
+  an option of its own.
 
 The cost: the two example files under
 `crates/kestrike/src/failover/wave_decision_examples/` now hold the digest of a

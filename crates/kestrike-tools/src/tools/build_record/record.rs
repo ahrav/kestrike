@@ -26,9 +26,11 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use super::outputs::Output;
+use super::prints::rows;
 use super::{INSPECTOR, OWNER};
 use crate::guest_binder::sha256;
 use crate::host_stop::{Files, sync_directory};
+use crate::measure::sha256::is_hex;
 
 /// The record of `outputs`, which stand in the order of their names, at the revision `commit`,
 /// with `prints`, the whole print of each output that printed, in the same order
@@ -57,16 +59,35 @@ pub(super) fn text(commit: &str, outputs: &[Output], prints: &[(&str, String)]) 
     text
 }
 
-/// The revision that the record `text` states and the digest on the one line of its owner, each as
-/// written. None where the text does not open with the form's first two lines or holds no such
-/// line or several. No other line is read: `kestrike-inspect formats built` reads a record whole.
+/// The revision of the build record `text` and the SHA-256 of its owner's file, for a text that is one
+/// record from its first line to its last: the two head lines, the output lines, one of them the
+/// owner's under the inspector's print, and then the print of each other output in the order of those
+/// lines. None for every other text, one that is cut short ahead of another record among them. A
+/// record carries no signature, so a whole one states its two values together and proves neither.
 pub(crate) fn owner_line(text: &str) -> Option<(&str, &str)> {
     let stated = text.strip_prefix("build-record=1\nsource-revision=")?;
-    let (revision, lines) = stated.split_once('\n')?;
-    let opening = format!("output={OWNER} executable-sha256=");
-    let mut owners = (lines.lines()).filter_map(|line| line.strip_prefix(opening.as_str()));
-    let (digest, _) = owners.next()?.split_once(" set-printed-by=")?;
-    owners.next().is_none().then_some((revision, digest))
+    let (revision, mut rest) = stated.split_once('\n')?;
+    let (mut printing, mut owner) = (Vec::new(), None);
+    while let Some(line) = rest.strip_prefix("output=") {
+        let (line, behind) = line.split_once('\n')?;
+        let (name, digests) = line.split_once(" executable-sha256=")?;
+        let (own, set) = digests.split_once(" set-printed-by=")?;
+        let own = Some(own).filter(|own| is_hex(own))?;
+        match set.strip_suffix(" because=it-prints-none") {
+            Some(set) if name == OWNER && owner.is_none() => owner = Some((own, set)),
+            None if name != OWNER && own == set => printing.push((name, own)),
+            _ => return None,
+        }
+        rest = behind;
+    }
+    for (_, digest) in &printing {
+        let end = rest.find("\nformat-set=").map_or(rest.len(), |at| at + 1);
+        let (print, behind) = rest.split_at(end);
+        rows(print, digest)?;
+        rest = behind;
+    }
+    let (owner, print) = owner?;
+    (rest.is_empty() && printing.contains(&(INSPECTOR, print))).then_some((revision, owner))
 }
 
 /// The name under which the record's text is written, beside the record's own name.

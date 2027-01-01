@@ -1,11 +1,10 @@
 use std::ffi::{CStr, CString, OsStr, OsString};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::constants::FILE_LIMIT;
 use super::evidence::read_evidence;
@@ -13,7 +12,7 @@ use super::judge::{encode, judge, parse_input};
 use super::package::FleetBounds;
 use super::read::{ReadError, read_file};
 use super::refusal::{Refusal, said};
-use crate::host_stop::{Disk, Files, Links};
+use crate::host_stop::{Files, Links, RecordFiles, Unput, put, within};
 use crate::json::Value;
 use crate::plants::files::strerror;
 use crate::python::hex;
@@ -170,50 +169,6 @@ pub fn unknown_outcome(look: &io::Error, wrote: &str) -> String {
     }
 }
 
-/// A test implements `RecordFiles` to fail or observe one step of a record's publication, and keeps
-/// the system's call for every other step.
-pub trait RecordFiles: Files {
-    /// The file takes the mode the umask leaves of 0666, and an entry at `name` fails the call.
-    fn create_new(&self, directory: &File, name: &OsStr) -> io::Result<File> {
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .mode(0o666)
-            .open(entry(directory, name))
-    }
-
-    fn directory_path(&self, directory: &File) -> io::Result<PathBuf> {
-        std::fs::read_link(descriptor_path(directory))
-    }
-
-    /// `link_name` preserves an existing entry at `to` and returns `EEXIST`.
-    fn link_name(&self, directory: &File, from: &OsStr, to: &OsStr) -> io::Result<()> {
-        std::fs::hard_link(entry(directory, from), entry(directory, to))
-    }
-
-    /// `hold` returns a second descriptor of `file`. While it is open, the file's inode number stays
-    /// allocated after `close` takes the first descriptor and after the file's last name is removed.
-    fn hold(&self, file: &File) -> io::Result<File> {
-        file.try_clone()
-    }
-
-    /// `close` returns errors from `close(2)` that dropping `file` discards.
-    fn close(&self, file: File) -> io::Result<()> {
-        crate::fixtures::close(file)
-    }
-}
-
-impl RecordFiles for Disk {}
-
-fn descriptor_path(directory: &File) -> PathBuf {
-    PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()))
-}
-
-fn entry(directory: &File, name: &OsStr) -> PathBuf {
-    descriptor_path(directory).join(name)
-}
-
 /// `AT_SYMLINK_NOFOLLOW` selects the final entry itself, including a symlink. With an empty `name`,
 /// `AT_EMPTY_PATH` selects the file open at `at`.
 fn file_id(at: &File, name: &CStr, flags: libc::c_int) -> io::Result<FileId> {
@@ -356,7 +311,7 @@ fn checked(
             )));
         }
     }
-    match files.lstat(&entry(directory, name)) {
+    match files.lstat(&within(directory).join(name)) {
         Ok(_) => Err(Refusal::new(said!(
             shown,
             " exists: the judge writes a new file and replaces none"
@@ -394,7 +349,7 @@ fn inside(root: &[u8], parent: &[u8]) -> Option<bool> {
 
 /// On an error, `Unrecorded::written` is true where this run's entry may remain at the target's name:
 /// after a directory sync error that leaves the durability of the entry's removal uncertain, and
-/// when `link_name` returns an error and either `hold` or [`link_outcome`] returns one.
+/// when [`put`] answers [`Unput::MayStand`].
 pub fn write_record(
     target: &Target,
     data: &[u8],
@@ -405,20 +360,7 @@ pub fn write_record(
         name,
         record: shown,
     } = target;
-    let temporary = temporary_name(name)?;
-    let file = files.create_new(directory, &temporary).map_err(|error| {
-        Refusal::new(said!(
-            "no file can be made beside ",
-            shown,
-            ": ",
-            strerror(&error)
-        ))
-    })?;
-    let published = catch_unwind(AssertUnwindSafe(|| {
-        publish(files, target, file, &temporary, data)
-    }));
-    let _ = files.unlink(directory, &temporary);
-    published.unwrap_or_else(|payload| std::panic::resume_unwind(payload))?;
+    put(files, directory, name, data).map_err(|unput| unrecorded(shown, &unput))?;
     let Err(first) = files.fsync_directory(directory) else {
         return Ok(());
     };
@@ -442,84 +384,28 @@ pub fn write_record(
     })
 }
 
-fn publish(
-    files: &impl RecordFiles,
-    target: &Target,
-    file: File,
-    temporary: &OsStr,
-    data: &[u8],
-) -> Result<(), Unrecorded> {
-    let unwritten = |error: io::Error| -> Unrecorded {
-        Refusal::new(said!("the record cannot be written: ", strerror(&error))).into()
-    };
-    let written = write_all(files, &file, data).and_then(|()| files.fsync(&file));
-    let held = files.hold(&file).map(|held| (files.file_id(&held), held));
-    let closed = files.close(file);
-    closed.map_err(unwritten)?;
-    written.map_err(unwritten)?;
-    let Err(error) = files.link_name(&target.directory, temporary, &target.name) else {
-        return Ok(());
-    };
-    // `link_name` can create the destination entry and still report an error, so `link_outcome`
-    // reads what the link left. `held` stays open through the check, so the file system keeps
-    // that inode number allocated to the created file.
-    let exists = error.raw_os_error() == Some(libc::EEXIST);
-    let standing = held.and_then(|(created, held)| {
-        link_outcome(
-            files,
-            &target.directory,
-            &held,
-            created,
-            &target.name,
-            Some(temporary),
-        )
-    });
-    let appeared = || {
-        Refusal::new(said!(
-            target.record,
+fn unrecorded(shown: &Text, unput: &Unput) -> Unrecorded {
+    let refused = |opening: Text, error| Refusal::new(said!(opening, ": ", strerror(error))).into();
+    match unput {
+        Unput::Undrawn(error) => {
+            Unrecorded::fault(said!("no random name can be drawn: ", strerror(error)))
+        }
+        Unput::Unmade(error) => refused(said!("no file can be made beside ", shown), error),
+        Unput::Unwritten(error) => refused(said!("the record cannot be written"), error),
+        Unput::Taken => Refusal::new(said!(
+            shown,
             " appeared while the judge wrote it; it is left as it stands"
         ))
-    };
-    match (standing, exists) {
-        (Ok(Standing::Linked), _) => Ok(()),
-        (Ok(Standing::Absent), false) => Err(unwritten(error)),
-        // `link_name` returned `EEXIST` and the later `standing` returned `Absent`. The line keeps
-        // the report of `link_name` that an entry appeared.
-        (Ok(Standing::Absent), true) | (Ok(Standing::Other), _) => Err(appeared().into()),
-        (Err(look), _) => Err(Unrecorded::may_stand(said!(
-            target.record,
+        .into(),
+        Unput::MayStand { link, look } => Unrecorded::may_stand(said!(
+            shown,
             " may stand: the link to its name failed (",
-            strerror(&error),
+            strerror(link),
             ") and ",
-            unknown_outcome(&look, "the judge wrote"),
+            unknown_outcome(look, "the judge wrote"),
             ", so the link's outcome is not known and it is no judged record"
-        ))),
+        )),
     }
-}
-
-fn write_all(files: &impl RecordFiles, file: &File, mut data: &[u8]) -> io::Result<()> {
-    while !data.is_empty() {
-        match files.write(file, data) {
-            Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
-            Ok(taken) => data = &data[taken..],
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
-}
-
-fn temporary_name(name: &OsStr) -> Result<OsString, Unrecorded> {
-    let mut drawn = [0_u8; 8];
-    File::open("/dev/urandom")
-        .and_then(|mut source| source.read_exact(&mut drawn))
-        .map_err(|error| {
-            Unrecorded::fault(said!("no random name can be drawn: ", strerror(&error)))
-        })?;
-    let mut temporary = OsString::from(".");
-    temporary.push(name);
-    temporary.push(format!(".{}", hex(&drawn)));
-    Ok(temporary)
 }
 
 pub fn run(

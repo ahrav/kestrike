@@ -10,16 +10,17 @@
 //! context, runs over a scratch tree whose `Sources` name a `PATH` of one empty directory, so
 //! executable lookups through `PATH` fail.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use super::{
-    ACCEPTANCE, HIT_GATE, OWNING, RECORD, command, digests, owning_map, ready_exit, rendered,
-    started, wall,
+    ACCEPTANCE, Asked, Clock, Commands, HELP, HIT_GATE, OWNING, Parsed, RECORD, TOOL, USAGE,
+    command, decide, digests, owning_map, ready_exit, rendered, started, wall, words,
 };
 use crate::acceptance::{self, QUINT};
 use crate::environ::{get, set};
@@ -27,6 +28,7 @@ use crate::fixtures::tests::script;
 use crate::hardware_lane;
 use crate::hit_gate::test_support::{UNFIT_BUFFER, UNFIT_LIMIT, top};
 use crate::hit_gate::{self, Form, MANIFEST, OBLIGATIONS};
+use crate::host_stop::Disk;
 use crate::json::{self, Object, Value};
 use crate::judges;
 use crate::measurement_frame::frame_support::{Tree, written};
@@ -35,7 +37,7 @@ use crate::measurement_frame::tracked_tree::{commit, git, starts};
 use crate::measurement_frame::{RECORDS_PATH, Sources, checkout_sources};
 use crate::paths::tests::{Scratch, names_in};
 use crate::python::hexdigest;
-use crate::readiness::decide_support::{BACK, BUILD, FORTH, NOW};
+use crate::readiness::decide_support::{BACK, BUILD, FORTH, NOW, judged};
 use crate::readiness::runbooks::tests::{self as runbooks, expected, laid, opened, planted};
 use crate::readiness::sources::tests::built;
 use crate::readiness::{
@@ -100,13 +102,13 @@ fn row(name: &str) -> &'static Object {
 type Ran = (u8, String, String);
 
 fn ran(args: &[&str], sources: &mut Sources) -> Ran {
-    ran_at(0, args, sources)
+    ran_at(&|| None, args, sources)
 }
 
-fn ran_at(now: u64, args: &[&str], sources: &mut Sources) -> Ran {
+fn ran_at(clock: Clock<'_>, args: &[&str], sources: &mut Sources) -> Ran {
     let args: Vec<OsString> = args.iter().map(OsString::from).collect();
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let code = command(&args, sources, now, &mut out, &mut err);
+    let code = command(&args, sources, clock, &mut out, &mut err);
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the entry writes UTF-8");
     (code, text(out), text(err))
 }
@@ -116,7 +118,9 @@ fn ran_at(now: u64, args: &[&str], sources: &mut Sources) -> Ran {
 fn ran_within(limit: usize, args: &[&str], sources: &mut Sources) -> Ran {
     let args: Vec<OsString> = args.iter().map(OsString::from).collect();
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let code = crate::heap::limited(limit, || command(&args, sources, 0, &mut out, &mut err));
+    let code = crate::heap::limited(limit, || {
+        command(&args, sources, &|| None, &mut out, &mut err)
+    });
     let text = |bytes: Vec<u8>| String::from_utf8(bytes).expect("the entry writes UTF-8");
     (code, text(out), text(err))
 }
@@ -2026,7 +2030,7 @@ fn streamed(args: &[&str], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let scratch = Scratch::new("readiness-streams");
     let mut sources = bare(&scratch.0, &scratch.0);
     let args: Vec<OsString> = args.iter().map(OsString::from).collect();
-    command(&args, &mut sources, 0, out, err)
+    command(&args, &mut sources, &|| None, out, err)
 }
 
 #[test]
@@ -2127,7 +2131,7 @@ fn a_top_that_does_not_resolve_is_refused_ahead_of_the_parse() {
     let absent = scratch.0.join("loop");
     symlink(&absent, &absent).expect("the loop is made");
     assert_eq!(
-        started(&absent, &help, Vec::new(), 0, &mut out, &mut err),
+        started(&absent, &help, Vec::new(), &|| None, &mut out, &mut err),
         2
     );
     let err = String::from_utf8(err).expect("UTF-8");
@@ -2143,7 +2147,7 @@ fn a_top_that_does_not_resolve_is_refused_ahead_of_the_parse() {
     assert_eq!(err.lines().count(), 1);
     let (mut out, mut err) = (Vec::new(), Vec::new());
     assert_eq!(
-        started(&scratch.0, &help, Vec::new(), 0, &mut out, &mut err),
+        started(&scratch.0, &help, Vec::new(), &|| None, &mut out, &mut err),
         0
     );
     assert!(err.is_empty());
@@ -2922,17 +2926,9 @@ fn deciding(case: &Case, output: &str) -> Vec<String> {
     words
 }
 
-/// The whole command over the twin checkout, whose record opens gates: it judges the inputs again,
-/// takes today from the number that the entry hands down, and makes no file. The output directory of
-/// the last run lies in a lane's evidence.
-#[test]
-fn decide_judges_again_and_makes_no_file_under_a_receipt_that_it_refuses() {
-    let mut judging = judging(Rows::Agree);
-    let case = Case::new();
-    let (output, lane) = (case.path("decisions"), case.path("lane"));
-    for directory in [&output, &lane] {
-        made(Path::new(directory), 0o700);
-    }
+/// The files of the wave of the two committed examples, in the scratch directory of `case`, and the
+/// empty output directory `decisions`, whose path it returns.
+fn wave(case: &Case) -> String {
     for (name, text) in [
         ("release", FORTH),
         ("rollback-release", BACK),
@@ -2940,6 +2936,27 @@ fn decide_judges_again_and_makes_no_file_under_a_receipt_that_it_refuses() {
     ] {
         written(Path::new(&case.path(name)), text.as_bytes());
     }
+    let output = case.path("decisions");
+    made(Path::new(&output), 0o700);
+    output
+}
+
+/// The whole command over the twin checkout, whose record opens gates: it judges the inputs again and
+/// makes no file. In the second run midnight passes while the judge works, since the clock stands on
+/// the next day once the judge has started Git. The output directory of the last run lies in a lane's
+/// evidence.
+#[test]
+fn decide_judges_again_and_makes_no_file_under_a_receipt_that_it_refuses() {
+    let sources = [
+        "crates/kestrike/src/failover/rollout/formats.rs",
+        "crates/kestrike/src/failover/zone_loop/directory.rs",
+    ];
+    let sources = sources.map(|path| (path, fs::read(top().join(path)).expect("it reads")));
+    let sources = sources.each_ref().map(|(path, bytes)| (*path, &bytes[..]));
+    let mut judging = judging_with(Rows::Agree, &sources);
+    let case = Case::new();
+    let (output, lane) = (wave(&case), case.path("lane"));
+    made(Path::new(&lane), 0o700);
     let head = judging.head.clone();
     let inputs = format!(
         r#"{{"revision": "{head}", "date": "2027-01-04",
@@ -2949,31 +2966,73 @@ fn decide_judges_again_and_makes_no_file_under_a_receipt_that_it_refuses() {
     let given = case.path("receipt.json");
     let (code, _, err) = judging.judge(&["judge", "--inputs", &inputs, "--output", &given]);
     assert_eq!((code, err.as_str()), (1, ""));
-    let mut decide = |now: u64, output: &str| {
+    let mut decide = |clock: Clock<'_>, output: &str| {
         let words = deciding(&case, output);
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
-        ran_at(now, &words, &mut judging.sources)
+        ran_at(clock, &words, &mut judging.sources)
     };
-    let (code, out, err) = decide(NOW, &output);
+    let today = || Some(NOW);
+    let (code, out, err) = decide(&today, &output);
     assert_eq!((code, out.as_str()), (2, ""));
     let open = "readiness: refused: open gates, 19 in all: end-contract: ";
     assert!(err.starts_with(open), "{err}");
+    let started = judging.bin.join("git.log");
+    fs::remove_file(&started).expect("the judge started Git");
+    let passing = || Some(NOW + if started.exists() { 86_400 } else { 0 });
     let tomorrow = "the inputs are of the day 2027-01-04, and today is 2027-01-05";
     let expected = (2, String::new(), refusal(tomorrow));
-    assert_eq!(decide(NOW + 86_400, &output), expected);
+    assert_eq!(decide(&passing, &output), expected);
     let whole = fs::read_to_string(&given).expect("the receipt reads");
     let edited = whole.replace("\"ready\": false", "\"ready\": true");
     assert_ne!(edited, whole);
     fs::write(&given, edited).expect("the receipt is edited");
     let other = "the receipt holds other bytes than the one that this run gives for the inputs";
     let expected = (2, String::new(), refusal(other));
-    assert_eq!(decide(NOW, &output), expected);
-    let (code, _, err) = decide(NOW, &lane);
+    assert_eq!(decide(&today, &output), expected);
+    let (code, _, err) = decide(&today, &lane);
     assert_eq!(code, 2);
     assert!(err.contains("names evidence this run read"), "{err}");
     for directory in [&output, &lane] {
         assert_eq!(names_in(Path::new(directory)), [""; 0]);
     }
+}
+
+/// The words of the command line pass the command's own reader and [`Asked::read`] and then meet the
+/// made judgment, which opens no gate. The zone 7 and the color 2 stand in both files as the committed
+/// examples hold them.
+#[test]
+fn the_words_of_decide_reach_both_files() {
+    let case = Case::new();
+    let output = wave(&case);
+    let (record, receipt) = judged("[]");
+    let receipt = receipt.expect("the judge gives a receipt");
+    let own = rendered(&Value::Object(receipt.clone())).expect("the receipt has a layout");
+    written(Path::new(&case.path("receipt.json")), own.as_bytes());
+    let args: Vec<OsString> = (deciding(&case, &output).iter().map(OsString::from)).collect();
+    let words = words();
+    let Parsed::Run((word, values)) = Commands::new(TOOL, USAGE, HELP, &words).parse(&args) else {
+        panic!("the command line reads");
+    };
+    assert_eq!(words[word].word, "decide");
+    let asked = Asked::read(&values, &top()).unwrap_or_else(|refusal| panic!("{refusal}"));
+    let path = Path::new(&output);
+    let held = decide::opened(&Disk, path).expect("the directory opens");
+    let judged = (&record, &receipt, own.as_str());
+    decide::issued(&Disk, (&held, path), &asked, judged, &|| Some(NOW)).expect("both are made");
+    for name in decide::NAMES {
+        let example = "crates/kestrike/src/failover/wave_decision_examples";
+        let example = fs::read_to_string(top().join(example).join(name)).expect("it reads");
+        assert!(example.contains("\nzone=7\n"), "{name}");
+        let made = fs::read_to_string(path.join(name)).expect("the file is made");
+        assert_eq!(made, example, "{name}");
+    }
+    let record = [BUILD.as_bytes(), b"\xFF"].concat();
+    fs::write(case.path("build-record"), &record).expect("the record is turned");
+    let refused = Asked::read(&values, &top()).err().expect("it is no text");
+    assert_eq!(
+        refused.sentence().to_string(),
+        "the build record is no UTF-8 text"
+    );
 }
 
 /// The command line is refused ahead of every read: no file that it names stands.
@@ -2985,7 +3044,7 @@ fn decide_takes_each_answer_in_its_one_form_and_one_answer_on_the_way_back() {
         let mut words = deciding(&case, "decisions");
         edit(&mut words);
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
-        let (code, out, err) = ran_at(NOW, &words, &mut sources);
+        let (code, out, err) = ran_at(&|| Some(NOW), &words, &mut sources);
         assert_eq!((code, out.as_str()), (2, ""), "{err}");
         err.lines().last().expect("a refusal has a line").to_owned()
     };
@@ -3012,6 +3071,13 @@ fn decide_takes_each_answer_in_its_one_form_and_one_answer_on_the_way_back() {
         let expected = format!("readiness decide: error: argument {option}: '{given}' {rule}");
         assert_eq!(decide(&value(option, given)), expected);
     }
+    let path = "is empty, or holds a line feed or a byte that is no UTF-8 text";
+    for (given, shown) in [("", "''"), ("two\nlines", "'two\\nlines'")] {
+        let expected = format!("readiness decide: error: argument --output: {shown} {path}");
+        assert_eq!(decide(&value("--output", given)), expected);
+    }
+    let untext = Text::from_os(OsStr::from_bytes(b"no-\xFF-text"));
+    assert!(decide::printable(&untext).is_err_and(|why| why.ends_with(path)));
     let absent = " is unreadable: No such file or directory";
     let longest = decide(&value("--change-author", &"a".repeat(128)));
     assert!(longest.ends_with(absent), "{longest}");
@@ -3068,6 +3134,7 @@ fn the_wall_clock_of_a_run_counts_the_kernel_s_seconds() {
         u64::try_from(seconds).expect("the clock stands behind 1970")
     };
     let (ahead, read, behind) = (stamped("ahead"), wall(), stamped("behind"));
+    let read = read.expect("the clock stands behind 1970");
     assert!(
         (ahead..=behind + 1).contains(&read),
         "{ahead} {read} {behind}"

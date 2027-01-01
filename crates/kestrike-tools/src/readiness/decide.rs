@@ -8,11 +8,13 @@
 //!   very run, on the day that the inputs name. The receipt of the command line has to hold the same
 //!   bytes, and no rule reads it beyond that.
 //! - NO-DEFAULT: a null role, budget, age or last day refuses. The word fills none of them.
-//! - BOTH-OR-NEITHER: both texts stand in memory ahead of the first write, and a write that fails
-//!   takes away what this run made. An entry that stands is never replaced. A run that is killed
-//!   between the two writes leaves the rollback's file alone. That file starts no wave, and the
-//!   directory is the caller's to clear.
-//! - ONE-READING: the wall clock is read once, by the caller. The day of the inputs, the time of
+//! - BOTH-OR-NEITHER: both texts stand in memory ahead of the first write. Each file is put at its name
+//!   whole and synced ([`put`]), the rollback's first, in one directory that is opened once and held. A
+//!   start that cannot be put takes this run's rollback back. Once the start stands, or may stand,
+//!   nothing is removed. An entry that stands is never replaced. A run that is killed between the two
+//!   leaves the rollback's file alone, whole. That file starts no wave, and the directory is the
+//!   caller's to clear.
+//! - ONE-READING: the wall clock is read once, behind the judgment. The day of the inputs, the time of
 //!   issue and the ends are held to that reading.
 //!
 //! # What a made file does not show
@@ -26,15 +28,17 @@
 //!   commit is the word of whoever handed it over. The rollback's target is held to no commit: the
 //!   evidence for that release is that it ran.
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::ffi::OsStr;
+use std::fs::File;
 use std::path::Path;
+use std::str::FromStr;
 
-use super::release::{Release, number};
+use super::release::{Release, Schema};
 use super::{same_person, verdict};
 use crate::args::Values;
+use crate::gameday::unknown_outcome;
 use crate::hit_gate::{self, Form, Refusal};
-use crate::host_stop::{civil_from_days, posix_seconds};
+use crate::host_stop::{Links, RecordFiles, Unput, civil_from_days, posix_seconds, put};
 use crate::json::{Object, Value};
 use crate::plants::files::strerror;
 use crate::python::{hexdigest, str_of};
@@ -44,7 +48,7 @@ use crate::tools::build_record::{OWNER, owner_line};
 /// The seconds of one day.
 const DAY: u64 = 86_400;
 
-/// The names of the two files, in the order of their writes: a start decision never stands
+/// The names of the two files, in the order in which they are put: no run leaves a start decision
 /// without the rollback decision whose SHA-256 it states.
 pub const NAMES: [&str; 2] = ["rollback.txt", "start.txt"];
 
@@ -71,8 +75,14 @@ fn object<'a>(holder: &'a Object, key: &str) -> Result<&'a Object, Refusal> {
     }
 }
 
+/// The number that `text` spells in decimal digits, with no sign and no leading zero.
+fn number<T: FromStr + ToString>(text: &str) -> Option<T> {
+    let number: T = text.parse().ok()?;
+    (number.to_string() == text).then_some(number)
+}
+
 /// A check of an option's value: a number of the type `T` in its one spelling.
-pub fn spelled<T: std::str::FromStr + ToString>(text: &Text) -> Result<(), String> {
+pub fn spelled<T: FromStr + ToString>(text: &Text) -> Result<(), String> {
     let found = text.to_str().and_then(number::<T>);
     let words = "is no number in its one spelling, or is past the field's bound";
     found
@@ -90,8 +100,15 @@ pub fn named(text: &Text) -> Result<(), String> {
         .ok_or_else(|| format!("{} {words}", text.repr()))
 }
 
+/// A check of an option's value: a directory whose path one line of the print holds as it is.
+pub fn printable(text: &Text) -> Result<(), String> {
+    let held = (text.to_str()).is_some_and(|path| !path.is_empty() && !path.contains('\n'));
+    let words = "is empty, or holds a line feed or a byte that is no UTF-8 text";
+    held.then_some(())
+        .ok_or_else(|| format!("{} {words}", text.repr()))
+}
+
 /// What the command line asks for, with the files that it names read.
-#[derive(Clone, Debug)]
 pub struct Asked {
     pub zone: u16,
     pub color: u16,
@@ -110,15 +127,15 @@ pub struct Asked {
 }
 
 impl Asked {
-    /// Reads what `values` name, each file once. The reader of the command line has held each
-    /// number and name to its check.
+    /// Reads what `values` name, each file once, and the checkout at `root` for what the gate's sources
+    /// declare of a release. The reader of the command line has held each number and name to its check.
     ///
     /// # Errors
     ///
     /// The refusal of a command line that names a rollback release without its end, an end without
     /// its release, either beside `--no-way-back`, or none of the three; of a file that does not
-    /// read; and of a release's text that is not in its one form.
-    pub fn read(values: &Values) -> Result<Self, Refusal> {
+    /// read; of a release's text that is not in its one form; and of a build record that is no text.
+    pub fn read(values: &Values, root: &Path) -> Result<Self, Refusal> {
         let stated = |option: &str| values.get(option).and_then(|value| value.to_str());
         let required = |option: &str| stated(option).expect("the reader requires and checks it");
         let seconds = |text: &str| number(text).expect("the reader checks it");
@@ -141,7 +158,8 @@ impl Asked {
                 );
             }
         };
-        let release = |option, what| Release::read(&bytes(option, what)?, what);
+        let schema = Schema::read(root)?;
+        let release = |option, what| Release::read(&bytes(option, what)?, what, &schema);
         let rollback = match back {
             Some(until) => Some((
                 release("--rollback-release", "rollback release file")?,
@@ -149,14 +167,16 @@ impl Asked {
             )),
             None => None,
         };
-        let build = bytes("--build-record", "build record")?;
+        let Ok(build) = String::from_utf8(bytes("--build-record", "build record")?) else {
+            return refused("the build record is no UTF-8 text");
+        };
         Ok(Self {
             zone: number(required("--zone")).expect("the reader checks it"),
             color: number(required("--color")).expect("the reader checks it"),
             launch_agent: required("--launch-agent").to_owned(),
             change_author: required("--change-author").to_owned(),
             release: release("--release", "release file")?,
-            build: String::from_utf8_lossy(&build).into_owned(),
+            build,
             until: seconds(required("--until")),
             rollback,
             receipt: bytes("--receipt", "receipt")?,
@@ -193,13 +213,15 @@ fn closed(gates: &Object) -> Result<(), Refusal> {
     refused(text!(opening, Text::join("; ", &shown)))
 }
 
-/// Holds `asked` to what the receipt judges: the build of the target, the color and the ends.
+/// Holds `asked` to what the receipt judges, the build of the target, the color and the ends, and the
+/// release of the way back to an ID of its own: a gate that holds the start's release refuses another
+/// release under its ID.
 fn fits(asked: &Asked, receipt: &Object, now: u64) -> Result<(), Refusal> {
     let Asked { release, until, .. } = asked;
     let revision = member(receipt, "revision")?;
     let Some((built, owner)) = owner_line(&asked.build) else {
         return refused(text!(
-            "the build record names no revision with one line of the output ",
+            "the build record is not one whole record of a build with the output ",
             OWNER
         ));
     };
@@ -222,6 +244,12 @@ fn fits(asked: &Asked, receipt: &Object, now: u64) -> Result<(), Refusal> {
         ));
     }
     let way_back = asked.rollback.as_ref().map(|(release, _)| release);
+    if way_back.is_some_and(|back| back.id == release.id) {
+        return refused(format!(
+            "the release of the way back has the start's release ID, {}",
+            release.id
+        ));
+    }
     for ordered in [Some(release), way_back].into_iter().flatten() {
         if !ordered.colors.contains(&asked.color) {
             return refused(format!(
@@ -349,45 +377,105 @@ pub fn decided(
         .collect())
 }
 
-/// Writes each text of `decisions` to a new file of its name in `directory` and returns one line for
-/// each, `<SHA-256>  <path>`, the form that `sha256sum -c` reads (BOTH-OR-NEITHER).
+/// Opens the directory that `--output` names. Each file is put in the directory that is held here,
+/// whatever its name is turned to.
 ///
 /// # Errors
 ///
-/// A fault for a file that cannot be created, where an entry stands at its name among the causes, or
-/// that cannot be written or synced. The files that this call made are then removed, and the sentence
-/// names one that could not be.
-pub fn laid(directory: &Path, decisions: &[(&str, String)]) -> Result<String, Refusal> {
-    let shown = |path: &Path| Text::from_os(path.as_os_str()).repr();
-    let (mut made, mut lines) = (Vec::new(), String::new());
-    for (name, text) in decisions {
-        let path = directory.join(name);
-        let written = (|| -> io::Result<()> {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)?;
-            made.push(path.clone());
-            file.write_all(text.as_bytes())?;
-            file.sync_all()
-        })();
-        if let Err(error) = written {
-            let mut sentence = text!(shown(&path), " is not written: ", strerror(&error));
-            for path in &made {
-                if let Err(error) = fs::remove_file(path) {
-                    let why = strerror(&error);
-                    sentence.push_text(&text!("; ", shown(path), " is not removed: ", why));
-                }
+/// A fault for a path that opens as no directory.
+pub fn opened(files: &impl RecordFiles, path: &Path) -> Result<File, Refusal> {
+    files.open_directory(path, Links::Follow).map_err(|error| {
+        let shown = Text::from_os(path.as_os_str()).repr();
+        let why = strerror(&error);
+        Refusal::fault(text!("the directory ", shown, " cannot be opened: ", why))
+    })
+}
+
+/// Puts each text of `decisions` at its name in the open `directory`, syncs the directory and returns
+/// one line for each, `<SHA-256>  <path>`, the form that `sha256sum -c` reads (BOTH-OR-NEITHER).
+/// `path` is the directory's path, which [`printable`] holds.
+///
+/// # Errors
+///
+/// A fault, whose sentence says what stands:
+///
+/// - A file that cannot be put, another entry at its name among the causes. The file ahead of it is
+///   then removed, and the sentence names one that could not be.
+/// - A file whose link failed and that may stand all the same. Nothing is removed.
+/// - The directory's failed sync, behind both files. Nothing is removed.
+pub fn laid(
+    files: &impl RecordFiles,
+    directory: &File,
+    path: &Path,
+    decisions: &[(&str, String)],
+) -> Result<String, Refusal> {
+    let shown = |name: &str| Text::from_os(path.join(name).as_os_str()).repr();
+    let stand = |made: &[(&str, String)]| {
+        let stands = |(name, _): &(&str, String)| Text::from(format!("{} stands", shown(name)));
+        Text::join(" and ", &made.iter().map(stands).collect::<Vec<_>>())
+    };
+    let mut lines = String::new();
+    for (at, (name, text)) in decisions.iter().enumerate() {
+        let why = match put(files, directory, OsStr::new(name), text.as_bytes()) {
+            Ok(()) => {
+                let digest = hexdigest(text.as_bytes());
+                lines.push_str(&format!("{digest}  {}\n", path.join(name).display()));
+                continue;
             }
-            return Err(Refusal::fault(sentence));
+            Err(Unput::MayStand { link, look }) => {
+                let look = unknown_outcome(&look, "this run wrote");
+                let why = text!("its link failed (", strerror(&link), ") and ", look);
+                let mut sentence = text!(shown(name), " may stand: ", why);
+                if at > 0 {
+                    sentence.push_text(&text!("; ", stand(&decisions[..at])));
+                }
+                return Err(Refusal::fault(sentence));
+            }
+            Err(Unput::Taken) => "another entry stands at its name".to_owned(),
+            Err(Unput::Undrawn(error) | Unput::Unmade(error) | Unput::Unwritten(error)) => {
+                strerror(&error)
+            }
+        };
+        let mut sentence = text!(shown(name), " is not written: ", why);
+        for (name, _) in &decisions[..at] {
+            if let Err(error) = files.unlink(directory, OsStr::new(name)) {
+                let why = strerror(&error);
+                sentence.push_text(&text!("; ", shown(name), " is not removed: ", why));
+            }
         }
-        lines.push_str(&format!(
-            "{}  {}\n",
-            hexdigest(text.as_bytes()),
-            path.display()
-        ));
+        return Err(Refusal::fault(sentence));
     }
+    files.fsync_directory(directory).map_err(|error| {
+        let why = strerror(&error);
+        let stand = stand(decisions);
+        Refusal::fault(text!(stand, ", and their directory is not synced: ", why))
+    })?;
     Ok(lines)
+}
+
+/// Makes the decisions of `asked` at the one reading of `clock`, the wall clock in seconds since 1970
+/// or none ahead of that year, and puts them in `directory` as [`laid`] does. The caller has the
+/// judgment of `receipt` behind it.
+///
+/// # Errors
+///
+/// The refusal of a clock that stands ahead of 1970, and what [`decided`] and [`laid`] refuse.
+pub fn issued(
+    files: &impl RecordFiles,
+    (directory, path): (&File, &Path),
+    asked: &Asked,
+    (record, receipt, own): (&Object, &Object, &str),
+    clock: &dyn Fn() -> Option<u64>,
+) -> Result<String, Refusal> {
+    let Some(now) = clock() else {
+        return refused("the wall clock stands ahead of 1970");
+    };
+    laid(
+        files,
+        directory,
+        path,
+        &decided(asked, record, receipt, own, now)?,
+    )
 }
 
 #[cfg(test)]

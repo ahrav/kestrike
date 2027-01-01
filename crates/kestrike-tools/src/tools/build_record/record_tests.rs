@@ -1,12 +1,13 @@
 //! The order of the record's write: what stands in the record's directory at each of its two
-//! syncs, and what a failed sync of the directory leaves there.
+//! syncs, and what a failed sync of the directory leaves there. And the read of a whole record of
+//! the seven programs, the fixture that the writer's case and the inspector's cases read.
 
 use std::cell::RefCell;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::write;
+use super::{owner_line, write};
 use crate::host_stop::{Disk, Files};
 use crate::paths::tests::{Scratch, names_in};
 
@@ -87,4 +88,12 @@ fn write_syncs_the_first_name_ahead_of_the_link_and_the_directory_behind_the_rem
         assert_eq!(written.map_err(|error| error.raw_os_error()), returned);
         assert_eq!(standing(&scratch.0), alone("build-record"));
     }
+}
+
+#[test]
+fn a_whole_record_of_the_seven_programs_gives_its_revision_and_its_owner() {
+    let record = include_str!("../../../../kestrike/tests/support/build_record/record");
+    let revision = "4203e75750356301cee51d23affda72c71fe6414";
+    let owner = "3c11e1e66cd8a544d0bd38e4a7ff4735d11d7bfbca2b9ebb9f403b76198f49ca";
+    assert_eq!(owner_line(record), Some((revision, owner)));
 }

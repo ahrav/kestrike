@@ -54,7 +54,7 @@ impl FleetBounds {
     /// # Panics
     ///
     /// When `field` is none of the three lists.
-    fn fleet_bound(&self, field: &str) -> Result<u64, Refusal> {
+    pub(crate) fn fleet_bound(&self, field: &str) -> Result<u64, Refusal> {
         let (_, rel, name) = FLEET_BOUNDS
             .iter()
             .find(|(list, _, _)| *list == field)

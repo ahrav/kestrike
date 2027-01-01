@@ -39,8 +39,6 @@ mod record;
 #[cfg(target_os = "linux")]
 pub use command::{USAGE, answer, run};
 #[cfg(target_os = "linux")]
-pub(crate) use prints::rows;
-#[cfg(target_os = "linux")]
 pub(crate) use record::owner_line;
 
 /// The packages of a release with the programs each builds, a program by the name of its bin
