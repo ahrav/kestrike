@@ -2406,3 +2406,44 @@ fn seeded_gets_the_route_ends_ahead_of_their_admission_join_as_no_reply_at_the_r
         "the raise finds no GET in flight with no frame admitted"
     );
 }
+
+/// A tenure's windows read the one decision on its load's credit, and two commit rows of one tenure leave it none.
+/// D's load left objects 1 and 2 out and lost object 3, and a commit row of D that states three stands ahead of D's
+/// row of two, under the same cut or under another. No window holds either row, and D's windows fail as a loss,
+/// where the three members would stand against the first row's three. The last arm is a load that lost nothing: its
+/// commit row twice leaves it no credit either.
+#[test]
+fn a_second_row_of_a_commit_leaves_the_windows_of_its_tenure_no_credit() {
+    use crate::net::takeover_history_tests::hold_order;
+    use crate::oracle::CutId;
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    let d = Tenure { g: 3, a: 12 };
+    let ended = |event: &Event| matches!(event, Event::Loaded { tenure, .. } if *tenure == d);
+    type Made = fn() -> World;
+    let cases: [(&str, Made, CutId, u64); 3] = [
+        ("three first", hold_order::lost_beside_left_out, CUT, 3),
+        (
+            "another cut first",
+            hold_order::lost_beside_left_out,
+            CutId(CUT.0 + 1),
+            3,
+        ),
+        ("twice", hold_order::left_out_for_their_page, CUT, 2),
+    ];
+    for (what, made, cut, left_out) in cases {
+        let mut world = made();
+        let at = world.events.iter().position(ended).expect("D's commit row");
+        let tenure = d;
+        world.events.insert(
+            at,
+            Event::Loaded {
+                tenure,
+                cut,
+                left_out,
+            },
+        );
+        let judgment = judged(&world);
+        assert_eq!(judgment.retained, Some(lost), "{what}");
+        assert_eq!(judgment.partial, BTreeSet::from([d]), "{what}");
+    }
+}

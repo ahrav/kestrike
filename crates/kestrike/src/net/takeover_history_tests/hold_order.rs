@@ -794,6 +794,13 @@ fn each_tenure_that_stores_a_page_saturated_is_named_once_an_object() {
     assert_eq!(handed(&world), [(1, C), (2, C), (1, D), (2, D)]);
 }
 
+/// The history of [`PAST_THE_CAP`] as it ran: D's load left objects 1 and 2 out for their page and lost nothing.
+pub(super) fn left_out_for_their_page() -> World {
+    let (world, seen) = saturating(PAST_THE_CAP);
+    assert_eq!(seen.successor, (2, vec![3, 4]), "{seen:?}");
+    world
+}
+
 /// A device unit that holds no row and no payload of a world by hand.
 const OWN_UNIT: u32 = 30;
 
