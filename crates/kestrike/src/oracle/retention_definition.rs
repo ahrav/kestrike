@@ -270,11 +270,10 @@ fn unanswered(row: &Row) -> bool {
 }
 
 struct Judge<'r> {
+    rows: &'r [Row],
     started: Vec<Started>,
     units: Vec<Unit<'r>>,
     held: Vec<Held>,
-    /// The numbers of the held captures that damage excuses.
-    excused: Vec<usize>,
 }
 
 impl<'r> Judge<'r> {
@@ -323,10 +322,10 @@ impl<'r> Judge<'r> {
             }
         }
         let mut judge = Self {
+            rows,
             started,
             units: Vec::new(),
             held,
-            excused: Vec::new(),
         };
         judge.units = rows.iter().filter_map(|row| judge.unit(row, key)).collect();
         for by in 1..judge.started.len() {
@@ -342,9 +341,6 @@ impl<'r> Judge<'r> {
                 }));
             }
         }
-        judge.excused = (0..judge.held.len())
-            .filter(|&held| judge.is_excused(rows, held))
-            .collect();
         judge
     }
 
@@ -410,9 +406,10 @@ impl<'r> Judge<'r> {
         })
     }
 
-    /// Whether damage excuses the omission of a held capture: a damage row behind
-    /// it, at or below the activated tenure and ahead of that tenure's first answered
-    /// lookup, on a unit that the capture names or on the whole volume.
+    /// Whether damage excuses the omission of a held capture, where the activation is
+    /// held to the captures of `owed`: a damage row behind it, at or below the activated
+    /// tenure and ahead of that tenure's first answered lookup, on a unit that the
+    /// capture names or on the whole volume.
     ///
     /// The row units that a restore can have read are those of every capture of the
     /// entry in its cut ahead of the restoring tenure's activation. For each of them,
@@ -423,11 +420,13 @@ impl<'r> Judge<'r> {
     /// those row units. One unit whose captures all stay excused leaves a doubt, and a
     /// doubt retires nothing. No restore retires damage of a payload unit.
     ///
-    /// A restore undoes an end ahead of it, so the activation is held to each capture
-    /// ahead of the restore again. The restore has to name the activation's cut. One of
-    /// an earlier tenure counts only where it answered ahead of the activation, and one
-    /// of the activated tenure counts whenever it answered.
-    fn is_excused(&self, rows: &[Row], held: usize) -> bool {
+    /// A restore undoes an end ahead of it in the order, so the activation is held to
+    /// each capture ahead of the restore again. An end of a later tenure stands behind
+    /// the restore, also where the restore answered behind that end: the captures that
+    /// it took out answer for no unit. The restore has to name the activation's cut. One
+    /// of an earlier tenure counts only where it answered ahead of the activation, and
+    /// one of the activated tenure counts whenever it answered.
+    fn is_excused(&self, held: usize, owed: &[(usize, Option<usize>)]) -> bool {
         let Held {
             by,
             label,
@@ -435,6 +434,7 @@ impl<'r> Judge<'r> {
             at,
             ..
         } = self.held[held];
+        let rows = self.rows;
         let cut = self.started[by].cut;
         let instant = |row: &Row| row.responded.map_or(0, |at| at.0);
         let answered = |row: &&Row| {
@@ -456,23 +456,21 @@ impl<'r> Judge<'r> {
                 behind < instant(row) && row.damaged_unit.is_none_or(|damaged| damaged == unit)
             })
         };
-        // The captures that the activation is held to, by their units and places.
-        let captures: Vec<((u32, u32), u32)> = (self.held.iter())
-            .filter(|held| (held.by, held.label) == (by, label))
-            .filter_map(|held| held.units.zip(Some(held.at)))
-            .collect();
         let retires = |restore: &Row, unit: u32, damaged: u32| {
             let (start, _) = restore.interval();
             let activated = self.started[self.tag(restore)].at;
-            let read: Vec<u32> = (captures.iter())
-                .filter(|&&(_, at)| at < activated)
-                .map(|&((row_unit, _), _)| row_unit)
+            let read: Vec<u32> = (self.held.iter())
+                .filter(|held| (held.by, held.label) == (by, label) && held.at < activated)
+                .filter_map(|held| held.units.map(|(row_unit, _)| row_unit))
                 .collect();
             let leaves_one = |&read: &u32| {
-                captures.iter().any(|&((row_unit, payload_unit), at)| {
-                    row_unit == read
-                        && !struck(row_unit, at.max(start))
-                        && !struck(payload_unit, at)
+                (owed.iter().map(|&(number, _)| &self.held[number])).any(|other| {
+                    other.label == label
+                        && other.units.is_some_and(|(row_unit, payload_unit)| {
+                            row_unit == read
+                                && !struck(row_unit, other.at.max(start))
+                                && !struck(payload_unit, other.at)
+                        })
                 })
             };
             damaged < start && read.contains(&unit) && read.iter().all(leaves_one)
@@ -579,12 +577,13 @@ impl<'r> Judge<'r> {
     }
 
     fn end_tenure(&self, state: &mut State) {
-        for (number, place) in std::mem::take(&mut state.owed) {
+        let owed = std::mem::take(&mut state.owed);
+        for &(number, place) in &owed {
             let held = &self.held[number];
             let landing = place.map(|place| &state.landings[place]);
             if state.restored.contains(&held.label)
-                || self.excused.contains(&number)
                 || landing.is_some_and(|landing| state.is_covered(landing))
+                || self.is_excused(number, &owed)
             {
                 continue;
             }

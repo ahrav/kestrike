@@ -32,10 +32,11 @@
 //! On another operation a mark would stand in no row, so [`rows`] refuses it, and
 //! [`steps`] a mark that another one overwrites, as in `A1?!`, or one behind a closing
 //! token. Ahead of an operation but an activation, `0'` says that tenure 0 recorded it
-//! behind a later activation, as in `0'hA` and `0'1<A`. `(1x3?` opens an operation
-//! that `)1` closes, or the history's end. A hit, `hA` or `jA`, has the row of its
-//! release behind it, and no other operation has one. A and B are the labels of the
-//! judged key, C is one of the other key.
+//! behind a later activation, as in `0'hA`. A capture can be written so too, as in
+//! `0'1<A`, and the definition judges it by the order of the tenures: it stands ahead of
+//! everything that a later tenure did. `(1x3?` opens an operation that `)1` closes, or the
+//! history's end. A hit, `hA` or `jA`, has the row of its release behind it, and no other
+//! operation has one. A and B are the labels of the judged key, C is one of the other key.
 
 use super::action::ActionKind;
 use super::coverage::Cover;

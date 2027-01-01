@@ -240,14 +240,14 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 5_087,
+        histories: 5_138,
         wrong_passes: 1_269,
-        wrong_failures: 372,
+        wrong_failures: 381,
         other_rule: 312,
-        other_row: 161,
-        other_key_rule: 153,
+        other_row: 172,
+        other_key_rule: 155,
         orders_part: 0,
-        orders_differ: 104,
+        orders_differ: 108,
     };
     assert_eq!(counts, registered);
 }
@@ -585,6 +585,12 @@ const NAMED: &[Named] = &[
     // The restore undid the eviction, so the later activation is held to both captures.
     ("A1 0<A eA 0<A+ qA+ T<0 rA qA T<0", PASS, 0, PARTS),
     ("A1 0<A eA 0<A+ qA+ T<0 rA T<0", LOST, 2, OTHER),
+    // An earlier tenure's restore stands ahead of a later tenure's eviction, also where
+    // it answered behind that one. So the eviction ended the first two captures for good,
+    // and the restore may have read the row unit that the last capture does not name. The
+    // twin has one row unit, which the restore read behind the damage.
+    ("A1 0<A 0<A+ 1<A+ T<0 T<1 eA 0<A+ qA+ 1'rA T<0", PASS, 0, PARTS),
+    ("A1 0<A 1<A T<0 T<1 eA 0<A qA 1'rA T<0", LOST, 7, SAME),
     // One capture of a unit that nothing excuses is enough, wherever it stands.
     ("A1 0<A uA 0<A qA T<0 rA T<0", LOST, 4, SAME),
     ("A1 0<A uA T<0 0<A qA rA T<0", LOST, 5, SAME),
