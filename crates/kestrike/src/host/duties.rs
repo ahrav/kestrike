@@ -238,7 +238,7 @@ use crate::failover::flip::volume_state;
 use crate::failover::poll::{self, Holder, Verdict};
 use crate::failover::reconcile::{LISTING_HOLD_US, StandbyGate};
 use crate::failover::records::{
-    Host, Layout, NamedCheckpoint, ShardRecord, VolumeRecord, VolumeState,
+    Host, Layout, NamedCheckpoint, ShardRecord, StandbyWord, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{Enumeration, Gauge};
 use crate::failover::retire::{Target, Trigger};
@@ -634,6 +634,8 @@ pub struct Duties<'l, S, L, P: Platform> {
     roll_unpublished: bool,
     /// Boxed, so the turn of a running roll moves a pointer when it takes the roll out of the duties and returns it.
     rolling: Option<Box<roll::Roll>>,
+    /// The last answer on a standby whose stated limits a view compared, kept through the views that compare none.
+    standby_word: Option<StandbyWord>,
     composing: Option<Box<dyn roll::Composes>>,
     start_refused: Option<crate::storage::StartRefusal>,
     /// The words of the last refusal of the next start's configuration file, beside `StartRefusal::File`.
@@ -769,6 +771,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             delivered,
             roll_unpublished: false,
             rolling: None,
+            standby_word: None,
             composing: None,
             start_refused: None,
             start_words: None,
@@ -1462,6 +1465,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             }
             roll.seen = shard.as_ref().map(|read| (*read.value(), self.views));
         }
+        self.judge_standby(owner);
         match &shard {
             // A view that ends the turn preserves the record window even when its shard leg names the tenure.
             Some(read) if names => match read.naming(owner.tenure()).filter(|_| !ended) {

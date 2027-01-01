@@ -38,6 +38,7 @@ use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::task::Poll;
 
+use crate::failover::records::StandbyWord;
 use crate::index::Key;
 use crate::storage::CacheVersion;
 #[cfg(test)]
@@ -1010,6 +1011,8 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     /// Set once [`Owner::publish_fill`] returned a lease. Together with `PutReport::published`, this flag requires the coverage install to precede the owner's first published wire PUT or local fill.
     published_locally: bool,
     store_calls: Option<(u64, Option<crate::storage::store::CallTimes>)>,
+    /// What the duties' latest view changed of their word on the enrolled standby, until `serve` takes it for its line.
+    standby_word: Option<StandbyWord>,
     /// `held` stores at most [`INVALIDATIONS`] INVALIDATE pairs.
     held: HeldPairs,
     /// [`Owner::refuse_mutations`] sets this latch for the rest of the tenure. Each INVALIDATE then refuses `History`
@@ -2257,6 +2260,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             warm_read: None,
             published_locally: false,
             store_calls: None,
+            standby_word: None,
             held: HeldPairs::new(peers),
             mutations_refused: false,
             last_poll_us: None,
@@ -7634,6 +7638,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     pub fn store_calls(&self) -> Option<(u64, Option<crate::storage::store::CallTimes>)> {
         self.store_calls
+    }
+
+    pub(crate) fn note_standby_word(&mut self, word: StandbyWord) {
+        self.standby_word = Some(word);
+    }
+
+    pub(crate) fn take_standby_word(&mut self) -> Option<StandbyWord> {
+        self.standby_word.take()
     }
 
     pub(crate) fn replacing(&self) -> bool {

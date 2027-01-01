@@ -1,7 +1,7 @@
 use std::cell::Cell;
 
 use super::super::Open;
-use super::super::capture_tests::{GetRun, policy_every, published};
+use super::super::capture_tests::{GetRun, policy_every, published, replaced};
 use super::super::step_tests::{
     Held, STEP_US, fill, judged, settled_end, step_duties_on, tick_fills, warm_objects,
 };
@@ -10,22 +10,26 @@ use super::{
     Answer, Requested, Volume, at_open, own_alone, record_of, requested, transfer_request, warm,
 };
 use crate::failover::planned::ExitKind;
-use crate::failover::records::{Ancestry, NamedCheckpoint, ShardRecord, StatedLimits};
+use crate::failover::records::{
+    Ancestry, Host as HostId, NamedCheckpoint, ShardRecord, StatedLimits,
+};
 use crate::failover::report::{ExitStatus, RecoveryStatus, Resume};
-use crate::failover::takeover::tests::{c_host, rewrite_volume};
+use crate::failover::takeover::tests::{attach_b, b_host, c_host, designate, rewrite_volume};
 use crate::host::fallback::reach_tests::Host;
 use crate::host::fallback::tests::owner;
 use crate::host::fallback::{Fallback, fall_back};
 use crate::host::recover_tests::Identity;
-use crate::host::serve::loop_tests::{staged_over_on, staged_restart_as_on};
-use crate::host::serve::tests::{content, inline};
+use crate::host::serve::loop_tests::{staged_over_on, staged_restart_as_on, take_over};
+use crate::host::serve::tests::{content, inline, warm_volume_wide};
 use crate::host::{Exit, HostGate};
 use crate::net::Outcome as Fetched;
+use crate::storage::gate_fixture::Control;
 use crate::storage::owner_fixture::residents;
 use crate::storage::store_tests::{client, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::{
     CAPS, checkpoint_entries, object_key, placed, stated, storage, storage_changed, storage_of,
+    storage_sized,
 };
 use crate::storage::{
     CaptureEntry, ExtentLocator, LoadCause, LoadRefusal, MetadataOutcome, Quiesced, Readiness,
@@ -119,10 +123,11 @@ struct Placement {
     served: Vec<Get>,
 }
 
-/// The placement tenure: the owner's tenure of the warm volume on the 64-slot storage, whose duties publish on their
-/// own. Behind its first Publish it fills `keys` in order, each once the fill before it published, and reads the
-/// slot of each by a lookup. It then answers one GET of each object it holds and stops once the record certifies its
-/// suffix to the log's durable end with the log idle, so the next tenure's load restores every placed key.
+/// The placement tenure: the owner's tenure of a warm volume that holds `held`, on the 64-slot storage, whose duties
+/// publish on their own. Behind its first Publish it fills `keys` in order, each once the fill before it published,
+/// and reads the slot of each by a lookup. It then answers one GET of each object it holds and stops once the record
+/// certifies its suffix to the log's durable end with the log idle, so the next tenure's load restores every placed
+/// key.
 ///
 /// A FILL whose publish the storage refuses ends the tenure on that turn. The tenure's exit is then a fault that
 /// names the object and the refusal, unless an exit of the same turn takes precedence: the exit `serve` reads from
@@ -131,12 +136,11 @@ struct Placement {
 /// stage's round bound, whose panic `serve` contains: the tenure ends with a rerun for a turn that unwound, the
 /// function returns its readings, and the case fails at a premise of [`assert_placed`], which holds the tenure's
 /// end to a stop.
-fn placement_tenure(keys: &[u8]) -> Placement {
-    let mut held = warm_objects();
+fn placement_tenure((volume, mut held): (Volume, Held), keys: &[u8]) -> Placement {
     held.extend(keys.iter().map(|&n| (n, content(n, n))));
     let asked: Vec<u8> = held.keys().copied().collect();
     staged_over_on(
-        warm(),
+        volume,
         own_alone(),
         || storage(1),
         |mut stage| {
@@ -275,15 +279,19 @@ fn requested_stating(
     (left, before, asked_on)
 }
 
+/// The volume and the reservation table a requested tenure left.
+fn world(left: &Requested) -> (Volume, Control) {
+    (left.volume.clone(), left.registry.clone())
+}
+
 fn restarted(
     identity: Identity,
-    left: &Requested,
+    world: (Volume, Control),
     (make, wanted): (Make, Limits),
     held: &Held,
 ) -> Next {
     let asked: Vec<u8> = held.keys().copied().collect();
-    let volume = (left.volume.clone(), left.registry.clone());
-    staged_restart_as_on(identity, volume, make, |mut stage| {
+    staged_restart_as_on(identity, world, make, |mut stage| {
         let built = limits(stage.storage);
         assert_eq!(built, wanted, "premise: the restart's storage");
         let owner = stage.owner.as_ref().expect("a live owner");
@@ -308,6 +316,15 @@ fn restarted(
             ended: (served.exit, returned),
         }
     })
+}
+
+/// Whether `next` served to its stop over an empty cache: no object of `held` is installed, and each of their keys
+/// misses.
+fn cold(next: &Next, held: &Held) -> bool {
+    next.live == (Readiness::Live, MetadataOutcome::Open)
+        && (next.installed, next.residents) == (0, 0)
+        && answers(&next.served, held.keys().copied(), &Held::new())
+        && next.ended == (Exit::Stopped, Some(Quiesced::AllReturned))
 }
 
 fn holds(next: &Next, held: &Held) -> bool {
@@ -450,7 +467,7 @@ fn assert_resumed(left: &Requested, asked_on: &ShardRecord, held: &Held) {
         "the resumed tenure served {:?}",
         left.served_on
     );
-    let owner = restarted(Identity::owner(), left, (|| storage(1), OWNER), held);
+    let owner = restarted(Identity::owner(), world(left), (|| storage(1), OWNER), held);
     assert!(holds(&owner, held), "{owner:?}");
 }
 
@@ -458,7 +475,12 @@ fn assert_resumed(left: &Requested, asked_on: &ShardRecord, held: &Held) {
 fn assert_landed(left: &Requested, before: &ShardRecord, held: &Held) {
     assert!(transferred(left, before.attempts), "{:?}", left.record);
     drained(left, before.checkpoint, held);
-    let target = restarted(Identity::standby(), left, (|| storage(1), OWNER), held);
+    let target = restarted(
+        Identity::standby(),
+        world(left),
+        (|| storage(1), OWNER),
+        held,
+    );
     assert!(holds(&target, held), "{target:?}");
 }
 
@@ -470,13 +492,14 @@ fn a_handoff_to_a_target_of_one_pool_slot_fewer_resumes_ahead_of_the_withdrawal(
     };
     let make: Make = || storage_of(TARGET_SLOTS, [61, 61]);
     inline(|| {
-        let placement = placement_tenure(&last_window_keys(LAST_SLOT + 1 - FIRST_SLOT));
+        let keys = last_window_keys(LAST_SLOT + 1 - FIRST_SLOT);
+        let placement = placement_tenure((warm(), warm_objects()), &keys);
         assert_placed(&placement, LAST_SLOT);
         let held = &placement.held;
         let (left, _, asked_on) =
             requested_toward(placement.volume.clone(), (make, narrow), at_open, held);
         assert_resumed(&left, &asked_on, &placement.held);
-        let placement = placement_tenure(&last_window_keys(LAST_SLOT + 1 - FIRST_SLOT));
+        let placement = placement_tenure((warm(), warm_objects()), &keys);
         assert_placed(&placement, LAST_SLOT);
         let (volume, held) = (placement.volume.clone(), &placement.held);
         let (left, before, asked_on) =
@@ -587,20 +610,26 @@ fn a_handoff_to_a_target_whose_pair_states_no_limits_hands_the_shard_over() {
     });
 }
 
-fn refused_at_the_target(
-    left: &Requested,
+/// A start's refused load: its outcome, its cause and whether the fallback dropped the checkpoint.
+type Refused = (MetadataOutcome, Option<LoadCause>, bool);
+
+fn refused_at_the_target(left: &Requested, target: (Make, Limits)) -> Refused {
+    first_start(&world(left), target)
+        .expect("premise: the target's load refuses the owner's checkpoint")
+}
+
+/// The standby's first start over the storage `make` builds, with the fallback behind a refused load. `None` where
+/// the start came up.
+fn first_start(
+    ((store, media), registry): &(Volume, Control),
     (make, wanted): (Make, Limits),
-) -> (MetadataOutcome, Option<LoadCause>, bool) {
-    let (store, media) = &left.volume;
+) -> Option<Refused> {
     let first = make();
     assert_eq!(limits(&first), wanted, "premise: the target's storage");
     let mut status = RecoveryStatus::NO_ATTEMPT;
-    let host =
-        Host::over((store, &left.registry, media), &first).restarting_as(Identity::standby());
+    let host = Host::over((store, registry, media), &first).restarting_as(Identity::standby());
     host.run(|brought, _, _, given| {
-        let Err(unbrought) = brought else {
-            panic!("premise: the target's load refuses the owner's checkpoint");
-        };
+        let unbrought = brought.as_mut().err()?;
         let refused = {
             let owner = owner(unbrought);
             let cause = owner.recovery_report().warm.cause;
@@ -608,11 +637,11 @@ fn refused_at_the_target(
         };
         let gate = HostGate::qualified();
         let returned = fall_back(&gate, unbrought, &mut client(store), given, &mut status);
-        (
+        Some((
             refused.0,
             refused.1,
             matches!(returned, Fallback::Dropped(_)),
-        )
+        ))
     })
 }
 
@@ -648,11 +677,275 @@ fn a_handoff_to_a_target_whose_pair_states_no_limits_and_whose_reserve_is_larger
             (None, 0, Ancestry::default()),
             "the shard record behind the fallback"
         );
-        let target = restarted(Identity::standby(), &left, (make, raised), &held);
-        let cold = target.live == (Readiness::Live, MetadataOutcome::Open)
-            && (target.installed, target.residents) == (0, 0)
-            && answers(&target.served, held.keys().copied(), &Held::new())
-            && target.ended == (Exit::Stopped, Some(Quiesced::AllReturned));
-        assert!(cold, "{target:?}");
+        let target = restarted(Identity::standby(), world(&left), (make, raised), &held);
+        assert!(cold(&target, &held), "{target:?}");
+    });
+}
+
+/// What the owner's views read from one point of its tenure on.
+#[derive(Clone, Copy)]
+enum Reads {
+    /// The pair of this host states these limits.
+    States(HostId, Option<StatedLimits>),
+    /// The shard record names this standby.
+    Standby(Option<HostId>),
+    /// The volume record is unread, so the view is incomplete.
+    Unread,
+}
+
+/// The lines the owner's record holds behind a tenure of the warm volume in which no handoff is asked. Each of
+/// `reads` stands through two views ahead of the next one. C is the named standby, B is enrolled beside it, and
+/// both pairs state the owner's own limits where the tenure starts.
+fn said(reads: &[Reads]) -> Vec<String> {
+    let volume = warm();
+    attach_b(&volume.0);
+    rewrite_volume(&volume.0, |record| {
+        (record.pairs.iter_mut()).for_each(|pair| pair.limits = Some(stated(&storage(1))));
+    });
+    let said = staged_over_on(
+        volume,
+        own_alone(),
+        || storage(1),
+        |mut stage| {
+            let store = stage.store.clone();
+            let answering = super::Answering {
+                inner: store.clone(),
+                answer: std::rc::Rc::default(),
+            };
+            let deadline = super::super::roll_tests::deadline();
+            let mut duties =
+                step_duties_on(&stage, answering, None, STEP_US).requesting(super::key(), deadline);
+            let (submitted, adopted) = (Cell::new(0), Cell::new(0));
+            let (mut reads, mut until) = (reads.iter(), 0);
+            let (served, said) = stage.serve_until(
+                |_, _, stop| {
+                    if adopted.get() < until {
+                        return;
+                    }
+                    super::VOLUME_DOWN.set(false);
+                    match reads.next() {
+                        Some(Reads::States(host, limits)) => rewrite_volume(&store, |record| {
+                            let mut pairs = record.pairs.iter_mut();
+                            let pair = pairs.find(|pair| pair.host == *host);
+                            pair.expect("premise: an enrolled host").limits = *limits;
+                        }),
+                        Some(Reads::Standby(standby)) => designate(&store, *standby),
+                        Some(Reads::Unread) => super::VOLUME_DOWN.set(true),
+                        None => stop.store(true, std::sync::atomic::Ordering::Release),
+                    }
+                    until = submitted.get() + 2;
+                },
+                |owner, now| {
+                    let exit = duties.turn(owner, now);
+                    let seen = duties.rolling.as_ref().and_then(|roll| roll.seen);
+                    submitted.set(duties.views);
+                    adopted.set(seen.map_or(0, |(_, view)| view));
+                    exit
+                },
+            );
+            assert_eq!(served.exit, Exit::Stopped, "premise: the tenure's end");
+            said
+        },
+    );
+    said.lines().map(str::to_owned).collect()
+}
+
+/// The payload units that a smaller standby states: fewer than the owner's [`PAYLOAD_UNITS`].
+const FEWER_UNITS: u64 = 40;
+
+/// The owner's limits with `units` payload units in place of its own.
+fn of_units(units: u64) -> StatedLimits {
+    StatedLimits {
+        payload_units: units.try_into().expect("a count of units"),
+        ..stated(&storage(1))
+    }
+}
+
+/// The owner compares its enrolled standby's stated limits with its own in each complete view and writes one line in
+/// the view in which the answer changes. Each row reads the whole of what the record says of a standby.
+#[test]
+fn an_owner_whose_enrolled_standby_cannot_hold_its_set_says_so_while_both_live() {
+    let (b, c) = (b_host(), c_host());
+    let equal = of_units(PAYLOAD_UNITS);
+    let fewer_slots = StatedLimits {
+        slots: 63.try_into().expect("a count of slots"),
+        ..of_units(FEWER_UNITS)
+    };
+    let states = |host, limits| Reads::States(host, Some(limits));
+    let fewer = states(c, of_units(FEWER_UNITS));
+    let lacks = |host: HostId, limit: &str| {
+        let host = host.get();
+        format!("standby-lacks g 3 a 10 host {host} limit {limit}")
+    };
+    let units = |host| lacks(host, "payload_units states 40 wants 65");
+    let holds = |host: HostId| format!("standby-holds g 3 a 10 host {}", host.get());
+    let rows: [(&str, &[Reads], Vec<String>); 11] = [
+        (
+            "fewer payload units, in two views",
+            &[fewer],
+            vec![units(c)],
+        ),
+        ("the owner's limits", &[states(c, equal)], vec![]),
+        ("more payload units", &[states(c, of_units(70))], vec![]),
+        ("no stated limits", &[Reads::States(c, None)], vec![]),
+        (
+            "no standby beside a pair of fewer units",
+            &[Reads::Standby(None), fewer],
+            vec![],
+        ),
+        (
+            "an incomplete view behind the line",
+            &[fewer, Reads::Unread, fewer],
+            vec![units(c)],
+        ),
+        (
+            "a pair that states none behind the line",
+            &[fewer, Reads::States(c, None), fewer],
+            vec![units(c)],
+        ),
+        (
+            "enough units behind the line, and fewer again",
+            &[fewer, states(c, equal), fewer],
+            vec![units(c), holds(c), units(c)],
+        ),
+        (
+            "another limit ahead of the one that failed",
+            &[fewer, states(c, fewer_slots)],
+            vec![units(c), lacks(c, "slots states 63 wants 64")],
+        ),
+        (
+            "another standby of fewer units in its place",
+            &[
+                fewer,
+                states(b, of_units(FEWER_UNITS)),
+                Reads::Standby(Some(b)),
+            ],
+            vec![units(c), units(b)],
+        ),
+        (
+            "a standby of enough units in its place, and the first again",
+            &[fewer, Reads::Standby(Some(b)), Reads::Standby(Some(c))],
+            vec![units(c), units(c)],
+        ),
+    ];
+    let failed = inline(|| {
+        let judged = rows.iter().filter_map(|(row, reads, wanted)| {
+            let lines = said(reads);
+            let told: Vec<&str> = (lines.iter().map(String::as_str))
+                .filter(|line| line.starts_with("standby"))
+                .map(|line| line.rsplit_once(" at ").map_or(line, |(head, _)| head))
+                .collect();
+            (told != *wanted)
+                .then(|| format!("{row}: wants {wanted:?}, the record holds {lines:?}"))
+        });
+        judged.collect::<Vec<_>>()
+    });
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// One past the last payload unit that the checkpoint of `record` names.
+fn reach(volume: &Volume, record: &ShardRecord) -> u64 {
+    let named = (record.checkpoint).expect("premise: the record names a checkpoint");
+    let entries = checkpoint_entries(&storage(1), &volume.1, (shard(), named));
+    let ends = entries.iter().flat_map(|entry| {
+        (entry.extents.iter()).map(|&extent| {
+            let extent = ExtentLocator::from_bits(extent);
+            extent.start_unit() + u64::from(extent.len_units())
+        })
+    });
+    ends.max()
+        .expect("premise: a checkpoint of one extent or more")
+}
+
+fn smaller() -> Storage<TestPlatform> {
+    storage_sized(FEWER_UNITS as usize, |_| {})
+}
+
+/// The owner of `volume`, which holds `held`, serves it, publishes a checkpoint and ends with no handoff. C then takes
+/// the shard over and starts over the storage of `target`. Returns where the owner's checkpoint ends, how C's first
+/// start was refused, and the tenure that C serves from the start behind it.
+fn taken_over(
+    (volume, held): (Volume, &Held),
+    target: (Make, Limits),
+) -> (u64, Option<Refused>, Next) {
+    let placement = placement_tenure((volume, held.clone()), &[]);
+    assert_eq!(
+        (&placement.exit, placement.ran),
+        (&Exit::Stopped, OWNER),
+        "premise: the owner's tenure"
+    );
+    let reach = reach(&placement.volume, &placement.record);
+    let registry = crate::host::recover_tests::own_holds();
+    let (store, media) = &placement.volume;
+    take_over(&registry, media, store);
+    let world = (placement.volume, registry);
+    let refused = first_start(&world, target);
+    (
+        reach,
+        refused,
+        restarted(Identity::standby(), world, target, held),
+    )
+}
+
+/// A takeover compares no limits, so a standby of fewer payload units than the owner takes the shard. Where the
+/// owner's checkpoint names a unit past the end of its storage, its load is refused, the fallback drops the checkpoint
+/// and it serves an empty cache. Where the checkpoint ends below, it serves every object, as a standby of the owner's
+/// units does over the fuller volume.
+#[test]
+fn a_takeover_by_a_standby_of_fewer_payload_units_starts_cold_where_the_checkpoint_passes_its_end()
+{
+    let fewer = Limits {
+        payload_units: FEWER_UNITS,
+        ..OWNER
+    };
+    let past: Held = (1..=48).map(|n| (n, replaced(n))).collect();
+    let below = warm_objects();
+    let dropped = (
+        MetadataOutcome::Unloadable(LoadRefusal::Bounds),
+        Some(LoadCause::Limit),
+        true,
+    );
+    type Arm<'h> = (
+        &'h str,
+        (fn() -> Volume, &'h Held),
+        (Make, Limits),
+        (u64, Option<Refused>),
+    );
+    let arms: [Arm<'_>; 3] = [
+        (
+            "filled past unit 40, a standby of 40 units",
+            (warm_volume_wide, &past),
+            (smaller, fewer),
+            (49, Some(dropped)),
+        ),
+        (
+            "filled past unit 40, a standby of 65 units",
+            (warm_volume_wide, &past),
+            (|| storage(1), OWNER),
+            (49, None),
+        ),
+        (
+            "filled below unit 40, a standby of 40 units",
+            (warm, &below),
+            (smaller, fewer),
+            (4, None),
+        ),
+    ];
+    inline(|| {
+        for (arm, (volume, held), target, wanted) in arms {
+            let (reach, refused, next) = taken_over((volume(), held), target);
+            let served = match refused {
+                Some(_) => cold(&next, held),
+                None => holds(&next, held),
+            };
+            println!(
+                "{arm}: the checkpoint ends at unit {reach}, the first start is refused {refused:?}, and C serves \
+                 {} of {} objects",
+                next.installed,
+                held.len()
+            );
+            assert_eq!((reach, refused), wanted, "{arm}");
+            assert!(served, "{arm}: {next:?}");
+        }
     });
 }

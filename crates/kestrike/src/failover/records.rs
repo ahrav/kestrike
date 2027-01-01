@@ -614,6 +614,83 @@ impl StatedLimits {
             && self.encoding == owner.encoding
             && self.admitted
     }
+
+    /// The first limit by which these fail [`StatedLimits::holds`] against `owner`, in the order in which the record
+    /// stores them, and `None` where they pass. In limits that pass, each one in turn takes the standby's value and
+    /// keeps it, and `holds` is asked, so the comparison stands there alone.
+    pub fn lacks(&self, owner: &Self) -> Option<Lack> {
+        let Self {
+            slots,
+            payload_units,
+            reserve_units,
+            chunk_len,
+            encoding,
+            largest_units,
+            admitted,
+        } = *self;
+        let count = |limit, states: u64, wants: u64| Some(Lack::Count(limit, states, wants));
+        let mut asked = Self {
+            admitted: true,
+            ..*owner
+        };
+        asked.slots = slots;
+        if !asked.holds(owner) {
+            return count("slots", slots.get(), owner.slots.get());
+        }
+        asked.payload_units = payload_units;
+        if !asked.holds(owner) {
+            let wants = owner.payload_units.get();
+            return count("payload_units", payload_units.get(), wants);
+        }
+        asked.reserve_units = reserve_units;
+        if !asked.holds(owner) {
+            let wants = owner.reserve_units.get();
+            return count("reserve_units", reserve_units.get(), wants);
+        }
+        asked.chunk_len = chunk_len;
+        if !asked.holds(owner) {
+            let wants = owner.chunk_len.get().into();
+            return count("chunk_len", chunk_len.get().into(), wants);
+        }
+        asked.encoding = encoding;
+        if !asked.holds(owner) {
+            return Some(Lack::Encoding(encoding, owner.encoding));
+        }
+        asked.largest_units = largest_units;
+        if !asked.holds(owner) {
+            let wants = owner.largest_units.get().into();
+            return count("largest_units", largest_units.get().into(), wants);
+        }
+        asked.admitted = admitted;
+        (!asked.holds(owner)).then_some(Lack::Unadmitted)
+    }
+}
+
+/// A limit by which a standby's statement cannot hold an owner's set, with the value the standby states and then the
+/// value the owner's storage asks. Its words are `<limit> states <value> wants <value>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lack {
+    /// A limit that is a count, by the name of its field.
+    Count(&'static str, u64, u64),
+    Encoding(BlockWrite, BlockWrite),
+    /// The standby states that its own start refused its plan.
+    Unadmitted,
+}
+
+/// What an owner finds of its enrolled standby: the host, and the limit by which it cannot hold the owner's set.
+pub(crate) type StandbyWord = (Host, Option<Lack>);
+
+impl std::fmt::Display for Lack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Self::Count(limit, states, wants) => write!(f, "{limit} states {states} wants {wants}"),
+            Self::Encoding(states, wants) => {
+                let (states, wants) = (states.word(), wants.word());
+                write!(f, "encoding states {states} wants {wants}")
+            }
+            Self::Unadmitted => f.write_str("admitted states false wants true"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5266,6 +5343,80 @@ mod tests {
         }
         out.extend(&v4[VOLUME_FIXED + PAIR * pairs..]);
         out
+    }
+
+    /// Each limit of a statement fails by itself under its own name with both values, and where two fail the one that
+    /// the record stores first is named. A statement that passes names none, and the two readings agree on it.
+    #[test]
+    fn a_statement_that_cannot_hold_an_owner_s_set_names_the_first_limit_that_fails() {
+        let (units, length) = (NonZeroU64::new, NonZeroU32::new);
+        let owner = StatedLimits {
+            reserve_units: units(2).unwrap(),
+            admitted: false,
+            ..stated()
+        };
+        let alike = StatedLimits {
+            admitted: true,
+            ..owner
+        };
+        let changed = |change: &dyn Fn(&mut StatedLimits)| {
+            let mut limits = alike;
+            change(&mut limits);
+            limits
+        };
+        let rows = [
+            (alike, None),
+            (changed(&|of| of.payload_units = units(4097).unwrap()), None),
+            (changed(&|of| of.largest_units = length(18).unwrap()), None),
+            (changed(&|of| of.reserve_units = units(1).unwrap()), None),
+            (
+                changed(&|of| of.slots = units(65).unwrap()),
+                Some("slots states 65 wants 64"),
+            ),
+            (
+                changed(&|of| of.payload_units = units(4095).unwrap()),
+                Some("payload_units states 4095 wants 4096"),
+            ),
+            (
+                changed(&|of| of.largest_units = length(16).unwrap()),
+                Some("largest_units states 16 wants 17"),
+            ),
+            (
+                changed(&|of| of.reserve_units = units(3).unwrap()),
+                Some("reserve_units states 3 wants 2"),
+            ),
+            (
+                changed(&|of| of.chunk_len = length(32768).unwrap()),
+                Some("chunk_len states 32768 wants 65536"),
+            ),
+            (
+                changed(&|of| of.encoding = BlockWrite::Atomic),
+                Some("encoding states atomic wants sealed"),
+            ),
+            (
+                changed(&|of| of.admitted = false),
+                Some("admitted states false wants true"),
+            ),
+            (
+                changed(&|of| {
+                    of.largest_units = length(16).unwrap();
+                    of.reserve_units = units(3).unwrap();
+                }),
+                Some("reserve_units states 3 wants 2"),
+            ),
+            (
+                changed(&|of| {
+                    of.admitted = false;
+                    of.largest_units = length(16).unwrap();
+                }),
+                Some("largest_units states 16 wants 17"),
+            ),
+        ];
+        for (limits, wanted) in rows {
+            let lack = limits.lacks(&owner).map(|lack| lack.to_string());
+            assert_eq!(lack.as_deref(), wanted, "{limits:?}");
+            assert_eq!(limits.holds(&owner), wanted.is_none(), "{limits:?}");
+        }
     }
 
     #[test]

@@ -102,7 +102,7 @@ use super::renewal::Renewal;
 use super::time_namespace;
 use crate::entropy::{EntropyError, nonce_from, os_entropy};
 use crate::failover::poll::Holder;
-use crate::failover::records::{Label, LabelState, ShardRecord, VolumeRecord};
+use crate::failover::records::{Label, LabelState, ShardRecord, StandbyWord, VolumeRecord};
 use crate::failover::report::{Ended, Phase, RecoveryStatus, Withdrawal};
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, State};
@@ -1271,6 +1271,9 @@ pub enum Served<'s, 'a, 'm, P: Platform, D: Disk, T> {
 /// error is neither retried nor reported, and a sink that takes a part of the line is offered the rest no second
 /// time, so the sink may hold a partial line; a tenure that ends before its first safe hit writes no line.
 ///
+/// A turn whose view changed what the owner finds of its enrolled standby adds one line that says so, in one `write`
+/// call under the same rules. A turn that ends the tenure writes none.
+///
 /// After the last serving turn and before teardown, `serve` makes one attempt to write the tenure's
 /// [`refusal_line`] to `record` if any refusal count is nonzero, in one `write` call.
 pub fn serve<'s, 'a, 'm, P, D, T>(
@@ -1305,6 +1308,9 @@ where
                     fills_open(&owner, at, &mut *record);
                 }
                 held = holds;
+            }
+            if let Some(word) = owner.take_standby_word() {
+                standby_line(&owner, word, at, &mut *record);
             }
         }
     });
@@ -1439,6 +1445,24 @@ fn fills_open<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     let (generation, epoch) = owner.authority_report().tenure;
     let (g, a) = (generation.get(), epoch.get());
     let line = format!("fills-open g {g} a {a} at {at}\n");
+    let _ = record.write(line.as_bytes());
+}
+
+/// Writes what the turn's view changed of the owner's word on its enrolled standby: `standby-lacks` names the first
+/// limit by which the standby cannot hold the owner's set, and `standby-holds` ends that state for the same host.
+#[cold]
+fn standby_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &Owner<'_, 'a, '_, P, D, T>,
+    (host, lack): StandbyWord,
+    at: u64,
+    record: &mut dyn std::io::Write,
+) {
+    let (generation, epoch) = owner.authority_report().tenure;
+    let (g, a, host) = (generation.get(), epoch.get(), host.get());
+    let line = match lack {
+        Some(lack) => format!("standby-lacks g {g} a {a} host {host} limit {lack} at {at}\n"),
+        None => format!("standby-holds g {g} a {a} host {host} at {at}\n"),
+    };
     let _ = record.write(line.as_bytes());
 }
 

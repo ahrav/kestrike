@@ -29,7 +29,6 @@ use kestrike::failover::retire::Target;
 use kestrike::failover::rollout::Family;
 use kestrike::failover::standbys::{Census, Entry, Zone};
 use kestrike::net::ownership::Shard;
-use kestrike::storage::device::BlockWrite;
 use kestrike::storage::store::dynamo::text;
 use kestrike::storage::store::{ITEM_LIMIT, Key};
 use kestrike::version::{self, Access, Format};
@@ -361,10 +360,7 @@ fn pair_line(recorded: &RecordedPair) -> String {
             largest_units,
             admitted,
         } = limits;
-        let encoding = match encoding {
-            BlockWrite::Atomic => "atomic",
-            BlockWrite::Sealed => "sealed",
-        };
+        let encoding = encoding.word();
         format!(
             " limits slots {slots} payload_units {payload_units} reserve_units {reserve_units} chunk_len \
              {chunk_len} encoding {encoding} largest_units {largest_units} admitted {admitted}"

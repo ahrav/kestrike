@@ -410,6 +410,26 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
         })
     }
 
+    /// Holds the limits that the latest complete view read of the standby to the owner's own, and leaves the owner a
+    /// word for its record where the answer changed: the standby cannot hold the owner's set, by another limit or
+    /// another value than the last one named, or a standby so named can. A view that read no stated limits, or not
+    /// both records, compares nothing new and keeps the last answer. The word decides nothing.
+    pub(super) fn judge_standby<'a, D: Disk, T: Datagrams<'a>>(
+        &mut self,
+        owner: &mut Owner<'_, 'a, '_, P, D, T>,
+    ) {
+        let stated = self.rolling.as_ref().and_then(|roll| roll.stated);
+        let Some(((host, stated), own)) = stated.zip(own_limits(owner)) else {
+            return;
+        };
+        let word = (host, stated.lacks(&own));
+        let last = self.standby_word.replace(word);
+        let named = last.is_some_and(|(last, lack)| last == host && lack.is_some());
+        if last != Some(word) && (word.1.is_some() || named) {
+            owner.note_standby_word(word);
+        }
+    }
+
     pub(super) fn kept_place_roll<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &Owner<'_, 'a, '_, P, D, T>,
