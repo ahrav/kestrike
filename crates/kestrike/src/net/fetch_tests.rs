@@ -3823,9 +3823,10 @@ fn a_kept_core_hands_out_nothing_from_a_successor() {
     );
 }
 
-/// `destined` refuses a successor on the kept core's own board, for a header that names the successor's live GET and for one whose wire ID the successor routes to no request. The two namespaces share one board, so a check of the board's address alone passes this pair, and the attachment's number is what tells them apart. Each header carries the session's epoch, the GET's key and a wire ID of the GET's wire slot. The premises run ahead of the rows and raise nothing: the successor's own core names fragment 0 of its GET for the first header and no destination for the second, which its namespace routes nowhere. Each row then holds the pairing's panic to the kept core's own call: a `destined` with no check, or with a check of the board alone, returns from both, one whose check stands behind its route lookup returns from the second, and a panic of the successor's own calls fails the case where it is raised.
+/// `destined` refuses a successor on the kept core's own board, for a header that names the successor's live GET and for one whose wire ID the successor routes to no request. The two namespaces share one board, so a check of the board's address alone passes this pair, and the attachment's number is what tells them apart. Each header is one a caller can hand over: decoded from a DATA datagram of one whole fragment, encoded under the session's epoch. The premises run ahead of the rows and raise nothing: the successor's own core names fragment 0 of its GET for the first header and no destination for the second, which its namespace routes nowhere. Each row then holds the pairing's panic to the kept core's own call: a `destined` with no check, or with a check of the board alone, returns from both, one whose check stands behind its route lookup returns from the second, and a panic of the successor's own calls fails the case where it is raised.
 #[test]
 fn a_kept_core_names_no_destination_in_a_successor() {
+    let crc = Crc32c::detect();
     let releases = Releases::new(2, &mut EngineBudget::new(1 << 20)).unwrap();
     let Fetcher { core, requests } = client(&releases, 2, 2, 4);
     drop(requests);
@@ -3839,15 +3840,17 @@ fn a_kept_core_names_no_destination_in_a_successor() {
         true
     });
     let hit = hit_for(&ask.expect("the GET").header, 4 * 8192);
-    let named = Header {
-        epoch: SESSION.epoch,
-        ..hit
-    };
+    let (named, _) = admitted_data(crc, SESSION, hit, &[0; 8192]);
     // The wire ID of the GET with its generation's lowest bit turned: the same wire slot, and no request of the successor's.
-    let unrouted = Header {
-        request: hit.request ^ 1,
-        ..named
-    };
+    let (unrouted, _) = admitted_data(
+        crc,
+        SESSION,
+        Header {
+            request: hit.request ^ 1,
+            ..hit
+        },
+        &[0; 8192],
+    );
     assert_eq!(
         (
             successor
