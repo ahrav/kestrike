@@ -2057,8 +2057,11 @@
     every read of the start rule passed: a reload that finds the file in the build's other format syncs that
     file and its directory ahead of the new file, so the line does not show whether the new file found no room
     or that sync failed, and freed space does not show which marks reached the disk. That start waits for a
-    ruling in `{evidence_store}`, as the `Log` branch above waits behind that error, and its escalation holds
-    the lines of `journalctl -k -n 100` as well. Behind the name of a status file, then start, by the start rule
+    ruling in `{evidence_store}`, as in the `Log` branch above. For the escalation read `journalctl -k -n 100`:
+    it shows at most the last 100 kernel entries of this boot. Use only lines you can match to the failure's
+    boot, time and device. If the read fails, is inaccessible or empty, or gives no matching lines, report
+    kernel evidence unavailable for this incident and say why. Send the escalation and wait for the ruling
+    either way. Behind the name of a status file, then start, by the start rule
     above. A start that ends with the same
     words found the file system still full, and the Deviation holds it. Where nothing outside `{state_dir}`
     can be freed, issue no start. In either case escalate to `{escalation_owner}` with the line and both
