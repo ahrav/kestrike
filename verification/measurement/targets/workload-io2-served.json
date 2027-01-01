@@ -27,7 +27,7 @@
   },
   {
    "path": "crates/kestrike-tools/src/hit_gate/mod.rs",
-   "sha256": "24e1854506b32fae9bd649f290cadf8e261acc7f5300338492895fb21f3effe7"
+   "sha256": "7a38d055fa185d782ab20bae7feaa26670f7befea48d2a3646e6b7b196c8f82a"
   },
   {
    "path": "crates/kestrike-tools/src/hit_gate/parse.rs",
@@ -235,7 +235,7 @@
   },
   {
    "path": "crates/kestrike-tools/src/verify_receipts/mod.rs",
-   "sha256": "1c58e73aab3ad40939bad29caf4bc05a819610f320a3bf1ef2c47dd986196bd3"
+   "sha256": "f03c10541dc4f591ad76c3e891adf3643377e03b5a5b797954e03aabbcafb181"
   },
   {
    "path": "crates/kestrike-tools/src/verify_receipts/register.rs",
