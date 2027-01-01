@@ -1009,17 +1009,49 @@ fn a_file_is_opened_beneath_the_held_prefix_and_no_link_is_followed_behind_its_r
     );
 }
 
-/// The variable under which the case below runs in a child of its own.
-const CREATION_ALONE: &str = "SPDK_SYS_CREATION_ALONE";
+/// The variable that names the file in which the library [`ASKED`] writes.
+const ASKED_FILE: &str = "SPDK_SYS_ASKED_FILE";
 
-/// A library for `LD_PRELOAD` whose `fchmod` sets no mode and answers that it did, so a file that
-/// a process under it makes keeps the mode of its creation.
-const KEPT_MODE: &str = r#"
+/// A library for `LD_PRELOAD` whose `open64` hands each call on to the C library. Ahead of one
+/// that creates a file exclusively, it adds a line to the file that [`ASKED_FILE`] names: the mode
+/// that the call asks for, in octal, a space and the path. The standard library creates a file
+/// through `open64` on glibc.
+const ASKED: &str = r#"
+use std::ffi::{CStr, c_char, c_int, c_void};
+use std::io::Write;
+unsafe extern "C" {
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+}
+fn asked(path: *const c_char, mode: u32) {
+    let file = std::env::var_os("SPDK_SYS_ASKED_FILE").unwrap();
+    let path = unsafe { CStr::from_ptr(path) }.to_bytes();
+    let line = [format!("{mode:o} ").as_bytes(), path, b"\n"].concat();
+    let mut file = std::fs::File::options().append(true).open(file).unwrap();
+    file.write_all(&line).unwrap();
+}
 #[unsafe(no_mangle)]
-pub extern "C" fn fchmod(_file: i32, _mode: u32) -> i32 {
-    0
+pub unsafe extern "C" fn open64(path: *const c_char, flags: c_int, mode: u32) -> c_int {
+    const CREATED_EXCLUSIVELY: c_int = 0o300;
+    if flags & CREATED_EXCLUSIVELY == CREATED_EXCLUSIVELY {
+        asked(path, mode);
+    }
+    let next = unsafe { dlsym(-1isize as *mut c_void, c"open64".as_ptr()) };
+    let next: unsafe extern "C" fn(*const c_char, c_int, u32) -> c_int =
+        unsafe { std::mem::transmute(next) };
+    unsafe { next(path, flags, mode) }
 }
 "#;
+
+/// The modes that the lines of `file`, which the library [`ASKED`] wrote, hold for `path`, each in
+/// the order of the calls.
+fn asked_for(file: &Path, path: &Path) -> Vec<u32> {
+    let lines = std::fs::read_to_string(file).unwrap();
+    let lines = lines.lines().map(|line| line.split_once(' ').unwrap());
+    lines
+        .filter(|(_, asked)| Path::new(asked) == path)
+        .map(|(mode, _)| u32::from_str_radix(mode, 8).unwrap())
+        .collect()
+}
 
 /// The build makes each copy of an archive exclusively and under the archive's permission bits
 /// with the owner's read bit and with no write bit for its group or others. A file created like
@@ -1028,14 +1060,15 @@ pub extern "C" fn fchmod(_file: i32, _mode: u32) -> i32 {
 /// through no bit of its own, 0440. A second file at a name that stands is refused as one that
 /// already exists, and the standing file keeps its bytes.
 ///
-/// The same rows then hold in a child under a umask of 0 and the library [`KEPT_MODE`], where a
-/// file keeps the mode that its creation asked for: a copy created wider, which a later change
-/// narrows, fails there. In each process a file made with mode 0666 and then set to 0600 shows
-/// which of the two modes the rows read.
+/// The same rows then hold in a child under the library [`ASKED`], where neither creation at a
+/// copy's name asks for a bit that the copy does not keep: a copy created wider fails there,
+/// whatever narrows it later. A file made with mode 0666 and then set to 0600 shows that the mode
+/// which the library writes down is the one of the creation. The child's umask is 077, under which
+/// the bits of 0644 stand only where they are set behind the creation.
 #[test]
 fn a_copy_is_created_once_under_its_archive_s_bits_and_its_owner_s_read_bit() {
     use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
-    let creation_alone = std::env::var_os(CREATION_ALONE).is_some();
+    let asked = std::env::var_os(ASKED_FILE).map(PathBuf::from);
     let tree = Tree::new("created-copy");
     let (wide, like) = (tree.0.join("wide"), tree.0.join("like"));
     let mut options = std::fs::File::options();
@@ -1044,8 +1077,10 @@ fn a_copy_is_created_once_under_its_archive_s_bits_and_its_owner_s_read_bit() {
         .unwrap()
         .set_permissions(std::fs::Permissions::from_mode(0o600));
     narrowed.unwrap();
-    let shown = if creation_alone { 0o666 } else { 0o600 };
-    assert_eq!(mode_of(&wide), shown, "creation alone: {creation_alone}");
+    assert_eq!(mode_of(&wide), 0o600);
+    if let Some(asked) = &asked {
+        assert_eq!(asked_for(asked, &wide), [0o666]);
+    }
     std::fs::write(&like, "").unwrap();
     for (bits, given) in [
         (0o600, 0o600),
@@ -1064,19 +1099,26 @@ fn a_copy_is_created_once_under_its_archive_s_bits_and_its_owner_s_read_bit() {
         let again = created(&copy, &archive).map_err(|error| error.kind());
         assert_eq!(again.err(), Some(std::io::ErrorKind::AlreadyExists));
         assert_eq!(std::fs::read(&copy).unwrap(), b"copied");
+        if let Some(asked) = &asked {
+            let asked = asked_for(asked, &copy);
+            let wider: Vec<u32> = asked.iter().map(|mode| mode & !given).collect();
+            assert_eq!(wider, [0, 0], "bits asked for beside {given:o}");
+        }
     }
-    if creation_alone {
+    if asked.is_some() {
         return;
     }
-    crate::generators_tests::built(&tree.0, "cdylib", "kept_mode", KEPT_MODE);
+    crate::generators_tests::built(&tree.0, "cdylib", "asked", ASKED);
+    let asked = tree.0.join("asked-modes");
+    std::fs::write(&asked, "").unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap());
     child
         .current_dir(&tree.0)
         .arg("--exact")
         .arg("select_tests::a_copy_is_created_once_under_its_archive_s_bits_and_its_owner_s_read_bit")
-        .env(CREATION_ALONE, "1")
-        .env("LD_PRELOAD", "./libkept_mode.so");
-    let ran = under_umask(&mut child, 0).output().unwrap();
+        .env(ASKED_FILE, &asked)
+        .env("LD_PRELOAD", "./libasked.so");
+    let ran = under_umask(&mut child, 0o077).output().unwrap();
     let said = [ran.stdout, ran.stderr].map(|text| String::from_utf8(text).unwrap());
     let said = said.join("\n");
     assert!(ran.status.success() && said.contains("1 passed"), "{said}");
