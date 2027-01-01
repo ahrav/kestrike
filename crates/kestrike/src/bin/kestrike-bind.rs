@@ -346,7 +346,7 @@ fn choose_one(given: &Given) -> Option<Slip> {
     Slip::joined(parts)
 }
 
-const FRESH: &str = "name a --state-dir that root alone owns and can write, and of mode 0700 where it exists, which the tool creates with mode 0700 where it is absent; for a volume that an owner attaches, name one outside /run and /var/run, as kestrike-bind --help states";
+const FRESH: &str = "name a --state-dir that root alone owns and can write, and of mode 0700 where it exists, which the tool creates with mode 0700 where it is absent; for a volume that an owner attaches, name one outside /run and /var/run on a file system that a reboot keeps, which no tmpfs is, as kestrike-bind --help states";
 
 const HELD: &str = "give --state-dir the directory that holds this binding's record, where that is another one; where it is this one, escalate with this output to the owner of the host's bindings, and change no entry on the way to it";
 
@@ -879,7 +879,8 @@ fn held_elsewhere(device: &str, restored: &str, arguments: &Arguments) -> String
          other owner's state directory, once its owner confirms the binding and its dataplane \
          has stopped, and with the record unchanged and every other bind, release and client \
          start kept off that directory from the confirmation until the release takes its lock, \
-         returns {restored}; where the confirmation or that hold cannot be kept, release nothing \
+         returns every device that its record names, {restored} among them; where the owner keeps \
+         one of them, or the confirmation or that hold cannot be kept, release nothing \
          and escalate with this output to the owner of the host's bindings{others}"
     )
 }
@@ -2295,7 +2296,7 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
              or unload a VFIO module the manifest approves on no line"
         ),
         None => format!(
-            "where a mount covers /sys/module or the mount table cannot be read or fails its \
+            "where a mount covers /sys/module or a directory in it, or the mount table cannot be read or fails its \
              check, run the release in the host's own mount namespace; where the record's \
              wc.modules line names no \
              vfio_pci, change no module and escalate with this output to the owner of the host's \
@@ -4151,8 +4152,8 @@ mod tests {
         };
         let fresh = "name a --state-dir that root alone owns and can write, and of mode 0700 where \
                      it exists, which the tool creates with mode 0700 where it is absent; for a \
-                     volume that an owner attaches, name one outside /run and /var/run, as \
-                     kestrike-bind --help states";
+                     volume that an owner attaches, name one outside /run and /var/run on a file \
+                     system that a reboot keeps, which no tmpfs is, as kestrike-bind --help states";
         let cases: [(PathFault, &[&str], &[&str]); 5] = [
             (
                 PathFault::Owner(1000),
@@ -4364,7 +4365,7 @@ mod tests {
                 bound.remedy.contains(
                     "and of mode 0700 where it exists, which the tool creates with mode 0700 \
                      where it is absent; for a volume that an owner attaches, name one outside \
-                     /run and /var/run"
+                     /run and /var/run on a file system that a reboot keeps"
                 ),
                 "{fault:?}: {bound:?}"
             );
@@ -5304,7 +5305,7 @@ mod tests {
                 "is not loaded",
             ],
             &[
-                "where a mount covers /sys/module or the mount table cannot be read or fails its check, run the release in the host's own mount namespace",
+                "where a mount covers /sys/module or a directory in it, or the mount table cannot be read or fails its check, run the release in the host's own mount namespace",
                 "where the record's wc.modules line names no vfio_pci, change no module and escalate with this output to the owner of the host's bindings",
                 "otherwise first have every other binding of this host released by its owner, once its dataplane has stopped, and keep every bind and client start off this host until the modules that manifest approves stand, then load those modules from the approving deployment's files",
                 "each in place of a loaded one of another srcversion",
@@ -5394,7 +5395,7 @@ mod tests {
                     "or none (the module is loaded with none, stands under a mount, or is read beside a mount table that cannot be read or fails its check)",
                 ),
                 starts: true,
-                remedy: "where a mount covers /sys/module or the mount table cannot be read or fails its check, run the release in the host's own mount namespace; ",
+                remedy: "where a mount covers /sys/module or a directory in it, or the mount table cannot be read or fails its check, run the release in the host's own mount namespace; ",
             },
         ];
         for row in rows {
@@ -6864,8 +6865,9 @@ mod tests {
                        confirms the binding and its dataplane has stopped, and with the record \
                        unchanged and every other bind, release and client start kept off that \
                        directory from the confirmation until the release takes its lock, returns \
-                       the controller to nvme; where the confirmation or that hold cannot be \
-                       kept, release nothing and escalate with this output to the owner of the \
+                       every device that its record names, the controller to nvme among them; \
+                       where the owner keeps one of them, or the confirmation or that hold cannot \
+                       be kept, release nothing and escalate with this output to the owner of the \
                        host's bindings";
         let cases: [Case<'_>; 8] = [
             (
@@ -7511,8 +7513,9 @@ mod tests {
                     for each other owner's state directory, once its owner confirms the binding \
                     and its dataplane has stopped, and with the record unchanged and every other \
                     bind, release and client start kept off that directory from the confirmation \
-                    until the release takes its lock, returns the interface to ena; where the \
-                    confirmation or that hold cannot be kept, release nothing and escalate with \
+                    until the release takes its lock, returns every device that its record \
+                    names, the interface to ena among them; where the owner keeps one of them, or \
+                    the confirmation or that hold cannot be kept, release nothing and escalate with \
                     this output to the owner of the host's bindings";
         let cases: [(EniError, &str, &[&str], &[&str]); 3] = [
             (
