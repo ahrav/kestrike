@@ -1692,8 +1692,12 @@ volume's record and then the shard's, and that write-back covers the first of
 the two alone. The shard's write carries the record as the End read it, so a
 late one changes the version and nothing else: a write of another process that
 read the version before it is refused once and reads again. The write-back of
-the shard's record ahead of the detach passes that version. A new run does this
-once for the last write that an ended run left in a takeover fence. It notes
+the shard's record ahead of the detach passes that version. Where the volume's
+listing omits the host, no detach goes out, and the release of a host that the
+shard's record names standby makes that write-back in the detach's place
+(`ZoneLoop::release`); the release of any other host makes none. A new run
+writes the volume's record back once for the last write that an ended run
+left in a takeover fence. It notes
 that debt at the shard's own first read of the shard record and of the
 active volume's record, for a shard the directory lists
 (`ZoneLoop::owe_mark`). On a volume whose record names another shard it
