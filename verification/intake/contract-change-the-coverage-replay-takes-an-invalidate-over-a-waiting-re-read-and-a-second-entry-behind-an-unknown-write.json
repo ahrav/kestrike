@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-the-coverage-replay-takes-an-invalidate-over-a-waiting-re-read-and-a-second-entry-behind-an-unknown-write",
+  "kind": "contract-change",
+  "changed": "Two records of verification/obligations.json change their invariant, and no record is new: coverage-trace-correspondence and coverage-fence-and-acknowledgment-model. No line of quint/coverage.qnt and no line of the product changes, and the seventeen standing traces keep their bytes. Four directed runs of the coverage family are new, and the trace correspondence replays each: invalidateOverAConditionReread and invalidateOverARejectionReread, in which an INVALIDATE writes a page whose re-read waits, and secondEntryBehindAnUnknownWrite and secondEntryAloneBehindAnUnknownWrite, in which a second entry is held on a page behind a write that committed and whose reply timed out. In coverage-trace-correspondence 249 steps become 316, and the two excepted differences name their states on the four traces. The first difference was the stale mark of page 0 behind a timeout. It is now a re-read of page 0 that the model keeps open and the client does not wait with: the stale mark behind a timeout, and the stale mark or the rejected cover behind an INVALIDATE whose write replaces the waiting re-read, whose late reply the client refuses as Withdraw::Unpaired. In coverage-fence-and-acknowledgment-model twenty-two directed runs become twenty-six and nineteen mutants twenty: invalidate-past-the-reread, an INVALIDATE that takes the store's version as its condition ahead of the re-read of its page, breaks CoverageNeverDecreases for one tenure. The registered counts of the family's searches stand as they were. LIMITS: no trace drives Fencing::cover_reread, and none takes a re-read behind a timeout or an INVALIDATE of a second key over a waiting re-read.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "coverage-trace-correspondence"
+  }
+}

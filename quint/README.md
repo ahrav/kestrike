@@ -3978,7 +3978,7 @@ with tenure 1's pages fenced, and `coverage-safety-unfenced` repeats the
 safety check unfenced, as the `fence-unconditional` and
 `invalidate-before-fenced` mutations do. The cases are each property and their conjunction,
 eight reachability witnesses checked as the inverted invariant
-`not(witness)`, twenty-five directed runs checked with `BOUND` set to the recipe's
+`not(witness)`, twenty-nine directed runs checked with `BOUND` set to the recipe's
 length (`successorRefusesAckedFill`, `successorRefusesAckedFillsOnBothPages`,
 `coverLosesToSuccessorFence`, `confirmAfterFenceTimeout`, `newerFenceWithdraws`,
 `saturationCoveredInFlight`, `ackBeforeSuccessorFence`,
@@ -3988,8 +3988,10 @@ length (`successorRefusesAckedFill`, `successorRefusesAckedFillsOnBothPages`,
 `heldBesideAWriteLeavesWithTheNext`, `answerWaitsForTheWriteThatCarriedIt`,
 `answersBehindTheWithdrawal`, `repeatRestsOnAcknowledgedWrite`,
 `repeatBesideSuccessorsFences`, `repeatRestsOnSuccessorsFenceWrite`,
-`purgeSparesTheNewerVersion`, `hullTakesTheVersionBetween` and
-`purgeThatSaturatesSparesNothing`), and nineteen
+`purgeSparesTheNewerVersion`, `hullTakesTheVersionBetween`,
+`purgeThatSaturatesSparesNothing`, `invalidateOverAConditionReread`,
+`invalidateOverARejectionReread`, `secondEntryBehindAnUnknownWrite` and
+`secondEntryAloneBehindAnUnknownWrite`), and twenty
 mutations that must each break one property. In
 `answerWaitsForTheWriteThatCarriedIt` key 3 is held beside the write that carries
 key 1; that write's reply answers key 1 alone, and key 3 is answered on the next
@@ -4006,7 +4008,17 @@ repeat of key 1 on that write, and tenure 2 refuses the FILL of key 1. In
 `repeatRestsOnSuccessorsFenceWrite` tenure 1's INVALIDATE of key 1 commits
 and its reply times out, tenure 2 fences both pages and answers a repeat of
 key 1 with no request, on its fence write of page 0, and refuses the FILL of
-key 1. Four
+key 1. In `invalidateOverAConditionReread` and `invalidateOverARejectionReread` an
+INVALIDATE of key 1 writes page 0 while a re-read of the page waits, behind a
+failed condition in the first and behind a size rejection in the second. In the
+first run that write fails its condition too, a re-read follows, and nothing is
+acknowledged; in the second it commits and is acknowledged, and the rejected
+cover stands to the end. In `secondEntryBehindAnUnknownWrite` and
+`secondEntryAloneBehindAnUnknownWrite` key 3 is held on page 0 behind a write of
+key 1 that committed and whose reply timed out, and the hold saturates the page
+in memory. The next write carries both entries and is saturated in the first,
+and carries key 3 alone, unsaturated, in the second; each fails its condition,
+and the write behind the re-read saturates the page in the store. Four
 of the mutations plant a repeat that `NoAckBeforeAuthoritative` refuses:
 `repeat-from-coverage` answers where the tenure's in-memory coverage covers
 the entry and the tenure holds the value of an acknowledged write of the
@@ -4019,7 +4031,14 @@ page is unfenced. Three plant the held road's faults:
 `answer-on-a-write-that-did-not-carry-it` answers every held entry of the page at
 the page's next reply, one held beside the write among them,
 `answer-on-an-unlearned-commit` answers on a write that committed and whose reply
-did not come, and `hold-leaves-the-resident` evicts nothing at the hold. These are
+did not come, and `hold-leaves-the-resident` evicts nothing at the hold.
+`invalidate-past-the-reread` takes the store's version as the condition of an
+INVALIDATE whose value rests on the page that the tenure knows, so a write ahead
+of the re-read drops what the tenure's own unknown write put on the page
+(`CoverageNeverDecreases`). It is searched for one tenure, where the violation
+can come from the passed re-read alone. With two, the search finds a shorter way
+to the same property that holds no re-read: a write of tenure 1 over tenure 2's
+newer fence. These are
 finite checks at the stated bounds. The seven searches of `safety` and of its
 properties visit 11,093,232 distinct states each, where the model without the held
 road visited 2,475,477.
@@ -4036,7 +4055,7 @@ the earlier entries, so the hull covers what it spared
 (`SparedIsAdmitted`); and `spare-foresees-no-saturation` judges against the
 new entries and the earlier saturation, so the hold saturates the page over
 what it spared (`SparedIsAdmitted`). `hold-leaves-the-resident`, of the
-nineteen above, is the purge that evicts nothing. In
+twenty above, is the purge that evicts nothing. In
 `purgeSparesTheNewerVersion` a purge of versions 1 to 2 ends the resident of
 version 1, leaves the one of version 3, and both named versions are
 answered on the write that carried them. In `hullTakesTheVersionBetween` a
@@ -4060,9 +4079,9 @@ said.
 
 ### Replay against the coverage client
 
-`crates/kestrike/src/storage/coverage_replay_fixtures` holds seventeen directed
-traces of the unchanged model, 249 steps together: the recipe of each of the
-seventeen runs above that hold no `repeat`, no `answer` and no `purge`, from a
+`crates/kestrike/src/storage/coverage_replay_fixtures` holds twenty-one directed
+traces of the unchanged model, 316 steps together: the recipe of each of the
+twenty-one runs above that hold no `repeat`, no `answer` and no `purge`, from a
 start with every page unfenced.
 Each carries its recipe, its step count and the model's SHA-256, and
 none is seeded. `coverage_fixtures` writes them.
@@ -4087,36 +4106,65 @@ On these traces the model and the code differ at two places. The replay
 holds the client there to the model's set less the one element that differs,
 so a model or a client that closes a difference fails it.
 
-- The model marks a page stale at the timeout of a coverage write and so
-  admits a re-read straight behind it; `Fencing::settle` answers an unknown
-  outcome `Cover::Unresolved`, keeps the basis, and re-reads only behind a
-  failed condition or a size rejection. `stale` is not compared at states 9
-  to 11 of `rereadAfterCondition`, and no trace takes a re-read behind a
-  timeout. The model admits more than the code there and each invariant holds
-  over the wider set; the code's path, a retried write that fails its
-  condition and then re-reads, is that run's own schedule, and the record
+- The model keeps a re-read of a page open where the client waits with none.
+  It marks the page stale at the timeout of a coverage write and so admits a
+  re-read straight behind it; `Fencing::settle` answers an unknown outcome
+  `Cover::Unresolved`, keeps the basis and issues no re-read. The client
+  re-reads a page behind a failed condition or a size rejection, and behind a
+  write that ended unresolved where its host calls `Fencing::cover_reread`. No
+  trace drives that call, and none takes a re-read behind a timeout. The model
+  also keeps the mark, or the rejected cover, where an INVALIDATE writes the
+  page while its re-read waits: `invalidate` has no guard on either, and
+  `Fencing::cover_begin` awaits its write in the place of the re-read. The
+  driver asks `Fencing::awaits` for the replaced re-read there, runs it and
+  hands its reply in beside the waiting write, and the client has to refuse
+  the reply as `Withdraw::Unpaired`. So `stale` is compared less the mark
+  (1, 0) at states 9 to 11 of `rereadAfterCondition`, 9 to 11 and 13 to 14 of
+  `invalidateOverAConditionReread`, 10 to 13 of
+  `secondEntryBehindAnUnknownWrite` and 9 to 12 of
+  `secondEntryAloneBehindAnUnknownWrite`, and `oversized` less the rejected
+  cover of page 0 at states 10 to 13 of `invalidateOverARejectionReread`. Once
+  the page is idle the model admits a re-read or a saturated rewrite there that
+  the client does not start by itself, and the searches checked each invariant
+  with it, within their bounds; the code's path behind a timeout, a retried
+  write that fails its condition and then re-reads, is the schedule of
+  `rereadAfterCondition`, and the record
   `coverage-step-ends-done-only-on-its-own-acknowledged-commit` holds it for
   the client.
 - The model's `cov` keeps a page's entries beside its saturation and
   `Coverage::saturate` removes them, so at states 10 to 12 of
   `saturateAfterReject` and state 10 of `saturationCoveredInFlight` a
-  tenure's coverage is compared as its covered set and its saturated pages
-  and not by `entries`. So are states 9 to 20 of `heldEntriesShareOneWrite` and 9
-  to 14 of `heldBesideAWriteLeavesWithTheNext`, where the second hold saturates
-  the page in memory. Both cover every pair of a saturated page, and every
+  tenure's coverage is compared as its covered set and its saturated pages,
+  and by `entries` less the pairs that the driver names for the state. So are
+  states 9 to 20 of `heldEntriesShareOneWrite`, 9 to 14 of
+  `heldBesideAWriteLeavesWithTheNext`, 11 to 19 of
+  `secondEntryBehindAnUnknownWrite` and 10 to 18 of
+  `secondEntryAloneBehindAnUnknownWrite`, where holding the second entry
+  saturates the page in memory. Both cover every pair of a saturated page, and every
   invariant of the model reads the coverage through `covered` or through the
   entries that `owed` holds back for a write.
 
-In the two runs of the held road the driver keeps the entries it held, as the
-owner does, and gives `Fencing::cover_begin` those that the page value the client
-knows does not block. The answers are the owner's step, and no trace takes one.
+In the runs of the held road the driver keeps the entries it held, as the
+owner does, and a `cover` gives `Fencing::cover_begin` those that the page value
+the client knows does not block. In `secondEntryAloneBehindAnUnknownWrite` an
+`invalidate` follows the hold and gives it the second entry alone: the
+client's write over the empty page value that it knows is unsaturated, while it
+holds the page saturated in memory. The answers are the owner's step, and no
+trace takes one. Nor does one take an INVALIDATE of a second key, or a
+`cover`, over a waiting re-read, an INVALIDATE over a re-read that
+`Fencing::cover_reread` issued, or an `invalidate` of a second key behind an
+unknown outcome with no `hold` ahead of it, where the client saturates the page
+in memory and the model does not. `invalidateOverAConditionReread`,
+`secondEntryBehindAnUnknownWrite` and `secondEntryAloneBehindAnUnknownWrite`
+end 2, 4 and 3 steps past the nine-step bound of `coverage-safety` behind the
+fenced start, where `safety` is checked on that one schedule alone.
 
 The traces take eleven of the thirteen alternatives of `step`, all but `repeat`
 and `answer`, or, counting the step alternatives plus `submit` and `withdraw`,
 thirteen of fifteen, of which those two run inside others:
-`fence` 56 times, `invalidate` 17, `hold` 4, `cover` 3, `applyId` 74, `rejectId`
-1, `replyId` 72, `timeoutId` 3, `reread` 3, `saturateId` 1 and `fill` 15, with
-`submit` in 76 of these steps and `withdraw` in 3. The model has no
+`fence` 64 times, `invalidate` 25, `hold` 7, `cover` 6, `applyId` 92, `rejectId`
+2, `replyId` 88, `timeoutId` 6, `reread` 6, `saturateId` 1 and `fill` 19, with
+`submit` in 95 of these steps and `withdraw` in 3. The model has no
 recovery step, so no trace reaches a warm load; the record
 `a-warm-load-omits-a-covered-live-entry` holds what a load omits. The test
 requires the model's text to hold the `step` declaration with its thirteen
@@ -4126,13 +4174,14 @@ the committed declaration in a comment.
 
 A driver with no `cover_begin`, no re-read or no saturation, or that asks a
 fill of the coverage alone, fails at a named state, and so does the client
-under each of two planted defects. Each of the listed edits of a recorded
+under each of three planted defects, one of which takes the late reply of a
+replaced re-read for the one it awaits. Each of the listed edits of a recorded
 state, one or more for each compared variable, fails its trace, and a trace of
 another model text, recipe or step count, or that records another action than
 its recipe's, is refused ahead of the replay. The `coverage-replay` case makes the
 traces again with `coverage_fixtures`, requires each to equal its committed
 fixture byte for byte and replays them, so a changed model fails it. The
-replay is a simulation result: it shows agreement on these seventeen schedules
+replay is a simulation result: it shows agreement on these twenty-one schedules
 at the compared observations and is exhaustive over no bound of the model or
 of the code. Its records are `coverage-trace-correspondence` and
 `coverage-trace-regeneration`.

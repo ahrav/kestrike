@@ -85,13 +85,13 @@
 //! on a page the tenure knows saturated; an INVALIDATE of a second key, or a `cover`, over a waiting re-read; a
 //! `saturate` of a rejected cover whose re-read a write replaced, which the model admits and the client cannot take; an
 //! `invalidate` of a second key behind an unknown outcome with no `hold` ahead of it, where the client saturates the
-//! page in memory and the model does not; or a fence of a page the store holds saturated. No trace holds a fence step
-//! inside another fence call, which the driver refuses also where that fence would end at its read, or two covers of one
-//! tenure in flight, where the model and the client each await a reply for each page. [`Fencing::cover_reread`], by
-//! which a host re-reads a page behind a write that ended unresolved, is not driven. [`Fencing::fence_all`], which reads
-//! the pages still unfenced, unless already withdrawn, in whole admitted groups until a result check withdraws, ahead
-//! of its first write, is not driven. The model has no recovery step, so no trace reaches a warm load. No trace takes a
-//! `repeat` or an `answer`.
+//! page in memory and the model does not; or a fence of a page that the store holds saturated over an acknowledged
+//! INVALIDATE of an earlier tenure. No trace holds a fence step inside another fence call, which the driver refuses also
+//! where that fence would end at its read, or two covers of one tenure in flight, where the model and the client each
+//! await a reply for each page. [`Fencing::cover_reread`], by which a host re-reads a page behind a write that ended
+//! unresolved, is not driven. [`Fencing::fence_all`], which reads the pages still unfenced, unless already withdrawn, in
+//! whole admitted groups until a result check withdraws, ahead of its first write, is not driven. The model has no
+//! recovery step, so no trace reaches a warm load. No trace takes a `repeat` or an `answer`.
 //!
 //! # In a joint trace
 //!
