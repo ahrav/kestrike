@@ -34,9 +34,10 @@
 //! - OWED: the watch owes the duties a pass at each naming, and again where a count moves, so a tenure that changes
 //!   nothing runs one pass behind the other. A pass owed ahead of the last one's end would be held a view period.
 //! - WITNESSED: the bound rests on the lane's deadline, so the storage's own word stands beside it ([`Witness`]). The time
-//!   seen in flight, but for the rest that the witness's ONE-STRETCH names, and the bound are lower bounds of one time. So
-//!   a hit span stands where the time seen reads the share or more, whatever its bound reads. The measure's rule file
-//!   states how a reader of the record takes that rest off. Where a turn of the span, or
+//!   seen in flight, under the premise that the witness's ONE-STRETCH names, and the bound are lower bounds of one time. So
+//!   a hit span stands where the time seen reads the share or more, whatever its bound reads. The witness itself leaves
+//!   out the answers that can stand behind an adoption, so the share is compared with no time that a reader would still
+//!   have to take off. Where a turn of the span, or
 //!   a stretch with no pass seen, is longer than [`GAP_US`], the bound's premise did not hold on it, and the bound can
 //!   stand above the truth by an amount that no read shows. Such a span states no bound. A span of fills has no witness
 //!   and no proof of its gaps, so it states no bound and does not stand.

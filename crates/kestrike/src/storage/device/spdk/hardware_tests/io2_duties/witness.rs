@@ -8,19 +8,22 @@
 //!
 //! Invariants:
 //!
-//! - ONE-STRETCH: over a run of answers that each show one capture in flight, the time from the first to the one ahead of
-//!   the last is seen in flight, and no other time is. A start gives its pass a new counter, a pass that ended or was
-//!   abandoned never flies again, and so a capture is in flight in one stretch. The storage ends a pass at the owner's
-//!   turn behind the adoption of its Publish, so the last answer can stand behind the pass, and the one ahead of it
-//!   cannot. That end is one try of the capture mutex in each owner's turn until one takes it. A try that the lane's hold
-//!   costs, in a turn whose question finds the mutex free, adds up to one turn to the time seen. No read that both trees
-//!   hold shows the adoption, so that rest stays. The measure's rule file states how a reader of the record bounds it.
+//! - ONE-STRETCH: over a run of answers that each show one capture in flight, the time from the first to the one three
+//!   ahead of the last is seen in flight, and no other time is. A start gives its pass a new counter, a pass that ended or
+//!   was abandoned never flies again, and so a capture is in flight in one stretch. The storage ends a pass at the owner's
+//!   turn behind the adoption of its Publish, so the last answer can stand behind the pass. That end is one try of the
+//!   capture mutex in each owner's turn until one takes it. A try that the lane's hold costs, in a turn whose question
+//!   finds the mutex free, puts one more answer behind the adoption. A hold that lasts over a question ends the run of
+//!   answers instead, so each hold of the lane costs one such try at most, and behind an adoption the lane holds the
+//!   mutex in two steps at most, the two that [`passes`](super::passes) counts into a gap. So three answers at most stand
+//!   behind the adoption, and the one three ahead of the last stands ahead of it. No read that both trees hold shows the
+//!   adoption or a try of the owner, so the count of two steps is a premise that the time seen rests on.
 //! - NO-GUESS: the question is one try of the capture mutex. A try that finds the mutex held shows nothing, and it ends
 //!   the run of answers, since the pass can have ended there. It is counted apart, and what it costs shows in the time
 //!   seen.
 //! - CARRIES-THE-ROW: a hit span whose time seen in flight reads the share or more prints its row whatever its bound reads,
 //!   and one whose time seen falls under the share prints none. So no time is counted here that a pass may not have flown,
-//!   but for the rest that ONE-STRETCH names.
+//!   under the premise that ONE-STRETCH names.
 //! - ASKED-IN-SPAN: the witness asks in no other turn. A thread that tries the capture mutex and finds it held by the
 //!   question gives up its try. Beside the owner's thread, which asks, the lane alone tries it, in the job that opens the
 //!   log and in a suffix step. The log stands open ahead of a span, and a step that loses its try leaves its work to the
@@ -56,6 +59,10 @@ pub(super) struct Shown {
     pub(super) held: u64,
 }
 
+/// The answers of a run that can stand behind the adoption of their pass's Publish, as ONE-STRETCH counts them: the last,
+/// and one for each of the lane's two steps.
+const BEHIND: u32 = 3;
+
 #[derive(Default)]
 pub(super) struct Witness {
     /// The capture that the next question names: the one behind the last that ended.
@@ -64,8 +71,10 @@ pub(super) struct Witness {
     flying: Option<u32>,
     /// The instant up to which a pass was seen in flight last, or the span's begin.
     seen_us: u64,
-    /// The instant of the last answer that showed the capture flying.
-    last_us: u64,
+    /// The instants of the last [`BEHIND`] answers of the run that shows the capture flying, the oldest first, and the
+    /// run's answers so far.
+    recent: [u64; BEHIND as usize],
+    answers: u32,
     /// The capture that an answer showed last, and the instant of its first answer.
     first: Option<(u32, u64)>,
     shown: Shown,
@@ -116,15 +125,20 @@ impl Witness {
         }
         match answer {
             Ok(()) if self.flying == Some(self.capture) => {
-                let ahead_us = std::mem::replace(&mut self.last_us, at_us);
-                self.shown.flown_us += ahead_us.saturating_sub(self.seen_us);
-                self.seen_us = ahead_us;
+                // The answer that leaves the last three stands ahead of the adoption: the time up to it is seen.
+                let [oldest, ahead, last] = self.recent;
+                self.recent = [ahead, last, at_us];
+                self.answers += 1;
+                if self.answers > BEHIND {
+                    self.shown.flown_us += oldest.saturating_sub(self.seen_us);
+                    self.seen_us = oldest;
+                }
             }
             Ok(()) => {
                 let unseen_us = at_us.saturating_sub(self.seen_us);
                 self.shown.unseen_us = self.shown.unseen_us.max(unseen_us);
                 self.flying = Some(self.capture);
-                (self.seen_us, self.last_us) = (at_us, at_us);
+                (self.seen_us, self.recent, self.answers) = (at_us, [at_us; BEHIND as usize], 1);
             }
             // The pass can have ended behind the last answer, so the next one begins a stretch of its own.
             Err(CaptureError::Unavailable) => {
