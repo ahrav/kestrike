@@ -7,8 +7,9 @@ This entry adopts the bounds of that choice. It adopts no production count
 and no production size, because two figures have no named budget: how many
 distinct keys a service invalidates over a shard's life, and how soon a
 shard has to serve behind a start. Both places stay open below. The bounds
-are asked at creation alone: a standing shard of smaller pages opens and
-serves.
+are asked at creation alone: no open refuses a standing shard for pages of
+fewer than 426 entries. An open still asks its own questions, among them the
+pages' format and the 19 bytes of an empty page.
 
 | Value | Adopted | Inputs |
 |---|---|---|
