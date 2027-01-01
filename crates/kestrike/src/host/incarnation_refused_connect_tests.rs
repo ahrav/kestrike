@@ -3,9 +3,13 @@
 //! fencer released no disk: the custody says that the connect ran and refused ([`Held::Refused`]), the stop runs
 //! once with it on an exit that parks and on one that does not, and no park follows a stop that failed for it.
 //! The two controls hold the ends whose connect never ran: the transport alone ahead of a park, and no stop
-//! behind an exit that does not park. One more case holds the end of a connect closure that unwound and
-//! returned nothing, which is released as a connect that never ran is: no stop, no park, and the transport in
-//! the result, for a restart role, for a fresh role and behind a standby's takeover's write.
+//! behind an exit that does not park. One more case holds the end of a connect closure that kept a controller
+//! and then unwound, for a restart role, for a fresh role and behind a standby's takeover's write: the closure
+//! returned nothing and the fencer released no disk, so the controller's state is unproven, and the stop runs
+//! once with the custody that says so and with the transport ([`Held::Unwound`]), behind an exit that does not
+//! park. Its control holds a takeover that unwound ahead of its connect: no stop. A last case holds a connect
+//! that returned its driver ahead of a reading of the step clock that unwound: the fencer holds that driver, and
+//! the stop is handed it.
 //!
 //! Each case's connect counts the controllers it kept, one a call: one where the connect ran, none where it
 //! never ran.
@@ -274,17 +278,21 @@ fn control_an_end_whose_connect_never_ran_and_does_not_park_runs_no_stop() {
     );
 }
 
-/// A connect closure that unwinds returns neither a driver nor an attach error, so the fencer releases as it
-/// does for a connect that never ran, and the sequence's unwind boundary ends the incarnation
-/// `Rerun(Unwound)`, which does not park. The caller is told of the refused open once, no stop runs, no park
-/// follows, and the transport and the store client return in the result. The rows are the two roles that run
-/// a sequence of their own, a restart role and a fresh role, whose connect runs behind its bump, and a
+/// A connect closure that keeps a controller and then unwinds returns neither a driver nor an attach error:
+/// the fencer released no disk, and whether the controller is still attached is unproven. The sequence's
+/// unwind boundary ends the incarnation `Rerun(Unwound)`, which does not park. The caller is told of the
+/// refused open once, and its stop then runs once with the custody that says the controller is unproven and
+/// with the transport ([`Held::Unwound`]), at no driver call: the closure issued none, and the incarnation
+/// calls no driver behind the unwind. The harness's stop proves nothing of a device it was not handed and
+/// answers so. No park follows, and the store client returns in the result. The rows are the two roles that
+/// run a sequence of their own, a restart role and a fresh role, whose connect runs behind its bump, and a
 /// standby's takeover, which calls the connect behind its acknowledged write: the wait's one view period
-/// stands ahead of the open there, and the record names the standby owner. An
-/// incarnation that ran a stop there would read `stop` among its events and a custody, and one that lost the
-/// transport in the unwinding frame would have none to return in `Stopped::Nothing`.
+/// stands ahead of the open there, and the record names the standby owner. An incarnation that read the
+/// unwound connect as one that never ran would run no stop and read no custody; one that lost the transport
+/// in the unwinding frame would hand its stop the custody without it; and one that parked would read a `park`
+/// behind its stop and an exit the park left.
 #[test]
-fn a_connect_closure_that_unwinds_ends_unwound_with_no_stop_no_park_and_its_transport_returned() {
+fn a_connect_closure_that_keeps_a_controller_and_unwinds_hands_its_stop_the_unproven_custody() {
     let rows = [
         ("restart", World::warm(false), false),
         ("fresh", World::fresh(), false),
@@ -305,7 +313,11 @@ fn a_connect_closure_that_unwinds_ends_unwound_with_no_stop_no_park_and_its_tran
         };
         let ran = incarnation(&world, &link, unwinding(&kept, base));
         let ending = ran.ending.expect("a role that holds a sequence ends");
-        assert_eq!(kept.get(), 1, "{role}: premise: the connect ran once");
+        assert_eq!(
+            kept.get(),
+            1,
+            "{role}: premise: the connect kept one controller"
+        );
         assert_eq!(ending.exit, Exit::Rerun(Rerun::Unwound), "{role}");
         assert_eq!(
             ending.open,
@@ -313,14 +325,19 @@ fn a_connect_closure_that_unwinds_ends_unwound_with_no_stop_no_park_and_its_tran
             "{role}: the connect returned no attach error, so the refused open's cause is the exit"
         );
         let events: &[&str] = if takeover {
-            &["park", "told"]
+            &["park", "told", "stop"]
         } else {
-            &["told"]
+            &["told", "stop"]
         };
         assert_eq!(
             (&ran.events[..], ending.stopped, ending.left, ran.custody),
-            (events, Stopped::Nothing(()), None, None),
-            "{role}: no stop and no park behind the open, and the transport in the result"
+            (
+                events,
+                Stopped::Custody(Err(())),
+                None,
+                Some(Handed::Unwound(true, 0))
+            ),
+            "{role}: one stop behind the open, with the unproven custody and the transport, and no park"
         );
         assert!(ending.client.is_some(), "{role}: the store client returns");
         if takeover {
@@ -330,5 +347,106 @@ fn a_connect_closure_that_unwinds_ends_unwound_with_no_stop_no_park_and_its_tran
                 "{role}: the connect ran behind the write, which stands"
             );
         }
+    }
+}
+
+/// Control: a sequence that unwinds ahead of its connect hands no custody of a disk. A standby's takeover
+/// calls the caller's vetting step inside its sequence, ahead of its write and of its connect, behind the
+/// wait's own call of the step. Where that second call unwinds, the sequence's unwind boundary ends the
+/// incarnation `Rerun(Unwound)` with the connect never called: no stop runs, no park follows, and the transport
+/// returns in the result. An incarnation that handed its stop the unproven custody behind every sequence that
+/// unwound would read a `stop` among its events and a custody here.
+#[test]
+fn control_a_takeover_that_unwinds_ahead_of_its_connect_runs_no_stop() {
+    let (world, link, kept) = (World::fenced(), Link::default(), Rc::<Cell<u32>>::default());
+    let owner = shard_now(&world.store).owner;
+    let witness = witness_of(&world.store);
+    let mut deliver = || {
+        let _ = link.inbox.deliver(Inbound::Nominate(witness));
+    };
+    let (calls, counted) = (Rc::new(Cell::new(0_u32)), Rc::clone(&kept));
+    let called = Rc::clone(&calls);
+    let drive = Drive {
+        connecting: Box::new(move || counted.set(counted.get() + 1)),
+        vet: Box::new(move |_, _, _, _| {
+            called.set(called.get() + 1);
+            if called.get() == 2 {
+                std::panic::resume_unwind(Box::new("the vetting step unwound"));
+            }
+            Ok(())
+        }),
+        ..nominated(&mut deliver)
+    };
+    let ran = incarnation(&world, &link, drive);
+    let ending = ran.ending.expect("a standby's takeover ends");
+    assert_eq!(
+        (calls.get(), kept.get()),
+        (2, 0),
+        "premise: the takeover's own call of the step unwound, and the connect never ran"
+    );
+    assert_eq!(
+        shard_now(&world.store).owner,
+        owner,
+        "premise: the step unwound ahead of the takeover's write"
+    );
+    assert_eq!(ending.exit, Exit::Rerun(Rerun::Unwound));
+    assert_eq!(
+        (&ran.events[..], ending.stopped, ending.left, ran.custody),
+        (&["park", "told"][..], Stopped::Nothing(()), None, None),
+        "no stop and no park behind the open, and the transport in the result"
+    );
+}
+
+/// A connect that returned its driver took a disk, whatever unwinds behind its return. The fencer reads the step
+/// clock once behind such a connect, for the time the connect took; where that reading unwinds, the sequence's
+/// unwind boundary ends the incarnation `Rerun(Unwound)`, which does not park, and the caller's stop runs once
+/// with the driver itself and the transport, as on every path that took a disk, so the stop can show the
+/// controller stopped. The rows are the two roles whose fencer is given the start's reading of that clock, a
+/// restart role and a fresh role. Each row's premise is a run of the same role under a clock that reads: it
+/// records the time its connect took, so the fencer of that role takes the reading behind its connect, and the
+/// clock of the row unwinds at that reading and at none of a later step. An incarnation whose fencer dropped
+/// the returned driver in the frame of the reading that unwound would run no stop, as one whose connect never
+/// ran, with the controller left attached.
+#[test]
+fn a_connect_that_returned_its_driver_hands_it_to_the_stop_where_the_reading_behind_it_unwinds() {
+    let warm: fn() -> World = || World::warm(false);
+    for (role, world) in [("restart", warm), ("fresh", World::fresh)] {
+        let read = incarnation(&world(), &Link::default(), Drive::plain());
+        assert!(
+            read.status.connect_us().is_some(),
+            "{role}: premise: the fencer reads the step clock behind its connect"
+        );
+        let (world, link, kept) = (world(), Link::default(), Rc::<Cell<u32>>::default());
+        let counted = Rc::clone(&kept);
+        let drive = Drive {
+            connecting: Box::new(move || counted.set(counted.get() + 1)),
+            sample_unwinds: true,
+            ..Drive::plain()
+        };
+        let ran = incarnation(&world, &link, drive);
+        let ending = ran.ending.expect("a role that holds a sequence ends");
+        assert_eq!(kept.get(), 1, "{role}: premise: the connect ran once");
+        assert_eq!(
+            ran.status.connect_us(),
+            None,
+            "{role}: premise: the reading behind the connect returned no time"
+        );
+        assert_eq!(ending.exit, Exit::Rerun(Rerun::Unwound), "{role}");
+        assert_eq!(
+            ending.open,
+            Opening::Refused(Cause::Exit(Exit::Rerun(Rerun::Unwound))),
+            "{role}: the sequence unwound and refused nothing, so the refused open's cause is the exit"
+        );
+        assert_eq!(
+            (&ran.events[..], ending.stopped, ending.left, ran.custody),
+            (
+                &["told", "stop"][..],
+                Stopped::Custody(Ok(())),
+                None,
+                Some(Handed::Driver)
+            ),
+            "{role}: one stop behind the open, with the driver the connect returned, and no park"
+        );
+        assert!(ending.client.is_some(), "{role}: the store client returns");
     }
 }

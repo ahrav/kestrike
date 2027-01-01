@@ -418,7 +418,8 @@ impl<P: Platform, D> Tenure<'_, P, D> {
 }
 
 /// An incarnation that returned no usable [`Tenure`], and what its fencer released as [`Fencer::release`]
-/// returned it: the driver, the table, [`Release::Unconnected`] where the connect never ran or unwound, or
+/// returned it: the driver, the table, [`Release::Unconnected`] where the connect never ran or unwound, which
+/// [`Ended::unreturned`] tells apart, or
 /// [`Release::Refused`] where it ran and returned an attach error. The exit is the one a refusal maps to,
 /// [`Exit::Retired`], [`Rerun::Unwound`] when the sequence unwound, a hold at the acquired tenure's `(g, owner, E)`
 /// when the sequence succeeded, its bump committed, and the fencer still held a command, or [`Exit::Fault`] when a
@@ -462,6 +463,12 @@ pub struct Ended<'a, D: Disk> {
     /// For single reach, the fresh arm reads the refusal's recovery target. A pre-bump refusal can carry a target
     /// already past `E = 0`.
     pub bumped: bool,
+    /// Whether the fencer's connect closure was called and did not return ([`Fencer::unreturned`]): its call
+    /// unwound. `device` reads [`Release::Unconnected`] there, since the fencer holds no driver, and the closure
+    /// may have left a controller attached whose stop nothing proved, so the incarnation hands the caller's
+    /// stop the custody that says so ([`Held::Unwound`](super::incarnation::Held::Unwound)). False on an end
+    /// whose connect never ran and on one whose connect returned, a driver or an error.
+    pub unreturned: bool,
 }
 
 /// What [`recover`] returns.
@@ -496,7 +503,9 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 /// and the sequence issued no device command after it. A sequence that unwinds ends [`Rerun::Unwound`] with the
 /// fencer's release, in builds whose panics unwind. An unwind ahead of the connect releases
 /// [`Release::Unconnected`], and so does the connect closure's own unwind, which produced no driver and returned
-/// no error. An unwind behind a connect that attached, one
+/// no error: that end reads [`Ended::unreturned`], since the closure may have left a controller attached, and
+/// the incarnation hands the caller's stop the custody that says the controller is unproven. An unwind behind
+/// a connect that attached, one
 /// inside the command table's build among them, leaves the driver or the table in the fencer, which releases it
 /// for the caller's stop. A sequence that refuses or unwinds behind a connect that returned an attach error
 /// releases [`Release::Refused`]: the connect closure retains any controller its partial
@@ -511,6 +520,14 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 /// where that check refused, the call ends ahead of the role's match, [`Rerun::TimeNamespace`] with the refusal
 /// as its cause, and the end carries that [`Release::Refused`]. A role or refusal that reaches no device
 /// step drops the connect closure uncalled.
+/// A caller hands this function no fencer whose connect was called and did not return ([`Fencer::unreturned`]):
+/// one that contains the unwind of a start of its own hands that fencer to no phase, and no entry here checks
+/// for it. Where one is handed in all the same, the mark vetoes nothing. A sequence's start finds no closure
+/// to call, so a sequence that reaches its ready step refuses there, and the fresh single-reach sequence can
+/// consume an attempt ahead of that refusal, where its admission and its bump succeed. A waiting role ends
+/// as the paragraph above states for a fencer that holds no device, at the time namespace's check or on a
+/// lent value's drop that unwinds, and returns [`Recovery::Waits`] otherwise, which has no field for the
+/// mark; each end carries [`Ended::unreturned`].
 /// `clock` goes into the authority of the sequence's tenure, taken inside the sequence's unwind boundary on its
 /// success. An end whose sequence took no clock drops it inside an unwind boundary, behind the sequence's mapping
 /// of its refusal and ahead of the fencer's release; the end of a fencer that had connected at entry, which a
@@ -671,6 +688,7 @@ where
             // never called unwinds as it drops, that unwind is the role's end, with nothing connected. The
             // clock drops ahead of the fencer's release, and the connector inside a boundary of its own.
             let sour = soured(clock);
+            let unreturned = fencer.unreturned();
             let (device, burst) = released(fencer);
             return match sour || burst {
                 false => Recovery::Waits,
@@ -680,6 +698,7 @@ where
                     refusal: None,
                     cause: None,
                     bumped: false,
+                    unreturned,
                 })),
             };
         }
@@ -726,6 +745,9 @@ where
     C: Connect<D>,
 {
     let arena = fencer.arena();
+    // Read ahead of the release, which answers one word for a connect that never ran and for one whose call
+    // unwound: each end below carries the difference to the caller's stop.
+    let unreturned = fencer.unreturned();
     if let Some(waited_us) = fencer.waited_us() {
         recovery.connected(waited_us);
     }
@@ -772,6 +794,7 @@ where
                     refusal: None,
                     cause: None,
                     bumped: false,
+                    unreturned,
                 };
                 let held = match burst {
                     true => unwound(held),
@@ -818,6 +841,7 @@ where
                 refusal,
                 cause,
                 bumped: false,
+                unreturned,
             };
             Err(match burst {
                 true => unwound(ended),
@@ -887,6 +911,7 @@ fn unwound<'a, D: Disk>(ended: Ended<'a, D>) -> Box<Ended<'a, D>> {
         refusal,
         cause,
         bumped,
+        unreturned,
     } = ended;
     Box::new(Ended {
         cause: cause.or(Some(Cause::Exit(exit))),
@@ -894,6 +919,7 @@ fn unwound<'a, D: Disk>(ended: Ended<'a, D>) -> Box<Ended<'a, D>> {
         device,
         refusal,
         bumped,
+        unreturned,
     })
 }
 
@@ -928,6 +954,7 @@ where
     C: Connect<D>,
 {
     let sour = soured(unused);
+    let unreturned = fencer.unreturned();
     let (device, burst) = released(fencer);
     let ended = Ended {
         exit,
@@ -935,6 +962,7 @@ where
         refusal: None,
         cause,
         bumped: false,
+        unreturned,
     };
     match sour || burst {
         true => unwound(ended),
@@ -1086,7 +1114,9 @@ pub struct Signals<'w, W, N, T> {
 /// behind both gives that.
 ///
 /// If `fencer` holds a device at entry, the arm returns that device with [`Exit::Fault`] before the first view
-/// period.
+/// period. A caller hands this arm no fencer whose connect was called and did not return, on the terms
+/// [`recover`] states: the arm does not check for one, and one handed in all the same holds no device, so
+/// behind the time namespace's check it can enter the wait.
 ///
 /// `clock` goes into the authority of a takeover's tenure. A return with no tenure whose takeover took no clock
 /// drops it inside an unwind boundary ahead of the fencer's release, the return of a fencer that held a device

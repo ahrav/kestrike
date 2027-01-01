@@ -159,7 +159,8 @@ fn a_restart_its_sequence_refuses_ends_with_the_restart_s_check_as_its_cause() {
 }
 
 /// What a recovery whose connect returned an attach error ended with: its exit, its cause, the class of its
-/// refusal and whether its fencer's release says that the connect ran and refused.
+/// refusal and whether its fencer's release says that the connect ran and refused, beside the end's word that
+/// no connect of it is unreturned (`(Release::Refused, false)`).
 type Refused = (Exit, Option<Cause>, Option<RecoveryRefusal>, bool);
 
 /// A recovery of `role`'s owner over `store` whose connect returns `refused` in place of a driver. With `ahead`
@@ -183,7 +184,9 @@ fn refused_over(role: Role, store: &Shared, refused: SpdkAttachError, ahead: boo
     let Recovery::Ended(ended) = traced_recovery(role, store, fencer, sources).0 else {
         panic!("the {role:?} sequence acquired a tenure or waits");
     };
-    let said = matches!(ended.device, Release::Refused);
+    // A connect that returned its refusal returned: an end that called it unreturned as well would tell a
+    // reader of the end that the controller is unproven, where the refusal's own custody stands.
+    let said = matches!((&ended.device, ended.unreturned), (Release::Refused, false));
     (ended.exit, ended.cause, ended.refusal, said)
 }
 

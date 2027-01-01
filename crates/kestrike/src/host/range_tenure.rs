@@ -34,7 +34,8 @@ pub const TABLE_BOUND_US: u64 = 4 * DRAIN_BOUND_US;
 pub enum Place {
     Volume,
     Owner,
-    /// The release of the volume or of the owner unwound and dropped the driver.
+    /// The release of the volume or of the owner unwound and dropped the driver, or the connect unwound behind
+    /// its take of the leased driver and dropped it.
     Unwound,
     Driver,
     Port,
@@ -46,7 +47,7 @@ impl Place {
         match self {
             Self::Volume => "its volume did not quiesce",
             Self::Owner => "its owner did not shut down",
-            Self::Unwound => "the release of its volume or its owner unwound",
+            Self::Unwound => "the release of its volume or its owner, or its connect, unwound",
             Self::Driver => "its range's driver is not proven stopped",
             Self::Port => "its port is not proven stopped",
             Self::Unported => "its stop handed no port back",
@@ -77,6 +78,18 @@ impl fmt::Display for Stuck {
 }
 
 /// [`tenure`] stops a range's driver and its port through `Devices`.
+///
+/// The caller pairs `Devices` with the connector of the composition it hands [`tenure`]: that connector
+/// attaches no controller of its own, and the one driver it can return is the leased driver that
+/// [`unconnected`](Self::unconnected) returns until the connector takes it. [`tenure`] rests its proof on
+/// that pairing. Behind a connect that refused or unwound, a driver that `unconnected` still returns attests
+/// that the connect never took it, so its stop is the range's whole proof. The pairing binds a connect that
+/// refuses as well: an attach refusal ahead of the take leaves the unresolved lease where `unconnected`
+/// finds it, and a refusal behind the take hands the driver back with its error, as the range's connector
+/// does, so that the incarnation hands [`tenure`] that driver. A connector that kept the taken driver behind
+/// an attach error would leave the stop of that refusal nothing to stop and no place to report. A connector
+/// that can attach a controller this value does not lease is outside this contract: its unwind would leave
+/// a controller that no stop here reaches and no proof here covers.
 pub trait Devices<D: Disk, T> {
     type Port;
     type Serial<'g>
@@ -98,7 +111,8 @@ pub trait Devices<D: Disk, T> {
     /// Returns the cause when the drain stays unproven.
     fn driver(&self, disk: D) -> Result<DeviceStopped, String>;
 
-    /// Returns the leased driver until a connect takes it.
+    /// Returns the leased driver until a connect takes it. `Some` says that no connect of this range took the
+    /// driver, and by the pairing the trait states that the connect attached none.
     fn unconnected(&self) -> Option<D>;
 
     /// Stops the port of `transport`. The caller holds [`serial`](Self::serial).
@@ -188,8 +202,17 @@ where
             (None, None)
         }
         Held::Unwound(transport) => {
-            stuck.push(Stuck::at(Place::Unwound, None));
-            (None, transport)
+            // The frame that unwound dropped what it held. A connect that unwound ahead of its take of the
+            // leased driver left that driver with the lender: the connect attaches no other controller, so
+            // the stop of that driver is the range's whole proof. Where the lender holds none, a release
+            // or a connect took the driver and dropped it, and no stop of it is proven.
+            match devices.unconnected() {
+                Some(disk) => (Some(devices.driver(disk)), transport),
+                None => {
+                    stuck.push(Stuck::at(Place::Unwound, None));
+                    (None, transport)
+                }
+            }
         }
     };
     let proof = match driver.transpose() {
@@ -312,3 +335,7 @@ impl<'b, 'e> From<Handed<Burst<'b, EnaPort<'e>>, EnaPort<'e>>> for Returned<'b, 
         }
     }
 }
+
+#[cfg(test)]
+#[path = "range_tenure_tests.rs"]
+mod tests;

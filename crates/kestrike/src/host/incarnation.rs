@@ -127,7 +127,10 @@
 //!   stop that returned `Ok`, and that `Ok` covers every device of the custody the stop was handed: the
 //!   transport's, the disk side's, the controller of the caller's stage that no connect took, and behind a
 //!   refused connect any controller the connect closure retained. An
-//!   incarnation whose connect never ran, or unwound and returned nothing, and that does not park returns the
+//!   incarnation whose connect was called and unwound took no disk either, and whether its connect closure left
+//!   a controller attached is unproven ([`Connect`]): it hands the stop the custody that says so, with the
+//!   transport ([`Held::Unwound`]), once, and ends [`Rerun::Unwound`], which does not park. An
+//!   incarnation whose connect never ran and that does not park returns the
 //!   transport
 //!   in the
 //!   result with no stop. The last driver call of a custody's release, the one that consumes a quiesced volume
@@ -331,6 +334,7 @@ fn unconnected<'a, D: Disk>(exit: Exit, cause: Option<Cause>) -> Box<Ended<'a, D
         refusal: None,
         cause,
         bumped: false,
+        unreturned: false,
     })
 }
 
@@ -434,6 +438,10 @@ pub struct Unbegun<'a, D: Disk> {
     /// ahead of its connect, released [`Release::Unconnected`]; a sequence or a takeover whose connect returned
     /// an attach error released [`Release::Refused`].
     pub device: Release<'a, D>,
+    /// Whether the sequence's connect closure was called and did not return ([`Ended::unreturned`]): `device`
+    /// reads [`Release::Unconnected`] there, and [`incarnate`] hands the caller's stop the custody that says the
+    /// controller is unproven ([`Held::Unwound`]) in the place of no stop.
+    pub unreturned: bool,
     /// The role the records named for the host, `None` where the incarnation ended ahead of its role read, on an
     /// unwind of the caller's code ahead of the sequence, or on a volume read that returned another volume's
     /// record ([`MISREAD`]).
@@ -585,6 +593,7 @@ where
             device,
             refusal,
             cause,
+            unreturned,
             ..
         } = *ended;
         Box::new(Unbegun {
@@ -592,6 +601,7 @@ where
             exit,
             refusal,
             device,
+            unreturned,
             role,
             parking: role.and_then(|role| Parking::behind(role, false)),
             foreign: false,
@@ -806,6 +816,7 @@ where
                 refusal,
                 cause,
                 bumped,
+                unreturned,
             } = *discarded(spare, end);
             // The reading that dates a final status is taken for an end that hands one over alone, inside an
             // unwind boundary of its own: what the fencer released stays with this end whatever the clock does.
@@ -850,6 +861,7 @@ where
                 exit,
                 refusal,
                 device,
+                unreturned,
                 role: Some(role),
                 parking: Parking::behind(role, bumped),
                 foreign,
@@ -1058,12 +1070,15 @@ pub enum Held<'s, 'a, 'm, P: Platform, D: Disk, T> {
     /// the records and the connect refused ahead of its take of it, that controller is still the stage's: the
     /// stop stops it as under [`Held::Transport`], and its `Ok` covers it too.
     Refused(T),
-    /// What is left of a custody whose consuming release unwound. A volume's release behind a drain that quiesced
+    /// What is left where a frame that unwound dropped what it held: a custody whose consuming release unwound,
+    /// or a connect closure whose call did. A volume's release behind a drain that quiesced
     /// and an owner's last shutdown close and poll the driver once more, and an unwind there drops the volume or
     /// the owner in its frame, the driver with it. The transport is here where a volume's release unwound, and
-    /// `None` where an owner's shutdown did, since the owner held it. The incarnation ends [`Rerun::Unwound`],
-    /// which does not park, and calls no driver behind the unwind; the stop proves what it can of a device it
-    /// was not handed.
+    /// `None` where an owner's shutdown did, since the owner held it. A connect closure whose call unwound
+    /// returned nothing, and a driver it had built dropped in its frame, which is no stop: whether it left a
+    /// controller attached is unproven ([`Connect`]), and the transport is here. The incarnation ends
+    /// [`Rerun::Unwound`], which does not park, and calls no driver behind the unwind; the stop proves what it
+    /// can of a device it was not handed.
     Unwound(Option<T>),
 }
 
@@ -1084,7 +1099,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T> Held<'s, 'a, 'm, P, D, T> {
         })
     }
 
-    /// The exit of an incarnation that leaves this custody: [`Rerun::Unwound`] where its release unwound, and
+    /// The exit of an incarnation that leaves this custody: [`Rerun::Unwound`] where its release or its connect
+    /// unwound, and
     /// `exit` otherwise. The match names every custody, so a later one fails to compile here until it is given
     /// its exit.
     fn ending(&self, exit: Exit) -> Exit {
@@ -1769,10 +1785,11 @@ pub struct Retiring {
 pub enum Stopped<Z, T> {
     /// The caller's stop took the custody and returned this.
     Custody(Result<(), Z>),
-    /// The incarnation's connect never ran, or its call unwound and returned nothing, so it took no custody of
+    /// The incarnation's connect never ran, so it took no custody of
     /// a disk, and its exit does not park: no stop ran and its transport returns. An end whose connect ran
     /// and returned an attach error reads
-    /// [`Stopped::Custody`] on every exit, since its stop was handed [`Held::Refused`].
+    /// [`Stopped::Custody`] on every exit, since its stop was handed [`Held::Refused`], and so does an end
+    /// whose connect was called and unwound, whose stop was handed [`Held::Unwound`].
     Nothing(T),
 }
 
@@ -1856,12 +1873,15 @@ pub enum Stopped<Z, T> {
 /// cell refused on that turn comes back unpublished where its hand-over fails too, and a request set behind
 /// that read ends the tenure one turn later.
 /// `stop` is the caller's proven stop of the custody the incarnation leaves (STOP-BEFORE-WAIT): it runs exactly
-/// once on each path that took a custody, whose connect ran and refused, or that parks, ahead of the lane's end
-/// and of a park, and on no path whose connect never ran, or unwound and returned nothing, and that does not
+/// once on each path that took a custody, whose connect ran and refused, whose connect was called and unwound,
+/// or that parks, ahead of the lane's end
+/// and of a park, and on no path whose connect never ran and that does not
 /// park. A path that parks with its
 /// connect never run hands the stop its transport alone ([`Held::Transport`]), and a path whose connect ran and
 /// returned an attach error hands it its transport in the custody that says so ([`Held::Refused`]), on an exit
-/// that parks and on one that does not; each is a custody like every other.
+/// that parks and on one that does not; each is a custody like every other. A path whose connect was called and
+/// unwound hands it its transport in the custody that says the controller is unproven ([`Held::Unwound`]), and
+/// ends [`Rerun::Unwound`].
 /// Its `Ok` is the caller's proof for every device of the custody it was handed, the transport beside the disk
 /// side, and behind a refused connect any controller the connect closure retained: the driver parks on that
 /// word and checks no device itself.
@@ -1911,7 +1931,8 @@ pub enum Stopped<Z, T> {
 /// tenure is a refused open with the cause [`begin`] returned. No exit of the wait parks, so its end follows
 /// STOP-BEFORE-WAIT as every end ahead of a tenure does: a driver or a table its fencer released goes to the
 /// caller's stop with the transport, an end whose takeover's connect returned an attach error hands the stop
-/// the custody that says so, and an end whose connect never ran, or unwound and returned nothing, took no
+/// the custody that says so, an end whose takeover's connect was called and unwound hands it the custody that
+/// says the controller is unproven, and an end whose connect never ran took no
 /// custody and returns its
 /// transport with no stop.
 ///
@@ -2156,6 +2177,7 @@ where
                     cause,
                     refusal: refused,
                     device,
+                    unreturned,
                     role,
                     parking,
                     foreign,
@@ -2202,6 +2224,13 @@ where
                     // A connect that ran and refused may have kept a controller, which the stop alone can
                     // settle or prove: the end hands the stop the custody that says so, on every exit.
                     Release::Refused => Ok(Held::Refused(transport)),
+                    // A connect closure whose call unwound returned nothing, and what it built dropped in its
+                    // frame: a controller it attached may still be attached, with no stop proven
+                    // (`Connect`). The fencer held no driver and released as unconnected, and its mark says
+                    // that the call began and did not return, so the end hands the stop the custody that says
+                    // the controller is unproven, with the transport, and ends `Rerun::Unwound`.
+                    Release::Unconnected if unreturned => Ok(Held::Unwound(Some(transport))),
+                    // A connect that never ran took no custody of a disk.
                     Release::Unconnected => Err(transport),
                 };
                 // REQUEST-PARK: a fresh acquisition's request to retire, a resumed one's under a restart role among
@@ -2491,7 +2520,8 @@ where
         parks_named,
         parking,
     } = unstopped;
-    // A custody whose release unwound ends the incarnation unwound, whatever exit its phases named.
+    // A custody whose release or whose connect unwound ends the incarnation unwound, whatever exit its phases
+    // named.
     let exit = match &held {
         Ok(held) => held.ending(exit),
         Err(_) => exit,
@@ -2502,9 +2532,10 @@ where
     }
     let stopped = match held {
         Ok(held) => Stopped::Custody(stop(held)),
-        // An end whose connect never ran, or unwound and returned nothing, took no custody of a disk. Where it
-        // parks, which an unwound connect's end never does, it hands its transport alone to the caller's stop,
-        // ahead of the park's status, wait and role reads; where that stop errs, no park follows.
+        // An end whose connect never ran took no custody of a disk; one whose connect was called and unwound
+        // holds the custody that says so, above. Where an end with no custody parks, it hands its transport
+        // alone to the caller's stop, ahead of the park's status, wait and role reads; where that stop errs,
+        // no park follows.
         Err(transport) if exit.parks() => Stopped::Custody(stop(Held::Transport(transport))),
         Err(transport) => Stopped::Nothing(transport),
     };
