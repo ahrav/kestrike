@@ -25,11 +25,11 @@
 //! a prefix of the table.
 //! [`FileLog`] raises a set of marks by rewriting their slots in place, then one data sync, and replaces the file
 //! whole on a record, on a raise that brings two or more new marks, and when a new mark finds no free slot.
-//! Outside a failed writeback, either the path names the file the reload read and those bytes
-//! differ at most in the slots of the one raise whose sync did not return, or the path names the previous file of a
-//! record whose directory sync was unconfirmed; either way the file loads a watermark whose every mark is its value
-//! before or after that raise or record. A slot at a
-//! multiple of 128 bytes lies inside one 512-byte sector of the file,
+//! Outside a failed writeback and a write call that lands in part, either the path names the last file that a
+//! reload or a record made durable, with each raise that succeeded since, and its bytes differ from that at most in
+//! the slots of the one raise that was interrupted or failed, or the path names the previous file of a record whose
+//! directory sync was unconfirmed; either way the file loads a watermark whose every mark is its value before or
+//! after that raise or record. A slot at a multiple of 128 bytes lies inside one 512-byte sector of the file,
 //! and the log relies on the device writing a sector atomically: NVMe specifies atomic writes in whole logical
 //! blocks of at least 512 bytes. The log relies on writeback as well. Another process's sync or the kernel's own
 //! writeback can send a cached block to the device ahead of the raise's sync, and a device that requires no stable
@@ -42,12 +42,12 @@
 //! call half changed, and the load refuses the file on that slot's digest. The log takes one write call inside a
 //! cached block as one change that lands whole. That fails where the process's limit on a file's size was lowered
 //! into the file behind its open, which cuts the call short at the limit, and where the kernel takes the copy into
-//! the cached block in two halves. Either can leave a slot half written, and the next load then refuses the file on
-//! that slot's digest. Under these premises a crash during a raise leaves each written slot's previous or new bytes,
-//! and the one new mark a raise writes in place takes the next free slot, so the marks still fill a prefix and the
-//! file loads each raised mark before or after the raise. A load refuses a header or slot that fails its digest, a
-//! torn or zeroed slot included, and a mark after a free slot. The file format carries its own format version, so the
-//! store records' format and the watermark's change independently.
+//! the cached block in two halves and lets writeback in between them. Either can leave a slot half written, and the
+//! next load then refuses the file on that slot's digest. Under these premises a crash during a raise leaves each
+//! written slot's previous or new bytes, and the one new mark a raise writes in place takes the next free slot, so
+//! the marks still fill a prefix and the file loads each raised mark before or after the raise. A load refuses a
+//! header or slot that fails its digest, a torn or zeroed slot included, and a mark after a free slot. The file
+//! format carries its own format version, so the store records' format and the watermark's change independently.
 //!
 //! This build also reads format 2: a 64-byte header and 64-byte slots, each an entry and the digest of the index
 //! and those 52 bytes, with no place for a presence. One decoder reads both, dispatched on the header's version,
@@ -289,8 +289,8 @@ pub trait WatermarkLog {
     ///
     /// The I/O error of the first failed step, as for [`WatermarkLog::record`]: the log holds the previous
     /// watermark, the new one with its durability unconfirmed, or, after an in-place write, each raised mark's
-    /// previous or new value. A log whose file another writer changed can hold none of these. The client withdraws
-    /// on any error.
+    /// previous or new value. Two logs can hold none of these: one whose file another writer changed, and one whose
+    /// in-place write call landed in part, whose next load can refuse the file. The client withdraws on any error.
     fn raise(&mut self, mark: &Watermark, keys: &[Key]) -> io::Result<()> {
         let _ = keys;
         self.record(mark)
