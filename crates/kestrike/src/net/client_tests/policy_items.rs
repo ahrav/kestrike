@@ -1,6 +1,6 @@
 //! The two items of the engine's client that the request driver's session policy calls, each at the edges of its stated contract: `Client::first_taken`, which answers only for a GET that is decided and has not retired, and `Client::abandon_opening`, which ends a pending opening and leaves every other client as it is, so that no reply of the ended opening reopens or completes it.
 //!
-//! Each case runs a client against the test owner over the simulated link, 100 microseconds a turn. An owner that is `silent` takes no turn, so what the client sends waits at its address.
+//! Each case runs a client against the test owner over the simulated link, 100 microseconds a turn. An owner that is `silent` takes no turn, so what the client sends waits at its address. The case of the refused HELLO runs no owner: the client's own end refuses its one send.
 
 use super::*;
 use crate::net::rules::{Chain, Effect, MANIFEST, Rule, Selector};
@@ -249,5 +249,40 @@ fn a_ready_of_an_abandoned_opening_is_a_counted_mismatch_and_completes_nothing()
         ),
         (SessionState::Failed, None, counted),
         "each READY of the abandoned opening is a counted mismatch, and no session stands"
+    );
+}
+
+/// A client with nothing due names no wake for a send that the transport refused. The client's end refuses the opening's HELLO as recovery due: the HELLO stays pending, and the client names the time at which the refused frame is retried at the latest, one bootstrap retry out. `abandon_opening` then discards the HELLO. No frame is due and no timer stands, so `next_deadline_us` answers `None`: only a call of its caller can give the client work.
+///
+/// The case rejects a client that keeps the refusal's retry time behind the frame it was set for: it names a wake one bootstrap retry out, at which it has nothing to send.
+#[test]
+fn an_abandoned_opening_whose_hello_was_refused_as_recovery_due_names_no_wake() {
+    let (pool, releases) = (receive_pool(), releases());
+    let (client_end, _owner_end, net) = network(64, 8400, 34, [Faults::default(); 2]);
+    let (transport, limits) = Throttled::new(client_end);
+    let mut client = client(&pool, &releases, transport);
+    client.session(0);
+    limits.due_after.set(Some(0));
+    let report = client.poll(0);
+    assert_eq!(
+        (
+            report.sent,
+            report.blocked,
+            report.failed,
+            client.next_deadline_us()
+        ),
+        (0, true, None, Some(CONFIG.bootstrap_retry_us)),
+        "premise: the transport refused the HELLO, which waits one bootstrap retry at the latest"
+    );
+    client.abandon_opening();
+    assert_eq!(
+        (client.state(), net.borrow().pending(1)),
+        (SessionState::Failed, 0),
+        "premise: the opening ended with its HELLO unsent"
+    );
+    assert_eq!(
+        client.next_deadline_us(),
+        None,
+        "the refused HELLO is gone and nothing is due, so no wake stands"
     );
 }

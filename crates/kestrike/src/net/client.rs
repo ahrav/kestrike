@@ -1641,7 +1641,7 @@ impl<D> Client<'_, D> {
         self.refused
     }
 
-    /// The earliest time the client has timer work: 0 while a frame is due and the transport takes sends, one retry interval after a refused send, or `None` when only arriving datagrams can give it work.
+    /// The earliest time the client has timer work: 0 while a frame is due and the transport takes sends, one retry interval after a refused send while a frame is still due, or `None` when only arriving datagrams can give it work.
     /// Read it after releasing leases, since a release can make a grant due.
     pub fn next_deadline_us(&self) -> Option<u64> {
         let wake = self.fetch.wake(&self.requests);
@@ -1649,12 +1649,14 @@ impl<D> Client<'_, D> {
         let due = wake.due || uploads_due || self.bootstrap.is_some();
         let bootstrap = (self.state == SessionState::Opening && self.bootstrap.is_none())
             .then_some(self.bootstrap_due_us);
+        // A refused send's retry time is a wake for the frames that stay due. With none due it names a time for nothing, as behind an abandoned opening whose HELLO the transport refused.
+        let refused = self.refused_retry_us.filter(|_| due);
         let timers = wake
             .deadline_us
             .into_iter()
             .chain(uploads_at)
             .chain(bootstrap)
-            .chain(self.refused_retry_us)
+            .chain(refused)
             .min();
         if due && self.refused_retry_us.is_none() {
             Some(0)
