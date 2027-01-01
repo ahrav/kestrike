@@ -64,9 +64,12 @@
 //! the list of stored rows, since [`check`](super::checker::check) orders them by
 //! their response ordinals, which admission holds apart.
 //!
-//! A search takes [`SEARCH_BOUND`](super::bounds::SEARCH_BOUND) steps. One that
-//! stops there gives that reason, never a pass and no failure of its own, and a
-//! failure of another key stands ahead of it.
+//! A search takes [`SEARCH_BOUND`](super::bounds::SEARCH_BOUND) steps over at most 128
+//! operations and 128 activations. The key's operations and captures count among the
+//! first, and so does each later activation that a row of an earlier tenure is open
+//! across, once for each such tenure. A search that stops at a bound gives that reason
+//! and never a pass. Any proved violation stands ahead of it: one of another key, of a
+//! tenure's start, or of the same key by the search of its live rows alone.
 //!
 //! An end by expiry stands on the latest second that its tenure is known to have read
 //! and that it can have read in the order: where the order takes an operation behind the
