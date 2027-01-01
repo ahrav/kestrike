@@ -5,9 +5,10 @@ use std::os::unix::ffi::OsStringExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::ExitStatus;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use super::{LIMIT, failed, judged, lookups};
+use super::{LIMIT, REAP, failed, judged, lookups};
 use crate::environ::Environ;
 use crate::paths::tests::Scratch;
 use crate::process::Interrupt;
@@ -472,24 +473,31 @@ fn none_runs(log: &Path) {
 }
 
 /// A compiler that starts a helper, writes its own process id and the helper's to `$LOG` and
-/// waits for the helper, which sleeps for thirty seconds: a wrapper that waits on the compiler
-/// it started. It reads nothing of its standard input.
-const WAITING: &str = "sleep 30 &\necho \"$$ $!\" > \"$LOG\"\nwait\n";
+/// waits for the helper, which sleeps for two minutes: a wrapper that waits on the compiler
+/// it started. It reads nothing of its standard input. The helper's sleep is far longer than
+/// any time a case of this file gives the word and its own watch of the helper together, so a
+/// helper that no longer runs was ended and did not end by itself.
+const WAITING: &str = "sleep 120 &\necho \"$$ $!\" > \"$LOG\"\nwait\n";
 
 /// A probe that runs past its limit has answered nothing: the word ends the probe's process
 /// group, reaps its program and stops with a sentence that names the program and the limit.
 /// The stand-in compiler is [`WAITING`]; the second
 /// row's header is 1,300 bytes long, so its probe's text fills most of the smallest pipe, and
-/// the word's write of it returns all the same. Each row ends within half the helper's
-/// sleep, and neither the stand-in nor its helper runs when the word has returned. A word that
-/// waited for the probe's exit returns behind the sleep with a probe that passed, and one that
-/// ended the probe's program alone leaves the helper it waited on running.
+/// the word's write of it returns all the same. Each run ends no earlier than its limit and
+/// within that limit, the word's bound on its reap and four seconds, and neither the stand-in
+/// nor its helper runs when the word has returned. A word that
+/// waited for the probe's exit returns behind the sleep with a probe that passed, one that
+/// ended the probe's program alone leaves the helper it waited on running, and one that
+/// stopped a probe ahead of its limit returns inside it.
 ///
 /// The stand-in writes its line behind its start, and on a loaded host a limit of one second
 /// can end it ahead of that line: such a run holds no id to judge by and shows nothing of the
-/// word. The row then runs again with a log of its own under twice the limit, up to eight
-/// seconds, and the case judges the first run whose stand-in has written its line. A log for
-/// each run keeps the line of an earlier run out of a later one's verdict.
+/// word's stop. The row then runs again with a log of its own under twice the limit, up to
+/// eight seconds, and the case judges the first run whose stand-in has written its line. A
+/// log for each run keeps the line of an earlier run out of a later one's verdict. The bound
+/// on a run's end is fifteen seconds for the first run and twenty-two for the last: with the
+/// ten seconds in which `none_runs` watches a helper, far inside the helper's sleep of two
+/// minutes, so a helper that does not run behind a run was ended by the word.
 #[test]
 fn a_probe_that_runs_past_its_limit_is_ended_with_its_group_and_has_answered_nothing() {
     let scratch = Scratch::new("lookups-limit");
@@ -506,6 +514,7 @@ fn a_probe_that_runs_past_its_limit_is_ended_with_its_group_and_has_answered_not
             let began = Instant::now();
             let stopped = unsignalled(&environ, file.as_os_str(), &headers, &[], &[], limit)
                 .expect_err("a probe that sleeps past its limit");
+            let waited = began.elapsed();
             assert_eq!(
                 stopped,
                 format!(
@@ -513,9 +522,12 @@ fn a_probe_that_runs_past_its_limit_is_ended_with_its_group_and_has_answered_not
                 )
             );
             assert!(
-                began.elapsed() < Duration::from_secs(15),
-                "{:?}",
-                began.elapsed()
+                waited >= limit,
+                "the word stopped the probe {waited:?} into its limit of {limit:?}"
+            );
+            assert!(
+                waited < limit + REAP + Duration::from_secs(4),
+                "{waited:?} under a limit of {limit:?}"
             );
             if written(&log).is_some() {
                 break log;
@@ -616,52 +628,96 @@ fn an_exit_seen_behind_the_limit_is_no_answer_whatever_its_status() {
     assert_eq!(stopped, Err(past.to_owned()));
 }
 
+/// The time the signal's case gives the stand-in for its line. With the fifteen seconds the
+/// word has behind the record and the ten in which `none_runs` watches a helper, it ends far
+/// inside the probe's limit of a minute and the helper's sleep of two: a word that waited for
+/// either answers too late behind the record.
+const READY: Duration = Duration::from_secs(20);
+
+/// How the signal's case's wait for the stand-in's line ended.
+#[derive(Debug)]
+enum Line {
+    /// The line stood, and the case recorded its signal at this reading of the clock.
+    Stands(Instant),
+    /// The word had answered and no line stood: its probe did not start, or ended without one.
+    Answered,
+    /// No line stood [`READY`] into the wait, and the word had not answered.
+    RanOut,
+}
+
 /// A signal that the word records ends the wait for a probe and the probe's group with it: a
 /// probe leads a session of its own, which a signal to the word's process group does not
-/// reach. With a signal recorded ahead of the call the word starts no probe, and the stand-in
-/// writes no id. With SIGTERM recorded into the wait for [`WAITING`], under a limit of one
-/// minute, once the stand-in has written its line, the word stops with a sentence that names
-/// the signal and the program within half the helper's sleep, and neither the stand-in nor
-/// its helper runs when it has returned. A word that read the record at the limit alone
-/// returns behind the helper's sleep, and one that left the probe to the signal leaves both
-/// running. The record waits for the line and for no fixed time: a signal ahead of the line
-/// ends a stand-in whose ids the case never learns. Where no line comes within the probe's
-/// limit, the word's sentence on that limit fails the comparison.
+/// reach.
+///
+/// With a signal recorded ahead of the call the word starts no probe. That row's search path
+/// is an empty directory, where the compiler's name resolves to no program: the word answers
+/// with the signal's sentence, and a word that went on to the start answers that the probe
+/// does not start. A stand-in that runs would prove less: the word could start it and end it
+/// ahead of its first line.
+///
+/// With SIGTERM recorded into the wait for [`WAITING`], under a limit of one minute, the word
+/// stops with a sentence that names the signal and the program within fifteen seconds of the
+/// record, and neither the stand-in nor its helper runs when it has returned. A word that
+/// read the record at the limit alone answers behind those fifteen seconds, and one that left
+/// the probe to the signal leaves both running. The case records its signal once the
+/// stand-in has written its line, and only then: a signal ahead of the line ends a stand-in
+/// whose ids the case never learns. The wait for the line ends in one of three ways, which
+/// [`Line`] names; the case goes on where the line stands and fails with the other two by
+/// name. The fifteen seconds count from the record, so the time the stand-in takes to its
+/// line is none of them, and a word that answers with no line, as for a probe that does not
+/// start, ends the wait at once.
 #[test]
 fn a_recorded_signal_ends_the_wait_and_the_probe_s_group() {
     let scratch = Scratch::new("lookups-signalled");
     let (bin, log) = (scratch.0.join("bin"), scratch.0.join("log"));
+    let empty = scratch.0.join("empty");
     fs::create_dir(&bin).unwrap();
+    fs::create_dir(&empty).unwrap();
     program(&bin, "cc", WAITING);
     let file = scratch.0.join("probe");
     let environ = environ(&bin, &log, &[]);
     let headers = names(&["numaif.h"]);
-    let under = |interrupt: &Interrupt| {
+    let under = |environ: &Environ, interrupt: &Interrupt| {
         let file = file.as_os_str();
-        failed(&environ, file, &headers, &[], &[], WAIT, interrupt)
+        failed(environ, file, &headers, &[], &[], WAIT, interrupt)
     };
     let stopped = Err("signal 15 ended the wait for the probe cc".to_owned());
+    let mut nowhere = environ.clone();
+    nowhere[0].1 = empty.into();
     let ahead = Interrupt::new();
     ahead.record(libc::SIGTERM);
-    assert_eq!(under(&ahead), stopped);
-    assert!(!log.exists(), "a probe started behind a recorded signal");
+    assert_eq!(under(&nowhere, &ahead), stopped);
     let during = Interrupt::new();
+    let answered = AtomicBool::new(false);
     let began = Instant::now();
-    let answered = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            while written(&log).is_none() && began.elapsed() < WAIT {
+    let (answer, line) = std::thread::scope(|scope| {
+        let record = scope.spawn(|| {
+            loop {
+                if written(&log).is_some() {
+                    during.record(libc::SIGTERM);
+                    return Line::Stands(Instant::now());
+                }
+                if answered.load(Ordering::Acquire) {
+                    return Line::Answered;
+                }
+                if began.elapsed() >= READY {
+                    return Line::RanOut;
+                }
                 std::thread::sleep(Duration::from_millis(20));
             }
-            during.record(libc::SIGTERM);
         });
-        under(&during)
+        let answer = under(&environ, &during);
+        answered.store(true, Ordering::Release);
+        (answer, record.join().expect("the recording thread ends"))
     });
-    assert_eq!(answered, stopped);
-    assert!(
-        began.elapsed() < Duration::from_secs(15),
-        "{:?}",
-        began.elapsed()
-    );
+    let Line::Stands(recorded) = line else {
+        panic!(
+            "no signal was recorded behind a line of the stand-in ({line:?}); the word answered {answer:?}"
+        );
+    };
+    let behind = recorded.elapsed();
+    assert_eq!(answer, stopped);
+    assert!(behind < Duration::from_secs(15), "{behind:?}");
     none_runs(&log);
 }
 

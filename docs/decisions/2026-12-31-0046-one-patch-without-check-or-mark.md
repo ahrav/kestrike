@@ -60,8 +60,9 @@ The different archive is accepted, each member on its own ground:
   result of `snprintf` cast to `size_t`, where the library's function
   returns the source's length as a `size_t`: for a source of more than
   `INT_MAX` bytes, or a size above `INT_MAX`, the two can return and
-  copy otherwise. Below those lengths each copies at most one byte
-  fewer than the size; `strlcpy` and the header's `rte_strlcpy` end the
+  copy otherwise. Below those lengths neither function writes at a size
+  of 0, and at a size above 0 each copies at most one byte fewer than
+  the size; `strlcpy` and the header's `rte_strlcpy` end the
   copy with a NUL where the size is not 0 and return the source's
   length, and `strlcat` and the header's `rte_strlcat` end it with a
   NUL where the destination held fewer bytes than the size, write
