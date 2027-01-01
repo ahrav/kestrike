@@ -2,8 +2,9 @@
 
 The engine's client (`crates/kestrike/src/net/client.rs`) reads
 `DatagramError::RecoveryDue` on the send of a HELLO or a CONFIRM as a call
-of which the transport took nothing, as it reads `Ok(0)`. The poll reports
-`blocked` and no failure. The frame stays pending, the opening's count of
+of which the transport took nothing, as it reads `Ok(0)`. The refusal sets
+`blocked` and records no failure of its own: `failed` still holds a failure
+of the same poll's receive. The frame stays pending, the opening's count of
 bootstrap sends stays as it stood, and the next sending poll offers the
 frame again; the client's deadline names that poll one bootstrap retry
 interval out at the latest. `transmit`, the client's send of one frame,
@@ -28,10 +29,11 @@ frame was dropped: the opening's next frame came one retry interval later,
 as a resend. An opening whose every offer met a recovery due ended `Failed`
 with no frame sent.
 
-What a caller reads: for such a poll `PollReport::blocked` is set and
-`PollReport::failed` is not, where `failed` held `EIO`. The request
-driver counts a failed poll by `failed`, so its `failed_polls` and
-`last_failure` no longer move for a HELLO or a CONFIRM so refused.
+What a caller reads: the refusal sets `PollReport::blocked` and writes
+nothing to `PollReport::failed`, where it wrote `EIO`. The request driver
+counts a failed poll by `failed`, so the refusal of a HELLO or a CONFIRM no
+longer moves its `failed_polls` and `last_failure` by itself; a failure
+that the same turn recorded beside the refusal still moves both.
 
 Limits: `Client::invalidate` and `Client::who_holds` send through
 `transmit` as well, and both answer as before. An INVALIDATE that the

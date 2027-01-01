@@ -9,7 +9,10 @@ turn whose frames are one datagram of fetch frames, and each call of
 
 The refusal ends the turn's sends. The datagrams that earlier calls of the
 turn took count as sent, and no datagram of the refused call counts as
-lost. The poll reports `blocked` and no failure. Each frame from the
+lost. The refusal sets `blocked` and records no failure of its own:
+`failed` still holds what else the same poll recorded there, a failure of
+its receive, of another of its calls, or of a frame that failed to encode
+or tag. Each frame from the
 refused call's first on stays due: a GET, an ACK and a CANCEL are put back,
 the fragment of a PUT DATA frame is due again, and a PUT control frame that
 the call carried is handed and due again, each as behind `Ok(0)`. One frame
@@ -49,12 +52,13 @@ of them sent. A GET so consumed waited for its retry time and counted a
 retry of a frame that never left, a PUT frame waited for its upload's, and
 a CANCEL was not offered again.
 
-What a caller reads: for such a poll `PollReport::blocked` is set and
-`PollReport::failed` is not, where `failed` held `EIO`, and
+What a caller reads: the refusal sets `PollReport::blocked` and writes
+nothing to `PollReport::failed`, where it wrote `EIO`, and
 `PollReport::sent` counts the prefix alone, as before. The request driver
-counts a failed poll by `failed`, so its `failed_polls` and `last_failure`
-no longer move for a send refused so, and a hosted service reads both
-through its counters. The fetch report counts no retry for a GET that
+counts a failed poll by `failed`, so the refusal alone no longer moves its
+`failed_polls` and `last_failure`, which a hosted service reads through
+its counters; a failure that the same turn recorded beside the refusal
+still moves both. The fetch report counts no retry for a GET that
 leaves behind such a refusal.
 
 Limits: the refusal gives no send sequence back. A frame that is put back

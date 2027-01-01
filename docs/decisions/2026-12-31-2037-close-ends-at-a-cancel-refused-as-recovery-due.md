@@ -4,9 +4,10 @@
 send call that the transport answers `DatagramError::RecoveryDue`, as at one
 that returns `Ok(0)`. It makes no further call. The CANCELs of that call
 and those behind it stay unsent, and the report reads `blocked`, with `sent`
-counting the datagrams that earlier calls of the close took and with no
-failure. A close whose every CANCEL the transport takes reads unblocked, as
-before.
+counting the datagrams that earlier calls of the close took. The refusal
+records no failure of its own: `failed` still holds what another call of
+the close, or a frame that failed to encode or tag, recorded there. A
+close whose every CANCEL the transport takes reads unblocked, as before.
 
 The close sends through the client's two sends of request frames, whose
 reading of the answer
