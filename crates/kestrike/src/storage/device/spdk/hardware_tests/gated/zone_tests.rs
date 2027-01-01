@@ -198,6 +198,10 @@ impl Cycle {
             &record_name("tenure", ordinal),
             &tenure_record(&self.base, ordinal),
         );
+        // The owner's entry of a gated start lodges the one record on the start's instant: this start was given
+        // none. The loop asks for that record behind the start's accepted open.
+        let plain = super::instants::Given::default();
+        super::instants::Armed::lodged(&self.setup.state, &self.base, ordinal, &plain).unwrap();
         rebound(&self.setup, &self.mapped);
         let run = Run {
             publish,
@@ -765,6 +769,18 @@ fn a_loop_is_refused_ahead_of_its_run_where_its_directory_or_its_disk_does_not_a
         "the status of an earlier start"
     );
     restarted.publish("cell-status.2", &own);
+    // The loop sizes the tenure's log by what the last start was given, and that start's accepted open is in
+    // its hand: a start that left no record on its instant, its armed record gone, is refused and not sized
+    // as a start that was given no instant.
+    let given = state.join(record_name("given", 2));
+    let plain = std::fs::read(&given).unwrap();
+    std::fs::remove_file(&given).unwrap();
+    assert_eq!(
+        restarted.looped(&[]),
+        (2, None),
+        "a last start that left no record on its instant"
+    );
+    state::publish(&state, &record_name("given", 2), &plain).unwrap();
     assert_eq!(
         restarted.looped(&[]).0,
         0,

@@ -5633,7 +5633,9 @@ fn a_gated_start_given_a_timeout_below_the_floor_or_late_with_no_timeout_exits_2
         return;
     }
     // One start over a cycle that can launch: its exit, the units it made and the launches it ran, what its
-    // binder handed the unit, and the instant of the armed record behind it.
+    // binder handed the unit, and the instant of the armed record behind it. The launch stands in for the
+    // owner that it starts as well: it lodges the one record on the start's instant, as the owner's entry
+    // does, and the start confirms that record and writes none.
     let started = |given: &[(&str, &str)]| {
         let mut cycle = custody::Cycle::new();
         let manifest = format!(
@@ -5669,6 +5671,8 @@ fn a_gated_start_given_a_timeout_below_the_floor_or_late_with_no_timeout_exits_2
                     super::super::cell::exercise::start_record(&base, 1, &boot, clocks, true);
                 let name = super::super::cell::exercise::record_name("start", 1);
                 state::publish(&exercise.base.state, &name, start.as_bytes()).unwrap();
+                let crash = super::instants::Given::read(&var).unwrap();
+                Armed::lodged(&exercise.base.state, &exercise.base, 1, &crash).unwrap();
                 0
             });
         let armed = Armed::read(&cycle.state, &base, 1).unwrap();
@@ -6299,9 +6303,17 @@ fn a_start_is_refused_ahead_of_its_launch_where_an_endings_entry_with_no_open_st
     );
 }
 
+/// The start writes no armed record of its own. The owner that its launch starts lodges the record at its
+/// entry, and the start reads the record of the start that its own launch made, behind a launch that returned
+/// 0, and behind no other. The case's launch makes the start's record, as a launch does, and lodges the armed
+/// record where a row says that its owner did. A launch that failed is followed by no look. A launch whose
+/// owner lodged nothing ends the start with 1, and no armed record stands: a start that wrote the record
+/// behind its launch exited 0 there and left one, at whatever start stood last. A launch whose owner lodged
+/// the record ends the start with 0.
 #[test]
-fn a_gated_start_writes_its_armed_record_behind_a_launch_that_returned_0_and_behind_no_other() {
-    use super::instants::{Armed, Instant};
+fn a_gated_start_confirms_the_armed_record_of_its_own_launch_behind_a_launch_that_returned_0_and_writes_none()
+ {
+    use super::instants::{Armed, Given, Instant};
     let host = super::super::cell::binding::Host::system();
     if host.in_initial_pid_namespace().ok() != Some(true) {
         eprintln!("skipped: the start's rows need the host's PID namespace");
@@ -6327,7 +6339,11 @@ fn a_gated_start_writes_its_armed_record_behind_a_launch_that_returned_0_and_beh
         stopped: Vec::new(),
         unit: String::new(),
     };
-    let started = |ordinal: u64, exit: i32| {
+    let crash = Given {
+        instant: Some(Instant::PayloadWrite),
+        ..Given::default()
+    };
+    let started = |ordinal: u64, exit: i32, lodges: bool| {
         let launch = |exercise: &super::super::cell::exercise::Exercise| {
             let boot = crate::bind::mappings_tests::sample(None).boot;
             let clocks = (1_000_000, None, None);
@@ -6335,6 +6351,10 @@ fn a_gated_start_writes_its_armed_record_behind_a_launch_that_returned_0_and_beh
                 super::super::cell::exercise::start_record(&base, ordinal, &boot, clocks, true);
             let name = super::super::cell::exercise::record_name("start", ordinal);
             state::publish(&exercise.base.state, &name, start.as_bytes()).unwrap();
+            if lodges {
+                let dir = &exercise.base.state;
+                Armed::lodged(dir, &exercise.base, ordinal, &crash).unwrap();
+            }
             exit
         };
         super::commands::start_under(&var, caller, units, |exercise, _, _, _, binder, _| {
@@ -6345,11 +6365,27 @@ fn a_gated_start_writes_its_armed_record_behind_a_launch_that_returned_0_and_beh
             launch(exercise)
         })
     };
-    assert_eq!(started(1, 1), 1, "a launch that failed");
-    assert_eq!(Armed::read(&cycle.state, &base, 1), Ok(None));
-    assert_eq!(started(1, 0), 0);
-    let armed = Armed::read(&cycle.state, &base, 1).unwrap().unwrap();
-    assert_eq!(armed.instant, Instant::PayloadWrite);
+    let armed = |ordinal: u64| Armed::read(&cycle.state, &base, ordinal);
+    assert_eq!(started(1, 1, false), 1, "a launch that failed");
+    assert_eq!(armed(1), Ok(None));
+    assert_eq!(
+        (started(2, 0, false), armed(2)),
+        (1, Ok(None)),
+        "a launch that returned 0 and whose owner lodged no record: the start does not confirm one, and \
+         writes none"
+    );
+    assert_eq!(
+        started(3, 0, true),
+        0,
+        "the record that the owner's entry lodged"
+    );
+    let stands = armed(3).unwrap().unwrap();
+    assert_eq!(stands.instant, Instant::PayloadWrite);
+    assert_eq!(
+        armed(2),
+        Ok(None),
+        "the start of the third launch wrote nothing at the start ahead of its own"
+    );
 }
 
 #[test]

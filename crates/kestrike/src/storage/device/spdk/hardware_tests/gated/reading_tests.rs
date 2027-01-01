@@ -2455,7 +2455,7 @@ fn the_check_judges_the_directory_and_the_start_it_held_ahead_of_the_cell_s_chec
     }
     let check = body("\npub(crate) fn checked<");
     let steps = [
-        "let (last, opening, start) = selected(exercise, &workload)?;",
+        "let (last, opening, start, _) = selected(exercise, &workload)?;",
         "let report = check_report(exercise, last, &result, unanswered);",
         "state::publish(dir, &record_name(\"check\", last), report.as_bytes())",
         "tagged(out, \"RESULT\", &result.to_string())",
