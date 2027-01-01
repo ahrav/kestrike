@@ -69,12 +69,16 @@ where
 /// The load of `shape` is one request at the least, which [`Plan::over`](super::sizing::Plan::over) holds ahead of this call:
 /// a load of none would leave the packet pool the batch alone, all of it kept from data.
 ///
+/// The endpoint submits 1 MiB in a turn, and the start of this owner refuses it over a volume whose write commands are longer.
+/// The length of a command is the lesser of the record's buffer and the transfer that the device grants. A driver of this tree
+/// grants 256 KiB at most, whatever the buffer. So nothing here holds the buffer to those bytes: the transfer is the driver's
+/// to state. Over a longer one, as the simulated device grants, the bring-up refuses the owner, and its volume stays with the
+/// rig in a cut that reads unproven.
+///
 /// # Errors
 ///
 /// `read_ops` with the counts, where the lesser of the reads that the shape and its pool back and of the request table's
-/// bound leaves no slot beside the PUTs, or `buffer_bytes`, where one write of the record's buffers passes the bytes that
-/// the endpoint submits in a turn, which the owner's start refuses, or the refusal of the thread's affinity for a shape with
-/// no CPU pair.
+/// bound leaves no slot beside the PUTs, or the refusal of the thread's affinity for a shape with no CPU pair.
 pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
     let (recorded, values, puts) = (shape.pools()?, shape.values(), shape.concurrency);
     let buffers = recorded.pool(PoolKind::ReadResponse).count;
@@ -86,13 +90,6 @@ pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
         ));
     }
     let mut owner = OWNER;
-    let turn = owner.put.command_bytes;
-    if values.buffer_bytes as usize > turn {
-        return Err(format!(
-            "buffer_bytes: a write of {} bytes passes the endpoint's {turn} a turn",
-            values.buffer_bytes
-        ));
-    }
     (owner.request_slots, owner.peer_requests) = (slots, slots);
     (owner.get_reserve, owner.peer_get_reserve) = (slots - puts, slots - puts);
     (owner.caps.slots, owner.serve.slots) = (slots, slots);
@@ -337,16 +334,22 @@ pub(super) fn stray(storage: &Storage<TestPlatform>) {
 }
 
 mod endpoint_tests {
+    use std::sync::atomic::AtomicBool;
+
     use super::super::super::cell::owner::CellRig;
+    use super::super::super::cell::shape::Dry;
     use super::super::super::cell::sim::Sim;
     use super::super::super::gated::owner::BOUNDS;
     use super::super::front_tests::stated;
     use super::super::sizing::{Places, Plan, RECORD, Stated};
     use super::super::sizing_tests::{asked, small};
+    use super::super::tenure::tenure;
+    use super::super::tenure_tests::{doubled, limits};
+    use crate::bind::authority_tests::{owner_records, owner_setup};
     use crate::net::{MAX_REQUEST_SLOTS, OwnerConfig};
-    use crate::storage::CpuSet;
     use crate::storage::owner_fixture::TestPlatform;
     use crate::storage::volume_fixture::TICK;
+    use crate::storage::{CpuSet, Disk};
 
     /// The endpoint of a shape under `RECORD` with `members` in the place of its own.
     fn endpoint(members: &[(&str, u32)]) -> Result<OwnerConfig, String> {
@@ -366,7 +369,6 @@ mod endpoint_tests {
     /// - One read-ahead buffer makes 36 buffers of three a read, which back 12 slots, 4 of them for GETs.
     /// - 140,000 reads back more slots than the request table and the wire take. The endpoint holds the table's 65,536 in
     ///   each of its slot counts and 65,528 of them for GETs.
-    /// - Buffers of 2 MiB would write twice the 1 MiB that the endpoint submits in a turn, and are refused.
     #[test]
     fn the_fixture_s_endpoint_backs_each_slot_by_a_read_and_stays_in_the_request_table() {
         let config = endpoint(&[]).unwrap();
@@ -393,10 +395,33 @@ mod endpoint_tests {
         assert_eq!(slots, [65_536; 4]);
         let reserves = (config.get_reserve, config.peer_get_reserve);
         assert_eq!(reserves, (65_528, 65_528));
+    }
 
-        let why = endpoint(&[("buffer_bytes", 2 << 20)]).expect_err("a write past a turn");
-        let named = "buffer_bytes: a write of 2097152 bytes passes the endpoint's 1048576 a turn";
-        assert_eq!(why, named);
+    /// Buffers of 2 MiB are planned, and the length of a write command decides over them. Over the driver that the dry attach
+    /// stands in for, with the grants of this tree's own driver, a command has 256 KiB, a quarter of what the endpoint submits
+    /// in a turn. The simulated device grants a whole buffer, twice that. Its owner is refused in the bring-up, behind the
+    /// store and the driver. The tenure ends with no turn watched and the volume with the rig, in a cut that reads unproven.
+    #[test]
+    fn buffers_longer_than_a_turn_s_bytes_are_refused_over_a_device_that_writes_them_whole_alone() {
+        let record = RECORD.replace("16384", "2097152");
+        let shape = small(24, &[(48, 241_011)], &record).unwrap();
+        let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
+        assert_eq!(plan.host.owner.put.command_bytes, 1 << 20);
+        let disk = Dry::new(shape.bytes, &plan.shape().values(), limits()).unwrap();
+        assert_eq!(disk.geometry().max_transfer, 262_144);
+
+        let setup = owner_setup();
+        let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
+        let mut rig = Sim::shaped(&arena, plan.shape());
+        let (stop, records) = (AtomicBool::new(true), owner_records(&setup));
+        let mut watched = false;
+        let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |_| {
+            watched = true;
+        });
+        let cut = ended.expect_err("an owner whose write passes a turn's bytes");
+        assert!(cut.what.contains("owner start: Puts"), "{cut:?}");
+        let left = (watched, cut.unproven, rig.stops, rig.contained);
+        assert_eq!(left, (false, true, 0, 1));
     }
 
     /// The largest metadata of this shape, 100 bytes, and its largest body, 253,888, come from two classes. An object of both
