@@ -7,9 +7,11 @@
 //! up, a budget one byte below it refuses `Envelope` and charges nothing, and a budget of that total attaches and
 //! is charged in full. A read's command after its first is submitted only while the serving authority admits it
 //! on a reading taken for that submit.
+//! `Volume::count_again` stands here for the fill cases, since it reads the owner that the attach module binds to a
+//! command token.
 
 use super::super::super::device::sim::{SimDisk, media};
-use super::super::super::device::{Disk, Operation, ReservationLimits};
+use super::super::super::device::{CommandToken, Disk, Operation, ReservationLimits};
 use super::super::super::recovery::{MetadataOutcome, Root, Session, Slot};
 use super::super::super::volume_fixture::{MEDIA, TestVolume, fixture_format};
 use super::super::authority_tests::Clock;
@@ -1839,4 +1841,21 @@ fn an_attach_at_a_join_size_of_zero_charges_the_bytes_main_charges() {
         "the write record and its entry of the write-set array"
     );
     assert_eq!(charge_without_limits(), 417_488);
+}
+
+impl<D: Disk> super::super::Volume<'_, '_, TestPlatform, D> {
+    /// Applies a written terminal of `units` units to the write set of `token`'s command once more, as a volume that
+    /// compares no token with the commands it has ended does.
+    pub(crate) fn count_again(&mut self, token: CommandToken, units: u32) {
+        use super::super::super::extent::ExtentLocator;
+        use super::super::write::Ending;
+        use super::Bound;
+
+        let set = self.bound.iter().find_map(|&(bound, owner)| match owner {
+            Bound::Write { set, .. } if bound == token => Some(set),
+            _ => None,
+        });
+        let slot = set.expect("the token of a write").slot;
+        self.apply_write(slot, Ending::Written, ExtentLocator::new(0, units).unwrap());
+    }
 }
