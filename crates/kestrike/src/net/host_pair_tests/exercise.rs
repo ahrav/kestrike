@@ -762,7 +762,11 @@
 //! nothing or is a real directory that is empty. The volume that the open
 //! file and the registrant file name is the one that the case read as zeros whole ahead of its
 //! `start`, and the device of that read is the one that the mappings record names, by its serial and
-//! its capacity. A record that is longer than its reader's tail of 16 MiB is one that did not read.
+//! its capacity. A record that is longer than its reader's tail of 16 MiB is one that did not read,
+//! and so is one whose bytes do not show every child they hold a line of: a whole `start` line that
+//! reads as no child, or a line of a child that no `start` line ahead of it names, as the `end` line
+//! of a child whose `start` line's write left no whole line. Every look that counts the record's
+//! children takes them from one read of the record, from its first byte, through one descriptor.
 //! So a kill is sent once in a
 //! cycle, to the first owner over records that read as a seed's: generation 1, no attempt and a first
 //! tenure at 1.2. The reads do not show which cycle made those records, and emptying the table ahead
@@ -911,7 +915,9 @@
 //!   it reached that phase and reads another, and `started` where it did not reach it,
 //!   each only where its process runs; where it runs no more it reads `no-end`, as the takeover's
 //!   killed owner does, whose supervisor was ended with it and wrote no `end` line. A record that did
-//!   not read, one longer than its reader's tail among them, gives the one row `RUN start unread`.
+//!   not read, one longer than its reader's tail among them, gives the one row `RUN start unread`;
+//!   the rows print the children that the record's bytes name, also where a look that counts its
+//!   children would take the record as one that did not read.
 //!   Where the marker stays, `RUN marker kept <boot>` with the boot that the marker holds.
 //! - At an end where the cycle is not met, behind the case's stop, the rows show four things of a start
 //!   that began ahead of that stop. It is recorded: the `RUN start` rows. The unit is stopped: `RUN
@@ -4881,7 +4887,7 @@ fn restarted(
 /// directory's watermark log and listing.
 fn unmet_rows(config: &str, state: &std::path::Path) -> Vec<String> {
     let unit = unit_of(config);
-    let runs = recorded_whole(state).ok();
+    let runs = recorded_rows(state);
     let show = |unit: &str| {
         ran(
             "systemctl",
@@ -4919,28 +4925,66 @@ fn unmet_rows(config: &str, state: &std::path::Path) -> Vec<String> {
     read.rows()
 }
 
-/// The children of the supervisor's record of `state`, as the record's reader gives them
-/// (`recorded` of the supervise module), only where the record reads whole: the reader reads the
-/// record's last `TAIL_BYTES`, so behind a longer record its first child is not the record's first, and
-/// one child of a tail is not the record's one child. The length is read through the record's own
-/// open, with no link followed at its name.
+/// The bytes of the supervisor's record of `state`, from the record's first byte, by one read of one
+/// held descriptor: the record's own open, with no link followed at its name, and one read of the
+/// reader's `TAIL_BYTES` and one byte more at the most. A record that grows beside the read is read
+/// as far as that one read took it, and no second open gives another part of it.
 ///
 /// # Errors
 ///
-/// The reader's own, and `InvalidData` for a record that is longer than the reader's tail.
-fn recorded_whole(state: &std::path::Path) -> std::io::Result<Vec<crate::bind::supervise::Run>> {
+/// The error of the open and of the read, and `InvalidData` for a record that is longer than
+/// `TAIL_BYTES`: the reader reads no more of a record, so behind a longer one its first child is
+/// not the record's first.
+fn record_read(state: &std::path::Path) -> std::io::Result<Vec<u8>> {
     use crate::bind::supervise::{RECORD_NAME, TAIL_BYTES};
     let record = crate::bind::HeldDirectory::regular_at(&state.join(RECORD_NAME), false)?;
-    if record.metadata()?.len() > TAIL_BYTES {
+    crate::bind::Host::bytes_within(record, TAIL_BYTES)?.ok_or_else(|| {
         let long = format!("the record is longer than the {TAIL_BYTES} bytes its reader reads");
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, long));
-    }
-    crate::bind::supervise::recorded(state)
+        std::io::Error::new(std::io::ErrorKind::InvalidData, long)
+    })
+}
+
+/// The children that `record` shows, the bytes of a supervisor's record from its first byte, for a
+/// look that counts them or holds the record to one child: the strict read of the supervise module
+/// (`every_run`), which gives children only where each whole `start` line reads as a child and
+/// each other line names a child of a `start` line ahead of it. The reader's lenient read (`runs`)
+/// gives the children it can name, so behind a first child whose `start` line is cut it gives a
+/// second child as the record's one child.
+///
+/// # Errors
+///
+/// `InvalidData` for bytes that do not show every child they hold a line of: such a record did
+/// not read, for each look.
+fn children_shown(record: &[u8]) -> std::io::Result<Vec<crate::bind::supervise::Run>> {
+    crate::bind::supervise::every_run(record).ok_or_else(|| {
+        let cut = "the record does not show its children: a whole start line reads as no child, or \
+                   a line names a child that no start line ahead of it names";
+        std::io::Error::new(std::io::ErrorKind::InvalidData, cut)
+    })
+}
+
+/// The children of the supervisor's record of `state` for a look that counts them: from one whole
+/// read of the record ([`record_read`]), and only where those bytes show every child
+/// ([`children_shown`]).
+///
+/// # Errors
+///
+/// Those of the two.
+fn recorded_whole(state: &std::path::Path) -> std::io::Result<Vec<crate::bind::supervise::Run>> {
+    children_shown(&record_read(state)?)
+}
+
+/// The children of the supervisor's record of `state` for the rows that only print, by the reader's
+/// lenient read (`runs`) over the same one read ([`record_read`]): the children that the bytes name,
+/// also where they do not show every child. `None` for a record that did not read.
+fn recorded_rows(state: &std::path::Path) -> Option<Vec<crate::bind::supervise::Run>> {
+    let record = record_read(state).ok()?;
+    Some(crate::bind::supervise::runs(&record))
 }
 
 /// Prints the rows of the supervisor's record of `state` at a case's end ([`start_rows`]).
 fn starts_printed(state: &str) {
-    let runs = recorded_whole(std::path::Path::new(state)).ok();
+    let runs = recorded_rows(std::path::Path::new(state));
     for row in start_rows(runs.as_deref(), &crate::bind::supervise::running) {
         eprintln!("{row}");
     }
@@ -9241,6 +9285,30 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
                   the start and this child's own lock, where the bind tool of the case's start takes \
                   it and gives it back; not read: the store's table";
     assert!(line.ends_with(unread), "{line}");
+    // A look counts the record's children only where its bytes show every child
+    // ([`children_shown`]). The short start of a first child, its whole `end` line and a second
+    // child that serves read as that second child alone by the reader's lenient read: a look that
+    // took that read holds the record to one child and admits the kill of a second child as the
+    // kill of a first one.
+    let cut = "start volume=vol-0a incarnation=1 at_us=90 pid=40 sta\r\n";
+    let ended = "end volume=vol-0a incarnation=1 at_us=95 exit=0 label=stopped\n";
+    let short = format!("{cut}{ended}{}", served(2));
+    assert_eq!(children(&short), one, "the lenient read");
+    let looked = children_shown(short.as_bytes());
+    let looked = looked.as_deref().ok();
+    let sole = looked.map(|runs| sole_recorded(runs, ("vol-0a", 2)));
+    let admitted = Retained {
+        runs: looked,
+        ..shown
+    };
+    let unshown = "the state the kill could alter is not shown to be this cycle's alone: the \
+                   supervisor's record does not read";
+    assert_eq!(
+        (sole, admitted.shown()),
+        (None, Err(unshown.to_owned())),
+        "a record whose first child's start line is cut"
+    );
+    assert_eq!(children_shown(served(2).as_bytes()).ok(), Some(one.clone()));
     // A reset leaves the kill file: the note of an earlier cycle's kill passes, by its own clause.
     let second = Retained {
         kill: Some(Some(&left)),
@@ -9536,9 +9604,11 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
     };
     assert_eq!(holds_lock(&dark, &lock, &fdinfo), None);
     assert_eq!(lock_held(&[dark], &lock, &theirs), None);
-    // The record's children are read only from a record that reads whole ([`recorded_whole`]): one
-    // child of a record that is longer than its reader's tail is not the record's one child. A read
-    // that took the tail for the record gives the tail's children.
+    // The record's children are read only from a record that reads whole ([`recorded_whole`]), by
+    // one read from its first byte: a record of the reader's bound is read, and one of a byte more
+    // is turned down, since one child of a record that is longer than its reader's tail is not the
+    // record's one child. A read that took the tail for the record gives the tail's children. The
+    // bytes behind the last line feed of the sized record are no line.
     let record = elsewhere.join(crate::bind::supervise::RECORD_NAME);
     std::fs::write(&record, served(2)).unwrap();
     let children = |state: &std::path::Path| recorded_whole(state).map(|runs| runs.len());
@@ -9547,11 +9617,29 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
         .write(true)
         .open(&record)
         .unwrap();
+    long.set_len(crate::bind::supervise::TAIL_BYTES).unwrap();
+    assert_eq!(children(&elsewhere).ok(), Some(1), "the bound's length");
+    let first = recorded_whole(&elsewhere).expect("a record of the bound's length");
+    assert_eq!(
+        first[0].start.incarnation.get(),
+        2,
+        "the child of the first line"
+    );
     long.set_len(crate::bind::supervise::TAIL_BYTES + 1)
         .unwrap();
     let refused = children(&elsewhere).expect_err("a record longer than the tail");
     assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData, "{refused}");
+    // A record whose bytes do not show every child did not read for a look, and the rows that only
+    // print take the children that its bytes name.
+    std::fs::write(&record, &short).unwrap();
+    let hidden = children(&elsewhere).expect_err("a record whose first start line is cut");
+    assert_eq!(hidden.kind(), std::io::ErrorKind::InvalidData, "{hidden}");
+    assert_eq!(recorded_rows(&elsewhere).map(|runs| runs.len()), Some(1));
     assert!(children(&dir).is_err(), "a state directory with no record");
+    assert!(
+        recorded_rows(&dir).is_none(),
+        "a state directory with no record"
+    );
     // The file store's entries ([`stored_in`]): none where its name links nothing, and the count of
     // a real directory. A link at that name, to nothing or to an empty directory, is no store that
     // was read: a read that followed it takes it for no store.

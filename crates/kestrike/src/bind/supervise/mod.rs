@@ -77,8 +77,8 @@ pub use exercise::{KILL_NAME, Killed, Unkilled, kill, killed, ran, running};
 #[cfg(test)]
 pub(crate) use reader::TAIL_BYTES;
 pub use reader::{
-    CUSTODY, EndLabel, Finished, KEPT_LINES, Kept, Reading, Run, Started, Unlisted, newest, read,
-    recorded, runs,
+    CUSTODY, EndLabel, Finished, KEPT_LINES, Kept, Reading, Run, Started, Unlisted, every_run,
+    newest, read, recorded, runs,
 };
 pub use record::{
     LABELS, OPEN_NAME, RECORD_NAME, REGISTRANT_NAME, TAKEOVERS, Waited, takeover_word, word,

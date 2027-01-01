@@ -48,6 +48,13 @@
 //!   time and no two incarnations, as NEWEST-BY-ORDER states, so the child behind another in the list is
 //!   the next whose `start` line reads, whatever boot wrote either line: a `start` line that does not
 //!   read can stand between the two.
+//! - EVERY-RUN-OR-NONE: [`every_run`] gives the children of [`runs`] only where the bytes show every
+//!   child they hold a line of: each whole `start` line reads as a child, and each other whole line whose
+//!   three fields read names a child of a `start` line ahead of it. [`runs`] reads a record that fails one
+//!   of the two for the children it can name, so behind a first child whose `start` line's write left no
+//!   whole line it gives a second child as the record's one child. A caller that counts the record's
+//!   children, or holds the record to one child, asks [`every_run`] over bytes that begin at the record's
+//!   first byte, and takes `None` as a record that did not read.
 
 use std::collections::VecDeque;
 use std::ffi::OsStr;
@@ -333,6 +340,23 @@ pub fn read(record: &[u8]) -> Reading {
 /// of it. A child takes no line behind its `end` line.
 pub fn runs(record: &[u8]) -> Vec<Run> {
     children(record).0
+}
+
+/// [`runs`] of `record`, bytes that begin at the record's first byte, only where they show every child
+/// they hold a line of (EVERY-RUN-OR-NONE). `None` where a whole `start` line does not read as a child,
+/// and where another whole line whose three fields read names a child that no `start` line ahead of it
+/// names, as the `end` line of a child whose `start` line's write left no whole line: the list of
+/// [`runs`] then lacks a child of the record.
+pub fn every_run(record: &[u8]) -> Option<Vec<Run>> {
+    let mut starts: Vec<Started> = Vec::new();
+    for (kind, head, own) in whole(record) {
+        match (kind, head) {
+            (b"start", head) => starts.push(head.and_then(|head| begun(&head, own))?.start),
+            (_, Some(head)) if !starts.iter().any(|start| head.names(start)) => return None,
+            _ => {}
+        }
+    }
+    Some(runs(record))
 }
 
 /// [`runs`], and whether the record's last whole `start` line reads as the last child: false where that

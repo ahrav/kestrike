@@ -7,7 +7,8 @@ use std::fs;
 use super::reader::within;
 use super::record::Record;
 use super::{
-    EndLabel, Finished, Kept, RECORD_NAME, Reading, Run, Started, Waited, newest, read, runs,
+    EndLabel, Finished, Kept, RECORD_NAME, Reading, Run, Started, Waited, every_run, newest, read,
+    runs,
 };
 use crate::bind::fixture::temp_base;
 use crate::failover::records::{NamedCheckpoint, VolumeId};
@@ -852,4 +853,63 @@ fn the_reader_gives_each_child_its_own_status_lines_and_its_end_in_the_record_s_
     let short = "start volume=vol-0a incarnation=8 at_us=1300 pid=43 started=4\n";
     assert_eq!(runs(short.as_bytes()), []);
     assert_eq!(runs(third.lines().next().unwrap().as_bytes()), []);
+}
+
+/// [`every_run`] gives the children of [`runs`] only where the bytes show every child they hold a line of
+/// (EVERY-RUN-OR-NONE). A first child whose `start` line's write left no whole line, its whole `end` line
+/// and a second child that serves read, by [`runs`], as that second child alone, where a caller that
+/// holds the record to one child would take it for the record's one child: the strict read gives none.
+/// It gives none either over a whole `start` line that reads as no child, and over a `status`, a `line`
+/// or an `end` line of a child that no `start` line ahead of it names. A line that names an earlier
+/// child of the bytes, a line whose three fields do not read and a part behind the last line feed take
+/// nothing from the read, and a record of no byte holds no child.
+#[test]
+fn the_strict_read_gives_no_children_where_the_bytes_do_not_show_every_child() {
+    let second = concat!(
+        "start volume=vol-0a incarnation=8 at_us=1300 pid=43 started=7 command=/bin/owner run\n",
+        "status volume=vol-0a incarnation=8 at_us=1310 phase=Serving\n",
+    );
+    let child = runs(second.as_bytes());
+    assert_eq!(child.len(), 1);
+    assert_eq!(every_run(second.as_bytes()), Some(child.clone()));
+    assert_eq!(every_run(b""), Some(Vec::new()));
+    // The writer ends the part of a line that a write left with a carriage return.
+    let cut = "start volume=vol-0a incarnation=7 at_us=100 pid=41 sta\r\n";
+    let ended = "end volume=vol-0a incarnation=7 at_us=200 exit=0 label=stopped\n";
+    let short = format!("{cut}{ended}{second}");
+    assert_eq!(runs(short.as_bytes()), child, "the lenient read");
+    assert_eq!(every_run(short.as_bytes()), None, "a cut start line");
+    let unread =
+        "start volume=vol-0a incarnation=7 at_us=100 pid=x started=4 command=/bin/owner run\n";
+    assert_eq!(runs(format!("{unread}{second}").as_bytes()), child);
+    for (at, record) in [
+        (0, format!("{unread}{second}")),
+        (1, format!("{second}{unread}")),
+    ] {
+        assert_eq!(
+            every_run(record.as_bytes()),
+            None,
+            "a start that is no child, at {at}"
+        );
+    }
+    for stray in [
+        "status volume=vol-0a incarnation=7 at_us=150 phase=Serving\n",
+        "line volume=vol-0a incarnation=7 at_us=150 text=custody kept\n",
+        "end volume=vol-0b incarnation=8 at_us=200 signal=9 label=none\n",
+    ] {
+        for record in [format!("{stray}{second}"), format!("{second}{stray}")] {
+            assert_eq!(every_run(record.as_bytes()), None, "{stray}");
+        }
+    }
+    let first = concat!(
+        "start volume=vol-0a incarnation=7 at_us=100 pid=41 started=5 command=/bin/owner run\n",
+        "end volume=vol-0a incarnation=7 at_us=200 exit=0 label=stopped\n",
+    );
+    let earlier = "status volume=vol-0a incarnation=7 at_us=1320 phase=Closing\n";
+    let headless = "status volume=vol-0a incarnation=x at_us=1330 phase=Serving\n";
+    let part = "end volume=vol-0a incarnation=9 at_us=1340 exit=0 label=stop";
+    let shown = format!("{first}{second}{earlier}{headless}{part}");
+    let both = runs(shown.as_bytes());
+    assert_eq!(both.len(), 2);
+    assert_eq!(every_run(shown.as_bytes()), Some(both));
 }
