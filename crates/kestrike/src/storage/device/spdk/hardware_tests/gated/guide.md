@@ -1657,10 +1657,12 @@ stands, since the cycle's fill then ran. Under `control`, and with no instant, t
 and prints no line.
 
 **What a fill must be for a state to be reached.** The two segment states hold the tenure's first payload
-write as a later segment of a fill's record. A `start` under one of them exits 2 where a class of the
-workload gives a record, its metadata with its body, that is no longer than the shape's buffer (16,384
-bytes at the default) or longer than one extent's payload, 253,952 bytes: the first payload write is then
-no such segment. The exercise's workload file holds every class inside that bound, and the exercise gives
+write as a later segment of a fill's record. A `start` under one of them exits 2 where the metadata and
+the body of a class of the workload are together no longer than the shape's buffer (16,384 bytes at the
+default) or longer than one extent's payload, 253,952 bytes. The rule leaves out the record's header, so
+it also refuses a class whose payload alone fits the buffer and whose record does not, though that fill
+is more than one write command; every class that it passes is a fill of more than one. The exercise's
+workload file holds every class inside that bound, and the exercise gives
 the key count (`KESTRIKE_CELL_KEYS`). The two header states need a fill of more than one write command as
 well; with a fill of one command no write starts below the one before it, no hold stands, and the fill
 ends 1 ahead of any line.

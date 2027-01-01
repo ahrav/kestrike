@@ -221,16 +221,18 @@ type Clocks = ((Option<u64>, Option<u64>, Option<u64>), bool);
 
 /// `reached` refuses, for a start that hands its unit `state`, a state its workload cannot reach. The two
 /// segment states hold the tenure's first payload write as a later segment of a fill's record, so they
-/// need a fill of more than one write command in one extent: each class's record is longer than the
-/// shape's buffer and no longer than one extent's payload. A workload with a class outside that bound
-/// gives a first payload write that is no such segment, and the state would hold another write under its
-/// name. Every other state passes, and so does a start that hands its unit none.
+/// need a fill of more than one write command in one extent: a fill of one write command would have its
+/// header's write held as a later segment. The rule refuses a class whose metadata and body are together
+/// no longer than the shape's buffer or longer than one extent's payload. It leaves out the record's
+/// header, so it also refuses a class whose payload alone fits the buffer and whose record does not,
+/// though that fill is more than one write command; every class that it passes is a fill of more than
+/// one. Every other state passes, and so does a start that hands its unit none.
 ///
 /// # Errors
 ///
 /// As the cell's reading of the workload, for a workload that is no longer the bytes of
-/// `workload_sha256`, which the start read first, and [`instant::refused`] with the class's record and the
-/// bound.
+/// `workload_sha256`, which the start read first, and [`instant::refused`] with the bytes of the class's
+/// metadata and body, which its text names a record, and the bound.
 pub(crate) fn reached(
     state: Option<Instant>,
     exercise: &Exercise,
