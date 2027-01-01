@@ -8173,11 +8173,16 @@ fn a_builds_campaign_is_a_launcher_under_one_block_that_becomes_the_fake() {
 /// number, and one where it is zero. The rows of the table are worked by
 /// hand; a variable of 5 and one of 2 are counts no lane sets.
 ///
-/// The runner's own dispatch then holds jobs at a gate
-/// ([`through_the_dispatch`]): eight jobs stand side by side where the
-/// variable names one thread, three where a word of 3 stands beside a
-/// variable of 4, and sixteen of forty where the variable names two. It
-/// starts one worker for one job and none for no job, whatever the count.
+/// The runner's own selection and dispatch then take a table of forty
+/// numbered jobs in the place of the cases, with a start's words
+/// ([`through_the_runner`]). Each job stands at a gate. Under no word and
+/// the lane's variable of 4, thirty-two of the forty stand side by side,
+/// each of the forty ends once, and the one job that panics is told as
+/// failed and the others as passed. A `--test-threads` word of 3, in one
+/// word and in two, holds three side by side beside a variable of 4; a
+/// variable of 1 holds eight, and one of 2 sixteen. A start that chooses
+/// one job by its exact name starts one worker and ends that job alone,
+/// and a start that chooses none starts no worker.
 fn a_given_count_of_cases_stands_and_the_environment_gives_eight_cases_a_thread() {
     for (word, environment, count) in [
         (Some(1), Some("4"), 1),
@@ -8197,36 +8202,51 @@ fn a_given_count_of_cases_stands_and_the_environment_gives_eight_cases_a_thread(
             "{word:?} {environment:?}"
         );
     }
-    for (word, environment, jobs, side) in [
-        (None, Some("1"), 8, 8),
-        (Some(3), Some("4"), 8, 3),
-        (None, Some("2"), 40, 16),
-        (None, Some("4"), 1, 1),
-        (None, Some("4"), 0, 0),
-    ] {
+    /// A start's words, its `RUST_TEST_THREADS`, the jobs side by side,
+    /// the jobs chosen and the one that panics.
+    type Row<'a> = (&'a [&'a str], &'a str, usize, &'a [usize], Option<usize>);
+    let all: Vec<usize> = (0..40).collect();
+    let rows: [Row; 7] = [
+        (&[], "4", 32, &all, Some(17)),
+        (&["--test-threads=3"], "4", 3, &all, None),
+        (&["--test-threads", "3"], "4", 3, &all, None),
+        (&[], "1", 8, &all, None),
+        (&[], "2", 16, &all, None),
+        (&["--exact", "7"], "4", 1, &[7], None),
+        (&["--exact", "no such job"], "4", 0, &[], None),
+    ];
+    for (words, environment, side, chosen, failing) in rows {
+        let ended: Vec<(usize, bool)> = chosen
+            .iter()
+            .map(|job| (*job, Some(*job) != failing))
+            .collect();
         assert_eq!(
-            through_the_dispatch(word, environment, jobs, side),
-            (side, side),
-            "the workers started and the most jobs at the gate at once, for {jobs} jobs under \
-             {word:?} and {environment:?}"
+            through_the_runner(words, environment, side, failing),
+            (side, side, ended),
+            "the workers started, the most jobs at the gate at once and each job's end, for \
+             the words {words:?} under a variable of {environment} with the failing job \
+             {failing:?}"
         );
     }
 }
 
-/// What `jobs` jobs left that went through the runner's own dispatch under
-/// `word` and `environment`: the workers the dispatch started, each
-/// counted by itself as it starts, and the most jobs that stood at a gate
-/// at once. A job stands at the gate until `side` jobs stand there
+/// What a table of forty numbered jobs left that went through the
+/// runner's own selection and dispatch under a start's `words` and
+/// `environment`, the value of `RUST_TEST_THREADS`: the workers the runner
+/// started, each counted by itself as it starts; the most jobs that stood
+/// at a gate at once; and each job the runner told as ended, with whether
+/// it returned, in the order of the jobs' numbers. A job's name is its
+/// number. A job stands at the gate until `side` jobs stand there
 /// together, which opens the gate for good. A job that has stood there
-/// for [`WAIT`] opens it as well, so a dispatch that holds fewer jobs side
-/// by side than `side` ends and shows the fewer; the time the jobs take is
-/// no part of the result.
-fn through_the_dispatch(
-    word: Option<usize>,
-    environment: Option<&str>,
-    jobs: usize,
+/// for [`WAIT`] opens it as well, so a runner that holds fewer jobs side
+/// by side than `side` ends and shows the fewer; the time the jobs take
+/// is no part of the result. The job `failing` panics behind the gate.
+fn through_the_runner(
+    words: &[&str],
+    environment: &str,
     side: usize,
-) -> (usize, usize) {
+    failing: Option<usize>,
+) -> (usize, usize, Vec<(usize, bool)>) {
     struct Gate {
         standing: usize,
         most: usize,
@@ -8238,7 +8258,7 @@ fn through_the_dispatch(
         open: false,
     });
     let changed = std::sync::Condvar::new();
-    let job = || {
+    let stand = |job: usize| {
         let mut at = gate.lock().expect("the gate");
         at.standing += 1;
         at.most = at.most.max(at.standing);
@@ -8251,18 +8271,29 @@ fn through_the_dispatch(
         at.open = true;
         at.standing -= 1;
         changed.notify_all();
-    };
-    let named: Vec<(&str, _)> = (0..jobs).map(|_| ("a job at the gate", &job)).collect();
-    let chosen: Vec<_> = named.iter().collect();
-    let panicked = AtomicUsize::new(0);
-    let workers = super::runner::dispatch(&chosen, word, environment, |_, passed| {
-        if !passed {
-            panicked.fetch_add(1, Ordering::SeqCst);
+        drop(at);
+        if Some(job) == failing {
+            // A panic that prints no line of its own into the run's output.
+            std::panic::resume_unwind(Box::new("the failing job"));
         }
+    };
+    let names: Vec<String> = (0..40).map(|job| job.to_string()).collect();
+    let jobs: Vec<(&str, _)> = names
+        .iter()
+        .enumerate()
+        .map(|(job, name)| (name.as_str(), move || stand(job)))
+        .collect();
+    let words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+    let selection = super::runner::select(&jobs, &words).expect("the words of the start");
+    let told = Mutex::new(Vec::new());
+    let workers = selection.run(Some(environment), |name, passed| {
+        let job: usize = name.parse().expect("a job's number");
+        told.lock().expect("the jobs told").push((job, passed));
     });
-    assert_eq!(panicked.into_inner(), 0, "jobs at the gate that panicked");
+    let mut told = told.into_inner().expect("the jobs told");
+    told.sort_unstable();
     let most = gate.into_inner().expect("the gate").most;
-    (workers, most)
+    (workers, most, told)
 }
 
 /// Set for the second run that
