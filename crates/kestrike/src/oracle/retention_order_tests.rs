@@ -223,21 +223,22 @@ fn misses_that_overlap_leave_each_word_exact_within_the_bound() {
 /// rule.
 #[test]
 fn a_search_that_stops_gives_its_reason_and_hides_no_failure_of_the_other_key() {
-    let covered = |misses: &str, rest: &str| {
-        let covers = (1..=9).map(|name| format!("({name}x{}?", 20 + name));
-        let covers: Vec<String> = covers.collect();
-        let shut: Vec<String> = (1..=9).map(|name| format!("){name}")).collect();
-        let history = format!(
-            "A1? A2? C3 0<A 0<C {misses} {} {} T<0 {rest}",
-            covers.join(" "),
-            shut.join(" ")
-        );
-        steps(&history)
-    };
+    let covers = (1..=9).map(|name| format!("({name}x{}?", 20 + name));
+    let wide: Vec<String> = covers
+        .chain((1..=9).map(|name| format!("){name}")))
+        .collect();
+    let wide = wide.join(" ");
+    let covered =
+        |covers: &str, rest: &str| steps(&format!("A1? A2? C3 0<A 0<C {covers} {wide} T<0 {rest}"));
     let limit = super::bounds::SEARCH_BOUND;
     let stopped = Inconclusive::SearchBound { limit };
     assert_eq!(word(&covered("x1-2", "rC")), Err(stopped));
     assert_eq!(word(&covered("x1-2", "")), Ok(Some(LOST)));
+    // One order bears this history out. The pass over every order stops among those that
+    // restore the live-only landing, ahead of it, and names none of their failures.
+    let landed = "B3? B4? A1w? A2? 0<A 0<B T<0 rA T<0 rA";
+    assert_eq!(word(&steps(landed)), Ok(None));
+    assert_eq!(word(&steps(&format!("{landed} {wide}"))), Err(stopped));
     let restored = covered("", "rA rC");
     assert_eq!(word(&restored), Ok(None));
     let account = preserved(&stored(&rows(&restored).expect("a script")));
