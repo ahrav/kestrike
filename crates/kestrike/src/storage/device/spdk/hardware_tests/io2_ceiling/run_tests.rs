@@ -294,12 +294,12 @@ fn no_removal_is_offered_where_the_state_path_leads_to_another_directory() {
     }
 }
 
-/// An entry at the name that the mark's removal takes refuses the run by the state's variable, ahead of the mark and of every tool, and stays.
+/// An entry at the name that the mark's removal takes refuses the run by the state's variable, ahead of the mark and of every tool, and stays. The entry is a mark of an earlier boot: the cell's check of the stop mark passes a stale mark at that name and leaves it where it stands, and turns down every other entry there at the run's probe.
 #[test]
 fn a_run_whose_mark_could_not_be_removed_is_refused_ahead_of_its_mark() {
     let aside = format!("cell-unstopped.{}.aside", std::process::id());
     let ran = StandIn::WHOLE.entered(TABLE, |state| {
-        std::fs::write(state.join(&aside), "another's").unwrap();
+        std::fs::write(state.join(&aside), "6f2a9a1c-0000-4000-8000-000000000001").unwrap();
     });
     let Err((why, left)) = ran else {
         panic!("a run over {aside}");
