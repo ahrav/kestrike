@@ -5,8 +5,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use super::{
-    DEV_RESET, DeviceRegisters, QUEUE_ADDRESSES, RESET_IN_PROGRESS, Register, kernel_reset_behind,
-    reset_behind, reset_shown,
+    At, DEV_RESET, DeviceRegisters, QUEUE_ADDRESSES, RESET_IN_PROGRESS, Register,
+    kernel_reset_behind, reset_behind, reset_shown,
 };
 use crate::native::ReleaseStage;
 use crate::native::pci::{Command, Function};
@@ -19,11 +19,18 @@ const READY: u32 = 0x1;
 
 type Observer = Box<dyn FnMut(Act)>;
 
+/// One thing the card did or was told, as its observer gets it inside the call in which it happens. The card's own record ([`Card::acts`]) holds the driver's stop, the control writes and the release stages alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Act {
     DriverStop,
     Control(u32),
     Release(ReleaseStage),
+    /// A read the card answered: the register and the value.
+    Read(Register, u32),
+    /// The environment's probe activated the card: its event queue writes.
+    Probed,
+    /// The port's start activated the card's receive queue.
+    Started,
 }
 
 /// A device that ignores the bus-master enable: its event queue writes until its own reset, and its receive queue until that reset or an answered delete.
@@ -36,11 +43,13 @@ pub(crate) struct Card {
     asked: Cell<bool>,
     ones: Cell<usize>,
     pub(crate) ends: Cell<bool>,
+    /// Whether the card reads ready behind a reset that ended: a card that does not reads its status clear once the reset has ended its queues.
+    pub(crate) readies: Cell<bool>,
+    /// A queue address register that the reset leaves: it reads an address behind the reset's end as ahead of it, while the card's other queue addresses read 0 there.
+    pub(crate) left: Cell<Option<Register>>,
     pub(crate) deletes: Cell<bool>,
     acts: RefCell<Vec<Act>>,
     given: RefCell<Vec<ReleaseStage>>,
-    /// Each read the device answered, in order: the register and the value.
-    reads: RefCell<Vec<(Register, u32)>>,
     pub(crate) observer: RefCell<Option<Observer>>,
 }
 
@@ -55,18 +64,25 @@ impl Default for Card {
             asked: Cell::new(false),
             ones: Cell::new(0),
             ends: Cell::new(true),
+            readies: Cell::new(true),
+            left: Cell::new(None),
             deletes: Cell::new(true),
             acts: RefCell::default(),
             given: RefCell::default(),
-            reads: RefCell::default(),
             observer: RefCell::default(),
         }
     }
 }
 
 impl Card {
+    /// Records `act` and hands it to the observer.
     fn act(&self, act: Act) {
         self.acts.borrow_mut().push(act);
+        self.tell(act);
+    }
+
+    /// Hands `act` to the observer, where a case set one.
+    fn tell(&self, act: Act) {
         if let Some(observer) = self.observer.borrow_mut().as_mut() {
             observer(act);
         }
@@ -76,11 +92,12 @@ impl Card {
         self.events.set(true);
         self.acts.borrow_mut().clear();
         self.given.borrow_mut().clear();
-        self.reads.borrow_mut().clear();
+        self.tell(Act::Probed);
     }
 
     pub(crate) fn started(&self) {
         self.receives.set(true);
+        self.tell(Act::Started);
     }
 
     pub(crate) fn driver_stopped(&self) {
@@ -123,11 +140,6 @@ impl Card {
         self.given.borrow().clone()
     }
 
-    /// Each read the device answered since its probe, in order: the register and the value.
-    pub(crate) fn reads(&self) -> Vec<(Register, u32)> {
-        self.reads.borrow().clone()
-    }
-
     fn answer(&self, register: Register) -> u32 {
         let kernel = self.kernel_reset();
         if kernel && self.ones.get() > 0 {
@@ -141,7 +153,10 @@ impl Card {
             Register::DevSts if self.resetting.get() || kernel && self.asked.get() => {
                 READY | RESET_IN_PROGRESS
             }
+            // The card writes from its probe to its reset's end, so a status that reads clear where it writes no more stands behind that end.
+            Register::DevSts if !self.readies.get() && !self.writes() => 0,
             Register::DevSts => READY,
+            address if self.left.get() == Some(address) => 0x7f40_1000,
             address if QUEUE_ADDRESSES.contains(&address) && self.writes() => 0x7f40_1000,
             _ => 0,
         }
@@ -151,7 +166,7 @@ impl Card {
 impl DeviceRegisters for Card {
     fn read(&self, register: Register) -> io::Result<u32> {
         let value = self.answer(register);
-        self.reads.borrow_mut().push((register, value));
+        self.tell(Act::Read(register, value));
         Ok(value)
     }
 
@@ -285,6 +300,32 @@ fn a_reset_that_does_not_read_back_is_refused() {
     }
     let (shown, ..) = walked(&Planted::default(), [QUIET, LIVE]);
     assert_eq!(shown, Err("bus mastering reads set".to_owned()));
+}
+
+/// A reset whose every register reads back whole is refused where the function still shows a request of its own pending: the read-back's last check asks the function, and the walk returns that check's refusal. The premise stands in the case: both writes, the status and the six queue addresses read behind them, each as a shown reset reads it, and a card that writes no more.
+///
+/// The case rejects a read-back that does not ask whether a request is pending, and one that asks and drops the answer.
+#[test]
+fn a_request_still_pending_behind_a_reset_that_reads_back_is_refused() {
+    let planted = Planted::default();
+    let pending = || Err(io::ErrorKind::TimedOut.into());
+    let shown = reset_shown(|| Ok(QUIET), pending, &planted, |_| {});
+    let stayed = "Transactions Pending stayed set through its wait".to_owned();
+    assert_eq!(shown, Err((At::ReadBack, stayed)));
+    let writes = [Act::Control(DEV_RESET), Act::Control(0)];
+    assert_eq!(planted.card.acts(), writes, "premise: the reset is written");
+    assert!(!planted.card.writes(), "premise: the card writes no more");
+    let reads = planted.reads.borrow();
+    let back = [Register::DevSts].into_iter().chain([
+        Register::AqBaseLo,
+        Register::AqBaseHi,
+        Register::AcqBaseLo,
+        Register::AcqBaseHi,
+        Register::AenqBaseLo,
+        Register::AenqBaseHi,
+    ]);
+    let back: Vec<Register> = back.collect();
+    assert!(reads.ends_with(&back), "premise: the read-back: {reads:?}");
 }
 
 #[test]

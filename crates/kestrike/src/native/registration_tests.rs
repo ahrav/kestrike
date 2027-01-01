@@ -27,6 +27,8 @@ use crate::storage::{
 
 const PAGE: usize = 2 << 20;
 const PAGES: usize = 3;
+/// How far a page's frame lies above its address in the physical-address posture of [`Fake::physical`]: the device address of the page at `va` is `va + FRAME`.
+pub(super) const FRAME: u64 = 64 * PAGE as u64;
 /// The deadline of a watchdog on the scripted clock, in milliseconds.
 const DEADLINE_MS: u64 = 1_000;
 /// The longest a stalled call waits for the containment request before it goes on and records that none came.
@@ -76,6 +78,22 @@ pub(super) enum Call {
     Map,
     Unmap,
 }
+
+/// One call of the port as the double took it: the call, the address and the length it named, the device addresses it was given (each page's for DPDK's registration, the one I/O address for a container call, none for the other calls), and what the double answered.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Asked {
+    pub(super) call: Call,
+    pub(super) va: usize,
+    pub(super) len: usize,
+    pub(super) iovas: Vec<u64>,
+    pub(super) result: Result<(), i32>,
+}
+
+/// A case's writer of the port's calls.
+pub(super) type Writer = Rc<dyn Fn(&Asked)>;
+
+/// One registration of external memory: its address, its length and its per-page IOVAs.
+pub(super) type Extmem = (usize, usize, Vec<u64>);
 
 /// One container call: the address, the IOVA and the length the registration passed.
 type Range = (usize, u64, usize);
@@ -150,10 +168,13 @@ struct State {
     unmaps: Vec<Range>,
     /// The address and length each SPDK call and the external memory's unregister named, in call order.
     ranges: Vec<(Call, usize, usize)>,
-    spdk: bool,
+    /// The range SPDK holds: the address and the length of the registration it took last and was not asked back at that address.
+    spdk: Option<(usize, usize)>,
     /// A case's pin of a range, its unpin, and its record of a frame read; with `None` each range reads as pinned by another holder and nothing is recorded.
     pins: Option<PinScript>,
     table: Option<Arc<TableCalls>>,
+    /// Where a case set one, the writer that takes each call of the port behind the call's effect on the double and ahead of its return.
+    writer: Option<Writer>,
 }
 
 /// A case's pin of a range, its unpin of one, and its record of the range of each frame read.
@@ -225,9 +246,10 @@ impl Fake {
             maps: Vec::new(),
             unmaps: Vec::new(),
             ranges: Vec::new(),
-            spdk: false,
+            spdk: None,
             pins: None,
             table: None,
+            writer: None,
         })))
     }
 
@@ -258,12 +280,8 @@ impl Fake {
     /// Puts this fake in the physical-address posture: no IOMMU, physical addresses as I/O addresses, and a physical address for every page.
     pub(super) fn physical(&self) {
         let mut s = self.0.borrow_mut();
-        (s.iova, s.guest_iommu, s.no_iommu, s.physical) = (
-            IovaMode::Pa,
-            Some(false),
-            Some(true),
-            Some(64 * PAGE as u64),
-        );
+        (s.iova, s.guest_iommu, s.no_iommu, s.physical) =
+            (IovaMode::Pa, Some(false), Some(true), Some(FRAME));
     }
 
     /// Sets what this fake's environment shows: the effective address mode, the IOMMU class's reading and VFIO's mode.
@@ -293,6 +311,41 @@ impl Fake {
 
     pub(super) fn calls(&self) -> Vec<Call> {
         self.0.borrow().calls.clone()
+    }
+
+    /// Sets the writer that takes each later call of the port, inside that call, or takes the writer away with `None`. A case's one trace of several doubles holds the port's calls so, each with its arguments and its result, in the order of the calls.
+    pub(super) fn write_to(&self, writer: Option<Writer>) {
+        self.0.borrow_mut().writer = writer;
+    }
+
+    /// Every registration the double holds now: DPDK's external memory, with its address, its length and its per-page IOVAs, and SPDK's range, with its address and its length. The double holds one registration for each of the two: a further one takes the place of the one it held.
+    pub(super) fn held(&self) -> (Vec<Extmem>, Vec<(usize, usize)>) {
+        let s = self.0.borrow();
+        let table = s.registered.iter().zip(&s.extmem);
+        let table = table.map(|(&(va, len), (_, iovas))| (va, len, iovas.clone()));
+        (table.collect(), s.spdk.into_iter().collect())
+    }
+
+    /// Hands the call to the case's writer, where one is set, and returns `result`. No borrow of the double's state stands across the writer, which may ask the double.
+    fn wrote(
+        &self,
+        call: Call,
+        (va, len): (usize, usize),
+        iovas: &[u64],
+        result: Result<(), i32>,
+    ) -> Result<(), i32> {
+        let writer = self.0.borrow().writer.clone();
+        if let Some(write) = writer {
+            let iovas = iovas.to_vec();
+            write(&Asked {
+                call,
+                va,
+                len,
+                iovas,
+                result,
+            });
+        }
+        result
     }
 
     /// Records the range `call` named.
@@ -405,28 +458,32 @@ impl DmaPort for Fake {
     ) -> Result<(), i32> {
         assert_eq!(page, PAGE);
         let _noted = self.table_call();
-        let result = self.run(Call::ExtmemRegister { pages: iovas.len() });
+        let call = Call::ExtmemRegister { pages: iovas.len() };
+        let result = self.run(call);
         if result.is_ok() {
             let mut s = self.0.borrow_mut();
             s.extmem = Some((va, iovas.to_vec()));
             s.registered = Some((va, len));
         }
-        result
+        self.wrote(call, (va, len), iovas, result)
     }
     fn extmem_unregister(&mut self, va: usize, len: usize) -> Result<(), i32> {
+        let apart = |(given, extent): (usize, usize)| given + extent <= va || va + len <= given;
         assert!(
-            !self.0.borrow().spdk,
+            self.0.borrow().spdk.is_none_or(apart),
             "SPDK must unregister while the external memory exists"
         );
         self.named(Call::ExtmemUnregister, va, len);
         let _noted = self.table_call();
         let result = self.run(Call::ExtmemUnregister);
-        if result.is_ok() {
-            let mut s = self.0.borrow_mut();
+        let mut s = self.0.borrow_mut();
+        // An unregistration takes the registration that stands at its address.
+        if result.is_ok() && s.registered.is_some_and(|(base, _)| base == va) {
             s.extmem = None;
             s.registered = None;
         }
-        result
+        drop(s);
+        self.wrote(Call::ExtmemUnregister, (va, len), &[], result)
     }
     unsafe fn spdk_register(&mut self, va: usize, len: usize) -> Result<(), i32> {
         assert!(
@@ -438,8 +495,9 @@ impl DmaPort for Fake {
         // not when it refuses a busy or malformed range.
         let _noted = self.table_call();
         let result = self.run(Call::SpdkRegister);
-        self.0.borrow_mut().spdk = !matches!(result, Err(libc::EBUSY));
-        result
+        let recorded = !matches!(result, Err(libc::EBUSY));
+        self.0.borrow_mut().spdk = recorded.then_some((va, len));
+        self.wrote(Call::SpdkRegister, (va, len), &[], result)
     }
     fn spdk_unregister(&mut self, va: usize, len: usize) -> Result<(), i32> {
         assert!(
@@ -449,31 +507,39 @@ impl DmaPort for Fake {
         self.named(Call::SpdkUnregister, va, len);
         let _noted = self.table_call();
         let result = self.run(Call::SpdkUnregister);
-        if result.is_ok() {
-            self.0.borrow_mut().spdk = false;
+        let mut s = self.0.borrow_mut();
+        // An unregistration takes the registration that stands at its address.
+        if result.is_ok() && s.spdk.is_some_and(|(given, _)| given == va) {
+            s.spdk = None;
         }
-        result
+        drop(s);
+        self.wrote(Call::SpdkUnregister, (va, len), &[], result)
     }
     unsafe fn container_map(&mut self, va: usize, iova: u64, len: usize) -> Result<(), i32> {
         assert_eq!(va as u64, iova, "IOMMU mode maps IOVA = VA");
         self.0.borrow_mut().maps.push((va, iova, len));
-        self.run(Call::Map)
+        let result = self.run(Call::Map);
+        self.wrote(Call::Map, (va, len), &[iova], result)
     }
     fn container_unmap(&mut self, va: usize, iova: u64, len: usize) -> Result<(), i32> {
         self.0.borrow_mut().unmaps.push((va, iova, len));
-        self.run(Call::Unmap)
+        let result = self.run(Call::Unmap);
+        self.wrote(Call::Unmap, (va, len), &[iova], result)
     }
     /// SPDK's translation from `va` and its contiguous length, capped at
-    /// `len`, once SPDK recorded the region: a page translates over its
+    /// `len` and at the end of the range SPDK was given, for an address
+    /// inside that range: a page translates over its
     /// whole length, the short page stops 4 KiB before its end, and the next
     /// page continues the length when its translation follows this one's by
-    /// a page.
+    /// a page. SPDK answers for the range it was given alone.
     fn spdk_translate(&self, va: usize, len: usize) -> Option<(u64, usize)> {
         let _noted = self.table_call();
         let s = self.0.borrow();
-        if !s.spdk {
+        let (given, extent) = s.spdk?;
+        if va < given || va - given >= extent {
             return None;
         }
+        let len = len.min(given + extent - va);
         let translation = |index: usize| {
             let (base, iovas) = s.extmem.as_ref()?;
             let iova = *iovas.get(index)?;
@@ -522,9 +588,10 @@ impl DmaPort for Fake {
 }
 
 impl Fake {
+    /// The page of the registered external memory that holds `va`, by its index, with its IOVA.
     fn lookup(&self, s: &State, va: usize) -> Option<(usize, u64)> {
         let (base, iovas) = s.extmem.as_ref()?;
-        let index = (va - base) / PAGE;
+        let index = va.checked_sub(*base)? / PAGE;
         iovas.get(index).map(|&iova| (index, iova))
     }
 }
@@ -1372,7 +1439,11 @@ fn a_failed_repeat_verify_revokes_readiness() {
     type Fault = (fn(&mut State, bool), usize, bool);
     // Each row is a fault, the page it fails at, and whether a device holds a lease across the verifies.
     let faults: [Fault; 6] = [
-        (|s, on| s.spdk = !on, 0, false),
+        (
+            |s, on| s.spdk = if on { None } else { s.registered },
+            0,
+            false,
+        ),
         (|s, on| s.dpdk_missing_page = on.then_some(1), 1, false),
         (|s, on| s.short_page = on.then_some(2), 2, false),
         (|s, on| s.wrong_page = on.then_some(1), 1, false),

@@ -133,7 +133,10 @@ impl<'e> Ports<TestPlatform> for Rigged<'e> {
         let wire = Rc::new(RefCell::new(MockPort::open()));
         *script.wire.borrow_mut() = Some(Rc::clone(&wire));
         let (acts, pause) = (Arc::clone(&self.acts), Arc::clone(&self.pause));
-        *script.watch.borrow_mut() = Some(Box::new(move |step| {
+        *script.watch.borrow_mut() = Some(Box::new(move |watched| {
+            let Watched::Step(step, _) = watched else {
+                return;
+            };
             acts.lock().unwrap().push((owner, step));
             pause((owner, step));
         }));

@@ -33,13 +33,38 @@ pub(crate) enum Event {
     End,
 }
 
-#[derive(Debug, Clone, Default)]
-pub(crate) struct Journal(Arc<Mutex<Vec<Event>>>);
+/// A case's writer of a journal's events.
+type Writer = Box<dyn Fn(Event) + Send>;
+
+#[derive(Clone, Default)]
+pub(crate) struct Journal {
+    events: Arc<Mutex<Vec<Event>>>,
+    /// Where a case set one, the writer that takes each event inside the call that records it, behind the journal's own record.
+    writer: Arc<Mutex<Option<Writer>>>,
+}
+
+/// The journal prints as its events.
+impl std::fmt::Debug for Journal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Journal").field(&self.events).finish()
+    }
+}
 
 impl Journal {
     fn push(&self, event: Event) {
-        let mut events = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut events = self.events.lock().unwrap_or_else(PoisonError::into_inner);
         events.push(event);
+        drop(events);
+        let writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(write) = writer.as_ref() {
+            write(event);
+        }
+    }
+
+    /// Hands each later event to `write` as well, inside the call that records it, so a case's one trace of several doubles holds the kernel's and the library's events in the order of the calls. The writer stands while the journal does: a ring that outlives its start writes its end there.
+    pub(crate) fn write_to(&self, write: impl Fn(Event) + Send + 'static) {
+        let mut writer = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        *writer = Some(Box::new(write));
     }
 
     pub(crate) fn frame(&self, va: usize, len: usize) {
@@ -47,7 +72,7 @@ impl Journal {
     }
 
     pub(crate) fn events(&self) -> Vec<Event> {
-        self.0
+        self.events
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()

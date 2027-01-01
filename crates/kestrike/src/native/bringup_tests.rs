@@ -327,7 +327,18 @@ impl Steps {
     }
 }
 
-pub(super) type Watch = Box<dyn Fn(Step)>;
+/// What a script hands the case that watches it, inside the call in which it happens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Watched {
+    /// The script recorded the step: the entry of an acquisition stage or of a release stage. `true` where the script refuses that stage.
+    Step(Step, bool),
+    /// A mapping the platform made for the arena's stage, handed over behind that stage's initialization, from the platform's log, since the platform has no hook at a map: the address and the length.
+    MapLogged(usize, usize),
+    /// The arena's release stage returned from an unmap: `None` where the kernel unmapped the arena, or the code it refused with.
+    Unmapped(Option<OsCode>),
+}
+
+pub(super) type Watch = Box<dyn Fn(Watched)>;
 
 /// What a start's stages and its caller's stage share: the faults and the calls in order.
 #[derive(Default)]
@@ -420,21 +431,28 @@ struct Listed {
 }
 
 impl Script {
-    fn log(&self, step: Step) {
+    /// Records `step` and hands it to the watch with whether the script refuses its stage.
+    fn log(&self, step: Step, refuses: bool) {
         self.log.borrow_mut().push(step);
+        self.tell(Watched::Step(step, refuses));
+    }
+
+    /// Hands `watched` to the watch, where a case set one.
+    fn tell(&self, watched: Watched) {
         if let Some(watch) = self.watch.borrow().as_ref() {
-            watch(step);
+            watch(watched);
         }
     }
 
     /// Records the acquisition `stage` and tells whether the script fails it; where the script plants an unwind of the stage, it unwinds behind the record.
     fn up(&self, stage: Stage) -> bool {
-        self.log(Step::Up(stage));
+        let refuses = self.fail.get() == Some(stage);
+        self.log(Step::Up(stage), refuses);
         self.counted.ups.fetch_add(1, Ordering::SeqCst);
         if self.plants(Plant::Unwinds(stage)) {
             panic!("the scripted {stage:?} stage unwinds");
         }
-        self.fail.get() == Some(stage)
+        refuses
     }
 
     /// Records the release `stage` and tells whether the script refuses it.
@@ -443,9 +461,10 @@ impl Script {
         for listed in self.listed.borrow().iter() {
             listed.card.released(stage);
         }
-        self.log(Step::Down(stage));
+        let refuses = self.plants(Plant::Refuse(stage)) || self.plants(Plant::Late(stage));
+        self.log(Step::Down(stage), refuses);
         self.counted.downs.fetch_add(1, Ordering::SeqCst);
-        self.plants(Plant::Refuse(stage)) || self.plants(Plant::Late(stage))
+        refuses
     }
 
     /// Records an ask for the stop of the claimed function, which is no release step and counts as none: its place in the log, the count of the asks and, at the first, the release steps recorded so far.
@@ -568,6 +587,55 @@ impl Scripted {
 }
 
 impl Scripted {
+    /// The arena's stage behind its entry's hook: the script's refusals of the stage, each with what it leaves mapped, or the arena's own initialization over `platform`.
+    fn initialized(
+        &mut self,
+        config: &ValidatedBufferConfig,
+        platform: TestPlatform,
+        budget: &mut EngineBudget,
+    ) -> Result<BufferArena<TestPlatform>, ArenaFailure> {
+        if self.script.up(Stage::Arena) {
+            if self.script.plants(Plant::ShortMap) {
+                platform.fail_at(Fail {
+                    op: Op::MapHuge(config.hugepage()),
+                    ordinal: 1,
+                    code: OsCode(libc::ENOMEM),
+                    region: None,
+                });
+                return BufferArena::initialize(config, platform, budget);
+            }
+            if !self.script.plants(Plant::KeptMapping) {
+                return Err(ArenaFailure {
+                    error: InitError::PageSizeUnavailable(OsCode(libc::ENOMEM)),
+                    retained: None,
+                });
+            }
+            // The map succeeds, the first population fails, and the rollback's unmap is refused.
+            for (op, code) in [(Op::Populate, OsCode(libc::EIO)), (Op::Unmap, KEPT)] {
+                platform.fail_at(Fail {
+                    op,
+                    ordinal: 1,
+                    code,
+                    region: None,
+                });
+            }
+            return BufferArena::initialize(config, platform, budget);
+        }
+        if self.script.plants(Plant::Unmappable)
+            || self.script.plants(Plant::UnconfiguredUnmappable)
+        {
+            platform.fail_at(Fail {
+                op: Op::Unmap,
+                ordinal: 1,
+                code: KEPT,
+                region: None,
+            });
+        }
+        let arena = BufferArena::initialize(config, platform, budget)?;
+        arena.backing().base().as_ptr().expose_provenance();
+        Ok(arena)
+    }
+
     fn stop_listed(&self, record: &Mappings) -> Result<(), Unstopped> {
         let interface = record
             .eni
@@ -717,46 +785,13 @@ impl Stages<TestPlatform> for Scripted {
         if let Some(overlap) = self.inside_arena.take() {
             overlap();
         }
-        if self.script.up(Stage::Arena) {
-            if self.script.plants(Plant::ShortMap) {
-                platform.fail_at(Fail {
-                    op: Op::MapHuge(config.hugepage()),
-                    ordinal: 1,
-                    code: OsCode(libc::ENOMEM),
-                    region: None,
-                });
-                return BufferArena::initialize(config, platform, budget);
-            }
-            if !self.script.plants(Plant::KeptMapping) {
-                return Err(ArenaFailure {
-                    error: InitError::PageSizeUnavailable(OsCode(libc::ENOMEM)),
-                    retained: None,
-                });
-            }
-            // The map succeeds, the first population fails, and the rollback's unmap is refused.
-            for (op, code) in [(Op::Populate, OsCode(libc::EIO)), (Op::Unmap, KEPT)] {
-                platform.fail_at(Fail {
-                    op,
-                    ordinal: 1,
-                    code,
-                    region: None,
-                });
-            }
-            return BufferArena::initialize(config, platform, budget);
+        let log = platform.log();
+        let arena = self.initialized(config, platform, budget);
+        // The platform has no hook at a map, so the stage hands its watch each mapping the platform made for it, from the platform's log, whatever the stage then returns.
+        for (base, len) in log.mapped() {
+            self.script.tell(Watched::MapLogged(base, len));
         }
-        if self.script.plants(Plant::Unmappable)
-            || self.script.plants(Plant::UnconfiguredUnmappable)
-        {
-            platform.fail_at(Fail {
-                op: Op::Unmap,
-                ordinal: 1,
-                code: KEPT,
-                region: None,
-            });
-        }
-        let arena = BufferArena::initialize(config, platform, budget)?;
-        arena.backing().base().as_ptr().expose_provenance();
-        Ok(arena)
+        arena
     }
 
     fn environment(
@@ -1332,6 +1367,12 @@ impl Stages<TestPlatform> for Scripted {
             overlap();
         }
         let released = arena.release();
+        // The platform's hook at an unmap stands ahead of the kernel's answer, so the stage hands its watch that answer behind the call's return. A release that was blocked made no unmap.
+        match &released {
+            Ok(Released::Complete) => self.script.tell(Watched::Unmapped(None)),
+            Ok(Released::Retained(kept)) => self.script.tell(Watched::Unmapped(Some(kept.code))),
+            Err(_) => {}
+        }
         if let Some(state) = self.late.take() {
             self.script.down(ReleaseStage::ReceivePool);
             state.pool().end_served();
@@ -1723,12 +1764,28 @@ impl Process {
             &mut Caller,
         ) -> (Returned<'b, 'e>, R),
     ) -> (Ended<R, Refused>, Vec<Step>) {
+        let platform = TestPlatform::heap(4096);
+        self.start_over(fail, plant, config, lines, platform, body)
+    }
+
+    /// [`start_writing`](Self::start_writing) over `platform`, which the case made: a case that gave the platform a hook of its own, or that reads the platform's log inside the start's calls, makes the platform ahead of the start.
+    fn start_over<R>(
+        &mut self,
+        fail: Option<Stage>,
+        plant: Option<Plant>,
+        config: &DataplaneConfig<'_>,
+        lines: Option<&Handoff>,
+        platform: TestPlatform,
+        body: impl for<'b, 'e> FnOnce(
+            Dataplane<'b, 'e, TestPlatform>,
+            &mut Caller,
+        ) -> (Returned<'b, 'e>, R),
+    ) -> (Ended<R, Refused>, Vec<Step>) {
         self.script.fail.set(fail);
         self.script.plant.set(plant);
         self.script.log.borrow_mut().clear();
         self.script.reached.borrow_mut().clear();
         self.stages.armed = 0;
-        let platform = TestPlatform::heap(4096);
         self.memory = Some(platform.log());
         let mut budget = EngineBudget::new(self.limit);
         // The script keeps no mock over the start's arena behind the call, however the call ends.
