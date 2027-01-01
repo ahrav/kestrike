@@ -10,10 +10,16 @@ true on the entry's day stays, and so does a clause that the code falls
 short of: there the code gets a change of its own. No entry's decision
 changes by either cure.
 
-The reading covered the owed entries that stood on the page at the
-commit it started from, `bd5f80dd4148`; the owed entries that came onto
-the page afterwards, by another landing of the same day, were not read
-by it.
+The reading covered the fifty-nine entries that one landing put on the
+page and the one sentence that the same landing added to an older entry:
+the additions and the one changed line of the merge `13c312f9238e`
+against its first parent `88a830839aea`. It held them against the tree
+of the commit it started from, `bd5f80dd4148`. That commit's page holds
+owed entries that the reading did not take: the twenty-two that an
+earlier landing put on the page on 30 December 2026, the entry that
+opens "A measuring driver's samples file of form 2" among them, were
+not read by it, and neither were the owed entries that came onto the
+page afterwards, by another landing of 31 December 2026.
 
 Reason: an entry is dated and the reviews of its change read it, so it
 is not written anew; a clause that says more than the code misleads the
