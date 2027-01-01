@@ -81,8 +81,10 @@ impl Derived {
     /// samples `history` then holds, sanitizes the snapshot and signal
     /// text, and derives the rest from the sanitized text. Detection and the
     /// sample read the text as fetched; both history-reading detectors skip
-    /// samples at or after the snapshot's own time, so the sample recorded
-    /// first leaves detection as it was.
+    /// samples at or after the snapshot's own time, so neither compares with
+    /// the sample recorded first. In a full history that sample takes the
+    /// place of the oldest visible one, and where that was the one old enough
+    /// for the forecast of a full disk, there is no forecast.
     ///
     /// While the record and detection run, the `FromJobs` values and a scan
     /// for the jobs whose text sanitizing changes each derive from the

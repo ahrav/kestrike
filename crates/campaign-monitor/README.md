@@ -52,10 +52,11 @@ current observation normally takes one of the places. Where no sample is
 old enough, the monitor gives no forecast and no notice of that.
 
 While the snapshot's clock runs with the wall clock, a watch of one poll a
-second records 3,600 samples an hour, and three that share a history
-record 10,800. A source whose clock runs slower fills the hour sooner. The
-remedy is fewer samples in each history: a `--history` file for each
-watch, or fewer polls.
+second records at most 3,600 samples an hour. Watches that share a history
+record the same stamp only once; for three that each see stamps of their
+own, the most is 10,800. A source whose clock runs slower fills the hour
+sooner. The remedy is fewer samples in each history: a `--history` file
+for each watch, or fewer polls.
 
 Watches and `check` runs share one default history file when they have the
 same home directory and the same source (`--state`, `--ssh` and
