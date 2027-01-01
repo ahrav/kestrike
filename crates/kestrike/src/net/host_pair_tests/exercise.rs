@@ -419,6 +419,18 @@
 //!   that its profile does not declare, so a lane's run serves the 600 seconds. The second case serves
 //!   from its readiness line to the minute of its signal, whatever this word holds, and half this
 //!   time behind its restart.
+//! - `KESTRIKE_HARDWARE_READY`, which the hardware lane sets for a case and a run by hand leaves unset,
+//!   names a path at which nothing stands when the case starts: the file of the case's readiness
+//!   lines. Where it is set, each of the four cases of the supervised owner and of the takeover makes
+//!   that file, as a new regular file, ahead of the first program it starts, and writes each line that
+//!   the hardware manifest gives its role as its readiness into it, whole and with its line feed, in
+//!   the moment it prints that line to its stream: `owner supervised and serving` for the owner of the
+//!   two supervised profiles, `owner killed and its unit held stopped` for the takeover's owner, and
+//!   `standby supervised and waiting` for its standby. Every other line goes to the stream alone: the
+//!   takeover owner's own `owner supervised and serving`, which is no readiness of its role, and each
+//!   line of a started program that the case passes on. A file that is not made so, as over an entry
+//!   that stands at the path, fails the case by the word's name ahead of that first program. Where the
+//!   word is not set the case makes no file and prints as before.
 //! - `KESTRIKE_KILL_MINUTE`, for the two cases that kill an owner, is the minute of the signal, in UTC
 //!   and in one form, `2026-12-31T18:40Z`. Behind its readiness line the case serves and waits until
 //!   that minute begins. Inside the minute it runs every check that stands ahead of a kill, in their
@@ -4121,6 +4133,55 @@ const OWNER_SERVING: &str = "owner supervised and serving";
 /// names as the `ready` of the role `standby`.
 const STANDBY_WAITING: &str = "standby supervised and waiting";
 
+/// The word by which the hardware lane names a case the file of its readiness lines: a path at
+/// which nothing stands when the case starts. From the turn in which an entry stands there the lane
+/// takes a role's readiness from a whole line of that file, and from no stream.
+const READY_FILE: &str = "KESTRIKE_HARDWARE_READY";
+
+/// Lays the file of a case's readiness lines where the lane names one ([`READY_FILE`], as `word`
+/// gives it): a new regular file at that path, which the case makes ahead of the first program it
+/// starts, so that no line of a started program stands where the lane reads a role's readiness.
+/// The open makes the file and follows no entry that stands at the path. Gives the open file, to
+/// which [`ready_said`] alone writes, and `None` where the word is not set: the case then prints its
+/// readiness to its stream alone, as a case that the lane names no file does.
+///
+/// # Errors
+///
+/// The line of a file that is not made, by the word's name: an entry stands at the path, or the
+/// path does not take a file.
+fn ready_laid(word: &dyn Fn(&str) -> Option<String>) -> Result<Option<std::fs::File>, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let Some(path) = word(READY_FILE) else {
+        return Ok(None);
+    };
+    let mut options = std::fs::OpenOptions::new();
+    options.append(true).create_new(true).mode(0o644);
+    let laid = options.open(&path);
+    let laid = laid.map_err(|error| {
+        format!("{READY_FILE}={path}: the file of the readiness lines is not made: {error}")
+    })?;
+    Ok(Some(laid))
+}
+
+/// Says `line`, a line that the hardware manifest gives the case's role as its readiness: writes it
+/// whole, with its line feed, by one write into the file that [`ready_laid`] laid, where the lane
+/// named one, and prints it to the case's stream as a case prints each of its lines. Every other
+/// line of a case, a line that a started program wrote and that the case passes on among them,
+/// goes to the stream alone.
+///
+/// # Panics
+///
+/// Where the write into the file fails, ahead of the print: the lane reads that file alone, so a
+/// role whose line the file lacks is not ready.
+fn ready_said(laid: Option<&std::fs::File>, line: &str) {
+    use std::io::Write;
+    if let Some(mut laid) = laid {
+        let written = laid.write_all(format!("{line}\n").as_bytes());
+        written.unwrap_or_else(|error| panic!("the file of the readiness lines: {error}: {line}"));
+    }
+    eprintln!("{line}");
+}
+
 /// The line of a default build that refused.
 const DEFAULT_REFUSED: &str = "observe: default-build status 2 and nothing on standard output";
 
@@ -5464,6 +5525,10 @@ fn supervised(beside: Beside) {
     // Ahead of every act on the host: the configuration loads, and its state directory is the stated one.
     one_directory(std::path::Path::new(&config), std::path::Path::new(&state))
         .unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
+    // Ahead of the first program that the case starts: the file of its readiness lines, where the
+    // lane names one.
+    let laid = ready_laid(&self::word);
+    let laid = laid.unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
     let serve = Duration::from_secs(seconds);
     let bind: Vec<&str> = bind.split(' ').collect();
     let mappings = std::path::Path::new(&state).join(crate::bind::MAPPINGS_NAME);
@@ -5503,7 +5568,8 @@ fn supervised(beside: Beside) {
         bound(&out).expect("start printed the bind's status 0")
     );
     let serving = serving(&out).expect("start printed the child that serves");
-    eprintln!("{OWNER_SERVING}: {serving}");
+    // The role's readiness line, by the manifest.
+    ready_said(laid.as_ref(), &format!("{OWNER_SERVING}: {serving}"));
     let since = Instant::now();
     let directory = std::path::Path::new(&state);
     let rest = if let Some(minute) = minute {
@@ -7838,6 +7904,10 @@ fn succeeded(side: Side) {
     // The configuration loads, and its state directory is the stated one.
     one_directory(std::path::Path::new(&config), std::path::Path::new(&state))
         .unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
+    // Ahead of the first program that the case starts: the file of its readiness lines, where the
+    // lane names one.
+    let laid = ready_laid(&self::word);
+    let laid = laid.unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
     let bind: Vec<&str> = bind.split(' ').collect();
     let unit = unit_of(&config).unwrap_or_else(|| panic!("{config} names no unit"));
     let mappings = std::path::Path::new(&state).join(crate::bind::MAPPINGS_NAME);
@@ -7889,6 +7959,8 @@ fn succeeded(side: Side) {
     let child = match side {
         Side::Owner => {
             let serving = serving(&out).expect("start printed the child that serves");
+            // The manifest gives this role another line as its readiness, the one behind the kill:
+            // this line goes to the stream alone.
             eprintln!("{OWNER_SERVING}: {serving}");
             let cleared = cleared.as_ref().expect("the owner's read of its volume");
             let iommu = crate::bind::Host::system().guest_iommu();
@@ -7961,7 +8033,8 @@ fn succeeded(side: Side) {
             let populated =
                 group_populated((shown, &control), &|path| std::fs::read_to_string(path));
             let ready = held_stopped(&unit, &ended, child, populated);
-            eprintln!("{}", ready.unwrap_or_else(|other| unmet(&other)));
+            // The role's readiness line, by the manifest.
+            ready_said(laid.as_ref(), &ready.unwrap_or_else(|other| unmet(&other)));
             // The unit stays masked: the mask is the running boot's, and the release below is the
             // case's last act on the host.
             std::thread::sleep(hold.expect("the owner's hold, read ahead of the start"));
@@ -8014,7 +8087,8 @@ fn succeeded(side: Side) {
         }
         Side::Standby => {
             let waits = waiting(&out).expect("start printed a child that waits");
-            eprintln!("{STANDBY_WAITING}: {waits}");
+            // The role's readiness line, by the manifest.
+            ready_said(laid.as_ref(), &format!("{STANDBY_WAITING}: {waits}"));
             let (status, out) = ran(&binary, &["nominate", "--config", &config]);
             assert_eq!(status, Some(0), "nominate: {out}");
             let nominated = out.lines().find(|line| witnessed(NOMINATED, line));
@@ -8262,6 +8336,67 @@ fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its
     );
     assert_eq!(unprinted(&[BOUND, ""], &owner), Some(""));
     assert!(matched("owner-supervised", "standby").is_empty());
+}
+
+/// The cases lay their readiness in the file that the lane names ([`ready_laid`], [`ready_said`]).
+/// With the lane's word set, the file stands as a new, empty regular file from the call that a case
+/// makes ahead of its first started program. Behind a readiness line it holds that line whole, with
+/// its line feed, and a second readiness line stands behind the first. A line that a started program
+/// wrote and that the case passes on to its stream stands in no file: a writer of every printed line
+/// would give the lane, which takes a role's readiness from a whole line of that file, the line of a
+/// program for the role's own. A path at which an entry stands, a file or a link to nothing among
+/// them, is refused by the word's name, and nothing is made through the link. With the word unset
+/// nothing is made, and a line goes to the stream alone. A writer that printed to the stream alone
+/// leaves a file that holds no line, behind which the lane reads no role as ready. The order of the
+/// two calls in a case, the file ahead of the first started program, stands in the ignored host
+/// cases alone.
+#[test]
+fn a_case_lays_its_readiness_lines_in_the_file_that_the_lane_names() {
+    let base = crate::bind::fixture::temp_base();
+    let dir = crate::scratch::own_dir(&base, "exercise-ready", 0o700);
+    let text = |path: &std::path::Path| path.to_str().expect("a path of text").to_owned();
+    let (path, link) = (dir.join("ready"), dir.join("link"));
+    let named = |name: &str| (name == READY_FILE).then(|| text(&path));
+    let laid = ready_laid(&named).expect("a new file");
+    let laid = laid.expect("the lane's word is set");
+    let entry = path.symlink_metadata().expect("the file that was laid");
+    assert!(entry.is_file() && entry.len() == 0, "a new regular file");
+    // A line of a started program, which the case passes on: it goes to the stream alone.
+    let served = "bind status=0 line=owner supervised and serving: a line of the bind program\n";
+    eprintln!("observe: {}", bound(served).expect("the bind's line"));
+    let held = || std::fs::read_to_string(&path).expect("the file of the readiness lines");
+    assert_eq!(held(), "", "a line that the case passes on");
+    let first = format!("{OWNER_SERVING}: start volume=vol-0a incarnation=2 serving_us=1150");
+    ready_said(Some(&laid), &first);
+    assert_eq!(held(), format!("{first}\n"));
+    let second = format!("{OWNER_KILLED}: unit=kestrike-owner@lab.service state=failed");
+    ready_said(Some(&laid), &second);
+    assert_eq!(held(), format!("{first}\n{second}\n"));
+    // An entry stands at the path: the file, and a link to nothing.
+    let refused = ready_laid(&named).expect_err("an entry stands at the path");
+    let opening = format!(
+        "{READY_FILE}={}: the file of the readiness lines is not made: ",
+        path.display()
+    );
+    assert!(refused.starts_with(&opening), "{refused}");
+    std::os::unix::fs::symlink(dir.join("absent"), &link).expect("a link to nothing");
+    let linked = |name: &str| (name == READY_FILE).then(|| text(&link));
+    assert!(ready_laid(&linked).is_err(), "a link at the path");
+    assert!(!dir.join("absent").exists(), "a file made through a link");
+    // The word is not set: nothing is made, and the line goes to the stream alone.
+    let entries = || {
+        let mut names = listed(&dir).expect("the directory's entries");
+        names.sort();
+        names
+    };
+    let before = entries();
+    assert!(matches!(ready_laid(&|_| None), Ok(None)));
+    ready_said(None, &first);
+    assert_eq!(
+        (entries(), held()),
+        (before, format!("{first}\n{second}\n"))
+    );
+    std::fs::remove_dir_all(&dir).expect("the scratch directory's removal");
 }
 
 /// A takeover case's release gives its witness line where the bind tool ended at 0 with the one verdict
