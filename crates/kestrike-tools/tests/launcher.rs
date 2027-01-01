@@ -606,44 +606,47 @@ fn inheriting(command: &mut Command, end: impl AsRawFd + Send + Sync + 'static) 
 }
 
 /// The code of an end's type can take a lock that another thread held at the fork, so the child runs
-/// none of it. The end of this case gives its number to the first call alone. Another call in the
-/// child ends the child there with status 9, whatever the hook does with the answer. The case reads
-/// what the stand-in wrote to the inherited descriptor, so it also fails where the end was dropped
-/// ahead of the spawn.
+/// none of it. The end of this case counts the calls for its number in the case's own process, which
+/// makes one. A call in the child ends the child there with status 9, whatever the hook does with the
+/// answer. The case reads what the stand-in wrote to the inherited descriptor, so it also fails where
+/// the end was dropped ahead of the spawn.
 ///
-/// The stand-in has ended behind the helper's return, so its line stands in the pipe, and the case
-/// takes what stands there and waits for no end of the pipe: a process that another case forks
-/// meanwhile can hold the write end. The case holds one more write end across its read in the place of
-/// such a fork, and a read to the pipe's end never returns beside it.
+/// The read waits for nobody, and it has to come to the pipe's end: behind the call neither the
+/// stand-in nor the command that was started holds the writing end.
 #[test]
 fn an_inherited_end_gives_its_number_ahead_of_the_spawn_alone() {
-    struct Once(io::PipeWriter, AtomicUsize, u32);
-    impl AsRawFd for Once {
+    struct Counted(io::PipeWriter, Arc<AtomicUsize>, u32);
+    impl AsRawFd for Counted {
         fn as_raw_fd(&self) -> libc::c_int {
-            match self.1.fetch_add(1, Ordering::SeqCst) {
-                0 => self.0.as_raw_fd(),
+            if std::process::id() != self.2 {
                 // SAFETY: `_exit` ends the calling process, the child, and returns to no code of it.
-                _ if std::process::id() != self.2 => unsafe { libc::_exit(9) },
-                _ => -1,
+                unsafe { libc::_exit(9) }
             }
+            self.1.fetch_add(1, Ordering::SeqCst);
+            self.0.as_raw_fd()
         }
     }
     own_leg!();
     let (mut ids, sink) = Ids::new();
-    let _other = sink.try_clone().expect("the case holds one more write end");
+    let asked = Arc::new(AtomicUsize::new(0));
     let mut command = Command::new(bash());
     command
         .args(["-c", r#"echo inherited >&"$1""#, "bash"])
         .env_clear()
         .env("PATH", PATH_TAIL);
-    let end = Once(sink, AtomicUsize::new(0), std::process::id());
+    let end = Counted(sink, Arc::clone(&asked), std::process::id());
     inheriting(&mut command, end);
     let output = finish(command, b"");
     let read = ids.pipe.read_to_end(&mut ids.taken);
     assert_eq!(
-        (output.status.code(), text(&ids.taken)),
-        (Some(0), "inherited\n"),
-        "{output:?}; {read:?}"
+        (output.status.code(), text(&ids.taken), read.ok()),
+        (Some(0), "inherited\n", Some(10)),
+        "the stand-in's status, the pipe's bytes and the count of a read to its end: {output:?}"
+    );
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        1,
+        "the calls for the end's number"
     );
 }
 
