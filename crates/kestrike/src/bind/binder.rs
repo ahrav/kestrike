@@ -731,9 +731,10 @@ pub fn shell_word(path: &Path) -> Option<String> {
 ///
 /// The walk judges each entry on the descriptor it opened for that entry,
 /// before it opens anything below the entry or reads a link's text, so a
-/// refusal names the first entry on the way from the root, or from the
-/// working directory of a relative path, that fails the check, and the walk
-/// opens nothing behind that entry.
+/// refusal names the first entry on the way from the root that fails the
+/// check, and the walk opens nothing behind that entry. A relative path is
+/// walked from the root through the working directory, so the check judges
+/// each ancestor of the working directory as well.
 ///
 /// # Errors
 ///
@@ -746,9 +747,10 @@ pub fn private_state_dir(state_dir: &Path, owner: u32) -> Result<(), PathBuf> {
 }
 
 /// Checks `state_dir` as [`private_state_dir`] does and returns the descriptor of the entry its walk ended
-/// at: an `O_PATH` descriptor of the very entry the walk judged last, a directory or another entry that is
-/// no link. What a caller looks up below that descriptor stands in the judged entry, whatever `state_dir`
-/// names behind the walk.
+/// at: an `O_PATH` descriptor of a directory or of another entry that is no link, which the walk judged. It
+/// is the entry the walk judged last, but for a path that ends in a link whose text is `.`: the walk judges
+/// that link last and returns the directory that holds it, which it judged ahead of the link. What a caller
+/// looks up below that descriptor stands in the judged entry, whatever `state_dir` names behind the walk.
 pub(crate) fn private_held(state_dir: &Path, owner: u32) -> Result<File, PathBuf> {
     let trusted = Trusted::read(owner).map_err(|_| state_dir.to_owned())?;
     let walked = trusted.judged(state_dir);
@@ -1344,6 +1346,11 @@ impl Resolution {
 /// opens a child of the entry, and before it reads the text of an entry that is a link, which it reads through
 /// the link's own descriptor and walks itself. A refusal therefore names the first entry on the way that
 /// `check` refuses, and the returned descriptor ends the chain `check` admitted.
+///
+/// A relative `state_dir` is walked from the root through the text of the working directory, so `check`
+/// judges each ancestor of the working directory as well, and the working directory is not held. For a
+/// last link whose text is `.`, the directory returned is not the entry `check` judged last: that entry is
+/// the link, and the walk returns the directory that holds it, which `check` judged ahead of the link.
 ///
 /// `check` is given a component of `state_dir` under the spelling `state_dir` gives it, the path up to and
 /// including that component, and every other entry, a component of the working directory or of a link's
