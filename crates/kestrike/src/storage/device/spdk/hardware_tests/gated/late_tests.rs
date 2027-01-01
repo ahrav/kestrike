@@ -24,6 +24,7 @@ struct Case {
     /// The clock unwinds at the reading that brings this count from 1 to 0, and answers at every other.
     trip: Rc<Cell<u32>>,
     /// The reading that the clock gives once the driver's count of calls passes the number beside it, in the place of `now`.
+    /// Each such reading moves the next one on by 1,000.
     behind: Rc<Cell<Option<(usize, u64)>>>,
     reports: Rc<RefCell<Reports>>,
     arena: &'static BufferArena<TestPlatform>,
@@ -51,7 +52,11 @@ fn case(plan: Plan) -> Case {
             std::panic::resume_unwind(Box::new("the clock unwound"));
         }
         let picked = |(calls, _): &(usize, u64)| driver.driver_calls() > *calls;
-        (moved.get().filter(picked)).map_or(clock.get(), |(_, reading)| Some(reading))
+        let Some((calls, reading)) = moved.get().filter(picked) else {
+            return clock.get();
+        };
+        moved.set(Some((calls, reading + 1_000)));
+        Some(reading)
     };
     let reports = Rc::new(RefCell::new(Reports::new(plan, Box::new(read))));
     Case {
@@ -296,8 +301,9 @@ fn a_report_whose_submission_clock_unwinds_keeps_its_number_and_its_unread_submi
 }
 
 /// The wrapper's pick begins at 210,000, and the thread is off its processor inside the driver's own pick, which gives
-/// Report 3: the clock reads 320,000 from there on. Report 3 carries that time for its end and for its push. A wrapper
-/// that read the clock ahead of the driver's pick, at whatever count of readings, would state 9 ms of its 119.
+/// Report 3: the clock reads 320,000 behind that pick and 321,000 at its next reading, behind the push. A wrapper that read
+/// the clock ahead of the driver's pick, at whatever count of readings, would state 9 ms of its 120, and one that kept the
+/// pickup's time for the push would state 320,000 twice.
 #[test]
 fn a_report_is_dated_behind_the_driver_s_pick_and_behind_the_wrapper_s_push() {
     let mut case = case(Plan::new(2, 300_000, Run::One).unwrap());
@@ -310,7 +316,7 @@ fn a_report_is_dated_behind_the_driver_s_pick_and_behind_the_wrapper_s_push() {
     case.behind.set(Some((calls, 320_000)));
     assert_eq!(case.picked(Some(210_000)), [3]);
     let lines = case.lines();
-    assert_eq!(lines[2], line(3, 201_000, None, 320_000, 320_000));
+    assert_eq!(lines[2], line(3, 201_000, None, 320_000, 321_000));
     case.behind.set(None);
     assert_eq!(case.picked(Some(400_000)), [2]);
     case.report(4, 400_100);

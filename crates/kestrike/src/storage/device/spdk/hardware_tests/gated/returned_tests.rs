@@ -1306,6 +1306,13 @@ fn a_report_that_ended_as_unsent_reads_back_from_the_record_that_states_it() {
     assert_eq!(written["commands"], json!([report]));
     let verdict = judged(&written, limits).unwrap();
     assert_eq!((verdict.exit(), verdict.served), (1, Served::No));
+    let asked =
+        "the tenure asked [(\"report\", \"ended\", Some(Unsent))] where one Report ends in success";
+    assert!(
+        verdict.faults.iter().any(|fault| fault == asked),
+        "{:?}",
+        verdict.faults
+    );
     for status in [
         json!({"unsent": false}),
         json!({"unsent": true, "kernel": 0}),

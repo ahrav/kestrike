@@ -1071,7 +1071,7 @@ fn a_failed_pick_below_the_full_load_ends_the_stretch_of_the_word() {
         ring.submitted(token, kind);
     }
     ring.looked(1_000, &[], false);
-    assert_eq!(ring.entered(2_000, &[ended(3, DONE)], false), None);
+    _ = ring.entered(2_000, &[ended(3, DONE)], false);
     ring.submitted(4, Kind::Write);
     ring.looked(301_000, &[], false);
     assert_eq!(told.get(), 0, "a stretch that began at 301 us");

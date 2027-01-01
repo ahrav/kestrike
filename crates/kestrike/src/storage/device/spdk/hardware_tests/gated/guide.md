@@ -3755,15 +3755,16 @@ start with exit 2.
 
 The owner takes its attach shape from `AttachShape::derive` under `rated.queue` and the two rates, as the
 host's plan does for an `ebs` volume (`docs/sizing.md`, under a stated rate). Under a queue of 192, stated
-rates of 64,000 operations and 4,194,304,000 bytes a second give a table of 192 with 128 read commands and 32
+rates of 64,000 operations and 4,194,304,000 bytes a second give a table of 192 with 128 read commands and 62
 open writes, and 16,000 operations beside the same bytes a table of 96 with 70 and 23. Under a queue of 48
-the table is 48 with 34 and 11 at either rate. The full load is these two shares and not every slot of the
-table: 160 commands of 192, 93 of 96, 45 of 48. State the rates the volume is provisioned for. The volume is
-held to the derived open writes (`Volume::bound_open_writes`). The read operations are `rated.gets` where that
-is more than the shape's, the endpoint admits as many GETs of them as a read response buffer backs, and the
-PUT cap is `rated.puts`, or the standard test owner's where that is more, so the endpoint can admit more
-requests than the table holds commands. The endpoint has two peers: the tenure's own operations on the
-in-memory link, and the client at `peer` over UDP. Each peer's share is half the request slots, half the GETs
+the table is 48 with 34 and 11 at 16,000 operations, and with 34 and 12 at 64,000. The full load is these two
+shares and not every slot of the table: 190 commands of 192, 93 of 96, and 45 or 46 of 48. State the rates the
+volume is provisioned for. The volume is held to the derived open writes (`Volume::bound_open_writes`). The read
+operations are `rated.gets` where that is more than the shape's, the endpoint admits as many GETs of them as a
+read response buffer backs, and the PUT cap is `rated.puts`, or the standard test owner's where that is more, so
+the endpoint can admit more requests than the table holds commands. The endpoint has two peers: the tenure's own
+operations on the in-memory link, and the client at `peer` over UDP. Each peer's share is half the request slots,
+half the GETs
 and half the PUTs. A fill that finds the journal's room taken waits for it or is refused, and is acknowledged
 only behind its record's admission.
 
@@ -4014,8 +4015,8 @@ Each run takes a run name of its own that holds the first eight digits of the he
 manager names the owner's unit by the run and keeps an earlier run's lines under the same name. Its load
 acknowledges more fills than a cut can take: the steady time is long enough for 219 refills beside 112 seeded
 keys. A tenure under the record runs the suffix bounds that the host's plan gives an `ebs` owner whose delta
-region holds 8,192 blocks or more, which the gated sizing lays for every pattern under these bounds: 8 queue
-blocks, 2,048 uncertified blocks, a step of 2,048 and a margin of 1,024, a flush age of 1 ns and no rest
+region holds 8,192 blocks or more, which the gated sizing lays for every pattern under these bounds: 32 queue
+blocks, 2,048 uncertified blocks, a step of 2,048 and a margin of 1,024, a flush age of 2 ms and a rest of 10 ms
 (`CUT_BOUNDS` in `gated/sizing.rs`, from the kind's rows of `storage/device/shape.rs`). A PUT's claim waits
 for journal room for each PUT that holds a place, and under the gated owner's own bounds that room holds fewer
 PUTs than the shape has open writes.

@@ -150,7 +150,10 @@ fn report(number: u64, submitted: u64, delivered: u64) -> Line {
 
 fn asked(submitted: u64, answered: u64, answer: &str) -> Asked {
     Asked {
-        op: "get",
+        op: match answer {
+            "acked" => "fill",
+            _ => "get",
+        },
         key: 3,
         submitted_us: submitted,
         answered_us: answered,
@@ -376,6 +379,104 @@ fn a_hit_in_a_gap_ahead_of_the_last_report_in_time_is_found_where_no_earlier_rep
             "{second:?} and a hit at {hit}"
         );
     }
+}
+
+/// What a Report at an unread time can have covered, by its other readings. Picked up 150 ms behind its submission it was
+/// late whenever its push came, and at 100 ms it can have been in time. With no reading at all it was submitted ahead of
+/// Report 3, so its window ends at 10,200 at the latest. A judge that leaves such a Report unbounded reads the unread time
+/// alone, and a run with that one finding is run again.
+#[test]
+fn a_report_at_an_unread_time_covers_no_more_than_its_other_readings_and_the_next_submission_leave()
+{
+    let picked = |ended: u64| Line {
+        ended_us: Some(ended),
+        handed_us: None,
+        ..report(2, 100_000, 101_000)
+    };
+    let nothing = Line {
+        submitted_us: None,
+        ended_us: None,
+        handed_us: None,
+        ..report(2, 100_000, 101_000)
+    };
+    let (early, late) = (
+        report(3, 200_000, 500_000),
+        report(3, 9_800_000, 10_100_000),
+    );
+    let unread =
+        "Report 2 reached the owner at an unread time, so no reading shows whether it was late";
+    let uncovered = "admitted where no Report can have given a window";
+    for (second, third, hit, found) in [
+        (picked(250_000), late, 10_050_000, vec![unread, uncovered]),
+        (picked(200_000), late, 10_050_000, vec![unread]),
+        (nothing, early, 12_000_000, vec![unread, uncovered]),
+        (nothing, early, 10_150_000, vec![unread]),
+    ] {
+        let back = report(4, 13_000_000, 13_001_000);
+        let lines = [report(1, 0, 1_000), second, third, back];
+        let prompt = asked(13_002_000, 13_003_000, "hit");
+        let requests = [asked(hit, hit + 1_000, "hit"), prompt];
+        assert_eq!(
+            findings(History::Past, &lines, &requests),
+            found,
+            "{second:?} and a hit at {hit}"
+        );
+    }
+}
+
+/// A get that waits for the first Report is answered in the microsecond of its push. A judge that asks for a push ahead of
+/// the answer's microsecond finds no Report for it.
+#[test]
+fn an_answer_in_the_microsecond_of_the_push_is_covered() {
+    let lines = [
+        report(1, 0, 1_000),
+        report(2, 100_000, 400_000),
+        report(3, 450_000, 451_000),
+    ];
+    let requests = [asked(900, 1_000, "hit"), asked(452_000, 452_300, "hit")];
+    assert_eq!(
+        findings(History::One, &lines, &requests),
+        Vec::<String>::new()
+    );
+}
+
+/// Report 5 was submitted behind Report 4 and reached the owner ahead of it, so the window stands again from 12,951. A
+/// judge that takes the first Report in time by its number holds the window closed until 13,000, and passes the refusal.
+#[test]
+fn the_return_is_the_first_push_of_a_report_in_time_and_not_the_first_submission() {
+    let lines = [
+        report(1, 0, 1_000),
+        report(2, 100_000, 400_000),
+        report(4, 12_900_000, 13_000_000),
+        report(5, 12_950_000, 12_951_000),
+    ];
+    let served = asked(13_002_000, 13_002_300, "hit");
+    let refused = asked(12_960_000, 12_960_300, "refused");
+    let requests = [refused, served.clone()];
+    let held = judged(History::Past, (&requests, &[]), &lines, (WINDOW, DEADLINE)).unwrap();
+    assert_eq!(held.first_timely_behind, Some((5, 12_950_000, 12_951_000)));
+    assert_eq!(
+        findings(History::Past, &lines, &requests),
+        ["refused while the window stood"]
+    );
+}
+
+/// An acknowledged get is no pair of an act and its answer, so it is no admission behind the return either.
+#[test]
+fn an_acknowledged_get_is_no_recovery() {
+    let (lines, requests) = past();
+    let acknowledged = Asked {
+        op: "get",
+        ..requests[2].clone()
+    };
+    let requests = [requests[0].clone(), acknowledged];
+    assert_eq!(
+        findings(History::Past, &lines, &requests),
+        [
+            "answered as neither an admission nor a refusal",
+            "no request is admitted behind the return"
+        ]
+    );
 }
 
 /// The plan chose Report 2, whose push stands at an unread time, and Report 4 is late by itself. A judge that counts the
