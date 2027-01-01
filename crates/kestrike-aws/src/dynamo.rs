@@ -455,12 +455,12 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
         written
     }
 
-    /// `Ask::Short` sets the last write's deadline to `ASK` after `write_asked` starts. `Ask::Rest` measures the
-    /// service deadline from the saved silent `Ask::Short` start when present; otherwise it uses the same
-    /// deadline as `Ask::Full`. A short ask is silent when its call timed out at `Stage::Exchange`. A committed
-    /// last write yields `Pace::Brisk` when less than `ASK / 2` has elapsed since `write_asked` started, the
-    /// description behind it included. That description runs under the last write's deadline where the write goes
-    /// alone, and beside others, whose successes it shows too, under the full one.
+    /// `Ask::Short` sets the last write's deadline to `ASK` after `write_asked` starts, or to the service deadline
+    /// where that is earlier. `Ask::Rest` measures the service deadline from the saved silent `Ask::Short` start
+    /// when present; otherwise it uses the same deadline as `Ask::Full`. A short ask is silent when its call timed
+    /// out at `Stage::Exchange`. A committed last write yields `Pace::Brisk` when less than `ASK / 2` has elapsed
+    /// since `write_asked` started, the description behind it included. That description runs under the full
+    /// deadline where a write beside the last one succeeded, and under the last write's own otherwise.
     fn write_asked(
         &mut self,
         writes: &[(String, &Write)],
@@ -474,7 +474,7 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
         let full = self.client.deadline_from_now();
         let saved = self.asked.take().filter(|_| ask == Ask::Rest);
         let lead = match ask {
-            Ask::Short => start + ASK,
+            Ask::Short => full.min(start + ASK),
             Ask::Rest => saved.map_or(full, |asked| asked + (full - start)),
             Ask::Full => full,
         };
@@ -494,7 +494,8 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
         if throttled {
             self.asked = Some(saved.unwrap_or(start));
         }
-        let deadline = if writes.len() == 1 { lead } else { full };
+        let beside = written.iter().rev().skip(1).any(Result::is_ok);
+        let deadline = if beside { full } else { lead };
         self.stands(boot, deadline, &mut written);
         let committed = written.last().is_some_and(Result::is_ok);
         let pace = match (ask, timed_out) {

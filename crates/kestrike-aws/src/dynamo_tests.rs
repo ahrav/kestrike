@@ -3333,7 +3333,7 @@ fn a_short_ask_beside_page_writes_gives_250_ms_to_the_last_write_alone() {
     );
 }
 
-/// A wire whose descriptions take `after`.
+/// A wire whose descriptions take `after`. One that has less than `after` left of its deadline is cut off.
 struct SlowDescriptions(FakeTable, Duration);
 
 impl Wire for SlowDescriptions {
@@ -3342,6 +3342,13 @@ impl Wire for SlowDescriptions {
             name == "x-amz-target" && value.ends_with(".DescribeTable")
         };
         if request.headers.iter().any(described) {
+            if deadline.saturating_duration_since(Instant::now()) < self.1 {
+                return Err(Lost {
+                    at: LostAt::Exchange,
+                    step: None,
+                    kind: std::io::ErrorKind::TimedOut,
+                });
+            }
             thread::sleep(self.1);
         }
         self.0.send(request, deadline)
@@ -3362,29 +3369,73 @@ fn a_short_ask_is_brisk_only_where_its_description_came_back_in_time() {
     }
 }
 
+/// An exact write that `limited`'s table refuses: ahead of its request at `u64::MAX`, by its condition otherwise.
+fn failing(expect: u64) -> Write {
+    Write::Exact {
+        expect: Version::new(expect).unwrap(),
+        value: b"refused".to_vec(),
+    }
+}
+
+#[test]
+fn a_short_ask_beside_a_refused_write_counts_only_where_its_description_came_back_in_its_250_ms() {
+    use kestrike::storage::store::{Ask, Pace};
+    let fake = FakeTable::new();
+    let late = crate::ASK + Duration::from_millis(50);
+    let mut table = shown(SlowDescriptions(fake.clone(), late), DEADLINE);
+    table.stood = None;
+    let (page, create) = (failing(u64::MAX), Write::Create(vec![1]));
+    let asked = [
+        ("page#7#0".to_owned(), &page),
+        ("shard#7".to_owned(), &create),
+    ];
+    let unsent = Fault::Error("ValidationException".to_owned());
+    assert_eq!(
+        table.write_asked(&asked, Ask::Short),
+        (vec![Err(unsent), Err(Fault::Transport)], Pace::Slow)
+    );
+    assert_eq!(fake.commits().len(), 1);
+}
+
 #[test]
 fn a_description_takes_the_deadline_of_the_one_write_it_shows_and_the_full_one_behind_several() {
     use kestrike::storage::store::Ask;
-    let (_, limits, mut table) = limited(DEADLINE);
-    table.stood = None;
     let (create, write) = (Write::Create(b"page".to_vec()), step());
-    let alone = ("shard#7".to_owned(), &write);
-    let (written, _) = table.write_asked(std::slice::from_ref(&alone), Ask::Short);
-    assert_eq!(written, [Ok(Version::new(5).unwrap())]);
-    let taken = std::mem::take(&mut *limits.lock().unwrap());
-    assert_eq!(taken.len(), 2, "a write and its description");
-    assert_eq!(taken[1], taken[0]);
-    table.stood = None;
-    let pages = ["page#7#0", "page#7#1"].map(|page| (page.to_owned(), &create));
-    let before = Instant::now();
-    let (written, _) = table.write_asked(&pages, Ask::Short);
-    assert_eq!(written, [Ok(Version::FIRST), Ok(Version::FIRST)]);
-    let taken = limits.lock().unwrap().clone();
-    assert_eq!(taken.len(), 3, "two writes and one description");
-    assert!(
-        before + DEADLINE <= taken[2],
-        "the page beside it has a second"
-    );
+    let (unsent, failed, stale) = (failing(u64::MAX), failing(1), failing(9));
+    // The last case's service deadline ends ahead of the 250 ms of a short ask.
+    for (beside, deadline, sent) in [
+        (None, DEADLINE, 2),
+        (Some(&unsent), DEADLINE, 2),
+        (Some(&failed), DEADLINE, 3),
+        (None, Duration::from_millis(200), 2),
+    ] {
+        let (_, limits, mut table) = limited(deadline);
+        table.stood = None;
+        let page = beside.map(|page| ("page#7#0".to_owned(), page));
+        let asked: Vec<_> = (page.into_iter())
+            .chain([("shard#7".to_owned(), &write)])
+            .collect();
+        let (written, _) = table.write_asked(&asked, Ask::Short);
+        assert_eq!(written.last(), Some(&Ok(Version::new(5).unwrap())));
+        let taken = limits.lock().unwrap().clone();
+        assert_eq!(taken.len(), sent, "the writes sent and one description");
+        assert_eq!(taken[sent - 1], taken[sent - 2], "{beside:?} {deadline:?}");
+    }
+    // A page that succeeded has the full deadline, also where the last write beside it failed.
+    for last in [("page#7#1", &create), ("shard#7", &stale)] {
+        let (_, limits, mut table) = limited(DEADLINE);
+        table.stood = None;
+        let pages = [("page#7#0", &create), last].map(|(key, write)| (key.to_owned(), write));
+        let before = Instant::now();
+        let (written, _) = table.write_asked(&pages, Ask::Short);
+        assert_eq!(written[0], Ok(Version::FIRST));
+        let taken = limits.lock().unwrap().clone();
+        assert_eq!(taken.len(), 3, "two writes and one description");
+        assert!(
+            before + DEADLINE <= taken[2],
+            "the page beside it has a second"
+        );
+    }
 }
 
 #[test]
