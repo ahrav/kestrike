@@ -134,9 +134,9 @@ pub enum Kept {
 }
 
 /// The fencer's connector: the device work ahead of the first reservation command, with the obligations
-/// [`Connected`] states. The fencer calls it at most once, when its sequence reaches its connect: the fencer's
-/// built statement and, in a fresh single-reach sequence, its admission come ahead of that step, and a
-/// sequence that refuses there never calls it.
+/// [`Connected`] states. The fencer calls it at most once, when its sequence reaches its connect. In a
+/// single-reach sequence the fencer's built statement and, in a fresh one, its admission come ahead of that
+/// step, and a sequence that refuses there never calls it.
 ///
 /// An implementation may unwind. What it built then drops in the frame that unwound, and a driver's drop is no
 /// stop and proves no disable: a controller the implementation attached ahead of the unwind may still be
@@ -301,7 +301,8 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     }
 
     /// The single-reach fencer runs `admit` at the fresh sequence's admission step, ahead of its bump, and `connect`
-    /// at the sequence's first device call. Its start refuses a sequence whose record's reach differs from the reach
+    /// at the sequence's start, behind its read of the built statement and, in a fresh sequence, behind that
+    /// admission. Its start refuses a sequence whose record's reach differs from the reach
     /// of `mapped`, before running `connect`. Its ready wait requires the connected driver's single-reach statement
     /// for the connected pair.
     ///
@@ -429,9 +430,9 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     ///
     /// A caller that contains the unwind of a start itself hands that fencer to no phase of the host's
     /// recovery: no entry of `recover` or of `stand_by` checks this answer. Where one is handed on all the
-    /// same, each later start finds no closure to call and connects nothing, and the ready step refuses; a
-    /// fresh single-reach sequence, which admits and commits its bump ahead of its start, passes the admission
-    /// and consumes one attempt ahead of that refusal.
+    /// same, the mark vetoes nothing. A later start finds no closure to call and connects nothing, so a
+    /// sequence that reaches its ready step refuses there, and a fresh single-reach sequence can consume an
+    /// attempt ahead of that refusal, where its admission and its bump succeed.
     pub fn unreturned(&self) -> bool {
         matches!(self.state, State::Connecting)
     }

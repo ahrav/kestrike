@@ -305,14 +305,71 @@ pub(crate) enum Halting<'a, D: Disk, N> {
     Pending(N),
 }
 
+/// The stage's two operations in the run's stop: [`Stage`] in a run, and a recording stage in a case.
+pub(crate) trait Halts<D: Disk> {
+    /// The handle of the withheld attach.
+    type Pending;
+
+    /// The handle where no connect and no stop took it.
+    fn take(&self) -> Option<Self::Pending>;
+
+    /// Takes what it is handed to its proven stop.
+    ///
+    /// # Errors
+    ///
+    /// The cause of a stop that stayed unproven.
+    fn halt(&self, handed: Halting<'_, D, Self::Pending>) -> Result<(), String>;
+}
+
+impl<'l> Halts<SpdkDisk<'l>> for Stage<'l> {
+    type Pending = LabPending<'l>;
+
+    fn take(&self) -> Option<LabPending<'l>> {
+        Stage::take(self)
+    }
+
+    fn halt(&self, handed: Halting<'_, SpdkDisk<'l>, LabPending<'l>>) -> Result<(), String> {
+        Stage::halt(
+            self,
+            match handed {
+                Halting::Driver(disk) => LabHanded::Driver(disk),
+                Halting::Table(table) => LabHanded::Table(table),
+                Halting::Pending(pending) => LabHanded::Pending(pending),
+            },
+        )
+    }
+}
+
+/// The transport's two operations in the run's stop: the burst over the ENA port in a run, and a recording
+/// transport in a case.
+pub(crate) trait Carries {
+    type Port;
+
+    /// The transport's port, for its stop.
+    fn into_port(self) -> Self::Port;
+
+    /// Stops `port` and answers whether the stop is proven.
+    fn stop(port: &mut Self::Port) -> bool;
+}
+
+impl<'b, 'e> Carries for Burst<'b, EnaPort<'e>> {
+    type Port = EnaPort<'e>;
+
+    fn into_port(self) -> EnaPort<'e> {
+        Burst::into_port(self)
+    }
+
+    fn stop(port: &mut EnaPort<'e>) -> bool {
+        port.stop().is_ok()
+    }
+}
+
 /// The run's one stop of the custody its incarnation handed it (STOP-ORDER): the halt of the disk side, then
 /// the stop of the transport's port, and that stopped port.
 ///
-/// `take` gives the stage's handle of the withheld attach where no connect took it, `halt` takes what it is
-/// handed to its proven stop, and `port` stops the port of the transport and returns it with whether that
-/// stop is proven. `hold` keeps the process behind a stop that is not proven and does not return, so what
-/// such a stop still held stays in this frame and is never dropped: a volume or an owner that kept its
-/// driver, the transport behind a halt that failed, and a port whose stop failed.
+/// `hold` keeps the process behind a stop that is not proven and does not return, so what such a stop still
+/// held stays in this frame and is never dropped: a volume or an owner that kept its driver, the transport
+/// behind a halt that failed, and a port whose stop failed.
 ///
 /// The custody of an unwind says that a frame dropped what it held. A connect reads ahead of its take of the
 /// stage's handle and attaches no controller of its own, so a handle the stage still holds is the one
@@ -320,13 +377,11 @@ pub(crate) enum Halting<'a, D: Disk, N> {
 /// Where the stage holds none, a release or a connect took the handle and dropped its driver unstopped, and
 /// where the custody carries no transport an owner's shutdown dropped it: neither has a proven stop, and
 /// the process is held with no halt and no stop of the port.
-pub(crate) fn stop_held<'a, D: Disk, T, N, O>(
-    held: Held<'_, 'a, '_, LinuxPlatform, D, T>,
-    take: impl FnOnce() -> Option<N>,
-    halt: impl FnOnce(Halting<'a, D, N>) -> Result<(), String>,
-    port: impl FnOnce(T) -> (O, bool),
+fn stop_held<D: Disk, T: Carries>(
+    held: Held<'_, '_, '_, LinuxPlatform, D, T>,
+    stage: &impl Halts<D>,
     hold: &impl Holds,
-) -> O {
+) -> T::Port {
     let (handed, transport) = match held {
         Held::Driver { disk, transport } => (Some(Halting::Driver(disk)), transport),
         Held::Table { table, transport } => (Some(Halting::Table(table)), transport),
@@ -335,25 +390,41 @@ pub(crate) fn stop_held<'a, D: Disk, T, N, O>(
         // stage, and a refused install hands its driver back. Where the stage held a handle it still holds
         // it, and where it held none the connect kept none.
         Held::Transport(transport) | Held::Refused(transport) => {
-            (take().map(Halting::Pending), transport)
+            (stage.take().map(Halting::Pending), transport)
         }
         Held::Volume { .. } => hold.hold("a volume that did not quiesce keeps its driver"),
         Held::Owner(_) => hold.hold("an owner that did not shut down keeps its driver"),
-        Held::Unwound(transport) => match (take(), transport) {
+        Held::Unwound(transport) => match (stage.take(), transport) {
             (Some(pending), Some(transport)) => (Some(Halting::Pending(pending)), transport),
             _ => hold.hold("a release or a connect that unwound left no proven stop"),
         },
     };
     if let Some(handed) = handed
-        && let Err(cause) = halt(handed)
+        && let Err(cause) = stage.halt(handed)
     {
         hold.hold(&cause);
     }
-    let (port, proven) = port(transport);
-    if !proven {
+    let mut port = transport.into_port();
+    if !T::stop(&mut port) {
         hold.hold("the port's stop stayed unproven");
     }
     port
+}
+
+/// The stop that the run installs in its incarnation. It marks the composition stopped, so that a park behind
+/// it is an exit's (STANDBY-ENDS), runs [`stop_held`] over the stage and leaves the stopped port in
+/// `stopped` for the body's return. It returns only behind two proven stops.
+pub(crate) fn installed<'x, 's, 'a, 'm, D: Disk, T: Carries>(
+    parking: &'x Cell<Parking>,
+    stage: &'x impl Halts<D>,
+    stopped: &'x Cell<Option<T::Port>>,
+    hold: &'x impl Holds,
+) -> impl FnOnce(Held<'s, 'a, 'm, LinuxPlatform, D, T>) -> Result<(), Infallible> {
+    move |held| {
+        parking.set(Parking::Stopped);
+        stopped.set(Some(stop_held(held, stage, hold)));
+        Ok(())
+    }
 }
 
 /// One reading of `clock` for the turn clock (TURNS-GO-ON): its reading, and behind a suspend it detected
@@ -1049,28 +1120,7 @@ where
                 cycle.set(Some(end));
                 Some(end.exit())
             },
-            |held: Held<'_, '_, '_, LinuxPlatform, _, Burst<'b, EnaPort<'e>>>| {
-                parking.set(Parking::Stopped);
-                let port = stop_held(
-                    held,
-                    || stage.take(),
-                    |handed| {
-                        stage.halt(match handed {
-                            Halting::Driver(disk) => LabHanded::Driver(disk),
-                            Halting::Table(table) => LabHanded::Table(table),
-                            Halting::Pending(pending) => LabHanded::Pending(pending),
-                        })
-                    },
-                    |transport: Burst<'b, EnaPort<'e>>| {
-                        let mut port = transport.into_port();
-                        let proven = port.stop().is_ok();
-                        (port, proven)
-                    },
-                    unproven,
-                );
-                stopped_port.set(Some(port));
-                Ok::<(), Infallible>(())
-            },
+            installed(&parking, stage, &stopped_port, unproven),
             |bound_us: u64| park(&parking, stop, &parked, bound_us, std::thread::sleep),
         )
     });

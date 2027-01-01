@@ -40,52 +40,76 @@ What a caller sees, each a change of behavior:
   says it only where the handle is gone.
 
   The stop of several owners
-  (`crates/kestrike/src/host/range_tenure.rs`) asks its lender for the
-  leased driver and returns on every road, with the port stopped and
-  handed back; the range's tenure ends, the process goes on and its
-  other owners serve:
-  - Ahead of the take the lender still holds the driver. The stop stops
-    it ahead of the port and credits its proof, and reports no unwind.
-  - Ahead of the take, where that driver's stop fails, the stop reports
-    the driver's place with the failure's own cause and credits no proof.
-  - Behind the take, and behind a release that unwound, the lender holds
-    none. The stop reports the unwind with no proof of the driver, and
-    the range's body waits, up to its patience, for the proof that its
-    drive's holder gives of the dropped driver, ahead of the undo of its
-    registration.
+  (`crates/kestrike/src/host/range_tenure.rs`) is the stop of a
+  composition of the library (`host/several_ranged.rs`); this file
+  claims no running deployment of several owners for it. The stop asks
+  its lender for the leased driver. Three things are told apart for it:
+  - It returns to the owner's thread on every road, and the range's
+    tenure ends behind it.
+  - It hands a port back only where the custody carried the transport
+    and the lender's stop of the port returned one; behind an owner's
+    shutdown that unwound it has no transport and hands none back.
+  - Its stop is proven only where it reports no place. Ahead of the take
+    the lender still holds the driver, and the stop stops it ahead of the
+    port and credits its proof, with no unwind reported; where that
+    driver's stop fails, it reports the driver's place with the failure's
+    own cause and credits no proof. Behind the take, and behind a release
+    that unwound, the lender holds none, and the stop reports the unwind
+    with no proof of the driver. A stop of the port that fails is
+    reported at the port's place, also where a port is handed back.
+
+  What a range that ended with a place reported means for its process
+  and for the owners beside it depends on the drive's holder and on the
+  range's drain:
+  `docs/runbooks/failover/RB-hold-device.md`, section "One owner of
+  several that share a drive", states those outcomes, and this file
+  restates none of them.
 
   The owner program's stop
   (`crates/kestrike-aws/src/bin/kestrike-owner/run/tenure.rs`, which the
   program's lab build compiles) asks its stage for the handle of the
   withheld attach:
   - Ahead of the take, where the halt of the handle and the port's stop
-    are proven, the stop returns, as behind a connect that never ran. The
-    run ends behind its release with the controller and the port stopped.
-    Its incarnation ended `Rerun::Unwound`, so its cycle's end is not
-    proven: the run ends with status 9, as each run whose incarnation
-    ended unwound does, and its line says that
-    `the next start follows a reset`, for which
-    `docs/runbooks/failover/RB-activation.md` holds the guidance.
-  - Ahead of the take, where the halt stays unproven, the stop does not
-    return, and its line names the halt's own cause.
-  - Ahead of the take, where the halt is proven and the port's stop stays
-    unproven, the stop does not return, and its line reads
+    are proven, the incarnation's stop returns, as behind a connect that
+    never ran, and the run goes on to its release. Where the release
+    then lets the process end, the run ends with status 9, since an
+    incarnation that ended `Rerun::Unwound` leaves its cycle's end
+    unproven, and its line says that `the next start follows a reset`;
+    `docs/runbooks/failover/RB-activation.md` holds the guidance for
+    that status. Where the release is held, as behind a registration's
+    undo that is refused, the release's containment decides apart from
+    this stop: on a host whose IOMMU contains the devices it keeps the
+    process, and the run ends with no status.
+  - Ahead of the take, where the halt returns its error, the
+    incarnation's stop does not return, and its line names the halt's
+    own cause.
+  - Ahead of the take, where the halt is proven and the port's stop
+    stays unproven, the incarnation's stop does not return, on one of
+    two roads. A stop of the ENA port that fails while the port holds
+    its lease is contained inside the port: the port offers the line
+    that opens `no stop is shown of the function at`, and its supervisor
+    holds the process with the cause
+    `a stop of the dataplane stayed unproven or passed its deadline`.
+    A port whose stop returns its failure, as one that was lost earlier
+    does, is held by the stop with the cause
     `the port's stop stayed unproven`.
   - Behind the take, and behind a release that unwound, the stage holds
-    no handle. The stop does not return, and its line reads the cause
-    above.
+    no handle. The incarnation's stop does not return, and its line
+    reads `a release or a connect that unwound left no proven stop`.
 
   A stop of the owner program that does not return follows the host's
   policy for a stop that is not proven, and neither the incarnation's
   result nor its store client returns to the run. On a host whose IOMMU
-  contains the devices the process prints its line, which ends
+  contains the devices the process writes its line, which ends
   `the process keeps its custody: the host's IOMMU contains its devices, so end the process`,
   and parks for good. On a host that the configuration lists
-  (`no_iommu=1`) and whose start read no such IOMMU, the process prints
+  (`no_iommu=1`) and whose start read no such IOMMU, the process writes
   its line, which ends
   `this process ends and removes nothing more: this owner's next start proves the devices quiet or asks for a reboot of the host where it finds the mark of this boot, and goes on where it finds none`,
   and ends with status 13 with no ordinary release: the start's files
-  and the mark of the boot stay.
+  and the mark of the boot stay. Each of these lines is written best
+  effort: a stream that takes no line changes neither the hold nor the
+  status.
   `docs/runbooks/failover/RB-hold-device.md` routes an operator by those
   two line ends as it stands. No alarm row and no runbook line changes.
 
@@ -96,10 +120,13 @@ attach error hands `Held::Refused`; `Fencer::release` answers
 holds no driver; and no refused-start verdict says that a connect did not
 return.
 
-Reason: a controller that an incarnation may have attached is handed to
-the caller's stop on every exit. On these two roads a caller that settles
-or proves a kept controller in its stop was not asked, and the result said
-that nothing was to stop.
+Reason: the stop of a controller that an incarnation may have attached is
+its caller's stop's to prove on every exit. The stop is handed the driver
+where the incarnation still holds it, and the obligation alone where a
+frame that unwound dropped it: the mark implies no attachment and no
+disable. On these two roads a caller that settles or proves a kept
+controller in its stop was not asked, and the result said that nothing
+was to stop.
 
 The form. The fencer marks the call in its state: the private
 `State::Connecting` stands from directly ahead of the closure's call until

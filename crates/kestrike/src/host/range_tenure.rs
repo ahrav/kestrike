@@ -83,9 +83,13 @@ impl fmt::Display for Stuck {
 /// attaches no controller of its own, and the one driver it can return is the leased driver that
 /// [`unconnected`](Self::unconnected) returns until the connector takes it. [`tenure`] rests its proof on
 /// that pairing. Behind a connect that refused or unwound, a driver that `unconnected` still returns attests
-/// that the connect never took it, so its stop is the range's whole proof. A connector that can attach a
-/// controller this value does not lease is outside this contract: its unwind would leave a controller that
-/// no stop here reaches and no proof here covers.
+/// that the connect never took it, so its stop is the range's whole proof. The pairing binds a connect that
+/// refuses as well: an attach refusal ahead of the take leaves the unresolved lease where `unconnected`
+/// finds it, and a refusal behind the take hands the driver back with its error, as the range's connector
+/// does, so that the incarnation hands [`tenure`] that driver. A connector that kept the taken driver behind
+/// an attach error would leave the stop of that refusal nothing to stop and no place to report. A connector
+/// that can attach a controller this value does not lease is outside this contract: its unwind would leave
+/// a controller that no stop here reaches and no proof here covers.
 pub trait Devices<D: Disk, T> {
     type Port;
     type Serial<'g>

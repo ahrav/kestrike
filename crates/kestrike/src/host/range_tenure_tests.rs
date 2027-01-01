@@ -85,8 +85,8 @@ type Row = (
 /// - The lender still holds the leased driver and that driver's drain stays unproven. The stop reports the
 ///   driver's place with the drain's cause, credits no proof, stops the port and reports no unwind.
 ///
-/// In each row without a proof the range's lease stays counted, and a proof of the row's tenure then retires
-/// it, as the proof of the drive's holder does.
+/// In each row without a proof the range's lease stays counted. The case then retires it by a proof of the
+/// row's tenure that stands in for the proof of the drive's holder.
 ///
 /// A stop that never asks its lender fails the first row at its calls: the untaken leased driver gets no
 /// stop, no proof is credited and the unwind is reported in its place. A stop that asks and drops the error
@@ -173,8 +173,10 @@ fn the_stop_of_an_unwound_custody_stops_the_driver_its_lender_still_holds_and_cr
             (1, true),
             "{row}: the range's lease is counted until a proof of its tenure retires it"
         );
-        // Where the stop credited no proof the lease is still out, with the holder that a dropped driver
-        // hands it to or with the driver whose drain failed, and that one's proof of the tenure retires it.
+        // The assertions above hold that the stop credited no proof here. The lease is still out: in a
+        // running range the dropped or undrained driver's lease passes to the drive's holder, whose proof of
+        // the tenure retires it. The proof below stands in for the holder's; it is no proof of a driver
+        // that failed its drain.
         let proof = left.proof.or_else(|| {
             let lease = lender.lease.take();
             lease.map(|lease| lease.drained(tenure))

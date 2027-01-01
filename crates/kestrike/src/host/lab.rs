@@ -56,8 +56,10 @@
 //!   stage reaches the attach over such a record. The claim is no item of the door: it holds a device lock
 //!   and gives no access to the device. It
 //!   returns a [`LabPending`], on which the sequence's connect installs its authority, once, through the
-//!   admission the standing attach runs. Every end gives the controller to one stop as a [`LabHanded`], whose
-//!   proven stop is a [`LabStopped`] that detaches against the proof of the registration's undo.
+//!   admission the standing attach runs. Every end that still holds the controller gives it to one stop as a
+//!   [`LabHanded`], whose proven stop is a [`LabStopped`] that detaches against the proof of the
+//!   registration's undo; where a frame that unwound dropped the driver, no end holds a controller to hand
+//!   over, and the stop it owes stays unproven.
 //!   The handle's `check` records the verified registration's range, and an install on a handle that recorded
 //!   none refuses as not verified, whatever the registration's own state.
 //!   The door re-exports neither the value an unproven stop returns nor its cause's type: a caller binds that

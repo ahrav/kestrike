@@ -12,16 +12,18 @@
 //! that timed out: the arena is released on one path alone, behind the controller's proven stop, and on the
 //! other path, a stop that stays unproven, it is held with the process.
 //!
-//! Down, every end gives the controller to one stop, and the stop has one of two callers. The incarnation's
+//! Down, every end that still holds the controller gives it to one stop, and the stop has one of two
+//! callers. The incarnation's
 //! own stop, where one runs, takes the driver or the fencer's table it is handed, or the handle of the
 //! withheld attach where it is handed the transport alone, as ahead of an exit's park, or in the custody
 //! of a connect that ran and refused, or in the custody of an unwind where no connect took the handle, and
 //! leaves the stopped controller in the stage's place. The custody of an unwind ends there in one of four
 //! ways. Ahead of a connect's take of the handle, a halt of it that is proven is followed by the port's
-//! stop and the stop's return, and the run ends behind its release, its cycle's end unproven; a halt that
-//! stays unproven does not return, and neither does a stop of the port that stays unproven behind it.
-//! Behind the take the stage holds no handle, since the driver dropped with the frame that unwound, and
-//! the stop does not return. A stop that does not return never comes back to the release: on a host whose
+//! stop and the stop's return, and the run goes on to its release; a halt that returns its error does not
+//! return from the incarnation's stop, and neither does a stop of the port that stays unproven behind it.
+//! Behind the take the stage holds no handle, since the driver dropped with the frame that unwound: what
+//! reaches the stop there is the obligation to prove a stop and no controller, and the stop does not
+//! return. A stop that does not return never comes back to the release: on a host whose
 //! IOMMU contains its devices the process is kept in the stop itself, and on a host that may run without
 //! one the process ends there with the status of an unproven stop, the start's files and the mark of the
 //! boot standing (`hold`). Where no stop of the incarnation ran, as behind a bring-up
