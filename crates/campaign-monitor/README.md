@@ -76,6 +76,10 @@ same rate of accepted samples per wall second, a slower clock leaves less
 snapshot time visible. Poll less often, or split histories with `--history`
 if the watches add different stamps.
 
+While a history holds a sample newer than the snapshot, as it does for an
+archive read behind later ones, no group reads `NEW`, there is no forecast,
+and the trend of finished attempts ends at the snapshot.
+
 Watches and `check` runs share one default history file when they have the
 same home directory and the same source (`--state`, `--ssh` and
 `--campaign`) and give neither `--history` nor `--no-history`. The critical

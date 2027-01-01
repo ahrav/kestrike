@@ -95,10 +95,12 @@ impl App {
     /// observation time does not count.
     ///
     /// The next snapshot is due one poll wait and one more fetch, both sized
-    /// by the latest fetch, after this one returned, plus 5 s of slack, and
-    /// never sooner than two intervals; `due` carries the same own-fetch
-    /// term as the age, so both count from the moment the shown fetch
-    /// returned.
+    /// by the latest fetch, after this one returned, plus 5 s of slack; `due`
+    /// carries the same own-fetch term as the age there, so both count from the
+    /// moment the shown fetch returned. An age under two intervals is never
+    /// due. That floor is one of the age: a fetch that the machine slept
+    /// through counts whole in it, so its snapshot can be due sooner than two
+    /// intervals after the fetch returned.
     pub fn age(&self, now: Instant) -> Option<(u64, bool)> {
         self.age_and_due(now).map(|(age, due)| (age, age > due))
     }
