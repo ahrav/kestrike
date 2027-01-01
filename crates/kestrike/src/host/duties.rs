@@ -636,6 +636,8 @@ pub struct Duties<'l, S, L, P: Platform> {
     rolling: Option<Box<roll::Roll>>,
     /// The last answer on a standby whose stated limits a view compared, kept through the views that compare none.
     standby_word: Option<StandbyWord>,
+    /// The host of the last word that named a standby short, until a word says that the same host can hold the set.
+    standby_short: Option<Host>,
     composing: Option<Box<dyn roll::Composes>>,
     start_refused: Option<crate::storage::StartRefusal>,
     /// The words of the last refusal of the next start's configuration file, beside `StartRefusal::File`.
@@ -772,6 +774,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             roll_unpublished: false,
             rolling: None,
             standby_word: None,
+            standby_short: None,
             composing: None,
             start_refused: None,
             start_words: None,

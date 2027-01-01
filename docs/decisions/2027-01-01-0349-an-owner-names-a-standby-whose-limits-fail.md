@@ -33,4 +33,12 @@ Limits: a standby that states no limits is not compared, and a target
 planned for `nvme` or `hdd` states none. A standby with room for what is
 cached can fail the comparison, which reads limits and no checkpoint. The
 line raises no alarm. Each tenure says it anew, and a view that reads one
-of the two records alone keeps the last answer.
+of the two records alone keeps the last answer. The owner reads the shard
+record and the volume record one behind the other, so where a host is
+designated or restates its limits between the two reads, one view can name
+a lack that no moment held, and the next complete view writes the other
+line. A caller that steps the owner and its duties by hand, and not by
+`turn`, has to take the word itself, and a word not taken is lost with the
+tenure. The line speaks of what a standby states and not of what its host
+has. The owner keeps one host that it named short: where it names a second
+one, the first gets no `standby-holds`.

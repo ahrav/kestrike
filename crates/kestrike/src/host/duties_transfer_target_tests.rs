@@ -15,6 +15,7 @@ use crate::failover::records::{
     Ancestry, Host as HostId, NamedCheckpoint, ShardRecord, StatedLimits,
 };
 use crate::failover::report::{ExitStatus, RecoveryStatus, Resume};
+use crate::failover::restart::tests::host as owner_host;
 use crate::failover::retire::Target;
 use crate::failover::serving::{Cause, Event};
 use crate::failover::takeover::tests::{
@@ -33,6 +34,7 @@ use crate::net::Outcome as Fetched;
 use crate::net::ownership::Shard;
 use crate::storage::gate_fixture::Control;
 use crate::storage::owner_fixture::residents;
+use crate::storage::store::sim::Shared;
 use crate::storage::store_tests::{client, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::{
@@ -258,16 +260,21 @@ fn requested_toward(
     requested_stating(volume, Some(limits), deliver, (before, held))
 }
 
+/// Has the pair of `host` in the volume record of `store` state `limits`.
+fn state(store: &Shared, host: HostId, limits: Option<StatedLimits>) {
+    rewrite_volume(store, |record| {
+        let pair = (record.pairs.iter_mut()).find(|pair| pair.host == host);
+        pair.expect("premise: an enrolled host").limits = limits;
+    });
+}
+
 fn requested_stating(
     volume: Volume,
     limits: Option<StatedLimits>,
     deliver: super::Deliver,
     (before, held): (ShardRecord, &Held),
 ) -> (Requested, ShardRecord, ShardRecord) {
-    rewrite_volume(&volume.0, |record| {
-        let pair = (record.pairs.iter_mut()).find(|pair| pair.host == c_host());
-        pair.expect("C's pair").limits = limits;
-    });
+    state(&volume.0, c_host(), limits);
     ASKED_ON.set(None);
     super::GETS_ON.with(|keys| *keys.borrow_mut() = held.keys().copied().collect());
     let ran = Cell::new(None);
@@ -778,11 +785,7 @@ fn said(runs: Runs, reads: &[Reads]) -> (Vec<String>, Vec<u64>) {
                 }
                 super::VOLUME_DOWN.set(false);
                 match left.next() {
-                    Some(Reads::States(host, limits)) => rewrite_volume(&store, |record| {
-                        let mut pairs = record.pairs.iter_mut();
-                        let pair = pairs.find(|pair| pair.host == *host);
-                        pair.expect("premise: an enrolled host").limits = *limits;
-                    }),
+                    Some(Reads::States(host, limits)) => state(&store, *host, *limits),
                     Some(Reads::Standby(standby)) => designate(&store, *standby),
                     Some(Reads::Unread) => super::VOLUME_DOWN.set(true),
                     Some(Reads::Succeeded) => rewrite(&store, |record| ShardRecord {
@@ -871,7 +874,7 @@ fn an_owner_whose_enrolled_standby_cannot_hold_its_set_says_so_while_both_live()
     let units = |host| lacks(host, "payload_units states 40 wants 65");
     let holds = |host: HostId| format!("standby-holds g 3 a 10 host {}", host.get());
     type Row<'r> = (&'r str, Runs, &'r [Reads], Vec<(usize, String)>);
-    let rows: [Row<'_>; 19] = [
+    let rows: [Row<'_>; 21] = [
         (
             "fewer payload units, in two views",
             Runs::Served,
@@ -952,6 +955,23 @@ fn an_owner_whose_enrolled_standby_cannot_hold_its_set_says_so_while_both_live()
             vec![(0, units(c)), (2, units(c))],
         ),
         (
+            "a standby of enough units in its place, and the first again with enough",
+            Runs::Served,
+            &[
+                fewer,
+                Reads::Standby(Some(b)),
+                states(c, equal),
+                Reads::Standby(Some(c)),
+            ],
+            vec![(0, units(c)), (3, holds(c))],
+        ),
+        (
+            "fewer units beside an owner whose own pair states none",
+            Runs::Served,
+            &[Reads::States(owner_host(), None), fewer],
+            vec![(1, units(c))],
+        ),
+        (
             "a successor's record that names a standby of fewer units",
             Runs::Served,
             &[states(b, of_units(FEWER_UNITS)), Reads::Succeeded],
@@ -1029,9 +1049,9 @@ fn smaller() -> Storage<TestPlatform> {
     storage_sized(FEWER_UNITS as usize, |_| {})
 }
 
-/// The owner of `volume`, which holds `held`, serves it, publishes a checkpoint and ends with no handoff. C then takes
-/// the shard over and starts over the storage of `target`. Returns where the owner's checkpoint ends, what C's first
-/// start came to, and the tenure that C serves from the start behind it.
+/// The owner of `volume`, which holds `held`, serves it, publishes a checkpoint and ends with no handoff. C, whose pair
+/// then states the limits of the storage of `target`, takes the shard over and starts over that storage. Returns where
+/// the owner's checkpoint ends, what C's first start came to, and the tenure that C serves from the start behind it.
 fn taken_over(
     (volume, held): (Volume, &Held),
     target: (Make, Limits),
@@ -1045,6 +1065,7 @@ fn taken_over(
     let reach = reach(&placement.volume, &placement.record);
     let registry = crate::host::recover_tests::own_holds();
     let (store, media) = &placement.volume;
+    state(store, c_host(), Some(stated(&(target.0)())));
     take_over(&registry, media, store);
     let world = (placement.volume, registry);
     let first = first_start(&world, target);
