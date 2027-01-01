@@ -47,8 +47,8 @@ pub enum Barrier {
 
 /// The refusal and cause of a warm load whose checkpoint the cold fallback dropped. The cause is one the fallback
 /// drops behind ([`LoadCause::droppable`]), so an account names no clock class. The clear stores it in the shard record
-/// ([`Ancestry::account`](crate::failover::records::Ancestry::account)), and the entry of each later cold open reads
-/// it from there.
+/// ([`Ancestry::account`](crate::failover::records::Ancestry::account)), and an attach that opens cold on that record
+/// reads it from there once, at its start, and reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FellBack {
     pub refusal: LoadRefusal,

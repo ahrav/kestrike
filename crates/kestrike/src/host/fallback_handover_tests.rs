@@ -158,7 +158,7 @@ fn the_cold_tenure_behind_a_drop_reports_the_dropped_load_s_refusal_and_cause() 
 }
 
 /// The account of a dropped load outlives a start whose bring-up fails, and each later cold start reports it, also
-/// behind one that reported it already: only the next named checkpoint ends it.
+/// behind one that reported it already: neither a start nor a report ends it.
 #[test]
 fn the_dropped_load_s_record_outlives_a_completed_sequence_whose_bring_up_fails() {
     let registry = own_holds();
@@ -667,8 +667,8 @@ fn a_second_call_behind_a_log_write_that_unwound_releases_no_status_for_the_clea
 
 /// A lost reply: the store commits the clear and its reply is lost, and the next incarnation of the same owner opens
 /// cold. Its decoded entry reads the metadata `open` beside the refusal and the cause of the planted damage, and
-/// `load-refused` fires once. `handed` gives the recovery status the next incarnation starts from, from the status
-/// the clearing incarnation leaves. That status is made here, as one completed restart: the clear marks none.
+/// `load-refused` fires once. The helper builds a status of one finished restart. `handed` gives it back or gives
+/// `no_attempt()` in its place, and the helper starts and completes the next restart on what `handed` gave.
 fn the_next_cold_entry_behind_a_lost_reply_reads_the_dropped_load(
     handed: fn(RecoveryStatus) -> RecoveryStatus,
 ) {

@@ -376,7 +376,7 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   refusal and the cause of a dropped load behind it, for a record of any reach that names no checkpoint. The
   build introduces format 8 with the clear of a refused checkpoint alone
   (`failover::flip::account_tests::the_clear_stores_the_account_it_is_given_and_refuses_a_cause_that_drops_no_checkpoint`)
-  and keeps it over that record until the write that names the next checkpoint.
+  and keeps it over that record until a write names the next checkpoint, flips the volume or supersedes it.
   The gate admits this build, by its shard
   rows, beside a build
   that reads shard formats 2 to 8 and writes 2 to 7, and refuses it beside a build whose declared shard
@@ -848,8 +848,7 @@ Beside this step: [what the code does](#the-code-at-step-1).
   [the code at step 1](#the-code-at-step-1) states.
   Where a listed build's declared format set cannot
   be read, the wave ends here the same way: a set that was not read shows none of that build's writes. The stop
-  on a list that cannot be read holds whatever the target's set declares, also for a target that reads volume
-  format 4, shard record formats up to 8 and the sealed root version, which no build of either list could stop:
+  on a list that cannot be read holds whatever the target's set declares, also for a target that every stop above lets pass on the sets that were read:
   an unknown fact blocks ([the rules every runbook follows](README.md#rules-every-runbook-follows)), and this
   step's Evidence holds both lists. Otherwise
   read `status.json` ([reading the reconciler status](README.md#reading-the-reconciler-status)):

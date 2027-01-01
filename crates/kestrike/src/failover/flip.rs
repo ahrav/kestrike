@@ -18,7 +18,8 @@
 //! of `NoEpochReuse`. Each function refuses before the store client makes any request.
 //!
 //! [`dropped`] preserves `(g, owner, E)` while clearing the checkpoint, cut and ancestry, stores the refusal and the
-//! cause of the load that it drops in the ancestry's place, and requires the replacement to satisfy [`cleared`].
+//! cause of the load that it drops as the ancestry's account, with no suffix named, and requires the replacement to
+//! satisfy [`cleared`].
 //!
 //! [`transferred`] returns a record that keeps `g`, raises `E` by one, makes the standby the owner and clears the
 //! standby, as the takeover does.
@@ -393,9 +394,9 @@ pub(crate) fn cleared(named: &NamedCheckpoint, after: &ShardRecord) -> bool {
 }
 
 /// On success, `dropped` clears `read`'s checkpoint, cut and suffixes, stores `account`, the refusal and the cause of
-/// the load that refused the checkpoint, and preserves every other field. It is the one writer that gives a record an
-/// account, so the account commits exactly when the clear commits. [`cleared`] holds the capturing session below the
-/// record's own of the same generation, so no record takes an account below `E = 2`.
+/// the load that refused the checkpoint, and preserves every other field. It builds the one replacement that gives a
+/// record an account it did not hold, so the account commits exactly when the clear commits. [`cleared`] holds the
+/// capturing session below the record's own of the same generation, so no record takes an account below `E = 2`.
 ///
 /// # Errors
 ///

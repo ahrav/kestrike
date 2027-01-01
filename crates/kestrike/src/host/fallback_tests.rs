@@ -1072,10 +1072,10 @@ fn negative_control_a_drop_that_conditions_on_a_fresh_read_clears_a_record_moved
 /// The fallback clears the checkpoint its caller hands it and no other, here on a record of Shared reach. Over a
 /// load refused with cause `Saved` and a verdict of drop, a caller with no value, and one whose value differs from
 /// the checkpoint the read names in its slot, its session, its capture or its unit count, ends
-/// `Refused(Stale(Target))`: the store receives no request, the record stands as it stood, the recovery status
-/// records no cold fallback and the held final status comes back for the supervisor's hand-over. The caller that
-/// hands the checkpoint its tenure's warm source named clears it with one request, which records the load's
-/// refusal and cause, and stands in the table as a row beside the refusals. Behind either end a
+/// `Refused(Stale(Target))`: the store receives no request, the record stands as it stood, it gains no account of a
+/// dropped load and the held final status comes back for the supervisor's hand-over. The caller that
+/// hands the checkpoint its tenure's warm source named clears it with one request, which stores the load's
+/// refusal and cause in the record, and stands in the table as a row beside the refusals. Behind either end a
 /// client reopened from the restart's log still refuses, on its first read, a record that names an older
 /// checkpoint.
 #[test]

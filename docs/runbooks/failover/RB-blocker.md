@@ -1563,15 +1563,18 @@ of an incarnation that opens cold behind the drop, at a higher `E` of the droppi
 reads no `unloadable`, serves an empty index, which refills from the origin, and reads the dropped load's
 `entries.load_refusal` and `entries.load_cause` beside its cold open, from its first entry and for its whole attach.
 It takes both from the shard record that its own restart or takeover completed on: the clear stored them there, in
-shard format 8, and `kestrike-record 'shard#<shard>'` prints them in its `account:` line. So the account stands
-exactly where the clear committed, also where its reply was lost, and each later cold open reports it: of the same
-host, of a standby that takes the shard over behind a lost host, and of an incarnation that starts as a process of
-its own. Every write that keeps the active volume keeps the account. The write that names the shard's next
-checkpoint ends it, and so does a flip or a supersession. A sealed report ends nothing, and no such write waits for
-one: where the host is lost behind that write and ahead of its first sealed report, no place holds the account any
-more. A later drop stores the refusal and the cause of its own load. The row `load-refused` fires on a sealed report
-that carries such an entry. A rollout's grade reads the refusal on the tenure it grades and can halt `load-damage`,
-also where the drop is older than the action ([RB-wave](RB-wave.md) step 5). A record that an earlier build cleared
+shard format 8, and `kestrike-record 'shard#<shard>'` prints them in its `account:` line. So the account commits with the clear, also
+where the clear's reply was lost. An incarnation that opens cold on a record that holds the account reports it: one
+of the same host, one of a standby that takes the shard over behind a lost host, and one that starts as a process of
+its own. The write that names the shard's next checkpoint ends the account in the record, and so does a flip or a
+supersession; every other write that keeps the active volume keeps it. None of the three waits for a sealed report.
+An attach that opened cold keeps reporting the pair that it read at its start, also behind such a write. The end of
+the attach does not erase the record's copy; one of the three writes does, and behind it no later start can read this
+drop from the record. A flip or a supersession can come before any cold open read the pair. If no sealed report ever
+carries the pair, the drop goes unreported. A later clear by a build of this revision stores the pair of its own
+load. The row `load-refused` fires on a sealed report whose entry carries the refusal. A rollout's grade of a
+matching renewed tenure reads `load-damage` where it comes to the check for damage, also where the drop is older than
+the action ([RB-wave](RB-wave.md) step 5). A record that an earlier build cleared
 reads `account: none` beside `checkpoint: none`: the entry of a cold open over it reads `entries.metadata` `open`
 with no `entries.retention` and neither of the two fields, and the row `load-refused` does not fire for it. A
 rollout's grade can halt such a tenure `load-damage` from that entry with no refusal in it: where the entry is that
@@ -1593,8 +1596,7 @@ that can hold a checkpoint as adopted runs the admission of the cleared record b
 and every build that can start warm on a shard of the zone orders the refusals of a warm load's conversion,
 so that a pair the clock withholds holds the load whatever else the conversion refuses
 ([RB-rollback](RB-rollback.md)). The clear of a build of this revision stores shard format 8, so every client of the
-store, every executable that a restart would take and the retained rollback artifact read that format ahead of its
-first drop.
+store, every executable that a restart would take and the retained rollback artifact read that format and keep an account that they read before a composition that can send that clear starts against the store. Check every artifact that a rollback could select, and settle every clear that an older build sent before that start.
 [RB-activation](RB-activation.md#step-9-serving-duties-hold-a-capture-policy-a-roll-cap-and-the-request-intake)
 step 9 holds that change to this order and to the other conditions of a composition that drops.
 

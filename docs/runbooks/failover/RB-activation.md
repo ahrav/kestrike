@@ -1365,9 +1365,7 @@ blocked for an x86-64 host that lacks a condition of its Pass.
     owners that restart from their logs, the reconciler) and the retained rollback artifact run a build whose
     watermark admits the cleared record before any composition drops ([RB-rollback](RB-rollback.md)). The clear of a
     build of this revision stores shard format 8. So each running process that is a client of the store, each
-    executable that a restart would take and the retained rollback artifact read that format before such a build
-    drops, and no clear that an older build sent is unanswered. Step 11's deployment evidence shows the builds, and a
-    fresh host report alone does not.
+    executable that a restart would take and the retained rollback artifact read that format before a composition of such a build that can send the clear starts, and every clear that an older build sent is settled by then. Step 11's deployment evidence shows the builds of the processes that it lists. For each other client of the store, each executable that a restart would take and every artifact that a rollback could select, read each build's own format set before that start. A fresh host report alone shows none of it.
   - A store client keeps the checkpoint presence it last observed across its own restart. The build that keeps
     it is the writer of the watermark log's format 3 (`FORMAT` in `storage/store/watermark.rs`; `Family::Watermark`
     reads 2 to 3 and writes 3): its log holds that presence in the mark's slot, written with the mark before the
@@ -1425,12 +1423,14 @@ blocked for an x86-64 host that lacks a condition of its Pass.
 
   A composition that drops meets a sixth condition, and the code holds it: the refusal and the cause of the dropped
   load outlive the process that cleared the checkpoint. The shard record is their carrier. The clear stores both by
-  the one write that drops the checkpoint (`Client::drop_checkpoint`), and every later cold open reads them from the
-  record that its own restart or takeover completed on, until the shard names its next checkpoint. So they stand
-  behind the end of the process, a reboot of its host, the loss of its host and a lost reply of the clear. The cold
-  incarnation's entry reads `entries.load_refusal` and `entries.load_cause`, the row `load-refused` fires on the sealed
-  report that carries it, also for a restart that no gate admitted, and a rollout gate grades it `load-damage`
-  (`unhealthy` in `failover/rollout/grade.rs`; [RB-wave](RB-wave.md) step 5). That the two commit with the clear rests
+  the one write that drops the checkpoint (`Client::drop_checkpoint`), and a restart or a takeover that opens cold on a
+  record that holds them reports both. So they stand behind the end of the process, a reboot of its host, the loss of
+  its host and a lost reply of the clear, until a write names the shard's next checkpoint, flips the volume or
+  supersedes it. The cold incarnation's entry reads `entries.load_refusal` and `entries.load_cause`, and the row
+  `load-refused` fires on the sealed report that carries it, also for a restart that no gate admitted. A rollout gate
+  grades a matching renewed tenure `load-damage` where the refusal comes to the check for damage; a takeover that it
+  recognizes grades `takeover` first, and a refused restart and a withdrawal that was not planned come ahead of that
+  check as well (`unhealthy` in `failover/rollout/grade.rs`; [RB-wave](RB-wave.md) step 5). That the two commit with the clear rests
   on the store's contract.
 
   Every change that opens a production gate of a sealed kind, whether or not a place of it calls the cold fallback,
@@ -1495,7 +1495,7 @@ blocked for an x86-64 host that lacks a condition of its Pass.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** each place that builds serving duties, with its four builder calls and what it does with
-  `Uncaptured`, and the `q_cap`, `n_max` and `slot_bound` of the capture configuration it passes, with the slot count of the pool it serves and the place that count was read at, and, for an `n_max` below that count, the membership maximum it relies on and the code that holds the pool to it; each place that calls the cold fallback, with the evidence of each of the first four conditions and, for the sixth, the carrier that hands its next incarnation the recovery status;
+  `Uncaptured`, and the `q_cap`, `n_max` and `slot_bound` of the capture configuration it passes, with the slot count of the pool it serves and the place that count was read at, and, for an `n_max` below that count, the membership maximum it relies on and the code that holds the pool to it; each place that calls the cold fallback, with the evidence of each of the first four conditions and, for the sixth, the build whose clear stores the account in the shard record;
   each place that calls `bring_up`, with its call of `fall_back` on each `Unbrought` returned; for a change that
   opens a production gate of a sealed kind, the measured figure for each device type it gates, on `1d0f:8061` with the volume type
   that step 1 of RB-bind-volume read, and the margin the bound is adopted with, and for a kind served over the SPDK driver the case of a sealed warm open over the native fake

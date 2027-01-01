@@ -406,7 +406,8 @@ impl Ancestry {
         })
     }
 
-    /// The refusal and the cause of the load whose checkpoint was dropped, until the shard names its next one.
+    /// The refusal and the cause of the load whose checkpoint was dropped, until the shard names its next one, flips
+    /// its volume or supersedes it.
     pub fn account(&self) -> Option<FellBack> {
         self.account
     }

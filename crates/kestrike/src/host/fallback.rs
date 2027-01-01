@@ -140,9 +140,10 @@ pub fn identity(record: &ShardRecord, format: Option<FormatId>) -> bool {
 /// volume and `(g, owner, E)`; every other input, and an `unbrought` with no verdict, returns [`Fallback::Kept`].
 ///
 /// The clear stores the refusal and the cause of the load, as the owner reports them ahead of the write
-/// ([`Owner::refused_load`]), in the shard record itself, so each later cold open of the shard reads them from there,
-/// on any host and in any process, also behind a clear whose reply was lost. A load with no refusal or no cause to
-/// report has nothing to store: its drop calls no writer and returns [`Fallback::Refused`] with [`Stale::Target`].
+/// ([`Owner::refused_load`]), in the shard record itself, so a cold open whose start reads that record takes them from
+/// there, on any host and in any process, also behind a clear whose reply was lost, until a write names the shard's
+/// next checkpoint, flips its volume or supersedes it. A load with no refusal or no cause to report has nothing to
+/// store: its drop calls no writer and returns [`Fallback::Refused`] with [`Stale::Target`].
 ///
 /// `refused` is the caller's value: the checkpoint the bring-up's load was given, from a source other than the
 /// stored read, and `None` for a load that was given none. The drop clears that checkpoint alone. Where `refused`

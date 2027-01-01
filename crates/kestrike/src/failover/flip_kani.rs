@@ -14,7 +14,7 @@
 //!   the checkpoint, the cut, the ancestry and the standby. Every field a writer does not name is the read record's, the
 //!   account of a dropped load that its ancestry holds included. The flip and the successor write leave no account.
 //!   The drop leaves the account it was given, of a cause that drops a checkpoint, in the place of the suffixes, and
-//!   writes at `E >= 2` alone. It is the one writer that gives a record an account.
+//!   writes at `E >= 2` alone. It builds the one replacement that gives a record an account it did not hold.
 //! - Each refusal arm on exactly its condition: the bump and the takeover refuse `AttemptsExhausted` at
 //!   `E >= ATTEMPTS_MAX`, the takeover first refuses `Target` for another target, no standby or another standby than
 //!   the successor, or `E = 0`, the transfer refuses `Target` for another shard or tenure, `E = 0`, a standby other
