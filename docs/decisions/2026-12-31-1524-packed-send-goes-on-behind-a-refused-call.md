@@ -83,13 +83,27 @@ The case
 of `crates/kestrike/src/net/client_tests/packed.rs` gives the packed
 send a transport that answers `RecoveryDue` until its reclaim and holds
 the numbers above. It rejects either stop built for that error alone,
-which every case that stood before it passes. The case
+which every case that stood before it passes. The sizes of the calls
+do not tell which datagrams a call was given, since every CANCEL has
+one length, so the case reads the kind, the request and the sequence
+of each frame of a refused call and requires, of the close's nine
+calls, the CANCELs from the one behind the last call's leading CANCEL
+on. That rejects a loop that builds the next call from the refused
+call's leading datagram again. The case
+`a_put_begin_behind_eight_datagrams_is_handed_by_a_later_call_refused_as_recovery_due`
+holds the put's side of the reading: a BEGIN behind the first call's
+eight datagrams is carried by the later calls of the poll, each
+refused, and the upload ends `Unknown` where its session ends before a
+retry. It rejects a loop that, behind such a refusal, counts only the
+first call's datagrams as carried, under which the upload ends
+`NotStarted`. The case
 `a_lone_get_refused_by_a_transport_whose_recovery_is_due_is_lost_and_retried`
 holds the send of one datagram to the same reading: one call, the
 input-output error, no frame kept due, and the GET resent by its
 retry. The test transport
 `Throttled` of `crates/kestrike/src/net/client_tests.rs` gains the
-limit that makes its recovery due.
+limit that makes it refuse each send so until its reclaim. It models
+the refusal alone: it reports no recovery behind that reclaim.
 
 This narrows one sentence of the entry named above and replaces no
 decision.
