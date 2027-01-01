@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-b-sessions-with-every-owner-a-question-opens-a-standby",
+  "kind": "contract-change",
+  "changed": "The invariant of b-sessions-with-every-owner gains a clause on a question that an invalidate makes due: \"where a sent invalidate that waits unheard at the endpoint that holds the slot's route makes a WHO HOLDS due there, each other endpoint of the slot that does not hold the route is shown an unrouted refusal, so one that reads up is opened one opening time later; a question that only a get or a put makes due shows none, and the endpoint that asks keeps its session;\" (A QUESTION OPENS A STANDBY in net/driver/router.rs). Before, a standby that read up over a session the route had left was opened by a request that it refused, or behind the leaving of the endpoint that served. A client that sent invalidates alone could then stay at an owner that was gone: each invalidate was admitted at the standing session, asked that owner alone and ended Expired, which shows the session policy no silence, and no opening of the standby fell due, also where the standby's owner had taken the slot again. The questions' schedule, the invalidate's one send and its acknowledgment on the owner's INVALIDATED alone stay as they were.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-sessions-with-every-owner",
+    "reason": "Its invariant states the clause and seven cases hold it. Behind the slot's second move the first acknowledged purge comes from the owner of the third tenure with at most one purge ahead of it, where the code ahead of the change acknowledges none of 40; the same history behind one get passes there and here. Beside a live owner that writes no coverage page for 200 ms the standby is opened behind every other question and the owner keeps its one session. With nothing waiting and no recovery at work, no session is opened and no question leaves in 200 ms. Both standbys of a slot of three are shown in one turn. A get's question shows nothing, and the question that a purge beside it makes due does. A question due in the turn whose poll moves the route shows nothing. Four planted forms each fail the case they name."
+  }
+}
