@@ -1825,8 +1825,8 @@ fn four_starts_of_an_owner_that_falls_silent_stand_still_and_leave_their_units_t
 
 /// Four requested attaches of one silent owner that never land are all ended at the stuck bound of their last
 /// request, though none of the four holds a unit (the record `zone-loop-in-flight-units`). A loop that takes the
-/// store over holds no request time of them: none enters its stuck set and none is ended, each keeps its host and its
-/// entry, and they hold no unit under it either.
+/// store over holds no request time of them and asks for none again: none enters its stuck set and none is ended, each
+/// keeps its host and its entry, and they hold no unit under it either.
 #[test]
 fn requested_attaches_of_a_silent_owner_all_end_under_their_own_loop_and_none_under_a_new_one() {
     let unlanded = Departure {
@@ -1842,6 +1842,21 @@ fn requested_attaches_of_a_silent_owner_all_end_under_their_own_loop_and_none_un
         leaves_the_units(tick, run, Need::Standby);
         keeps_the_slots(tick, run.behind());
         assert_eq!(first_stuck(run), None, "silent from tick {tick}");
+        // `silence` starts the new loop two ticks behind the first that reads the owner other than live. A recorded
+        // start has no request time.
+        let restarted = run.unread_at.unwrap() + 2;
+        for read in &run.ticks[restarted..] {
+            assert_eq!(
+                read.starts,
+                [Start::Recorded; 4],
+                "silent from tick {tick}: {read:?}"
+            );
+        }
+        let called = run.called();
+        assert!(
+            called.is_some_and(|called| called < restarted),
+            "silent from tick {tick}: called in tick {called:?}"
+        );
         let ended = run.ticks.iter().any(|read| !read.ends.is_empty());
         assert!(!ended, "silent from tick {tick}: {run:?}");
     }
