@@ -309,6 +309,8 @@
 //! profile that runs, and a run by hand of the second case reads none, so whoever starts it holds that
 //! evidence first.
 
+mod third_host;
+
 use std::io::Write as _;
 
 use serde_json::{Value, json};
