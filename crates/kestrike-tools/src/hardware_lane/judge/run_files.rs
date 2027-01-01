@@ -68,7 +68,11 @@
 //! member has a defect: a receipt whose two digests of a case were both set to another digest,
 //! as the digest of an earlier case of the role, is refused so. An event
 //! of a lane that wrote no such member holds none, so its absence there does not show that the
-//! two reads gave one digest; a writer who changes the log as well as the receipt is not
+//! two reads gave one digest: a case whose entry records a digest ahead of the case, and whose
+//! exit event holds none of the lane's three members for its read behind the case,
+//! `mappings_unchanged`, `mappings_changed` and `mappings_unread`, has a defect, since the
+//! equality of the entry's two digests would be the receipt's own word. A writer who changes
+//! the log as well as the receipt is not
 //! refused; and the callers of the pass that read no file of a run take the entry's digests.
 //!
 //! The reads hold the role to its end as well. Where the lane's `finish` appends a role's `end`
@@ -512,7 +516,10 @@ struct Events {
 ///    whatever `mappings_after` the entry records, and the defect names the event's digest.
 ///    Where both reads gave one digest, the lane writes it into the event as
 ///    `mappings_unchanged`: the entry's `mappings.sha256` and its `mappings_after` must each
-///    equal an event's member of that name, and the defect names the event's digest.
+///    equal an event's member of that name, and the defect names the event's digest. An entry
+///    that records a text as its `mappings.sha256` beside an event that holds none of the
+///    three members has a defect: the lane writes one of them behind each case whose file it
+///    read ahead of the case.
 /// 7. For a case that is a release by its declaration, by [`releases`], whatever `mappings_after`
 ///    its entry records: the case's `start`, the start event the
 ///    lane's observer appended ahead of the case, and the log's events of kind `observed` that
@@ -1138,15 +1145,27 @@ fn case_defect<'a>(
     }
     // The lane writes this member where both of its reads gave one digest, so the entry's two
     // digests, which are the receipt's own, must each be that digest.
-    if let Some(read) = event.and_then(|event| event.get(MAPPINGS_UNCHANGED)) {
-        let before = keyed(shape::object(keyed(entry, "mappings")).ok(), "sha256");
-        if !(equal(before, read) && equal(keyed(entry, "mappings_after"), read)) {
+    let before = keyed(shape::object(keyed(entry, "mappings")).ok(), "sha256");
+    match event.and_then(|event| event.get(MAPPINGS_UNCHANGED)) {
+        Some(read) if equal(before, read) && equal(keyed(entry, "mappings_after"), read) => {}
+        Some(read) => {
             return Some(text!(
                 name,
                 " records another mappings digest than the lane read: its exit event holds ",
                 repr(read)
             ));
         }
+        // The lane writes one of its three members into the exit event of a case whose file it
+        // read ahead of the case, so an event that holds none leaves the equality of the
+        // entry's two digests to the receipt's own word.
+        None if matches!(before, Value::String(_)) && logged.is_none() => {
+            return Some(text!(
+                name,
+                " records a mappings digest where its exit event holds no outcome of the lane's \
+                 read behind the case"
+            ));
+        }
+        None => {}
     }
     let mut declared = held.declared.iter();
     let declared = declared.find(|case| equal(member(case, "id"), id));

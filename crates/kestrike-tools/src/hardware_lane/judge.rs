@@ -270,7 +270,8 @@ const OPTIONS: [Opt; 5] = [
 /// `mappings_changed`, the digest of that read where the lane found another than the one it read
 /// ahead of the case; a case whose entry records, ahead of the case or behind it, another
 /// digest than its exit event's `mappings_unchanged`, the one digest that both of the lane's
-/// reads gave; and, for a case that is a
+/// reads gave; a case whose entry records a digest ahead of the case and whose exit event
+/// holds none of the lane's three members for its read behind the case; and, for a case that is a
 /// release by its declaration, whatever `mappings_after` it records, a log that does not hold the
 /// start event the case
 /// records under `start`, or the case's two observations of the released record, one of each name

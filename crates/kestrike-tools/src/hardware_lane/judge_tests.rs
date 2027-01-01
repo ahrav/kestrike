@@ -79,8 +79,45 @@ fn manifest_text(name: &str) -> &'static str {
     string(member(object(member(&DOCUMENT, "manifests")), name))
 }
 
+/// `case` with the lane's word, in the exit event it records, for a mappings file that both of
+/// the lane's reads found at one digest: the member `mappings_unchanged` with the digest the
+/// entry records ahead of the case and behind it. A case that records no exit event, no digest
+/// or two that differ stays as it is.
+fn unchanged(case: &mut Object) {
+    let before = match case.get("mappings") {
+        Some(Value::Object(facts)) => facts.get("sha256").cloned(),
+        _ => None,
+    };
+    let read = match (before, case.get("mappings_after")) {
+        (Some(before @ Value::String(_)), Some(after)) if before == *after => before,
+        _ => return,
+    };
+    if let Some(Value::Object(end)) = case.get_mut("end") {
+        end.insert("mappings_unchanged", read);
+    }
+}
+
+/// The recorded receipts as a lane of this tree leaves them. The recording's lane wrote no
+/// outcome of its read of the mappings file behind a case into the case's exit event, so each
+/// exit event a recorded case holds gains the member [`unchanged`] gives it.
+static RECEIPTS: LazyLock<Object> = LazyLock::new(|| {
+    let mut receipts = Object::new();
+    for (name, receipt) in object(member(&DOCUMENT, "receipts")).iter() {
+        let mut receipt = receipt.clone();
+        if matches!(object(&receipt).get("hardware"), Some(Value::Object(_))) {
+            for case in cases_mut(&mut receipt) {
+                if let Value::Object(case) = case {
+                    unchanged(case);
+                }
+            }
+        }
+        receipts.insert(name.clone(), receipt);
+    }
+    receipts
+});
+
 fn receipt(name: &str) -> &'static Value {
-    member(object(member(&DOCUMENT, "receipts")), name)
+    member(&RECEIPTS, name)
 }
 
 /// The recorded answer of the registry's child for the manifest `name`: `None` where it admits the
@@ -247,6 +284,7 @@ fn ended(receipt: &Value) -> Value {
         event.insert("status", case.get("exit").cloned().unwrap_or(Value::Null));
         event.insert("ordinal", Value::Integer((ordinal + 1).into()));
         case.insert("end", Value::Object(event));
+        unchanged(case);
     }
     ended
 }
@@ -5378,6 +5416,31 @@ fn a_closing_line_in_a_case_s_output_that_its_receipt_does_not_record_earns_no_c
         (0, CREDITED, ""),
         "the line in the client's output"
     );
+}
+
+/// The lane writes the outcome of its read of a case's mappings file behind the case into the
+/// case's exit event: the one digest of both reads, the second digest where it is another, or
+/// its word of a read that gave none. The paired set, each exit event with the digest of both
+/// reads, credits. With that member gone from the owner's exit event, in the receipt and in
+/// the log alike, as a lane that wrote no outcome leaves both, the owner is refused by its
+/// case: the equality of the entry's two digests is then the receipt's own word. A judge that
+/// holds the entry's digests to the exit event only where the event names one credits it.
+#[test]
+fn a_case_that_records_a_mappings_digest_needs_the_outcome_of_the_lane_s_read_in_its_exit_event() {
+    let (_written, head, [owner, client]) = laid_once(&pair());
+    let credited = (0, CREDITED.to_owned(), String::new());
+    assert_eq!(judged_over(&head, [&owner, &client]), credited);
+    let [mut owner, client] = pair();
+    let outcome = end_mut(&mut cases_mut(&mut owner)[0]).remove("mappings_unchanged");
+    assert!(
+        outcome.is_some(),
+        "the exit event holds the digest of both reads"
+    );
+    let (_written, head, [owner, client]) = laid_once(&[owner, client]);
+    let defect = "records a mappings digest where its exit event holds no outcome of the lane's \
+                  read behind the case";
+    let refused = refused_by(&[uncredited("owner", OWNER_CASE, defect)]);
+    assert_eq!(judged_over(&head, [&owner, &client]), refused);
 }
 
 /// The exit event of a case whose two reads of its mappings file gave one digest holds that
