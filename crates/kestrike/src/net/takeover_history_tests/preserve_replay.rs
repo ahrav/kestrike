@@ -48,8 +48,9 @@
 //!   returned.
 //! - The free and the quarantined row slots with the lowest free one, and the free and the quarantined payload units,
 //!   by the units their fills took. A payload unit that no slot holds is free. One is quarantined while a retired slot
-//!   holds it whose removal record's block is durable and not below the volume's certified end: the slot waits for a
-//!   certified end past that block, which no driven step writes. Behind a `recover` no slot waits. The volume's units
+//!   holds it whose removal record's block is durable and not below the volume's certain end: the slot waits for the
+//!   certain end to pass that block, and no driven step raises that end. Behind a `recover` no slot waits. The volume's
+//!   units
 //!   that no slot holds are the allocator's free set.
 //! - The version of the record the tenure holds as its read, which stands to the stored one as the model's known version
 //!   does.
@@ -231,10 +232,10 @@ pub(super) enum Driver {
     },
     /// A `capture` step does not read this written unit back.
     ReadBackDropped(u32),
-    /// A `tombDone` step raises the volume's certified end to the durable prefix, with no write of the store.
+    /// A `tombDone` step raises the volume's certain end to the durable prefix, with no write of the store.
     DurableCertified,
     /// The unit of an acknowledged INVALIDATE comes back at once: its REMOVE's block is durable and below the volume's
-    /// certified end.
+    /// certain end.
     InvalidatedReturned,
     /// `Owner::replaced` runs ahead of the comparison of a load's holds, or never.
     ReplacedEarly,
@@ -892,7 +893,7 @@ impl<'s> Replay<'s> {
         holds("the REMOVE of an acknowledged INVALIDATE", ruled)
     }
 
-    /// A serving tenure's `storage`, whose volume's certified end is `certified`, and the possibly named set of its
+    /// A serving tenure's `storage`, whose volume's certain end is `certified`, and the possibly named set of its
     /// Publishes against the model's. The storage holds
     /// the model's live entries, and the entries whose damaged payload unit a load does not read, which the model counts
     /// lost at its `recover`.
@@ -986,7 +987,7 @@ impl<'s> Replay<'s> {
 
     /// The payload units that no slot of `storage` holds against the model's free ones, less the unit of each entry the
     /// model counts lost: the model frees that unit, and a slot of the load holds it. Those a retired slot holds behind
-    /// its durable removal record, whose block is not below the volume's certified end `certified`, against the model's
+    /// its durable removal record, whose block is not below the volume's certain end `certified`, against the model's
     /// quarantined ones.
     fn extents_agree(
         &self,

@@ -1251,8 +1251,8 @@ impl<P: Platform> Storage<P> {
         self.is_live() && self.returns.presses.load(Ordering::Relaxed)
     }
 
-    /// Whether a retired slot awaits its return, so a claim refused for room may find that room behind the next
-    /// certified end.
+    /// Whether a retired slot awaits its return, so a claim refused for room may find that room once the certain
+    /// end rises.
     pub fn awaits_certified(&self) -> bool {
         self.is_live() && self.returns.awaited.load(Ordering::Relaxed)
     }

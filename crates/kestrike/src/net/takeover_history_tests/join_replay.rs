@@ -165,7 +165,7 @@ enum Driver {
     RemovedAtCommit,
     /// The storage makes no call at the `ack`.
     RemovalDropped,
-    /// The invalidated entry's unit comes back at the `ack`: its REMOVE is durable and below the volume's certified end.
+    /// The invalidated entry's unit comes back at the `ack`: its REMOVE is durable and below the volume's certain end.
     UnitReturned,
     /// The store takes the first tenure's late coverage write over the successor's fence.
     StaleTaken,

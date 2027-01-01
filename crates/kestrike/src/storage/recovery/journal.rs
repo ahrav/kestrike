@@ -71,9 +71,9 @@ pub(crate) struct JournalWords {
 pub(crate) struct ReturnWords {
     /// One past the LSN of the highest recorded removal whose slot service returned, raised with `fetch_max`.
     pub(crate) freed: AtomicU64,
-    /// The certified end of the tenure's suffix that the store acknowledged, raised with `fetch_max` and release
-    /// from each adopted record. Service loads it with acquire and returns no slot whose removal's block lies at
-    /// or above it while admission is open.
+    /// The certain end, the larger of the adopted record's cut and the certified end that the store acknowledged,
+    /// raised with `fetch_max` and release from each adopted record. Service loads it with acquire and returns no
+    /// slot whose removal's block lies at or above it while admission is open.
     pub(crate) certain: AtomicU64,
     /// Whether the storage asks the store for a certified end. Service sets and clears it under the pool gate, and a
     /// claim refused for room sets it there while a slot is retired.
@@ -95,7 +95,7 @@ pub(crate) struct ReturnWords {
 }
 
 impl ReturnWords {
-    /// The block at or above which a removal's slot can still be on its way back though the certified end passed it, or
+    /// The block at or above which a removal's slot can still be on its way back though the certain end passed it, or
     /// `None` where no evicted slot waits on a reader alone.
     pub(crate) fn held_from(&self) -> Option<u64> {
         let held = self.behind.load(Ordering::Relaxed) != 0;

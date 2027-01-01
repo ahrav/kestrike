@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-reuse-needs-no-refs-and-a-durable-retire-verified-the-certain-end",
+  "kind": "contract-change",
+  "changed": "The first clause of the invariant of reuse-needs-no-refs-and-a-durable-retire-verified. The old words: \"which slot service loads as the lower of the durable prefix and the certified end that the store acknowledged\". The new words: \"which slot service loads as the lower of the durable prefix and the certain end, the larger of the adopted record's cut and the certified end that the store acknowledged\". The code is unchanged and was the meant one: Storage::service_passes of crates/kestrike/src/storage/release.rs passes the lower of the two values it loads, and the second is raised to certain_end of crates/kestrike/src/storage/checkpoint.rs. The contract of reusable holds for any bound and is unchanged, as is its body.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "reuse-needs-no-refs-and-a-durable-retire-verified",
+    "reason": "The invariant names what slot service passes. storage::checkpoint::tests::the_certain_end_is_the_larger_of_the_cut_and_the_own_first_suffix_s_certified_end holds the value over five records, and the record does not list that case. No test, control, judgment or test outcome changes."
+  }
+}

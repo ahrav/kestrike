@@ -2971,7 +2971,7 @@ struct Returned {
     /// Each turn that read one of the three objects' units or slots free, or whose claim took a slot, ahead of
     /// `Known`, with the count of the units, the count of the slots and the claim.
     early: Vec<(Answered, usize, usize, bool)>,
-    /// The first turn's reading that held all three objects' units and slots free: the volume's certified end, the
+    /// The first turn's reading that held all three objects' units and slots free: the volume's certain end, the
     /// stored record's, and whether a commit of the shard record behind the removals was acknowledged.
     returned: Option<(u64, u64, bool)>,
 }
@@ -3113,7 +3113,7 @@ fn returned_behind(stood: bool) -> Returned {
 
 /// No unit and no slot of a removed object comes back on the request, on an unknown answer or at a deadline.
 /// The three REMOVE records stand in block `block`, so the end that certifies them is `block + 1`, and only the
-/// commit the store acknowledged raises the volume's certified end to it.
+/// commit the store acknowledged raises the volume's certain end to it.
 #[test]
 fn a_store_that_does_not_answer_returns_no_unit_and_no_slot_of_a_full_pool() {
     let seen = returned_behind(false);

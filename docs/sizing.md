@@ -49,8 +49,9 @@ of free slots follow from it. Maintenance evicts down to the lesser of the
 slots the free-slot floor leaves and the objects that the volume's units
 hold. The layout's `entries` are `keys_max`, 64 more and, above those, 68 at
 1,024 keys, 260 at 4,096 and 7,016 from 112,192 keys on: one slot for each
-16 of the first two, for removed objects, whose slots wait until the store
-has acknowledged a certified end above their removal. Those slots and the
+16 of the first two, for removed objects, whose slots wait until the certain
+end stands above their removal: the larger of the adopted record's cut and
+the certified end that the store acknowledged. Those slots and the
 64 stay free, so a full cache of 4,096 keys rests 4,096 objects. A sizing
 whose entry cap, volume or engine budget does not hold those slots is laid
 out without them, as the most keys of the table below are and as every
@@ -1937,8 +1938,8 @@ the client's count ends `Failed` with status 7. Act on the drive: a restart of
 the owner meets the same one.
 
 **What a slow store costs an owner.** What a removal frees returns once the
-store has acknowledged a certified end above it, so the reserve has to last
-through the store's calls. An owner asks for the step at 40 ms of removals,
+certain end stands above it, which a call of the store raises, so the reserve
+has to last through the store's calls. An owner asks for the step at 40 ms of removals,
 and three calls can pass before it ends, so 172 ms carry a store that answers
 a call in up to 44 ms at the kind's rate. An owner on `nvme` keeps 8,068 slots
 and 134,766 units more for it than for the 80 ms it is told, 526 MiB of a

@@ -10524,7 +10524,7 @@ fn answer_late(round: &Round<'_, '_>, late_us: u64) {
 }
 
 /// `Waits` checks that the outstanding slot count covers all victims whose REMOVE ranges start at or above the
-/// certified end, even after those ranges become durable.
+/// certain end, even after those ranges become durable.
 #[derive(Debug, Default)]
 struct Waits {
     head: Option<u64>,

@@ -449,7 +449,7 @@ fn a_slot_outside_the_order_goes_back_beside_each_count_of_slots_that_fall_due_a
 
 /// A lease holds a published sequence of three extents when a call takes it from the order, so its extents return
 /// through the walk, one a visit, once the lease ends. Ahead of each call eight slots retire with a block below the
-/// certified end, and a call of 64 steps over the least allowance gives back all eight and leaves the walk less than
+/// certain end, and a call of 64 steps over the least allowance gives back all eight and leaves the walk less than
 /// the decision of a sequence. The calls return the sequence and its slot within sixty-four calls.
 #[test]
 fn a_sequence_left_to_the_walk_returns_while_each_call_gives_back_every_slot_that_arrives() {

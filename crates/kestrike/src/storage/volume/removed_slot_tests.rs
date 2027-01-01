@@ -1,6 +1,9 @@
 //! A retired slot that service returns holds no right, and while admission is open a slot whose record is
-//! needed returns only once the block naming it lies below both the durable prefix and the certified end the
-//! store acknowledged (`storage::recovery::durable::reusable` under the bound `Storage::service_passes` loads).
+//! needed returns only once the block naming it lies below both the durable prefix and the certain end, the
+//! larger of the adopted record's cut and the certified end that the store acknowledged
+//! (`storage::recovery::durable::reusable` under the bound `Storage::service_passes` loads). Each case hands the
+//! volume that value by `Volume::certify_to`, as a store that certifies and publishes no cut would raise it, and
+//! calls it the certified end.
 //!
 //! The first test runs on one thread over one storage and one simulated volume whose suffix log is open. A
 //! published key is invalidated, which records a REMOVE, and a second live key is replaced by a FILL, which

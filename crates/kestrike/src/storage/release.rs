@@ -728,8 +728,9 @@ impl<P: Platform> Storage<P> {
         // call makes on it.
         let prefix = live.journal_words().prefix.load(Ordering::Acquire);
         let closed = self.is_closed();
-        // Acquire pairs with the release raise of an adopted record's certified end, so the store
-        // acknowledged every block the value counts before any return this call makes on it.
+        // Acquire pairs with the release raise to an adopted record's certain end, so the store
+        // acknowledged a cut or a certified end above every block the value counts before any return
+        // this call makes on it.
         let under = prefix.min(self.returns.certain.load(Ordering::Acquire));
         self.maintain.judged_under(under);
         // The order's first slot is due once the bound passed its block or admission closed. The retired pass
@@ -1145,7 +1146,7 @@ struct Walk<'w, 't> {
     released: usize,
     /// Whether a volume is attached, so a parked resident retires under the gate.
     attached: bool,
-    /// The lower of the durable prefix and the certified end, each loaded with acquire by the call.
+    /// The lower of the durable prefix and the certain end, each loaded with acquire by the call.
     under: u64,
     /// Whether the call observed admission closed under the gate.
     closed: bool,
@@ -1603,7 +1604,7 @@ impl Walk<'_, '_> {
             self.awaiting += 1;
             if pass == Pass::Retired {
                 // The charge apart bounds the units that readers' rights hold, and the expiry sweep rests at that
-                // bound. A slot that waits for its certified end holds no right, so its units leave that charge
+                // bound. A slot that waits for the certain end holds no right, so its units leave that charge
                 // and count against the retired allowance while they leave it open: a claim refuses at the
                 // allowance, and an expiry refuses no claim.
                 if self.tables.is_apart(slot) {
@@ -2567,7 +2568,7 @@ mod tests {
     /// The claim's placement by hand on a pool of 64 slots, all taken but those named here; the window of `KEYED` is
     /// slots 48 to 51. A claim whose window has no free slot takes the slots in the reverse of their returns by service,
     /// 23, 9 and 40, where the form that searches behind the window takes 9 first. Slots 5 and 6 wait for block 7: no claim takes
-    /// one ahead of the certified end, and each is taken once service returned it. Slot 49, in the window, goes ahead of
+    /// one ahead of the certain end, and each is taken once service returned it. Slot 49, in the window, goes ahead of
     /// slot 10, which returned behind it.
     #[test]
     fn a_claim_takes_its_window_s_slot_then_the_slot_returned_last_and_none_that_waits_for_its_block()
@@ -2715,7 +2716,7 @@ mod tests {
     }
 
     /// 1,700 retired slots wait, slot `n` for block `n`, in the order of those blocks. With the durable prefix and
-    /// the certified end at block 18, one call gives back the 18 slots below it: it visits 18 slots, looks at 19
+    /// the certain end at block 18, one call gives back the 18 slots below it: it visits 18 slots, looks at 19
     /// heads of the order, the last being the first that still waits, and leaves 1,682 waiting. A pass that
     /// cleared the waiting set at a new bound and walked the retired set again visits all 1,700.
     #[test]
@@ -2913,7 +2914,7 @@ mod tests {
     }
 
     /// A dropped fill stands outside the order, where the walk returns it. Ahead of each call the same count of slots
-    /// retires, each with a block below the certified end. For each count from one to sixteen and each of five
+    /// retires, each with a block below the certain end. For each count from one to sixteen and each of five
     /// allowances from the least, the calls return the fill within twenty-four calls.
     #[test]
     fn a_retired_slot_outside_the_order_returns_under_each_count_of_arrivals_a_call() {

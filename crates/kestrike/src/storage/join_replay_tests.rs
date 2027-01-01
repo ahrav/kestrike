@@ -68,7 +68,7 @@
 //! No owner and no owner thread run, and no takeover fences the lost tenure. No trace abandons a pass, installs a load or
 //! takes a step behind one. No publication is refused, and no block lands behind a `lose`: the driver has a call for
 //! neither. The model lets a removed entry's unit return without a `certify`, where the storage waits
-//! for the certified end.
+//! for the certain end.
 
 macro_rules! unit_test {
     ($($test:tt)*) => { $crate::library_unit_test! { $($test)* } };

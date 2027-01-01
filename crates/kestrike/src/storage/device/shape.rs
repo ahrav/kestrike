@@ -1520,9 +1520,10 @@ impl AttachShape {
         }
     }
 
-    /// The units and the object slots that removals on a device of `kind` hold until the store acknowledges a
-    /// certified end above them, over a payload of `units` units and `slots` slots: what the kind's greatest rate of
-    /// removals retires in [`Rest::WAIT_MS`] milliseconds, and at most one part in [`Rest::SHARE`] of each count.
+    /// The units and the object slots that removals on a device of `kind` hold until the certain end stands above
+    /// them (EXCLUSION-BEFORE-REUSE of the `recovery` module), over a payload of `units` units and `slots` slots: what
+    /// the kind's greatest rate of removals retires in [`Rest::WAIT_MS`] milliseconds, and at most one part in
+    /// [`Rest::SHARE`] of each count.
     pub(crate) const fn rest(kind: DeviceKind, units: u64, slots: usize) -> Rest {
         Self::rest_over(kind, Rest::WAIT_MS, units, slots)
     }

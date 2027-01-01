@@ -477,7 +477,8 @@ pub(crate) const CAPTURE_SUFFIX: Replay = Replay {
                 "recover",
             ],
         ),
-        // The storage returns a removed entry's unit only below the certified end that the store acknowledged, so a
+        // The storage returns a removed entry's unit only below the certain end, the larger of the adopted record's
+        // cut and the certified end that the store acknowledged. This pass seals its cut ahead of the removal, so a
         // `certify` stands ahead of the reuse. The model admits the reuse without it.
         (
             "witnessReuseAfterDurable",

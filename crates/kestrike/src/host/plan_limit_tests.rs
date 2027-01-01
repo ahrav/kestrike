@@ -337,8 +337,8 @@ fn an_ebs_volume_that_stands_plans_over_its_own_layout_and_rests_by_the_rate_its
     }
 }
 
-/// 100,000 PUTs a second on an `ebs` volume that states its rates. A removed slot returns once the store acknowledges
-/// a certified end above it. The step is asked at half of the 8,640 slots the storage is told, 43 ms in, and two calls
+/// 100,000 PUTs a second on an `ebs` volume that states its rates. A removed slot returns once the certain end
+/// stands above it. The step is asked at half of the 8,640 slots the storage is told, 43 ms in, and two calls
 /// pass before it ends. At 50 ms a call those are 14,320 slots of the 19,510 of the mark.
 ///
 /// A mark that holds what the rate retires in 120 ms, or half of the rest, is spent by then, and PUTs wait for a slot.

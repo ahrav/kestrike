@@ -1641,8 +1641,8 @@ impl Plan {
         let created = layout.check_created_on((bytes / IO_UNIT) as u64);
         created.map_err(|refusal| sizing(format!("layout: {refusal:?}")))?;
         let payload = bytes / IO_UNIT - layout.units as usize;
-        // The reserve covers payload units and object slots that removals hold until the store acknowledges a
-        // certified end above them.
+        // The reserve covers payload units and object slots that removals hold until the certain end stands above
+        // them.
         let above = (spare - SPARE) as usize;
         let of_rate = |bytes: Option<u64>| {
             let small = shaped.small_puts != 0;

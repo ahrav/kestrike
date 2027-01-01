@@ -3987,8 +3987,8 @@ fn suffix(session: u64, start: u64, certified: u64, end: u64) -> crate::failover
 }
 
 /// A publish writes the proof's cut and keeps every suffix ending above it; once the publish settles the set, the
-/// floor it names is the cut, and a publish whose cut reaches a suffix's end drops the suffix. A proof cut below the
-/// publishing tenure's first suffix LSN refuses.
+/// floor it names is the cut, and a publish whose cut reaches a suffix's end drops the suffix. For a fresh stage, a
+/// proof cut below the publishing tenure's first suffix LSN or below the record's cut refuses.
 #[test]
 fn a_publish_writes_the_cut_and_keeps_every_suffix_a_replay_from_it_needs() {
     let (store, mut host, own) = tenure(1, &[]);
@@ -4062,9 +4062,27 @@ fn a_publish_writes_the_cut_and_keeps_every_suffix_a_replay_from_it_needs() {
         );
     }
     let mut proof = walked_at(2);
-    proof.cut_at(14);
+    proof.cut_at(7);
     let current = read(&mut host);
     let mut stage = staged(&mut possible, named(2, 2));
+    // The tenure's own suffix still starts at 0, so the record's cut 8 alone refuses a proof cut at 7. The refusal
+    // keeps the stage, which the next publish names.
+    let refused = publish(
+        &mut host,
+        &mut possible,
+        &current,
+        (own, Some(named(1, 1))),
+        (
+            &proof
+                .intact((shard(), SESSION), CaptureEpoch::default())
+                .unwrap(),
+            CaptureEpoch::default(),
+        ),
+        &mut stage,
+    );
+    assert_eq!(refused.map(|_| ()), Err(WriteRefused::Chain));
+    assert_eq!(stored(&store).1, record, "the stored cut stays at 8");
+    proof.cut_at(14);
     publish(
         &mut host,
         &mut possible,
