@@ -1238,3 +1238,40 @@ fn a_packet_lent_between_the_check_and_the_claim_refuses_the_tenure_ahead_of_the
     );
     drop(held);
 }
+
+/// A device that grants fewer commands than the plan's table asks refuses the tenure, with both figures in its cut. The
+/// depth of the table and the bound on the open writes are what the host asks of the device: the tenure derives no lower
+/// shape, where a serving start of the host attaches at the one that its gate derives. The device's grant is known from its
+/// driver alone, which the fencer connects behind the store's first records, so the refusal stands there in time: the store
+/// is made, the driver is stopped, no turn is watched, and so no row is played and no sample is taken over such a device.
+#[test]
+fn a_device_that_grants_fewer_commands_than_the_plan_asks_refuses_the_tenure_behind_the_store() {
+    let setup = owner_setup();
+    let store = setup.lock.state_dir().join(STORE_DIR);
+    let shape = shape();
+    let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
+    let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
+    let mut rig = Sim::shaped(&arena, &shape);
+    let asked = u32::from(rig.planner().table_depth);
+    rig.grant = Some(asked - 1);
+    let (stop, records) = (AtomicBool::new(true), owner_records(&setup));
+    let mut watched = false;
+    let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |_| {
+        watched = true;
+    });
+    let cut = ended.expect_err("a device that grants less than the plan asks");
+    let named = [format!("{asked}"), format!("{}", asked - 1)];
+    assert!(
+        named.iter().all(|figure| cut.what.contains(figure)),
+        "{cut:?}"
+    );
+    assert_eq!(
+        (watched, rig.stops, rig.attached()),
+        (false, 1, false),
+        "{cut:?}"
+    );
+    assert!(
+        std::fs::symlink_metadata(&store).is_ok(),
+        "the store's first records"
+    );
+}
