@@ -341,7 +341,9 @@
 //!   behind either no request of the function's own pending. A start
 //!   that its registration or its port's attach refuses is asked for
 //!   that inside its release, ahead of everything the release gives
-//!   back, and where it is not shown its release is held at the port's
+//!   back, and behind it for the function's reset through the port that
+//!   holds it, read back: where either is not shown its release is held
+//!   at the port's
 //!   stop, which its end record then names as held; every other end is
 //!   asked where the bring-up's call returns or unwinds. Where
 //!   that is not shown the start makes its attempt at its end record, as

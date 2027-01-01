@@ -58,7 +58,8 @@
 //! no IOMMU. The runner keeps the direct caller's rule of the bring-up by
 //! the function's stop: it claims the recorded function ahead of its
 //! start. Under that claim a start that its registration, its caller's
-//! attach or its port's attach refuses has the function shown stopped
+//! attach or its port's attach refuses has the function shown stopped,
+//! and then reset through its port with the reset read back,
 //! inside its release, at the port's stop stage, ahead of everything the
 //! release gives back, or its release is held there. Where the start
 //! ends otherwise at or behind its environment's native
@@ -848,9 +849,10 @@ fn unstopped<E>(release: &Release<E>) -> bool {
 /// port's address alone.
 /// Under that claim a start that its registration, its caller's attach or
 /// its port's attach refuses is asked for the function's stop inside the
-/// bring-up's release, at the port's stop stage, ahead of everything that
-/// release gives back, and a stop that is not shown holds the release
-/// there. Where the bring-up's call ends, the runner
+/// bring-up's release, at the port's stop stage, and behind it for the
+/// function's reset, read back, ahead of everything that
+/// release gives back, and a stop or a reset that is not shown holds the
+/// release there. Where the bring-up's call ends, the runner
 /// asks whether the function is in reach, by the reading a hosted start
 /// makes where its bring-up returns or unwinds ([`in_reach`]): nothing is
 /// asked for a

@@ -180,7 +180,11 @@ extern "C" {
  * KESTRIKE_START_STAGE_DRIVER, by their numbers: the function's bus
  * mastering read off with no request of its own pending, by a proven stop
  * of the port, by the library's own clear read back, or by a read where
- * the library made no write. The
+ * the library made no write. Behind the number of a start that its
+ * registration or its port's attach refused, where a port of this
+ * start's environment holds the function, the library also reset the
+ * function through that port
+ * and read the reset back, ahead of everything its release gave back. The
  * library clears a function's bus mastering only where a port of this
  * start's environment holds the function; where none does, it writes
  * nothing and reads the function's command register once. So behind each
@@ -961,7 +965,11 @@ uint32_t kestrike_version(void);
  *                               own pending, by a proven stop of the
  *                               port, by the library's own clear read
  *                               back, or by a read where the library made
- *                               no write. Where none shows it, the call
+ *                               no write, and for a start that its
+ *                               registration or its port's attach
+ *                               refused, by the function's reset read
+ *                               back behind that clear. Where none shows
+ *                               it, the call
  *                               returns KESTRIKE_START_CONTAINED
  *     KESTRIKE_START_CONTAINED  stays alive: the hosted client returned
  *                               the start as contained, and `result`
@@ -1027,8 +1035,13 @@ uint32_t kestrike_version(void);
  * mastering through the function's command register, once, and reads the
  * clear back; where none does, it writes nothing and reads that register
  * once. Behind either it reads the function's Transactions Pending bit
- * until it reads clear, at most 100 times, 10 ms apart. Where bus
- * mastering is not shown off, or that bit stays set or cannot be read, a
+ * until it reads clear, at most 100 times, 10 ms apart. Inside the
+ * release of a start that its registration or its port's attach refuses,
+ * it then resets the function through that port and reads the reset
+ * back, ahead of everything the release gives back. Where bus
+ * mastering is not shown off, or that bit stays set or cannot be read, or
+ * that reset is not shown, as where no port of the start's environment
+ * holds a function that the environment's native log shows probed, a
  * thread of the library's
  * own tells the containment and parks for the life of the process, and the
  * call returns on that notice and joins nothing. Ahead of the park that
@@ -1038,8 +1051,10 @@ uint32_t kestrike_version(void);
  * function is not shown stopped, which takes its bus mastering off and no
  * request of its own pending; custody stays held until the host is
  * contained`, in the same words where no clear was made, where a clear
- * was made and is not shown, and where bus mastering was shown off and a
- * request of the function's own stayed pending or could not be read. The
+ * was made and is not shown, where bus mastering was shown off and a
+ * request of the function's own stayed pending or could not be read, and
+ * where a refused start's release showed the function stopped and did not
+ * show its reset. The
  * attempt is skipped where that thread cannot first block the three
  * signals such a write can raise: SIGXFSZ and SIGPIPE, whose default
  * action would end the process there, and SIGTTOU, whose default action
@@ -1114,7 +1129,9 @@ int32_t kestrike_start(const kestrike_config *config,
  * its own deadline. The second is the function in reach: the polling
  * thread tells the containment and parks because the network function
  * could not be shown stopped, its bus mastering off and no request of its
- * own pending, behind a release with no proven stop of the port, or where
+ * own pending, behind a release with no proven stop of the port, or
+ * could not be shown reset inside the release of a start that its
+ * registration or its port's attach refused, or where
  * the polling thread unwound outside a turn and shows no release. In these
  * two cases the parking thread sets the action of SIGINT, SIGHUP and SIGQUIT
  * to ignore for the whole process, as the head of this file states. The

@@ -399,8 +399,9 @@ A parked client ignores SIGINT, SIGHUP and SIGQUIT, so the terminal's interrupt,
 quit end no park, and neither does SIGTERM, which its guard holds.
 
 A start that its registration or its port's attach refuses has its network
-function shown stopped ahead of everything its release gives back. Where
-that stop is not shown, the start parks with its arena mapped and its
+function shown stopped, and then reset through its port with the reset read
+back, ahead of everything its release gives back. Where
+that stop or that reset is not shown, the start parks with its arena mapped and its
 registration standing where one was made, and its `end` record names
 `PortStop` as held where the record was published: the reading of the two
 records below then refuses a later start in that state directory until the
