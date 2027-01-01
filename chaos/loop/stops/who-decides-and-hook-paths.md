@@ -106,3 +106,34 @@ two lines to the list of row 3: on 1 January `verification/ledgers.txt` took in 
 ledger, `verification/recovery-and-handoff/ledger.json`, and a push that changes it, or the
 project file beside it, starts the admission too. All three change the build digest that the
 receipts bind, so the same fifteen runs serve all four diffs.
+
+## Answer, added on 2027-01-01
+
+Answered on 2027-01-01, by the head lead of the campaign whose ticket this question serves. He wrote no line of the
+diff and no line of this note.
+
+**Option 1.** The diff lands behind its sitting, and the fifteen runs are made again once.
+
+Ground:
+
+- Option 2 leaves the check on figures without its reader of each ref line, so a figure in a commit below the tip passes.
+  It also leaves eight files that the receipt admission reads starting no check when a push changes them.
+- No judge rule, check, control, threshold, scenario row or verdict moves with the diff. Three judges, none of whom wrote
+  a line of it, approved it by its SHA-256. The two further diffs that land with it have three yeses each of their own, and
+  so have the two lines that name the fourth ledger in `crates/kestrike-tools/src/hook/table.rs`.
+- The runs cost about an hour on one worker.
+
+The fifteen pairs in the table above, with their 34 receipts, may leave the tree in the commit that adds their
+replacements, and in no other. That commit names each old receipt with its replacement, and the last commit that holds the
+old ones. The runs are made once, one at a time, on one archive of the commit that lands. A verdict that differs from the
+one it replaces stops the whole retirement and goes back to the judges. An attempt that gives no verdict is recorded with
+its cause and counts as one that differs, unless the cause lies outside the run. No run is started again to reach agreement.
+
+**The hours before this change lands.** Row 5 and the three files of row 4 come to `main` first, in the bytes that the
+judges approved, `crates/kestrike-tools/src/hook/plan.rs` among them. Three judges allowed that order on the same day. An
+earlier form of that file, which no judge had read, was taken out of the change that lands first. From that landing until
+this one, every run receipt on `main` reads `stale-receipt`, because our own change moved the files from which the judges'
+programs are built. In those hours no claim rests on the old receipts, and no run of this contract is made on `main`. A
+byte-for-byte match of the check's output with the known one identifies a known failure. It supplies no missing evidence.
+
+This answer ends if a line of one of the diffs changes, or if this change has not landed by 2027-01-03, 12:00 UTC.
