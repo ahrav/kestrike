@@ -341,6 +341,121 @@ fn a_fill_span_opens_behind_an_open_log_and_records_each_fill_of_it() {
     assert_eq!(span.withheld(), Some("share"));
 }
 
+/// A sample that finds the capture mutex held at its turn and at 1,024 later ones is left unread, and the span is held back
+/// by the gate: at the opening the span sends no request, and at the close its fills stand acknowledged. A span that never
+/// opened states no share, no owner's report ahead of an opening and no movement of the log, though the hit span ahead of
+/// it handed over the passes of its own share.
+#[test]
+fn a_sample_held_to_its_bound_holds_the_span_back_and_an_unopened_span_states_no_flight() {
+    let (sized, rows) = (mixed(80), gets(0..20, 5_000, 4));
+    let play = Play {
+        sized: &sized,
+        loads: 0,
+        population: 0,
+        rows: &rows,
+        slots: 1_024,
+        pace_ns: None,
+        samples: 1 << 20,
+    };
+    let held = |ahead: bool| {
+        let mut plays = ahead;
+        played(&play, &mut |(turn, _), _, span| {
+            plays |= turn.client.borrow().in_flight() > 0;
+            match plays {
+                // A step of the log can hold the mutex at this instant. The span then takes no call in it.
+                true => turn.storage.with_suffix(|_| span()).unwrap_or(false),
+                false => span(),
+            }
+        })
+        .span
+    };
+    let unread = Some(Err(CaptureError::Unavailable));
+    let (opening, closing) = (held(true), held(false));
+    let sampled = (opening.opening.ended, opening.opening.held);
+    assert_eq!(sampled, (unread, 1_025));
+    let sent = (opening.span.counts.completed, opening.opened_us);
+    assert_eq!(sent, (0, None));
+    let sampled = (closing.closing.ended, closing.closing.held);
+    assert_eq!(sampled, (unread, 1_025));
+    assert_eq!(closing.span.counts.completed, 40);
+    for span in [&opening, &closing] {
+        assert_eq!(span.span.cut, None);
+        let stated = span.json("io2", None, None);
+        let told = [&stated["withheld"], &stated["why"], &stated["log"]["gate"]];
+        assert_eq!(json!(told), json!(["log", "unread", "unread"]), "{span:?}");
+    }
+    assert!(closing.span.flight.is_ok(), "{closing:?}");
+    unopened(&opening);
+}
+
+/// Holds `span`, which never opened, to a member of `RECORD` with no figure of a span.
+fn unopened(span: &Filled) {
+    let stated = span.json("io2", None, None);
+    let told = [&stated["flight"], &stated["reported"]["opening"]];
+    assert_eq!(json!(told), json!([null, null]), "{span:?}");
+    let log = [&stated["log"]["moved"], &stated["log"]["opened_us"]];
+    assert_eq!(json!(log), json!([null, null]), "{span:?}");
+    assert_eq!(stated["completed"], 0);
+}
+
+/// A span opens over no log but the one of its own tenure that stands open at that instant, though two captures follow one
+/// another. The case puts one that never opened in the storage's place from the second capture on. The duties can read
+/// their open as done over such a log, where the store refused its reservation.
+///
+/// The span then waits on, sends no request and ends as a cut that states no figure of a span. So does one that the hit
+/// span hands over to and no further turn reaches.
+#[test]
+fn a_span_opens_over_no_log_but_the_open_one_of_its_tenure() {
+    let (sized, rows) = (mixed(80), gets(0..20, 5_000, 4));
+    let play = Play {
+        sized: &sized,
+        loads: 0,
+        population: 0,
+        rows: &rows,
+        slots: 1_024,
+        pace_ns: None,
+        samples: 1 << 20,
+    };
+    let places: [&dyn Fn(&mut SuffixLog); 1] = [&|log| *log = SuffixLog::default()];
+    for (nth, place) in places.into_iter().enumerate() {
+        let mut turns = 0;
+        let span = played(&play, &mut |(turn, _), _, span| {
+            if turns > 0 || turn.checkpoint().is_some_and(|named| named.capture >= 2) {
+                turns += 1;
+                let placed = match turns {
+                    1 => turn.storage.with_suffix(place).is_ok(),
+                    _ => true,
+                };
+                turns = if placed { turns } else { 0 };
+                return placed && span() || turns > 200;
+            }
+            span()
+        })
+        .span;
+        let cut = span.span.cut.as_ref().map(|cut| cut.what.as_str());
+        let waits = Some("the tenure ended while the fill span Waits");
+        assert_eq!((cut, span.withheld()), (waits, Some("cut")), "log {nth}");
+        unopened(&span);
+    }
+    let header = Header {
+        kind: "io2".to_owned(),
+        seed: SEED,
+        workload_sha256: "0".repeat(64),
+    };
+    let filling = Filling {
+        rows: &rows,
+        population: 0,
+        objects: Objects {
+            seed: SEED,
+            classes: &sized.0.classes,
+        },
+        flights: 8,
+    };
+    let mut stopped = FillSpan::new(filling, (&header, "a-run", 1 << 20)).unwrap();
+    stopped.behind(handed(), spanned().load);
+    unopened(&stopped.left().span);
+}
+
 /// Where the case that holds a start back stands: no capture is held yet, the store holds the Publish of one that no view
 /// has named, a view has named it, a further view has shown no start at this instant, or the case closed its span there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -458,72 +573,4 @@ fn held_back(play: &Play<'_>) -> Option<Flight> {
     writes.1.store(true, Ordering::Release);
     clients.unwrap().2.join().unwrap();
     flight
-}
-
-/// A sample that finds the capture mutex held at its turn and at 1,024 later ones is left unread, and the span is held back
-/// by the gate: at the opening the span sends no request, and at the close its fills stand acknowledged.
-///
-/// A span opens over no log that has the session 0, though two captures follow one another. The duties can read their open
-/// as done over such a log, where the store refused its reservation. Here the case puts an unopened log in its place.
-#[test]
-fn a_sample_held_to_its_bound_and_an_unopened_log_each_hold_the_span_back() {
-    let (sized, rows) = (mixed(80), gets(0..20, 5_000, 4));
-    let play = Play {
-        sized: &sized,
-        loads: 0,
-        population: 0,
-        rows: &rows,
-        slots: 1_024,
-        pace_ns: None,
-        samples: 1 << 20,
-    };
-    let held = |ahead: bool| {
-        let mut plays = ahead;
-        played(&play, &mut |(turn, _), _, span| {
-            plays |= turn.client.borrow().in_flight() > 0;
-            match plays {
-                // A step of the log can hold the mutex at this instant. The span then takes no call in it.
-                true => turn.storage.with_suffix(|_| span()).unwrap_or(false),
-                false => span(),
-            }
-        })
-        .span
-    };
-    let unread = Some(Err(CaptureError::Unavailable));
-    let (opening, closing) = (held(true), held(false));
-    assert_eq!(
-        (opening.opening.ended, opening.opening.held),
-        (unread, 1_025)
-    );
-    assert_eq!(
-        (opening.span.counts.completed, opening.opened_us),
-        (0, None)
-    );
-    assert_eq!(
-        (closing.closing.ended, closing.closing.held),
-        (unread, 1_025)
-    );
-    assert_eq!(closing.span.counts.completed, 40);
-    for span in [opening, closing] {
-        assert_eq!(span.span.cut, None);
-        let stated = span.json("io2", None, None);
-        let told = [&stated["withheld"], &stated["why"], &stated["log"]["gate"]];
-        assert_eq!(json!(told), json!(["log", "unread", "unread"]), "{span:?}");
-    }
-    let mut turns = 0;
-    let unopened = played(&play, &mut |(turn, _), _, span| {
-        if turns > 0 || turn.checkpoint().is_some_and(|named| named.capture >= 2) {
-            turns += 1;
-            let placed = turn.storage.with_suffix(|log| *log = SuffixLog::default());
-            return placed.is_ok() && span() || turns > 200;
-        }
-        span()
-    })
-    .span;
-    assert_eq!(
-        (unopened.opened_us, unopened.withheld()),
-        (None, Some("cut"))
-    );
-    let waits = "the tenure ended while the fill span Waits";
-    assert_eq!(unopened.span.cut.unwrap().what, waits);
 }

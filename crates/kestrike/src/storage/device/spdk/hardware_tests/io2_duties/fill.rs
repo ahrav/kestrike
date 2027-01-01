@@ -15,6 +15,10 @@
 //!   the end of its last request. So neither lies inside a request's time.
 //! - OWN-FILE: the span has a samples file of its own, in the form of the hit span's. It holds the misses beside the fills,
 //!   since the judge's reader takes no fill of a get that the file does not hold.
+//! - OWN-FIGURES: a figure that the span states was read between the two events that its name promises, both of them the
+//!   span's own. So a span that never opened states no flight, no report ahead of its opening and no movement of the log.
+//!   Three things are carried over from ahead of the span and named so: the load, the duties' counts of the whole tenure,
+//!   and the capture that the report named last.
 
 use serde_json::{Value, json};
 
@@ -184,11 +188,8 @@ impl<'r> FillSpan<'r> {
             Stage::Plays if ended => self.closing.turn(Sample::read(turn.storage)),
             _ => false,
         };
-        // A span that opens in this call begins at the clock's next reading, and the report is read ahead of it. One that
-        // never opens for want of a sample has it read all the same.
-        if self.stage == Stage::Waits && sampled {
-            self.reported[0] = (turn.reported)();
-        }
+        // A span that opens in this call begins at the clock's next reading, and the report is read ahead of it.
+        let reported = (self.stage == Stage::Waits && sampled).then(|| (turn.reported)());
         let at_us = clock().ok_or_else(|| Cut::new("clock"))?;
         self.passes.turn(at_us, turn);
         self.passes.awaited(turn.storage);
@@ -197,6 +198,7 @@ impl<'r> FillSpan<'r> {
                 None => Stage::Over,
                 Some(sample) if sample.recorded.session != 0 && self.passes.follows() => {
                     self.opened(turn.session)?;
+                    self.reported[0] = reported.into();
                     Stage::Plays
                 }
                 Some(_) => {
@@ -234,7 +236,8 @@ impl<'r> FillSpan<'r> {
         Ok(())
     }
 
-    /// What the span leaves, over or not. A cut leaves its phase open behind the rows that the span took ahead of it.
+    /// What the span leaves, over or not. A cut leaves its phase open behind the rows that the span took ahead of it. The
+    /// reads of the passes still hold the span that handed them over where this one never opened, so its share is none.
     pub(super) fn left(mut self) -> FillLeft {
         let cut = match self.stage {
             Stage::Over => self.cut,
@@ -251,7 +254,10 @@ impl<'r> FillSpan<'r> {
             span: Filled {
                 span: Spanned {
                     row: FILL,
-                    flight: self.passes.flight(),
+                    flight: match self.opened_us {
+                        Some(_) => self.passes.flight(),
+                        None => Err("the fill span did not open".to_owned()),
+                    },
                     counts: self.counts,
                     cut,
                     reported: self.reported,
@@ -307,19 +313,22 @@ pub(super) fn working() -> Value {
 }
 
 impl Filled {
-    /// The differences of the span's log, or the gate's word.
+    /// The differences of the span's log, or the gate's word. A span that never opened holds no log to its gate.
     fn worked(&self) -> Result<Moved, &'static str> {
-        gate(self.session, (self.opening.sample(), self.closing.sample()))
+        let moved = gate(self.session, (self.opening.sample(), self.closing.sample()))?;
+        self.opened_us.map(|_| moved).ok_or("unopened")
     }
 
     /// The word of why the span prints no line whatever the judge says: a word of [`Spanned::withheld`], or one of the fill
-    /// row's own. They are `log`, the gate; `loaded`, a loaded key that missed; and `adopted`, fewer than [`ADOPTED`]
-    /// Publishes inside the span. The gate stands ahead of the reads of the passes, since a sample that no turn read opens
-    /// no span that they could bound.
+    /// row's own. They are `log`, the gate or a span that never opened; `loaded`, a loaded key that missed; and `adopted`,
+    /// fewer than [`ADOPTED`] Publishes inside the span. The gate stands ahead of the reads of the passes, since a sample
+    /// that no turn read opens no span that they could bound.
     pub(super) fn withheld(&self) -> Option<&'static str> {
         let adopted = self.span.flight.as_ref().map(|flight| flight.adopted);
         match self.span.withheld() {
-            word @ Some("cut" | "load" | "requests") => word,
+            word @ Some("cut" | "load") => word,
+            _ if self.opened_us.is_none() => Some("log"),
+            word @ Some("requests") => word,
             _ if self.worked().is_err() => Some("log"),
             Some(word) => Some(word),
             None if self.loaded > 0 => Some("loaded"),
@@ -370,11 +379,13 @@ impl Filled {
                 _ => {}
             }
         }
+        let between = self.opening.sample().zip(self.closing.sample());
+        let between = between.filter(|_| self.opened_us.is_some());
         let sample = |sampling: &Sampling| sampling.sample().as_ref().map(stated);
         span["loaded_missed"] = self.loaded.into();
         span["log"] = json!({
             "gate": worked.err().unwrap_or("passed"),
-            "moved": self.opening.sample().zip(self.closing.sample()).map(|(opening, closing)| moved(&closing.since(&opening))),
+            "moved": between.map(|(opening, closing)| moved(&closing.since(&opening))),
             "opening": sample(&self.opening),
             "closing": sample(&self.closing),
             "opening_held": self.opening.held,
