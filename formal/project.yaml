@@ -24,6 +24,7 @@ trusted_base:
   - the module suffixCase, which the quint lane generates to bind BOUND at 18 for the second text
   - the modules Apalache.tla and Variants.tla of Apalache 0.62.1 as TLC reads them, trusted and unproved
   - the TLC jar of the version 2026.12.27.014309, trusted and unproved, with the sha256 660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8 as verification/tlc/expected.json pins it, a version that the formal binary was not built against
+  - the Java runtime that TLC printed as Eclipse Adoptium 21.0.12.1 64bit, the Linux system and the one aarch64 host on which TLC ran both checks, trusted and unproved; the records of both checks hold none of the three, and no sum of the runtime was recorded with the checks
 tools:
   - quint 0.33.0
   - kani 0.68.0
