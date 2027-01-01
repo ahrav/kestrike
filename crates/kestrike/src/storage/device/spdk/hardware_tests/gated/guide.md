@@ -4256,8 +4256,9 @@ its checks and holds an invalid record, a slot and a journal that the load's gua
 the cache's conversion refuses, which has a deadline and no incarnation or a malformed deadline. The step gives the
 load the whole payload and the format's bound on extents: it does not hold the history to the owner's own reserve
 or to the extents of its largest object, which the volume's own module alone can compute. A history past one of the
-two can cost a refused start and the cycle's verdict, and no wrong recovery passes by it. A recovery that ignores
-the step's damage and refuses that one would pass. The unflushed tail of a suffix is no damage, also where blocks
+two can cost a refused start and the cycle's verdict, and no wrong recovery passes by it. Damage that stands ahead of
+the step is refused for another reason: behind a journal word, a recovery that ignores the step's damage and refuses
+the earlier one could pass. The unflushed tail of a suffix is no damage, also where blocks
 of the hole's own command landed behind it: a load takes nothing of them, so a record there refills no key of a
 damaged unit, and it stands in `takes` of a damaged block. `journal-certified` also refuses a newest suffix with
 a removal whose fill no block read names, since that block could be the lowest with a record of the pattern, and
@@ -4288,9 +4289,12 @@ is no text or longer than one holds no mark.
 The two marks show that the ledger and the store are new. They do not show that the wipe ran to its end: where it was
 cut behind both and ahead of its last sync, a seed and a fill of the same run and cycle give a cycle that the step
 takes. That cycle's history is new, and the step damages it once. No run of the cell that could count holds such a
-history. Each command of a cycle has to end with 0 ahead of the next one. A command that ends above 0 or is cut ends the
-whole run with no result, and the next run takes a new name and wipes anew. The read of a damage run asks that the
-phase log shows the cycle's own wipe, ended with 0 ahead of its seed.
+history: the phase log of a damage run has to show the cycle's own wipe, ended with 0 ahead of its seed. Each later
+command of the cycle has to end with the outcome that "A cycle of each word" below names for it, and with 0 where that
+recipe names none. Behind a journal word the first `start` behind the step ends with 1, behind the `OPEN` line of its
+refused open. Where that start released nothing, the `stop` that the recipe then asks for ends with 1 as well. A command
+that ends otherwise with no such refusal as its ground, or that is cut, ends the whole run with no result, and the next
+run takes a new name and wipes anew.
 
 A file system that states no birth of a file is refused under every word, `none` among them. Where one gives a new
 entry the inode and the birth of a removed one, the step refuses a good cycle.
@@ -4445,9 +4449,10 @@ starts it judges:
 Wrong bytes fail the cycle also where a judged start holds no entry, and so does a failure of the standing check,
 but for `check:open`, which is a verdict on the last start's open: it takes a status of each judged start that
 holds the start's own entry or is bare, and beside any other one the cycle gets no verdict. The owner publishes a
-status each second, so start the check once `cell-status.<ordinal>` of the last start reads `"entry":true`. The
-check exits 1 where the standing check does and where the report or a line cannot be written. A cycle that
-`gated::commands::check` or `gated::crash::check` judged is no result of this exercise.
+status each second, so start the check once `cell-status.<ordinal>` of the last start reads `"entry":true`. A last
+start that was refused can leave the bare status, which reads `"ended":true`, gains no entry and is enough for
+`check:open`: start the check behind that one too. The check exits 1 where the standing check does and where the report
+or a line cannot be written. A cycle that `gated::commands::check` or `gated::crash::check` judged is no result of this exercise.
 
 ### A cycle of each word
 
