@@ -11811,6 +11811,76 @@ fn another_writer_s_file_at_the_ready_record_s_name_stays_behind_a_failed_announ
     assert_eq!(std::fs::read_to_string(&name).unwrap(), confirmed);
     let stands = std::fs::metadata(&name).unwrap().ino();
     assert_eq!(Some(stands), planted.get(), "the other writer's file");
+    assert_eq!(ready_digest(dir, 1, base), Ok(Some(loaded_digest())));
+    let mut units = Fake {
+        live: Vec::new(),
+        stopped: Vec::new(),
+        lingering: 0,
+    };
+    let waited = super::units::awaited(
+        (dir, base, 1),
+        &loaded_digest(),
+        &mut units,
+        (&mut counting(), 9),
+    );
+    let (opening, _) = waited.unwrap().expect("start takes the line that stands");
+    assert_eq!(opening.open, Opened::Warm);
+}
+
+/// A ready publication removes the file of its own write alone. Where a second call of the process for the same ordinal
+/// fails ahead of its rename, it installed nothing, and the line that the first call confirmed stays as the same file.
+/// Where it fails behind its rename, its own file goes.
+#[test]
+fn a_ready_publication_that_installed_nothing_leaves_the_line_that_an_earlier_call_confirmed() {
+    use super::binding::{RecordStep, Scripted};
+    use super::measure_steps_tests::identity_of;
+    let cell = Cell::new(Opened::Warm).unannounced();
+    let (base, dir) = (&cell.exercise.base, cell.dir());
+    let (name, later) = (dir.join("cell-ready.1"), "0".repeat(64));
+    let confirm = |digest: &str| {
+        let mut notes = Vec::new();
+        let (mut publish, mut admitted) = (put, || true);
+        let by = (
+            &mut publish as super::commands::Publish<'_>,
+            &mut admitted as super::commands::Admission<'_>,
+        );
+        let made = super::commands::ready_confirmed(dir, (base, 1, digest), by, &mut notes);
+        (made, notes)
+    };
+    assert_eq!(confirm(&loaded_digest()), (true, Vec::new()));
+    let stood = identity_of(&name);
+    let (eio, quiet) = (Scripted::Errno(libc::EIO), || Box::new(|_| {}));
+    let kind = std::io::Error::from_raw_os_error(libc::EIO).kind();
+    let failed = format!("the ready record: {kind:?}");
+    let ahead = vec![(RecordStep::FileSync, eio)];
+    let (refused, reached) = super::owner_tests::scripted(ahead, quiet(), || confirm(&later));
+    let renamed = reached.iter().any(|(at, _)| *at == RecordStep::Rename);
+    assert!(!renamed, "premise: nothing is installed: {reached:?}");
+    let stays = "cell-ready.1 holds another writer's entry, which stays".to_owned();
+    assert_eq!(refused, (false, vec![failed.clone(), stays]));
+    assert_eq!(identity_of(&name), stood, "the file of the earlier call");
+    assert_eq!(ready_digest(dir, 1, base), Ok(Some(loaded_digest())));
+    let behind = vec![(RecordStep::DirectorySync, eio)];
+    let (refused, _) = super::owner_tests::scripted(behind, quiet(), || confirm(&later));
+    assert_eq!(refused, (false, vec![failed]));
+    assert!(!name.exists(), "the later call's own file is removed");
+}
+
+/// A record's publication keeps no file open behind its call: not the open record's, the ready record's or the end
+/// record's. A process that runs start behind start would else hold one more file with each.
+#[test]
+fn a_published_record_leaves_no_file_of_its_own_open_in_the_process() {
+    let cell = Cell::new(Opened::Warm).unannounced();
+    let (base, dir) = (&cell.exercise.base, cell.dir());
+    assert!(announced(base, 1, &opened(Opened::Warm), &loaded_digest()).is_ok());
+    assert_eq!(end_published(base, 1, Ended::Clean), 0);
+    let names = ["open", "ready", "end"].map(|kind| dir.join(record_name(kind, 1)));
+    let held: Vec<_> = (std::fs::read_dir("/proc/self/fd").unwrap())
+        .filter_map(|entry| std::fs::read_link(entry.unwrap().path()).ok())
+        .filter(|open| names.contains(open))
+        .collect();
+    assert!(names.iter().all(|name| name.exists()), "premise: {names:?}");
+    assert!(held.is_empty(), "{held:?}");
 }
 
 /// While the unit is live, `start` waits until its deadline at the pending record's directory sync and at the

@@ -305,27 +305,52 @@ pub(crate) fn first_published(
     }
 }
 
-/// `kept_open` returns the result of a write of `dir/name` that handed back `file`, and keeps that file open in this
-/// process until [`let_go`], so [`remove_own`] removes it from the name and no other entry, behind a write that failed
-/// and behind a publisher that did not return. A write that handed no file back installed none, and the file of an
-/// earlier write under the name stays held.
-pub(crate) fn kept_open(
-    dir: &Path,
-    name: &str,
-    (file, written): (Option<fs::File>, io::Result<()>),
-) -> io::Result<()> {
-    if let Some(file) = file
-        && let Ok(key) = key(dir, name)
-    {
-        hold(key, file);
-    }
-    written
+thread_local! {
+    /// The attempts that stand open on this thread, the innermost last, each with the file that its write installed.
+    static ATTEMPTS: std::cell::RefCell<Vec<Option<fs::File>>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// `let_go` closes the file that this process holds under `dir/name`, if any: a record that stands confirmed is removed
-/// by no later call.
-pub(crate) fn let_go(dir: &Path, name: &str) {
-    drop(key(dir, name).ok().and_then(|key| released(&key)));
+/// `Attempt` is one call's try to publish a record, from [`begin`](Self::begin) to its drop on the same thread. A write
+/// that reports through [`reported`] meanwhile leaves the file that it installed with the innermost attempt, also where
+/// the publisher around it then fails or does not return. So a cleanup acts on the file of its own call, and the file
+/// is closed with that call.
+#[must_use = "the attempt ends where this value drops"]
+pub(crate) struct Attempt(std::marker::PhantomData<*const ()>);
+
+impl Attempt {
+    pub(crate) fn begin() -> Self {
+        ATTEMPTS.with_borrow_mut(|open| open.push(None));
+        Self(std::marker::PhantomData)
+    }
+
+    /// `withdrawn` removes `dir/name` where it is the file that this attempt's write installed, as [`unlinked`] does. An
+    /// attempt whose write installed nothing removes nothing. Another entry stays at the name, with the error that
+    /// [`replaced`] reads true for.
+    pub(crate) fn withdrawn(&self, dir: &Path, name: &str) -> io::Result<()> {
+        match ATTEMPTS.with_borrow_mut(|open| open.last_mut().and_then(Option::take)) {
+            Some(file) => unlinked(dir, name, &file).map(drop),
+            None => vacant(dir, name),
+        }
+    }
+}
+
+impl Drop for Attempt {
+    fn drop(&mut self) {
+        ATTEMPTS.with_borrow_mut(|open| drop(open.pop()));
+    }
+}
+
+/// `reported` returns the result of a write and leaves the file that it installed with the innermost [`Attempt`] of this
+/// thread. With none open it closes that file.
+pub(crate) fn reported((file, written): (Option<fs::File>, io::Result<()>)) -> io::Result<()> {
+    if file.is_some() {
+        ATTEMPTS.with_borrow_mut(|open| {
+            if let Some(innermost) = open.last_mut() {
+                *innermost = file;
+            }
+        });
+    }
+    written
 }
 
 /// `lodged_held` installs as [`lodged`] does and, where it links its file to `dir/name`, keeps the file open in
@@ -405,6 +430,14 @@ fn entry(path: &Path) -> io::Result<Option<fs::Metadata>> {
     }
 }
 
+/// `vacant` returns the error that [`replaced`] reads true for where an entry stands at `dir/name`.
+fn vacant(dir: &Path, name: &str) -> io::Result<()> {
+    match entry(&dir.join(name))? {
+        None => Ok(()),
+        Some(_) => Err(another(dir, name)),
+    }
+}
+
 /// `own` returns true where `dir/name` is the file that [`lodged_held`] installed there in this process. A writer
 /// that puts its own file at `dir/name` gives that name another inode, so `own` reads false.
 pub(crate) fn own(dir: &Path, name: &str) -> io::Result<bool> {
@@ -426,10 +459,7 @@ pub(crate) fn own(dir: &Path, name: &str) -> io::Result<bool> {
 pub(crate) fn remove_own(dir: &Path, name: &str) -> io::Result<()> {
     let key = key(dir, name)?;
     let Some(file) = released(&key) else {
-        return match entry(&dir.join(name))? {
-            None => Ok(()),
-            Some(_) => Err(another(dir, name)),
-        };
+        return vacant(dir, name);
     };
     match unlinked(dir, name, &file) {
         Ok(_) => Ok(()),
@@ -457,7 +487,7 @@ pub(crate) fn remove_own(dir: &Path, name: &str) -> io::Result<()> {
 /// After the comparison at the process's name matches, the removal looks up that name again to unlink it. It
 /// unlinks whichever entry occupies the name at that second lookup and returns `true`.
 pub(crate) fn unlinked(dir: &Path, name: &str, file: &fs::File) -> io::Result<bool> {
-    unlinked_by(dir, name, file, &|_| Ok(true), Files::discard)
+    unlinked_by_way(dir, (name, aside_name(name)), file)
 }
 
 /// `unlinked_unsynced` removes the entry at `dir/name` by the checks and renames of [`unlinked`]. It returns
@@ -466,9 +496,20 @@ pub(crate) fn unlinked(dir: &Path, name: &str, file: &fs::File) -> io::Result<bo
 /// [`replaced`] returns `true` for the resulting error. If the sync fails, [`restored_unsynced`] returns `true` for it.
 /// If the rename of a different file back to `dir/name` fails, [`unreturned`] returns `true` for the error.
 pub(crate) fn unlinked_unsynced(dir: &Path, name: &str, file: &fs::File) -> io::Result<bool> {
-    unlinked_by(dir, name, file, &|_| Ok(true), |taken| {
+    let names = (name, aside_name(name));
+    unlinked_by(dir, names, file, &|_| Ok(true), |taken| {
         fs::remove_file(taken)
     })
+}
+
+/// `unlinked_by_way` is [`unlinked`] with `way` in the place of [`aside_name`], for a name so long that the suffix of
+/// that one could pass the file system's limit.
+pub(crate) fn unlinked_by_way(
+    dir: &Path,
+    (name, way): (&str, String),
+    file: &fs::File,
+) -> io::Result<bool> {
+    unlinked_by(dir, (name, way), file, &|_| Ok(true), Files::discard)
 }
 
 /// `aside_name` is the name of this process that a removal takes the entry `name` aside to,
@@ -480,16 +521,18 @@ pub(crate) fn aside_name(name: &str) -> String {
     format!("{name}.{}.aside", std::process::id())
 }
 
-/// The refusal of a start beside an entry at the name aside `name`. That entry can be the only link of a file that an
-/// earlier process of this number took there and did not return, its own or another writer's, and a process that
-/// starts holds no file to tell the two apart.
+/// The refusal of a start beside an entry at the name aside `name`. A removal of this process number uses that name, so
+/// the entry can be the only link of a file, an earlier process's own or another writer's, and a process that starts
+/// holds no file to tell the two apart.
 pub(crate) fn left_aside(name: &str) -> String {
-    format!("{name}: an entry stands there that a removal took aside and did not return")
+    format!(
+        "{name}: an entry stands at this name, which a removal of this process would use; it is left as it is"
+    )
 }
 
 fn unlinked_by(
     dir: &Path,
-    name: &str,
+    (name, way): (&str, String),
     file: &fs::File,
     decides: &dyn Fn(&fs::File) -> io::Result<bool>,
     discard: impl FnOnce(&Path) -> io::Result<()>,
@@ -504,7 +547,7 @@ fn unlinked_by(
     if let Some(between) = TAKING.take() {
         between();
     }
-    let taken = dir.join(aside_name(name));
+    let taken = dir.join(way);
     match aside(&target, &taken) {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -585,7 +628,7 @@ pub(crate) fn remove_read(
         return Ok(false);
     }
     let again = |file: &fs::File| head(file, limit).map(|bytes| accepts(&bytes));
-    match unlinked_by(dir, name, &file, &again, Files::discard) {
+    match unlinked_by(dir, (name, aside_name(name)), &file, &again, Files::discard) {
         Err(error) if replaced(&error) => Ok(false),
         removed => removed,
     }

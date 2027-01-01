@@ -342,15 +342,16 @@ fn a_retirement_that_fails_behind_its_unlink_leaves_no_record() {
     assert_eq!(judged(dir), Err(cut.clone()), "the checker reads no record");
 }
 
-/// A retirement refuses beside an entry at the record's name aside of its own process, whatever its kind, and names it: an earlier batch of this process number that stopped inside a rollback can have left another writer's only link there. The entry and the earlier record stay as the files they were. Once the entry has left, the retirement removes the record.
+/// A retirement refuses beside an entry at the record's name aside of its own process, whatever its kind, and names it: a removal that did not return can have left another writer's only link there. The entry and the earlier record stay as the files they were, and the checker still reads that record. Once the entry has left, the retirement removes the record, and the rollback of a publication that fails behind its rename passes.
 #[test]
 fn a_retirement_refuses_beside_an_entry_at_the_name_aside_and_removes_nothing() {
     let scratch = Scratch::new();
     let (dir, name) = (scratch.path(), record::name(RUN, 4));
-    let aside = state::aside_name(&name);
-    assert_eq!(published(dir, &name, &line_of(dir)), Ok(()));
-    let refused =
-        format!("{aside}: an entry stands there that a removal took aside and did not return");
+    let (aside, line) = (state::aside_name(&name), line_of(dir));
+    assert_eq!(published(dir, &name, &line), Ok(()));
+    let refused = format!(
+        "{aside}: an entry stands at this name, which a removal of this process would use; it is left as it is"
+    );
     let recorded = inode(&dir.join(&name));
     for directory in [true, false] {
         match directory {
@@ -361,6 +362,7 @@ fn a_retirement_refuses_beside_an_entry_at_the_name_aside_and_removes_nothing() 
         assert_eq!(retired(dir, &name), Err(refused.clone()), "{directory}");
         assert_eq!(inode(&dir.join(&aside)), stood, "{directory}: it stays");
         assert_eq!(inode(&dir.join(&name)), recorded, "{directory}: the record");
+        assert_eq!(judged(dir), Ok(true), "{directory}: the record reads ok");
         match directory {
             true => std::fs::remove_dir(dir.join(&aside)).unwrap(),
             false => std::fs::remove_file(dir.join(&aside)).unwrap(),
@@ -368,6 +370,14 @@ fn a_retirement_refuses_beside_an_entry_at_the_name_aside_and_removes_nothing() 
     }
     assert_eq!(retired(dir, &name), Ok(()));
     assert_eq!(judged(dir), Err(cut_of(&name)), "no record stands");
+    let unsynced = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    let publish = || published(dir, &name, &line);
+    let (failed, reached) = scripted(unsynced, Box::new(|_| {}), publish);
+    assert!(reached.contains(&RecordStep::Rename), "{reached:?}");
+    let kind = std::io::Error::from_raw_os_error(libc::EIO).kind();
+    assert_eq!(failed, Err(format!("{kind:?}")), "no failed rollback");
+    assert_eq!(judged(dir), Err(cut_of(&name)), "no record stands");
+    assert!(!dir.join(&aside).exists(), "the name aside");
 }
 
 /// A publication whose unlock of the written file fails behind its rename leaves no record: the rollback removes the file that the rename installed, and the checker finds none. The line is a whole record, which would read ok.

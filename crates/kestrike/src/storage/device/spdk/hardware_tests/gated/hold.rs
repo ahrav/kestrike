@@ -72,7 +72,7 @@
 //!   does not return, the entry is not proven gone, and where the cut failed as well the whole record may
 //!   stand at its name, beside the mark, as it does where the owner ends between the rename and the
 //!   publish's return: the command says, past a deferral of its lines, that
-//!   `cell-trip` must be removed ahead of the next start ([`STRANDED`]), and its tenure ends as a failure by
+//!   the name `cell-trip` must be vacant ahead of the next start ([`STRANDED`]), and its tenure ends as a failure by
 //!   the record's latch. A read at the hold that the driver refuses or fails, an earlier
 //!   write over the held range that a driver still holds,
 //!   a driver lost by the completion of that read or of the held write, a held write the
@@ -483,6 +483,8 @@ thread_local! {
     /// The header's own `sync_all` and the directory's sync do not pass it. The planted closure must not
     /// itself reach [`Filed::sync`]: the hook is borrowed while it runs.
     pub(crate) static SYNCING: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+    /// What a case runs once behind a trip record's publish that returned, ahead of every later step.
+    pub(super) static PUBLISHED: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
 }
 
 impl Journal for Filed {
@@ -1257,7 +1259,7 @@ fn unmarked(dir: &Path) -> bool {
 /// `withdrawn` takes the trip record that this hold published out of `dir`, where it can, behind a
 /// publish that returned and a mark whose removal did not return and that still stands at its name
 /// ([`unmarked`]), and then says at once, past a deferral of the owner's lines, what each step gave and
-/// that both entries must be removed ahead of the next start. The owner does not park there, and the
+/// that the next start needs both names vacant. The owner does not park there, and the
 /// entry at the mark's name holds the record out of every reader whatever these steps give
 /// ([`Trip::confirmed`]). The steps run ahead of the line, so an owner whose error stream is not
 /// drained has withdrawn before it waits on that stream.
@@ -1295,7 +1297,8 @@ fn withdrawn(dir: &Path, file: &File) {
         "cell: {TRIP} is published and an entry stands at the name of {PENDING} behind a removal \
          that did not return; the owner does not park and withdraws the trip record: the cut of the \
          file its publish installed gave {cut:?} and the removal of its name {removed:?}{stays}. \
-         Remove {TRIP} and {PENDING} from the state directory ahead of the next start"
+         The next start needs both names vacant: an entry there that this tenure did not write is \
+         another writer's, and is kept under a name of its own"
     ));
 }
 
@@ -1320,7 +1323,7 @@ fn withdrawn(dir: &Path, file: &File) {
 /// the synced hold's line and with no park behind it. The mark of the pending publish stands beside
 /// each of them, which the caller takes away only behind a publish that returned, so no start, reading
 /// or check takes such a record as the tenure's hold ([`Trip::confirmed`]). The caller says as well,
-/// for each of them, that `cell-trip` must be removed ahead of the next start ([`STRANDED`]).
+/// for each of them, that the name `cell-trip` must be vacant ahead of the next start ([`STRANDED`]).
 pub(crate) fn unpublished(dir: &Path, error: &io::Error) -> bool {
     let kind = error.kind();
     let foreign = state::replaced(error) || state::foreign_staging(error);
@@ -1346,8 +1349,9 @@ pub(crate) fn unpublished(dir: &Path, error: &io::Error) -> bool {
 pub(crate) const STRANDED: &str = "an entry stands or may stand at the name of cell-trip with no park \
                                    behind it, beside cell-trip-pending, which marks its publish as not \
                                    confirmed, so the next start, the reading and the check refuse a \
-                                   trip record there: remove cell-trip from the state directory ahead \
-                                   of the next start";
+                                   trip record there: the next start needs that name vacant, and an \
+                                   entry there that this tenure did not write is another writer's, \
+                                   and is kept under a name of its own";
 
 /// `cut` empties the entry at `name` in `dir` to no byte, in place, and syncs it: it opens the entry
 /// through its name, creating nothing and following no link, looks at what it opened, cuts the file to
@@ -2185,7 +2189,7 @@ impl<D: Disk> HoldAt<D> {
     /// latched record and no park: the tenure ends as one whose record lacks a line. The cell's publish
     /// renames ahead of its directory sync, so behind a failure the trip record may stand at its name,
     /// whole, with no park behind it: the wrapper then leaves none where it can ([`unpublished`]), and
-    /// where the entry is not proven gone it says that the record must be removed ahead of the next
+    /// where the entry is not proven gone it says that the name must be vacant ahead of the next
     /// start ([`STRANDED`]). It says so at once, past a deferral of the owner's lines: the cell's owner
     /// queues its lines until its tenure returns, and an owner that is ended inside its tenure prints no
     /// queued line.
@@ -2212,6 +2216,10 @@ impl<D: Disk> HoldAt<D> {
                     said::written(&format_args!("cell: {TRIP} did not publish: {STRANDED}"));
                 }
                 return;
+            }
+            #[cfg(test)]
+            if let Some(act) = PUBLISHED.take() {
+                act();
             }
             if !unmarked(&hold.dir) {
                 // The withdrawal of this record acts on the file this publish wrote, and on no other.

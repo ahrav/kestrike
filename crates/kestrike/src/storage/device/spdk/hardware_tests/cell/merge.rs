@@ -73,11 +73,11 @@ Optional:
 The merge first removes every cell-record and cell-samples that stands in the run's directory, with the
 staging file an interrupted merge left beside each, behind a check
 that both are regular files or absent. An entry at either name with .PID.aside behind it, PID being the
-merge's process number, refuses the merge with exit 2 ahead of that removal and is named: an earlier merge of this
-number that was killed inside a removal can have left it, and it can be another writer's only file. The process that
-left it has ended, since this merge has its number, and fuser on the file says whether another one holds it open.
-Look at what it holds: a
-record or a samples file of an earlier merge can be removed, and any other file goes back to its writer. Then run
+merge's process number, refuses the merge with exit 2 ahead of that removal and is named. The merge holds the run's
+owner lock by then. An earlier merge of this number can have left the entry, by an end inside a removal or by a
+removal that failed, and it can be another writer's only file. Leave it where it is until you know who wrote it and
+that nobody uses it: neither what it holds nor that no process has it open shows that. Where it has to go out of the
+way, move it to a name of its own while no writer of the directory runs. Then run
 the merge again. The two files are published one behind the other: a merge that ends
 between them leaves a cell-samples with no cell-record, which the next merge removes. A cell-record that stands
 in the run's directory is a merge's where it is one line of the form the merge writes, a JSON object of the
@@ -272,13 +272,14 @@ with exit 1, or removes it, before it removes the samples
 file. It removes the samples file only where no record can name it: behind the record of exit 1, written and
 synced, or behind the removal of its own record, synced as well. Behind another file at the record's name, which can
 be a copy of that record, and behind a write and a removal of the record that both failed, a failed sync among the
-causes, the samples file stays, and standard error says so. The record written again holds the refusal the first one
+causes, the removal of the samples file is skipped, and standard error says so. The record written again holds the
+refusal the first one
 held, then the failure, or the limit in the
 place of both where its causes are left out; a removal that
 fails is named on standard error and, where RECORD is printed and states its causes, in the printed refusal,
 and its file may stand. A removal renames the entry to its name with .PID.aside behind it, PID being the merge's
 process number, and unlinks it there: where that unlink fails, or the merge is killed ahead of it, the file
-stands at that name, which refuses a later merge of the same process number until a person removes it.
+stands at that name, which refuses a later merge of the same process number until it has gone from there.
 The merge removes a record and a samples file only as the files it wrote, by device and
 inode: an entry of another writer that it finds at either name stays there, whatever its bytes, and is named
 in the same two places, and a sync of the directory that fails beside it is named there as a failed removal.
@@ -315,7 +316,7 @@ the record was
 written again and the samples file's removal then fails, the merge writes the record once more with that
 refusal. Where the failed record can be neither written again nor removed, it stands as the failed write or
 the failed print left it, a record of exit 0 among the cases, or is absent, where no write of it landed or
-its removal failed behind the unlink; the samples file stays, and the
+its removal failed behind the unlink; the removal of the samples file is skipped, and the
 command ends with exit 1 and names the record's failed removal on standard error. Exit 2: this text, for a
 standard output that is not open for writing, which the merge checks ahead of its variables and every directory, a
 variable, the run's directory, a unit's directory whose device and inode are unread for another reason than a
@@ -2702,6 +2703,7 @@ pub(crate) fn unmarked(
     let Some(merged) = merged.filter(Merged::written) else {
         return Err(foreign());
     };
+    // Limit: a warning that never reached the record, and a file that arrives behind this look, are not seen here.
     if merged.leaves_another_s_samples() {
         match std::fs::symlink_metadata(state.join(SAMPLES)) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -2873,6 +2875,9 @@ fn cleared(state: &Path, remove: &mut Remove<'_>) -> Result<(), String> {
 /// the error that [`state::replaced`] reads true for. The error of the further sync follows it, or that of the sync
 /// behind the return of an entry that a removal took aside, in the further sync's place. A removal that fails
 /// otherwise ends the retirement, with its error alone.
+///
+/// Limit: a sync that passes does not certify what an earlier failed sync of `dir` covered, so a second retirement that
+/// finds the name vacant returns no error for a removal that a crash can still undo.
 pub(crate) fn retired(dir: &Path, name: &str, held: &[File]) -> Vec<io::Error> {
     if held.is_empty() {
         return match std::fs::symlink_metadata(dir.join(name)) {
@@ -2936,7 +2941,7 @@ struct Closing<'c, 'e> {
     foreign: bool,
     /// Set once a record that names the merge's samples file by its digest was handed to `publish`.
     named: bool,
-    /// Set where the last retraction left that samples file in place, since such a record may stand.
+    /// Set where the last retraction skipped the samples' removal, since such a record may stand.
     kept: bool,
 }
 
@@ -3056,7 +3061,8 @@ impl Closing<'_, '_> {
         let rewritten = rewrite.is_ok();
         // The samples go only where no record can name them: behind the record of exit 1, written and synced, or behind
         // the removal of the merge's own record. Another file at the record's name can be a copy of that record, and a
-        // write or a removal whose sync failed leaves either record behind a crash.
+        // write or a removal whose sync failed leaves either record behind a crash. Limit: a writer that puts such a copy
+        // at the record's name between that act and the samples' removal is not seen.
         let unnamed = rewritten || self.discard(RECORD);
         let left = unnamed && !self.discard(SAMPLES);
         self.kept = !unnamed && self.named;
@@ -3191,7 +3197,7 @@ pub(crate) fn command(
     notes.for_each(|note| told(note));
     if closing.kept {
         told(&format!(
-            "{SAMPLES}: the merge's file stays, since a {RECORD} that names it may stand"
+            "{SAMPLES}: its removal is skipped, since a {RECORD} that names it may stand"
         ));
     }
     i32::from(closing.written["exit"] != 0)

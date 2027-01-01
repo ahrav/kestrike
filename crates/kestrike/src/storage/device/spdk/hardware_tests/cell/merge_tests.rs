@@ -6151,9 +6151,9 @@ fn published_under_another(dir: &Path, name: &str, bytes: &[u8]) -> (Published, 
 }
 
 const KEPT: &str = "another writer's entry stays: Other";
-/// What the merge says of its samples file where it cannot show that no record names it.
+/// What the merge says where it does not remove its samples file, since it cannot show that no record names one.
 const SAMPLES_NAMED: &str =
-    "cell-samples: the merge's file stays, since a cell-record that names it may stand";
+    "cell-samples: its removal is skipped, since a cell-record that names it may stand";
 
 /// The merge removes no entry of another writer. The first write of the record fails at its directory sync while
 /// another writer's file takes the record's name: the merge writes no record again, that file keeps its inode
@@ -6542,9 +6542,9 @@ fn a_merge_names_a_look_that_failed_ahead_of_its_rewrite_beside_the_failed_print
     }
 }
 
-/// A merge refuses its start beside an entry at a name aside of its own process, with every file as it stands and the
-/// entry named, whatever its kind. An earlier merge of this process number that stopped inside a removal can have left
-/// another writer's only link there.
+/// A merge refuses its start beside an entry at a name aside of its own process, with every file as it stands, a
+/// staging file among them, and the entry named, whatever its kind. A removal that did not return can have left
+/// another writer's only link there. Once the entry has gone, the merge's own removal behind a failed print passes.
 #[test]
 fn a_merge_refuses_its_start_beside_an_entry_at_a_name_aside_and_removes_nothing() {
     for name in [RECORD, CELL_SAMPLES] {
@@ -6557,16 +6557,42 @@ fn a_merge_refuses_its_start_beside_an_entry_at_a_name_aside_and_removes_nothing
                 true => std::fs::create_dir(&aside).unwrap(),
                 false => std::fs::write(&aside, "another writer's file\n").unwrap(),
             }
-            let entries = [run.join(RECORD), run.join(CELL_SAMPLES), aside];
+            let staged = [RECORD, CELL_SAMPLES].map(|name| run.join(format!("{name}.tmp")));
+            for staging in &staged {
+                std::fs::write(staging, "an interrupted merge's\n").unwrap();
+            }
+            let [record, samples] = staged;
+            let entries = [
+                run.join(RECORD),
+                run.join(CELL_SAMPLES),
+                record,
+                samples,
+                aside.clone(),
+            ];
             let identities = || {
                 entries
                     .each_ref()
                     .map(|at| super::measure_steps_tests::identity_of(at))
             };
             let stood = identities();
+            let deferred = super::said::Deferred::begin();
             let (exit, printed) = pair.merged(None);
+            let said = super::said::waiting().concat();
+            drop(deferred);
             assert_eq!((exit, printed), (2, Value::Null), "{name}, {directory}");
+            let refusal = format!("merge: {}\n", state::left_aside(&state::aside_name(name)));
+            assert!(said.starts_with(&refusal), "{name}, {directory}: {said}");
             assert_eq!(identities(), stood, "{name}, {directory}");
+            match directory {
+                true => std::fs::remove_dir(&aside).unwrap(),
+                false => std::fs::remove_file(&aside).unwrap(),
+            }
+            let retire = &mut super::merge::retired;
+            let (exit, notes) = retiring_to(&pair, &mut Broken, &mut |_, _, _| None, retire);
+            assert_eq!((exit, notes), (1, vec![UNPRINTED.to_owned()]));
+            assert_eq!(read_file(&pair, CELL_SAMPLES), None);
+            assert_eq!(stored(&pair).unwrap()["exit"], json!(1));
+            assert!(!aside.exists(), "{name}, {directory}");
         }
     }
 }
@@ -6949,14 +6975,34 @@ fn a_refusal_s_record_whose_print_fails_stands_as_written_or_as_a_failed_write_h
     assert_eq!(read, (&json!(1), &json!(again)), "{record}");
 }
 
+/// The merge's record of exit 0 stands and its print fails. The record of exit 1 takes the name, and the sync of the
+/// directory behind that rename fails, so a crash can bring the record of exit 0 back. The removal of the record is
+/// asked with the files of both writes and is refused. The samples file, which the first record names, stays.
 #[test]
-fn a_record_written_again_behind_its_rename_that_can_not_be_removed_stands_beside_its_samples_file()
-{
-    let landed = Some(Put::Landed(std::io::ErrorKind::Other));
+fn a_record_written_again_whose_directory_sync_failed_and_that_can_not_be_removed_keeps_the_samples_file()
+ {
+    use super::binding::{RecordStep, eio_on};
+    use super::measure_steps_tests::{held_identity, identity_of};
     let pair = Pair::golden();
-    let failed = failing(&pair, true, &[None, landed], &[(RECORD, Removal::Refused)]);
-    assert_eq!((failed.exit, failed.records), (1, 2));
-    assert_eq!(failed.asked, [RECORD]);
+    let (mut records, mut asked) = (0, Vec::new());
+    let mut scripted = |dir: &Path, name: &str, bytes: &[u8]| {
+        records += usize::from(name == RECORD);
+        (name == RECORD && records == 2).then(|| {
+            let unsynced = vec![(RecordStep::DirectorySync, eio_on(dir))];
+            let publish = || state::published(dir, name, bytes);
+            super::owner_tests::scripted(unsynced, Box::new(|_| {}), publish).0
+        })
+    };
+    let mut retire = |dir: &Path, name: &str, held: &[std::fs::File]| {
+        let newest = held.last().map(held_identity);
+        let stands = newest == Some(identity_of(&dir.join(name)));
+        asked.push((name.to_owned(), held.len(), stands));
+        vec![std::io::ErrorKind::PermissionDenied.into()]
+    };
+    let (exit, notes) = retiring_to(&pair, &mut Broken, &mut scripted, &mut retire);
+    assert_eq!((exit, records), (1, 2));
+    assert_eq!(asked, [(RECORD.to_owned(), 2, true)]);
+    assert_eq!(notes, [UNPRINTED, RECORD_LEFT, SAMPLES_NAMED]);
     let record = stored(&pair).unwrap();
     let read = (
         &record["exit"],
@@ -6965,10 +7011,7 @@ fn a_record_written_again_behind_its_rename_that_can_not_be_removed_stands_besid
     );
     let named = json!(UNPRINTED);
     assert_eq!(read, (&json!(1), &Value::Null, &named), "{record}");
-    assert_eq!(failed.notes, [UNPRINTED, RECORD_LEFT, SAMPLES_NAMED]);
-    let samples = read_file(&pair, CELL_SAMPLES);
-    let why = "a write that failed behind its rename can leave the record of exit 0 behind a crash";
-    assert_eq!(samples.as_deref(), Some(MERGED), "{why}");
+    assert_eq!(read_file(&pair, CELL_SAMPLES).as_deref(), Some(MERGED));
 }
 
 #[test]

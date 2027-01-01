@@ -1883,26 +1883,27 @@ fn created(path: &Path) -> std::io::Result<std::fs::File> {
 /// is a hard link, which fails where an entry stands at `samples`. `removed` removes an entry, as
 /// [`std::fs::remove_file`] does, and `synced` syncs the directory, as [`std::fs::File::sync_all`] does. The
 /// final name stands from the link on, while those two steps can still fail. Where the second name's removal
-/// fails with the entry still there, the file stands under that name: `withdrawn` takes the final name back while
-/// that name still holds `file`, as [`withdrawn`] does, and the
-/// directory is synced once more, and the refusal says whether both were done. Another file that took the final
-/// name meanwhile stays there, and the refusal says so. Where the second name is gone,
+/// fails and that name is seen to hold `file`, the run's samples file, the final name is taken back by
+/// [`withdrawn`], and the refusal says what became of it. Another file that took the final name meanwhile stays
+/// there. Where the second name is not seen to hold `file`, the final name can be its last one and stays. Where the
+/// second name is gone,
 /// by the removal or because the removal finds no entry, as behind another process that removed it, the
 /// final name is the file's one name: it is kept, so a run that passed does not lose its samples, and where
 /// the sync then fails the refusal says that the name stands with its directory not synced. A case that is
 /// stopped behind the link leaves the file at `samples`.
 ///
+/// Limit: the link is made from the name `second`. A file that another process puts there ahead of the link takes the
+/// final name in the run's place, and the step reports no failure.
+///
 /// # Errors
 ///
 /// A directory that is not opened and a link that is not made, each with no entry made at `samples`. A
-/// removal that fails behind the link, with what became of the final name: removed again with the
-/// directory synced, or possibly still there, with the error of the step that did not take it back. A sync
+/// removal that fails behind the link, with what became of the final name. A sync
 /// that fails behind the removal, with the file at `samples` alone.
 fn named(
     (second, file): (&Path, &std::fs::File),
     samples: &Path,
     removed: impl Fn(&Path) -> std::io::Result<()>,
-    withdrawn: impl Fn(&Path, &std::fs::File) -> std::io::Result<bool>,
     synced: impl Fn(&std::fs::File) -> std::io::Result<()>,
 ) -> Result<(), String> {
     let unnamed =
@@ -1923,32 +1924,39 @@ fn named(
             )
         });
     };
-    // The link stands beside the second name, whose removal failed: the final name is taken back, and the
-    // refusal says whether it was.
-    let undone = withdrawn(samples, file).and_then(|_| synced(&directory));
-    Err(match undone {
-        Ok(()) => format!(
-            "the samples file's final name is not settled: {error}; the name is removed again and its \
-             directory synced"
+    let unsettled =
+        |left: &str| format!("the samples file's final name is not settled: {error}; {left}");
+    if state::installed(second, file).is_err() {
+        let synced = match synced(&directory) {
+            Ok(()) => "its directory is synced".to_owned(),
+            Err(unsynced) => format!("its directory is not synced: {unsynced}"),
+        };
+        return Err(unsettled(&format!(
+            "that name stays, since the second one is not seen to hold the file, and {synced}"
+        )));
+    }
+    // The link stands beside the second name, which holds the file as well.
+    Err(match withdrawn(samples, file) {
+        Ok(true) => unsettled("the name is removed again and its directory synced"),
+        Ok(false) => unsettled("that name had gone already, and the file keeps its second name"),
+        Err(kept) if state::replaced(&kept) => unsettled(
+            "another file stands at that name and stays, and the samples file keeps its second name",
         ),
-        Err(kept) if state::replaced(&kept) => format!(
-            "the samples file's final name is not settled: {error}; another file stands at that name and \
-             stays, and the samples file keeps its second name"
-        ),
-        Err(kept) => format!(
-            "the samples file's final name is not settled: {error}; the name may still stand, since its \
-             removal is not settled either: {kept}"
-        ),
+        Err(kept) => unsettled(&format!(
+            "the name may still stand, since its removal is not settled either: {kept}"
+        )),
     })
 }
 
 /// Removes the entry at `samples` where it is `file`, by the cell's removal of a held file and under the limit
-/// that its doc states, and returns whether it removed one. Another file there stays, with the error that
-/// `state::replaced` reads true for.
+/// that its doc states, syncs the directory behind it and returns whether it removed one. Another file there stays,
+/// with the error that `state::replaced` reads true for. The removal goes by a name of this process whose length
+/// does not grow with that of the final name.
 fn withdrawn(samples: &Path, file: &std::fs::File) -> std::io::Result<bool> {
     let name = samples.file_name().and_then(std::ffi::OsStr::to_str);
     let name = name.ok_or(std::io::ErrorKind::InvalidInput)?;
-    state::unlinked(samples.parent().unwrap_or(samples), name, file)
+    let way = format!(".raw-samples.{}.aside", std::process::id());
+    state::unlinked_by_way(samples.parent().unwrap_or(samples), (name, way), file)
 }
 
 /// The case's last act. Where `passed`, the case's verdict behind every check of it, is `Ok`, it holds the samples
@@ -1967,7 +1975,7 @@ fn concluded(
     let file = passed?;
     let removed = |entry: &Path| std::fs::remove_file(entry);
     let synced = std::fs::File::sync_all;
-    named((second, &file), samples, removed, withdrawn, synced)
+    named((second, &file), samples, removed, synced)
 }
 
 /// The samples file behind a buffer. A flush hands the buffered bytes to the file and returns once the file's

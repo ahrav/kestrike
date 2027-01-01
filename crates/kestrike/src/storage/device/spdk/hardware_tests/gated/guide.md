@@ -1493,8 +1493,9 @@ returned takes the mark away, so the next `start` of the cycle, the owner, the r
 refuse the record; the same holds where the owner's process ends between the trip record's rename and the
 publish's return. Wherever
 the entry is not proven gone, an entry that is not this publish's and stays among them, the
-owner says, in a line that names `cell-trip`, that the record must be removed from the state directory
-ahead of the next start, and it ends 1 as behind every trip record that did not publish. It writes that
+owner says, in a line that names `cell-trip`, that the next start needs that name vacant and that an entry there
+which this tenure did not write is another writer's and is kept under a name of its own, and it ends 1 as behind
+every trip record that did not publish. It writes that
 line at once, past the queue in which the cell's owner keeps its lines until its tenure returns, so an
 owner that is ended inside its tenure has still printed it; the line is a notice that may not reach a
 reader, and the mark is what holds the record out. Where the mark's own removal does not return behind a
@@ -1503,8 +1504,9 @@ ahead of the steps that can fail, and a trip record beside no mark and beside no
 a reader takes: with no entry
 seen at the name the owner parks, so that a record a reader takes has a park behind it, and says so in a
 line it writes at once. Beside an entry at the name, which holds the trip record out of every reader, the
-owner does not park, ends 1, and says in such a line that `cell-trip` and `cell-trip-pending` must both
-be removed. No reader took the record while the removal held the mark aside, ahead of the entry's return
+owner does not park, ends 1, and says in such a line that the next start needs the names `cell-trip` and
+`cell-trip-pending` vacant, and that an entry there that this tenure did not write is another writer's and is kept
+under a name of its own. No reader took the record while the removal held the mark aside, ahead of the entry's return
 to the name, since a reader refuses a trip record beside the mark moved aside. Ahead of that line it withdraws the trip record its publish installed: it cuts that file to
 no byte while the record's name still holds it at one link, and removes the name where the name still
 holds it. An entry of another writer at the record's name stays as it is.

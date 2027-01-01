@@ -146,14 +146,13 @@ pub(crate) enum Put {
     First,
 }
 
-/// `put` writes the record `name` of `dir` in the form `form`. The process keeps the file that it installed open, so
-/// `state::remove_own` removes that file from the name and no other entry.
+/// `put` writes the record `name` of `dir` in the form `form` and leaves the file that it installed with the
+/// `state::Attempt` of its caller, so a cleanup of that call finds the file of its own write.
 pub(crate) fn put(dir: &Path, name: &str, bytes: &[u8], form: Put) -> std::io::Result<()> {
-    let written = match form {
+    state::reported(match form {
         Put::Replacing => state::published(dir, name, bytes),
         Put::First => state::first_published(dir, name, bytes),
-    };
-    state::kept_open(dir, name, written)
+    })
 }
 
 pub(crate) fn closed(why: &str, usage: &str) -> String {
@@ -1618,8 +1617,8 @@ fn confirmed(
 /// `published` calls `publish` once with `line`. If `publish` fails, `published` returns the original error whatever
 /// the recovery does, and appends any recovery diagnostics to `notes`. If `state::replaced` or
 /// `state::foreign_staging` matches the `line` error, `published` preserves the other writer's entry at `name` or at
-/// its staging name. After any other `line` error, `published` removes the file that the failed write installed at `name`,
-/// by `state::remove_own` and so by its identity, and then links `spare` at `name` only if `name` is vacant.
+/// its staging name. After any other `line` error, `published` removes the file that this call's write installed at
+/// `name`, by its identity (`state::Attempt`), and then links `spare` at `name` only if `name` is vacant.
 /// `Unpublished::foreign` is true when the recovery leaves another writer's entry at `name` or at the removal's
 /// aside name.
 pub(crate) fn published(
@@ -1629,8 +1628,8 @@ pub(crate) fn published(
     publish: Publish<'_>,
     notes: &mut Vec<String>,
 ) -> Result<(), Unpublished> {
+    let attempt = state::Attempt::begin();
     let Err(error) = publish(dir, name, line.as_bytes(), Put::First) else {
-        state::let_go(dir, name);
         return Ok(());
     };
     let kept = |error| Unpublished {
@@ -1649,7 +1648,7 @@ pub(crate) fn published(
         return Err(kept(error));
     }
     let spared =
-        state::remove_own(dir, name).and_then(|()| state::lodged(dir, name, spare.as_bytes()));
+        (attempt.withdrawn(dir, name)).and_then(|()| state::lodged(dir, name, spare.as_bytes()));
     let foreign = match &spared {
         Ok(spared) => !spared,
         Err(error) => {
@@ -3121,13 +3120,15 @@ pub(crate) fn ready_confirmed(
     let name = ready_name(ordinal);
     let pending = super::units::pending_ready_record(base, ordinal, workload_sha256);
     let line = ready_record(base, ordinal, workload_sha256);
+    let attempt = state::Attempt::begin();
     if let Err(error) = publish(within, &name, pending.as_bytes(), Put::Replacing) {
         if withdrew(&error) {
             notes.push(UNWRITTEN.to_owned());
             return false;
         }
-        // The failed `publish` can have installed its file at `name`. Another writer's entry there stays, whatever its bytes.
-        let removed = state::remove_own(within, &name);
+        // The failed `publish` can have installed its file at `name`, which leaves it. An entry of another writer or of an
+        // earlier call stays, whatever its bytes.
+        let removed = attempt.withdrawn(within, &name);
         notes.push(format!("the ready record: {:?}", error.kind()));
         match removed {
             Ok(()) => {}
@@ -3138,6 +3139,7 @@ pub(crate) fn ready_confirmed(
         }
         return false;
     }
+    drop(attempt);
     if !admitted() {
         notes.push(WITHDRAWN.to_owned());
         return false;

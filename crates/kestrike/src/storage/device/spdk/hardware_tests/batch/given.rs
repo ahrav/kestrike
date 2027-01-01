@@ -156,14 +156,15 @@ Exit 0: the batch ran whole, both lines were printed, every teardown step ended,
 limit and the record cell-batch.<run>.<cycle> was published in the state directory. Exit 1: a refusal or a cut
 behind the inputs, with no record published; a publication that fails is said and removes the file it installed
 and no other: a file that stood at the record's name ahead of it, or that another writer put there, stays.
-In one case that record can stand all the same, and the checker then reads it: where its removal fails, which is
-said. A removal that fails at its unlink leaves the file at the record's name with .PID.aside behind it, PID being
-the command's process number: the checker does not read it there. An entry at that name refuses a later run of the
-same run, cycle and process number with exit 2, which names it: it can be another writer's only file. The process
-that left it has ended, since the later run has its number, and fuser on the file says whether another one holds it
-open. Look at what it
-holds: a record of an earlier batch of this run and cycle can be removed, and any other file goes back to its
-writer.
+In two cases that record can stand all the same, and the checker then reads it: where its removal fails, which is
+said, and where another process puts a further link of the file back at the record's name during the removal, which
+is not seen and not said. A removal that fails at its unlink leaves the file at the record's name with .PID.aside
+behind it, PID being the command's process number, and so does a command that is killed ahead of that unlink: the
+checker does not read it there. An entry at that name refuses a later run of the
+same run, cycle and process number with exit 2, which names it, ahead of the bind and behind the locks, the probe of
+the volume and the identity record: it can be another writer's only file. Leave it where it is until you know who
+wrote it and that nobody uses it: neither what it holds nor that no process has it open shows that. Where it has to
+go out of the way, move it to a name of its own while no writer of the directory runs.
 Exit 2: this text, with no act on the device. A refusal of the inputs leaves nothing. Behind the state
 directory's creation the command takes the directory's lifecycle lock, cell-lifecycle.lock, without waiting, as
 the cell's measure command does, and keeps it until its tenure holds the owner lock, or until it has handed the
