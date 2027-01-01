@@ -47,11 +47,12 @@ that is absent or cut short is unread, and shows neither that a hold stands nor 
 Where a hold `until-log-opens` stands for longer than a view period with no `fills-open` line behind it, the
 missing line does not show a closed log. Read `entries.suffix.blocks` of the owner's entry first
 ([reading a host report](README.md#reading-a-host-report)): a count there is the backlog of an open log. The hold
-on every fill has then ended and the tenure takes fills; what stands is the hold of the units that the load left
-out, which ends with the tenure's first Publish, and the row `publication-stuck` of
-[RB-route-recovery](RB-route-recovery.md) reads what holds that Publish. Where the field reads unavailable on each
-report, one of two things can keep the log closed. The store does not answer the owner's writes, which the recovery line's `silent-asks`,
-`slow-store-calls` and `longest-store-call-us` and the entry's `store` counts show: go by
+on every fill has then ended and the tenure takes fills. Where the load left units out, their hold still stands
+and ends with the tenure's first Publish, and the row `publication-stuck` of
+[RB-route-recovery](RB-route-recovery.md) reads what holds that Publish; where it left none out, the owner offered
+its `fills-open` line at the open, and the line is unread. Where the field reads unavailable on each report, one
+of two things can keep the log closed. The store does not answer the owner's writes, which the recovery line's
+`silent-asks`, `slow-store-calls` and `longest-store-call-us` and the entry's `store` counts show: go by
 [RB-store-degraded](RB-store-degraded.md). Or the open loses the log's local lock to the owner's other work at each
 try, which sends the store no request and raises none of these counts: the length of the hold alone shows no fault of
 the store. Record the recovery line and the counts, and where a minute passes with no `fills-open` line, escalate to

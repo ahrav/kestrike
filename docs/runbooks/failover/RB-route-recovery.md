@@ -953,7 +953,8 @@ or, for an arrival with no ticket, at the place the Deviation names for such an 
     pair is refused ahead of that verdict, whatever its deadline, with the cause `saved`. Once every conversion piece
     of the load has landed, the owner's report counts an entry skipped as finally expired in
     `entries.retention.expired`, apart from `entries.retention.omitted`, which counts the other entries the load's
-    conversion skipped. A deploy gate that watches a restart or a handoff of the shard halts `load-damage` on
+    conversion skipped: those with no portable deadline, those the coverage excludes, and the members of a shared
+    tail page that have no readable place, which the owner's recovery line counts again at `omitted-places`. A deploy gate that watches a restart or a handoff of the shard halts `load-damage` on
     `omitted` above 0 and on no count of `expired` ([RB-wave](RB-wave.md) step 5 states when); in a load that is
     refused during its conversion, both read 0. Every other pair the
     conversion reads expired is kept as an expired member at the whole second of the load's monotonic sample, and
