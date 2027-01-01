@@ -9374,11 +9374,16 @@ fn a_name_of_host_in_a_trailing_comment_of_a_lane_script_line_is_no_name_a_lane_
 /// behind it, inside an option's value, which stays unread. The two rows with a `;` glued behind a
 /// quoted text break two parts at once, the text around the entry and the word's marks.
 ///
-/// `unread` holds the head of the lane's `doctests` step, a limit, an entry in single quotes with a
-/// `$` that expands nothing, and an entry that opens a list, stands alone and closes one. The limit:
-/// where the array holds a `--` behind its `cargo test`, Bash hands the path to the test
-/// executable, and the reader leaves it unread. `undated` is a documentation step of the kernel
+/// `unread` holds the head of the lane's `doctests` step, an entry in single quotes with a
+/// `$` that expands nothing, and an entry that opens a list, stands alone and closes one. `undated` is
+/// a documentation step of the kernel
 /// package with no deadline, which `place` refuses in words of its own.
+///
+/// An array in the command's place is one that the script assigns once, by a list that is a Cargo
+/// command up to its word `cargo`. The lane's own `lab_rustdoc` is, through two arrays more. Each of
+/// the last three rows of `read` has an array that is none: one holds a `--` behind its `cargo test`,
+/// where Bash hands the path to the test executable, one gets those words by a second assignment, and
+/// one ends in itself.
 ///
 /// `consumed` holds seven lines, each judged in a script alone, whose path reaches no
 /// documentation run: an option, a word or an expansion takes `--doc` on the way, or a later
@@ -9553,10 +9558,12 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
         "EXTRA_CASES=(\"x-.rs - PATH:1\")\n",
         "EXTRA_CASES=(\"x.rs - a PATH:1\")\n",
         "EXTRA_CASES=(\"x.rs - PATH a:1\")\n",
+        "held=(cargo test -p kestrike --lib --)\nstep a deadline 1m \"${held[@]}\" test --skip --doc PATH\n",
+        "added=(cargo)\nadded+=(test -p kestrike --lib --)\nstep a deadline 1m \"${added[@]}\" test --skip --doc PATH\n",
+        "ring=(env \"${ring[@]}\")\nstep a deadline 1m \"${ring[@]}\" test --doc PATH\n",
     ];
     let unread = [
         "step doctests deadline 6m cargo \"+$NIGHTLY\" test --locked --doc PATH\n",
-        "step a deadline 1m \"${build[@]}\" test --skip --doc PATH\n",
         "EXTRA_CASES=('cost$/x.rs - PATH:1')\n",
         "EXTRA_CASES=(\"x.rs - PATH:1\"\n",
         "\"x.rs - PATH:12\"\n",
@@ -10631,7 +10638,9 @@ fn a_command_that_the_reader_does_not_take_explains_no_name() {
 /// its value or behind `q` in a group of short options: `-Z help` prints the unstable flags and
 /// runs no test, and any other flag builds with other settings than the ones whose lists judge
 /// the name. The test executable's own `-Z` behind the `--` is an option of the run, and the
-/// reader takes its command. Each row holds a command's words
+/// reader takes its command. Cargo and the test executable end with an error at a value joined to an
+/// option that takes none, as in `--tests=oops`, and the reader takes neither command, where it takes
+/// one with a value joined to `--message-format` and `--color`. Each row holds a command's words
 /// and two lists of problems.
 /// - The first is of the command with a test of the keeper `gate.rs`. On a command that runs no
 ///   test the name is refused as a path that no command explains, though the command selects the
@@ -10678,6 +10687,17 @@ fn a_command_that_runs_no_test_explains_no_name_and_answers_for_no_keeper() {
         unrun("-p kestrike --lib -Zhelp -- --exact"),
         unrun("-p kestrike --lib -Zunstable-options -- --exact"),
         unrun("-p kestrike --lib -qZ help -- --exact"),
+        unrun("-p kestrike --tests=oops -- --exact"),
+        unrun("-p kestrike --lib=oops -- --exact"),
+        unrun("-p kestrike --benches=oops -- --exact"),
+        unrun("-p kestrike --all-targets=oops -- --exact"),
+        unrun("-p kestrike --lib --offline=oops -- --exact"),
+        unrun("-p kestrike --lib -- --include-ignored=oops --exact"),
+        (
+            "-p kestrike --lib --message-format=json -- --color=never --exact",
+            vec![],
+            vec![],
+        ),
         (
             "-p kestrike --lib -- -Z unstable-options --exact",
             vec![],

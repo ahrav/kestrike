@@ -5564,8 +5564,47 @@ static DOC_NAME: LazyLock<Regex> = LazyLock::new(|| {
 /// closing quote, and the list's `)` where the line closes the list.
 static DOC_COUNT: LazyLock<Regex> = LazyLock::new(|| compiled(r#"^:[0-9]+['"]\)?$"#));
 
-/// `documented` is true where `path`, a path of [`PLACED_TEST`] in `code`, the code of a lane
-/// script's line that [`shell_words`] splits into `words`, names a documentation case, which
+/// `CARGO_LIST` matches the text between the parentheses of an array that holds a Cargo command up to
+/// its word `cargo`. Ahead of that word stand an `env` at the most and any options `-u NAME`, words
+/// `"$NAME"` and assignments of a name or of `"$NAME"`. At the end stands `cargo`, `cargo` with a
+/// toolchain word of the form `"+$NAME"`, or `"${NAME[@]}"`, whose name is group 1.
+static CARGO_LIST: LazyLock<Regex> = LazyLock::new(|| {
+    let name = "[0-9A-Za-z_]+";
+    compiled(&format!(
+        r#"^\s*(?:env\s+)?(?:(?:-u\s+{name}|"\${name}"|{name}=(?:{name}|"\${name}"))\s+)*(?:cargo(?:\s+"\+\${name}")?|"\$\{{({name})\[@\]\}}")\s*$"#
+    ))
+});
+
+/// `holds_cargo` is true where the array `name` of `script`, the lane script's text, holds a Cargo
+/// command up to its word `cargo`, so that each word behind the array is one of Cargo's own. The
+/// script assigns the array once, by a list that [`CARGO_LIST`] matches, and so each array that such a
+/// list ends in. A variable that a list names is not followed, and no command that fills an array
+/// otherwise, as `read -a`, is seen.
+fn holds_cargo(script: &str, name: &str) -> bool {
+    let (mut name, mut seen) = (name, BTreeSet::new());
+    while seen.insert(name) {
+        let assigned = compiled(&format!(
+            r"(?:^|[\s;&|(]){name}(?:\[[^\]]*\])?\+?=(?:\(([^()]*)\))?"
+        ));
+        let mut places = assigned.captures_iter(script);
+        let (Some(place), None) = (places.next(), places.next()) else {
+            return false;
+        };
+        let list = place.get(1).map(|list| list.as_str());
+        let Some(list) = list.and_then(|list| CARGO_LIST.captures(list)) else {
+            return false;
+        };
+        let Some(inner) = list.get(1) else {
+            return true;
+        };
+        name = inner.as_str();
+    }
+    false
+}
+
+/// `documented` is true where `path`, a path of [`PLACED_TEST`] in `code`, the code of a line of
+/// `script`, the lane script's text, that [`shell_words`] splits into `words`, names a documentation
+/// case, which
 /// rustdoc builds from the library's sources and none of the package's unit and integration test
 /// targets holds. It holds the whole line to one of two forms, takes each word by its bytes in the
 /// code, its quotes among them, and is false on every other line, where [`script_names`] judges
@@ -5573,14 +5612,14 @@ static DOC_COUNT: LazyLock<Regex> = LazyLock::new(|| compiled(r#"^:[0-9]+['"]\)?
 /// - The lane's step of a Cargo command that runs such cases alone, with the path behind `--doc`.
 ///   Its words are, in this order: `step`, a name, `deadline` and a limit; the command's word,
 ///   which is `cargo`, `cargo` with a toolchain word of the form `"+$NIGHTLY"` behind it, or an
-///   array of the form `"${lab_rustdoc[@]}"`; `test`; any plain words; `--doc`, ahead of which no
+///   array of the form `"${lab_rustdoc[@]}"` that [`holds_cargo`]; `test`; any plain words; `--doc`,
+///   ahead of which no
 ///   word of the line is `--` or `--doc`; and words to the line's end, the path in one of them.
 ///   Each word but the array and the toolchain word is plain: every character of it is a letter, a
 ///   digit or one of `_:-.=/+,@`. The form does not ask which option takes the path, as
-///   `--target-dir` behind `--doc` takes a directory: where `--doc` is Cargo's own option, Cargo
-///   hands no word of the command to the package's unit and integration test targets, so no name
-///   that a lane runs there is left unread; the third limit below shows how an array can put
-///   `--doc` after `--` instead.
+///   `--target-dir` behind `--doc` takes a directory: `--doc` is Cargo's own option there, so Cargo
+///   hands no word of the command to the package's unit and integration test targets, and no name
+///   that a lane runs there is left unread.
 /// - A literal entry of a list: one quoted text that [`DOC_NAME`] and [`DOC_COUNT`] match around
 ///   the path. It stands on its line alone, or with the list's name and `=(` glued ahead of it,
 ///   `)` glued behind it, or both. Any name of a list is taken. The word holds no character that
@@ -5589,18 +5628,14 @@ static DOC_COUNT: LazyLock<Regex> = LazyLock::new(|| compiled(r#"^:[0-9]+['"]\)?
 ///
 /// A line with the text `--lib` in its code has neither form: Cargo runs no command that takes
 /// `--doc` beside that option. Both forms err toward reading the path: the author of a line that
-/// is refused wrongly sees it, and nobody sees one that passes wrongly. The function judges a line
-/// by its text alone, so three limits stand:
+/// is refused wrongly sees it, and nobody sees one that passes wrongly. But for the array in a
+/// step's command the function judges a line by its text alone, so two limits stand:
 /// - It sees nothing that passes between two lines through a variable, an array or a function:
 ///   neither what another line puts into one that this line uses, nor what a later line takes from
 ///   this one, as by `$_` behind a step or by a cut of an entry's text.
 /// - A command continued over two physical lines is two lines to it, and so is a list, a quote or
 ///   a here-document that an earlier line opens: a line inside one is judged as if it stood alone.
-/// - Behind an array that holds a `--` behind its `cargo test` the word `--doc` is no option of
-///   Cargo's. The path of
-///   `step extra deadline 1m "${build[@]}" test --skip --doc host::exit_tests::` is left unread
-///   there too, where Bash hands it to the test executable.
-fn documented(code: &str, words: &[Word], path: &regex::Match<'_>) -> bool {
+fn documented(script: &str, code: &str, words: &[Word], path: &regex::Match<'_>) -> bool {
     if code.contains("--lib") {
         return false;
     }
@@ -5618,15 +5653,18 @@ fn documented(code: &str, words: &[Word], path: &regex::Match<'_>) -> bool {
     else {
         return false;
     };
-    let named = |word: &str, opening: &str, closing: &str| {
-        let name = (word.strip_prefix(opening)).and_then(|name| name.strip_suffix(closing));
+    fn named<'a>(word: &'a str, opening: &str, closing: &str) -> Option<&'a str> {
+        let name = (word.strip_prefix(opening)).and_then(|name| name.strip_suffix(closing))?;
         let letter = |character: char| character.is_ascii_alphanumeric() || character == '_';
-        name.is_some_and(|name| !name.is_empty() && name.chars().all(letter))
-    };
+        (!name.is_empty() && name.chars().all(letter)).then_some(name)
+    }
+    let toolchain = |word: &str| named(word, "\"+$", "\"").is_some();
+    let array =
+        |word: &str| named(word, "\"${", "[@]}\"").is_some_and(|name| holds_cargo(script, name));
     let options = match command {
         ["cargo", "test", options @ ..] => options,
-        ["cargo", toolchain, "test", options @ ..] if named(toolchain, "\"+$", "\"") => options,
-        [array, "test", options @ ..] if named(array, "\"${", "[@]}\"") => options,
+        ["cargo", word, "test", options @ ..] if toolchain(word) => options,
+        [word, "test", options @ ..] if array(word) => options,
         _ => return false,
     };
     let plain = |character: char| character.is_alphanumeric() || "_:-.=/+,@".contains(character);
@@ -6453,6 +6491,21 @@ struct CargoTest {
     ignored: Option<bool>,
 }
 
+/// `JOINED` lists the long options of `cargo test` that take a value, which one word can hold behind
+/// `=`, but for the ones that [`cargo_test`] reads or refuses by name.
+const JOINED: [&str; 10] = [
+    "--bin",
+    "--example",
+    "--bench",
+    "--exclude",
+    "--features",
+    "--jobs",
+    "--profile",
+    "--target-dir",
+    "--message-format",
+    "--color",
+];
+
 /// `VALUED` lists the options of the test executable that take the next word as their value where
 /// the option's own word holds no `=`.
 const VALUED: [&str; 7] = [
@@ -6510,7 +6563,10 @@ const VALUED: [&str; 7] = [
 /// compares no such value with a name: it takes no command in which a word behind the `--`
 /// opens with `--skip=`, so a line whose command can leave out the name it holds stands for no
 /// keeper's run. The test executable refuses `--ignored` beside `--include-ignored` and runs no
-/// test: the reader takes no such command. The command
+/// test: the reader takes no such command. Cargo refuses a value joined to a long option that takes
+/// none, as in `--tests=NAME`, and the test executable does, as in `--exact=NAME`: neither runs a
+/// test, so the reader takes no command with such a word, which it knows by the option's absence from
+/// [`JOINED`] and from [`VALUED`]. The command
 /// selects the library's target by `--lib`, by `--benches` or by naming no target, a test target
 /// by a `--test` of its own, and the library's target with every test target of the package by
 /// `--tests` or by `--all-targets`. Under `--benches` Cargo runs the library's test executable
@@ -6561,6 +6617,9 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
                 } else {
                     packages.push(value);
                 }
+            }
+            long if value.is_some() && long.starts_with("--") && !JOINED.contains(&long) => {
+                return None;
             }
             "--lib" | "--benches" => library = true,
             "--tests" | "--all-targets" => every = true,
@@ -6615,10 +6674,13 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
         return None;
     }
     let skips = words[names..].iter().any(|word| word.text == "--skip");
-    if words[names..]
-        .iter()
-        .any(|word| word.text.starts_with("--skip="))
-    {
+    let joined = |word: &Word| {
+        let option = word.text.split_once('=').map(|(option, _)| option);
+        option.is_some_and(|option| {
+            option == "--skip" || (option.starts_with("--") && !VALUED.contains(&option))
+        })
+    };
+    if words[names..].iter().any(joined) {
         return None;
     }
     let flagged = |flag: &str| words[names..].iter().any(|word| word.text == flag);
@@ -6657,10 +6719,11 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
 /// spells is not found. Of
 /// the lane script it returns no path that [`documented`] holds to a documentation case: a path
 /// behind `--doc` on a line of the lane's `step` form, and the path of a literal entry of a list.
-/// That function judges each line by its text alone, so three limits stand: what passes between two
-/// lines through a variable, an array or a function, a command, a list, a quote or a here-document
-/// that goes on over two physical lines, and a path behind an array that holds a `--` behind its
-/// `cargo test`. The reader reads the lane script through [`read`] and ends a line at a line feed.
+/// That function judges each line by its text, and of the rest of the script the one assignment of an
+/// array in a step's command, so two limits stand: what else passes between two
+/// lines through a variable, an array or a function, and a command, a list, a quote or a here-document
+/// that goes on over two physical lines. The reader reads the lane script through [`read`] and ends a
+/// line at a line feed.
 /// In a script
 /// whose every line feed has a carriage return directly ahead of it, as a checkout that converts
 /// line endings writes it, that carriage return is part of the line's end, and the line's
@@ -6767,7 +6830,9 @@ fn script_names(top: &Path) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
             }
             for path in paths {
                 let same = |case: &&regex::Match<'_>| case.as_str() == path.as_str();
-                let case = own().filter(same).any(|case| documented(code, words, case));
+                let case = own()
+                    .filter(same)
+                    .any(|case| documented(&script, code, words, case));
                 let named = command.as_ref().filter(|command| {
                     (command.names..ahead).contains(&at) && word.text == path.as_str()
                 });

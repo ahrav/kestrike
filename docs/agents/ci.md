@@ -325,7 +325,8 @@ Pull requests and pushes to `main` run, in dependency order:
    it reads as no path, and its limits. The path of a documentation step is
    left unread as such where it stands behind `--doc` on a line that is
    `step`, a name, `deadline`, a limit, then `cargo`, `cargo "+$NAME"` or
-   `"${NAME[@]}"`, then `test`, any plain words, `--doc` and words to the line's
+   `"${NAME[@]}"`, where the script assigns the array once as a Cargo command up
+   to its word `cargo`, then `test`, any plain words, `--doc` and words to the line's
    end, every word but those two quoted ones of letters, digits and
    `_:-.=/+,@`, with no word `--` or `--doc` ahead of that `--doc` and no
    `--lib` in the line's code. On a documentation step of another form the

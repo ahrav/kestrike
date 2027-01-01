@@ -95,3 +95,25 @@ comment of `keeps`: their author sees the refusal, and nobody sees a
 credit given wrongly. A list with a line ahead of its close that leaves a
 quote or a backslash open, or that holds a `#` of which the check cannot
 tell a comment from text, declares nothing.
+
+**An array stands in a documentation step only as a proven Cargo command.**
+The same decision on a documentation path takes any `"${NAME[@]}"` as the
+command of the lane's `step` form, and names as its third limit an array
+that holds a `--` behind its `cargo test`. `holds_cargo` closes that limit.
+The script assigns the array
+once, by a list of an `env`, options `-u NAME`, quoted variables and
+assignments that ends in `cargo`, in `cargo "+$NAME"` or in another such
+array. Then each word behind the array is Cargo's own, and `--doc` is its
+option. The lane's `lab_rustdoc` has this form through two arrays more.
+Reason: Bash hands the path of
+`step a deadline 1m "${build[@]}" test --skip --doc PATH` to a test
+executable where `build` holds `cargo test -p kestrike --lib --`. The check
+reads no variable's value and sees no command that fills an array
+otherwise, as `read -a`.
+
+**A value joined to an option that takes none ends the command's credit.**
+Cargo refuses `--tests=NAME`, and the test executable refuses
+`--exact=NAME`. Either runs no test, and the check read the first as the
+option alone and passed over the second. It now takes such a word only for
+an option that takes a value: those of `JOINED` for Cargo and those of
+`VALUED` for the test executable.
