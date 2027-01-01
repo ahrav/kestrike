@@ -167,14 +167,14 @@ fn the_count_runs_over_the_release_s_colors_and_ends_at_an_accepted_resume_and_a
 {
     let back = Command::Rollback {
         order: mint(),
-        authorization: Authorization {
-            wave: Wave {
+        authorization: approval(
+            &release(3, OLD),
+            Wave {
                 zone: ZONE,
                 color: A,
             },
-            target: OLD,
-            until_us: 1_000_000_000,
-        },
+            1_000_000_000,
+        ),
         release: release(3, OLD),
     };
     let roads = [

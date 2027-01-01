@@ -1770,11 +1770,7 @@ fn a_later_color_sent_inside_a_hold_leaves_the_installed_color_to_the_tick_that_
             ..release(1, NEW)
         };
         let command = |color: Color| {
-            let authorization = Authorization {
-                wave: Wave { zone: ZONE, color },
-                target: NEW,
-                until_us: u64::MAX,
-            };
+            let authorization = approval(&wave, Wave { zone: ZONE, color }, u64::MAX);
             let release = wave.clone();
             match rollback {
                 true => Command::Rollback {
@@ -1858,11 +1854,7 @@ fn a_later_color_of_the_installed_release_waits_for_the_published_done_of_a_colo
             ..release(1, NEW)
         };
         let command = |color: Color| {
-            let authorization = Authorization {
-                wave: Wave { zone: ZONE, color },
-                target: NEW,
-                until_us: u64::MAX,
-            };
+            let authorization = approval(&wave, Wave { zone: ZONE, color }, u64::MAX);
             let release = wave.clone();
             match rollback {
                 true => Command::Rollback {

@@ -331,14 +331,14 @@ fn the_install_of_another_release_id_keeps_an_omitted_member_and_its_baseline() 
 fn an_accepted_removal_stands_through_an_install_decided_later_in_its_tick() {
     let renewed = |release: Release| Command::Start {
         order: mint(),
-        authorization: Authorization {
-            wave: Wave {
+        authorization: approval(
+            &release,
+            Wave {
                 zone: ZONE,
                 color: A,
             },
-            target: release.target,
-            until_us: 2_000_000_000,
-        },
+            2_000_000_000,
+        ),
         release,
     };
     let (mut gate, mut world, _) = held_by_shard_5();
@@ -770,14 +770,14 @@ fn a_renewed_authorization_keeps_the_wave_s_membership() {
     assert_eq!(reads.last(), Some(&MOVED));
     let renewal = Command::Start {
         order: mint(),
-        authorization: Authorization {
-            wave: Wave {
+        authorization: approval(
+            &release(1, NEW),
+            Wave {
                 zone: ZONE,
                 color: B,
             },
-            target: NEW,
-            until_us: 2_000_000_000,
-        },
+            2_000_000_000,
+        ),
         release: release(1, NEW),
     };
     world.later(20);

@@ -52,7 +52,7 @@ use crate::failover::report::{
 };
 use crate::failover::retire::Stale;
 use crate::failover::rollout::tests::{
-    self as gate_tests, at, mint, reads_above, resumption, with_row, writes_above,
+    self as gate_tests, approval, at, mint, reads_above, resumption, with_row, writes_above,
 };
 use crate::failover::rollout::{
     Bounds, Command, Decision, Detail, Family, FormatSet, MoveId, Reason, State, Versions,
@@ -2150,11 +2150,8 @@ fn a_start_under_a_finite_authorization_sends_its_restart_inside_the_longest_lif
                 ..
             } => Command::Start {
                 order: mint(),
+                authorization: approval(&release, authorization.wave, until_us),
                 release,
-                authorization: crate::failover::rollout::Authorization {
-                    until_us,
-                    ..authorization
-                },
             },
             other => other,
         }
@@ -2595,7 +2592,7 @@ fn a_designation_of_a_former_owner_goes_ahead_once_the_record_passed_its_planned
 
 #[test]
 fn a_release_past_its_table_bounds_is_refused_before_it_queues() {
-    use crate::failover::rollout::{Authorization, Release, Wave};
+    use crate::failover::rollout::{Release, Wave};
     use crate::failover::zone_loop::directory::MAX_HOSTS;
     let mut zone = Zone::new();
     zone.open(100);
@@ -2609,14 +2606,14 @@ fn a_release_past_its_table_bounds_is_refused_before_it_queues() {
     };
     let start = |release: Release| Command::Start {
         order: mint(),
-        authorization: Authorization {
-            wave: Wave {
+        authorization: approval(
+            &release,
+            Wave {
                 zone: crate::failover::standbys::Zone(1),
                 color: Color(1),
             },
-            target: release.target,
-            until_us: u64::MAX,
-        },
+            u64::MAX,
+        ),
         release,
     };
     let oversized = Err(crate::failover::zone_loop::deploy::CommandRefusal::Oversized);
@@ -3189,23 +3186,20 @@ const NEW: [u8; 32] = [0x1E; 32];
 
 /// A `Start` of release 1 toward `NEW` for `color`, with a format set for `OLD` and `NEW`.
 fn start_of(color: Color) -> Command {
-    use crate::failover::rollout::{Authorization, FormatSet, Release, Wave};
+    use crate::failover::rollout::{FormatSet, Release, Wave};
     let current = FormatSet::current();
+    let release = Release {
+        id: 1,
+        target: NEW,
+        configuration: [0x22; 32],
+        policy: 1,
+        colors: vec![color],
+        formats: vec![(OLD, current), (NEW, current)],
+    };
     Command::Start {
         order: mint(),
-        authorization: Authorization {
-            wave: Wave { zone: ZONE, color },
-            target: NEW,
-            until_us: u64::MAX,
-        },
-        release: Release {
-            id: 1,
-            target: NEW,
-            configuration: [0x22; 32],
-            policy: 1,
-            colors: vec![color],
-            formats: vec![(OLD, current), (NEW, current)],
-        },
+        authorization: approval(&release, Wave { zone: ZONE, color }, u64::MAX),
+        release,
     }
 }
 
@@ -8138,23 +8132,20 @@ const RETAINED: [u8; 32] = [0x0C; 32];
 
 /// A `Rollback` of release 9 toward `RETAINED` for `color`, with a format set for `OLD` and `RETAINED`.
 fn rollback_of(color: Color) -> Command {
-    use crate::failover::rollout::{Authorization, FormatSet, Release, Wave};
+    use crate::failover::rollout::{FormatSet, Release, Wave};
     let current = FormatSet::current();
+    let release = Release {
+        id: 9,
+        target: RETAINED,
+        configuration: [0x22; 32],
+        policy: 1,
+        colors: vec![color],
+        formats: vec![(OLD, current), (RETAINED, current)],
+    };
     Command::Rollback {
         order: mint(),
-        authorization: Authorization {
-            wave: Wave { zone: ZONE, color },
-            target: RETAINED,
-            until_us: u64::MAX - 1,
-        },
-        release: Release {
-            id: 9,
-            target: RETAINED,
-            configuration: [0x22; 32],
-            policy: 1,
-            colors: vec![color],
-            formats: vec![(OLD, current), (RETAINED, current)],
-        },
+        authorization: approval(&release, Wave { zone: ZONE, color }, u64::MAX - 1),
+        release,
     }
 }
 
@@ -9246,22 +9237,19 @@ fn a_reopen_over_a_latched_halt_reads_as_a_rebuild_wait_and_hands_on_the_rows_it
 const EXPIRY: u64 = 1 << 50;
 
 fn start_until(color: Color, sets: [FormatSet; 2], until_us: u64) -> Command {
-    use crate::failover::rollout::{Authorization, Release, Wave};
+    use crate::failover::rollout::{Release, Wave};
+    let release = Release {
+        id: 1,
+        target: NEW,
+        configuration: [0x22; 32],
+        policy: 1,
+        colors: vec![color],
+        formats: vec![(OLD, sets[0]), (NEW, sets[1])],
+    };
     Command::Start {
         order: mint(),
-        authorization: Authorization {
-            wave: Wave { zone: ZONE, color },
-            target: NEW,
-            until_us,
-        },
-        release: Release {
-            id: 1,
-            target: NEW,
-            configuration: [0x22; 32],
-            policy: 1,
-            colors: vec![color],
-            formats: vec![(OLD, sets[0]), (NEW, sets[1])],
-        },
+        authorization: approval(&release, Wave { zone: ZONE, color }, until_us),
+        release,
     }
 }
 
@@ -10570,7 +10558,7 @@ fn an_admitted_transfer_s_copy_waits_while_no_host_can_complete_on_the_shard_rec
 fn a_gate_of_a_narrow_writer_admits_a_restart_over_a_record_past_its_own_last_lsn() {
     use super::wide_record::{NARROW_END, chain_ending_at};
     use crate::failover::restart::{self, Check};
-    use crate::failover::rollout::{Authorization, Release, Wave};
+    use crate::failover::rollout::{Release, Wave};
     let _narrow = crate::storage::store_tests::narrow_writer();
     let writing = |writes: (u32, u32)| {
         let current = FormatSet::current();
@@ -10612,21 +10600,18 @@ fn a_gate_of_a_narrow_writer_admits_a_restart_over_a_record_past_its_own_last_ls
             .unwrap()
             .placement
             .color;
+        let release = Release {
+            id: 1,
+            target: NEW,
+            configuration: [0x22; 32],
+            policy: 1,
+            colors: vec![color],
+            formats: vec![(OLD, writing((2, 4))), (NEW, writing((2, 7)))],
+        };
         let start = Command::Start {
             order: mint(),
-            authorization: Authorization {
-                wave: Wave { zone: ZONE, color },
-                target: NEW,
-                until_us: u64::MAX,
-            },
-            release: Release {
-                id: 1,
-                target: NEW,
-                configuration: [0x22; 32],
-                policy: 1,
-                colors: vec![color],
-                formats: vec![(OLD, writing((2, 4))), (NEW, writing((2, 7)))],
-            },
+            authorization: approval(&release, Wave { zone: ZONE, color }, u64::MAX),
+            release,
         };
         cell.zone.phased(start).unwrap();
         let waits = |number: u64| match number == standby {

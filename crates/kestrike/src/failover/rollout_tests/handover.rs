@@ -1073,14 +1073,14 @@ fn a_successor_answers_a_handoff_under_a_replaced_restart_s_id_from_the_row_it_t
 fn a_copy_of_the_installed_rollback_installs_nothing_on_a_successor_and_leaves_its_halt() {
     let rollback = |until_us: u64| Command::Rollback {
         order: mint(),
-        authorization: Authorization {
-            wave: Wave {
+        authorization: approval(
+            &release(1, NEW),
+            Wave {
                 zone: ZONE,
                 color: A,
             },
-            target: NEW,
             until_us,
-        },
+        ),
         release: release(1, NEW),
     };
     let mut world = solo();
@@ -1493,15 +1493,12 @@ fn a_gate_that_took_the_record_of_another_zone_installs_no_wave_of_its_own() {
     let other = Zone(ZONE.0 + 1);
     let mut observation = world.observation();
     observation.zone = other;
-    let authorization = Authorization {
-        wave: Wave {
-            zone: other,
-            color: B,
-        },
-        target: NEW,
-        until_us: 2_000_000_000,
-    };
     let release = release(1, NEW);
+    let wave = Wave {
+        zone: other,
+        color: B,
+    };
+    let authorization = approval(&release, wave, 2_000_000_000);
     let command = Command::Start {
         order: mint(),
         authorization,
@@ -1921,14 +1918,14 @@ fn a_copy_of_the_held_start_renews_no_lapsed_wave_on_a_successor_and_the_start_u
  {
     let start = |until_us: u64| Command::Start {
         order: mint(),
-        authorization: Authorization {
-            wave: Wave {
+        authorization: approval(
+            &release(1, NEW),
+            Wave {
                 zone: ZONE,
                 color: A,
             },
-            target: NEW,
             until_us,
-        },
+        ),
         release: release(1, NEW),
     };
     let mut world = solo();

@@ -11,10 +11,9 @@ use crate::failover::report::{
     RecoveryOutcome, Resume, VolumeEntry,
 };
 use crate::failover::retire::Target;
-use crate::failover::rollout::tests::{at, kept};
+use crate::failover::rollout::tests::{approval, at, kept};
 use crate::failover::rollout::{
-    Authorization, Bounds, Command, Decision, FormatSet, Order, Reason, Release, State,
-    TickOutcome, Wave,
+    Bounds, Command, Decision, FormatSet, Order, Reason, Release, State, TickOutcome, Wave,
 };
 use crate::failover::serving::State as Serving;
 use crate::failover::sim::host;
@@ -713,11 +712,7 @@ impl Day {
         let until_us = self.cell.now_us.saturating_add(LIFE_US);
         let color = Color(color);
         self.pending = Some((release.clone(), color));
-        let authorization = Authorization {
-            wave: Wave { zone: ZONE, color },
-            target: release.target,
-            until_us,
-        };
+        let authorization = approval(&release, Wave { zone: ZONE, color }, until_us);
         let order = Order::of(PHASE_S, 0);
         let command = match release.target {
             OLD => Command::Rollback {

@@ -88,11 +88,7 @@ fn under(release: Release, authorization: Authorization) -> Command {
 }
 
 fn granted(color: Color, target: [u8; 32], until_us: u64) -> Authorization {
-    Authorization {
-        wave: Wave { zone: ZONE, color },
-        target,
-        until_us,
-    }
+    approval(&release(1, target), Wave { zone: ZONE, color }, until_us)
 }
 
 fn second_host_onto_third(world: &mut World, action: &Action) {

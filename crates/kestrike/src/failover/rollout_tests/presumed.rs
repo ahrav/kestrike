@@ -163,11 +163,7 @@ fn granted(until_us: u64) -> Authorization {
         zone: ZONE,
         color: A,
     };
-    Authorization {
-        wave,
-        target: NEW,
-        until_us,
-    }
+    approval(&release(1, NEW), wave, until_us)
 }
 
 fn start_until(until_us: u64) -> Command {

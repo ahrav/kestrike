@@ -469,12 +469,9 @@ impl Run {
             } => {
                 let color = if later { B } else { A };
                 let life_us = if near { 60_000 } else { 100_000 };
-                let authorization = Authorization {
-                    wave: Wave { zone: ZONE, color },
-                    target: NEW,
-                    until_us: world.now_us + life_us,
-                };
                 let release = release(id, NEW);
+                let wave = Wave { zone: ZONE, color };
+                let authorization = approval(&release, wave, world.now_us + life_us);
                 let order = self.next();
                 return self.sent(match rollback {
                     true => Command::Rollback {
