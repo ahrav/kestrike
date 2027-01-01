@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-single-reach-power-cuts-restart-on-a-durable-prefix-of-the-ledger-the-marks-of-a-covered-key",
+  "kind": "contract-change",
+  "changed": "The clause of the invariant of single-reach-power-cuts-restart-on-a-durable-prefix-of-the-ledger on a key whose covered INVALIDATE a page completion acknowledged now names the marks GET and BYTES beside the key's coverage, where it named the coverage alone. The judge prefix_and_marks of crates/kestrike/src/host/duties_power_cut_tests.rs already applied both checks to such keys, so no history is judged otherwise. The reference of the workspace lane's record of these sweeps, the one that runs seeds 1 and 20 of them, takes the same words. No case and no line of code changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "single-reach-power-cuts-restart-on-a-durable-prefix-of-the-ledger"
+  }
+}

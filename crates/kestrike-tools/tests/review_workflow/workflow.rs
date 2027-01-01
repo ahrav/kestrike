@@ -170,6 +170,29 @@ pub fn regular(path: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// `regular_below` returns the bytes of the file at `path` as [`regular`] does, once no component of
+/// `path` behind `root` is a link. Git records a linked directory as a link and no file below it, so
+/// a file that stands behind one is none of the tree at `root`. `root` is a directory whose own path
+/// the caller has resolved. The walk looks at each component once, ahead of the open, and the open
+/// follows no link at the last one.
+///
+/// # Errors
+///
+/// A component of `path` behind `root` is a link, which the error names by its path, or has no
+/// entry, `path` does not stand under `root`, or [`regular`] fails.
+pub fn regular_below(root: &Path, path: &Path) -> io::Result<Vec<u8>> {
+    let below = path.strip_prefix(root).map_err(io::Error::other)?;
+    let mut at = root.to_path_buf();
+    for name in below {
+        at.push(name);
+        if fs::symlink_metadata(&at)?.is_symlink() {
+            let linked = format!("{} is a link", at.display());
+            return Err(io::Error::other(linked));
+        }
+    }
+    regular(path)
+}
+
 /// # Panics
 ///
 /// The file cannot be read or holds bytes outside UTF-8.
@@ -330,11 +353,21 @@ pub struct Workflow {
 impl Workflow {
     /// # Panics
     ///
-    /// The workflow cannot be read as [`regular`] reads it, is no UTF-8, or [`Self::of`] panics on its
-    /// text.
+    /// [`Self::under`] panics on the repository's top directory.
     pub fn read() -> Self {
-        let path = root().join(".github/workflows/claude-code-review.yml");
-        let bytes = regular(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        Self::under(&root())
+    }
+
+    /// `under` reads the workflow of the tree at `root`, at the one path where the code host looks for it.
+    ///
+    /// # Panics
+    ///
+    /// The workflow cannot be read as [`regular_below`] reads it, is no UTF-8, or [`Self::of`] panics on
+    /// its text.
+    pub fn under(root: &Path) -> Self {
+        let path = root.join(".github/workflows/claude-code-review.yml");
+        let bytes = regular_below(root, &path);
+        let bytes = bytes.unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         let text = String::from_utf8(bytes);
         Self::of(newlines(
             text.unwrap_or_else(|error| panic!("{}: {error}", path.display())),

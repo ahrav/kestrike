@@ -9,7 +9,7 @@ use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{Bounds, Control, LIMIT, Reading, Unread, printed, reading, supervised};
+use super::{Bounds, CEILING, Control, LIMIT, Reading, Unread, printed, reading, supervised};
 use crate::json::Object;
 use crate::process::{GRACE, Held, Interrupt, Interrupted, held};
 
@@ -140,7 +140,7 @@ fn a_child_that_stays_unreaped_behind_sigkill_at_a_failed_reader_start_is_an_exp
 
 /// A child that is reaped inside the grace behind its kill at the limit ends the read by its
 /// cause alone, and the kind says whether its output ended behind it: an idle sender is an output
-/// that a process of the child still holds.
+/// that a process of the child still holds. An output that no reader took shows no end.
 #[test]
 fn a_child_reaped_inside_the_grace_ends_each_path_with_its_cause_alone() {
     let leaving = || Scripted {
@@ -165,12 +165,118 @@ fn a_child_reaped_inside_the_grace_ends_each_path_with_its_cause_alone() {
     let (unread, child) = ended(leaving(), unstarted(), Interrupt::new());
     assert_eq!(
         unread,
-        Ok(Err(Unread::Ended("was not captured: no thread".to_owned())))
+        Ok(Err(Unread::Running(
+            "was not captured: no thread".to_owned()
+        )))
     );
     assert_eq!(child.kills, 1);
     let (stopped, child) = ended(leaving(), unstarted(), interrupted(libc::SIGHUP));
     assert_eq!(stopped, Err(Interrupted(libc::SIGHUP)));
     assert_eq!(child.kills, 1);
+}
+
+/// `sent` is the reading of a reader that gives `read` and ends, or that ends with no result.
+fn sent(read: Option<io::Result<Vec<u8>>>) -> io::Result<Reading> {
+    let (send, reading) = mpsc::channel();
+    if let Some(read) = read {
+        send.send(read).expect("the reading is held");
+    }
+    Ok(reading)
+}
+
+/// A reader that stops at the ceiling, that fails or that ends with no result has not seen the
+/// output's end, so a process of the child can still hold it: the read then says that one can still
+/// run, behind the child's exit and behind its kill at the limit. The control is an output of the
+/// ceiling's own length, which was read to its end.
+#[test]
+fn an_output_that_was_not_read_to_its_end_shows_no_end_of_its_writers() {
+    let ceiling = usize::try_from(CEILING).expect("it fits");
+    let filled = |bytes| Some(Ok(vec![b' '; bytes]));
+    let failed = || Some(Err(io::Error::other("a failed read")));
+    let over = format!("printed more than {CEILING} bytes on standard output");
+    let lost = "was not captured: the reader of its standard output ended without a result";
+    let exited = |read| {
+        let (child, read) = (host("exit 0"), sent(read));
+        let bounds = Bounds {
+            limit: WATCH,
+            grace: WATCH,
+        };
+        watched(move || supervised(child, read, bounds, &Interrupt::new())).0
+    };
+    for (read, words) in [
+        (filled(ceiling + 1), over.as_str()),
+        (failed(), "was not captured: a failed read"),
+        (None, lost),
+    ] {
+        assert_eq!(exited(read), Ok(Err(Unread::Running(words.to_owned()))));
+    }
+    let ends = exited(filled(ceiling));
+    assert!(
+        matches!(ends, Ok(Err(Unread::Ended(_)))),
+        "no table is read"
+    );
+    let late = || "did not end within 0.05 seconds".to_owned();
+    for (read, end) in [
+        (filled(ceiling + 1), Unread::Running(late())),
+        (failed(), Unread::Running(late())),
+        (None, Unread::Running(late())),
+        (filled(ceiling), Unread::Ended(late())),
+    ] {
+        let killed = Scripted {
+            exit: Some(0),
+            ..Scripted::default()
+        };
+        let (killed, _) = ended(killed, sent(read), Interrupt::new());
+        assert_eq!(killed, Ok(Err(end)));
+    }
+}
+
+/// A child that a kill ends, and that says so once it is reaped.
+struct Leaving {
+    killed: bool,
+    reaped: Sender<()>,
+}
+
+impl Control for Leaving {
+    fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        if !self.killed {
+            return Ok(None);
+        }
+        self.reaped.send(()).expect("the case waits for the reap");
+        Ok(Some(ExitStatus::from_raw(libc::SIGKILL)))
+    }
+
+    fn kill(&mut self) -> io::Result<()> {
+        self.killed = true;
+        Ok(())
+    }
+}
+
+/// A signal that arrives in the wait for the output, behind the kill at the limit and the reap, is
+/// the end of the read, and the limit is not. The output stays open, so nothing else ends the wait
+/// ahead of its grace, and the read returns well ahead of that.
+#[test]
+fn a_signal_in_the_wait_behind_the_kill_ends_the_read_as_that_signal() {
+    let bounds = Bounds {
+        limit: Duration::from_millis(50),
+        grace: WATCH,
+    };
+    let interrupt = Arc::new(Interrupt::new());
+    let (_idle, reading) = pending();
+    let (reaped, reap) = mpsc::channel();
+    let child = Leaving {
+        killed: false,
+        reaped,
+    };
+    let recorder = Arc::clone(&interrupt);
+    let later = thread::spawn(move || {
+        reap.recv().expect("the child is reaped");
+        recorder.record(libc::SIGTERM);
+    });
+    let (ended, took) = watched(move || supervised(child, reading, bounds, &interrupt));
+    later.join().expect("the recorder ends");
+    assert_eq!(ended, Err(Interrupted(libc::SIGTERM)));
+    assert!(took < WATCH / 2, "{took:?}");
 }
 
 #[test]

@@ -101,10 +101,68 @@ fn a_command_line_of_another_form_is_refused_with_the_usage() {
 /// Each recorded row holds what the lane script's summary program printed under Python 3.9.25
 /// for a lane, its evidence directory and its module, with stand-ins for `git`, for the
 /// launcher's `select-tests inventory` and for `cargo`, and the tool's `report` word prints the
-/// same bytes and ends alike.
+/// same bytes and ends alike. One sentence differs, in the two rows of an architecture lane: the
+/// program called each witness line a kernel's count, and the tool names a case's verdict beside it.
 #[test]
 fn each_recorded_lane_summary_prints_the_program_s_lines() {
-    replay(include_str!("report_recorded.json"), ended);
+    const PROGRAM: &str =
+        "each kernel's count and detected predicate in its witness line; release-build code";
+    const TOOL: &str = "a row's witness line names either its kernel's count and detected predicate, or the verdict its case read; release-build code";
+    let recorded = include_str!("report_recorded.json");
+    assert_eq!(recorded.matches(PROGRAM).count(), 2);
+    replay(&recorded.replace(PROGRAM, TOOL), ended);
+}
+
+/// A case's first output line stands behind its name on the start line, where a witness anchored at
+/// the line's start is not found in the whole line. The summary prints that witness alone, without the
+/// case's name, prints a witness on a line of its own as it stands, and prints no output that no
+/// witness of the lane matches.
+#[test]
+fn a_witness_behind_a_case_s_name_prints_alone() {
+    let name = "isa-aarch64: the architecture lane's lines";
+    let printed = with_row(include_str!("report_recorded.json"), name, |row| {
+        let run = "test a::b ... isa: sha2-two ran 12 times; aarch64 sha2=true\n\
+                   isa: crc32 ran 40 times\n\
+                   ok\n\
+                   test a::c ... isa: sha2-two ran 0 times; aarch64 sha2=true\n\
+                   ok\n\
+                   test a::d ... ok\n";
+        fs::write(row.dir.join("evidence/run.txt"), run).expect("the run is written");
+        ended(row).expect("the summary prints")
+    });
+    let witnesses: Vec<&str> = printed
+        .lines()
+        .filter(|line| line.contains("isa: ") || line.contains("a::"))
+        .collect();
+    assert_eq!(
+        witnesses,
+        [
+            "- isa: sha2-two ran 12 times; aarch64 sha2=true",
+            "- isa: crc32 ran 40 times",
+        ],
+        "{printed}"
+    );
+}
+
+/// A silent case's outcome line is libtest's own. A witness that is libtest's verdict word finds no
+/// output there, and it finds the same word on a line of its own.
+#[test]
+fn an_outcome_line_holds_no_witness_behind_the_case_s_name() {
+    let name = "isa-aarch64: the architecture lane's lines";
+    let printed = |run: &str| {
+        with_row(include_str!("report_recorded.json"), name, |row| {
+            let inventory = row.dir.join("inventory.json");
+            let text = fs::read_to_string(&inventory).expect("the inventory reads");
+            let witness = r"^isa: crc32 ran (?:[1-9]\\d*) times$";
+            assert_eq!(text.matches(witness).count(), 1);
+            fs::write(&inventory, text.replace(witness, "^ok$")).expect("the inventory is written");
+            fs::write(row.dir.join("evidence/run.txt"), run).expect("the run is written");
+            let printed = ended(row).expect("the summary prints");
+            printed.lines().filter(|line| *line == "- ok").count()
+        })
+    };
+    assert_eq!(printed("test a::b ... ok\n"), 0);
+    assert_eq!(printed("test a::b ... a line\nok\n"), 1);
 }
 
 #[test]
@@ -290,9 +348,8 @@ fn a_report_json_whose_open_fails_at_a_socket_or_a_fifo_ends_the_summary_with_it
     let red = "### RC11 litmus oracle: red\n\
                - revision 0123456789abcdef0123456789abcdef01234567\n\
                - reason: the judgment did not run\n";
-    let socket = std::os::unix::net::UnixListener::bind(&report).expect("the socket is bound");
+    socket_at(&report);
     assert_eq!(answer(&words, &host), Err(refused()), "a socket");
-    drop(socket);
     fs::remove_file(&report).expect("the socket is removed");
     // SAFETY: `geteuid` takes no argument and always succeeds.
     if unsafe { libc::geteuid() } == 0 {
