@@ -87,11 +87,17 @@ leaves a run that a plan can state at 86,400 seconds a phase with no stop but
 a kill.
 
 **What a signal does behind a park.** The guard is given back as the
-program's body returns. So behind a start that was contained, and behind a
-stop whose report holds no release, the guard is gone ahead of the park: a
-parked program takes `SIGTERM` by the action it was started with, as before
-this entry, and `SIGINT`, `SIGHUP` and `SIGQUIT` stay ignored as the
-runtime's park set them. One park keeps the guard. Where the program's own
+program's body returns to end the process. Behind a start that was
+contained, and behind a stop whose report holds no release, the body returns
+to stay and does not give the guard back: the program keeps it for the life
+of the process, so a parked program takes `SIGTERM` at the guard's handler,
+which sets the record that nothing reads, and ends at no `SIGTERM`. A guard
+given back there would end a contained process that a start with `SIGTERM`
+blocked kept before this entry: the client's polling thread is started
+behind the guard's install, with `SIGTERM` open, and the guard's drop blocks
+the signal again on the installing thread alone. `SIGINT`, `SIGHUP` and
+`SIGQUIT` stay ignored as the runtime's park set them. A third park keeps
+the guard as well. Where the program's own
 thread unwinds between its client's start and its stop, the runtime's drop
 takes the stop's path under the guard, so a `SIGTERM` during that stop ends
 nothing; and where that drop parks the thread on a containment's notice, the
@@ -125,8 +131,9 @@ with its client stopped, and `SIGTERM` sets the record there and ends
 nothing. Behind a stop whose report holds no release the report stands ahead
 of the containment's sentence, so an output that takes no byte holds the
 program ahead of that sentence, with the process kept. A signal ahead of the
-guard, or behind the return of the program's body and ahead of the process's
-end, meets the action the program was started with. The cases start the test
+guard, or behind the return of a body that ends the process and ahead of
+that end, meets the action the program was started with. The cases start the
+test
 executable again as a child that
 sends itself the signal, over the cases' double: `SIGTERM`, `SIGINT` and
 `SIGHUP` in the wait, `SIGTERM` in a turn of the load under `measure` and of
@@ -142,7 +149,10 @@ action, behind one that unwound and behind one that reported none, where the
 streams read as well that the process ignores that signal. A second case
 holds, in such a child, that an output that refuses the run's lines behind a
 stop that reported no release leaves the run's own sentence on the error
-stream, and the stay. No run on a device stands behind this entry, and no run
+stream, and the stay. A third holds the guard of a program that stays: a
+child under the library's guard, behind a contained start and behind a stop
+that reported no release, sends itself `SIGTERM` behind the body's return
+and stands. No run on a device stands behind this entry, and no run
 under a service manager.
 
 This adds to the entry of 2026-12-29 in [Decisions](../DECISIONS.md) that

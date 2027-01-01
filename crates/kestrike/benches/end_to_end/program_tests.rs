@@ -2212,6 +2212,65 @@ fn behind_a_stop_with_no_release_an_output_that_refuses_the_lines_keeps_the_run_
     assert_eq!(left("err"), MISSED);
 }
 
+/// The child of the case below: the program's body in `room` under the library's guard of
+/// the stop signals and over the library's call of the signals of a refused write, for the
+/// stay that `row` names: `start`, a start that the runtime returns as contained, or `stop`,
+/// a run whose wait finds no session and whose client's stop reports no release. Behind the
+/// body's return the child sends itself `SIGTERM`, waits for the guard's record of it and
+/// ends at status 3. It ends at status 4 where the body does not stay.
+fn parked(row: &str, room: &Path) -> ! {
+    let words = worded(room, "measure");
+    let double = serving(&[Some(false)]);
+    let start = |_| match row {
+        "start" => Err(StartError::Contained { held: Vec::new() }),
+        _ => Ok(Ending {
+            double,
+            stops: Stops::Unreleased,
+        }),
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let ended = run(
+        &words,
+        |_, _, _| panic!("the words hold no version word"),
+        || Ok(true),
+        StopRequest::install,
+        kestrike::native::ignore_write_signals,
+        start,
+        &mut out,
+        &mut err,
+    );
+    if !matches!(ended, Behind::Stays(_)) {
+        std::process::exit(4);
+    }
+    signalled("TERM");
+    recorded();
+    std::process::exit(3)
+}
+
+/// A CONTAINED CLIENT KEEPS ITS PROCESS, the guard: behind a start that was contained and
+/// behind a stop whose report holds no release, the body returns the stay and does not give
+/// the guard of the stop signals back, so a `SIGTERM` behind its return sets the guard's
+/// record and ends no process. Each row is a child, this executable started again on this
+/// case alone with `SIGTERM` at its default action, which runs the body under the library's
+/// guard, sends itself `SIGTERM` behind the body's return and ends by itself behind the
+/// guard's record of the signal, as [`parked`] states.
+///
+/// A body that gave the guard back as it returned leaves `SIGTERM` at the action the child
+/// was started with, which ends the child at the signal, in the one row or in both.
+#[test]
+fn a_program_that_stays_keeps_its_guard_of_the_stop_signals() {
+    const CASE: &str = "a_program_that_stays_keeps_its_guard_of_the_stop_signals";
+    if let (Some(row), Some(room)) = (std::env::var_os(ROW), std::env::var_os(ROOM)) {
+        parked(row.to_str().expect("a row is text"), Path::new(&room));
+    }
+    let left = ["start", "stop"].map(|row| {
+        let dir = scratch("parked");
+        (row, again(CASE, &["--default-signal=TERM"], row, &dir.0))
+    });
+    let stands = (Some(3), None);
+    assert_eq!(left, [("start", stands), ("stop", stands)]);
+}
+
 /// An output that counts the calls made of it and refuses each.
 struct Refusing(usize);
 

@@ -164,9 +164,13 @@
 //!   run's report is
 //!   written behind the client's stop and under the guard: a stream that takes no byte holds
 //!   the program in that write, with its client stopped, and `SIGTERM` sets the record there
-//!   and ends nothing. The guard is given back as the program's body returns, ahead of the
-//!   park behind a contained start and behind a stop that returned no release: a program
-//!   parked there takes `SIGTERM` by the action it was started with. Where the program's
+//!   and ends nothing. The guard is given back as the program's body returns to end the
+//!   process. Where the body returns to stay, behind a contained start and behind a stop
+//!   that returned no release, the program keeps the guard for the life of the process:
+//!   `SIGTERM` sets the record there, which nothing reads, and ends no parked process. The
+//!   polling thread was started behind the guard's install, with `SIGTERM` open, so behind
+//!   a guard given back a `SIGTERM` would end a contained process at that thread, also one
+//!   that was started with the signal blocked. Where the program's
 //!   thread unwinds between its client's start and its stop, the runtime's drop takes the
 //!   stop's path under the guard, and where that drop parks the thread, the guard stands:
 //!   `SIGTERM` then sets the record, which nothing reads, and ends no process.
@@ -258,7 +262,10 @@
 //!   between the runtime's notice and the park, and a refused write changes neither the
 //!   sentence nor the stay. The report stands ahead of the containment's sentence, so an
 //!   output that takes no byte holds the program ahead of that sentence, with the process
-//!   kept.
+//!   kept. The guard of the stop signals stays with such a process, behind a contained start
+//!   as behind such a stop: [`run`] does not give it back where it returns a stay, as
+//!   [`kept`] holds it, so `SIGTERM` sets a record that nothing reads and ends no parked
+//!   process.
 //! - NO KEY IN A CORE FILE: ahead of its first read of the settings file, which holds the
 //!   credential, the program sets both limits of the process's core file to one byte through
 //!   the library's `soak::core_bounded`. A hard limit of zero that the process may not raise
@@ -715,6 +722,20 @@ pub(super) fn behind(client: Result<(&StopReport, u8), &StartError>) -> Behind {
     }
 }
 
+/// A CONTAINED CLIENT KEEPS ITS PROCESS, and the process its guard: gives `then` back, and
+/// where it is a stay, keeps `held`, the guard of the stop signals, for the life of the
+/// process. A guard that is dropped puts back the actions its install replaced, and the
+/// client's polling thread was started behind that install, with `SIGTERM` open: behind
+/// such a drop a `SIGTERM` would end a parked process by the signal's default action, also
+/// one that was started with the signal blocked. Under a guard that is kept, `SIGTERM` sets
+/// the record, which nothing reads, and ends no process.
+fn kept<G>(held: G, then: Behind) -> Behind {
+    if let Behind::Stays(_) = then {
+        std::mem::forget(held);
+    }
+    then
+}
+
 /// Keeps the process for good behind one attempt at `why` on `err`: it parks the calling
 /// thread as the guard's arm does. The sentence is a constant, and behind a stop whose report
 /// holds no release [`run`] writes only bytes that were formed ahead of that stop's call, so
@@ -785,7 +806,9 @@ impl Running for Runtime {
 /// stays.
 ///
 /// A STOP SIGNAL REACHES THE CLIENT'S STOP: the guard stands from ahead of the starts to
-/// this call's return, which is behind the client's stop wherever a client started. A guard
+/// this call's return, which is behind the client's stop wherever a client started. Where
+/// this call returns a stay, the guard is not given back at all: [`kept`] keeps it for the
+/// life of the process. A guard
 /// that `signals` refuses ends the run at status 2 with the system's word, and a signal that
 /// the guard recorded by the read ahead of the starts ends it at status 1, each with no child
 /// and no client started.
@@ -812,8 +835,9 @@ pub(super) fn run<R: Running, G>(
         Ok(order) => order,
         Err(ended) => return Behind::Ends(closed(ended, err)),
     };
-    // The guard of the stop signals is dropped as this call returns, behind the client's stop.
-    let _held = match signals() {
+    // The guard of the stop signals is dropped as this call returns an end of the process,
+    // behind the client's stop, and is kept for good where this call returns a stay.
+    let held = match signals() {
         Ok(held) => held,
         Err(error) => {
             let refused = format!("the stop signals: {error}");
@@ -830,13 +854,14 @@ pub(super) fn run<R: Running, G>(
             return Behind::Ends(closed(ended, err));
         }
         Err(Unstarted::Client(refused)) => {
-            return match behind(Err(&refused)) {
+            let then = match behind(Err(&refused)) {
                 Behind::Stays(why) => Behind::Stays(why),
                 Behind::Ends(status) => {
                     let reason = format!("the hosted client did not start: {refused:?}");
                     Behind::Ends(closed((status, Some(reason)), err))
                 }
             };
+            return kept(held, then);
         }
     };
     let (lines, ended) = ran(running.handle(), &order, children);
@@ -863,7 +888,7 @@ pub(super) fn run<R: Running, G>(
         }
         Some(_) => closed(printed(&lines, ended, out), err),
     };
-    behind(Ok((&report, status)))
+    kept(held, behind(Ok((&report, status))))
 }
 
 /// The program: reads its words and hands them to [`run`] with the library's version answer,
