@@ -4308,8 +4308,10 @@ fn largest_filled(exercise: &Exercise, acts: &Acts) -> (u64, u64) {
 #[test]
 fn under_a_terminal_delayed_by_300_ms_a_get_and_a_fill_are_answered_inside_the_wire_s_bounds() {
     // The wire's own wait of 5 s holds both acts. A wait of 1 s ends the get as the wire ends an act past its
-    // wait. The fill behind it ends on the owner's answer that the upload did not publish, ahead of any wait,
-    // or in a rare run at that wait with the wire's error for an upload whose outcome it does not know.
+    // wait. The fill behind it ends in one of three ways, and runs differ in which: on the owner's answer that
+    // the upload did not publish; acknowledged on the upload's publication, also in the turn that finds the wait
+    // passed, since a turn's replies settle an upload ahead of its deadline; or at that wait with the wire's
+    // error for an upload whose outcome it does not know.
     for wait_us in [None, Some(1_000_000)] {
         let given = late(TIMEOUT_US);
         let cycle = Cycle::new();
@@ -4382,6 +4384,19 @@ fn under_a_terminal_delayed_by_300_ms_a_get_and_a_fill_are_answered_inside_the_w
             "at the fill's return the owner's record counts each act of the pattern as acknowledged and owed"
         );
         let kept = record.late.expect("the owner keeps the counts");
+        let ended = log.borrow().last().copied();
+        let published = ended == Some(Wired::Uploaded(UploadOutcome::Published));
+        assert_eq!(
+            put == Ok(Replied::Acked),
+            published,
+            "the fill is acknowledged exactly where its upload published: {put:?} {ended:?} {fill_span:?}"
+        );
+        assert_eq!(
+            record.acked,
+            rows + u64::from(published),
+            "the owner's count of acknowledged acts rises by one behind the pattern's exactly where the fill is \
+             acknowledged: {put:?}"
+        );
         let wait = Duration::from_micros(wait_us.unwrap_or(5_000_000) + BACKSTOP_US);
         match wait_us {
             None => {
@@ -4393,8 +4408,11 @@ fn under_a_terminal_delayed_by_300_ms_a_get_and_a_fill_are_answered_inside_the_w
                     }) => acts.intact(filled_key.0, filled_key.1, bytes),
                     _ => false,
                 };
-                assert!(exact, "the get is a hit with the pattern's bytes: {got:?}");
-                assert_eq!(put, Ok(Replied::Acked));
+                assert!(
+                    exact,
+                    "the get is a hit with the pattern's bytes: {got:?} {get_span:?}"
+                );
+                assert_eq!(put, Ok(Replied::Acked), "{ended:?} {fill_span:?}");
                 assert!(
                     get_span >= LATENCY && fill_span >= LATENCY,
                     "each act waited on a delayed command: {get_span:?} {fill_span:?}"
@@ -4402,11 +4420,6 @@ fn under_a_terminal_delayed_by_300_ms_a_get_and_a_fill_are_answered_inside_the_w
                 assert!(
                     get_span < wait && fill_span < wait,
                     "each act ends inside the wire's wait: {get_span:?} {fill_span:?}"
-                );
-                assert_eq!(
-                    record.acked,
-                    rows + 1,
-                    "the acknowledged refill is the one acknowledgment behind the pattern's"
                 );
                 assert!(kept.writes >= 1 && kept.reads >= 1, "{kept:?}");
             }
@@ -4421,21 +4434,22 @@ fn under_a_terminal_delayed_by_300_ms_a_get_and_a_fill_are_answered_inside_the_w
                 // short of it here.
                 let waited = Duration::from_micros(wait_us.unwrap_or_default());
                 let at_wait = |span: Duration| span >= waited - waited / 10;
-                // The fill behind the get is answered with no acknowledgment, in one of two ways that the
-                // wire's log tells apart. Most runs the owner answers that the upload did not publish, ahead
-                // of any wait. In a rare run no reply settles the upload inside the wire's wait, and the wire
-                // answers an outcome it does not know with its error. A failed connection is neither.
-                let ended = log.borrow().last().copied();
+                // A fill that is not acknowledged is answered in one of two ways that the wire's log tells
+                // apart. The owner answers that the upload did not publish. Or no reply settles the upload
+                // inside the wire's wait, and the wire answers with its error an outcome it does not know, or an
+                // upload it cancels where a turn comes later than the wait's backstop. A failed connection is
+                // neither.
                 let unpublished = match (&put, ended) {
                     (Ok(Replied::Refused), Some(Wired::Uploaded(UploadOutcome::Failed(_)))) => true,
-                    (Ok(Replied::Error), Some(Wired::Uploaded(UploadOutcome::Unknown))) => {
-                        at_wait(fill_span)
-                    }
+                    (
+                        Ok(Replied::Error),
+                        Some(Wired::Uploaded(UploadOutcome::Unknown) | Wired::Cancelled(Op::Fill)),
+                    ) => at_wait(fill_span),
                     _ => false,
                 };
                 assert!(
-                    unpublished,
-                    "the fill behind it is answered with no acknowledgment: as refused, which is the owner's \
+                    published || unpublished,
+                    "the fill behind it with no publication is answered as refused, which is the owner's \
                      answer that the upload did not publish, or with the wire's error at the end of its wait \
                      for an upload whose outcome it does not know: {put:?} {ended:?} {fill_span:?}"
                 );
@@ -4448,10 +4462,6 @@ fn under_a_terminal_delayed_by_300_ms_a_get_and_a_fill_are_answered_inside_the_w
                     at_wait(get_span),
                     "the get ends at the wire's wait and not ahead of it, less the tenth of the wait that this \
                      case's reading of the clock may lie behind the wire's: {get_span:?}"
-                );
-                assert_eq!(
-                    record.acked, rows,
-                    "an act the owner answered with no acknowledgment raises its count of them by none"
                 );
             }
         }
