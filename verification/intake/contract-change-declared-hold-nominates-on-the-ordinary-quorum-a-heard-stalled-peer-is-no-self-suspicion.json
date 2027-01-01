@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-declared-hold-nominates-on-the-ordinary-quorum-a-heard-stalled-peer-is-no-self-suspicion",
+  "kind": "contract-change",
+  "changed": "One obligation invariant changes, declared-hold-nominates-on-the-ordinary-quorum, with the self-suspicion count of the host detector that it describes. Before, Watch::suspected of crates/kestrike/src/failover/detect/host.rs counted a peer whose healthy heartbeats arrived in every window while its progress stood still. Three such peers at the threshold of three made the observer suspect itself: it returned a repair demand and nominated nobody, so an owner that had fallen silent beside two of them was not nominated. Now a peer whose suspicion reads gray stays out of the count while its last window closed observed and not empty and its newest heartbeat reported it healthy. A gray peer that no other rule leaves out counts as before once a window closes with no heartbeat from it, while its newest heartbeat reports it unhealthy, and behind an unobserved close. Hosts that leave a declared hold with flat counters read gray and are heard, so they stay out of the count as hosts that progress do. The control that counts recovering declarations keeps its plant and shows it behind an observer pause, where the recovery alone keeps a host out of the count. The arbiter's rule that a gray suspect needs votes of two observer classes stands, and no alarm row, report field or wire form changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "declared-hold-nominates-on-the-ordinary-quorum",
+    "reason": "failover::detect::tests::three_stalled_hosts_that_are_heard_raise_no_repair_demand and failover::detect::tests::two_stalled_hosts_that_are_heard_leave_the_silent_one_to_its_nomination fail on the earlier detector, the first with a repair demand of three suspects and the second with that demand and nobody nominated. failover::detect::tests::a_recovering_declaration_counts_again_without_a_heartbeat and failover::detect::tests::declarations_that_age_out_count_toward_self_suspicion_again hold that gray hosts whose heartbeats stop count, and failover::detect::tests::an_observer_pause_counts_recovering_declarations holds that recovering hosts count at an unobserved close."
+  }
+}
