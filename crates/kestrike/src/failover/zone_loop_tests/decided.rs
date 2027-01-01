@@ -7,13 +7,13 @@ use super::*;
 use crate::failover::rollout::decision::{Kind, Statement};
 use crate::failover::rollout::{Authorization, Release, Undecided, Wave};
 
-/// The start of [`start_of`] under the decision file `file`, read at the wall clock 1,000.
+/// The start of [`start_of`] under the decision file `file`, read 1,000 seconds behind 1970.
 fn started_under(color: Color, file: &str, now_us: u64) -> Command {
     let Command::Start { release, .. } = start_of(color) else {
         unreachable!("`start_of` builds a `Start`");
     };
     let wave = Wave { zone: ZONE, color };
-    let read = Authorization::read(file.as_bytes(), wave, u64::MAX, 1_000, now_us);
+    let read = Authorization::read(file.as_bytes(), wave, u64::MAX, 1_000 * S, now_us);
     Command::Start {
         release,
         authorization: read.expect("the decision file reads"),
@@ -171,7 +171,7 @@ impl Drill {
             color: WAVE,
         };
         let now_us = self.cell.now_us;
-        let read = Authorization::read(file.as_bytes(), wave, u64::MAX, 1_000, now_us);
+        let read = Authorization::read(file.as_bytes(), wave, u64::MAX, 1_000 * S, now_us);
         let (authorization, order) = (read.expect("the decision file reads"), mint());
         let command = match kind {
             Kind::Start => Command::Start {

@@ -219,7 +219,8 @@ fn a_command_installs_only_under_the_decision_that_the_directory_names_for_its_k
 fn a_decision_for_one_release_starts_no_other_descriptor() {
     let toward = release(1, NEW);
     let start = file(Kind::Start, &toward, ISSUED_S);
-    let rows: [(&str, fn(&mut Release)); 6] = [
+    type Change = fn(&mut Release);
+    let rows: [(&str, Change); 6] = [
         ("another id", |release| release.id = 3),
         ("another configuration", |release| {
             release.configuration[0] ^= 1
