@@ -887,9 +887,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// once and returns whether the window read closed. It touches no fill.
     ///
     /// [`gather`](Self::gather) takes it behind a poll's events, whose chunks it grants, and services the open fill
-    /// behind it. [`collect_ready`](Self::collect_ready) takes it behind the held grants it attempted: such a grant
-    /// can be the first call to meet the window's end, and the next turn's shard read can reopen the window, so
-    /// the closure is counted ahead of that read.
+    /// there if the sample read closed or the fill was paused already. [`collect_ready`](Self::collect_ready) takes
+    /// it behind the held grants it attempted: such a grant can be the first call to meet the window's end, and
+    /// the next turn's shard read can reopen the window, so the closure is counted ahead of that read.
     fn observe(&mut self) -> bool {
         (!self.reads.is_empty() || self.filling.is_some()) && self.observed_pause()
     }

@@ -15,12 +15,11 @@ the entry's words and says what holds beside them.
   `crates/kestrike/src/soak/mod.rs`). Where that sample reads closed and
   no withdrawal stands behind it, the run fails `Unrenewed`. The sample
   can be the first to see a withdrawal, as a suspend is seen at a reading
-  of the serving clock: the pass then records nothing, and the close
-  reports the withdrawal as `Withdrawn`, as the entry states for "a
-  withdrawal that the close reads at the head of each read-back pass, or
-  once more behind the volume's close". The read-back's return is the
-  boundary. The close's drain behind it takes no new check of the record
-  window, so a window that closes there fails no run by that closure.
+  of the serving clock: the pass then records nothing, and the withdrawal
+  is left to the close's own precedence of failures. The read-back's
+  return is the boundary. The close's drain behind it takes no new check
+  of the record window, so a window that closes there fails no run by
+  that closure.
 
 Reason: the read-back returned where it owed nothing with no sample of the
 window. A run whose record window closed inside the read-back, with each
