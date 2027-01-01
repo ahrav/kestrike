@@ -3797,11 +3797,14 @@ controls from `verification/obligations.json`.
   each executable has a section, each section holds exactly one complete passing result line with a count
   above zero and its line feed, ID has a passing line, TEXT occurs nowhere in the run and each PREFIX
   starts a passed test. A test passes for ID and for a PREFIX where its line `test NAME ... ok` stands in
-  a section of one of those executables: a line ahead of the first section, in the section of another
-  executable or among the doc-tests counts for neither. It then prints one line `result NAME LINE` a section, one line `library PATH` for
+  a section the tool reads for `--lib` or a `--test`: a line ahead of the first section, in a section it
+  does not read or among the doc-tests counts for neither. The tool reads a section by the form of its
+  `Running` line and holds no library's name: `--lib` takes each section whose line starts
+  `Running unittests src/lib.rs (`, whichever library that line names, so a run with the sections of
+  two libraries gives both their lines. It then prints one line `result NAME LINE` a section, one line `library PATH` for
   each section of the library and one line `filter PREFIX COUNT` a filter; every other run is exit 2 with
   one line `select-tests: <words>`. The ThreadSanitizer step of `scripts/rust-lane.sh` judges its run with
-  it and gives it the step's own selection, `TSAN_EXECUTABLES`.
+  it, gives it the step's own selection, `TSAN_EXECUTABLES`, and holds the run to one `library` line.
 - `samples` prints each qualified test row's sample lines by row id; with `--lane LANE` it prints that
   lane's sample run, of its selection or of each test `--ran` names. A writer who adds or changes a
   qualified row edits its lines in `crates/kestrike-tools/src/selector/samples.json`. The rules every
@@ -3811,9 +3814,11 @@ controls from `verification/obligations.json`.
   judge refuses a run in which a test of the row prints a line that a pattern of another matches and
   none of its own does, with the reason `<test> prints N lines that <other> prints`. `check` refuses a
   row of more than one test without the member, the `fleet-scenarios` row aside, whose judge reads each
-  test's own lines; a test in `printed` that is none of the row's; and a sample line that the patterns
-  of no test or of more than one match. The sample run stands each line in the output of the test that
-  prints it.
+  test's own lines; a test in `printed` that is none of the row's; and a line that `samples.json` stores
+  for the row and that the patterns of no test or of more than one match, where a search that passes
+  the matcher's bound of steps counts as no match. The sample run of a selection that names the test
+  that prints each line stands the line in the output of that test; a line whose printer the selection
+  leaves out stands ahead of the first outcome.
 - `inventory [--catalog FILE]`, `registry [--today DAY]`, `summaries [--output FILE]` (standard input
   where no `--output` is given), `harness --module LANE` and `judged` (the options of `run`) print what
   the selector's loaders read, one JSON object and a line feed, and exit 0. A refusal of a loader is exit

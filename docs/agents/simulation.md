@@ -933,8 +933,9 @@ with their count, which blocks the row. Both tests may pass in such a
 run, and the row's witnesses and member expression, which search the joined
 lines of the row's tests, still hold: a digests line in the digest case's
 output meets its witness, and the judge reads no digests line. A digest row
-holds its form from the line's first character to its last: the judge reads
-it untrimmed, so a row with a blank ahead of it or behind it is outside the
+holds its form from its own first character in the run to its line's end,
+on a line of its own and behind the `... ` of a test's start line alike: the
+judge reads the row untrimmed, so a row with a blank ahead of it or behind it is outside the
 form, and so is one whose process label or root holds a leading zero, as
 `process 02` or `root 01`, since the worker prints each as a plain decimal
 number. Its value is the run's credit word as the worker
@@ -960,9 +961,9 @@ than two a run, and a host's loss, pause and isolation, a device stall and a
 restart with an unknown bump reply together no more often than six a run,
 one for each host that owns a shard at boot, on a line whose sum stands. The
 worker adds that line up from each run's drawn kinds and no run line names
-them, so a round moved between two of those five kinds, between two kinds
-the draw leaves unbounded, or between any two kinds inside their bounds at
-an unchanged sum is not seen: the row credits that each kind was reached,
+them, so the judge has no second source for a count. It holds each kind at 1
+or more, the sum, the three bounds and the joint bound: the row credits that
+each kind was reached,
 and not how the rounds split among the kinds. The named counts of the situations line are each at
 least 1 and are judged by name. The root lines of the rows that `FLEET_CYCLE_SETS`
 names hold `credit pass` and their row's counts, with no verdict and no
@@ -978,7 +979,8 @@ pattern of another matches and none of its own does, with the reason
 `<test> prints N lines that <other> prints`. Both tests may pass in such a
 run and the joined lines may stand as they were.
 `bash scripts/tool.sh select-tests check` refuses such a row without the
-member and a sample line that other than one of the row's tests prints. The
+member, and a line that `samples.json` stores for the row and that the
+patterns of other than one of the row's tests match. The
 `campaigns` row
 `fleet-replay` credits what its two tests print and no more: the digests of
 the lane's own process for its pinned runs, from
