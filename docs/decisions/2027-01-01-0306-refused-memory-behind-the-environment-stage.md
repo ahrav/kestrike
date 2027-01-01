@@ -331,6 +331,53 @@ process's life is an unsafe function whose text states what its record
 has to be, so safe code cannot make such a reference from a record of
 its own.
 
+## A port whose stop is not shown, and the observer's word of a release
+
+Three further places stood between a function in reach and a
+containment or a park. Each is cured by the same form: what is said
+there is formed where it is written, and what is kept is kept by a
+request that may fail.
+
+- **The line of a port whose clear failed**
+  (`crates/kestrike/src/native/ena.rs`). A failed restart clears its
+  function's bus mastering a second time, and where that clear fails
+  the port is lost and asks its supervisor to contain. The line of that
+  stop was an owned text, and the lost port's address a copy that could
+  not fail. The line is now formed in the frame that offers it to the
+  start's writer, and the address's copy is a growth that may fail:
+  where it is refused, the environment names the lost port by fixed
+  words, "a port whose address the allocator gave no room for", which
+  are no address. An error of the operating system reads in that line
+  as its kind's words and its code, `input/output error (os error 5)`,
+  since the standard library's own text of such an error is an owned
+  string.
+- **The refusals of a port's two resets**
+  (`crates/kestrike/src/native/ena_reset.rs`, `pci.rs`). A port's stop
+  resets its function behind the clear, through the device's registers
+  and then through the kernel, and a reset can leave the command
+  register other than the clear left it. Each refusal is now the facts
+  it names and no text. The callers that return an owned text, the
+  storage side's proof of a quiet device and the stop of the allowed
+  functions, form it from the same facts and keep their words. No rule
+  of what a reset or a clear proves changed.
+- **The observer's word of a release** (`bringup.rs`,
+  `hosted/runtime.rs`). Behind a refused attach the release's first
+  stage is the caller's own stop, ahead of the port's stop stage, and
+  the hosted runtime told its observer there that the release begins.
+  The client program's observer reads its second count of the host's
+  free hugepages at that word: directory names, a map's inserts and a
+  copy. The caller's stage is now told that the port's stop stage ran
+  (`CallerStage::port_stopped`), and for a start that did not come up
+  the runtime gives its observer the word there. Such a start reads its
+  second count behind its port's stop, and none where that stop is not
+  shown. A start that came up is told where it was.
+
+The cases are
+`native::ena_reset_log_tests::a_failed_restart_whose_second_clear_fails_asks_its_containment_with_every_allocation_refused`,
+`native::ena_reset_log_tests::a_stop_whose_reset_leaves_the_function_in_reach_asks_its_containment_with_every_allocation_refused`
+and
+`native::hosted_tests::boot_mark::a_refused_attach_over_a_live_function_parks_both_its_threads_with_every_allocation_refused`.
+
 ## The road of a start that goes on, from the environment stage's return to the port's attach
 
 A start whose initialization returned 0 asks the allocator for memory at
@@ -489,6 +536,14 @@ process there, whatever this crate sets aside.
   fail softly. The writer is the bind module's, which forms its staging
   name and its errors on the heap, and the client's record is a list of
   owned strings: both change whole for it, in a work of their own.
+- An `end` record that names the held stop, published ahead of the
+  probe, where an allocation that fails harms nothing, and replaced at
+  the start's word that it is ready or at an orderly end. It would keep
+  the bar on the state directory with nothing asked of the allocator on
+  the road to the park. It would also bar that directory behind every
+  kill and every timeout of a start ahead of that word, across a
+  reboot, until a person removes the record, and it needs a form of the
+  record that every reader of the state directory meets during a start.
 - The park's line formed in a frame with the refused stage and the held
   stage behind the text of a function in reach. It would keep the two
   facts the record held, and it changes a line that two runbooks quote
