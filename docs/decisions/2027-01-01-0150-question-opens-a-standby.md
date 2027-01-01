@@ -25,21 +25,23 @@ For a caller:
 
 - A service whose purges follow one another, each unheard until it ends
   more than the question's first wait behind its admission, has the
-  successor's endpoint opened within one question interval, one question's
-  wait and one opening time of the first of them: 24, 9 and 25 ms under the
-  program's values, and the handshake comes on top. The purge that is out
-  at the READY ends `Failed`, and the next one goes to the successor.
+  successor's endpoint opened, where its record reads up, within one
+  question interval, one question's wait and one opening time of the first
+  of them: 24, 9 and 25 ms under the program's values, and the handshake
+  comes on top. The purge that is out at the READY ends `Failed`, and the
+  next one goes to the successor.
 - The session and the record of the endpoint that asks, the questions'
   schedule, and what a get, a put and a cancel show the policy stay as
   they were. The purge is sent once and ends `Acknowledged` on the owner's
   INVALIDATED alone.
-- A client that sent no purge since the move sends nothing more than it
-  did.
+- A client with no purge out, and with no opening left by one, sends
+  nothing more than it did.
 
 The price stands beside a live owner whose page write takes longer than
 the question's first wait. A standby that answers each opening at a lower
-tenure is opened behind every second question at most, one handshake each
-48 ms under the program's values. An opening that stands scheduled goes
+tenure is opened behind every second question where they fall due 24 ms
+apart, one handshake each 48 ms under the program's values; questions
+further apart can each open it. An opening that stands scheduled goes
 on behind the last purge. A standby that answers none is tried again
 inside the policy's backoff from there on, as any listed address with no
 owner process is, also while the client is idle.
