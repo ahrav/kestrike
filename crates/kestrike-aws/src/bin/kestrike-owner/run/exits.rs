@@ -107,8 +107,8 @@ pub(crate) const ENDS: [(End, u8, &str); 13] = [
     (
         End::Waits,
         End::Waits.status(),
-        "where the last read of the records gave a role, they name this host in no role, or standby, and the \
-         line says whether its pair states the limits of the process; where it gave none, the line says that \
+        "where the last read of the records gave a role, they name this host in no role, or standby, and a \
+         standby's line says whether its pair states the limits of the process; where it gave none, the line says that \
          the wait ended and what is known of the pair; this build runs no takeover, and no recovery ran",
     ),
     (

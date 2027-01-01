@@ -116,7 +116,7 @@ const USAGE: &str = concat!(
     "  5  a later tenure of the shard exists\n",
     "  6  the incarnation ended, or left its park, on a fault\n",
     "  7  where the last read of the records gave a role, they name this host in no role, or standby, and ",
-    "the line says whether its pair states the limits of the process; where it gave none, the line says ",
+    "a standby's line says whether its pair states the limits of the process; where it gave none, the line says ",
     "that the wait ended and what is known of the pair; this build runs no takeover, and no recovery ran\n",
     "  8  a line of the run was not written whole; the last line on standard error names the tallies of ",
     "the two streams, and the line ahead of it the end\n",
