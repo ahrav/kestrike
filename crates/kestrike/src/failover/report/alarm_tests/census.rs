@@ -5,18 +5,25 @@
 //! a phase and holds it again. A flipping series holds and clears it in turn. The census takes a row's shape from the
 //! row's operator, source, signal, window and `again` count and names no row, so a row that joins the catalog is
 //! walked as it stands, and a row whose operator has no series here fails the case. It reads those fields from the
-//! catalog's JSON and asks the evaluator for none of them, so a field that the evaluator misreads moves the firings
-//! and leaves the expected count where the catalog puts it. A firing counts for a row only under the row's own id and
-//! severity; one under another id or severity fails the row's series whatever their count.
+//! catalog's JSON and asks the evaluator for none of them, so a field that the evaluator misreads can move the firings
+//! and never the expected count, which stays where the catalog puts it. Some misreadings move no count over these
+//! series. A returning series moves the tenure of the entry and that of its ended exit together, so a key by the
+//! entry's tenure alone gives the counts of the exit's own key; the case that refuses it is
+//! `an_ended_exit_fires_once_across_an_omitted_entry_and_a_second_exit_in_the_next_report_fires_again`. A firing
+//! counts for a row only under the row's own id and severity; one under another id or severity fails the row's series
+//! whatever their count.
 //!
 //! A row that fires once a tenure does so through one of two sets of its series: a row over `entries.retention`
 //! through the one keyed by the activated tenure, and an `above` row of the report through the one keyed by the tenure
 //! as read. A row over `entries.ended_exit` compares the exit's tenure and operation with those it last fired on. The
 //! later tenure of a returning series is activated and carries its own ended exit, so each of the three reads another
 //! key there. A returning series of such a row shows each tenure with its condition clear before it first holds, so a
-//! row that takes the key of a tenure it has not fired on misses the firing. Its other series open on a hold. A
-//! record that clears a row over `entries.retention` carries no account: the report contract fixes a tenure's account
-//! once it is known, so the one account a series shows a tenure is the control's, behind a record with none.
+//! row that takes the key of a tenure it has not fired on misses the firing. Its other series open on a hold.
+//!
+//! For a row over `entries.retention` a record with no account stands in the place of a clear one. The report contract
+//! fixes a tenure's account once it is known and keeps it behind a record with none, so such a record ends no
+//! condition inside a tenure: the series of such a row show the control's one account present and then absent. Ahead
+//! of a tenure's first account the record shows an account that is not known yet.
 
 use core::slice;
 
@@ -202,9 +209,9 @@ impl<'r> Shape<'r> {
     }
 
     /// The accepted records of a series that shows the row `shows`, one step apart. A record that holds is the last
-    /// step of the row's control and one that clears the last step of its clean twin. A record that clears a row over
-    /// [`ACCOUNT`] is the control's last step with no account: the clean twin carries a known one, and no tenure
-    /// changes a known account for another. The ticks of a series of
+    /// step of the row's control and one that clears the last step of its clean twin. In the place of a clear record a
+    /// row over [`ACCOUNT`] reads the control's last step with no account: the clean twin carries a known one, and no
+    /// tenure changes a known account for another. The ticks of a series of
     /// statuses go on from that step's own tick, since a status that counts more late surveys than its tick is
     /// refused.
     ///
