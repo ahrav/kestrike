@@ -9,8 +9,9 @@ use super::checker::check;
 use super::golden::{A, BODY, HIT, J, K, RECOVERED};
 use super::ids::{CutId, OpId, Ordinal, Tenure};
 use super::obligation::Obligation;
+use super::outcome::LoadCause;
 use super::preservation::{NEVER_SERVED, preserved};
-use super::retention_definition::{LIVE_ONLY, LOST, STALE, definition};
+use super::retention_definition::{LIVE_ONLY, LOST, STALE, UNCAPTURED, definition};
 use super::retention_notation::{Act, Step, rows, steps, stored};
 use super::script::Script;
 use super::verdict::{Inconclusive, Verdict};
@@ -262,6 +263,36 @@ fn an_activation_whose_request_spans_a_restore_stands_behind_it() {
             panic!("the second tenure owes the restored entry");
         };
         assert_eq!(failed.rule.text(), LOST);
+    }
+}
+
+/// A drop by the last tenure excuses nothing that an earlier tenure did with the same
+/// cut: neither its restore of an entry that only it published, nor its use of a
+/// live-only entry beside an attempt that the capture bars.
+#[test]
+fn a_later_drop_of_the_cut_excuses_no_earlier_tenure() {
+    let last = Tenure { g: 2, a: 0 };
+    let mut s = Script::new();
+    s.dropped(RECOVERED, (last, CutId(0)), LoadCause::Saved);
+    let dropped = s.finish().rows()[0].clone();
+    for (history, due) in [
+        ("0<A T<0 A1 rA T<0", UNCAPTURED),
+        ("A1w? 0<A A2? T<0 hA T<0", LIVE_ONLY),
+    ] {
+        let kept = rows(&steps(history)).expect(history);
+        let mut given_up = kept.clone();
+        let (op, at) = given_up.iter().fold((0, 0), |(op, at), row| {
+            (op.max(row.op.0), at.max(row.interval().1))
+        });
+        let mut dropped = dropped.clone();
+        (dropped.op, dropped.responded) = (OpId(op + 1), Some(Ordinal(at + 1)));
+        given_up.push(dropped);
+        for rows in [kept, given_up] {
+            let Verdict::Violation(failed) = check(&stored(&rows)) else {
+                panic!("{history} passes");
+            };
+            assert_eq!(failed.rule.text(), due, "{history}");
+        }
     }
 }
 

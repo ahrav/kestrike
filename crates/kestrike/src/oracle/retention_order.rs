@@ -303,7 +303,10 @@ impl<'r, 'l> Orders<'r, 'l> {
         let live_only = self.witnessed(from, label)
             && from.key.published_in(here) < Some(at)
             && self.log.activations()[index].cut.is_some();
-        let unheld = !from.resident[label] && given_up.is_some_and(|of| at > of.0);
+        // A drop speaks of the tenures above the one that dropped the cut, and no row
+        // ahead of it reads otherwise for it.
+        let dropped = given_up.is_some_and(|of| at > of.0);
+        let unheld = !from.resident[label] && dropped;
         let mut broken = None;
         match row.kind {
             ActionKind::Captured => {
@@ -318,9 +321,9 @@ impl<'r, 'l> Orders<'r, 'l> {
                 let mut landed = next.clone();
                 landed.landed[label] = Some(i as u8);
                 landed.latest = Some(label as u8);
-                landed.supplied[label] = given_up.is_some();
-                landed.resident[label] = given_up.is_some();
-                let barred = given_up.is_none() && self.captures[label] & done != 0;
+                landed.supplied[label] = dropped;
+                landed.resident[label] = dropped;
+                let barred = !dropped && self.captures[label] & done != 0;
                 return Some(match key {
                     Transition::Next(key) if row.outcome == Some(Outcome::Acknowledged) => {
                         Transition::Next(landed.with_key(key))
@@ -342,13 +345,13 @@ impl<'r, 'l> Orders<'r, 'l> {
                 let claims = self.bounds[index].claims.iter();
                 let mut captures = claims.filter(|of| of.label == label).map(|of| of.capture);
                 let landed_here = from.key.published_in(here) >= Some(at);
-                if captures.clone().next().is_none() || (landed_here && given_up.is_none()) {
+                if captures.clone().next().is_none() || (landed_here && !dropped) {
                     broken = Some(Broken::Uncaptured);
                 } else if live_only {
                     broken = Some(Broken::LiveOnly);
                 }
                 next.supplied[label] |= captures.any(|capture| from.carried & (1 << capture) != 0);
-                next.resident[label] = given_up.is_some();
+                next.resident[label] = dropped;
                 for (_, ended) in next.ahead(index) {
                     *ended &= !self.captures[label];
                 }
