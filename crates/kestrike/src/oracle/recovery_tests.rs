@@ -2106,12 +2106,12 @@ enum Step {
 /// of its key, where the row and the invalidation's invocation stand ahead of
 /// the activation. An exclusion on
 /// either side of the invalidation takes the entry out of the members, and a
-/// restore of it fails, as does a hit of it, unless a live publication or
-/// replacement of its key and label may take hold in that very tenure and was
-/// invoked ahead of the hit's answer. With no exclusion, a binding behind the
+/// restore of it fails, as does a hit of it, unless that very tenure acknowledged
+/// a live publication or replacement of its key and label that was invoked ahead
+/// of the hit's answer. With no exclusion, a binding behind the
 /// invalidation makes it a member where retention holds it once the
 /// invalidations that the binding settles are left out. The judgment of an
-/// entry that unknown outcomes alone remove stays inconclusive with the fact
+/// entry that some legal orders alone take out stays inconclusive with the fact
 /// behind the activation or on another label, with both facts and neither
 /// that restore nor that hit, and with a binding beside another unanswered
 /// effect that may have removed the entry or may still remove it. A further
@@ -2681,4 +2681,39 @@ fn a_second_provider_witness_ahead_of_the_first_ones_publication_is_refused() {
     let mut s = Script::new();
     s.untrusted_next(K);
     s.untrusted_next(J);
+}
+
+/// A binding that settles an unanswered invalidation makes no member of an entry
+/// that an acknowledged one takes out in only some legal orders of its key: the two
+/// overlap, so either may have taken effect first. Where the acknowledged one ended
+/// ahead of the publication, the binding decides.
+#[test]
+fn a_binding_settles_no_acknowledged_cover_that_only_some_orders_place_behind_the_landing() {
+    use super::preservation::{NEVER_SERVED, preserved};
+    for (overlaps, bound) in [(true, true), (true, false), (false, true)] {
+        let mut s = Script::new();
+        let cover = s.begin_invalidate(K);
+        if overlaps {
+            s.publish(K, A, BODY);
+            s.close(cover, Some(ACK));
+        } else {
+            s.close(cover, Some(ACK));
+            s.publish(K, A, BODY);
+        }
+        let op = s.captured(RECOVERED, (K, A), CutId(0), (0, 1));
+        s.invalidate(K, Outcome::NoInformation(NoInformation::TimedOut));
+        if bound {
+            s.fact(RECOVERED, K, A, DurableFact::Binding);
+        }
+        s.activate(RECOVERED, Some(Tenure { g: 1, a: 0 }), Some(CutId(0)));
+        s.lookup(K, MISSING, None);
+        let judged = preserved(&s.finish());
+        if overlaps {
+            let unknown = Inconclusive::UnknownExclusion { op };
+            assert_eq!(judged, Err(Verdict::Inconclusive(unknown)), "{bound}");
+        } else {
+            let failed = judged.expect_err("an unserved member").violated();
+            assert_eq!(failed, Some((Obligation::Restart, NEVER_SERVED)));
+        }
+    }
 }
