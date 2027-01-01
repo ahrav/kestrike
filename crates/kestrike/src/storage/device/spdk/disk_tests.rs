@@ -3190,9 +3190,17 @@ fn submit_one(
 ) -> Result<(), crate::storage::device::SubmitRefusal> {
     let mut page = [0u8; 4096];
     let memory = DmaRange::new(NonNull::from(&mut page).cast(), 0, 4096);
+    unsafe { submit_into(disk, token, memory) }
+}
+
+unsafe fn submit_into(
+    disk: &mut SpdkDisk<'_, Scripted>,
+    token: u64,
+    memory: DmaRange,
+) -> Result<(), crate::storage::device::SubmitRefusal> {
     disk.mark_verified(memory);
     let device = DeviceRange::new(0, 4096).unwrap();
-    // SAFETY: the scripted native layer never touches `memory`.
+    // SAFETY: the caller keeps `submit_read`'s requirements for `memory` and `token`.
     unsafe { disk.submit_read(CommandToken::from_raw(token), device, memory) }
 }
 
@@ -4222,9 +4230,12 @@ fn a_poll_above_the_cap_of_a_pair_of_16_entries_takes_four_of_five_finished_comm
         "premise: the driver's queue holds 16 entries and accepts 8 commands"
     );
     let address = "scripted:cap-of-a-pair-of-16";
+    let mut pages = vec![0xFF_u8; 5 * 4096];
+    let backing = NonNull::from(&mut pages[..]).cast::<u8>();
     let mut disk = SpdkDisk::<Scripted>::scripted(address, limits);
     for token in 0..5 {
-        submit_one(&mut disk, token).unwrap();
+        let at = token as usize * 4096;
+        unsafe { submit_into(&mut disk, token, DmaRange::new(backing.add(at), at, 4096)) }.unwrap();
     }
     assert_eq!(
         [picked(&mut disk, 8), picked(&mut disk, 8)],
@@ -4240,6 +4251,10 @@ fn a_poll_above_the_cap_of_a_pair_of_16_entries_takes_four_of_five_finished_comm
         "the two native polls ran with limit 8 and returned 4, a quarter of the pair's 16 entries, then 1"
     );
     stop_and_detach(disk, address);
+    assert!(
+        pages.iter().all(|&byte| byte == 0),
+        "each of the five reads filled the page it was lent"
+    );
 }
 
 #[test]
