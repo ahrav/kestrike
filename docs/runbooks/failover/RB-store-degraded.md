@@ -443,11 +443,15 @@
 - **Expected invariant:** no shard record changes owner on store evidence; host loss during the outage still ends
   in a takeover only through a committed compare-and-swap.
 - **Timeout:** `{store_wait}`.
-- **Deviation:** a host's store client withdraws during the outage (`entries.watermark` names `log`): follow
-  [a host owner's failed watermark log](#a-host-owners-failed-watermark-log). `{store_wait}` passes with no
-  recovery: escalate again to `{escalation_owner}` and keep observing. For a unit that step R1 keeps stopped, the
-  observing ends when a readable, healthy provider's check and comparable owner entries show that the outage has
-  cleared. Keep observing while those reads are inconclusive. This step starts nothing: follow step R1's rules on the
+- **Deviation:** a host's store client withdraws during the outage: before polling again, use the withdrawal report
+  (writer boot and sequence) and its entry for that host, shard and volume. Where `entries.watermark` names `log`,
+  follow [a host owner's failed watermark log](#a-host-owners-failed-watermark-log). Where it names `regression`,
+  `checkpoint` or `namespace`, go to [the restore section](#store-restore). `{store_wait}` passes with no recovery:
+  escalate again to `{escalation_owner}` and keep observing. For a unit that step R1 keeps stopped, the observing ends
+  when a readable, healthy provider's check and comparable owner entries show that the outage has cleared. Keep
+  observing while those reads are inconclusive. That end shows the hosts and the provider, and nothing of the
+  reconciler: `complete.store`, which step 3 and the header's Verification ask, stays unread while the unit is held.
+  Record it as unread, with the hold. This step starts nothing, also not for that read: follow step R1's rules on the
   unit's return, its referral behind the hold among them.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
