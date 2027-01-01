@@ -1454,10 +1454,14 @@ struct TickRead {
     inflight: usize,
     /// The slots in flight of shards 1 to 4 whose entry stands in the loop's stuck set.
     stuck: usize,
+    /// The slots in flight of shards 1 to 4.
+    slots: [Option<(Host, Option<Entry>)>; 4],
+    /// The entries of shards 1 to 4 that their volumes' records hold ended or gone.
+    ended: Vec<Entry>,
     /// The steps that the plan gives the slots of shards 1 to 4.
     steps: usize,
-    /// The entries of shards 1 to 4 that the plan ends.
-    ends: usize,
+    /// The shard and the host of each entry of shards 1 to 4 that the plan ends.
+    ends: Vec<(u32, Host)>,
     /// The tick of the last attach request for a slot in flight of shards 1 to 4.
     requested: Option<usize>,
     fifth: (ShardState, Option<Blocker>),
@@ -1485,7 +1489,7 @@ impl Silence {
 }
 
 /// How a [`silence`] run departs from [`REPORTS`].
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct Departure {
     attaching: Attaching,
     /// The tick from which the owner of shards 1 to 4 sends no report. Its instance stays listed running.
@@ -1508,7 +1512,8 @@ const REPORTS: Departure = Departure {
 /// [`STUCK_TICKS`] ticks. Shards 1 to 4 stand under one owner and shard 5 under another. Once each shard names a
 /// standby, the hosts of the four are lost at tick 0. The host of shard 5's standby is lost one tick behind the
 /// first tick that reads the four's owner other than live or, where that owner reports to the end, that reads its
-/// four starts reserved. Of the 24 hosts the largest partition holds more than a run loses.
+/// four starts reserved. Of the 24 hosts the largest partition holds more than a run loses, and a run under one loop
+/// is held to read no zone host hold.
 fn silence(departure: Departure) -> Silence {
     let mut config = config_of(8);
     config.attach_stuck_us = STUCK_TICKS as u64 * 10 * S;
@@ -1564,6 +1569,11 @@ fn silence(departure: Departure) -> Silence {
         cell.after_actuate();
     }
     cell.clean();
+    let held = ticks.iter().position(|read| read.zone_host_hold);
+    assert!(
+        departure.new_loop || held.is_none(),
+        "{departure:?}: a zone host hold at tick {held:?}"
+    );
     Silence { ticks, unread_at }
 }
 
@@ -1577,34 +1587,46 @@ fn read_tick(cell: &mut Cell, survey: &Survey, owner: Host, from_us: u64) -> Tic
         .expect("the zone's view")
         .hosts;
     let seen = hosts.iter().find(|seen| seen.entry.host == owner);
-    let entries: Vec<Entry> = (1..=4)
-        .filter_map(|number| slot_in_flight(cell, number)?.1)
-        .collect();
+    let slots = [1, 2, 3, 4].map(|number| slot_in_flight(cell, number));
+    let entries: Vec<Entry> = slots.iter().filter_map(|slot| (*slot)?.1).collect();
+    let ended = (1..=4).flat_map(|number| {
+        let held = cell.volume(number);
+        let ended = |kind| matches!(kind, EventKind::Ended | EventKind::Gone);
+        let events = held
+            .events
+            .into_iter()
+            .filter(move |event| ended(event.kind));
+        events.map(move |event| (held.volume, event.seq))
+    });
+    let ended = ended.collect();
     let stuck = cell.zone.stuck(survey.observation(), cell.now_us);
     let requests = entries
         .iter()
         .filter_map(|entry| cell.zone.requests.get(entry));
     let last_us = requests.map(|request| request.last_us).max();
-    let own = |step: &&Step| step.shard().get() <= 4;
-    let count = |wanted: fn(&Step) -> bool| {
-        (plan.steps.iter())
-            .filter(own)
-            .filter(|step| wanted(step))
-            .count()
-    };
+    let own = || (plan.steps.iter()).filter(|step| step.shard().get() <= 4);
     TickRead {
         live: seen.is_some_and(|seen| seen.verdict == HostEvidence::Live),
         starts: [1, 2, 3, 4].map(|number| start_of(cell, number)),
         held: [0, 1, 2, 3, 4].map(|at: usize| plan.shards[at].unit == Unit::Held),
         inflight: plan.inflight,
         stuck: entries.iter().filter(|entry| stuck.contains(entry)).count(),
-        steps: count(|step| {
-            matches!(
-                step,
-                Step::RecordAttach { .. } | Step::Attach { .. } | Step::Designate { .. }
-            )
-        }),
-        ends: count(|step| matches!(step, Step::End { .. })),
+        slots,
+        ended,
+        steps: own()
+            .filter(|step| {
+                matches!(
+                    step,
+                    Step::RecordAttach { .. } | Step::Attach { .. } | Step::Designate { .. }
+                )
+            })
+            .count(),
+        ends: own()
+            .filter_map(|step| match *step {
+                Step::End { shard, host, .. } => Some((shard.get(), host)),
+                _ => None,
+            })
+            .collect(),
         requested: last_us.map(|at| (at.saturating_sub(from_us) / (10 * S)) as usize),
         fifth: (plan.shards[4].state, plan.shards[4].blocker),
         reserves_fifth: (plan.steps.iter())
@@ -1614,18 +1636,12 @@ fn read_tick(cell: &mut Cell, survey: &Survey, owner: Host, from_us: u64) -> Tic
 }
 
 /// A [`silence`] run for each of 15 ticks, ahead of, in and behind the four starts, at which the owner falls silent.
-/// Holds that no run of one loop reads the zone host hold.
 fn sweep(departure: Departure) -> Vec<(usize, Silence)> {
     let silent = |tick| Departure {
         silent_from: Some(tick),
         ..departure
     };
-    let runs: Vec<_> = (0..15).map(|tick| (tick, silence(silent(tick)))).collect();
-    for (tick, run) in runs.iter().filter(|_| !departure.new_loop) {
-        let held = run.ticks.iter().any(|read| read.zone_host_hold);
-        assert!(!held, "silent from tick {tick}: {run:?}");
-    }
-    runs
+    (0..15).map(|tick| (tick, silence(silent(tick)))).collect()
 }
 
 /// The runs of `runs` whose four starts all stand at `start` on the first tick that reads the owner other than live.
@@ -1670,8 +1686,19 @@ fn leaves_the_units(tick: usize, run: &Silence, need: Need) {
     assert_eq!(asked, Some(need), "silent from tick {tick}: {run:?}");
 }
 
-/// Holds that the four entries of each run of `start` enter the stuck set together [`STUCK_TICKS`] ticks behind
-/// their last request, that the plan of that tick ends all four, and that no slot stands at `start` behind it.
+/// Holds that each of `ticks` reads in the four slots the host and the live entry that the first of them reads.
+fn keeps_the_slots(tick: usize, ticks: &[TickRead]) {
+    for read in ticks {
+        assert_eq!(
+            read.slots, ticks[0].slots,
+            "silent from tick {tick}: {read:?}"
+        );
+    }
+}
+
+/// Holds that the four entries of each run of `start` stand in their slots through the silence until they enter the
+/// stuck set together, [`STUCK_TICKS`] ticks behind their last request, and that the plan of that tick ends all four
+/// by their hosts. One tick on, the records hold the four entries ended, and no slot stands at `start` from there on.
 fn all_end_at_the_bound(runs: &[(usize, Silence)], start: Start) {
     for &(tick, ref run) in of_class(runs, start) {
         leaves_the_units(tick, run, Need::Standby);
@@ -1683,10 +1710,18 @@ fn all_end_at_the_bound(runs: &[(usize, Silence)], start: Start) {
             "silent from tick {tick}"
         );
         let ends: Vec<_> = (run.ticks.iter().enumerate())
-            .filter(|(_, read)| read.ends > 0)
-            .map(|(at, read)| (at, read.ends))
+            .filter(|(_, read)| !read.ends.is_empty())
+            .map(|(at, read)| (at, read.ends.len()))
             .collect();
         assert_eq!(ends, [(bound, 4)], "silent from tick {tick}");
+        keeps_the_slots(tick, &run.ticks[run.unread_at.unwrap()..=bound]);
+        let found = run.behind()[0].slots.map(|slot| slot.expect("a slot"));
+        let hosts: Vec<_> = (1..).zip(found.map(|(host, _)| host)).collect();
+        assert_eq!(run.ticks[bound].ends, hosts, "silent from tick {tick}");
+        let ended = &run.ticks[bound + 1].ended;
+        let all =
+            (found.iter()).all(|(_, entry)| entry.is_some_and(|entry| ended.contains(&entry)));
+        assert!(all, "silent from tick {tick}: {found:?}, {ended:?}");
         for read in &run.ticks[bound + 1..] {
             let stands = read.starts.contains(&start);
             assert!(!stands, "silent from tick {tick}: {read:?}");
@@ -1696,7 +1731,8 @@ fn all_end_at_the_bound(runs: &[(usize, Silence)], start: Start) {
 
 /// A start whose owner reads other than live takes no step (UNKNOWN-BLOCKS) and holds no unit (the record
 /// `zone-loop-in-flight-units`). So four starts of one silent owner, reserved, recorded or enrolled, stand to the
-/// run's end as the silence found them, and a shard of another owner is reserved beside them and ends protected. Where
+/// run's end as the silence found them, each on its host and with its live entry, and a shard of another owner is
+/// reserved beside them and ends protected. Where
 /// that shard's owner is lost with its standby, its fresh need is reserved as well (the same record). An enrolled
 /// entry passes the stuck bound and is not ended. The control's owner reports: its four starts hold the four units
 /// at once, and shard 5 is reserved behind them.
@@ -1721,8 +1757,9 @@ fn four_starts_of_an_owner_that_falls_silent_stand_still_and_leave_their_units_t
             });
             for (run, need) in [(run, Need::Standby), (&fresh, Need::Fresh)] {
                 leaves_the_units(tick, run, need);
+                keeps_the_slots(tick, run.behind());
                 for read in run.behind() {
-                    let stood = (read.starts, read.steps, read.ends);
+                    let stood = (read.starts, read.steps, read.ends.len());
                     assert_eq!(
                         stood,
                         ([start; 4], 0, 0),
@@ -1750,8 +1787,8 @@ fn four_starts_of_an_owner_that_falls_silent_stand_still_and_leave_their_units_t
 
 /// Four requested attaches of one silent owner that never land are all ended at the stuck bound of their last
 /// request, though none of the four holds a unit (the record `zone-loop-in-flight-units`). A loop that takes the
-/// store over holds no request time of them: none enters its stuck set and none is ended, and they hold no unit
-/// under it either.
+/// store over holds no request time of them: none enters its stuck set and none is ended, each keeps its host and its
+/// entry, and they hold no unit under it either.
 #[test]
 fn requested_attaches_of_a_silent_owner_all_end_under_their_own_loop_and_none_under_a_new_one() {
     let unlanded = Departure {
@@ -1765,15 +1802,16 @@ fn requested_attaches_of_a_silent_owner_all_end_under_their_own_loop_and_none_un
     });
     for &(tick, ref run) in of_class(&runs, Start::Requested) {
         leaves_the_units(tick, run, Need::Standby);
+        keeps_the_slots(tick, run.behind());
         assert_eq!(first_stuck(run), None, "silent from tick {tick}");
-        let ended = run.ticks.iter().any(|read| read.ends > 0);
+        let ended = run.ticks.iter().any(|read| !read.ends.is_empty());
         assert!(!ended, "silent from tick {tick}: {run:?}");
     }
 }
 
 /// Four attaches of one silent owner that landed on hosts that never enroll are all ended at the stuck bound of
 /// their last request. Shard 5 waits for no end, since the four held no unit ahead of it (the record
-/// `zone-loop-in-flight-units`).
+/// `zone-loop-in-flight-units`): where it needs a start ahead of that bound, it is reserved ahead of the end.
 #[test]
 fn attached_hosts_of_a_silent_owner_that_never_enroll_all_end_at_the_bound_of_their_requests() {
     let runs = sweep(Departure {
@@ -1781,4 +1819,21 @@ fn attached_hosts_of_a_silent_owner_that_never_enroll_all_end_at_the_bound_of_th
         ..REPORTS
     });
     all_end_at_the_bound(&runs, Start::Attached);
+    let mut ahead = 0;
+    for &(tick, ref run) in of_class(&runs, Start::Attached) {
+        let first = |reads: fn(&TickRead) -> bool| run.ticks.iter().position(reads).unwrap();
+        let eligible = first(|read| matches!(read.fifth.0, ShardState::Enrolling { .. }));
+        let (reserved, end) = (
+            first(|read| read.reserves_fifth),
+            first(|read| !read.ends.is_empty()),
+        );
+        if eligible < end {
+            assert!(reserved < end, "silent from tick {tick}: {run:?}");
+            ahead += 1;
+        }
+    }
+    assert!(
+        ahead > 0,
+        "no run needs a start of shard 5 ahead of the end"
+    );
 }
