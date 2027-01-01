@@ -824,9 +824,11 @@ fn a_host_that_reads_its_take_back_ahead_of_the_next_bump_keeps_the_shard_and_th
 /// A's agent reads its take-back ahead of A's next start, one attempt above the nomination it sent, and marks the
 /// shard. A's starts then refuse their connect from 19 to 87, nine starts over 68 seconds and so past one restart
 /// grace, and the next start serves. A's host reads healthy from the sync that names it owner again to that tenure's
-/// first serving status and through the tenure, and B's agent nominates nobody in that time. The mark ends at that
-/// first serving status ("The takeover mark" of the runbook `RB-blocker.md`), which the hold behind the tenure shows:
-/// it turns the bit, and B's agent nominates.
+/// first serving status and through the tenure, and B's agent nominates nobody in that time.
+///
+/// The agent ends the mark at a serving status of the tenure ("The takeover mark" of the runbook `RB-blocker.md`).
+/// The case shows less: at the hold behind the tenure the mark protects A no longer, so that hold turns the bit, and
+/// B's agent nominates. It reads the same where the mark ends at a later status of that tenure than the first.
 ///
 /// The inputs are those of the case of the late read, less the fence: no second fences A, so B takes nothing over.
 /// A's connect is answered from 88 to 102. A serving turn returns a fault, and the tenure's last status falls on 102.
