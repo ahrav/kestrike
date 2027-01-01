@@ -51,9 +51,9 @@ fn lose_inside(config: Config, first: &[usize], then: &[usize], retired: Option<
     })
 }
 
-/// The steps of `kind` in the plans of the loop's ticks, each as its round, its shard and its host. A planned step that
-/// did not advance fails the case, so a start that a tick planned under a hold and its actuation refused fails it too.
-/// A `ReleaseAttach` alone waits, for two settled listings, and stands here in the round it advanced.
+/// The outcomes of `kind` that the loop's ticks logged, each as its round, its shard and its host. A `ReleaseAttach`
+/// stands here only where it advanced. For every other kind asked, a logged outcome that did not advance fails the
+/// case. An outcome of another kind is not looked at.
 fn steps(played: &Played, kind: Kind) -> Vec<(u64, u32, u64)> {
     let steps = played.report.recon.outcomes.iter();
     let steps = steps.filter(|row| row.planned().0 == kind);

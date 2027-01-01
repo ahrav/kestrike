@@ -220,11 +220,12 @@ pub(crate) enum Placing {
     /// and after its loss every survivor keeps probers in two partitions other than the lost one. H2 holds a standby
     /// role alone, so the designation that replaces s2's standby drops it from every record.
     Trio,
-    /// The `large` layout: two zones, each of six hosts in the partitions (H0, H1), (H2, H3), (H4) and (H5), and eight
-    /// shards placed owner to standby s0 H0 to H3, s1 H0 to H5, s2 H0 to H3, s3 H0 to H5, s4 H2 to H1, s5 H2 to H5,
-    /// s6 H4 to H1 and s7 H4 to H3, zone 2's hosts and shards following zone 1's. In each zone H0 owns four shards,
-    /// H2 and H4 two each, and H1, H3 and H5 none; each of those three stands by for shards of two owners, outside
-    /// each owner's partition.
+    /// The `large` layout without [`Knobs::wide`]: two zones, each of six hosts in the partitions (H0, H1), (H2, H3),
+    /// (H4) and (H5), and eight shards placed owner to standby s0 H0 to H3, s1 H0 to H5, s2 H0 to H3, s3 H0 to H5,
+    /// s4 H2 to H1, s5 H2 to H5, s6 H4 to H1 and s7 H4 to H3, zone 2's hosts and shards following zone 1's. In each
+    /// zone H0 owns four shards, H2 and H4 two each, and H1, H3 and H5 none; each of those three stands by for shards
+    /// of two owners, outside each owner's partition. Under [`Knobs::wide`] it is the one zone of
+    /// [`Placing::WIDE_PARTITIONS`] and [`Placing::WIDE`].
     Large,
 }
 
