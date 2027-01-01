@@ -692,9 +692,10 @@ impl Default for Registry {
 ///
 /// # Panics
 ///
-/// When `inner` holds a command or an undelivered completion. An abort of the table ([`Registry::abort`]) takes
-/// each command on a double's device for one of the double's own pair, so a double that takes over the device of
-/// another one takes it idle.
+/// When `inner` holds a command, an undelivered completion or a split command that waits for the end of a part that
+/// a fault lost. An abort of the table ([`Registry::abort`]) takes each command on a double's device for one of the
+/// double's own pair, and a split command keeps its token until its last part ends, so a double that takes over the
+/// device of another one takes it idle.
 #[cfg(test)]
 pub(crate) fn reserving_as(
     inner: SimDisk,
@@ -702,8 +703,9 @@ pub(crate) fn reserving_as(
     own: Pair,
     cntlid: u16,
 ) -> Reserving {
-    let held = inner.control().outstanding();
-    assert_eq!(held, 0, "a host double takes its device idle");
+    let device = inner.control();
+    let idle = device.outstanding() == 0 && device.long_parts().is_empty();
+    assert!(idle, "a host double takes its device idle");
     Reserving {
         registered: inner.outer(),
         inner,
@@ -2502,6 +2504,30 @@ fn a_preempt_of_the_pair_that_gave_a_device_up_ends_no_command_of_the_pair_that_
         let left = (out, registry.borrow().aborted);
         assert_eq!(left, (vec![read], 0), "over the earlier table: {shared}");
     }
+}
+
+/// A double refuses a device whose split command lost one part to a fault: no command waits there and no completion,
+/// and the device still holds the command's token for the end that never comes. A double that counts the commands and
+/// the completions alone takes that device, and a split command that reuses the token meets the earlier one's entry in
+/// the device's ledger.
+#[test]
+#[should_panic(expected = "a host double takes its device idle")]
+fn a_double_over_a_device_that_waits_for_a_lost_part_of_a_split_command_panics() {
+    use super::super::device::sim::Fault;
+    let sent = Sent {
+        write: false,
+        parts: 2,
+        unrung: false,
+    };
+    let mut bytes = [0; RULED];
+    let mut ruling = Ruling::stands(None, sent, &mut bytes);
+    ruling.submits(sent.write).expect("premise: both parts");
+    let part = ruling.control.held()[0].token;
+    ruling.control.fault(part, Fault::DropCommand);
+    let ended = ruling.turn();
+    let left = (ended, ruling.control.outstanding());
+    assert_eq!(left, (Vec::new(), 0), "premise: one part lost, one picked");
+    let _ = reserving_as(ruling.driver.into_disk(), &ruling.registry, foreign(), 1);
 }
 
 /// A double refuses a device that still holds a command of another double, since an abort would take that command
