@@ -4,6 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use super::super::cell::ops::{Class, Op, Outcome, Request, key_bytes};
@@ -83,8 +84,17 @@ struct Asked {
     sent_us: RangeInclusive<u64>,
 }
 
+/// A request whose end was seen: what it asked, by its first frame, and the kind of the frame that ended it.
+struct Ended {
+    op: Op,
+    key: [u8; 32],
+    version: Option<u64>,
+    kind: Kind,
+}
+
 /// What the frames in the link show of a client's requests, by their wire IDs: those that it asked and those whose end
-/// the owner sent. It keeps a kind for each request that was answered, and looks through those that stand alone.
+/// the owner sent. It keeps what each request asked with the kind of its end, and holds each later frame of its wire ID to
+/// them ahead of dropping it.
 #[derive(Default)]
 struct Wired {
     /// The requests that were asked and not answered.
@@ -92,8 +102,8 @@ struct Wired {
     /// The requests that the owner has taken up: a fill by its authority, and a get by a fragment of its reply ahead of
     /// the object's last one.
     taken: BTreeSet<u64>,
-    /// The requests whose end was seen, each with the kind of the frame.
-    answered: BTreeMap<u64, Kind>,
+    /// The requests whose end was seen.
+    answered: BTreeMap<u64, Ended>,
     /// The key and the version of each fill whose `PutResult` was seen, once for each such fill.
     acked: Vec<([u8; 32], Option<u64>)>,
     /// The requests whose end was first seen ahead of this call of the watch, each with the kind of the frame. The step of
@@ -110,27 +120,26 @@ struct Wired {
 impl Wired {
     /// Reads the frames that stand toward the client, ahead of the turn that can take them. The owner can send the end of
     /// an earlier request again, of a load's among them, so a frame counts for a request that was seen asked alone. Each
-    /// frame of such a request names its key, and a second end of it is of the kind of the first. A get
+    /// frame of such a request names its key, also behind the request's end, and an error frame holds a status that these
+    /// cases bear, also where it comes a second time. A second end of a request is of the kind of the first. A get
     /// of these cases that ends on an error frame missed. The owner can refuse a fill where its publication cannot record
     /// it with `ObjectPressure`, and with `Contended` where the publication meets a hold of another thread. While the log is
-    /// not open yet, the start commit's owner answers the first of the two and this tree's the second. Each status has other
+    /// not open yet, the owner answers the second. Each status has other
     /// causes too. A refusal of any other status fails the case.
     fn ahead(&mut self, net: &RefCell<Net<'_>>) {
-        for frame in frames(net, 0) {
+        self.heard(frames(net, 0));
+    }
+
+    /// [`ahead`](Self::ahead) over `frames`, those that stand toward the client.
+    fn heard(&mut self, frames: Vec<Header>) {
+        for frame in frames {
             let id = frame.request;
-            if let Some(&kind) = self.answered.get(&id) {
-                let same = !ends(&frame) || frame.kind == kind;
-                assert!(same, "{:?} behind the {kind:?} of one request", frame.kind);
-                continue;
-            }
-            let Some(asked) = self.standing.get(&id) else {
-                continue;
+            let key = match (self.standing.get(&id), self.answered.get(&id)) {
+                (Some(asked), _) => asked.key,
+                (None, Some(ended)) => ended.key,
+                (None, None) => continue,
             };
-            assert_eq!(frame.key, asked.key, "{:?} of another key", frame.kind);
-            let begun = frame.kind == Kind::Data && frame.index + 1 < frame.count;
-            if begun || frame.kind == Kind::PutAuthority {
-                self.taken.insert(id);
-            }
+            assert_eq!(frame.key, key, "{:?} of another key", frame.kind);
             let known: &[Status] = match frame.kind {
                 Kind::Error => &[Status::Missing],
                 Kind::PutError => &[Status::ObjectPressure, Status::Contended],
@@ -138,12 +147,28 @@ impl Wired {
             };
             let known = known.is_empty() || known.iter().any(|&known| known as u16 == frame.status);
             assert!(known, "{:?} of status {}", frame.kind, frame.status);
+            if let Some(ended) = self.answered.get(&id) {
+                let (again, kind) = (frame.kind, ended.kind);
+                let same = !ends(&frame) || again == kind;
+                assert!(same, "{again:?} behind the {kind:?} of one request");
+                continue;
+            }
+            let begun = frame.kind == Kind::Data && frame.index + 1 < frame.count;
+            if begun || frame.kind == Kind::PutAuthority {
+                self.taken.insert(id);
+            }
             if ends(&frame) {
                 if self.answered.is_empty() {
                     self.together = self.taken.len();
                 }
-                self.answered.insert(id, frame.kind);
                 let asked = self.standing.remove(&id).expect("a request that stands");
+                let ended = Ended {
+                    op: asked.op,
+                    key: asked.key,
+                    version: asked.version,
+                    kind: frame.kind,
+                };
+                self.answered.insert(id, ended);
                 let acked = (frame.kind == Kind::PutResult).then_some((asked.key, asked.version));
                 self.acked.extend(acked);
                 self.due.insert(id, (asked, frame.kind));
@@ -153,16 +178,29 @@ impl Wired {
 
     /// Reads the requests that stand toward the owner, behind the step that sent them, whose readings of the clock are
     /// `sent_us`. No two of one operation and key stand at once, so a sample's operation and key name one request: a case
-    /// that asks a key twice asks it in two stretches.
+    /// that asks a key twice asks it in two stretches. A first frame that comes again under a wire ID, while its request
+    /// stands or behind its end, names the operation, the key and the version that the first one named.
     fn behind(&mut self, net: &RefCell<Net<'_>>, sent_us: &RangeInclusive<u64>) {
-        for frame in frames(net, 1) {
+        self.sent(frames(net, 1), sent_us);
+    }
+
+    /// [`behind`](Self::behind) over `frames`, those that stand toward the owner.
+    fn sent(&mut self, frames: Vec<Header>, sent_us: &RangeInclusive<u64>) {
+        for frame in frames {
             let (op, version) = match frame.kind {
                 Kind::Get => (Op::Get, None),
                 Kind::PutBegin => (Op::Fill, Some(frame.offset)),
                 _ => continue,
             };
             let (id, key) = (frame.request, frame.key);
-            if self.standing.contains_key(&id) || self.answered.contains_key(&id) {
+            let first = match (self.standing.get(&id), self.answered.get(&id)) {
+                (Some(asked), _) => Some((asked.op, asked.key, asked.version)),
+                (None, Some(ended)) => Some((ended.op, ended.key, ended.version)),
+                (None, None) => None,
+            };
+            if let Some(first) = first {
+                let again = (op, key, version);
+                assert_eq!(again, first, "request {id} asked again as another one");
                 continue;
             }
             let mut stand = self.standing.values();
@@ -243,6 +281,85 @@ impl Wired {
 fn unread(stands: &[Header], id: u64, kind: Kind) -> bool {
     let mut stands = stands.iter();
     stands.any(|frame| (frame.request, frame.kind) == (id, kind))
+}
+
+/// A frame of `kind` of the request `request` for the key `key`, as the observer reads one: a BEGIN names its fill's
+/// `version`, an error its `status`, and each is the one fragment of its request.
+fn framed(kind: Kind, (request, key): (u64, u64), version: u64, status: u16) -> Header {
+    Header {
+        kind,
+        principal: 0,
+        key_epoch: 0,
+        owner_nonce: [0; 16],
+        client_nonce: [0; 16],
+        request,
+        sequence: 0,
+        allocation: 0,
+        total: 0,
+        metadata_len: 0,
+        body_len: 0,
+        index: 0,
+        count: 1,
+        offset: version,
+        datagram_len: 0,
+        grant: 0,
+        status,
+        remaining_ms: 0,
+        key: key_bytes(key),
+        epoch: 0,
+        tag: [0; 16],
+        flags: 0,
+        put_ahead: 0,
+        cut_ahead: 0,
+    }
+}
+
+/// The observer of these cases holds a repeat to the request that it first saw, ahead of dropping it. A fill of key 3 at
+/// version 1 leaves under one wire ID and ends, by its result or by a refusal of a status that the cases bear. The same end
+/// once more, and the same BEGIN once more, pass. A second result of that ID under another key does not, nor a second
+/// refusal of a status that no first one may have, nor a result behind a refusal. A BEGIN of that ID under another key or
+/// another version does not pass either, behind the end and while the fill stands.
+#[test]
+fn the_observer_holds_a_repeat_of_an_end_and_of_a_begin_to_the_request_that_it_first_saw() {
+    let sent_us = 1..=2;
+    let begin = |key, version| framed(Kind::PutBegin, (9, key), version, 0);
+    let result = |key| framed(Kind::PutResult, (9, key), 0, 0);
+    let error = |status: Status| framed(Kind::PutError, (9, 3), 0, status as u16);
+    let standing = || {
+        let mut wired = Wired::default();
+        wired.sent(vec![begin(3, 1)], &sent_us);
+        wired
+    };
+    let ended = |end: Header| {
+        let mut wired = standing();
+        wired.heard(vec![end]);
+        wired
+    };
+    let refuses = |check: &mut dyn FnMut()| catch_unwind(AssertUnwindSafe(check)).is_err();
+    let bears = Status::ObjectPressure;
+    for end in [result(3), error(bears)] {
+        assert!(!refuses(&mut || ended(end).heard(vec![end])), "{end:?}");
+        let again = &mut || ended(end).sent(vec![begin(3, 1)], &sent_us);
+        assert!(!refuses(again), "a BEGIN again behind {end:?}");
+    }
+    let other_key = &mut || ended(result(3)).heard(vec![result(4)]);
+    assert!(refuses(other_key), "a second result under another key");
+    let other_status = &mut || ended(error(bears)).heard(vec![error(Status::StoragePressure)]);
+    assert!(refuses(other_status), "a second refusal of another status");
+    let other_kind = &mut || ended(error(bears)).heard(vec![result(3)]);
+    assert!(refuses(other_kind), "a result behind a refusal");
+    for (key, version) in [(4, 1), (3, 2)] {
+        let behind = &mut || ended(result(3)).sent(vec![begin(key, version)], &sent_us);
+        assert!(
+            refuses(behind),
+            "a BEGIN of key {key} at {version} behind the end"
+        );
+        let beside = &mut || standing().sent(vec![begin(key, version)], &sent_us);
+        assert!(
+            refuses(beside),
+            "a BEGIN of key {key} at {version} beside the first"
+        );
+    }
 }
 
 /// One stretch of a tape as its front played it.
