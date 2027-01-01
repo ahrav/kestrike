@@ -8,8 +8,8 @@
 //!   [`Lane::submit`] and [`Lane::poll`] wait for no store request: `submit` takes the queue lock, which the lane
 //!   thread holds only to pick a job, and `poll` reads the count of completions the thread sent and, when one
 //!   landed or the thread ended, the completion channel once. The inline lane of test builds runs each job on its
-//!   caller's thread inside `submit`. After `Inline::defer` enables queuing, `submit` queues each job and each
-//!   `Inline::release_deferred` call runs the oldest queued job, if any.
+//!   caller's thread inside `submit`. After `Inline::defer` enables queuing, `submit` queues each job that it takes
+//!   and each `Inline::release_deferred` call runs the oldest queued job, if any.
 //! - ONE-ISSUER: one thread holds the client and runs one job at a time, to its end. A request of unknown outcome may
 //!   still commit after the next request issues (SERIAL-ISSUE of `storage::store::client`).
 //! - BOUNDED: at most [`DEPTH`] jobs are outstanding, from their submit to the adoption of their completion, and at
@@ -860,7 +860,7 @@ enum Mode<'scope, S, L, P: Platform> {
     Inline(Box<Inline<'scope, S, L, P>>),
 }
 
-/// After [`Inline::defer`], `submit` queues each job.
+/// After [`Inline::defer`], `submit` queues each job that it takes.
 #[cfg(test)]
 pub(crate) struct Inline<'scope, S, L, P: Platform> {
     client: Option<Client<S, L>>,
