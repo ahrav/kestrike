@@ -298,7 +298,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
     /// With a follower joined the row retains a second right and the terminal credit until service frees it after its last follower; with none the terminal credit returns.
     /// A visible object with the key's fingerprint is the incumbent this publication replaces, whichever key it was published under.
     /// Success makes the mapping and the first lease visible to this process under the fill's authority; every refusal consumes the fill and leaves the incumbent's pair stored.
-    /// An `IndexFull` refusal whose commit would have exhausted the shard's sequence also makes the shard terminal, where every lookup refuses `Contended`, so that incumbent stays stored and stops being readable.
+    /// An `IndexFull` refusal whose commit would have exhausted the shard's sequence also makes the shard terminal, where every lookup refuses `Contended`: that incumbent stays stored and no new lookup obtains it, and a lease taken before the transition keeps reading it through [`Volume::read`] to its last terminal.
     /// Publication visibility is scoped to the live process; a new storage starts with an empty index.
     ///
     /// The last write terminal released the write set's right before readiness, so a right still counted refuses at the anchor's install.

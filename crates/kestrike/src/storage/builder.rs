@@ -56,7 +56,9 @@ use super::reserve::{
 };
 use super::tables::{SlotIndex, SlotState, Tables};
 
-/// Every refusal preserves the storage's tables and the builder's placement.
+/// Every refusal preserves the storage's tables and the builder's placement,
+/// except that each incarnation-exhausted slot a slot take passed stays
+/// quarantined.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PromiseError {
     /// The storage refused as a reservation does: teardown, a layout, the
@@ -129,7 +131,10 @@ impl<P: Platform> Storage<P> {
     /// readiness is `Loading`, `Loaded` or `Replaying`, or `Detached` while
     /// its attach gate runs, `Reserve(Closed)`
     /// while it is `Withheld` or `Closed`,
-    /// `Reserve(BudgetExhausted)` for the update, `Reserve(CleanReserve)`
+    /// `Reserve(BudgetExhausted)` for the update, `Reserve(WritesFailed)`
+    /// once a refused hold of a failed write's extent has stopped the pool's
+    /// fills, `Reserve(RetiredPressure)` when the retired charge has reached
+    /// the retired allowance, `Reserve(CleanReserve)`
     /// when allocatable units fall short of the charge plus the clean
     /// reserve, `Reserve(ObjectSlotsFull)` or `Reserve(BudgetExhausted)`
     /// for the slot take, then `Reserve(BudgetExhausted)` for an unfunded
@@ -194,7 +199,9 @@ impl<P: Platform> Storage<P> {
 /// The gate-held half of a promise of an object of `count` extents, `charge`
 /// units in all and a last extent whose record is `tail` bytes: the escrow
 /// check, the slot take, the block allocation and the install, then
-/// `U += C`. A refusal restores the taken slot and changes nothing else.
+/// `U += C`. A refusal installs no allocation, and a block refusal restores
+/// the slot the take returned; each incarnation-exhausted slot the take
+/// passed stays quarantined.
 fn promise_locked(
     tables: &mut Tables<'_>,
     live: &Pool,

@@ -308,12 +308,17 @@ pub struct ClosingReport {
     /// Index positions read under a shard gate and decided: empty, removed,
     /// held or corrupt. A position whose removal the allowance or a busy
     /// gate refused is not decided; the next call reads it again and counts
-    /// it then, so the decided counts across calls add up to the positions.
+    /// it then. Over the calls of one lap of the index stage the decided
+    /// counts add up to the positions of the enabled shards the lap sweeps
+    /// whole. A shard the lap passes as poisoned adds only the positions
+    /// decided before the lap passed it, and a later lap counts each
+    /// position it decides again.
     pub positions_visited: usize,
     /// Mappings removed exactly.
     pub removed: usize,
-    /// Shard gate attempts that found the gate busy, by the index sweep or
-    /// by fill service.
+    /// Counts a shard gate the index sweep found busy, a removal under the
+    /// sweep's own shard hold that returned `Contended`, and a fill service
+    /// call that returned `Contended`.
     pub shards_busy: usize,
     /// Fill service calls that took a shard gate.
     pub fill_calls: usize,

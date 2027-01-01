@@ -64,7 +64,8 @@ pub struct RecoveryReport {
     /// Indexed by [`RecoveryPhase`].
     pub phases: [PhaseReport; RECOVERY_PHASES],
     pub transitions: [Option<Transition>; RECOVERY_TRANSITIONS],
-    /// The helpers' peak live jobs, held bytes and decoded-byte charge.
+    /// Three independent maxima over the helpers' successful reservations, which need not be of one instant: the live
+    /// jobs, the held input bytes and the largest output allowance reserved at once.
     pub peak_jobs: u32,
     pub peak_input_bytes: u64,
     pub peak_output_bytes: u64,

@@ -68,7 +68,7 @@ pub(crate) enum Event {
     Cutoff { closed: bool },
     /// A publication took its live time sample inside its inhibition, after the odd store and before the cutoff read.
     Sampled { ticks: Option<u64> },
-    /// An invalidation cleared the resident's pair.
+    /// A removal cleared the resident's pair: an invalidation, an eviction, an expiry or the close's drain.
     Cleared { slot: usize },
     /// An invalidation, or a publication within its own hold, revoked the current attempt's association.
     Revoked { serial: u64 },
