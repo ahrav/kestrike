@@ -1182,6 +1182,33 @@ thread_local! {
     pub(crate) static UNFOLLOWED: Cell<Option<i32>> = const { Cell::new(None) };
 }
 
+/// What [`followed`] has the kernel do with a link at the end of its spelling.
+#[derive(Clone, Copy)]
+pub(crate) enum Last {
+    /// The kernel follows the link, as it does under a directory's spelling.
+    Followed,
+    /// The kernel stops at the link, as an open of the spelling with `O_NOFOLLOW` does.
+    Unfollowed,
+}
+
+/// `followed` has the kernel resolve `spelled` once, as it stands, and returns what the kernel reached. The
+/// walk reads each link's text itself and opens each name alone, so it passes a spelling that the kernel
+/// declines: one through a link on a mount with `nosymfollow`, one longer than the kernel takes, one with a
+/// `.` behind a directory the caller may not search. A caller that acts below the directory the walk judged
+/// asks here as well and refuses such a spelling with the lookup's error, as it did when it opened or made
+/// by the spelling. The lookup opens nothing: what the caller reads or makes comes from the judged
+/// descriptor.
+pub(crate) fn followed(spelled: &Path, last: Last) -> io::Result<fs::Metadata> {
+    #[cfg(test)]
+    if let Some(errno) = UNFOLLOWED.take() {
+        return Err(io::Error::from_raw_os_error(errno));
+    }
+    match last {
+        Last::Followed => fs::metadata(spelled),
+        Last::Unfollowed => fs::symlink_metadata(spelled),
+    }
+}
+
 /// `path` is `/` for the root and the resolved parent's path joined with the name for each child. The walk
 /// reads `meta` and `kind` from the descriptor it opened for the entry. `link` holds that descriptor of a link
 /// until the walk reads the link's text from it.
@@ -1389,7 +1416,10 @@ pub(super) fn pinned(path: &Path) -> io::Result<(PathBuf, File)> {
 /// Creates `state_dir` where it is missing and checks that only root or
 /// `owner` can write `state_dir` or any of its ancestors: the nearest existing ancestor passes
 /// [`private_state_dir`] before anything is created beneath it, and the call keeps the descriptor that
-/// walk ended at. Each missing directory is created with mode `0o700`, top level first, as an entry of the
+/// walk ended at. The kernel resolves that ancestor's spelling once as well ([`followed`]), since the
+/// directories were once made by their paths: a spelling that the kernel declines, as one through a link on
+/// a mount with `nosymfollow`, is refused with the lookup's error and nothing is made. Each missing
+/// directory is created with mode `0o700`, top level first, as an entry of the
 /// directory above it that the call holds and judged, whatever that directory's path names by then. The
 /// made level is then opened below that held directory with no link followed and judged on that
 /// descriptor before the next level is made in it, and the whole path passes
@@ -1444,6 +1474,9 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     }
     let existing = levels.get(missing).copied().unwrap_or(Path::new("/"));
     let (_, mut above) = judged(existing)?;
+    // Ahead of anything made: the walk passes a link that the kernel follows for nobody.
+    followed(existing, Last::Followed)
+        .map_err(|error| shared(Untrusted::unexamined(existing, PathFault::Unread, error)))?;
     if missing == 0 {
         // Nothing to create: an existing entry that is no directory fails as its creation does.
         let stands = above.metadata();

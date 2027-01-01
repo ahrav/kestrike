@@ -49,7 +49,9 @@ use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
 use super::duties::{PeriodRefusal, Periods};
-use crate::bind::{HeldDirectory, Mappings, named_volatile, overflow_uid, private_held};
+use crate::bind::{
+    HeldDirectory, Last, Mappings, followed, named_volatile, overflow_uid, private_held,
+};
 use crate::failover::attachments::InstanceId;
 #[cfg(kestrike_lab)]
 use crate::failover::attachments::{ControlPlane, Unlisted};
@@ -139,7 +141,11 @@ pub enum FileError {
 /// give the file's name, or a name
 /// above it, to another file. The loader keeps the directory that rule's walk judged and names the file below
 /// it, as the one entry of that directory under the path's last component: the file it reads stands in the
-/// judged directory, whatever the path above the file names behind the walk. The loader names the file with an
+/// judged directory, whatever the path above the file names behind the walk. The kernel resolves the path once
+/// as well, with no link followed at its end, as the open of the whole path did
+/// ([`followed`](crate::bind::followed)): the walk passes what the kernel declines, as a path through a link
+/// on a mount with `nosymfollow` or one longer than the kernel takes, and such a path is refused as `Open`.
+/// The loader names the file with an
 /// open that opens nothing of it, judges its kind
 /// and the file rules there and reads through that descriptor, so neither a refusal nor a load opens a device
 /// node or another special file, whatever the path names by then, and a file the rules refuse is refused by its
@@ -159,8 +165,8 @@ pub enum FileError {
 /// of the path's directories among it, and neither that wait nor the read of the file's bytes has a bound in
 /// time.
 ///
-/// A path that ends in `/`, `.` or `..` names a directory or nothing: it is refused as `Kind` where that
-/// directory stands and as `Open` otherwise.
+/// A path that ends in `/`, `.` or `..` names a directory or nothing: it is refused as `Kind` where the kernel
+/// resolves it and that directory stands, and as `Open` otherwise.
 pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
     if !path.is_absolute() {
         return Err(FileError::Relative);
@@ -169,6 +175,7 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
     // The root directory has no parent and is no regular file.
     let above = path.parent().ok_or(FileError::Kind)?;
     let above = private_held(above, user).map_err(FileError::Above)?;
+    followed(path, Last::Unfollowed).map_err(|_| FileError::Open)?;
     // The walk can end at an entry that is no directory, which holds no file.
     let above = HeldDirectory::duplicate(above.as_fd()).map_err(|_| FileError::Open)?;
     let spelled = path.as_os_str().as_bytes();

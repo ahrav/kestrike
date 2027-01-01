@@ -614,9 +614,9 @@ pub use binder::{
     Unruled, Unshown, VfioPosture, admit_state_dir, escaped_path, make_state_dir, mappings_path,
     prepare_state_dir, private_state_dir, shell_word,
 };
+pub(crate) use binder::{Last, Trusted, VFIO, followed, owned, private_held};
 #[cfg(test)]
 pub(crate) use binder::{OPENED, STAND_IN_TYPE, UNFOLLOWED};
-pub(crate) use binder::{Trusted, VFIO, owned, private_held};
 pub use block_device::Part;
 pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};
 pub(crate) use eni::ENA_PCI;
