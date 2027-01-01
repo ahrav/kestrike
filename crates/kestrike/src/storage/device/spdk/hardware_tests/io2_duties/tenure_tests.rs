@@ -177,6 +177,8 @@ enum Plant {
     StaysFailed,
     /// Every reading reads this many microseconds later.
     Later(u64),
+    /// Every reading from the thread's reading of this number on reads [`PAST`] later.
+    PastFrom(u32),
     /// One reading unwinds.
     Unwinds,
 }
@@ -196,6 +198,10 @@ fn planted() -> Option<u64> {
         None => ticks,
         Some(Plant::StaysFailed) => None,
         Some(Plant::Later(us)) => ticks.map(|ticks| ticks + us * 1_000),
+        Some(Plant::PastFrom(reading)) => ticks.map(|ticks| match READINGS.get() >= reading {
+            true => ticks + PAST * 1_000,
+            false => ticks,
+        }),
         Some(Plant::Fails) => {
             PLANT.set(None);
             None
@@ -1364,6 +1370,44 @@ fn a_kept_owner_with_a_body_out_takes_the_verdict_and_ends_the_thread_of_its_che
         assert_eq!((cut.unproven, rig.stops, rig.contained), (true, 0, 1));
         assert!(unchecked("out"), "a thread of the checks behind the tenure");
         assert_eq!(linked(), Some((0, 0)), "what the turns sent the client");
+    };
+    kept.spawn(run).unwrap().join().unwrap();
+}
+
+/// A bring-up that is refused behind the owner's start leaves the owner with the rig, and the tenure ends the threads of
+/// its checks there as it does behind a teardown that did not drain. The turn clock reads eleven seconds later from one
+/// reading of the thread on, and the case moves that reading from the first one on until the bring-up is the step that
+/// the late clock ends with the owner in its hands: the cut then names the owner as what stays with the rig. Ahead of that
+/// reading the recovery ends the tenure, and behind it the owner comes live. A tenure that leaves such an owner as it is,
+/// with no end of its threads, fails here where the tree's owner has such a thread: the thread is known by its name, which
+/// the owner's thread gives it.
+#[test]
+fn an_owner_that_a_refused_bring_up_leaves_with_the_rig_keeps_no_thread_of_its_checks() {
+    let kept = std::thread::Builder::new().name("owner-left".to_owned());
+    let run = || {
+        let sized = mixed(4);
+        let plan = planned(&sized);
+        let mut left = None;
+        for reading in 1..400 {
+            let setup = owner_setup();
+            let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
+            let mut rig = Sim::shaped(&arena, plan.shape());
+            let (stop, records) = (AtomicBool::new(true), owner_records(&setup));
+            READINGS.set(0);
+            let _clocked = Clocked::by(Some((0, Plant::PastFrom(reading))));
+            let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |_| {});
+            let kept = ended.err().filter(|cut| {
+                cut.what.starts_with("bring-up: ") && cut.what.contains("; stop the owner, ")
+            });
+            if let Some(cut) = kept {
+                left = Some((cut, rig.stops, rig.contained));
+                break;
+            }
+        }
+        let (cut, stops, contained) = left.expect("premise: a bring-up that leaves its owner");
+        assert!(!cut.what.contains("run on"), "{cut:?}");
+        assert_eq!((cut.unproven, stops, contained), (true, 0, 1), "{cut:?}");
+        assert!(unchecked("left"), "a thread of the checks behind {cut:?}");
     };
     kept.spawn(run).unwrap().join().unwrap();
 }
