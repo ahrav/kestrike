@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::super::cell::binding::OwnerLock;
 use super::super::cell::commands::lifecycle;
 use super::super::cell::inputs::Inputs;
-use super::super::cell::measure::{Stopped, Untenured};
+use super::super::cell::measure::{Stopped, Untenured, clock_us};
 use super::super::cell::ops::Class;
 use super::super::cell::owner::{FORM, Shape};
 use super::super::cell::phases::Plan;
@@ -19,14 +19,15 @@ use super::super::cell::record::{Ended, SAMPLES};
 use super::super::cell::samples::FILE_LIMIT;
 use super::super::cell::sim::Sim;
 use super::super::cell::state;
-use super::super::cell::tools::sha256_of;
+use super::super::cell::tools::{Tools, sha256_of};
 use super::super::io2::measure::AdmittedDir;
 use super::ceiling::CEILINGS;
 use super::judged::resulted;
 use super::measure::{
     CAPTURE, CAPTURE_SAMPLES, Filed, Group, JOURNAL, Judged, LOAD_SAMPLES, Needed, RATE, Stated,
-    TARGETED, TIMES, budgeted, cycle_held, entered, filed, finished, judge_words, lines, published,
-    recorded, reserved, sealed_turned, staged_at, stale, taken, tenure_concluded, unsealed, words,
+    TARGETED, TIMES, budgeted, cycle_held, entered, filed, finished, judge_form, judge_words,
+    lines, published, recorded, reserved, roled, sealed_turned, staged_at, stale, taken,
+    tenure_concluded, unsealed, words,
 };
 use super::run::{Measured, Rows};
 use super::run_tests::{FIRST_US, Hooked, TAPE, clocked, held, plan, played};
@@ -798,7 +799,7 @@ const REFUSED: [&str; 9] = [
     "KESTRIKE_CELL_ARRIVAL_US",
 ];
 
-/// The words that the run refuses are refused by their variables' names ahead of the cell's input check, and so ahead of every read of the state directory and every act on a device. A step gate is refused in the io2 case's words, ahead of a targets file under another class than `candidate`, ahead of each of the nine variables of the cell that choose what this run's own tenure fixes, the pace of a body's fragments among them, which is refused where it is set, whatever its value, ahead of an admitted serial of another form than the kind's: a value with a space, with an `=`, of no character or of 21. A serial of the kind's form is handed on, and an absent serial is handed on as none. Under the class `candidate` a targets file is no refusal, with or without one: the cell's input check asks for it there. Through every one of those reads nothing but the thirteen variables is asked for, and a run that the words refuse asks for none beside them through its whole entry: not for the workload, the state directory or the device. The entry takes those steps ahead of the kind's admission, of the guard of the state directory, of the staging names, of the rule of a state directory and the lifecycle lock, of the cell's admission and of the bind, in that order of its text. It drops the lifecycle lock behind the tenure's conclusion, which holds the release, and behind the hand-back of a bind that did not finish. An entry that read its inputs first would have opened the step gate's descriptors and the workload ahead of the refusal.
+/// The words that the run refuses are refused by their variables' names ahead of the cell's input check, and so ahead of every read of the state directory and every act on a device. A step gate is refused in the io2 case's words, ahead of a targets file under another class than `candidate`, ahead of each of the nine variables of the cell that choose what this run's own tenure fixes, the pace of a body's fragments among them, which is refused where it is set, whatever its value, ahead of an admitted serial of another form than the kind's: a value with a space, with an `=`, of no character or of 21. A serial of the kind's form is handed on, and an absent serial is handed on as none. Under the class `candidate` a targets file is no refusal, with or without one: the cell's input check asks for it there. Through every one of those reads nothing but the thirteen variables is asked for, and a run that the words refuse asks for none beside them through its whole entry: not for the workload, the state directory or the device. The entry takes those steps ahead of the kind's admission, of the guard of the state directory, of the staging names, of the rule of a state directory and the lifecycle lock, of its question to the tools program, of the cell's admission and of the bind, in that order of its text. It drops the lifecycle lock behind the tenure's conclusion, which holds the release, and behind the hand-back of a bind that did not finish. An entry that read its inputs first would have opened the step gate's descriptors and the workload ahead of the refusal.
 #[test]
 fn the_words_the_run_refuses_are_refused_ahead_of_the_input_check() {
     let asked = RefCell::new(Vec::new());
@@ -903,6 +904,7 @@ fn the_words_the_run_refuses_are_refused_ahead_of_the_input_check() {
         "staged_at(",
         "state_rule(",
         "cycle_held(&guard)",
+        "judge_form(",
         "admit(&through, ",
         "bind(&device, ",
         "tenure_concluded(",
@@ -910,6 +912,60 @@ fn the_words_the_run_refuses_are_refused_ahead_of_the_input_check() {
         "drop(cycle);",
     ];
     ordered(text_of("\nfn measured("), &entry);
+}
+
+/// The tools binary that the cases' program runs: the one that `KESTRIKE_REPLAY_TOOLS` names, or the one that the checkout's launcher built under `target/tools` for the host's triple.
+fn tools_binary() -> PathBuf {
+    if let Some(named) = std::env::var_os("KESTRIKE_REPLAY_TOOLS") {
+        return std::path::absolute(named).expect("the named binary's path");
+    }
+    let built = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tools");
+    let triples = std::fs::read_dir(&built).expect("the launcher's build directory");
+    let binary = |entry: std::io::Result<std::fs::DirEntry>| {
+        let binary = entry.ok()?.path().join("debug/kestrike-tools");
+        binary.is_file().then_some(binary)
+    };
+    let mut binaries: Vec<PathBuf> = triples.filter_map(binary).collect();
+    assert_eq!(binaries.len(), 1, "one triple's build: {binaries:?}");
+    std::fs::canonicalize(binaries.remove(0)).expect("the built binary's path")
+}
+
+/// A tools program whose judge holds no form by roles is refused by what its own usage text lacks, and the tools of the head that is measured pass. The run asks the program `measure-judge --help` through the cell's tool runner, over a sealed image of the program, with the stage file in the state directory. The real program is asked once: its usage text names `--roles` and passes. A stand-in that knows no roles is asked once: a copy of the shell as the tools program, which runs the checkout's top as a script that prints the usage line of the judge's form with no roles and exits 0. It is refused by the tools' variable, with the flag that it lacks. A program that exits with another status than 0, and one that prints nothing, are refused in the same words. A run that asked nothing would bind, run both spans and release, and find behind its release that its tools judge neither file.
+#[test]
+fn a_tools_program_without_the_judge_s_roles_is_refused_by_its_own_usage_text() {
+    let scratch = Dir::new();
+    let given = run_words(scratch.path());
+    std::fs::create_dir(scratch.path().join("state")).unwrap();
+    let inputs = Inputs::read(&|name| given.get(name).cloned().map(Into::into)).unwrap();
+    let asked = |inputs: &Inputs, program: &Path| {
+        let tools = Tools::pinned(program).expect("a tools program");
+        let mut now = clock_us;
+        let limit_us = clock_us().expect("the clock") + 60_000_000;
+        judge_form((inputs, &tools), (&mut now, limit_us))
+    };
+
+    // The real program prints its lines of the judge by the words the cases send it; it is asked its usage text by the run's own call.
+    let help = ["measure-judge", "--help"].map(OsString::from);
+    let (code, text) = program(&help);
+    assert_eq!(roled((code, &text)), Ok(()), "the program's own answer");
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let real = Inputs {
+        top: std::fs::canonicalize(top).expect("the checkout's top"),
+        ..inputs.clone()
+    };
+    assert_eq!(asked(&real, &tools_binary()), Ok(()), "the real program");
+
+    let script = "echo 'usage: measure-judge samples --workload FILE --samples FILE [--targets FILE] [--gets]'\n";
+    std::fs::write(&inputs.top, script).unwrap();
+    let refused = asked(&inputs, &inputs.tools).expect_err("a stand-in with no roles");
+    let opens = "KESTRIKE_CELL_TOOLS: the tools program lacks the form of measure-judge samples with --roles";
+    assert!(refused.starts_with(opens), "{refused}");
+    assert!(!refused.contains('\n'), "one line: {refused}");
+    let left: Vec<_> = std::fs::read_dir(&inputs.state).unwrap().collect();
+    assert!(left.is_empty(), "the stage file is removed: {left:?}");
+
+    assert_eq!(roled((2, &text)), Err(refused.clone()), "another exit");
+    assert_eq!(roled((0, "")), Err(refused), "no text");
 }
 
 /// The workload file of the cases that run the cell's input check: the cell's own cases' workload, eight objects at three requests a second for two seconds.
