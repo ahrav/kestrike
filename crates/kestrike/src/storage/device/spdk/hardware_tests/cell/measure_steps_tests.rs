@@ -4534,16 +4534,17 @@ fn a_stop_mark_is_removed_only_between_two_boot_ids_of_the_written_form() {
     assert_eq!(marked(dir, "the boot behind a reboot"), Ok(()));
 }
 
-/// The name that a removal of the process 41 renames the stop mark to.
-const ASIDE: &str = "cell-unstopped.41.aside";
-
-/// A name that a removal of another process than this one renames the stop mark to. A removal of this process
-/// takes its entry to this process's own name of that form and is refused beside an entry there, so an entry
-/// planted at this name stands in no removal's way.
-pub(crate) fn aside_of_another() -> String {
-    let other = if std::process::id() == 41 { 42 } else { 41 };
-    format!("cell-unstopped.{other}.aside")
+/// A name that a removal of another process than this one renames the stop mark to: that of the process 41, or
+/// of the process 42 where this process is 41. A removal of this process takes its entry to this process's own
+/// name of that form and is refused beside an entry there, so an entry planted at this name stands in no
+/// removal's way.
+pub(crate) fn aside_of_another() -> &'static str {
+    match std::process::id() {
+        41 => "cell-unstopped.42.aside",
+        _ => "cell-unstopped.41.aside",
+    }
 }
+
 /// The well-formed id of an earlier boot than [`LATER`].
 const EARLIER: &str = "6f2a9a1c-0000-4000-8000-000000000001";
 
@@ -4562,17 +4563,19 @@ fn standing(scratch: &Scratch) -> String {
     marked(&own, LATER).unwrap_err()
 }
 
-/// A directory of `scratch` whose one entry, at [`ASIDE`], is `planted`'s, with the path of that entry as a
+/// A directory of `scratch` whose one entry, at [`aside_of_another`], is `planted`'s, with the path of that entry as a
 /// person reads it.
 fn set_aside(scratch: &Scratch, planted: impl FnOnce(&Path)) -> (PathBuf, PathBuf) {
     let dir = scratch.path().join("state");
     std::fs::create_dir(&dir).unwrap();
-    planted(&dir.join(ASIDE));
-    let entry = std::fs::canonicalize(&dir).unwrap().join(ASIDE);
+    planted(&dir.join(aside_of_another()));
+    let entry = std::fs::canonicalize(&dir)
+        .unwrap()
+        .join(aside_of_another());
     (dir, entry)
 }
 
-/// Holds the cell's reads over `dir` in the boot [`LATER`] to the turn-down of the entry at [`ASIDE`] by a line
+/// Holds the cell's reads over `dir` in the boot [`LATER`] to the turn-down of the entry at [`aside_of_another`] by a line
 /// that opens with `opens`: `marked` refuses, a start's read is refused and carries nothing, `marked_now` reads
 /// no mark of this boot, and a tenure of either kind is refused as marked with no entry installed or removed.
 #[track_caller]
@@ -4586,7 +4589,7 @@ fn turned_down(dir: &Path, opens: &str) {
         let begun = custody_begun(dir, LATER, early);
         assert_eq!(begun, Err(Untenured::marked(line.clone())), "{early}");
     }
-    assert_eq!(entries(dir), [ASIDE]);
+    assert_eq!(entries(dir), [aside_of_another()]);
 }
 
 /// A removal that is turned down, or a process that ends between a removal's rename and its unlink, leaves the
@@ -4623,8 +4626,11 @@ fn a_mark_of_this_boot_that_a_removal_set_aside_refuses_as_it_does_at_the_mark_s
         [refused.clone(), refused],
     );
     assert_eq!(read, expected);
-    assert_eq!(entries(&dir), [ASIDE]);
-    assert_eq!(std::fs::read(dir.join(ASIDE)).unwrap(), LATER.as_bytes());
+    assert_eq!(entries(&dir), [aside_of_another()]);
+    assert_eq!(
+        std::fs::read(dir.join(aside_of_another())).unwrap(),
+        LATER.as_bytes()
+    );
 }
 
 /// A stale mark at the mark's own name does not end the check: the directory's judgment is asked behind it, so
@@ -4655,8 +4661,9 @@ fn a_stale_mark_at_the_mark_s_own_name_does_not_end_the_check_ahead_of_a_mark_of
         [refused.clone(), refused],
     );
     assert_eq!(read, expected);
-    assert_eq!(entries(&dir), ["cell-unstopped", ASIDE]);
-    let held = ["cell-unstopped", ASIDE].map(|name| std::fs::read(dir.join(name)).unwrap());
+    assert_eq!(entries(&dir), ["cell-unstopped", aside_of_another()]);
+    let held =
+        ["cell-unstopped", aside_of_another()].map(|name| std::fs::read(dir.join(name)).unwrap());
     assert_eq!(held, [EARLIER.as_bytes(), LATER.as_bytes()]);
 }
 
@@ -4675,10 +4682,12 @@ fn under_the_owner_lock_the_check_judges_the_locked_directory_whatever_takes_its
     let standing = standing(&scratch);
     std::fs::create_dir(&state).unwrap();
     let lock = OwnerLock::acquire(&state).unwrap();
-    std::fs::write(state.join(ASIDE), LATER).unwrap();
+    std::fs::write(state.join(aside_of_another()), LATER).unwrap();
     std::fs::rename(&state, &moved).unwrap();
     std::fs::create_dir(&state).unwrap();
-    let entry = std::fs::canonicalize(&moved).unwrap().join(ASIDE);
+    let entry = std::fs::canonicalize(&moved)
+        .unwrap()
+        .join(aside_of_another());
     let read = (
         marked(&super::binding::held_state(&lock), LATER),
         marked(&state, LATER),
@@ -4689,7 +4698,9 @@ fn under_the_owner_lock_the_check_judges_the_locked_directory_whatever_takes_its
 
 /// A mark of an earlier boot at a name aside is stale as it is at the mark's own name: each read passes. The
 /// entry stays where it stands, with its bytes, behind a tenure that begins with no mark and behind an early
-/// tenure's install and removal of its own mark at the mark's own name.
+/// tenure's install and removal of its own mark at the mark's own name. The entry stands at a name aside of
+/// another process than this one, since the early tenure's clean end removes its mark through this process's
+/// own name aside and is refused beside an entry there.
 #[test]
 fn a_mark_of_an_earlier_boot_that_a_removal_set_aside_is_stale_and_stays_where_it_stands() {
     let scratch = Scratch::new();
@@ -4702,13 +4713,16 @@ fn a_mark_of_an_earlier_boot_that_a_removal_set_aside_is_stale_and_stays_where_i
     );
     assert_eq!(read, (Ok(()), Ok(None), false));
     assert_eq!(custody_begun(dir, LATER, false), Ok(()));
-    assert_eq!(entries(dir), [ASIDE]);
+    assert_eq!(entries(dir), [aside_of_another()]);
     assert_eq!(custody_begun(dir, LATER, true), Ok(()));
-    assert_eq!(entries(dir), ["cell-unstopped", ASIDE]);
+    assert_eq!(entries(dir), ["cell-unstopped", aside_of_another()]);
     let clean = || -> Result<((), Stopped), Untenured> { Ok(((), Stopped::Clean)) };
     assert_eq!(custody_ended(dir, LATER, true, clean()), clean());
-    assert_eq!(entries(dir), [ASIDE]);
-    assert_eq!(std::fs::read(dir.join(ASIDE)).unwrap(), EARLIER.as_bytes());
+    assert_eq!(entries(dir), [aside_of_another()]);
+    assert_eq!(
+        std::fs::read(dir.join(aside_of_another())).unwrap(),
+        EARLIER.as_bytes()
+    );
 }
 
 /// Bytes at a name aside that are no boot's id show no earlier boot, so the entry is turned down as it is at
@@ -4722,7 +4736,7 @@ fn bytes_that_are_no_boot_s_id_at_a_name_aside_are_turned_down_and_stay() {
         let scratch = Scratch::new();
         let (dir, entry) = set_aside(&scratch, |entry| std::fs::write(entry, held).unwrap());
         turned_down(&dir, &format!("{} holds no boot's id", entry.display()));
-        assert_eq!(std::fs::read(dir.join(ASIDE)).unwrap(), held);
+        assert_eq!(std::fs::read(dir.join(aside_of_another())).unwrap(), held);
     }
 }
 
@@ -4746,7 +4760,7 @@ fn an_entry_at_a_name_aside_that_is_no_regular_file_is_turned_down_and_stays() {
         let scratch = Scratch::new();
         let (dir, entry) = set_aside(&scratch, planted);
         turned_down(&dir, &format!("{}: read: ", entry.display()));
-        let standing = std::fs::symlink_metadata(dir.join(ASIDE)).unwrap();
+        let standing = std::fs::symlink_metadata(dir.join(aside_of_another())).unwrap();
         assert!(!standing.is_file(), "{standing:?}");
     }
 }

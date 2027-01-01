@@ -58,7 +58,9 @@ the cache's own owner.
   one at the mark's own name: the owner's read of the mark refuses there ahead of its proof, by the line that
   names the aside entry. It does not touch the controller, lifts no mark, the one at the mark's own
   name included, and starts no environment, and the tenure is refused. A mark of an
-  earlier boot at an aside name refuses no command and stays where it stands until a `wipe` removes it.
+  earlier boot at an aside name passes this check and stays where it stands until a `wipe` removes it. It can
+  still refuse a command: a removal of the custody mark by a process of the number in the entry's name takes
+  the mark to that very name, and is refused beside the entry.
   No command or owner uses the directory where
   every command of the cycle has ended, no unit of the cycle is active and no command holds the owner lock: a
   `start` reads the device and binds it for a time in which it holds neither. A directory that no cycle has bound holds

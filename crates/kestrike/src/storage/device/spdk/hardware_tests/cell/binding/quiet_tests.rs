@@ -284,15 +284,14 @@ type Left = (
 fn beside_a_mark_aside(own: bool) -> [Left; 2] {
     let place = Place::new();
     let name = aside_of_another();
-    fs::write(place.state.join(&name), &place.boot).unwrap();
+    fs::write(place.state.join(name), &place.boot).unwrap();
     if own {
         place.killed();
     }
     let double = Double::over(Scene::killed());
     let (began, starts, _) = place.begin(&double, true);
-    let held =
-        [place.marker(), place.state.join(&name)].map(|entry| fs::read_to_string(entry).ok());
-    let entry = fs::canonicalize(&place.state).unwrap().join(&name);
+    let held = [place.marker(), place.state.join(name)].map(|entry| fs::read_to_string(entry).ok());
+    let entry = fs::canonicalize(&place.state).unwrap().join(name);
     let refused = format!(
         "{}: a driver's stop was unproven in this boot: reboot the host before the next bind",
         entry.display()
