@@ -23,6 +23,7 @@ use crate::failover::report::{
     BuildIdentity, HeldShape, HostReport, Members, RecoveryCheck, VolumeEntry,
 };
 use crate::failover::restart::Local;
+use crate::host::agent::tests::receipt_of;
 use crate::host::agent_composed_tests::{Standby, TURN_US, agent_turning_each, beats_to, resync};
 use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US, PUBLISH_TRIES, Policy, Terms};
 use crate::storage::warm_sim::on_case_threads;
@@ -51,7 +52,8 @@ struct Watcher {
     records: [ShardRecord; 1],
     now: u64,
     reports: Vec<Sealed>,
-    /// Each status the owner's agent took, by the time of its turn.
+    /// Each receipt of a status that the owner's agent took into its row of the volume, by the time of its turn, read
+    /// from the agent behind each turn: a status that the agent puts aside is none.
     took: Vec<(u64, Phase)>,
     unhealthy_at: Option<u64>,
     /// C, the named standby, whose agent turns behind each turn of the owner's where a case gives one.
@@ -93,8 +95,6 @@ impl Watcher {
     }
 
     fn turn(&mut self, statuses: &[Status]) {
-        let taken = statuses.iter().map(|status| (self.now, status.phase));
-        self.took.extend(taken);
         let records = self.records;
         let synced = Synced {
             records: &records,
@@ -109,6 +109,10 @@ impl Watcher {
         let out = self.agent.turn(self.now, inputs);
         assert!(out.refused.is_empty(), "{:?}", out.refused);
         assert!(out.seal_refused.is_none(), "{:?}", out.seal_refused);
+        let receipt = receipt_of(&self.agent, records[0].active);
+        if receipt != self.took.last().copied() {
+            self.took.extend(receipt);
+        }
         if !self.agent.healthy(self.now) {
             self.unhealthy_at.get_or_insert(self.now);
         }
@@ -529,10 +533,11 @@ fn a_standing_refusal_fires_its_page_once_at_every_run_time_and_report_period() 
 /// the page `hold-recorded-holder` fires once, on route `device`. The planner takes the sealed bytes through the
 /// loop's own intake, one loop over the whole stream: each tick behind a refusal names the blocker
 /// `DeviceFailureHold` and the status class `blocked`. A loop whose first report of the host is the first refusal names
-/// both as well. The grader reads the last decoded report in the place of the zone fixture's for that host, and a
-/// restart that a rollout admitted over the record, to the build that the reports name, grades `RestartRefused`. The
-/// reports of the same agent from ahead of the first refusal, which hold no entry of the shard, give no blocker, the
-/// class `silent` and an inconclusive grade.
+/// the blocker at each tick as well, and the class at each but the first, which reads `silent`: a host's first report sets
+/// the loop's baseline, and a report counts as fresh from the next advance on. The grader reads the last decoded report
+/// in the place of the zone fixture's for that host, and a restart that a rollout admitted over the record, to the build
+/// that the reports name, grades `RestartRefused`. The reports of the same agent from ahead of the first refusal, which
+/// hold no entry of the shard, give no blocker, the class `silent` and an inconclusive grade.
 #[test]
 fn a_restart_refused_at_a_full_registrant_table_reaches_every_reader_of_its_report() {
     use crate::failover::report::Recovery;
@@ -610,8 +615,10 @@ fn a_restart_refused_at_a_full_registrant_table_reaches_every_reader_of_its_repo
     let expected = [vec![silent; ahead.len()], vec![held; behind.len()]].concat();
     assert!(!ahead.is_empty(), "premise: a report ahead of the refusal");
     assert_eq!(planned(&reports), expected, "one loop over the stream");
+    let mut expected = vec![held; behind.len()];
+    expected[0].2 = Class::Silent;
     let fresh = planned(behind);
-    assert_eq!(fresh.last(), Some(&held), "a loop that starts at a refusal");
+    assert_eq!(fresh, expected, "a loop that starts at a refusal");
 
     let (mut around, _, restart) = super::drop_record::restart_admitted(read);
     let ActionKind::Restart { digest, .. } = restart.kind else {

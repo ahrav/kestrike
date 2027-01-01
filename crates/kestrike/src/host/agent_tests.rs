@@ -6117,6 +6117,13 @@ pub(crate) fn row_of(agent: &Agent, volume: VolumeId) -> Option<(Run, Phase)> {
         .map(|kept| (kept.status.run(), kept.status.phase))
 }
 
+/// The last status the agent took into its row of `volume`: the time of its receipt and its phase.
+pub(crate) fn receipt_of(agent: &Agent, volume: VolumeId) -> Option<(u64, Phase)> {
+    (agent.statuses.iter())
+        .find(|kept| kept.status.volume == volume)
+        .map(|kept| (kept.at, kept.status.phase))
+}
+
 /// A predecessor's final held status delivered after a successor that reuses its process id started and served:
 /// `Err` names the first effect of the late status on the successor's row, latch or health bit.
 fn late_final_over_a_reused_pid() -> Result<(), String> {
