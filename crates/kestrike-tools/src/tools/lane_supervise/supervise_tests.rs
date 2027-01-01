@@ -477,8 +477,9 @@ struct Outlasted {
     /// `SIGKILL` attempt, and each pass behind that attempt where no such reading followed. The
     /// tool reads the clock for its wait ahead of that reading, so its bound stands no later.
     passes_behind_the_bound: usize,
-    /// The time from the last `SIGKILL` attempt to a clock reading taken after `supervised`
-    /// returns. A missing attempt takes the clock reading ahead of the run in its place.
+    /// The time from the return of the last `SIGKILL` attempt, which the run holds for
+    /// `KILL_HOLD`, to a clock reading taken after `supervised` returns. A missing attempt takes
+    /// the clock reading ahead of the run in its place.
     from_the_kill_to_the_return: Duration,
     /// Whether `left` read the command as `Held::Gone`.
     reaped: bool,
@@ -1873,9 +1874,9 @@ const STALLED: &str = "KESTRIKE_LANE_SUPERVISE_STALLED";
 
 /// A child that stalls ahead of its `execve` keeps its copy of each descriptor that the process
 /// which forked it held at the fork, the close-on-exec ones among them. Each row opens a
-/// close-on-exec pipe, as a spawn opens the pipe that its child's `execve` closes, gets a child
-/// of [`stalled`], waits for the child's report of its ID, drops the pipe's write end and reads
-/// the pipe once.
+/// close-on-exec pipe, which stands for the exec-status descriptor that a spawn holds until its
+/// child's `execve` closes the other end, gets a child of [`stalled`], waits for the child's
+/// report of its ID, drops the pipe's write end and reads the pipe once.
 ///
 /// In the first row the case's own process forks the child, and the read finds a writer, the
 /// child's copy: a spawn that another thread had under way at that fork would stay out until the
@@ -1885,9 +1886,9 @@ const STALLED: &str = "KESTRIKE_LANE_SUPERVISE_STALLED";
 /// and a spawn of another thread returns. The row pins the child by its reported ID and the
 /// token in its environment ahead of both and reads behind both that the child has not ended.
 ///
-/// No row waits a time out: each look follows the child's report, and each wait ends at [`HANG`].
-/// Each row sends its child SIGKILL ahead of its assertions, and the drop of the pin sends it
-/// where a row panics.
+/// No row waits a time out: each look follows the child's report. Each wait of a row ends at
+/// [`HANG`], and the second row's process runs under the bound of `rerun`. Each row sends its
+/// child SIGKILL ahead of its assertions, and the drop of the pin sends it where a row panics.
 #[test]
 fn a_spawn_in_another_thread_returns_while_a_child_stalls_ahead_of_its_exec() {
     use crate::process_support::Pinned;
