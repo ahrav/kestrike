@@ -37,6 +37,7 @@ use crate::host::link::{Inbound, Incarnation, Run, Status};
 use crate::host::time_namespace::{PROC_TIME_INIT_INO, Refused, Source};
 use crate::host::{Exit, HostGate};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, VolumeState};
+use crate::storage::seeded::SplitMix64;
 use crate::storage::store_tests::record as base_record;
 
 pub(crate) const OWN: u64 = 1;
@@ -11460,6 +11461,123 @@ fn the_kept_store_alarms_of_two_volumes_wait_each_for_its_own_volume() {
     let [first, second] = [1, 2].map(|shard| kept_alarm(&of_volume(shard, regressed(1))));
     let serves = reported(&of_volume(2, serving(2)));
     assert_eq!(reports, [vec![serves, first], vec![second], vec![]]);
+}
+
+/// A history of one volume, drawn from `draws`, with the report period that it runs under: starts, tenures that take
+/// counts, causes of withdrawal and marks of the client, parks, final statuses of starts that ended short of service,
+/// one in three of which does not encode, and statuses of a tenure's start that name no tenure. No status falls on
+/// a seal.
+fn drawn_history(draws: &mut SplitMix64) -> (u64, Vec<(u64, Status)>) {
+    let period = [10, 30, 70][draws.below(3) as usize];
+    let (mut at, mut start, mut received) = (0, 1, Vec::new());
+    let mut tenure: Option<Status> = None;
+    while at < 8 * period {
+        let wide = if draws.below(4) == 0 { period } else { 4 };
+        at += 1 + draws.below(wide);
+        at += u64::from(at % period == 0);
+        let status = match (draws.below(20), tenure) {
+            (0..=3, _) | (4..=7, None) => {
+                (start, tenure) = (start + 1, None);
+                let ended = [Ended::Rerun, Ended::Held, Ended::Fault][draws.below(3) as usize];
+                Status {
+                    ended: Some(ended),
+                    ..starting(start)
+                }
+            }
+            (8, None) => changed(ended_short(start), |entry| {
+                if draws.below(3) == 0 {
+                    entry.pressure = overfull_status(1).entry.unwrap().pressure;
+                }
+            }),
+            (9, Some(ended)) => ended.parked(&Exit::Retired),
+            (10, Some(_)) => Status {
+                ended: None,
+                phase: Phase::Serving,
+                ..starting(start)
+            },
+            _ => {
+                let drawn = draws.below(12);
+                let last = tenure.unwrap_or(serving(start));
+                let next = changed(last, |entry| match drawn {
+                    0 | 1 => entry.withdrawal = Some(Withdrawal::Regression),
+                    2 => entry.withdrawal = Some(Withdrawal::Unheld),
+                    3 | 4 if entry.watermark == Watermark::Clear => {
+                        entry.watermark =
+                            [Watermark::Log, Watermark::Namespace][drawn as usize - 3];
+                    }
+                    5 => entry.unanswered = Some(entry.unanswered.unwrap_or(0) + 1),
+                    6 => entry.write_failed = Some(entry.write_failed.unwrap_or(0) + 1),
+                    7 => entry.captures.refused = Some(entry.captures.refused.unwrap_or(0) + 1),
+                    _ => entry.served = Some(entry.served.unwrap_or(0) + 1),
+                });
+                let withdrawn = next.entry.unwrap().withdrawal.is_some();
+                let next = match withdrawn {
+                    true => Status {
+                        phase: Phase::Withdrawn,
+                        ..changed(next, |entry| entry.serving = Some(State::Withdrawn))
+                    },
+                    false => next,
+                };
+                *tenure.insert(next)
+            }
+        };
+        received.push((at, status));
+    }
+    (period, received)
+}
+
+/// STORE-ALARM-YIELDS over drawn histories, held against the same agent under `alarm-unkept`, which keeps no store
+/// alarm. Each report holds what it holds without the kept alarms, with the same producer-missing gauge, or a kept
+/// alarm where it would hold no entry or one with a phase and an exit label alone. A kept alarm is one that a status
+/// of the history stated, it stands behind no report with a store alarm, and no other report carries it.
+#[test]
+fn a_kept_store_alarm_leaves_every_other_entry_in_its_report_and_stands_in_one() {
+    let records = [record(1, OWN, None)];
+    let mut draws = SplitMix64::new(0x5107);
+    let mut kept = 0;
+    for history in 0..2_000 {
+        let (period, received) = drawn_history(&mut draws);
+        let reports = || host_reports((period, 10), &records, &received);
+        let (with, without) = (reports(), planted("alarm-unkept", reports));
+        let (mut told, mut last) = (Vec::new(), false);
+        for (round, (with, without)) in with.iter().zip(&without).enumerate() {
+            let who = || format!("history {history}, report {round}: {received:?}");
+            let gauge = |report: &HostReport| report.host.producer_missing;
+            assert_eq!(gauge(with), gauge(without), "{}", who());
+            let alarm = with.entries.first().filter(|entry| {
+                let unmarked = matches!(entry.watermark, Watermark::Clear | Watermark::Unavailable);
+                !unmarked || entry.withdrawal == Some(Withdrawal::Regression)
+            });
+            if with.entries != without.entries {
+                let [entry] = with.entries[..] else {
+                    panic!("{}", who())
+                };
+                let silent = |entry: &VolumeEntry| {
+                    let bare = VolumeEntry::unobserved(entry.volume, entry.shard);
+                    let (phase, ended) = (entry.phase, entry.ended);
+                    *entry
+                        == VolumeEntry {
+                            phase,
+                            ended,
+                            ..bare
+                        }
+                };
+                assert!(without.entries.iter().all(silent), "{}", who());
+                let mut stated = received.iter().filter(|(_, status)| status.entry.is_some());
+                assert!(
+                    stated.any(|(_, status)| kept_alarm(status) == entry),
+                    "{}",
+                    who()
+                );
+                let own = (entry.tenure, entry.watermark);
+                assert!(!last && !told.contains(&own), "{}", who());
+                kept += 1;
+            }
+            last = alarm.is_some();
+            told.extend(alarm.map(|entry| (entry.tenure, entry.watermark)));
+        }
+    }
+    assert!(kept > 1_000, "{kept} kept alarms stood in a report");
 }
 
 /// The report of 10 s holds the final status of a start that ended held short of service, and that of 20 s the one
