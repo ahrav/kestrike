@@ -2,7 +2,10 @@
 //! as Python's `repr` of its `(result, detail, guardrail met)`, but where the library differs from the
 //! script. The highest interval that ends the `held` sentence of `origin-load`, and the `held` sentence of
 //! `no-origin-before-hit`, are the library's alone and are worked by hand. The script counts no part of the
-//! baseline window as missing, so the results over such a part are the library's alone as well, worked by hand.
+//! baseline window as missing, so the results over such a part are the library's alone as well: the small grid
+//! takes them from whole-number arithmetic of its own, and the other cases work theirs by hand.
+
+use std::collections::BTreeSet;
 
 use super::{
     Baseline, Rates, no_origin_before_hit, no_replacement_receipt, no_volume_created, origin_load,
@@ -1275,6 +1278,229 @@ fn the_held_sentence_names_the_graded_interval_of_the_highest_rate_and_the_earli
     assert_eq!(
         said(nearly_equal),
         r#"('held', ["each interval from -1e-20 stays within 1 requests/s above the baseline's 0 requests in 1 s; the highest observed interval [1, 2) holds 1 origin requests in 1 s"], False)"#
+    );
+}
+
+/// The baseline window [2, 6) of the small grid, in quarters of a second.
+const GRID_BASE: (i64, i64) = (8, 24);
+
+/// One plan of the small grid: its run window, its interval, its stop and its clock error, each in quarters of a
+/// second. Every edge lies on a whole second.
+struct Plan {
+    run: (i64, i64),
+    step: i64,
+    stop: Option<i64>,
+    error: i64,
+}
+
+impl Plan {
+    /// The graded intervals: those that end behind the stop, the stop's own joined to the next where the stop cuts
+    /// it and a next one stands.
+    fn intervals(&self) -> Vec<(i64, i64)> {
+        let (start, end) = self.run;
+        let since = self.stop.map_or(start, |stop| stop.max(start));
+        let mut intervals: Vec<(i64, i64)> = (0..(end - start) / self.step)
+            .map(|i| (start + i * self.step, start + (i + 1) * self.step))
+            .filter(|(_, hi)| *hi > since)
+            .collect();
+        let joined = intervals[0].0 < since && intervals.len() > 1;
+        if joined {
+            intervals.remove(0);
+        }
+        intervals[0].0 = if joined {
+            since
+        } else {
+            intervals[0].0.max(since)
+        };
+        intervals
+    }
+
+    fn surely_behind_the_stop(&self, at: i64) -> bool {
+        self.stop.is_none_or(|stop| match self.error {
+            0 => at >= stop,
+            error => at - stop > error,
+        })
+    }
+
+    /// The intervals above a bound of 1/2 request a second over `rows`, by whole numbers: `n` requests in `len`
+    /// quarters less `b` in the 16 of the baseline window is `4 n / len - b / 4`, which is above 1/2 where
+    /// `16 n - len b > 2 len`.
+    fn above(&self, rows: &[i64]) -> BTreeSet<(i64, i64)> {
+        let (low, high) = GRID_BASE;
+        let count = |of: &dyn Fn(i64) -> bool| rows.iter().filter(|at| of(**at)).count() as i64;
+        let b = count(&|at| low <= at && at < high);
+        let mut intervals = self.intervals();
+        intervals.retain(|(lo, hi)| {
+            let n = count(&|at| *lo <= at && at < *hi && self.surely_behind_the_stop(at));
+            let len = hi - lo;
+            16 * n - len * b > 2 * len
+        });
+        intervals.into_iter().collect()
+    }
+}
+
+/// Each list of at most `most` of `stamps`, in order and with repeats.
+fn placements(stamps: &[i64], most: usize) -> Vec<Vec<i64>> {
+    let mut all = vec![Vec::new()];
+    let mut longest = all.clone();
+    for _ in 0..most {
+        longest = longest
+            .iter()
+            .flat_map(|made: &Vec<i64>| {
+                let from = made.last().copied().unwrap_or(i64::MIN);
+                let next = stamps.iter().filter(move |at| **at >= from);
+                next.map(|at| [made.as_slice(), &[*at]].concat())
+            })
+            .collect();
+        all.extend(longest.iter().cloned());
+    }
+    all
+}
+
+/// A finding over evidence that may lack requests of the baseline window is an interval that stays above the bound
+/// with each count of them, wherever in the window the evidence may lack one. The expected intervals come from the
+/// whole-number arithmetic of [`Plan`] over the completed rows and take nothing from the library.
+///
+/// The edges, the stops and the clock error are whole seconds, so a whole second and the half behind it stand for
+/// every stamp to the next. Where nothing caps the requests, none and 24 at one stamp decide: a margin of `n`
+/// requests is at most `4 n`, 24 for the most of 6, and a request that lowers it takes at least 1. Where the rows
+/// that are not read cap them, each placement of at most that many is a completion.
+#[test]
+fn a_finding_is_an_interval_that_no_completion_of_the_baseline_window_brings_within_the_bound() {
+    let seconds = |at: i64| at as f64 / 4.0;
+    let window_of =
+        |(start, end): (i64, i64)| window(&seconds(start).to_string(), &seconds(end).to_string());
+    let base_window = window_of(GRID_BASE);
+    let halves: Vec<i64> = (GRID_BASE.0..GRID_BASE.1).step_by(2).collect();
+    // The collection's first and last second, both included. A `to` just below a whole second leaves that second
+    // itself uncollected.
+    let spans = [
+        (1.0, 20.0),
+        (3.0, 20.0),
+        (4.0, 20.0),
+        (1.0, 4.0_f64.next_down()),
+        (1.0, 4.0),
+        (1.0, 5.0_f64.next_down()),
+        (3.0, 5.0_f64.next_down()),
+        (7.0, 20.0),
+        (1.0, 1.5),
+    ];
+    // The end of observation in quarters, and the count of the collected rows that are not read.
+    let ends = [(80, 0), (20, 0), (20, 1), (20, 2), (16, 2)];
+    let mut plans = Vec::new();
+    for (start, step) in [0, 8, 16, 20]
+        .into_iter()
+        .flat_map(|start| [4, 16, 24].map(|step| (start, step)))
+    {
+        let steps = (32 - start + step - 1) / step;
+        for stop in [None, Some(8), Some(12), Some(20)] {
+            plans.extend([0, 4].map(|error| Plan {
+                run: (start, start + step * steps),
+                step,
+                stop,
+                error,
+            }));
+        }
+    }
+    let (mut stood, mut undone) = (0, 0);
+    for ((from, to), (end, dropped)) in spans
+        .into_iter()
+        .flat_map(|span| ends.map(|end| (span, end)))
+    {
+        let span = value(&format!(r#"{{"from": {from}, "to": {to}}}"#));
+        let observed_to = exact(&value(&seconds(end).to_string())).expect("a time is a number");
+        let base = Baseline::over(&base_window, &span, &observed_to, dropped);
+        let outside = |at: &i64| seconds(*at) < from || seconds(*at) > to;
+        let uncapped = halves.iter().copied().filter(outside);
+        let uncapped: Vec<Vec<i64>> = std::iter::once(Vec::new())
+            .chain(uncapped.map(|at| vec![at; 24]))
+            .collect();
+        let unread = halves
+            .iter()
+            .copied()
+            .filter(|at| !outside(at) && *at >= end);
+        let capped = placements(&unread.collect::<Vec<i64>>(), dropped);
+        for plan in &plans {
+            for (at, count) in [6, 10, 14, 18, 22, 26, 30]
+                .into_iter()
+                .filter(|at| *at < end)
+                .flat_map(|at| [2, 6].map(|count| (at, count)))
+            {
+                let read = vec![at; count];
+                let above = plan.above(&read);
+                let mut kept = above.clone();
+                for more in &uncapped {
+                    for unread in &capped {
+                        let completed =
+                            plan.above(&[&read, more, unread].map(Vec::as_slice).concat());
+                        kept.retain(|interval| completed.contains(interval));
+                    }
+                }
+                let named = |intervals: &BTreeSet<(i64, i64)>| -> Vec<String> {
+                    let name = |(lo, hi): &(i64, i64)| format!("[{}, {})", lo / 4, hi / 4);
+                    intervals.iter().map(name).collect()
+                };
+                let times: Vec<String> = read.iter().map(|at| seconds(*at).to_string()).collect();
+                let stop = plan.stop.map(|stop| seconds(stop).to_string());
+                let rates = rates_of(
+                    "0.5",
+                    (&base, &window_of(plan.run)),
+                    &seconds(plan.step).to_string(),
+                    &times,
+                    stop.as_deref(),
+                    &seconds(plan.error).to_string(),
+                );
+                let found = |lines: &[Text], ahead: &str, behind: &str| -> Vec<String> {
+                    let name = |line: &Text| {
+                        let line = line.to_string();
+                        let rest = line.strip_prefix(ahead).expect("a line opens so");
+                        let (name, _) = rest.split_once(behind).expect("a line names its interval");
+                        name.to_owned()
+                    };
+                    lines.iter().map(name).collect()
+                };
+                let withheld: BTreeSet<(i64, i64)> = above.difference(&kept).copied().collect();
+                assert_eq!(
+                    (
+                        found(&rates.over, "", " holds "),
+                        found(&rates.withheld, "an excess of ", " above "),
+                    ),
+                    (named(&kept), named(&withheld)),
+                    "{count} requests at {}, collected from {from} to {to}, observed to {} with {dropped} \
+                     rows unread, run {:?} in steps of {}, stop {:?}, clock error {}, in quarters",
+                    seconds(at),
+                    seconds(end),
+                    plan.run,
+                    plan.step,
+                    plan.stop,
+                    plan.error
+                );
+                stood += kept.len();
+                undone += withheld.len();
+            }
+        }
+    }
+    assert!(stood > 0 && undone > 0, "{stood} stood, {undone} undone");
+}
+
+/// The run window [4, 8) is one interval, which the stop at 5 cuts to [5, 8), over the baseline window [2, 6)
+/// without [5, 6). Two requests in 3 s are 2/3 a second. With no clock error a request at 5 follows the stop, and
+/// each one there adds 1/3 to the interval's rate and 1/4 to the baseline's. Under a clock error of 1 it may
+/// precede the stop, and one leaves 2/3 - 1/4, which is 5/12 and below 1/2.
+#[test]
+fn a_request_that_may_precede_the_stop_raises_the_baselines_rate_alone() {
+    let (base, run) = (window("2", "6"), window("4", "8"));
+    let span = value(r#"{"from": 1, "to": 4.999999999999999}"#);
+    let base = Baseline::over(&base, &span, &Decimal::from_integer(&8_u64.into()), 0);
+    let graded =
+        |error: &str| rates_over("0.5", (&base, &run), "4", &["6.5", "6.5"], Some("5"), error);
+    assert_eq!(
+        said(graded("0")),
+        r#"('disproven', ["[5, 8) holds 2 observed origin requests in 3 s against the baseline's 0 observed in 4 s"], True)"#
+    );
+    assert_eq!(
+        said(graded("1")),
+        r#"('unobserved', ["an excess of [5, 8) above the baseline's rate is not established: the collection of origin.jsonl leaves out (4.999999999999999, 6) of the baseline window [2, 6), and requests at 5 would undo it, with no cap on their count"], False)"#
     );
 }
 
