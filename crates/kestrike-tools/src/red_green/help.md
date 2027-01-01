@@ -150,6 +150,9 @@ leg and the outcome:
   target that is wrong on both commits gives the same refusal;
 - head: a reported exit 1 has its own reason; any other exit or verdict is
   quoted in the reason;
+- either leg: a failed build ends its reason with the two files of the leg's
+  directory that hold its words, where the leg's `artifact.json` was read:
+  `build.stdout`, the compiler's as lines of JSON, and `build.stderr`, Cargo's;
 - either leg: a red base or a green head whose own `artifact.json` or attempt
   output is missing from the receipt or unreadable has its own reason. An
   `artifact.json` that is no regular file counts as unreadable; the command

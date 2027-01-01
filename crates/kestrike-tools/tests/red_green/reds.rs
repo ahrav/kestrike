@@ -148,6 +148,17 @@ fn each_wrong_red_is_refused_by_its_own_reason() {
             assert_eq!(text(at(entry, "sha256")), sha256(&artifact), "{name}");
             assert_eq!(json_of(at(entry, "attempt_sha256")), "{}", "{name}");
             assert!(!has(entry, "evidence_error"), "{name}");
+            if name != "absent" {
+                let [said, cargo] =
+                    ["stdout", "stderr"].map(|end| artifact.with_file_name(format!("build.{end}")));
+                assert!(said.is_file() && cargo.is_file(), "{name}");
+                let files = format!(
+                    "; the compiler's words stand in {} and Cargo's in {}",
+                    said.display(),
+                    cargo.display()
+                );
+                assert!(line.ends_with(&files), "{name}: {line}");
+            }
         }
         assert_eq!(keys(at(&receipt, "legs")), legs, "{name}");
         assert_eq!(fx.build_legs(), legs, "{name}");

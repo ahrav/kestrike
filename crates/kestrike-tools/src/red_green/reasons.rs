@@ -22,6 +22,22 @@ fn complete(leg: &Leg) -> Option<&Readings> {
         .filter(|readings| readings.complete())
 }
 
+/// Where the words of a failed build stand, beside the leg's own `artifact.json`. It is empty for a leg
+/// whose record was not read, since no directory of the receipt is then known to be the leg's.
+fn build_words(leg: &Leg) -> Text {
+    let Some(readings) = leg.evidence.readings() else {
+        return Text::new();
+    };
+    let [compiler, cargo] =
+        ["build.stdout", "build.stderr"].map(|name| readings.artifact.with_file_name(name));
+    text!(
+        "; the compiler's words stand in ",
+        &compiler,
+        " and Cargo's in ",
+        &cargo
+    )
+}
+
 /// A red base requires a match of `options.expect` in attempt output outside the framing and backtrace
 /// lines of `options.test`. The judgment holds for `options` that passed [`check_expect`]: a blank
 /// expected text, or one that is part of the test ID, matches output that shows no failure of its own.
@@ -59,7 +75,8 @@ pub fn base_reason(leg: &mut Leg, options: &Options) -> Option<Text> {
         NOT_REPRODUCED if reported => text!("the test passes on the base: ", verdict),
         BUILD_FAILURE => text!(
             "the base is red for the wrong reason, a build failure: ",
-            verdict
+            verdict,
+            build_words(leg)
         ),
         REJECTED if verdict.contains(&Text::from(runner::ABSENT)) => text!(
             "the test is absent on the base in the target ",
@@ -85,7 +102,15 @@ pub fn head_reason(leg: &Leg) -> Option<Text> {
         return Some(text!("the test fails on the head: ", verdict));
     }
     if !(code == NOT_REPRODUCED && runner::reported(code, verdict)) {
-        return Some(text!("the head leg did not pass: ", quoted(code, verdict)));
+        let words = match code {
+            BUILD_FAILURE => build_words(leg),
+            _ => Text::new(),
+        };
+        return Some(text!(
+            "the head leg did not pass: ",
+            quoted(code, verdict),
+            words
+        ));
     }
     if complete(leg).is_none() {
         return Some(text!(

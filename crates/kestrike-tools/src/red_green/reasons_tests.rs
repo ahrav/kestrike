@@ -92,6 +92,9 @@ fn base_reason_names_each_outcome_of_the_base_leg() {
          None),
         ("a build failure without a verdict", 3, "", Evidence::Absent,
          Some("the base is red for the wrong reason, a build failure: ".to_owned()), None),
+        ("a build failure with its files", 3, "build failure: the build exited 101", read(&[]),
+         Some("the base is red for the wrong reason, a build failure: build failure: the build exited 101; the \
+               compiler's words stand in /r/a/build.stdout and Cargo's in /r/a/build.stderr".to_owned()), None),
         ("an absent test", 2, "rejected input: 'x' matched 0 listed and 0 ignored tests", Evidence::Absent,
          Some("the test is absent on the base in the target lib; the head was not listed, so a wrong --target or \
                --test reads the same: rejected input: 'x' matched 0 listed and 0 ignored tests".to_owned()),
@@ -138,6 +141,11 @@ fn head_reason_names_each_outcome_of_the_head_leg() {
          Some("the head leg did not pass: exit 6, verdict 'watchdog expiry: 30.0'".to_owned())),
         ("a signal death", -15, "", Evidence::Absent,
          Some("the head leg did not pass: exit -15, verdict ''".to_owned())),
+        ("a build failure", 3, "build failure: the build exited 101", read(&[]),
+         Some("the head leg did not pass: exit 3, verdict 'build failure: the build exited 101'; the compiler's words \
+               stand in /r/a/build.stdout and Cargo's in /r/a/build.stderr".to_owned())),
+        ("a build failure without its files", 3, "build failure: the build exited 101", Evidence::Absent,
+         Some("the head leg did not pass: exit 3, verdict 'build failure: the build exited 101'".to_owned())),
     ];
     for (name, code, verdict, evidence, reason) in rows {
         assert_eq!(
