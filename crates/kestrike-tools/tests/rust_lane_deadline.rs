@@ -954,63 +954,107 @@ fn a_limit_in_another_form_than_the_tool_s_starts_no_command() {
     assert!(!mark.exists(), "the command ran");
 }
 
-/// The command's `TERM` trap creates `termed` and returns to the command's loop, so the command
-/// runs on to the tool's `KILL` and ends by no clock of its own: the lane's stop meets the same
-/// state at any moment of the tool's grace. A run so lasts that grace of thirty seconds. A
-/// command that left at a sign of the stop would leave by itself, and the case would pass a tool
-/// that drops its group at the lane's `TERM`.
+/// Each row's command marks the tool's `TERM` in `termed`, which shows that `TERM` reached the
+/// command, and [`watched`] sends the lane its stop at the first poll that finds that mark.
 ///
-/// The call of `deadline` writes to the file `said`, which so takes the lines of the tool and of
-/// the stop handler, and the command writes to `/dev/null`. Neither holds a pipe of the shell, so
-/// [`watched`] returns at the shell's exit and the look for the lane's processes follows at once:
-/// a lane that leaves ahead of its tool leaves the tool and the command to that look. The tool
-/// gives the write of its limit line one second and goes on to its stop, so `said` holds that
-/// line or nothing. One reading of the clock ahead of the shell's start bounds, by [`HANG`], the
-/// wait for `termed` and the wait for the shell's end, and a wait that fails shows what `said`
-/// holds by then.
+/// The stubborn command then runs on to the tool's `KILL` and ends by no clock of its own, so
+/// its row lasts the tool's grace of thirty seconds: a command that left at a sign of the stop
+/// would leave by itself, and the row would pass a tool that drops its group at the lane's
+/// `TERM`. The cooperative command waits for `exit.txt`, which the lane's handler writes ahead
+/// of its wait for the tool, then marks `left` and exits. The tool's grace so ends early, at the
+/// command's own end with the lane's stop pending, and a process that the tool leaves behind
+/// that early end stands in the scan.
+///
+/// The shell's `EXIT` trap writes `leaving`: whether the tool's job still runs as the lane
+/// exits. The scan of the lane's processes follows [`watched`]'s return, which follows that exit
+/// by as long as the case's thread takes to get there.
+///
+/// The trap's action names its files through the exported `EVIDENCE`. That directory's name
+/// holds a space, and `with`, the file at the first word of its path, keeps its bytes.
+///
+/// The call of `deadline` writes to the file `said` and the command to `/dev/null`, so neither
+/// holds a pipe of the shell and [`watched`] returns at the shell's exit. The case compares the
+/// bytes that `said` holds at the end, whichever of the tool and the stop handler wrote them and
+/// when: the tool gives the write of its limit line one second and goes on to its stop, so the
+/// file holds that line or nothing. One reading of the clock ahead of the shell's start bounds,
+/// by [`HANG`], the wait for `termed` and the wait for the shell's end, and a wait that fails
+/// shows what `said` holds by then.
 #[test]
 fn a_stop_inside_the_grace_of_a_command_past_its_limit_leaves_no_process_behind_the_lane() {
     if crate::rust_lane::tool::host().is_none() {
         return;
     }
-    let lane = Lane::new();
     let bodies = cut(&lane_script(), &["on_signal", "deadline"]);
-    let (termed, said) = (lane.path("termed"), lane.path("said"));
-    let command = format!(
-        "exec > /dev/null 2>&1; trap ': > {}' TERM; while :; do sleep 0.1; done",
-        quoted_path(&termed)
-    );
-    let text = format!(
-        "{}deadline 1 bash -c {} > {} 2>&1\n",
-        prelude(&lane, &bodies),
-        quoted(&command),
-        quoted_path(&said)
-    );
-    let reason = fmt::from_fn(|formatter| {
-        let written = fs::read_to_string(&said);
-        write!(
-            formatter,
-            "the stopped shell, with `said` read as {written:?}"
-        )
-    });
-    let ran = watched(
-        bash(&lane, &text),
-        Streams::Piped,
-        HANG,
-        &reason,
-        Some(&termed),
-    );
-    assert_eq!(tracked(&lane), Vec::new(), "a process outlived the lane");
-    assert_eq!(
-        (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
-        (Some(143), "", "")
-    );
-    let written = lane.read("said");
-    assert!(
-        ["", "deadline: bash passed 1; stopping it\n"].contains(&written.as_str()),
-        "{written:?}"
-    );
-    assert_eq!(lane.read("exit.txt"), "143\n");
+    let rows = [
+        ("a command that runs on to the tool's KILL", "", false),
+        (
+            "a command that leaves once the lane's stop has begun",
+            "; until [ -e \"$EVIDENCE/exit.txt\" ]; do sleep 0.05; done; \
+             : > \"$EVIDENCE/left\"; exit 0",
+            true,
+        ),
+    ];
+    for (name, then, leaves) in rows {
+        let lane = Lane::new();
+        let evidence = directory(&lane, "with space");
+        fs::write(lane.path("with"), "kept\n").expect("the neighbor is written");
+        let (termed, said) = (evidence.join("termed"), evidence.join("said"));
+        let command = format!(
+            "exec > /dev/null 2>&1; trap ': > \"$EVIDENCE/termed\"{then}' TERM; \
+             while :; do sleep 0.1; done"
+        );
+        let text = format!(
+            "{}EVIDENCE={}\n\
+             leaving() {{ if kill -0 %?lane-supervise 2>/dev/null; then echo running; \
+             else echo ended; fi > \"$EVIDENCE/leaving\"; }}\ntrap leaving EXIT\n\
+             deadline 1 bash -c {} > \"$EVIDENCE/said\" 2>&1\n",
+            prelude(&lane, &bodies),
+            quoted_path(&evidence),
+            quoted(&command)
+        );
+        let reason = fmt::from_fn(|formatter| {
+            let written = fs::read_to_string(&said);
+            write!(formatter, "{name}, with `said` read as {written:?}")
+        });
+        let ran = watched(
+            bash(&lane, &text),
+            Streams::Piped,
+            HANG,
+            &reason,
+            Some(&termed),
+        );
+        assert_eq!(
+            tracked(&lane),
+            Vec::new(),
+            "{name}: a process outlived the lane"
+        );
+        assert_eq!(
+            lane.read("with space/leaving"),
+            "ended\n",
+            "{name}: the tool's job as the lane exits"
+        );
+        assert_eq!(
+            (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
+            (Some(143), "", ""),
+            "{name}"
+        );
+        assert_eq!(
+            present(&evidence.join("left")),
+            leaves,
+            "{name}: the command's own end"
+        );
+        let written = lane.read("with space/said");
+        assert!(
+            ["", "deadline: bash passed 1; stopping it\n"].contains(&written.as_str()),
+            "{name}: {written:?}"
+        );
+        assert_eq!(lane.read("with space/exit.txt"), "143\n", "{name}");
+        assert_eq!(
+            lane.read("with"),
+            "kept\n",
+            "{name}: the file at the first word of the evidence's path"
+        );
+    }
 }
 
 #[test]
