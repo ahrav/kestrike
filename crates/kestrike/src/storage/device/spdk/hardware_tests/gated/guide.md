@@ -1201,7 +1201,9 @@ fill wrote each act's row of the ledger and its `FILLED` line, whether that line
 line or behind it, and where a call ended with no reply or at its limit; it exits 1 for another error of a
 call, and for a failure of its own behind an acknowledgment, the last one among them: a row of the ledger or
 the `FILLED` line that it could not write. That call need not be the held act's: a suffix state can
-hold behind the act's acknowledgment, and the ledger tells which acts were acknowledged. The unit stays at the
+hold behind the act's acknowledgment, and the ledger is the recorded part: a row shows an acknowledgment, and
+a missing row shows nothing, since the fill receives the acknowledgment ahead of the row's append. The unit
+stays at the
 hold until the interruption or a `stop` ends it. A hold that the command does not read inside its limit
 gives no such line: `start` takes the cleanup of every failed wait, which stops its own unit and releases
 the device where the custody rules of the cell's usage text let it, and exits 1, and so it does where its
@@ -1224,11 +1226,18 @@ owner that the start armed, the owner can still hold the write, and the fill's c
 with no line. Where the records leave open what the last start armed, a writes record that does
 not read or whose arming line names another state than its header among them, a `fill` whose word names a
 state of a fill under the event arm exits 2 ahead of its connection; under another word, or under none, the
-fill reads none of those records and is the plain fill. The plain fill looks once more as it connects,
-since a start can publish its open between the two
-looks: where that look finds the arming, or such records, or a last start whose open record is missing or
+fill reads none of those records and is the plain fill. Under a word of a fill's state the plain fill looks
+twice more as it connects, once ahead of its dial and once behind it, ahead of its first act,
+since a start can publish its open between two
+looks: where one of them finds the arming, or such records, or a last start whose open record is missing or
 another than the one the fill admitted, or another last start than its first look read, as where a start
-opened between that look and the fill's admission, the fill has sent no act and exits 1. The crash
+opened between that look and the fill's admission, the fill has sent no act and exits 1. The look ahead of
+the dial ends the fill with no connection made, and the look behind it ends the fill behind a connection
+whose session check the owner answered. A first look that could not read, by an error of the fill's hold of
+the state directory or of the listing of its starts, ends the fill there with words of its own and exit 1: the
+fill dials nothing and sends no act. Where that look fails on the state directory itself, the plain fill's
+own admission would have turned the same directory down in its own words, with exit 2; under a word of a
+fill's state the fill ends at the first look, with exit 1, and under no such word nothing changes. The crash
 exercise's `fill` prints `HELD`
 and `INSTANT` for its ten points, as "The point of a crash exercise's kill" states.
 

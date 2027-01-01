@@ -8,14 +8,14 @@ use std::os::unix::net::UnixStream;
 
 use super::super::super::cell::binding::{Binder, Host};
 use super::super::super::cell::commands::{Owner, exit_told, opened_by, submitted};
-use super::super::super::cell::exercise::{composing, open_record};
+use super::super::super::cell::exercise::{SCAN_ENTRIES, composing, open_record};
 use super::super::super::cell::owner::OpenRecord;
 use super::super::super::cell::rules::{Composition, OPENED_COLD};
 use super::super::super::cell::units::{Hold, unit_name};
 use super::super::clock::Provider;
 use super::super::commands::{Cased, Worded, recorded};
 use super::super::commands_tests::Lingering;
-use super::super::crash::{Shared, held_fill, held_fill_at, powered};
+use super::super::crash::{Shared, held_fill, held_fill_over, powered};
 use super::super::hold::{self, Arming, Recording, TRIP, Trip, WRITES};
 use super::super::instant::Instant as State;
 use super::super::owner::{BOUNDS, TIME_CEILING_NS};
@@ -333,7 +333,7 @@ fn a_fill_whose_hold_does_not_stand_inside_its_limit_prints_no_instant_line_and_
             };
             let fill = (exercise, own_euid());
             let exit =
-                held_fill_at(Some(state), fill, counting, &mut out, &passing()).map_err(drop);
+                held_fill_over(Some(state), fill, counting, &mut out, &passing()).map_err(drop);
             kill.store(true, Ordering::Release);
             (exit, String::from_utf8(out).unwrap(), sent.get())
         });
@@ -358,7 +358,7 @@ fn a_fill_behind_an_arming_that_ended_unheld_sends_every_act_and_exits_1_with_no
     let (_, (exit, out), parks) = held(&cycle, &mut rig, (state, true), |kill, _| {
         let mut out = Vec::new();
         let fill = (exercise, own_euid());
-        let relayed = held_fill_at(Some(state), fill, commands::remote, &mut out, &passing());
+        let relayed = held_fill_over(Some(state), fill, commands::remote, &mut out, &passing());
         let exit = relayed.map_err(drop);
         kill.store(true, Ordering::Release);
         (exit, String::from_utf8(out).unwrap())
@@ -512,7 +512,7 @@ impl<P: FnOnce()> Call for Planting<'_, P> {
 /// `planted` runs the cell's fill under the state and word `at`, [`commands::filled_on`], behind a first tenure
 /// that armed the state, over a connection to no owner whose first call runs `plant` with the cycle's state
 /// directory and base and the flag that the fill's one line raises, and that acknowledges every act where
-/// `acks` is set. With a clock `now` the fill is the relay's on that clock, [`held_fill_at`], and with `ended`
+/// `acks` is set. With a clock `now` the fill is the relay's on that clock, [`held_fill_over`], and with `ended`
 /// the connection gives that look at its peer's end. It returns the fill's exit and what it wrote.
 fn planted(
     ((state, name), acks): ((State, &str), bool),
@@ -557,7 +557,7 @@ fn planted_to(
         let exit = match now {
             None => commands::filled_on(&var, fill, connect, out),
             Some(now) => {
-                let relayed = held_fill_at(Some(state), fill, connect, out, now);
+                let relayed = held_fill_over(Some(state), fill, connect, out, now);
                 relayed.map_err(drop).expect("the relay's fill")
             }
         };
@@ -1143,7 +1143,7 @@ fn a_fill_whose_call_failed_closes_its_look_s_copy_of_the_connection_ahead_of_it
             })
         };
         let fill = (exercise, own_euid());
-        let exit = held_fill_at(Some(state), fill, connect, &mut out, &clock_us).map_err(drop);
+        let exit = held_fill_over(Some(state), fill, connect, &mut out, &clock_us).map_err(drop);
         kill.store(true, Ordering::Release);
         (exit, String::from_utf8(out.text).unwrap(), out.ended)
     });
@@ -2341,10 +2341,13 @@ fn a_plain_fill_s_second_look_takes_the_state_that_the_first_look_read() {
 /// names a session other than `opening.session`, for both `segment-write` and `header-write`. It tells a later
 /// start by the start and not by its session: a start 2 whose open record names the session of start 1, the one
 /// the fill admitted, is refused as well, at the look ahead of the dial and, where that start comes to stand
-/// while the fill dials, at the look behind it, with the connection made and no request sent. A look that
+/// while the fill dials, at the look behind it, with the connection made and no act sent. A look that
 /// compared the session alone would hand the fill's acts to the owner of start 2. The looks hold the last start
 /// to the one that the first look read, so a start 2 that opened ahead of the fill's admission is refused too,
-/// though the fill admitted that start's own open record.
+/// though the fill admitted that start's own open record. A first look that could not read hands no connection
+/// back: where the listing of the starts fails once, over its budget of entries, the fill exits 1 there and
+/// dials nothing, though each later read would succeed. A look that then held the fill to the last start it
+/// read itself would pass a start 2 of the admitted session.
 #[test]
 fn a_plain_fill_refuses_at_its_connection_where_the_last_start_s_open_is_not_the_one_it_admitted() {
     let state = State::SegmentWrite;
@@ -2462,7 +2465,7 @@ fn a_plain_fill_refuses_at_its_connection_where_the_last_start_s_open_is_not_the
     }
     // The look behind the dial: start 2 comes to stand under the admitted session while the fill dials. Under a
     // word that start 1 did not arm the look ahead of the dial passes, the connection is made, and the look
-    // behind it ends the fill ahead of its first request.
+    // behind it ends the fill ahead of its first act.
     std::fs::remove_file(dir.join(&name)).unwrap();
     let (asked, sent) = (Cell::new(0), Cell::new(0));
     let session = opening
@@ -2485,10 +2488,49 @@ fn a_plain_fill_refuses_at_its_connection_where_the_last_start_s_open_is_not_the
     assert_eq!(
         (asked.get(), sent.get(), why.as_deref()),
         (1, 0, Some(later)),
-        "start 2 behind the dial: the connections made, the requests sent and the look's answer"
+        "start 2 behind the dial: the connections made, the acts sent and the look's answer"
     );
     for kind in ["start", "open"] {
         std::fs::remove_file(dir.join(record_name(kind, 2))).unwrap();
+    }
+    // A first look that could not read: the listing of the starts fails once, over its budget of entries, and
+    // reads again ahead of the admission. Start 2 then stands under the admitted session. The fill has ended at
+    // its first look with exit 1: it was handed no connection, so it dials nothing and sends nothing.
+    for word in ["segment-write", "header-write"] {
+        let (asked, sent) = (Cell::new(0), Cell::new(0));
+        let connect = |_: &Exercise, _: &Acts, _: &Opening| {
+            asked.set(asked.get() + 1);
+            Ok(Counting(&sent, session))
+        };
+        let over: Vec<_> = (0..=SCAN_ENTRIES)
+            .map(|entry| dir.join(format!("over-{entry}")))
+            .collect();
+        for entry in &over {
+            std::fs::write(entry, b"").unwrap();
+        }
+        let set = [("INSTANT", word)];
+        let (var, mut out) = (words(dir, &set), Vec::new());
+        let handed = held_fill(&var, (exercise, own_euid()), connect, &mut out);
+        for entry in &over {
+            std::fs::remove_file(entry).unwrap();
+        }
+        launched(&cycle, 2);
+        state::publish(dir, &record_name("open", 2), same.as_bytes()).unwrap();
+        let exit = match handed {
+            Ok(exit) => Some(exit),
+            Err(connect) => {
+                let _ = connect(exercise, &cycle.acts, &opening);
+                None
+            }
+        };
+        assert_eq!(
+            (exit, asked.get(), sent.get()),
+            (Some(1), 0, 0),
+            "a first look that could not read, {word}: the fill's exit, the connections made and the acts sent"
+        );
+        for kind in ["start", "open"] {
+            std::fs::remove_file(dir.join(record_name(kind, 2))).unwrap();
+        }
     }
 }
 

@@ -1224,36 +1224,29 @@ fn filled_state(var: Var<'_>) -> Option<State> {
 /// its open in between. Its error is the error of the plain fill's connection: that fill has sent no act and
 /// ends with exit 1, also for records that leave open what the last start armed, which end the first look with
 /// exit 2.
-/// When `state` is `Some`, `plain` holds the cycle's last start to `stood`, the last start that the fill's first
-/// look read ([`held_fill`]), and requires that start's open record to name `admitted.session`. It tells a later
+/// `plain` is asked only for a fill whose words name a state of a fill, `state`, and whose first look read: it
+/// holds the cycle's last start to `stood`, the last start that the first look read ([`held_fill_over`]), and
+/// requires that start's open record to name `admitted.session`. It tells a later
 /// start by its ordinal and not by its session: a start above `stood` is refused also where its open record
 /// names the admitted session. The fill admits the open record of the last start behind that first look, so
 /// `stood` is the start whose open record it admitted, or an earlier one where a start opened between the first
-/// look and the admission, and that later start is refused here as well. Where the first look read no last
-/// start, `plain` holds the look to the last start it reads itself.
+/// look and the admission, and that later start is refused here as well.
 /// It reads that record once, holds it to the session and hands the same opening to the part of [`powered`]
 /// behind the open record's read ([`armed_behind`]): the session the fill uses for `connect` and the owner's kind
 /// that selects the arming come from one reading, so no open that leaves its name between two reads lets the
 /// fill connect to an armed owner.
-/// `plain` returns the start it held the look to, and `None` where `state` is `None`: the look behind the dial
-/// ([`held_fill`]) is held to that start.
 ///
 /// # Errors
 ///
 /// `plain` returns an error if the last start armed `state`, if `last_start` fails, or if [`powered`] returns an
 /// error.
-/// When `state` is `Some`, `plain` returns an error if the last start's open record is missing or names a session
-/// other than `admitted.session`, and, with its own words, if the last start is another start than the one the
-/// look is held to.
+/// It returns an error if the last start's open record is missing or names a session other than
+/// `admitted.session`, and, with its own words, if the last start is another start than `stood`.
 fn plain(
-    state: Option<State>,
+    (state, stood): (State, u64),
     exercise: &Exercise,
     admitted: &Opening,
-    stood: Option<u64>,
-) -> Result<Option<u64>, String> {
-    let Some(state) = state else {
-        return Ok(None);
-    };
+) -> Result<(), String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let last =
         last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))?;
@@ -1268,14 +1261,14 @@ fn plain(
         ));
     }
     // A later start is told by its ordinal: its open record can name the admitted session.
-    if let Some(stood) = stood.filter(|stood| *stood != last) {
+    if stood != last {
         return Err(format!(
             "start {last} came to stand behind this fill's first look, which read start {stood}: the fill \
              sent no act"
         ));
     }
     match armed_behind(state, (dir, base, last), open.as_ref())? {
-        false => Ok(Some(last)),
+        false => Ok(()),
         true => Err(format!(
             "start {last} armed {} behind this fill's first look: the fill sent no act",
             state.name()
@@ -1293,11 +1286,20 @@ fn plain(
 /// line either: the fill tells the look's words and exits 1. A connection that hands out no look is read as a look
 /// that failed, with the words `the connection gives no look`. Where the last start armed
 /// another state or none, it sends nothing and hands a connection back: the caller's fill is
-/// the plain one, and that connection asks once more as the plain fill makes it ([`plain`]): ahead of the dial
-/// and once more behind it, ahead of the fill's first request. Both looks hold the cycle's last start to the
+/// the plain one, and that connection makes two further looks as the plain fill makes it ([`plain`]): one ahead of
+/// the dial and one behind it, ahead of the fill's first act. Both looks hold the cycle's last start to the
 /// one that this first look read, by its ordinal, so a later start ends the plain fill with exit 1 and no act
-/// sent, also where its open record names the session the fill admitted.
-/// `held_fill` reads the words of `var` once, so both looks judge the same state.
+/// sent, also where its open record names the session the fill admitted. The look ahead of the dial ends the
+/// fill with no connection made. The look behind the dial ends it behind a connection that `connect` made, whose
+/// session check the cell's own connection has then sent and had answered: a request was sent there, and no act.
+/// The two looks are asked only where the fill's words name a state of a fill; under every other word the
+/// connection handed back is `connect` alone.
+/// A first look that could not read, by an error of the fill's hold of the state directory or of the listing of
+/// its starts, hands no connection back: the fill tells the look's words and exits 1, with no dial and no act.
+/// Where that look fails on the state directory itself, the plain fill's own admission would have turned the
+/// same directory down in its own words, with exit 2; under a word of a fill's state the fill ends at the first
+/// look, with exit 1. Under no word of a fill's state nothing changes.
+/// `held_fill` reads the words of `var` once, so the three looks judge the same state.
 ///
 /// A fill that printed its `INSTANT` line exits 0 where every act was acknowledged and the fill wrote each act's
 /// row of the ledger and its `FILLED` line, whichever of `FILLED` and `INSTANT` came first, and where a call ended
@@ -1312,16 +1314,16 @@ fn plain(
 /// exits 1 as well behind a whole pattern with no hold inside that limit, whose
 /// `FILLED` line it printed, and where the trip record is another start's or state's. It exits 2 where the
 /// standing fill does, and ahead of its connection for records that leave open what the last start armed. Where
-/// the second look of the connection it hands back finds such records, or the arming, that fill exits 1.
+/// a later look of the connection it hands back finds such records, or the arming, that fill exits 1.
 /// When `filled_state(var)` returns `Some`, a missing or mismatched open record for the last start makes
 /// the plain fill exit 1 before `connect` runs (see [`plain`]), and so does a last start other than the one
 /// this first look read; where either comes to stand while `connect` runs, the fill exits 1 behind the dial
-/// with no request sent.
+/// with no act sent.
 ///
 /// # Errors
 ///
-/// `connect`, unused, with one look of [`plain`] ahead of it and one behind it, where the fill's words and the
-/// last start's records select no hold of a state.
+/// `connect`, unused, where the fill's words name no state of a fill; and, where they name one and the last
+/// start's records select no hold of it, `connect` with one look of [`plain`] ahead of it and one behind it.
 pub(crate) fn held_fill<C: Call, F, W: Write + Send>(
     var: Var<'_>,
     fill: (&Exercise, u32),
@@ -1332,64 +1334,61 @@ where
     F: FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
 {
     let state = filled_state(var);
-    held_fill_over(state, fill, connect, out, &clock_us).map_err(|(connect, stood)| {
+    held_fill_over(state, fill, connect, out, &clock_us).map_err(|(connect, looked)| {
         move |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
-            let stood = plain(state, exercise, opening, stood)?;
+            if let Some(looked) = looked {
+                plain(looked, exercise, opening)?;
+            }
             let call = connect(exercise, pattern, opening)?;
-            plain(state, exercise, opening, stood)?;
+            if let Some(looked) = looked {
+                plain(looked, exercise, opening)?;
+            }
             Ok(call)
         }
     })
 }
 
-/// `held_fill_at` is [`held_fill`] on the clock `now` for the fill's wait for its relay. It hands `connect` back as
-/// it is.
-/// The caller supplies the [`filled_state`] result for the fill's words as `state`.
+/// `held_fill_over` is [`held_fill`] on the clock `now` for the fill's wait for its relay, with what its look
+/// read beside the `connect` it hands back. The caller supplies the [`filled_state`] result for the fill's words
+/// as `state`.
 ///
-/// When `state` is `None` or `held_state` or `last_start` returns an error, `Err(connect)` preserves the callback
-/// for [`plain`].
-/// If `state_held` or `last_open` returns `Err(reason)`, the plain fill returns `usage(&reason)` before calling
-/// `connect`.
-pub(super) fn held_fill_at<C: Call, F>(
-    state: Option<State>,
-    fill: (&Exercise, u32),
-    connect: F,
-    out: &mut (impl Write + Send),
-    now: Shared<'_>,
-) -> Result<i32, F>
-where
-    F: FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
-{
-    held_fill_over(state, fill, connect, out, now).map_err(|(connect, _)| connect)
-}
-
-/// `held_fill_over` is [`held_fill_at`] with the last start that its look read beside the `connect` it hands
-/// back: `Some` where the look read the last start's records and found no arming of `state`, and `None` where
-/// `state` is `None` or the look read no last start. [`plain`] holds the plain fill's looks to that start.
-fn held_fill_over<C: Call, F>(
+/// Where `state` is `None` it hands `connect` back with `None`: the fill's words name no state of a fill, and
+/// the look read nothing. Where the look read the last start's records and found no arming of `state`, it hands
+/// `connect` back with `state` and that start, the ordinal 0 of a history with no start among them: [`plain`]
+/// holds the plain fill's looks to that start. Where the look could not read, by an error of [`held_state`] or
+/// of `last_start`, it hands nothing back: it tells the look's words and returns exit 1, so the fill dials
+/// nothing and sends no act. Records that leave open what the last start armed return exit 2.
+pub(super) fn held_fill_over<C: Call, F>(
     state: Option<State>,
     (exercise, owner): (&Exercise, u32),
     connect: F,
     out: &mut (impl Write + Send),
     now: Shared<'_>,
-) -> Result<i32, (F, Option<u64>)>
+) -> Result<i32, (F, Option<(State, u64)>)>
 where
     F: FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
 {
     let Some(state) = state else {
         return Err((connect, None));
     };
-    let Ok((hold, pinned)) = held_state(exercise, StateDir::Of(owner)) else {
-        return Err((connect, None));
+    let unread = |why: &str| {
+        failed(&format!(
+            "the fill's first look at what the last start armed could not read: {why}: the fill sent no act"
+        ))
+    };
+    let (hold, pinned) = match held_state(exercise, StateDir::Of(owner)) {
+        Ok(held) => held,
+        Err(why) => return Ok(unread(&why)),
     };
     let exercise = &pinned;
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
-    let Ok(last) = last_start(dir) else {
-        return Err((connect, None));
+    let last = match last_start(dir) {
+        Ok(last) => last,
+        Err(error) => return Ok(unread(&format!("the start history: {:?}", error.kind()))),
     };
     match powered(state, (dir, base, last)) {
         Ok(true) => {}
-        Ok(false) => return Err((connect, Some(last))),
+        Ok(false) => return Err((connect, Some((state, last)))),
         Err(why) => return Ok(usage(&why)),
     }
     let given = Given {
@@ -1573,7 +1572,7 @@ fn relaying<C: Call>(
             }
         };
         let standing = match given.leaves {
-            // The held fill's `given` is built with no leave (`held_fill_at`) and reads no leave word. This arm
+            // The held fill's `given` is built with no leave (`held_fill_over`) and reads no leave word. This arm
             // stands first, so no fill under `Lines::Instant` reaches `stopping_short`, whose `FILLED` line goes
             // to the process's standard output.
             _ if lines == Lines::Instant => commands::filled_to(exercise, noting, &mut InTurn(out)),
