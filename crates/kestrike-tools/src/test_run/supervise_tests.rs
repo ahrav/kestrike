@@ -1387,9 +1387,15 @@ fn an_output_file_is_made_as_a_regular_file_under_its_own_name() {
 /// it, `/proc/self/fd/<number>`, so that no name can be put in the file's place. That path is a
 /// link of the kernel's to the file the descriptor names, and the open takes it for what it
 /// is: it gives the regular file that the descriptor names, truncated, and refuses a FIFO and a
-/// directory that a descriptor names as it refuses them at a name. A link at a name is still
-/// refused, and its target keeps its bytes: an open that follows every link passes the first
-/// three rows and fails the last.
+/// directory that a descriptor names as it refuses them at a name. The descriptor it gives
+/// carries `O_NONBLOCK`, as every output's does: an open that drops the flag for this spelling
+/// fails at the read of the descriptor's flags.
+///
+/// A link at a name is still refused, and its target keeps its bytes: an open that follows
+/// every link passes the rows above and fails there. So are the other spellings of the path of a
+/// held descriptor, `/dev/fd/<number>` and `/proc/<own pid>/fd/<number>`: each is a link at a
+/// name, and the file the descriptor names keeps its bytes. A rule that takes `/dev/fd`, or
+/// every path under `/proc`, truncates the file and fails at its row.
 #[test]
 fn an_output_at_the_path_of_this_process_s_own_descriptor_is_the_file_the_descriptor_names() {
     use std::os::fd::AsRawFd;
@@ -1414,6 +1420,15 @@ fn an_output_at_the_path_of_this_process_s_own_descriptor_is_the_file_the_descri
     };
     assert_eq!(identity(&made), identity(&held));
     assert_eq!(fs::read(&file).expect("the file reads"), b"");
+    // SAFETY: `F_GETFL` takes no third argument and reads the flags of `made`'s descriptor,
+    // which stays open for the call.
+    let flags = unsafe { libc::fcntl(made.as_raw_fd(), libc::F_GETFL) };
+    assert!(flags >= 0, "F_GETFL: {}", io::Error::last_os_error());
+    assert_ne!(
+        flags & libc::O_NONBLOCK,
+        0,
+        "the output at the path of an own descriptor is opened with O_NONBLOCK"
+    );
 
     let pipe = scratch.0.join("pipe");
     crate::hardware_host::within::fifo(&pipe);
@@ -1438,9 +1453,35 @@ fn an_output_at_the_path_of_this_process_s_own_descriptor_is_the_file_the_descri
     let link = scratch.0.join("link");
     std::os::unix::fs::symlink(&file, &link).expect("the link is made");
     let looped = "Too many levels of symbolic links (os error 40)";
-    assert_eq!(
-        super::truncated(&link).map(drop),
-        Err(refused(&link, looped))
-    );
-    assert_eq!(fs::read(&file).expect("the file reads"), b"kept\n");
+    let number = held.as_raw_fd();
+    for path in [
+        link,
+        PathBuf::from(format!("/dev/fd/{number}")),
+        PathBuf::from(format!("/proc/{}/fd/{number}", std::process::id())),
+    ] {
+        // The row's premise: on this host the path names the held file, so the refusal below is
+        // that of a link at a name and of no missing entry.
+        let named = fs::metadata(&path)
+            .map(|status| (status.dev(), status.ino(), status.is_file()))
+            .ok();
+        assert_eq!(
+            named,
+            Some(identity(&held)),
+            "{}: on this host the path names no file, or another than the held one, so the \
+             row cannot show the refusal of a link here",
+            path.display()
+        );
+        assert_eq!(
+            super::truncated(&path).map(drop),
+            Err(refused(&path, looped)),
+            "{}",
+            path.display()
+        );
+        assert_eq!(
+            fs::read(&file).expect("the file reads"),
+            b"kept\n",
+            "{}",
+            path.display()
+        );
+    }
 }
