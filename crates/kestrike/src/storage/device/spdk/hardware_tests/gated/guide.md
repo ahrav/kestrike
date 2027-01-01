@@ -1623,18 +1623,21 @@ instant, of its run and cycle, that is the hold of the tenure `cell-writes` stat
 
 **The held start.** A gated `start` of this kind that hands its owner's unit a state of the write path runs
 the cell's own launch, and its wait for the owner's open record also ends once the trip record of the
-tenure it launched stands: a trip record of that state that names this start by its ordinal and by the
-digest of its start record. The start then prints `HELD <name>` and exits 0. It stops
+tenure it launched stands, a trip record of that state that names this start by its ordinal and by the
+digest of its start record, and a listing of the units made behind that look shows the start's unit
+active. The start then prints `HELD <name>` and exits 0. It stops
 no unit and releases no device: the owner's unit stays at its hold, with no open record, until the
 interruption or a `stop` ends it. Its error stream holds two lines of the cell's launch, that the tenure's
 hold stands and that the start releases nothing while the unit may run. The cell's usage text says that
-`start` exits 1 for a unit that ended with no open record; a held start's unit has not ended, so the
-start's status is 0 and its line is `HELD` in the place of `OPEN`. With no trip record the start ends as the
+`start` exits 1 for a unit that ended with no open record; a held start's unit was listed as active behind
+its trip record, so the start's status is 0 and its line is `HELD` in the place of `OPEN`; no line of the
+start tells of a unit that ends behind that listing. With no trip record the start ends as the
 cell's does: with the `OPEN` line of an accepted open, or with 1 at a refused open, at a unit that ended
 with no open record, or at the limit, behind the unit's stop and the device's release. Only the hold of
 the start's own tenure counts: the cycle's second `start`, which finds the first tenure's trip record,
-prints no `HELD` line, and a hold that comes to stand behind a stop the start itself asked for, at its
-limit or at a unit that ended, is none it leaves its unit at: that start ends as the cell's. A start that
+prints no `HELD` line, and a hold that no listing of the start's wait saw beside the active unit, as one
+that comes to stand at the start's limit, at a unit that ended or behind a stop the start asked for, is
+none it leaves its unit at: that start ends as the cell's. A start that
 hands its unit no state of the write path looks for no hold, and its
 launch is the cell's: a start with no instant, one under `control`, one with a crash's instant and one with
 a point of `KESTRIKE_CELL_POINT`. The starts of the other kinds, of a returned owner and of a successor run

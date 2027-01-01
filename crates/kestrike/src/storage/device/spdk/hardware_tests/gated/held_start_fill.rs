@@ -10,10 +10,13 @@
 //!   to stand since it began, or, in a cycle held in its start, behind the pattern record it published
 //!   itself: each line is printed once in a cycle.
 //! - HELD-LEAVES-THE-UNIT: A held `start` runs the cell's own launch over [`Tripping`], which ends the
-//!   launch's wait for the open record once the trip record of the launched tenure stands and then keeps
-//!   the launch's unwind from stopping the unit and from releasing the device. The start ends 0 behind
-//!   its line, with the unit at its hold and no open record written. With no trip record the launch ends as
-//!   the cell's does: at the unit's open record, at the unit's end or at the limit.
+//!   launch's wait for the open record once the trip record of the launched tenure stands and a listing of
+//!   the units made behind that look shows the start's unit active, and then keeps the launch's unwind
+//!   from stopping the unit and from releasing the device. The start ends 0 behind its line, with no open
+//!   record written: its unit was listed as active behind its trip record, and its line tells nothing of
+//!   a unit that ends behind that listing. A hold that no listing of the start's wait saw beside the active
+//!   unit is none the start leaves its unit at, and with no trip record the launch ends as the cell's
+//!   does: at the unit's open record, at the unit's end or at the limit.
 //! - WORD-ARMS-THE-START: Only a start that hands its owner's unit a state of the write path by the
 //!   instant's variable looks for a hold ([`launched`]), and only for a hold of that state. A start that
 //!   names no instant, a crash's instant or a point runs the cell's launch over its own units, unchanged.
@@ -24,7 +27,7 @@
 //!   line. Behind its line the fill does not end by itself.
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use super::super::cell::binding::{Host, Manifest};
@@ -36,7 +39,7 @@ use super::super::cell::inputs::{Base, Launch, Reader};
 use super::super::cell::measure::{clock_us, tagged};
 use super::super::cell::state;
 use super::super::cell::tools::{Printed, PrintedWithin, sha256_of};
-use super::super::cell::units::{Live, POLL, Runner, Stopped, Units, Unlaunched};
+use super::super::cell::units::{Live, POLL, Runner, Stopped, Units, Unlaunched, unit_name};
 use super::commands::{named, usage};
 use super::hold::{self, Trip};
 use super::instant::{self, Instant};
@@ -46,8 +49,8 @@ use super::reading;
 pub(crate) const HELD_TAG: &str = "HELD";
 /// The tag of the line a `fill` prints behind the cycle's trip record.
 pub(crate) const INSTANT_TAG: &str = "INSTANT";
-/// Why a held start's wait and unwind end: the reason the units' listing and showing give once the trip
-/// record of the launched tenure stands.
+/// Why a held start's wait and unwind end: the reason the units' listing gives once the trip record of the
+/// launched tenure stands and that listing shows the start's unit, and the showing behind such a listing.
 pub(crate) const HOLD_STANDS: &str = "the tenure's hold stands: its trip record is written, and its unit \
                                       stays at the hold with no open record";
 
@@ -67,65 +70,70 @@ pub(crate) fn hold_of(dir: &Path, (run, cycle): (&str, u64), instant: Instant) -
     recorded(dir).filter(own)
 }
 
-/// The units of a gated start, with the hold of the tenure the start launches. Every call passes to the
-/// start's own units until the trip record of that tenure stands, for a hold of the state the start handed
-/// its unit. From then on the listing of the active
-/// units and the showing of the unit's environment refuse with [`HOLD_STANDS`]: the cell's launch asks the
-/// first while it waits for the open record, so its wait ends, and the second before it stops the unit
-/// and releases the device, so it does neither ("start releases nothing while the unit may run"). A launch
-/// that asks for a stop has found no hold: from its stop on the value looks for none, so a hold that comes
-/// to stand behind the stop's request is none this start leaves its unit at, and the launch ends as the
-/// cell's.
+/// The units of a gated start, with the hold of the tenure the start launches. While the launch waits, each
+/// listing of the active units first looks for the trip record of that tenure, for a hold of the state the
+/// start handed its unit, and then lists the start's own units. Where the record stood and the listing made
+/// behind that look holds a row that may be the start's unit ([`Live::may_be`]), the listing refuses with
+/// [`HOLD_STANDS`], and the showing of the unit's environment refuses with it behind such a listing: the
+/// cell's launch asks the first while it waits for the open record, so its wait ends, and the second before
+/// it stops the unit and releases the device, so it does neither ("start releases nothing while the unit
+/// may run"). The look comes ahead of the listing because a unit can publish its trip record and end: a
+/// unit that was listed ahead of the look tells nothing of the unit behind it. Every other call passes to
+/// the start's own units, a listing as they gave it, so the launch stops for a unit that ended behind its
+/// trip record and releases its device. A launch that asks whose unit it is behind no such listing, or
+/// for a stop, has found no hold: from then on the value looks for none, so a hold that no listing of the
+/// launch's wait saw beside the active unit, as one that comes to stand at the start's limit, at a unit
+/// that ended or behind the stop's request, is none this start leaves its unit at, and the launch ends as
+/// the cell's.
 pub(crate) struct Tripping<'u, U> {
     units: &'u mut U,
-    dir: PathBuf,
-    scope: (String, u64),
+    /// The start's run and cycle, which name its unit, and its state directory.
+    base: &'u Base,
     /// The state of the write path the start handed its unit, or none: a start that handed none looks
     /// for no hold.
     state: Option<Instant>,
     /// The start whose unit this value ran, with the digest of its start record: the state directory's
     /// last start when the unit was submitted, which is this start's, published under the lifecycle lock.
+    /// None ahead of the unit's submission, and once the launch asks whose unit it is or for a stop.
     own: Option<(u64, String)>,
+    /// The trip record a listing behind its look showed the start's unit beside: the hold this start
+    /// leaves its unit at.
     held: Option<Trip>,
 }
 
 impl<'u, U> Tripping<'u, U> {
     /// The units of a start of `base`'s run and cycle over the state directory `base` names, whose unit is
     /// handed `state`.
-    pub(crate) fn over(units: &'u mut U, base: &Base, state: Option<Instant>) -> Self {
+    pub(crate) fn over(units: &'u mut U, base: &'u Base, state: Option<Instant>) -> Self {
         Self {
             units,
-            dir: base.state.clone(),
-            scope: (base.run.clone(), base.cycle),
+            base,
             state,
             own: None,
             held: None,
         }
     }
 
-    /// Whether the trip record of the tenure this start launched stands: a trip record of the start's run
-    /// and cycle and of the state its unit was handed that names the start by its ordinal and its start
-    /// record's digest, beside the writes record of the same tenure. It is looked for only behind the
-    /// unit's submission and ahead of a stop this start asks for, and stays found.
-    fn stands(&mut self) -> bool {
-        if self.held.is_none()
-            && let Some((ordinal, started)) = &self.own
-            && let Some(state) = self.state
-        {
-            let own = |trip: &Trip| {
-                let (of, scope) = (&trip.of, &self.scope);
-                (of.run.as_str(), of.cycle, of.instant) == (scope.0.as_str(), scope.1, state)
-                    && (of.ordinal, of.started.as_str()) == (*ordinal, started.as_str())
-            };
-            self.held = recorded(&self.dir).filter(own);
-        }
-        self.held.is_some()
+    /// The trip record of the tenure this start launched, where it stands, with the name of the start's
+    /// unit: a trip record of the start's run and cycle and of the state its unit was handed that names the
+    /// start by its ordinal and its start record's digest, beside the writes record of the same tenure. It
+    /// is looked for only while the launch waits: behind the unit's submission, and ahead of the launch's
+    /// question whose unit it is and of a stop this start asks for.
+    fn tripped(&self) -> Option<(Trip, String)> {
+        let ((ordinal, started), state) = (self.own.as_ref()?, self.state?);
+        let own = |trip: &Trip| {
+            let (of, base) = (&trip.of, self.base);
+            (of.run.as_str(), of.cycle, of.instant) == (base.run.as_str(), base.cycle, state)
+                && (of.ordinal, of.started.as_str()) == (*ordinal, started.as_str())
+        };
+        let trip = recorded(&self.base.state).filter(own)?;
+        Some((trip, unit_name(self.base, *ordinal)))
     }
 
     /// `ended` is the start's exit behind the cell's launch, which returned `exit`. Where the launch's wait
-    /// ended at the hold it prints `HELD` and the state's name to `out` and returns 0: the unit stays at its
-    /// hold, and the launch stopped and released nothing. A line that does not print returns 1, with the
-    /// reason told. A launch that met no hold returns `exit`.
+    /// ended at the hold it prints `HELD` and the state's name to `out` and returns 0: a listing behind the
+    /// trip record showed the unit, and the launch stopped and released nothing. A line that does not print
+    /// returns 1, with the reason told. A launch that met no hold returns `exit`.
     pub(crate) fn ended(self, exit: i32, out: &mut impl Write) -> i32 {
         let Some(trip) = self.held else {
             return exit;
@@ -145,9 +153,14 @@ impl<'u, U> Tripping<'u, U> {
 
 impl<U: Units> Units for Tripping<'_, U> {
     fn active(&mut self, prefix: &str, limit_us: u64) -> Result<Vec<Live>, String> {
-        match self.stands() {
-            true => Err(HOLD_STANDS.to_owned()),
-            false => self.units.active(prefix, limit_us),
+        let tripped = self.tripped();
+        let live = self.units.active(prefix, limit_us)?;
+        match tripped {
+            Some((trip, unit)) if live.iter().any(|live| live.may_be(&unit)) => {
+                self.held = Some(trip);
+                Err(HOLD_STANDS.to_owned())
+            }
+            _ => Ok(live),
         }
     }
 
@@ -168,8 +181,9 @@ impl<U: Units> Units for Tripping<'_, U> {
 
 impl<U: Runner> Runner for Tripping<'_, U> {
     fn run(&mut self, words: &[String]) -> Result<(), Unlaunched> {
-        let last = last_start(&self.dir).ok().filter(|ordinal| *ordinal > 0);
-        self.own = last.and_then(|last| Some((last, reading::launched(&self.dir, last)?)));
+        let dir = &self.base.state;
+        let last = last_start(dir).ok().filter(|ordinal| *ordinal > 0);
+        self.own = last.and_then(|last| Some((last, reading::launched(dir, last)?)));
         self.units.run(words)
     }
 
@@ -184,10 +198,11 @@ impl<U: Runner> Runner for Tripping<'_, U> {
         ordinal: u64,
         launch: Option<&Launch>,
     ) -> Result<bool, String> {
-        match self.stands() {
-            true => Err(HOLD_STANDS.to_owned()),
-            false => self.units.shows(unit, state, ordinal, launch),
+        if self.held.is_some() {
+            return Err(HOLD_STANDS.to_owned());
         }
+        self.own = None;
+        self.units.shows(unit, state, ordinal, launch)
     }
 }
 
@@ -251,8 +266,9 @@ pub(crate) fn reached(
 /// segment state the workload cannot reach ([`reached`]). It then runs the cell's own launch
 /// ([`commands::launched`]) over
 /// the units with the hold of the tenure it launches ([`Tripping`]), in the state directory the start
-/// holds open, which the exercise's state path names. Where that tenure's hold comes to stand, the start
-/// prints its line and ends 0, with the unit at its hold; every other launch ends as the cell's.
+/// holds open, which the exercise's state path names. Where that tenure's hold comes to stand and a listing
+/// behind it shows the start's unit, the start prints its line and ends 0 and leaves the unit; every other
+/// launch ends as the cell's.
 pub(crate) fn launched<U: Runner>(
     var: Var<'_>,
     held: &std::fs::File,

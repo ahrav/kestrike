@@ -177,14 +177,16 @@ fn launched_over(
 }
 
 /// A held start runs the cell's own launch. Its wait for the open record ends once the trip record of the
-/// tenure it launched stands: the start prints `HELD` and the state's name, ends 0, stops no unit and
-/// releases nothing, and no open record stands. With no trip record the launch ends as the cell's does: a
-/// unit that ended with no open record is stopped for, the device is released and the start ends 1 with no
-/// line. A trip record of another start's tenure, by its ordinal or by its start record, one of another
-/// state than the start handed its unit, one beside the
-/// writes record of another tenure and one beside none are none of this start's hold, and a later start of
-/// the cycle prints no line for the hold of the first, which stands when it launches. A hold that comes to
-/// stand behind the stop this start asked for is none it leaves its unit at: the launch ends as the cell's.
+/// tenure it launched stands and a listing made behind that look shows the start's unit: the start prints
+/// `HELD` and the state's name, ends 0, stops no unit and releases nothing, and no open record stands. With
+/// no trip record the launch ends as the cell's does: a unit that ended with no open record is stopped
+/// for, the device is released and the start ends 1 with no line. A trip record of another start's tenure,
+/// by its ordinal or by its start record, one of another state than the start handed its unit, one beside
+/// the writes record of another tenure and one beside none are none of this start's hold, and a later
+/// start of the cycle prints no line for the hold of the first, which stands when it launches. A hold that
+/// comes to stand behind the stop this start asked for is none it leaves its unit at, and neither is the
+/// hold of a unit that ended behind its trip record, which no listing behind a look at that record shows:
+/// each launch ends as the cell's.
 #[test]
 fn a_held_start_prints_its_line_behind_its_tenure_s_trip_record_and_leaves_its_unit() {
     let mut cycle = Cycle::new();
@@ -285,6 +287,26 @@ fn a_held_start_prints_its_line_behind_its_tenure_s_trip_record_and_leaves_its_u
         *live = listing < 3;
     });
     unheld(stopped, "a hold behind the start's stop");
+    // The start's own trip record stands and its unit has ended. In the first row the record comes to
+    // stand at a listing that shows the unit, and the listing behind the look that finds it shows none. In
+    // the second the record comes to stand at the listing that shows none, so the launch's wait ends at a
+    // unit with no open record and the launch asks whose unit it is beside the record.
+    let ended_behind = [
+        ("a unit listed at its trip record and not behind it", 3),
+        ("a unit not listed at its trip record", 2),
+    ];
+    for (what, ends) in ended_behind {
+        std::fs::remove_file(dir.join(TRIP)).unwrap();
+        let launch = launched_over(&mut cycle, 1, &mut |listing, live| {
+            if listing == 2 {
+                tripped_as(&dir, &held);
+            }
+            *live = listing < ends;
+        });
+        let standing = hold_of(&dir, ("made-run-1", 4), Instant::ActivationWrite);
+        assert_eq!(standing.as_ref(), Some(&held), "{what}");
+        unheld(launch, what);
+    }
 }
 
 /// The words of `cycle` with `instant` as the instant's word, under `arm` or with no arm's word.
