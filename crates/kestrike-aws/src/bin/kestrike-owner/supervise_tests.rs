@@ -1471,7 +1471,9 @@ fn stood(units: &Path, record: &Path, stand: &Stand<'_>, line: &[&str]) -> Stood
 }
 
 /// WORDS-RUN-NOTHING-REFUSED: each of the four words ends with status 2 and runs nothing, neither the bind
-/// command nor a request of the unit nor a wait, for a command line of another form, with the usage text;
+/// command nor a request of the unit nor a wait, for a command line of another form, with the usage text,
+/// a `kill` whose words behind `--child` are not the four of a child among them: three words, an
+/// incarnation of 0, a word that is no volume's ID, and another flag in the place of `--child`;
 /// for a `start` whose bind program is no absolute path, the same; for a `start` or a `stop` whose FILE
 /// is a configuration that loads and is no `<i>.conf` of the unit's directory, by its place or by its
 /// ending, `owner.bak` and `owner` in that directory among them, or whose stem holds a letter no unit's
@@ -1524,7 +1526,7 @@ fn a_refused_command_line_file_or_bind_program_ends_each_word_of_the_exercise_wi
         [&kill_files, &kill_state],
     ];
     let before = hosts.map(snapshot);
-    let lines: [&[&str]; 15] = [
+    let lines: [&[&str]; 19] = [
         &["start"],
         &["start", "--config", config],
         &["start", "--config", config, "--"],
@@ -1544,6 +1546,16 @@ fn a_refused_command_line_file_or_bind_program_ends_each_word_of_the_exercise_wi
         &["kill", "--config"],
         &["kill", "--state", config],
         &["kill", "--config", config, "more"],
+        &["kill", "--config", config, "--child", "vol-0a", "1", "41"],
+        &[
+            "kill", "--config", config, "--child", "vol-0a", "0", "41", "9",
+        ],
+        &[
+            "kill", "--config", config, "--child", "volume", "1", "41", "9",
+        ],
+        &[
+            "kill", "--config", config, "--kid", "vol-0a", "1", "41", "9",
+        ],
         &["supervised-restart", "--config"],
         &["supervised-restart", "--config", config, "--", BIND],
         &["stop"],
@@ -2563,7 +2575,12 @@ fn slept(record: &Path, incarnation: u64) -> std::process::Child {
 /// 9. A-SENT-SIGNAL-IS-NO-STATUS-1: where a directory stands under the kill file's staging name, so that
 /// the kill file is not written, the word prints the note and ends with status 5, and where standard
 /// output refuses the note, with the kill file written, it ends with status 5 as well; a word that ended
-/// either with status 1 would read as one that sent nothing. The third kill ends with status 0 and prints
+/// either with status 1 would read as one that sent nothing. The third kill names its child, as a caller
+/// that judged one does (`--child`): a command line that names the incarnation behind it, with the third
+/// child's process ID and start tick, ends with status 1 and the line of the child that the record
+/// holds, prints nothing and sends nothing, and the `sleep` runs behind it, where a word that took the
+/// newest child whichever it is would end it; the line that names the third child's own four words ends
+/// with status 0 and prints
 /// the note: the child's volume, incarnation and process ID, the time of its `start` line, and two
 /// readings of the boot clock in their order, and the kill file holds the line the word printed. A kill
 /// leaves no earlier kill's note: behind that kill, a fourth whose kill file is not written leaves no kill
@@ -2637,7 +2654,42 @@ fn killed_by_the_word() {
         second.id(),
     );
     let mut third = slept(&record, 9);
-    let killed = run(&BOUND);
+    // The third child's four words, as its `start` line holds them.
+    let started = std::fs::read_to_string(&record).expect("the record");
+    let started = started
+        .lines()
+        .next_back()
+        .expect("the third child's start line");
+    let tick = started
+        .split(' ')
+        .find_map(|word| word.strip_prefix("started="));
+    let tick = tick.expect("the start tick");
+    let pid = third.id().to_string();
+    let named = |incarnation: &str| {
+        let line = [
+            "kill",
+            "--config",
+            config,
+            "--child",
+            "vol-0a",
+            incarnation,
+            pid.as_str(),
+            tick,
+        ];
+        stood(&files, &record, &BOUND, &line)
+    };
+    let another = named("10");
+    let line = format!(
+        "kestrike-owner: kill: the newest child of the supervisor's record with no end is another than \
+         the judged one, volume=vol-0a incarnation=9 pid={pid} started={tick}, so no signal is sent\n"
+    );
+    assert_eq!(
+        (another.status, another.out.as_str(), another.err.as_str()),
+        (Some(1), "", line.as_str())
+    );
+    let runs = third.try_wait().expect("the third child's state");
+    assert!(runs.is_none(), "the third child ended: {runs:?}");
+    let killed = named("9");
     assert_eq!((killed.status, killed.err.as_str()), (Some(0), ""));
     noted(&killed.out, 9, third.id());
     assert_eq!(third.wait().expect("the process's end").signal(), Some(9));

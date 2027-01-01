@@ -19,7 +19,12 @@
 //!   (SERVES-MEANS-RUNS).
 //! - `kill --config FILE`: it sends `SIGKILL` to the record's newest child alone, through a descriptor
 //!   held to the process ID, the start tick and the command line that the record states of it, and prints
-//!   the note of the kill, which stands in the state directory's kill file as well. One `kill` runs at a
+//!   the note of the kill, which stands in the state directory's kill file as well. With no child named it
+//!   takes the record's newest child whichever it is, as a run by hand does. With
+//!   `--child VOLUME INCARNATION PID TICK` behind the file it takes the child that its caller judged, by
+//!   the volume, the incarnation, the process ID and the start tick of that child's `start` line: where
+//!   the record's newest child with no end is another one, it sends no signal, ends at status 1 and its
+//!   line names the child it found (`Judged` and `Unkilled::Another` of the kernel crate). One `kill` runs at a
 //!   time over a state directory. A kill leaves the mark of the boot and the pool's files where the
 //!   killed child had laid the mark, as a start does on a host that its configuration lists as one that
 //!   may run with no IOMMU: the owner's next start under that mark proves its devices quiet, lifts the
@@ -197,7 +202,9 @@ use std::path::Path;
 use std::process::ExitStatus;
 use std::time::Duration;
 
-use kestrike::bind::supervise::{Killed, Run, Waited, kill, killed, ran, recorded, running};
+use kestrike::bind::supervise::{
+    Judged, Killed, Run, Waited, kill, killed, ran, recorded, running,
+};
 use kestrike::bind::{Kernel, SysfsKernel, pause};
 use kestrike::failover::report::Phase;
 use kestrike::host::config::Config;
@@ -246,7 +253,7 @@ pub(crate) const STATUSES: [(u8, &str); 6] = [
 /// The four command lines this module answers and what each word prints, ahead of the statuses' table.
 const FORMS: &str = "\
 usage: kestrike-owner start --config FILE -- BIND-PROGRAM [WORD...]
-       kestrike-owner kill --config FILE
+       kestrike-owner kill --config FILE [--child VOLUME INCARNATION PID TICK]
        kestrike-owner supervised-restart --config FILE
        kestrike-owner stop --config FILE
 start and stop take FILE as /etc/kestrike-owner/<i>.conf and act on the unit kestrike-owner@<i>.service. \
@@ -272,7 +279,12 @@ caller ends, can leave the volume bound and the unit started.
 kill prints `kill volume=V incarnation=N pid=P start_us=T before_us=T after_us=T`: the child it sent \
 SIGKILL, the time of that child's start line in the supervisor's record, and the two readings around the \
 signal; each of the two falls back by itself where the clock refused it twice, the first to 0 and the \
-second to the first reading. Its caller stands in \
+second to the first reading. With no child named, kill takes the newest child of the supervisor's \
+record whichever it is, as a run by hand does. With --child it takes the child that its caller judged, \
+by the volume, the incarnation, the process ID and the start tick of that child's start line in the \
+record, in that order: where the record's newest child with no end is another one, kill sends no \
+signal, ends with status 1 and its line names the child it found; operands that do not read as those \
+four are refused with status 2. Its caller stands in \
 the PID namespace and the time namespace of the supervisor that wrote the record, as the callers of \
 start and of supervised-restart do: each of the three reads a child as one that runs by the process \
 under its recorded ID, with its start tick and its command line. A child that is still inside its exec \
@@ -384,10 +396,11 @@ pub(crate) const STOP_LOOKS: u32 = 1240;
 /// child.
 const SIGKILL: i32 = 9;
 
-/// A command line of one of the four forms: the word it opens with and, for `start`, the bind command.
+/// A command line of one of the four forms: the word it opens with and, for `start`, the bind command,
+/// and for `kill` the child that the command line names, or none.
 enum Asked<'w> {
     Start(&'w OsStr, &'w [OsString]),
-    Kill,
+    Kill(Option<Judged>),
     Restarted,
     Stop,
 }
@@ -615,7 +628,25 @@ impl Exercise<'_> {
             {
                 (Asked::Start(program, words), file)
             }
-            ("kill", [flag, file]) if flag == "--config" => (Asked::Kill, file),
+            ("kill", [flag, file]) if flag == "--config" => (Asked::Kill(None), file),
+            ("kill", [flag, file, named, volume, incarnation, pid, tick])
+                if flag == "--config" && named == "--child" =>
+            {
+                // The child's four words, in the order of its `start` line's fields: words that do not
+                // read as a child are a command line of no form.
+                let words = [volume, incarnation, pid, tick].map(|word| word.to_str());
+                let child = match words {
+                    [Some(volume), Some(incarnation), Some(pid), Some(tick)] => {
+                        Judged::named([volume, incarnation, pid, tick])
+                    }
+                    _ => None,
+                };
+                let Some(child) = child else {
+                    let _ = writeln!(self.err, "{}", usage());
+                    return Some(REFUSED);
+                };
+                (Asked::Kill(Some(child)), file)
+            }
             ("supervised-restart", [flag, file]) if flag == "--config" => (Asked::Restarted, file),
             ("stop", [flag, file]) if flag == "--config" => (Asked::Stop, file),
             ("start" | "kill" | "supervised-restart" | "stop", _) => {
@@ -634,8 +665,8 @@ impl Exercise<'_> {
                 Ok((unit, _)) => self.stop(&unit),
                 Err(status) => status,
             },
-            Asked::Kill => match loaded(word, file, self.err) {
-                Ok(config) => self.kill(&config),
+            Asked::Kill(child) => match loaded(word, file, self.err) {
+                Ok(config) => self.kill(&config, child.as_ref()),
                 Err(status) => status,
             },
             Asked::Restarted => match loaded(word, file, self.err) {
@@ -777,8 +808,8 @@ impl Exercise<'_> {
         }
     }
 
-    fn kill(&mut self, config: &Config) -> u8 {
-        let (killed, noted) = match kill(&config.state) {
+    fn kill(&mut self, config: &Config, judged: Option<&Judged>) -> u8 {
+        let (killed, noted) = match kill(&config.state, judged) {
             Ok(sent) => sent,
             Err(unkilled) => return self.ended("kill", FAILED, unkilled),
         };

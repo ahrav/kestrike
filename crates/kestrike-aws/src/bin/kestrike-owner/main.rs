@@ -73,7 +73,9 @@
 //! child, where that child has no end, keeps its custody and its process runs, a process held to the
 //! process ID, the start tick and the command line of its `start` line: over a parked child whose `start`
 //! line holds no start tick it waits on. `kill` sends `SIGKILL`
-//! to the record's newest child alone, through a descriptor held to the identity the record states of it.
+//! to the record's newest child alone, through a descriptor held to the identity the record states of it,
+//! and, where its command line names the child that its caller judged (`--child`), only where that
+//! newest child is the named one.
 //! `supervised-restart` starts nothing and prints, from the record, the times of the restart behind a
 //! kill; it ends at status 1 over the record's newest child, whatever its volume, where that child has no
 //! end and keeps its custody while its process runs, in two cases: where no kill file names a child of

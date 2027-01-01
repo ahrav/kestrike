@@ -33,6 +33,13 @@
 //! - ONE-SIGNAL: a call sends one `SIGKILL`, to that one process. The supervisor, the other processes of
 //!   its unit and a process group are sent nothing. The supervisor's shell sends no `SIGKILL`
 //!   (DESCRIPTOR-ONLY of `shell`); this module is no part of the shell.
+//! - JUDGED-OR-NONE: a caller that judged a child ahead of its kill names that child to [`kill`]
+//!   ([`Judged`]): the volume, the incarnation, the process ID and the start tick of its `start` line.
+//!   The call then sends its signal only where the record's newest child with no end, as the call reads
+//!   it, is that child. Where it is another, as behind the judged child's end and the supervisor's next
+//!   start, the call sends nothing, removes no note and ends as [`Unkilled::Another`] with the child it
+//!   found. A caller that names none takes the record's newest child whichever it is, as a run by hand
+//!   does.
 //! - NOTE-NAMES-ITS-CHILD: the kill file holds the killed child's volume, incarnation, process ID and the
 //!   time of its `start` line beside the two readings of the boot clock around the signal, so a reader
 //!   holds the note to a child of the record it reads ([`Killed::names`]). A reset empties the record and
@@ -144,6 +151,57 @@ impl fmt::Display for Killed {
     }
 }
 
+/// The child that a caller of [`kill`] judged ahead of its kill, by what the child's `start` line in the
+/// supervisor's record holds (JUDGED-OR-NONE).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Judged {
+    pub volume: VolumeId,
+    pub incarnation: Incarnation,
+    pub pid: u32,
+    /// The clock tick since boot the child's process started in.
+    pub tick: u64,
+}
+
+impl Judged {
+    /// The child that `run` records, and `None` for one whose `start` line holds no start tick: such a line
+    /// names no process to hold, and no kill is sent over it.
+    #[must_use]
+    pub fn of(run: &Run) -> Option<Self> {
+        let start = &run.start;
+        Some(Self {
+            volume: start.volume,
+            incarnation: start.incarnation,
+            pid: start.pid,
+            tick: run.tick?,
+        })
+    }
+
+    /// The child that four words name, in the order of this type's fields: a volume's ID, an incarnation
+    /// above 0, a process ID and a start tick, each number in the form its type parses. `None` where one
+    /// of the four is no such word.
+    #[must_use]
+    pub fn named([volume, incarnation, pid, tick]: [&str; 4]) -> Option<Self> {
+        Some(Self {
+            volume: VolumeId::new(volume)?,
+            incarnation: Incarnation::new(incarnation.parse().ok()?)?,
+            pid: pid.parse().ok()?,
+            tick: tick.parse().ok()?,
+        })
+    }
+
+    /// The four words that name this child, as [`Judged::named`] reads them.
+    #[must_use]
+    pub fn words(&self) -> [String; 4] {
+        let (volume, incarnation) = (self.volume.as_str(), self.incarnation.get());
+        [
+            volume.to_owned(),
+            incarnation.to_string(),
+            self.pid.to_string(),
+            self.tick.to_string(),
+        ]
+    }
+}
+
 /// Why a kill sent no signal.
 #[derive(Debug)]
 pub enum Unkilled {
@@ -155,6 +213,9 @@ pub enum Unkilled {
     /// ahead of them is not given, and neither is one whose `start` line is the first line of those
     /// bytes in a longer record, which the reader passes over.
     NoChild,
+    /// The caller named the child it judged, and the record's newest child with no end is another one,
+    /// which this holds (JUDGED-OR-NONE): the judged child ended, and the supervisor started the next.
+    Another(Box<Run>),
     /// The newest child's `start` line holds no start tick, so the record names no process to hold.
     Unnamed,
     /// No descriptor of the recorded process ID, or no reading of it.
@@ -178,6 +239,20 @@ impl fmt::Display for Unkilled {
         match self {
             Self::Record(error) => write!(f, "the supervisor's record: {error}"),
             Self::NoChild => f.write_str("the supervisor's record shows no child that runs"),
+            Self::Another(found) => {
+                let start = &found.start;
+                let (volume, incarnation, pid) =
+                    (start.volume.as_str(), start.incarnation.get(), start.pid);
+                let tick = found
+                    .tick
+                    .map_or_else(|| "none".to_owned(), |tick| tick.to_string());
+                write!(
+                    f,
+                    "the newest child of the supervisor's record with no end is another than the judged \
+                     one, volume={volume} incarnation={incarnation} pid={pid} started={tick}, so no \
+                     signal is sent"
+                )
+            }
             Self::Unnamed => f.write_str(
                 "the newest start of the supervisor's record holds no start tick, so no signal is sent",
             ),
@@ -195,7 +270,9 @@ impl std::error::Error for Unkilled {}
 
 /// Sends `SIGKILL` to the newest child of the supervisor's record in the state directory `state`, through a
 /// descriptor held to that child's recorded identity, and writes the kill file (HELD-TO-THE-RECORD,
-/// ONE-SIGNAL, NOTE-NAMES-ITS-CHILD, ONE-KILL-AT-A-TIME). It takes no lock and reads beside the running
+/// ONE-SIGNAL, NOTE-NAMES-ITS-CHILD, ONE-KILL-AT-A-TIME). `judged` is the child that the caller judged
+/// ahead of the call, and the signal is sent only where the record's newest child with no end is that
+/// child; with `None` the call takes that newest child whichever it is (JUDGED-OR-NONE). It takes no lock and reads beside the running
 /// supervisor, which reads the child's end and starts the next child as it does behind every end. It
 /// holds the state directory once: the record is read and the kill file replaced through that one hold,
 /// so the note lands beside the record that was read, whatever the directory's path names by then. The
@@ -214,9 +291,10 @@ impl std::error::Error for Unkilled {}
 /// Behind a signal that was sent it returns the note with the result of the kill file's write. `Ok` says
 /// that the kernel took the `SIGKILL` for the recorded child, whatever the second value holds, and no
 /// more: how the child ended is what its `end` line states. It says so for a caller in the PID namespace
-/// of the supervisor that wrote the record (HELD-TO-THE-RECORD). Each call takes the record's newest
-/// child anew: a second call between the first signal and that child's end can signal the same child
-/// again, and then replaces the first note's readings. A caller that wants the supervisor's next child
+/// of the supervisor that wrote the record (HELD-TO-THE-RECORD). Each call that names no child takes the
+/// record's newest child anew: a second such call between the first signal and that child's end can
+/// signal the same child again, and then replaces the first note's readings. A caller that wants the
+/// supervisor's next child
 /// waits for that child's `start` line in the record.
 ///
 /// The caller is another process than the record's newest child: behind a signal to itself no note is
@@ -228,13 +306,16 @@ impl std::error::Error for Unkilled {}
 /// # Errors
 ///
 /// Each [`Unkilled`], with no signal sent.
-pub fn kill(state: &Path) -> Result<(Killed, io::Result<()>), Unkilled> {
+pub fn kill(state: &Path, judged: Option<&Judged>) -> Result<(Killed, io::Result<()>), Unkilled> {
     let named = state;
     let state = HeldDirectory::open(named).map_err(Unkilled::Record)?;
     let newest = newest_run(&state, named).map_err(Unkilled::Record)?;
     let Some(run) = newest.filter(|run| run.end.is_none()) else {
         return Err(Unkilled::NoChild);
     };
+    if judged.is_some_and(|judged| Judged::of(&run) != Some(*judged)) {
+        return Err(Unkilled::Another(Box::new(run)));
+    }
     let held = held(&run)?;
     // A kill under way leaves no earlier kill's note, whatever becomes of its own.
     match state.unlink(OsStr::new(KILL_NAME)) {

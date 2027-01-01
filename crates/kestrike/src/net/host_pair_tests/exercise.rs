@@ -465,7 +465,9 @@
 //! `observe: release status 0 ...`. A refused bind, a release that left its record and a release whose
 //! verdict is another or stands beside another, as where the tool found nothing to release, print no
 //! such line. The second case runs no default build; inside the minute of its signal it runs
-//! `kill`, and behind it `supervised-restart`, and prints the kill's note and the restart's line as `observe:`
+//! `kill` with the child that its checks judged as the word's operands (`--child`, and the volume, the
+//! incarnation, the process id and the start tick of that child's `start` line in the record), and behind
+//! it `supervised-restart`, and prints the kill's note and the restart's line as `observe:`
 //! lines: of each command's output the one line that opens with the command's word, both behind its
 //! reading that each names the volume and the incarnation of the readiness line. Witnesses of another
 //! child's kill are printed by no run.
@@ -850,9 +852,11 @@
 //! under the lane's default custody directory: one that is given another directory, and a program that
 //! takes no lock of the lane and reads no marker, is not excluded by it, and a process that starts behind
 //! the walk of the process table is not read. The walk finds a holder of a VFIO node or of the
-//! hugepage directory by a descriptor's path alone. The owner program's `kill` takes the newest child
-//! of the record anew behind the checks, so a child that ended between the check and that call hands
-//! the signal to its successor, which the case finds only behind the signal. The takeover's signal
+//! hugepage directory by a descriptor's path alone. The case names the child that its checks judged
+//! to the owner program's `kill`, and the word sends its signal only where the record's newest child
+//! with no end is that child: a child that ended between the check and that call, with a successor
+//! that the supervisor started, leaves a kill that sent nothing and ends above 0, which the case
+//! takes as every `kill` that ends above 0. The takeover's signal
 //! reaches every process of the unit's control group. The walk of the process table reads which
 //! processes stand in that group, to pass over them, and no look holds a process of the group to the
 //! supervisor or to the record's child ahead of the signal. A program
@@ -878,7 +882,8 @@
 //!   volume.
 //! - At the look ahead of the signal, whichever way the two checks answer: `LOOK owners config <n>`,
 //!   the configuration's count; `LOOK owners status`, 1 where the record's newest child serves now
-//!   and 0 where it does not, one that left its service or runs no more among them, and `unread`
+//!   and 0 where it does not, one that left its service or runs no more among them, by the one
+//!   observation that the check of retained state judged, and `unread`
 //!   above one owner, since the record holds no status an owner;
 //!   `LOOK host owner sole yes|no|unread`, the check of exclusive use, `no` where a read found another
 //!   run or use and `unread` where a read failed; `LOOK host owner boot <id>`; `LOOK host owner iommu
@@ -5497,15 +5502,33 @@ fn supervised(beside: Beside) {
         // The case serves until its minute begins. Inside the minute: exclusive use of the host and
         // the state the kill can alter, verified and reserved, and then the signal. A check that
         // turns the kill down sends none.
+        let judged = std::cell::RefCell::new(None::<[String; 4]>);
         let mut checks = || {
             let profile = "owner-supervised-sigkill";
-            reserve_exclusive(profile, &binary, &config, serving, (cleared, iommu))
+            let child = reserve_exclusive(profile, &binary, &config, serving, (cleared, iommu))?;
+            judged.replace(Some(child));
+            Ok(())
         };
         // The supervised form lays nothing ahead of its signal's command.
         let mut ahead = || Ok(false);
         let mut note = String::new();
         let mut signal = || {
-            let (status, text) = ran(&binary, &["kill", "--config", &config]);
+            // The signal goes to the child that the checks judged: the word takes that child as its
+            // operands and sends nothing where the record's newest child with no end is another.
+            let child = judged.borrow();
+            let [volume, incarnation, pid, tick] =
+                child.as_ref().expect("the child that the checks judged");
+            let words = [
+                "kill",
+                "--config",
+                &config,
+                "--child",
+                volume,
+                incarnation,
+                pid,
+                tick,
+            ];
+            let (status, text) = ran(&binary, &words);
             note = text;
             match status {
                 Some(0) => Sent::Signalled,
@@ -6412,8 +6435,11 @@ struct Retained<'r> {
     /// The children of the supervisor's record, in the record's order, `None` for a record that did not
     /// read.
     runs: Option<&'r [crate::bind::supervise::Run]>,
-    /// Whether the process of a child of the record runs.
-    running: &'r dyn Fn(&crate::bind::supervise::Run) -> bool,
+    /// Whether the process of the record's newest child runs, by the one probe that the case made
+    /// ahead of this check. The check judges this observation and the rows of the look print it
+    /// ([`look_rows`]): neither asks the host again, so a row cannot say otherwise than the verdict
+    /// under which the kill goes on.
+    running: bool,
     /// Whether the process of the record's newest child holds the owner lock of the state directory
     /// ([`holds_lock`]), `None` where the table lists no such process, the lock's file has no path, or
     /// the process is not shown to hold none.
@@ -6508,7 +6534,7 @@ impl Retained<'_> {
         sole_recorded(runs, (volume, incarnation)).map_err(altered)?;
         // That child serves now: one that left its service, ended or runs no more is no owner that a
         // kill of an owner is sent to.
-        if let Err(other) = killed_child(runs, self.serving, false, self.running) {
+        if let Err(other) = killed_child(runs, self.serving, false, &|_| self.running) {
             return Err(altered(other));
         }
         match self.lock {
@@ -6844,7 +6870,9 @@ fn host_rows(side: &str, sole: Option<&Result<String, String>>, boot: Option<&st
 /// that both files name, and the volume reads `this-cycle cleared-whole` with what the read ahead of
 /// the start showed, `cleared`, where that read's volume is that one; else both read `unread`. The
 /// fresh open
-/// is the row `volume-roots`. No row is of the store's table.
+/// is the row `volume-roots`. No row is of the store's table. The status row is written from the
+/// observation that the check of retained state judged ([`Retained::running`]), and the rows make
+/// no probe of their own.
 fn look_rows(
     owners: Option<u8>,
     (sole, custody): (Option<&Result<String, String>>, Place),
@@ -6858,7 +6886,7 @@ fn look_rows(
     // One process of one owner has one phase; the record holds no status an owner of several.
     let runs = retained.and_then(|(kept, _)| kept.runs.zip(Some(kept.running)));
     let status = runs.filter(|_| owners == Some(1)).map(|(runs, running)| {
-        let serving = runs.last().is_some_and(|run| serves_now(run, running));
+        let serving = runs.last().is_some_and(|run| serves_now(run, &|_| running));
         ["0", "1"][usize::from(serving)]
     });
     let iommu = match iommu {
@@ -7505,7 +7533,10 @@ fn stored_in(state: &std::path::Path) -> Option<usize> {
 /// reads of retained state ([`Retained::shown`]), whose lines it prints; the running boot's id; then the
 /// marker's write, confirmed ([`marked`]), whose line it prints. Ahead of those lines it prints the rows
 /// of the look ([`look_rows`]), whichever way the checks answer. Its caller sends its signal only behind
-/// this call's `Ok`. The lane's reservation,
+/// this call's `Ok`, which gives the four words that name the child the check of retained state
+/// judged (`Judged::words` of the supervise module): the record's one child, by its `start` line. A
+/// signal's command that takes its child is given those words, so that it ends no other child.
+/// The lane's reservation,
 /// which the case holds or takes, stands to the end of the case's process; the marker stands until
 /// [`exclusive_ended`] removes it, and behind every other end from the kill on it stays, to the host's
 /// boot.
@@ -7525,7 +7556,7 @@ fn reserve_exclusive(
     config: &str,
     serving: &str,
     (cleared, iommu): (&Cleared, Option<bool>),
-) -> Result<(), String> {
+) -> Result<[String; 4], String> {
     let boot = crate::bind::Host::system().shown_instance_and_boot();
     let boot = boot.map(|(_, boot)| boot);
     let sole = match sole(binary, config) {
@@ -7581,7 +7612,8 @@ fn reserve_exclusive(
     let kept = Retained {
         serving,
         runs: runs.as_deref(),
-        running: &crate::bind::supervise::running,
+        // The one probe of the newest child's process: the check judges it and the rows print it.
+        running: newest.is_some_and(crate::bind::supervise::running),
         lock,
         files: files.each_ref().map(Option::as_deref),
         kill: note.as_ref().map(Option::as_ref),
@@ -7622,7 +7654,11 @@ fn reserve_exclusive(
     if let Some(lock) = sole.taken {
         std::mem::forget(lock);
     }
-    Ok(())
+    // The check passed over the record's one child, which the probe read as one that runs: such a
+    // child's `start` line holds its start tick.
+    let judged = newest.and_then(crate::bind::supervise::Judged::of);
+    let judged = judged.expect("a child that runs holds a start tick in its start line");
+    Ok(judged.words())
 }
 
 /// Ends the reservation of [`reserve_exclusive`] behind a release that gave the host's devices back:
@@ -7788,7 +7824,9 @@ fn succeeded(side: Side) {
                 killed_child(&runs, serving, false, running)
                     .map_err(|other| format!("kill skipped: {other}"))?;
                 let profile = "owner-standby-takeover";
-                reserve_exclusive(profile, &binary, &config, serving, (cleared, iommu))
+                // The takeover's signal is the service manager's, to every process of the unit, and
+                // names no child.
+                reserve_exclusive(profile, &binary, &config, serving, (cleared, iommu)).map(drop)
             };
             // The hold stands ahead of the kill, so the service manager starts no process of the unit
             // behind it: the mask, the read that it holds and the child once more, and then, behind
@@ -9266,7 +9304,7 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
     let shown = Retained {
         serving,
         runs: Some(&one),
-        running: &|_| true,
+        running: true,
         lock: Some(true),
         files: [Some(&fresh), Some(&own)],
         kill: Some(None),
@@ -9387,7 +9425,7 @@ fn a_kill_is_sent_only_where_each_place_it_can_alter_holds_this_cycle_s_state_al
         ),
         (
             Retained {
-                running: &|_| false,
+                running: false,
                 ..shown
             },
             format!("{altered}the child is not shown to run: {serving}"),
@@ -10328,7 +10366,7 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
     let kept = Retained {
         serving,
         runs: Some(&one),
-        running: &|_| true,
+        running: true,
         lock: Some(true),
         files: [Some(&fresh), Some(&own)],
         kill: Some(None),
@@ -10337,6 +10375,35 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
         bound: Some(("S4EWNX0R", 137_438_953_472)),
     };
     let shown: Result<String, String> = Ok("observe: exclusive use: shown".to_owned());
+    // The status row is written from the observation that the check of retained state judged. The
+    // process of this record's child runs at no probe of this host, and the look's one observation
+    // says that it ran: the check passes, the marker is laid behind it, which the signal's command
+    // follows, and the row reads 1 as the verdict does. Rows that asked the host once more read 0
+    // here, under a kill that goes on.
+    assert!(
+        !crate::bind::supervise::running(&one[0]),
+        "the scene: no such process runs on this host"
+    );
+    let verdict = kept.shown();
+    let observed = look_rows(
+        Some(1),
+        (Some(&shown), Place::ThisCycle),
+        Some((&kept, &verdict)),
+        Some(&zeros),
+        Some(boot),
+        Some(false),
+    );
+    let laid = std::cell::Cell::new(false);
+    let mark = |_: &str| {
+        laid.set(true);
+        Ok(std::path::PathBuf::from("/run/marker"))
+    };
+    let reserved = reserved_ahead(1, shown.clone(), verdict, Some(boot), mark);
+    assert_eq!(
+        (observed[1].as_str(), reserved.is_ok(), laid.get()),
+        ("LOOK\towners\tstatus\t1", true, true),
+        "the row and the verdict of one observation"
+    );
     let look =
         |owners, sole: Option<&Result<String, String>>, custody, kept: Option<&Retained<'_>>| {
             let held = kept.map(Retained::shown);
@@ -10417,7 +10484,7 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
     // The child serves only while its process runs: the record's bytes held, the row reads 0 where
     // the probe says that it runs no more.
     let dead = Retained {
-        running: &|_| false,
+        running: false,
         ..kept
     };
     assert_eq!(unserving(&dead), refused);

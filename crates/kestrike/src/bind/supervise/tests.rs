@@ -6925,11 +6925,16 @@ fn a_candidate_that_is_no_regular_file_gives_no_digest_and_is_opened_for_no_data
 /// under a greater incarnation and a later time and with no end, ends it, which a descriptor opened ahead of the
 /// kill shows: a kill that could hold a child of its caller alone would refuse it, as it would refuse
 /// every kill on a host, where the supervisor's child is no child of the command that kills, and a kill
-/// that took the child of the greatest incarnation, or of the latest time, would signal the first child. That kill holds its
+/// that took the child of the greatest incarnation, or of the latest time, would signal the first child. Ahead
+/// of that kill, a kill that names the child its caller judged is held to that child: over a record that
+/// holds the first child's `end` line and the keeper behind it under the next incarnation, the kill that
+/// names the first child sends nothing, holds the child it found and writes no note, and so does a kill
+/// that names a child which differs from the keeper's in one of its four fields alone. A kill that took
+/// the newest child whichever it is would end the keeper there. That kill holds its
 /// state directory once: behind its pin of the record the case renames the directory and lays a new one
 /// at its path, and the note stands in the renamed directory, beside the record that was read, and none
 /// at the path, where a kill that opened the path again for its note would write it. The kill
-/// over the supervisor's own state directory then ends the first child: the shell reads that end as
+/// over the supervisor's own state directory then names the first child and ends it: the shell reads that end as
 /// signal 9 and starts the second child, which runs to the stop, so the signal reached neither the
 /// supervising process, which is the case's own, nor the next child. The note names the first child and
 /// not the second, its first reading stands between the time of the first child's `start` line and that
@@ -6956,7 +6961,7 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
             let stage = Stage::new("supervise-exercise-kill");
             let other = stage.dir.join("other");
             DirBuilder::new().mode(0o700).create(&other).unwrap();
-            let unread = super::kill(&stage.dir).expect_err("a directory with no record");
+            let unread = super::kill(&stage.dir, None).expect_err("a directory with no record");
             assert!(
                 matches!(&unread, Unkilled::Record(absent) if absent.kind() == io::ErrorKind::NotFound),
                 "{unread}"
@@ -7016,7 +7021,7 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                     wrote(format!("{record}\n"), 0o600);
                     let runs = recorded(&other).unwrap();
                     assert_eq!(runs.last().map(super::running), Some(runs_on), "{cause}");
-                    let refused = super::kill(&other).expect_err(cause);
+                    let refused = super::kill(&other, None).expect_err(cause);
                     let named = match refused {
                         Unkilled::Unheld => "unheld",
                         Unkilled::Unnamed => "unnamed",
@@ -7040,7 +7045,7 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                         let refusing = scope.spawn(|| {
                             forbid(libc::SYS_kill);
                             forbid(libc::SYS_pidfd_send_signal);
-                            super::kill(&other).expect_err(cause)
+                            super::kill(&other, None).expect_err(cause)
                         });
                         refusing.join().expect("the refused kill's thread")
                     })
@@ -7141,6 +7146,71 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                     );
                 assert_ne!(field(&older, "incarnation="), field(&line, "incarnation="));
                 assert_ne!(field(&older, "at_us="), field(&line, "at_us="));
+                // A caller that judged a child names it (JUDGED-OR-NONE). Here the judged child is the first
+                // child, whose `end` line the record holds, and the record's newest child with no end is the
+                // keeper, under the next incarnation: the kill sends nothing, holds the child it found and
+                // writes no note, where a kill that took the newest child whichever it is ends the keeper.
+                let judged = recorded(&stage.state).unwrap();
+                let judged = super::Judged::of(&judged[0]).expect("the first child's start tick");
+                assert_eq!((judged.incarnation.get(), judged.pid), (named, began.pid));
+                let ended = format!(
+                    "end volume=vol-0a incarnation={named} at_us={at_us} exit=0 label=stopped"
+                );
+                let behind = head.replace(
+                    &format!(" incarnation={named} "),
+                    &format!(" incarnation={next} "),
+                );
+                let successor = format!("{behind} pid={keeper} started={started} command=sleep 90");
+                wrote(format!("{line}\n{ended}\n{successor}\n"), 0o600);
+                let found = super::kill(&other, Some(&judged))
+                    .expect_err("a judged child that ended and a newer child that runs");
+                assert_eq!(
+                    found.to_string(),
+                    format!(
+                        "the newest child of the supervisor's record with no end is another than the \
+                         judged one, volume=vol-0a incarnation={next} pid={keeper} started={started}, so \
+                         no signal is sent"
+                    )
+                );
+                // The keeper's own child, and a named child that differs from it in one of the four alone.
+                let own = super::Judged {
+                    incarnation: Incarnation::new(next).unwrap(),
+                    pid: keeper,
+                    tick: started,
+                    ..judged
+                };
+                let others = [
+                    super::Judged {
+                        volume: VolumeId::new("vol-0b").unwrap(),
+                        ..own
+                    },
+                    super::Judged {
+                        incarnation: Incarnation::new(next + 1).unwrap(),
+                        ..own
+                    },
+                    super::Judged {
+                        pid: keeper + 1,
+                        ..own
+                    },
+                    super::Judged {
+                        tick: started + 1,
+                        ..own
+                    },
+                ];
+                for another in others {
+                    let refused = super::kill(&other, Some(&another)).expect_err("another child");
+                    assert!(
+                        matches!(&refused, Unkilled::Another(found) if super::Judged::of(found) == Some(own)),
+                        "{another:?}: {refused}"
+                    );
+                }
+                assert!(!other.join(KILL_NAME).exists(), "a note of an unsent kill");
+                let ready = [(Some(kept.as_raw_fd()), libc::POLLIN)];
+                let [gone] = descriptor::poll(ready, Duration::from_millis(100)).unwrap();
+                assert!(
+                    !gone,
+                    "the keeper runs behind the kills that named another child"
+                );
                 let record =
                     format!("{older}\n{head} pid={keeper} started={started} command=sleep 90\n");
                 wrote(record, 0o600);
@@ -7153,7 +7223,7 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                     DirBuilder::new().mode(0o700).create(&from).unwrap();
                 })));
                 let (killed, noted) =
-                    super::kill(&other).expect("the kill of no child of the caller");
+                    super::kill(&other, None).expect("the kill of no child of the caller");
                 assert!(PINNED.take().is_none(), "the record's pin ran the rename");
                 noted.expect("the kill file's write");
                 assert_eq!(killed.pid, keeper);
@@ -7169,7 +7239,10 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                     let [gone] = descriptor::poll(ready, Duration::ZERO).unwrap();
                     gone.then_some(())
                 });
-                let (killed, noted) = super::kill(&stage.state).expect("the recorded child's kill");
+                // The supervisor's own record: its newest child with no end is the judged one, and the
+                // kill that names it sends.
+                let (killed, noted) =
+                    super::kill(&stage.state, Some(&judged)).expect("the recorded child's kill");
                 noted.expect("the kill file's write");
                 *sent.lock().unwrap() = Some(killed);
                 until("the second start", || stage.starts().get(1).cloned());
@@ -7236,6 +7309,27 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
             }
         },
     );
+}
+
+/// A judged child is named by four words in the order of its fields ([`Judged::named`](super::Judged::named)),
+/// and [`Judged::words`](super::Judged::words) writes the words that name it. Four words of which one lacks
+/// its field's form name no child: a word that is no volume's ID, an incarnation of 0, a process ID that
+/// is no number and a start tick of no digit. A reader that took the words' count alone would name a
+/// child by them.
+#[test]
+fn a_judged_child_is_named_by_the_four_words_of_its_start_line() {
+    let child = super::Judged::named(["vol-0a", "7", "41", "9"]).expect("a child's four words");
+    let fields = (child.volume.as_str(), child.incarnation.get());
+    assert_eq!((fields, child.pid, child.tick), (("vol-0a", 7), 41, 9));
+    assert_eq!(child.words(), ["vol-0a", "7", "41", "9"]);
+    for words in [
+        ["volume-0a", "7", "41", "9"],
+        ["vol-0a", "0", "41", "9"],
+        ["vol-0a", "7", "x", "9"],
+        ["vol-0a", "7", "41", ""],
+    ] {
+        assert_eq!(super::Judged::named(words), None, "{words:?}");
+    }
 }
 
 /// The run of a bind command returns the command's status and the first line of its standard output,
