@@ -718,6 +718,34 @@ fn a_started_output_sees_neither_the_writer_s_environment_nor_its_standard_input
     assert_eq!(saw, "variable=unset input=\n".repeat(2));
 }
 
+/// A print and the exit status of its start are read apart, each for what it is: an owner that
+/// ends at status 2 with a line on its standard output, an owner that ends at status 1 with an
+/// empty standard output, and a client that prints a whole set under its own digest and ends at
+/// status 3 are each refused, and none leaves a record. The default owner's refusal is status 2
+/// and an empty standard output together, and a set counts at status 0 alone. A writer that read
+/// the owner's status alone would take the first, one that read the owner's output alone would
+/// take the second, and one that read a set whatever the status of its start would take the
+/// third, and each would write a record.
+#[test]
+fn an_answer_is_held_to_its_status_and_to_its_output_and_one_of_the_two_alone_is_refused() {
+    let owner = "refused: the output kestrike-owner answers format-set otherwise than with status \
+                 2 and an empty standard output, the refusal of a default build: a set from it \
+                 shows a lab build";
+    let printing = Case::new("printing");
+    let line = "echo 'a line of standard output'\nexit 2\n";
+    printing.rewrite("kestrike-owner", "exit 2\n", line);
+    assert_eq!(printing.written(), refused(&[owner]));
+    assert_eq!(printing.record(), None);
+    let silent = Case::new("silent");
+    silent.rewrite("kestrike-owner", "exit 2\n", "exit 1\n");
+    assert_eq!(silent.written(), refused(&[owner]));
+    assert_eq!(silent.record(), None);
+    let ending = Case::new("ending");
+    ending.rewrite("kestrike-client", "/rows\"\n", "/rows\"\n    exit 3\n");
+    assert_eq!(ending.written(), refused(&[&no_set("kestrike-client")]));
+    assert_eq!(ending.record(), None);
+}
+
 /// A run whose command line, directory or environment is refused ends 2 with nothing on
 /// standard output, and Cargo does not start, for the configuration read either: other words
 /// than the one command, each of them with the usage; a directory that is relative, holds a
