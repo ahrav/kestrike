@@ -55,7 +55,8 @@ const NAMES: [&str; 7] = [
 /// program refuses every command line and states no revision.
 const COMMIT: &str = "4203e75750356301cee51d23affda72c71fe6414";
 
-/// The stand-in for Cargo. It notes the words of each start and answers the configuration read
+/// The stand-in for Cargo. It notes the words of each start and the toolchain that rustup would
+/// take from its environment, and answers the configuration read
 /// with an empty table. For a build it ends 101 where the revision or the build directory it
 /// is given is another than the case's; else it lays the programs that `--bin` names as the
 /// case's state directory holds them, with the rows beside them, runs the case's one step
@@ -63,6 +64,7 @@ const COMMIT: &str = "4203e75750356301cee51d23affda72c71fe6414";
 const CARGO: &str = r#"#!/bin/bash
 state=${0%/*}/../state
 printf '%s\n' "$*" >> "$state/words"
+printf '%s\n' "${RUSTUP_TOOLCHAIN-none}" >> "$state/toolchains"
 if [ "$1" = -Zunstable-options ]; then
     printf '{}\n'
     exit 0
@@ -105,6 +107,9 @@ done
 printf '{"reason":"build-finished","success":true}\n'
 "#;
 
+/// The pin of the case's checkout: a workflow file with the one line that names a toolchain.
+const WORKFLOW: &str = "env:\n  STABLE: \"1.99.0\"\n";
+
 /// The fixture's directory in the checkout.
 fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../kestrike/tests/support/build_record")
@@ -141,13 +146,17 @@ fn fault(line: &str) -> Said {
 struct Case(Scratch);
 
 impl Case {
-    /// A case whose repository holds the one tracked file and no commit.
+    /// A case whose repository holds the one tracked file and no commit. The workflow file that
+    /// pins the toolchain stands beside it untracked, which no read of the checkout reports, so
+    /// the repository's commit stays the fixture's.
     fn uncommitted(label: &str) -> Self {
         let scratch = Scratch::within(scratch_root(), &format!("build-record-{label}"));
         let case = Self(scratch);
         for name in ["top", "bin", "state", "state/programs", "home"] {
             fs::create_dir(case.path(name)).expect("a directory of the case is made");
         }
+        fs::create_dir_all(case.path("top/.github/workflows")).expect("the directories are made");
+        case.write("top/.github/workflows/agent-checks.yml", WORKFLOW);
         for name in NAMES {
             let laid = case.path(&format!("state/programs/{name}"));
             executable_private(&laid, &programs::text(name));
@@ -238,11 +247,16 @@ impl Case {
         self.write(&path, &text.replacen(from, to, 1));
     }
 
-    /// The words of each start of the stand-in, one start a line, and none where it never
-    /// started.
-    fn words(&self) -> Option<Vec<String>> {
-        let noted = fs::read_to_string(self.path("state/words")).ok()?;
+    /// The lines that the stand-in noted in the file `name` of the state directory, one for each of
+    /// its starts, and none where it never started.
+    fn noted(&self, name: &str) -> Option<Vec<String>> {
+        let noted = fs::read_to_string(self.path(&format!("state/{name}"))).ok()?;
         Some(noted.lines().map(str::to_owned).collect())
+    }
+
+    /// The words of each start of the stand-in.
+    fn words(&self) -> Option<Vec<String>> {
+        self.noted("words")
     }
 
     /// The record's bytes, and none where the build's directory holds no record.
@@ -317,6 +331,50 @@ fn a_whole_run_writes_the_fixture_s_record_byte_for_byte_and_prints_its_digest_a
         format!("{build} -p kestrike-reconciler --bin kestrike-reconciler --target-dir {built}"),
     ];
     assert_eq!(case.words(), Some(words.to_vec()));
+}
+
+/// Each start of Cargo, the configuration read and the three builds, is under the toolchain that
+/// the checkout's workflow pins, where the caller names none and where the caller names that one.
+/// A writer that left the choice to rustup would build a release with the host's default
+/// toolchain, and the stand-in would note `none`. A caller that names another toolchain is
+/// refused at exit 2 ahead of any start of Cargo, and so is a checkout whose workflow pins none
+/// or two: a writer that overrode the caller's choice in silence, or built with no pin, would
+/// start the stand-in.
+#[test]
+fn each_build_of_a_release_starts_under_the_toolchain_that_the_checkout_pins() {
+    for given in [None, Some("1.99.0")] {
+        let case = Case::new("toolchain");
+        let set = given.map(|given| ("RUSTUP_TOOLCHAIN", given));
+        let words = ["write", "--directory", &case.text("built")];
+        let (status, _, err) = case.said(&words, set.as_slice());
+        assert_eq!((status, err.as_str()), (Some(0), ""), "{given:?}");
+        let under = case.noted("toolchains");
+        assert_eq!(under, Some(vec!["1.99.0".to_owned(); 4]), "{given:?}");
+    }
+    let workflow =
+        "the workflow .github/workflows/agent-checks.yml pins no single STABLE toolchain";
+    let other = "the environment sets RUSTUP_TOOLCHAIN to another toolchain than 1.99.0, which the \
+                 checkout pins";
+    for (label, text, set, line) in [
+        (
+            "other",
+            WORKFLOW,
+            Some(("RUSTUP_TOOLCHAIN", "stable")),
+            other,
+        ),
+        ("unpinned", "env:\n", None, workflow),
+        ("twice", &WORKFLOW.repeat(2), None, workflow),
+    ] {
+        let case = Case::new(label);
+        case.write("top/.github/workflows/agent-checks.yml", text);
+        let words = ["write", "--directory", &case.text("built")];
+        assert_eq!(case.said(&words, set.as_slice()), fault(line), "{label}");
+        assert_eq!(case.words(), None, "{label}: Cargo did not start");
+        assert!(
+            !case.path("built").exists(),
+            "{label}: no directory is made"
+        );
+    }
 }
 
 /// A failed write of the record's text leaves no entry of the record's name. The run stands under

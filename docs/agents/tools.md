@@ -6945,7 +6945,11 @@ of the record's write and on a last line that no line feed ends.
 makes it with mode 0700 and gives it to Cargo as the target directory and as the build directory, so no
 unit of an earlier build stands there, and it starts one `cargo build --locked --release` for each of the
 three packages, each program by `--bin` and with no feature word: one build of the three would turn on
-features of shared crates that a package's own default build leaves off. Start the tool with no profile
+features of shared crates that a package's own default build leaves off. Each start of Cargo is under the
+toolchain that `STABLE` of `.github/workflows/agent-checks.yml` pins, which the tool gives it as
+`RUSTUP_TOOLCHAIN`, whatever rustup's default is: the tool refuses a workflow that pins no single one and a
+`RUSTUP_TOOLCHAIN` of another value than the pin. A `cargo` on `PATH` that is not rustup's passes over the
+variable. Start the tool with no profile
 value and no other variable that shapes a build in the environment, as the tool `end-to-end-inputs` is
 started: it refuses them through the same check, ahead of any start of Cargo, and it refuses an ignored
 SIGCHLD. The build is a release build of every crate of the three packages under link-time optimization
@@ -6997,7 +7001,8 @@ text and its write (`record.rs`). The unit case of `record_tests.rs` holds the o
 syncs: it gives the write a value of the host stop layer's `Files` that notes what stands in the
 record's directory at each sync. The tool drives Cargo through `unshaped` and `ran` of
 `crates/kestrike-tools/src/tools/end_to_end_inputs/fresh.rs` and reads Cargo's messages through
-`compiled_executables` of `crates/kestrike-tools/src/tools/lane_read/built.rs`. The cases of
+`compiled_executables` of `crates/kestrike-tools/src/tools/lane_read/built.rs`. It reads the pin through
+`stables` of `crates/kestrike-tools/src/tools/mutants_diff/config.rs`. The cases of
 `crates/kestrike-tools/tests/build_record/mod.rs` start the built binary for a scratch repository of one
 commit, under a cleared environment whose `PATH` opens with a stand-in `cargo` that lays the fixture's
 scripts, as the case wrote them into its state directory, and prints Cargo's messages; they start Git,

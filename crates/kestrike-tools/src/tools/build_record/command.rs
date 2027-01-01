@@ -1,5 +1,6 @@
 //! The tool's words and its end: `write`, and the help. `write` refuses, in this order, the
-//! command line, the directory's path, an ignored SIGCHLD, an environment or a Cargo
+//! command line, the directory's path, an ignored SIGCHLD, a checkout that pins no single
+//! toolchain or an environment that selects another, an environment or a Cargo
 //! configuration that shapes a build, and the checkout. Then it makes the directory, builds and
 //! takes each output with its digest, reads the checkout again, starts the outputs for their
 //! prints, and writes the record last.
@@ -12,12 +13,19 @@ use std::path::Path;
 
 use super::checkout::{self, Source};
 use super::{NAME, outputs, prints, record};
-use crate::environ::Environ;
+use crate::environ::{self, Environ};
 use crate::host_stop::Disk;
 use crate::process::refuse_ignored_sigchld;
 use crate::text::escaped;
 use crate::tools::end_to_end_inputs::fresh::unshaped;
 use crate::tools::json_field::document::{Stop, finish};
+use crate::tools::mutants_diff::stables;
+
+/// The file of the checkout whose one line `STABLE: "VALUE"` pins the toolchain.
+const WORKFLOW: &str = ".github/workflows/agent-checks.yml";
+
+/// The variable by which rustup's `cargo` takes a toolchain ahead of the host's default.
+const TOOLCHAIN: &str = "RUSTUP_TOOLCHAIN";
 
 pub const USAGE: &str = "usage: build-record write --directory DIRECTORY
        build-record -h
@@ -31,10 +39,12 @@ built reads the record and holds laid files and captured prints to it.
 write runs these steps in the checkout the tool is started for:
   1. It refuses a DIRECTORY that is no absolute UTF-8 path, holds a . or a .. component or a
      brace, which Cargo reads as a template, or at which an entry stands.
-  2. It refuses an ignored SIGCHLD, and a variable of the environment or an entry of the
-     Cargo configuration that shapes a build: a compiler or its wrapper, flags, a target, a
-     profile or a source override. CARGO_TARGET_DIR and CARGO_BUILD_BUILD_DIR pass, since the
-     run assigns both itself.
+  2. It refuses an ignored SIGCHLD, a checkout whose .github/workflows/agent-checks.yml pins
+     no single STABLE toolchain, a RUSTUP_TOOLCHAIN of another value than that pin, and a
+     variable of the environment or an entry of the Cargo configuration that shapes a build:
+     a compiler or its wrapper, flags, a target, a profile or a source override.
+     CARGO_TARGET_DIR and CARGO_BUILD_BUILD_DIR pass, since the run assigns both itself.
+     Each start of Cargo gets the pin as RUSTUP_TOOLCHAIN.
   3. It reads the checkout's commit and whether a tracked file differs from it, by the two
      reads the help of kestrike-bind gives for a build command, in the checkout's top with
      GIT_DIR=.git and no other variable whose name opens with GIT_.
@@ -75,7 +85,8 @@ output is not read whole, or two have one digest; an output does not answer --ve
 the commit, or prints no set under its own digest, or other rows than the first; or the
 owner's output answers format-set otherwise than a default build, as a lab build does.
 Exit 2 with one line on standard error: other words than the two forms above, with this
-text; a refused DIRECTORY, an ignored SIGCHLD, an environment or a configuration that shapes
+text; a refused DIRECTORY, an ignored SIGCHLD, a checkout that pins no single toolchain, a
+RUSTUP_TOOLCHAIN of another, an environment or a configuration that shapes
 the build; a Git or a Cargo that does not start or fails, where the line gives its status and
 no byte of its output; a DIRECTORY that is not made; or a record that is not written and
 synced. Of the ends of step 3's first read, the one that Git gives for a branch with no
@@ -87,10 +98,10 @@ above.
 A record shows what this run did on this host. It does not show:
   - who wrote it. The record holds no signature: a file of this form can be written by hand,
     and a reader trusts the place it took the record from.
-  - the toolchain, the native install or the host of the build, none of which it names.
-  - what the run hands Cargo from its caller's environment beyond what step 2 refuses: a
-    toolchain that RUSTUP_TOOLCHAIN selects, the native install that SPDK_PKG_CONFIG_PATH
-    names and CARGO_INCREMENTAL among them.
+  - the toolchain, the native install or the host of the build, none of which it names. A
+    cargo on PATH that is not rustup's passes over RUSTUP_TOOLCHAIN and builds with its own.
+  - what the run hands Cargo from its caller's environment beyond what step 2 refuses: the
+    native install that SPDK_PKG_CONFIG_PATH names and CARGO_INCREMENTAL among them.
   - Git's own configuration of the checkout, by which the two reads can compare other files
     than the build reads: a work tree named elsewhere, a file-system monitor, a clean filter.
   - a file that changed and changed back while Cargo ran, an untracked file that a build
@@ -143,6 +154,32 @@ fn directory(given: &OsStr) -> Result<&Path, String> {
     }
 }
 
+/// `environ` with the toolchain that the checkout at `top` pins as [`TOOLCHAIN`], so that each
+/// start of a rustup `cargo` under it takes that one and not the host's default.
+///
+/// # Errors
+///
+/// A sentence for a [`WORKFLOW`] that is not read or pins no single toolchain, and one for an
+/// `environ` that selects another toolchain than the pin.
+fn pinned(environ: &Environ, top: &Path) -> Result<Environ, String> {
+    let text = fs::read_to_string(top.join(WORKFLOW))
+        .map_err(|error| format!("the workflow {WORKFLOW} is not read: {error}"))?;
+    let [pin] = stables(&text)[..] else {
+        return Err(format!(
+            "the workflow {WORKFLOW} pins no single STABLE toolchain"
+        ));
+    };
+    if environ::get(environ, TOOLCHAIN).is_some_and(|given| given != pin) {
+        return Err(format!(
+            "the environment sets {TOOLCHAIN} to another toolchain than {pin}, which the \
+             checkout pins"
+        ));
+    }
+    let mut under = environ.clone();
+    environ::set(&mut under, TOOLCHAIN, pin.into());
+    Ok(under)
+}
+
 /// The run of `write` for the checkout at `top` into the directory `given` names, under
 /// `environ`: the line of the record it wrote, or the refusals' lines of a checkout or of
 /// outputs that it refused, behind which it wrote no record.
@@ -150,7 +187,8 @@ fn directory(given: &OsStr) -> Result<&Path, String> {
 /// # Errors
 ///
 /// The sentence of the first step that failed ahead of a judgment: the directory's path, an
-/// ignored SIGCHLD, a shaped build, Git, the directory's making, Cargo or the record's write.
+/// ignored SIGCHLD, the pinned toolchain, a shaped build, Git, the directory's making, Cargo or
+/// the record's write.
 fn write(
     top: &Path,
     given: &OsStr,
@@ -160,6 +198,7 @@ fn write(
     refuse_ignored_sigchld()?;
     let top = fs::canonicalize(top)
         .map_err(|error| format!("the top {} is not resolved: {error}", top.display()))?;
+    let environ = &pinned(environ, &top)?;
     unshaped(environ, &top)?;
     let commit = match checkout::read(environ, &top)? {
         Source::Commit(commit) => commit,
