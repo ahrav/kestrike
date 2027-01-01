@@ -393,26 +393,59 @@ fn a_failed_probe_carries_the_first_bytes_of_what_its_program_printed() {
     );
 }
 
-/// Whether the process `id` runs: its state file stands and names another state than that of
-/// a process that has ended and waits for its reap.
-fn runs(id: &str) -> bool {
-    let stat = fs::read_to_string(Path::new("/proc").join(id).join("stat")).unwrap_or_default();
-    let behind = stat.rsplit(')').next().unwrap_or_default();
-    !matches!(behind.trim_start().chars().next(), None | Some('Z' | 'X'))
+/// What `/proc` shows of a process.
+#[derive(Debug, PartialEq, Eq)]
+enum Seen {
+    /// No entry: the process has ended and was reaped.
+    Absent,
+    /// An entry in the state of a process that has ended and waits for its reap.
+    Ended,
+    /// An entry in another state.
+    Running,
 }
 
-/// Fails where one of the processes whose ids `log` holds, parted by blanks, still runs ten
-/// seconds on: a process that SIGKILL ended leaves its state a moment behind the signal.
+/// What `/proc` shows of the process `id`, by its state file. A state file that is not there
+/// is absence, and so is the kernel's answer for a process that went while the file was read;
+/// every other failed read, and a file of no state, fails the calling case and is no absence.
+fn seen(id: &str) -> Seen {
+    let file = Path::new("/proc").join(id).join("stat");
+    match fs::read_to_string(&file) {
+        Ok(stat) => {
+            let behind = stat.rsplit(')').next().unwrap_or_default();
+            match behind.trim_start().chars().next() {
+                Some('Z' | 'X') => Seen::Ended,
+                Some(_) => Seen::Running,
+                None => panic!("{} holds no state: {stat:?}", file.display()),
+            }
+        }
+        Err(error) if matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH)) => {
+            Seen::Absent
+        }
+        Err(error) => panic!("{}: {error}", file.display()),
+    }
+}
+
+/// Fails where the word left a process of the probe whose two ids `log` holds, parted by a
+/// blank: the probe's program and the helper it started. The program is the word's own child,
+/// and the word reaps it: its entry is absent when the word has returned, with no wait. The
+/// helper is reaped by whichever process it falls to, so its entry may show an ended process
+/// a while; the case fails where it still runs ten seconds on.
 fn none_runs(log: &Path) {
     let ids = fs::read_to_string(log).unwrap();
     let ids: Vec<&str> = ids.split_whitespace().collect();
-    assert_eq!(ids.len(), 2, "the stand-in wrote its id and its helper's");
+    let [program, helper] = ids[..] else {
+        panic!("the stand-in wrote its id and its helper's: {ids:?}");
+    };
+    assert_eq!(
+        seen(program),
+        Seen::Absent,
+        "the word did not reap the probe's program {program}"
+    );
     let began = Instant::now();
-    while ids.iter().any(|id| runs(id)) {
-        let running: Vec<&&str> = ids.iter().filter(|id| runs(id)).collect();
+    while seen(helper) == Seen::Running {
         assert!(
             began.elapsed() < Duration::from_secs(10),
-            "of the probe's processes {ids:?}, {running:?} run on"
+            "the probe's helper {helper} runs on"
         );
         std::thread::sleep(Duration::from_millis(20));
     }

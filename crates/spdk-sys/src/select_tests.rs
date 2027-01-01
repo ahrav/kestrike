@@ -2440,6 +2440,99 @@ fn a_stub_directory_whose_path_holds_a_colon_is_refused() {
     let _ = bash(Path::new("/scratch:colon/stub"));
 }
 
+/// The name [`made_from`] asks for in `root` at the count `count`: one fragment of the label,
+/// this process's id and the count.
+fn new_name(root: &Path, label: &str, count: u32) -> PathBuf {
+    root.join(std::format!(
+        "spdk-sys-{label}-{}-{count}",
+        std::process::id()
+    ))
+}
+
+/// The count [`made_new`] takes its next name from.
+static MADE_NEW: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// A directory of the caller's own in `root`, which [`made_from`] makes at this process's
+/// next count.
+fn made_new(root: &Path, label: &str) -> Tree {
+    made_from(root, label, &MADE_NEW)
+}
+
+/// A directory of the caller's own in `root`, made new at mode 0700 under a [`new_name`] of
+/// the count `next` holds, with the next count where an entry stands under the name. The
+/// guard is armed behind the creation alone, so it removes the directory this call made: the
+/// call unlinks no entry that stood in `root`, and a call that fails removes nothing.
+fn made_from(root: &Path, label: &str, next: &std::sync::atomic::AtomicU32) -> Tree {
+    use std::os::unix::fs::DirBuilderExt;
+    loop {
+        let count = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let directory = new_name(root, label, count);
+        match std::fs::DirBuilder::new().mode(0o700).create(&directory) {
+            Ok(()) => return Tree(directory),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => std::panic!("{}: {error}", directory.display()),
+        }
+    }
+}
+
+/// [`made_from`] makes its directory beside what stands under its names and removes nothing
+/// it did not make. The first sixteen names of a counter of the case's own are taken in a
+/// scratch root, by a file and by a directory that holds a file in turn, and the helper is
+/// called twice, each call on a thread of its own, so that a call that fails leaves the case
+/// to its comparison. Each call's directory is none of the taken names and is empty, its
+/// guard removes it, and each entry that stood keeps its bytes. A helper that unlinked what
+/// stood under its name takes the file of the first name at its first call, and one that
+/// armed its guard on a name ahead of the creation removes the directory of the second name,
+/// with the file in it, on the unwind of its second call.
+#[test]
+fn a_directory_made_new_stands_beside_what_held_its_name_and_removes_none_of_it() {
+    static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let tree = Tree::new("made-new");
+    let root = tree.0.clone();
+    let taken: Vec<PathBuf> = (0..16)
+        .map(|count| new_name(&root, "held", count))
+        .collect();
+    for (place, name) in taken.iter().enumerate() {
+        match place % 2 {
+            0 => std::fs::write(name, "stood\n").unwrap(),
+            _ => {
+                std::fs::create_dir(name).unwrap();
+                std::fs::write(name.join("kept"), "stood\n").unwrap();
+            }
+        }
+    }
+    let call = || {
+        let under = root.clone();
+        let made = std::thread::spawn(move || made_from(&under, "held", &COUNT));
+        made.join().ok()
+    };
+    let calls = [call(), call()];
+    let made: Vec<PathBuf> = calls.iter().flatten().map(|made| made.0.clone()).collect();
+    let holds_none = |directory: &PathBuf| {
+        std::fs::read_dir(directory).is_ok_and(|entries| entries.count() == 0)
+    };
+    let empty = made.iter().all(holds_none);
+    drop(calls);
+    let stood: Vec<Option<String>> = taken
+        .iter()
+        .map(|name| match name.is_dir() {
+            true => std::fs::read_to_string(name.join("kept")).ok(),
+            false => std::fs::read_to_string(name).ok(),
+        })
+        .collect();
+    assert_eq!(
+        stood,
+        std::vec![Some("stood\n".to_string()); 16],
+        "an entry that stood under a name is gone or changed"
+    );
+    assert_eq!(made.len(), 2, "each call makes a directory");
+    let beside = made.iter().all(|directory| !taken.contains(directory));
+    assert!(beside, "{made:?}");
+    assert!(empty, "a made directory holds an entry: {made:?}");
+    let removed = made.iter().all(|directory| !directory.exists());
+    assert!(removed, "a guard left its directory: {made:?}");
+}
+
 /// `launched` returns the environment that the stand-in launcher of `command` prints.
 fn launched(mut command: Command) -> BTreeMap<OsString, OsString> {
     use std::os::unix::ffi::OsStringExt;
@@ -5959,9 +6052,9 @@ fn record_refuses_an_install_whose_core_no_install_record_holds() {
 /// instruction than the build's refusal of the same install. Each record keeps its bytes.
 ///
 /// The crate is a copy that holds the two shipped records, and a stand-in `uname` names the
-/// machine. The metadata and `record` name the prefix through a link in `/tmp`, a path of no
-/// blank whatever the scratch tree's holds, so `pkg-config` answers with words the reader
-/// takes and each row reaches its line.
+/// machine. The metadata and `record` name the prefix through a link inside a directory that
+/// [`made_new`] makes under `/tmp`, a path of no blank whatever the scratch tree's holds, so
+/// `pkg-config` answers with words the reader takes and each row reaches its line.
 #[test]
 fn record_sends_a_portable_install_of_other_flags_to_the_regeneration_and_to_no_build() {
     let tree = Tree::new("install-record-flags");
@@ -5971,13 +6064,11 @@ fn record_sends_a_portable_install_of_other_flags_to_the_regeneration_and_to_no_
     for directory in [&pc, &share, &prefix.join("include"), &stub] {
         std::fs::create_dir_all(directory).unwrap();
     }
-    // The link is removed with its guard, which removes a link and not what it names.
-    let alias = Tree(PathBuf::from(std::format!(
-        "/tmp/spdk-sys-record-flags-{}",
-        std::process::id()
-    )));
-    let _ = std::fs::remove_file(&alias.0);
-    std::os::unix::fs::symlink(&prefix, &alias.0).unwrap();
+    // The link stands in a directory of the case's own, which its guard removes with the link
+    // and not with what the link names.
+    let unblanked = made_new(Path::new("/tmp"), "record-flags");
+    let alias = unblanked.0.join("prefix");
+    std::os::unix::fs::symlink(&prefix, &alias).unwrap();
     let answering =
         "[ \"$*\" != -m ] || { echo x86_64; exit; }\nPATH=${PATH#*:} exec uname \"$@\"\n";
     executable(&stub, "uname", answering);
@@ -5994,7 +6085,7 @@ fn record_sends_a_portable_install_of_other_flags_to_the_regeneration_and_to_no_
     for name in [PORTABLE, NATIVE] {
         std::fs::write(installs.join(name), shipped(name)).unwrap();
     }
-    let at = alias.0.display();
+    let at = alias.display();
     let portable = "; or crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2 \
                     into a new, empty PREFIX builds the portable install, which selects a \
                     shipped record where its flags are that record's; set SPDK_PKG_CONFIG_PATH \
@@ -6020,7 +6111,7 @@ fn record_sends_a_portable_install_of_other_flags_to_the_regeneration_and_to_no_
         let refused = bash(&stub)
             .arg(krate.join("native/install.sh"))
             .arg("record")
-            .arg(&alias.0)
+            .arg(&alias)
             .output()
             .unwrap();
         let stderr = String::from_utf8_lossy(&refused.stderr);
