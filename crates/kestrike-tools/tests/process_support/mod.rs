@@ -802,23 +802,30 @@ impl Drop for Pinned {
     }
 }
 
-/// One control message with one descriptor, as `sendmsg` reads it and `recvmsg` writes it: the
-/// descriptor stands right behind the header.
+/// One control message with room for two descriptors, as `sendmsg` reads it and `recvmsg` writes it:
+/// the descriptors stand right behind the header. [`sent`] fills one place. The kernel rounds the
+/// message's room up to the header's alignment, so on a 64-bit target the room for one descriptor
+/// takes two, and a second that a sender adds is installed there: it has a place that
+/// [`received`] reads.
 #[repr(C)]
 struct Rights {
     header: libc::cmsghdr,
-    handle: libc::c_int,
+    handles: [libc::c_int; 2],
 }
 
 impl Rights {
+    /// The length that the header of a message with `count` descriptors states.
+    const fn length(count: usize) -> usize {
+        std::mem::offset_of!(Self, handles) + count * size_of::<libc::c_int>()
+    }
+
     fn of(handle: libc::c_int) -> Self {
         // SAFETY: `Rights` holds integers alone, so all-zero bytes are a value of it.
         let mut rights: Self = unsafe { std::mem::zeroed() };
-        rights.header.cmsg_len =
-            (std::mem::offset_of!(Self, handle) + size_of::<libc::c_int>()) as _;
+        rights.header.cmsg_len = Self::length(1) as _;
         rights.header.cmsg_level = libc::SOL_SOCKET;
         rights.header.cmsg_type = libc::SCM_RIGHTS;
-        rights.handle = handle;
+        rights.handles[0] = handle;
         rights
     }
 
@@ -841,7 +848,7 @@ fn sent(socket: &UnixDatagram) -> io::Result<()> {
     // SAFETY: `getpid` has no precondition, and `pidfd_open` takes the id and its flags by value.
     let opened = unsafe { raw(libc::SYS_pidfd_open, [libc::getpid().into(), 0, 0, 0, 0, 0]) };
     let mut rights = Rights::of(libc::c_int::try_from(opened).unwrap_or(-1));
-    if rights.handle < 0 {
+    if rights.handles[0] < 0 {
         return Err(io::Error::last_os_error());
     }
     let message = rights.message();
@@ -852,29 +859,47 @@ fn sent(socket: &UnixDatagram) -> io::Result<()> {
     Ok(())
 }
 
-/// Takes the handle that [`sent`] sent to the peer `socket`, and waits for none.
+/// Takes a descriptor of the handle that [`sent`] sent to the peer `socket`, and waits for none. The
+/// message stays in the socket's queue, so a later call takes one more descriptor of the same handle.
 ///
 /// # Errors
 ///
-/// The error of `recvmsg`, which is `EAGAIN` where nothing was sent, and `InvalidData` where the
-/// message brought no descriptor, as in a process that has no number left for one.
+/// The error of `recvmsg`, which is `EAGAIN` where nothing was sent, and `InvalidData` for a message
+/// that is no descriptor alone: one with a byte or with another count of descriptors, and one that
+/// was cut, as in a process that has no number left for a descriptor. Each descriptor that such a
+/// message brought is closed.
 pub(crate) fn received(socket: &UnixDatagram) -> io::Result<OwnedFd> {
     let mut rights = Rights::of(-1);
     let mut message = rights.message();
-    let flags = libc::MSG_CMSG_CLOEXEC | libc::MSG_DONTWAIT;
+    let flags = libc::MSG_CMSG_CLOEXEC | libc::MSG_DONTWAIT | libc::MSG_PEEK;
     // SAFETY: `recvmsg` writes `message` and at most the bytes of `rights`, which both live through
     // the call.
-    if unsafe { libc::recvmsg(socket.as_raw_fd(), &raw mut message, flags) } < 0 {
+    let bytes = unsafe { libc::recvmsg(socket.as_raw_fd(), &raw mut message, flags) };
+    if bytes < 0 {
         return Err(io::Error::last_os_error());
     }
-    if rights.handle < 0 {
-        let what = "the message brought no handle";
-        return Err(io::Error::new(io::ErrorKind::InvalidData, what));
+    let (room, length): (usize, usize) = (message.msg_controllen as _, rights.header.cmsg_len as _);
+    let kind = (rights.header.cmsg_level, rights.header.cmsg_type);
+    let brought = match length.checked_sub(Rights::length(0)) {
+        Some(places) if room >= length && kind == (libc::SOL_SOCKET, libc::SCM_RIGHTS) => {
+            places / size_of::<libc::c_int>()
+        }
+        _ => 0,
+    };
+    let places = rights.handles.iter().take(brought);
+    // SAFETY: the kernel's header states `brought` descriptors, and `recvmsg` made each of them in
+    // this process and wrote it at its place. The value built from a place alone owns it.
+    let mut handles: Vec<_> = places
+        .map(|handle| unsafe { OwnedFd::from_raw_fd(*handle) })
+        .collect();
+    let cut = message.msg_flags & (libc::MSG_TRUNC | libc::MSG_CTRUNC) != 0;
+    match (handles.pop(), handles.is_empty()) {
+        (Some(handle), true) if bytes == 0 && !cut => Ok(handle),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("the message is no handle alone: {brought} descriptors, cut: {cut}"),
+        )),
     }
-    // SAFETY: the socket asks for no control message but a sender's descriptors, so `rights.handle`
-    // is no longer -1 only where `recvmsg` wrote there a descriptor that it made in this process,
-    // and this value alone owns it.
-    Ok(unsafe { OwnedFd::from_raw_fd(rights.handle) })
 }
 
 /// Makes the child of `command` open a handle on itself and send it ahead of its program, and
@@ -903,10 +928,15 @@ const REAPED: Duration = Duration::from_secs(10);
 /// can end the child or the spawn: the thread says so on standard error and aborts the process. The
 /// other cases of the test executable end with it, as they would behind a hang.
 ///
+/// A child whose start fails behind its spawn is not left to run: it is killed and reaped through one
+/// more descriptor of the handle that it sent. That handle needs no check of `/proc`, since the child
+/// alone holds the other end of the socket. A child that ended ahead of its send gives no handle, and
+/// its entry stays with the test process until a wait takes it, since its number alone names it.
+///
 /// # Errors
 ///
-/// The spawn's error, `TimedOut` for a child killed at the bound, with the outcome of its reap, the
-/// error of [`received`] or the error of [`Pinned::handed`].
+/// The spawn's error. Behind the spawn, `TimedOut` for a child killed at the bound, the error of
+/// [`received`] or the error of [`Pinned::handed`], each with the outcome of the child's end.
 pub(crate) fn started(mut command: Command, within: Duration) -> io::Result<(Child, Pinned)> {
     use std::io::Write;
     use std::sync::mpsc::{RecvTimeoutError, channel};
@@ -916,12 +946,11 @@ pub(crate) fn started(mut command: Command, within: Duration) -> io::Result<(Chi
         let watch = scope.spawn(move || {
             let stands = |bound| spawning.recv_timeout(bound) == Err(RecvTimeoutError::Timeout);
             if !stands(within) {
-                return None;
+                return false;
             }
-            let killed = received(socket)
-                .and_then(|handle| signalled(&handle, libc::SIGKILL).map(|_| handle));
+            let killed = received(socket).and_then(|handle| signalled(&handle, libc::SIGKILL));
             if killed.is_ok() && !stands(REAPED) {
-                return killed.ok();
+                return true;
             }
             let what = "a child's program did not start, and nothing held here ends its spawn";
             let _ = writeln!(io::stderr(), "{what}: {within:?}, {killed:?}");
@@ -936,20 +965,25 @@ pub(crate) fn started(mut command: Command, within: Duration) -> io::Result<(Chi
     });
     let child = spawned?;
     let id = child.id();
-    let pin = match late {
-        None => received(socket).and_then(|handle| Pinned::handed(id, handle)),
-        Some(handle) => {
-            let ended = Pinned::handed(id, handle).and_then(|pin| pin.killed(REAPED));
-            let what = format!("its program did not start within {within:?}; its end: {ended:?}");
-            Err(io::Error::new(io::ErrorKind::TimedOut, what))
-        }
+    let pinned = if late {
+        let what = format!("its program did not start within {within:?}");
+        Err(io::Error::new(io::ErrorKind::TimedOut, what))
+    } else {
+        received(socket).and_then(|handle| Pinned::handed(id, handle))
     };
-    pin.map(|pin| (child, pin)).map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("the handle of the child {id}: {error}"),
-        )
-    })
+    let error = match pinned {
+        Ok(pin) => return Ok((child, pin)),
+        Err(error) => error,
+    };
+    // The child's pipes close first, which frees their numbers for the descriptor received here.
+    drop(child);
+    let ended = received(socket).and_then(|held| {
+        let pid = libc::pid_t::try_from(id).map_err(io::Error::other)?;
+        let armed = true;
+        Pinned { pid, held, armed }.killed(REAPED)
+    });
+    let what = format!("the handle of the child {id}: {error}; the child's end: {ended:?}");
+    Err(io::Error::new(error.kind(), what))
 }
 
 /// Runs `command` with an empty standard input to its end, or to the bound `within`, where it is
@@ -2130,6 +2164,110 @@ fn a_start_whose_child_reaches_no_program_fails_within_its_bound() {
     assert!(
         took < Duration::from_secs(15),
         "{row}: the start comes back {took:?} behind its call, ahead of the child's alarm"
+    );
+}
+
+/// Sends `count` descriptors of `handle` and `bytes` in one message over `socket`.
+fn message_sent(socket: &UnixDatagram, handle: libc::c_int, count: usize, bytes: &[u8]) {
+    #[repr(C)]
+    struct Many {
+        header: libc::cmsghdr,
+        handles: [libc::c_int; 4],
+    }
+    // SAFETY: `Many` holds integers alone, and `msghdr` integers and pointers alone, so all-zero
+    // bytes are a value of each.
+    let (mut many, mut message): (Many, libc::msghdr) = unsafe { std::mem::zeroed() };
+    many.header.cmsg_len = Rights::length(count) as _;
+    many.header.cmsg_level = libc::SOL_SOCKET;
+    many.header.cmsg_type = libc::SCM_RIGHTS;
+    many.handles = [handle; 4];
+    let mut part = libc::iovec {
+        iov_base: bytes.as_ptr().cast_mut().cast(),
+        iov_len: bytes.len(),
+    };
+    message.msg_iov = &raw mut part;
+    message.msg_iovlen = 1;
+    if count > 0 {
+        message.msg_control = (&raw mut many).cast();
+        message.msg_controllen = size_of::<Many>() as _;
+    }
+    // SAFETY: `sendmsg` reads `message`, `part`, `bytes` and `many`, which all live through the call.
+    let sent = unsafe { libc::sendmsg(socket.as_raw_fd(), &raw const message, 0) };
+    assert_eq!(
+        usize::try_from(sent).ok(),
+        Some(bytes.len()),
+        "premise: the message is sent: {}",
+        io::Error::last_os_error()
+    );
+}
+
+/// [`received`] takes a message of one descriptor and nothing else, and leaves no descriptor of a
+/// message that it refuses: of two, which both fit the room of its buffer, of three, where the kernel
+/// cuts the third, and of one beside a byte, which the kernel cuts as well.
+#[test]
+fn a_message_that_is_no_handle_alone_is_refused_and_leaves_no_descriptor() {
+    let name = "a_message_that_is_no_handle_alone_is_refused_and_leaves_no_descriptor";
+    if leg(name, &["messages"]).is_none() {
+        return;
+    }
+    let (reader, _writer) = piped();
+    let pipe = identity(reader.as_raw_fd()).expect("premise: the pipe's read end reads");
+    let rows: [(usize, &[u8], bool); 5] = [
+        (1, b"", true),
+        (0, b"", false),
+        (2, b"", false),
+        (3, b"", false),
+        (1, b"k", false),
+    ];
+    for (count, bytes, whole) in rows {
+        let (socket, peer) = UnixDatagram::pair().expect("premise: a socket pair");
+        message_sent(&peer, reader.as_raw_fd(), count, bytes);
+        let before = open_descriptors();
+        let taken = received(&socket).map(|handle| identity(handle.as_raw_fd()).ok());
+        let after = open_descriptors();
+        let expected = if whole {
+            Ok(Some(pipe))
+        } else {
+            Err(io::ErrorKind::InvalidData)
+        };
+        let row = format!("{count} descriptors and {} bytes", bytes.len());
+        assert_eq!(taken.map_err(|error| error.kind()), expected, "{row}");
+        assert_eq!(after, before, "{row}: the count of open descriptors");
+    }
+}
+
+/// [`started`] ends a child whose handle it cannot take or does not pass: the first receive is
+/// refused, as in a process with no number left for a descriptor, or `/proc` does not read. The child
+/// runs its program by then and sleeps for a minute, and behind the failed start the process has no
+/// child, running or ended.
+#[test]
+fn a_start_whose_handle_is_refused_leaves_no_child() {
+    let name = "a_start_whose_handle_is_refused_leaves_no_child";
+    let Some(row) = leg(name, &["the receive", "the check"]) else {
+        return;
+    };
+    let (call, errno) = match row.as_str() {
+        "the receive" => (libc::SYS_recvmsg, libc::EMFILE),
+        _ => (libc::SYS_openat2, libc::EPERM),
+    };
+    drop(answering(call, move |index| match index {
+        0 => failure(errno),
+        _ => continued(),
+    }));
+    let mut command = Command::new("sleep");
+    command.arg("60").stdin(Stdio::null());
+    let refused = started(command, Duration::from_secs(30)).map(|(_, pin)| pin);
+    let left = waitid(libc::P_ALL, 0, libc::WEXITED | libc::WNOWAIT);
+    let refused = refused.expect_err("a start whose handle is refused returns a pin");
+    assert_eq!(
+        refused.kind(),
+        io::Error::from_raw_os_error(errno).kind(),
+        "{refused}"
+    );
+    assert_eq!(
+        left.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::ECHILD)),
+        "{row}: the failed start leaves no child: {refused}"
     );
 }
 
