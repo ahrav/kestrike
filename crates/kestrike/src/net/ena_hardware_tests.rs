@@ -441,7 +441,7 @@ fn the_fixture_reads_the_locked_directorys_mappings_and_keeps_the_lock() {
 /// The hardware cases' state directory is one that only root or the running
 /// user can write: a directory with a write bit for others is refused at
 /// that directory, and a bare `mappings` is checked as the working
-/// directory's entry.
+/// directory's entry, which the refusal names by its resolved path.
 #[test]
 fn the_fixture_refuses_a_state_directory_another_user_can_write() {
     use crate::bind::fixture::in_own_working_directory;
@@ -450,6 +450,7 @@ fn the_fixture_refuses_a_state_directory_another_user_can_write() {
     let shared = scratch.join("shared");
     std::fs::create_dir(&shared).unwrap();
     std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let resolved = std::fs::canonicalize(&shared).unwrap();
     let named = private_parent(&shared.join("mappings"));
     let mut bare = None;
     in_own_working_directory(|| {
@@ -464,7 +465,7 @@ fn the_fixture_refuses_a_state_directory_another_user_can_write() {
     );
     assert_eq!(
         bare,
-        Some(Err(std::path::PathBuf::from("."))),
+        Some(Err(resolved)),
         "a bare name is checked as the working directory's entry"
     );
 }

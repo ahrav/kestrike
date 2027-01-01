@@ -4768,7 +4768,8 @@ fn a_start_is_refused_where_a_holder_keeps_the_state_directory_s_lock_past_the_b
     }
 }
 
-/// A stand-in file system type of `0x6969` makes `admitted_on` refuse the state directory.
+/// A stand-in file system type of `0x6969` makes `admitted_on` refuse the state directory at the root, the
+/// first entry its walk opens and reads that type for.
 #[test]
 fn a_start_refuses_a_state_directory_on_a_file_system_type_that_is_not_local() {
     fn served(_: std::os::fd::BorrowedFd<'_>) -> std::io::Result<libc::c_long> {
@@ -4788,7 +4789,7 @@ fn a_start_refuses_a_state_directory_on_a_file_system_type_that_is_not_local() {
     let refused = admit().map(drop);
     crate::bind::STAND_IN_TYPE.set(None);
     let rule = "is to stand on a local file system type: its file system's type reads 0x6969";
-    assert_eq!(refused, Err(format!("--state: {:?} {rule}", client.state)));
+    assert_eq!(refused, Err(format!("--state: \"/\" {rule}")));
     assert_eq!(files(&client.state), stood, "the records stand");
     assert_eq!(names(&client.bound), [""; 0], "no lock");
     fn untyped(_: std::os::fd::BorrowedFd<'_>) -> std::io::Result<libc::c_long> {
@@ -4843,7 +4844,12 @@ fn a_start_refuses_a_state_directory_whose_owner_reads_as_the_overflow_user() {
         "is to be owned by root or this user: its owner reads user {}, the kernel's overflow user ID, which an unmapped user shows",
         user()
     );
-    assert_eq!(refused, Err(format!("--state: {:?} {rule}", client.state)));
+    // The walk refuses the first entry on the way from the root that this user owns.
+    let mut above: Vec<&Path> = client.state.ancestors().collect();
+    above.reverse();
+    let own = |entry: &&Path| std::fs::symlink_metadata(entry).unwrap().uid() == user();
+    let carrier = above.into_iter().find(own).unwrap();
+    assert_eq!(refused, Err(format!("--state: {carrier:?} {rule}")));
     assert_eq!(files(&client.state), stood, "the records stand");
     assert_eq!(names(&client.bound), [""; 0], "no lock");
 }
