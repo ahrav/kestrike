@@ -1169,13 +1169,17 @@ fn following(exercise: &Exercise) -> Result<(u64, String), String> {
     let next = last
         .checked_add(1)
         .ok_or("the cycle's starts are past u64")?;
-    let attempts = ordinals(dir, ATTEMPT);
-    let attempts = attempts.map_err(|error| format!("the step's attempts: {:?}", error.kind()))?;
-    if let Some(&attempt) = attempts.first() {
-        let name = record_name(ATTEMPT, attempt);
-        return Err(format!(
-            "{name} stands: a step of this cycle went ahead of its write, and a cycle takes one damage"
-        ));
+    // The attempt of a step that did not end, and the record of one that did, the control's among them: the check takes
+    // one step for a cycle, so a further one would write damage for no result.
+    for kind in [ATTEMPT, RECORD] {
+        let held = ordinals(dir, kind);
+        let held = held.map_err(|error| format!("the {kind} records: {:?}", error.kind()))?;
+        if let Some(&earlier) = held.first() {
+            let name = record_name(kind, earlier);
+            return Err(format!(
+                "{name} stands: a step of this cycle ran, and a cycle takes one"
+            ));
+        }
     }
     let mark = mark(dir, last)?;
     let held = state::read(dir, commands::LIFECYCLE);
@@ -1186,12 +1190,7 @@ fn following(exercise: &Exercise) -> Result<(u64, String), String> {
             commands::LIFECYCLE
         ));
     }
-    let name = record_name(RECORD, next);
-    match std::fs::symlink_metadata(dir.join(&name)) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok((next, mark)),
-        Err(error) => Err(format!("{name}: {:?}", error.kind())),
-        Ok(_) => Err(format!("{name} stands: one step goes ahead of a start")),
-    }
+    Ok((next, mark))
 }
 
 /// The step's mark of the cycle whose last start is `last`: the text that it leaves in the file of the lifecycle lock

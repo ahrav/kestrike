@@ -2016,7 +2016,8 @@ fn other_bytes_than_the_last_fill_s_fail_a_cycle_of_each_word() {
 /// The step's own refusals and failures. Each leaves no record of the step and no line, and the device part runs in
 /// the last ones alone. A step that failed behind its attempt leaves the cycle to no later step, whatever its word.
 ///
-/// Rejects a step that writes a second damage beside one that no record shows, one that lists what its damage takes by
+/// Rejects a step that writes a second damage beside one that no record shows, one that writes behind a control of the
+/// same cycle, whose record then bars each verdict, one that lists what its damage takes by
 /// another pattern than the cycle's fill sent, one ahead of the fill's end, behind which a later start would serve
 /// fills of its own as the recovery's, and one that writes the cycle's device and names another volume in its record.
 #[test]
@@ -2076,6 +2077,14 @@ fn the_step_refuses_a_cycle_in_use_or_with_no_open_and_a_failed_step_leaves_no_r
     assert_eq!((exit, out.as_str()), (2, ""), "a record that stands");
     assert_eq!(std::fs::read_to_string(&record).unwrap(), "earlier");
     std::fs::remove_file(&record).unwrap();
+    let earlier = record.with_file_name("cell-damage.1");
+    std::fs::write(&earlier, "earlier").unwrap();
+    ended(
+        stepped(&mut cell, idle()),
+        2,
+        "a record of a step ahead of an earlier start",
+    );
+    std::fs::remove_file(&earlier).unwrap();
     let own = cell.cycle.exercise.clone();
     std::fs::write(own.workload.with_extension("respaced"), workload() + " ").unwrap();
     for (what, other) in [

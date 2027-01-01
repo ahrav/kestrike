@@ -3769,7 +3769,8 @@ It prints one line, `DAMAGE` and a JSON object of `word`, `target` (`{"unit": N}
 the last two null for `none`, and exits 0. It exits 2 with nothing written beside an active unit of the cycle, a
 held owner lock and a held lifecycle lock; for a pattern that the cycle's fill did not send or did not end; for a
 cycle with an event, a peer or an instant, a cycle of a takeover, a cycle whose last start left no accepted open of
-the gated owner, one in which a step ran ahead of the next start already, one that holds an attempt and one that a wipe
+the gated owner, one that holds a record of the step, a control's among them, one that holds an attempt and one that a
+wipe
 left in part; for a store
 that names another volume active than the cycle's device; and for a store or a state directory that it cannot take. It
 exits 1 with no record where the units do not list, where the
