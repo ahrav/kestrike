@@ -47,7 +47,7 @@ it waits, or why the fetch failed.
 | --- | --- |
 | `--interval SECONDS` | least time between snapshots |
 | `--timeout SECONDS` | kill a snapshot command after this long (default 300) |
-| `--history PATH` / `--no-history` | where samples go; default `~/.local/state/campaign-monitor/HASH.jsonl` for `--state` |
+| `--history PATH` / `--no-history` | where samples go, one file for each state directory; default `~/.local/state/campaign-monitor/HASH.jsonl` for `--state` |
 | `--color never\|16\|256\|truecolor` | override color detection |
 | `--ascii` | ASCII glyphs for consoles without Unicode |
 
@@ -55,7 +55,11 @@ The warning that the state filesystem fills within a day needs a sample
 with free bytes that is at least an hour older than the snapshot. The
 detector sees the newest samples of a history, 10,000 at most, and the
 current observation normally takes one of the places. Where no sample is
-old enough, the monitor gives no forecast and no notice of that.
+old enough, the monitor gives no forecast and no notice of that. A sample
+holds the free bytes and not the disk they were read on. Where the state
+directory moved to another disk, or where state directories on two disks
+share one `--history`, the warning compares two disks and is no forecast;
+its detail says so.
 
 While the snapshot's clock runs with the wall clock, a watch of one poll a
 second records at most 3,600 samples an hour. Between history resets,

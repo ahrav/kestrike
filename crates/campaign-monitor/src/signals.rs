@@ -783,10 +783,12 @@ fn space(context: &Context) -> Vec<Signal> {
         "space",
         format!("state filesystem fills in about {}", duration(left_ms)),
         format!(
-            "{} used in the last {}; {} free.",
+            "{} free, {} less than in the sample of {} before. The history names no disk: this \
+             is no forecast where the state directory moved to another disk since, or where a \
+             state directory on another disk shares the history.",
+            bytes(free),
             bytes(used),
-            duration(elapsed),
-            bytes(free)
+            duration(elapsed)
         ),
         Vec::new(),
     )]

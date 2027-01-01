@@ -28,8 +28,8 @@ OPTIONS:
                            the ssh client for --ssh, after this long
                            (default 300)
   --max-snapshot-mib MIB   refuse a snapshot larger than this (default 256)
-  --history PATH           JSON-lines history file, outside the state
-                           directory (default for --state sources:
+  --history PATH           JSON-lines history file of one state directory
+                           and outside it (default for --state sources:
                            ~/.local/state/campaign-monitor/HASH.jsonl, HASH
                            naming the source command; history stays in
                            memory for --file sources and when HOME is unset)

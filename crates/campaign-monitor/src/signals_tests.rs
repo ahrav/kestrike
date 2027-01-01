@@ -671,6 +671,31 @@ fn free_space_projects_a_fill_time_from_the_sample_an_hour_back() {
     assert!(projected(24 << 30, &[hour_ago(25 << 30), stepped]).is_none());
 }
 
+/// A script gives one `--history` for saved snapshots of two state
+/// directories on two disks: `/a` with 110 GiB free, and an hour later `/b`
+/// with 100 GiB. 10 GiB less in an hour makes 10 hours for 100. Rejects a
+/// forecast that calls the difference of two disks space used, and does not
+/// say what it compares.
+#[test]
+fn the_fill_forecast_says_that_its_history_names_no_disk() {
+    let earlier = snapshot(json!({
+        "observed_ms": 3_600_000, "state": "/a", "space": space_facts(110 << 30),
+    }));
+    let shown = snapshot(json!({
+        "observed_ms": 7_200_000, "state": "/b", "space": space_facts(100 << 30),
+    }));
+    let signals = detect(&shown, &[Sample::of(&earlier), Sample::of(&shown)]);
+    let forecast = of(&signals, "space");
+    assert_eq!(forecast.len(), 1, "{signals:?}");
+    assert_eq!(forecast[0].title, "state filesystem fills in about 10h00m");
+    assert_eq!(
+        forecast[0].detail,
+        "100.0 GiB free, 10.0 GiB less than in the sample of 1h00m before. The history names \
+         no disk: this is no forecast where the state directory moved to another disk since, or \
+         where a state directory on another disk shares the history."
+    );
+}
+
 #[test]
 fn space_under_the_floor_or_no_free_inodes_is_critical() {
     let low = snapshot(json!({"space": space_facts(LOW_SPACE - 1)}));
