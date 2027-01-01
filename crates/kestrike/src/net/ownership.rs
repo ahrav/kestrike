@@ -8,7 +8,7 @@
 //! - Absent parts have one encoding each: a volume length of zero with state zero, a tenure of all-zero bytes, and an all-zero responder. A present part is wholly valid: a canonical volume name with state active or retired, a tenure with a [`ShardGeneration`], an [`ActivatedEpoch`] and a nonzero host ID, and a nonzero responder. The Report bit requires a volume, and the Serving and Live bits require a tenure.
 //! - READY names an activated tenure, `a >= 2`. An envelope may name a tenure with `a = 0`, a successor whose attempt has not activated.
 //! - Decoding checks representation only. The authenticated consumer decides freshness and authority from the decoded values.
-//! - A refusal names the first failing check in the order that [`ReadyBody::decode`] and [`OwnershipBody::decode`] state, and an encoder that refuses has written no byte of its destination.
+//! - A decoder reports its first failing check, in the order that [`ReadyBody::decode`] and [`OwnershipBody::decode`] state. An encoder that refuses has written no byte of its destination.
 //! - Each decoder accepts exactly the bodies its ordered checks accept. `OwnershipBody::admits` and `ReadyBody::admits` test a whole body from its loaded fields, and the ordered checks run only on a body they refuse, to name the first failure.
 //! - [`OwnershipBody::encode`] checks `Volume` and the destination `Length` first, then validates the typed value in decoder order. It returns the first refusal before any write and writes bytes only after all checks pass.
 
