@@ -1092,9 +1092,6 @@ enum Staged {
 
 type Live = (File, Vec<u8>);
 
-/// What the sweep says of a log beside a stage with marks that does not load.
-const UNLOADED: &str = "does not load";
-
 /// `Published` selects how [`written`] publishes the new file: `Create` requires a vacant name, `Over` exchanges
 /// the new file with the file read, and `Replace` renames over any entry.
 enum Published<'a> {
@@ -1179,8 +1176,9 @@ impl FileLog {
                 Some(Some((live, held))) => {
                     self.written_back(&live, &held)?;
                     self.names(directory, &live)?;
-                    exact(&live, held.len(), Resized::Behind)
-                        .map_err(|error| self.keeping(error, UNLOADED))?;
+                    exact(&live, held.len(), Resized::Behind).map_err(|error| {
+                        self.keeping(error, "does not show the length that the sweep wrote back")
+                    })?;
                     Ok(true)
                 }
             }
@@ -1248,7 +1246,7 @@ impl FileLog {
         directory: std::os::fd::BorrowedFd<'_>,
         write: bool,
     ) -> io::Result<(File, Vec<u8>, Watermark, usize)> {
-        let refused = |error: io::Error| self.keeping(error, UNLOADED);
+        let refused = |error: io::Error| self.keeping(error, "does not load");
         let owner = owner().map_err(|error| {
             io::Error::new(
                 error.kind(),
