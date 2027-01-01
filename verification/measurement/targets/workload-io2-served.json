@@ -119,7 +119,7 @@
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_drive/driver.rs",
-   "sha256": "d9b8938e05cda2afcf0ed6f74ac9c33d50ae65cb87ece65d6a2798264c3a4fc1"
+   "sha256": "5a665a5e7601bd62f299b01fd7c668e1cb39a1fcf000ba7c1e108fddde4919e0"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_drive/mod.rs",

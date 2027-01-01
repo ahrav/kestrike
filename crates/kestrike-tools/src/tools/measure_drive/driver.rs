@@ -60,16 +60,24 @@
 //!
 //! Behind each [`LOAD_PROGRESS_FILLS`] fills of the load that have ended the driver forms one
 //! line for standard error: the count of the fills that have ended, the fills the tape plans and
-//! those that ended refused or failed. The thread that runs the load writes none of them. It
-//! hands each line to the run's [`Progress`], whose thread writes the lines in their order to a
-//! duplicate of standard error's descriptor. The load makes no call on that sink and
-//! waits for no lock that the writer holds across a write, so a standard error that takes no
-//! byte holds the writer and never the load. A line that the sink does not take, by a write that
-//! fails or by a sink that took no byte until the process ended, is a missed diagnostic: it
-//! changes no row, no line of the samples file and no result of the run. Behind the last line of
-//! the samples file and its flush the run gives the writer up to [`PROGRESS_END`] to end, and
-//! returns then, whatever the sink did: a line that is not written by then is missed, unless
-//! the sink takes it while the process still lives.
+//! those that ended refused or failed. The thread that calls the driver never writes one. Ahead
+//! of the sample clock's zero it tries to duplicate standard error's descriptor and to start a
+//! thread of the run's own, the writer of [`Progress`]. In the load it forms each line that is
+//! due and, where a writer stands, hands the line to it, and the writer writes the lines in
+//! their order to its duplicate. So the load makes no call on that sink and waits for no lock
+//! that the writer holds across a write, and a standard error that takes no byte holds the
+//! writer and never the load. A run with no writer writes no line: a tape that plans fewer
+//! fills than one line's count starts none, and a run whose duplicate or whose thread is
+//! refused forms each due line and misses it. A line that the sink does not take, by a write
+//! that fails or by a sink that took no byte until the process ended, is a missed diagnostic:
+//! the result of a line's write reaches no row, no line of the samples file and no result of
+//! the run. A signal that a write raises is no such result: its action is the process's and
+//! can end or stop the run, as the words of [`drive`] state. Behind the run's last write of
+//! the samples file was tried, the run makes one wait of [`PROGRESS_END`] for the writer's
+//! loop of writes to finish, and returns then: a line that is not written by then is missed,
+//! unless the sink takes it while the process still lives. Where that last write failed, the
+//! run returns its error, and what the file's writer still holds can reach the file where that
+//! writer is dropped, behind the wait.
 //!
 //! The saturation admits at most [`SATURATION_ROWS_MAX`] requests, whatever their outcome, since
 //! the run holds a row for each of them until the phase closes. Where its span is still open as
@@ -102,9 +110,12 @@ pub(super) const LOAD_PLANNED_A_FAILURE: u64 = 1_000;
 /// The fills of the load that end between two lines of its progress on standard error.
 pub(super) const LOAD_PROGRESS_FILLS: u64 = 1 << 16;
 
-/// The most the end of a run waits for the thread that writes the lines of the load's progress,
-/// a working value: long enough that a standard error that takes bytes has every line, and a
-/// bound, so that one that takes none costs the run's end this long and no more.
+/// The timeout of the one wait that a run makes at its end for the writer of the load's
+/// progress, a working value. The wait is a best effort and promises no line: it is long
+/// enough for a writer that is run and a standard error that takes each line as it comes. A
+/// slow sink need not have every line inside it, and a write that a sink holds can end later,
+/// fail later or end with the process. The wait's wall time can pass this value where the
+/// waiting thread is not run.
 const PROGRESS_END: Duration = Duration::from_secs(1);
 
 /// The saturation's row budget, a working value: the most requests the saturation admits, each
@@ -268,21 +279,23 @@ impl Load {
 }
 
 /// The way of the load's lines of progress to standard error: a thread of the run's own that
-/// writes them, so the thread that runs the load makes no call on that sink. `lines` hands a
-/// line to the writer and `ended` disconnects once the writer has ended.
+/// writes them, so the thread that runs the load hands each line over and never writes one.
+/// `lines` hands a line to the writer, and `ended` disconnects once the writer's loop of writes
+/// has finished, which stands ahead of the thread's own end.
 struct Progress {
     lines: Sender<String>,
     ended: Receiver<()>,
 }
 
 impl Progress {
-    /// Starts the writer on a duplicate of standard error's descriptor. The writer takes the
-    /// lines in the order [`Progress::line`] was given them and writes each whole; a write that
-    /// fails is left at that, and the next line is tried. It ends once the run has dropped
-    /// `lines` and each line handed over has had its write. It writes to its own duplicate, so
-    /// it holds no lock of the standard library's handle while a write waits, and a signal that
-    /// a write raises takes the action of the process: the writer sets no action and no mask,
-    /// and starts with the mask of the thread that calls this.
+    /// Duplicates standard error's descriptor and starts the writer on the duplicate, both on
+    /// the calling thread. The writer takes the lines in the order [`Progress::line`] was given
+    /// them and writes each whole; a write that fails is left at that, and the next line is
+    /// tried. Its loop of writes finishes once the run has dropped `lines` and each line handed
+    /// over has had its write. It writes to its own duplicate, so it holds no lock of the
+    /// standard library's handle while a write waits, and a signal that a write raises takes
+    /// the action of the process: the writer sets no action and no mask, and starts with the
+    /// mask of the thread that calls this.
     ///
     /// Returns `None` where standard error gives no duplicate or the thread does not start:
     /// the run then has no writer, and each line is a missed diagnostic.
@@ -295,7 +308,8 @@ impl Progress {
             for line in taken {
                 let _ = sink.write_all(line.as_bytes());
             }
-            // The writer's end disconnects `ended`.
+            // The loop of writes has finished: the drop disconnects `ended`, ahead of the
+            // thread's own end.
             drop(end);
         };
         let writer = std::thread::Builder::new().name("load-progress".to_owned());
@@ -310,9 +324,10 @@ impl Progress {
         let _ = self.lines.send(line);
     }
 
-    /// Closes the hand-over and waits for the writer's end, at the most [`PROGRESS_END`]. A
-    /// writer that a sink still holds is left inside its write: the lines it holds are written
-    /// where the sink takes them while the process lives, and not at all where it ends first.
+    /// Closes the hand-over and makes one wait, with [`PROGRESS_END`] as its timeout, for the
+    /// writer's loop of writes to finish. The wait is a best effort and ends nothing of the
+    /// writer: a write that a sink still holds stays as it is, and it can end later, fail
+    /// later with a part of its line written or none, or end with the process.
     fn end(self) {
         drop(self.lines);
         let _ = self.ended.recv_timeout(PROGRESS_END);
@@ -432,8 +447,9 @@ impl<C: Client, W: Write> Run<'_, C, W> {
     /// request's row in `rows`, where a row ahead of it that has not ended stays `None`. A hit is
     /// compared with its key's content, lengths included, and its row holds the count of bytes
     /// compared. A read-back writes no row, so it sets none. A fill of the load that ended is
-    /// counted, and the line of the load's progress is handed to the run's writer where that
-    /// count calls for one. Returns the row's place and its outcome.
+    /// counted, and the line of the load's progress is formed where that count calls for one
+    /// and handed to the run's writer where the run has one. Returns the row's place and its
+    /// outcome.
     ///
     /// # Errors
     ///
@@ -706,23 +722,31 @@ impl<C: Client, W: Write> Run<'_, C, W> {
 /// that client and gives a later run another.
 ///
 /// The driver writes the lines of the load's progress to standard error, one behind each
-/// 65,536 fills of the load that have ended, and nothing else there. A thread that the run
-/// starts ahead of its load writes them to a duplicate of the descriptor: the calling thread
-/// makes no call on standard error, so no turn of the load waits for it. A run whose tape plans
-/// fewer fills starts no thread. A line that standard error does not take is missed and changes
-/// nothing of the run. Behind the last line of `out` the call waits one second at the most for
-/// that thread's end and returns then. A thread that standard error still holds stays inside
-/// its write until the descriptor takes the line or the process ends.
+/// 65,536 fills of the load that have ended, and nothing else there. Where the tape plans that
+/// many fills, the calling thread tries, ahead of the load, to duplicate the descriptor and to
+/// start a thread that writes the lines to the duplicate. In the load the calling thread forms
+/// each line that is due and hands it to that thread where one stands, and never writes one,
+/// so no turn of the load waits for standard error. A run with no such thread, whose tape
+/// plans fewer fills or whose duplicate or thread is refused, writes no line. A line that
+/// standard error does not take is missed and changes nothing of the run, short of a signal
+/// that its write raises. Behind the run's last write of `out` was tried, the call makes one
+/// wait, with a timeout of one second, for that thread's loop of writes to finish, and returns
+/// then. A thread that standard error still holds stays inside its write until the descriptor
+/// takes the line, the write fails or the process ends. Where the last write of `out` failed,
+/// the call returns that error, and what `out` still holds can be written where `out` is
+/// dropped, behind the wait.
 ///
 /// A write of a line can raise a signal: `SIGXFSZ` where standard error is a regular file at
 /// the process's file size limit, `SIGTTOU` where it is a terminal that stops the writes of a
 /// background process, and `SIGPIPE` where the reader of a pipe or a socket has gone and the
 /// process has not set that signal to ignore. The driver sets no action for a signal and no
-/// mask, so the signal takes the action of the process: the default action of `SIGXFSZ` ends
-/// the process and that of `SIGTTOU` stops it, with every thread. The writing thread starts
-/// with the signal mask of the thread that calls `drive`. A caller that wants the write's
-/// error in the signal's place sets the signal's action ahead of the call, as the command of
-/// this crate catches `SIGXFSZ`.
+/// mask, so the signal takes the action of the process: the default action of `SIGXFSZ` and of
+/// `SIGPIPE` ends the process and that of `SIGTTOU` stops it, with every thread. The writing
+/// thread starts with the signal mask of the thread that calls `drive`. Where `SIGXFSZ` or
+/// `SIGPIPE` is caught or ignored for the process, or blocked in the thread that calls
+/// `drive`, ahead of the call, the write returns its error in the signal's place and the line
+/// is missed: the command of this crate catches `SIGXFSZ`. `SIGTTOU` gives no error in its
+/// place: where it is ignored or blocked, the write goes through.
 ///
 /// # Errors
 ///
@@ -745,9 +769,9 @@ pub fn drive<C: Client, W: Write>(
 }
 
 /// [`drive`] with `budget` in the place of [`SATURATION_ROWS_MAX`], the most requests the
-/// saturation admits. The load's planned fills are counted, and the writer of the load's
-/// progress is started where the tape plans a line's count of fills, ahead of the reading that
-/// is the sample clock's zero.
+/// saturation admits. The load's planned fills are counted, and the start of the writer of the
+/// load's progress is tried where the tape plans a line's count of fills, ahead of the reading
+/// that is the sample clock's zero.
 pub(super) fn drive_within<C: Client, W: Write>(
     client: &mut C,
     tape: &Tape,
@@ -790,7 +814,8 @@ pub(super) fn drive_within<C: Client, W: Write>(
         Err(Stop::Client(_) | Stop::Budget(_)) => run.samples.flush(),
         Err(Stop::Write(_)) => Ok(()),
     };
-    // The wait for the writer stands behind the last line of the samples file.
+    // The wait for the writer stands behind the run's last write of the samples file, which
+    // the match above tried, and ahead of the return of that write's error.
     if let Some(progress) = run.progress.take() {
         progress.end();
     }
