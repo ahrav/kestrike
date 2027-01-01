@@ -324,6 +324,45 @@ fn an_unavailable_attempt_history_is_not_shown_as_no_attempts_yet() {
     }
 }
 
+/// Four attempts with an intent at 4 s: a finish dated 1 s by a clock that
+/// stepped back, a finish whose time cannot be told, a finish at 7 s, and one
+/// that still runs, seen at 64 s and at 124 s. Rejects a wall time that
+/// counts on behind a finish, and a cure that blanks the other two.
+#[test]
+fn a_finished_attempt_without_a_wall_time_does_not_age_in_jobs() {
+    let finished = |n: usize, profile: &str, finished_ms: Value| {
+        let mut row = job(n, profile, "pass");
+        row["attempts"][0]["intent_ms"] = json!(4_000);
+        row["attempts"][0]["finished_ms"] = finished_ms;
+        row
+    };
+    let mut running = job(3, "open", "pass");
+    running["state"] = json!("running");
+    running["result"] = json!(null);
+    running["attempts"][0] = json!({"number": 1, "attempt": "d-0001", "intent_ms": 4_000});
+    let jobs = json!([
+        finished(0, "reversed", json!(1_000)),
+        finished(1, "undated", json!(null)),
+        finished(2, "ordered", json!(7_000)),
+        running,
+    ]);
+    let mut app = app(Vec::new(), json!({}));
+    app.filter = JobFilter::All;
+    app.tab = Tab::Jobs;
+    for (observed_ms, open) in [(64_000, "1m00s"), (124_000, "2m00s")] {
+        let next = json!({"observed_ms": observed_ms, "jobs": jobs});
+        app.feed(parsed(next), Duration::ZERO);
+        let shown = screen(&app, 80, 24);
+        let wall = |profile: &str| {
+            let row = shown.lines().find(|line| line.contains(profile)).unwrap();
+            let cells = row.trim_end_matches('│').split_whitespace();
+            cells.last().unwrap().to_owned()
+        };
+        let walls = [" reversed ", " undated ", " ordered ", " open "].map(wall);
+        assert_eq!(walls, ["-", "-", "3.0s", open], "{shown}");
+    }
+}
+
 #[test]
 fn the_profile_header_labels_each_tenth_run_with_its_tens_digit() {
     let jobs = (8..23).map(|n| job(n, "get", "pass")).collect();

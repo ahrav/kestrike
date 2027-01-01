@@ -116,10 +116,14 @@ impl JobColumn {
             Self::Profile => Cell::from(clip(&job.profile, room.profile)),
             Self::CampaignRun => Cell::from(format!("{}/{}", job.campaign, run_text(job))),
             Self::Wall => {
-                let last = job.last_attempt();
-                let wall = last.and_then(|row| row.wall_ms()).or_else(|| {
-                    last.and_then(|row| row.intent_ms)
-                        .map(|intent| now.saturating_sub(intent))
+                // An attempt that finished has a wall time or none that its
+                // two dates can tell; only an open one counts on.
+                let wall = job.last_attempt().and_then(|row| {
+                    let open = job.state == JobState::Running
+                        && row.finished.is_none()
+                        && row.finished_ms.is_none();
+                    let since = || row.intent_ms.map(|intent| now.saturating_sub(intent));
+                    row.wall_ms().or_else(|| since().filter(|_| open))
                 });
                 let cell = Cell::from(wall.map_or("-".to_owned(), duration));
                 match flag {
