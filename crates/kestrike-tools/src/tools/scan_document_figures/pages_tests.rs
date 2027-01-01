@@ -63,6 +63,8 @@ fn a_sentence_ends_behind_its_closing_signs_and_at_no_abbreviation() {
 fn list_items_and_headings_are_apart_from_the_text_around_them() {
     let text = "The owner took\n- 11 ms\n- and wrote for\n  22 ms\n## At 33 ms\nit was so\n";
     assert_eq!(readings(text), [3]);
+    let ranked = format!("The owner took\n{RANK}1 of the drives for 11 ms\n");
+    assert_eq!(readings(&ranked), [1]);
 }
 
 #[test]
@@ -112,6 +114,23 @@ fn a_cell_stands_below_its_own_head_whatever_signs_the_row_holds() {
             Vec::<usize>::new(),
             "{row}"
         );
+    }
+}
+
+/// The sign ahead of a rank's number, which also opens a heading.
+const RANK: char = '#';
+
+#[test]
+fn a_row_that_opens_with_a_rank_stands_in_its_table_and_a_heading_ends_the_table() {
+    let table = format!("Rank | Median (ms)\n--- | ---\n{RANK}1 | 11\n");
+    for (rows, held) in [
+        (format!("{RANK}2 | 22\n"), vec![3, 4]),
+        ("####### | 22\n".to_owned(), vec![3, 4]),
+        ("# Head | 22\n".to_owned(), vec![3]),
+        ("###### Head | 22\n".to_owned(), vec![3]),
+        ("#\n33 | 22\n".to_owned(), vec![3]),
+    ] {
+        assert_eq!(readings(&format!("{table}{rows}")), held, "{rows}");
     }
 }
 

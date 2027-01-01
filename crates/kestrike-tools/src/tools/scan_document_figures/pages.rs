@@ -83,6 +83,8 @@ static DIRECTIVE: LazyLock<Regex> = LazyLock::new(|| {
 
 static ITEM: LazyLock<Regex> = LazyLock::new(|| compiled(r"^(?:[-*+]|\d{1,9}[.)])\s+"));
 
+static HEADING: LazyLock<Regex> = LazyLock::new(|| compiled(r"^#{1,6}(?:\s|$)"));
+
 static DELIMITER: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"^\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?$"));
 
@@ -214,7 +216,7 @@ fn fence(line: &str) -> Option<(char, usize)> {
 }
 
 fn ends_table(line: &str) -> bool {
-    line.is_empty() || line.starts_with("<!--") || line.starts_with('#') || fence(line).is_some()
+    line.is_empty() || line.starts_with("<!--") || HEADING.is_match(line) || fence(line).is_some()
 }
 
 pub fn page(text: &str) -> Page {
@@ -239,7 +241,7 @@ pub fn page(text: &str) -> Page {
                 reader.push(number, words(line), reports(line));
             }
         } else if DIRECTIVE.is_match(line) {
-            let block = !next.is_empty() && !next.starts_with('#') && fence(next).is_none();
+            let block = !next.is_empty() && !HEADING.is_match(next) && fence(next).is_none();
             let ahead = reader.prose.is_empty() && reader.mark.is_none() && block;
             reader.sentences();
             match Kind::read(line) {
@@ -263,7 +265,7 @@ pub fn page(text: &str) -> Page {
             reader.table(&rows);
         } else {
             let item = ITEM.find(line).map_or(0, |found| found.end());
-            let heading = line.starts_with('#');
+            let heading = HEADING.is_match(line);
             if item > 0 || heading {
                 reader.sentences();
             }
