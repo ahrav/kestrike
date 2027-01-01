@@ -344,8 +344,9 @@ mod sealed {
     }
 
     /// Behind a seal and ahead of the first document, as a first publish stands between its two renames, each
-    /// name of the stamp and a field of the part print the seal's member at exit 0: the word reads
-    /// `status.sealed` alone and asks for no `status.json` beside it.
+    /// name of the stamp and a field of the part print the seal's member at exit 0: the word requires no
+    /// `status.json` beside the seal and makes none. The case does not hold that the word attempts no read of
+    /// one.
     #[test]
     fn the_stamp_s_names_print_behind_a_seal_that_no_document_stands_beside() {
         let scratch = Scratch::new("sealed-stamp-alone");
