@@ -70,6 +70,7 @@ use crate::storage::{
 mod boot_mark;
 mod contained;
 mod further_counts;
+mod observer_told;
 mod peer_turns;
 mod port_counts;
 #[cfg(debug_assertions)]

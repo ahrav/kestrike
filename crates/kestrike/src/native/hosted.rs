@@ -286,8 +286,10 @@
 //!   ahead of the change and of every lock, and takes no live start's
 //!   handler away.
 //!   The polling thread of the start's runtime holds the port, runs the
-//!   stages and the release, and writes no line and no record. The
-//!   starter's thread publishes both records, and the release and the end
+//!   stages and the release, and writes no line and one record alone: the
+//!   end record of a start that is contained where it did not come up,
+//!   named below. The
+//!   starter's thread publishes every other record, and the release and the end
 //!   record's publication stand inside a bound that no reader of the
 //!   start's two output streams can extend: each wait of the starter on a
 //!   stream is bounded, and so is the one wait on the error stream that a
@@ -358,11 +360,23 @@
 //!   then parks its starter for good in place of ending, whether or not
 //!   the publication succeeded; a start whose bring-up's call unwound
 //!   parks its starter with no attempt at that record; and a start that
-//!   did not come up is contained, with its polling thread parked and no
-//!   end record, since the record's attempt asks the allocator and a
-//!   refused allocation ends the process: the device may still reach memory the
-//!   process hands back at its exit. It writes none
-//!   of the lines behind the record either, and keeps its memory and its
+//!   did not come up is contained, with its polling thread parked behind
+//!   its own attempt at the end record. That attempt asks the allocator
+//!   for nothing, since a refused allocation ends the process and the
+//!   device may still reach memory the process hands back at its exit:
+//!   the start sets the record aside ahead of its first stage, as far as
+//!   it stands, and forms it again behind each count it reads, and the
+//!   polling thread puts the stage that refused, the stage its release is
+//!   held at and the stages' times into that room and publishes it by the
+//!   record writer's form that copies no name ([`set_aside`]). The
+//!   containment is told ahead of the record's first step, so the starter
+//!   has its answer and parks whatever a step of the record does, and a
+//!   publication that fails loses the record and nothing else. The record
+//!   names `failed` and `held` as a start that returns names them, reads
+//!   `ready=false`, `third=unread` and `ok=false`, and is the one word
+//!   such a start leaves that names its run and its stages. A contained
+//!   start writes none
+//!   of the lines behind the record, and keeps its memory and its
 //!   locks, so a `check` beside it reads `check:running`. These bounds
 //!   cover the lines this module writes for a start under its guard. A
 //!   log line of a native library is no line of this module: it goes to
@@ -453,7 +467,9 @@
 //! that attempt published the record; one whose polling thread unwound
 //! inside its bring-up parks its starter with no attempt at that record;
 //! and one that did not come up is contained as above, by its polling
-//! thread, with no end record.
+//! thread, which publishes the start's end record behind the
+//! containment's notice and ahead of its own park, with nothing asked of
+//! the allocator.
 //! The cases run the same steps over scripted stages, built on the polling
 //! thread, whose rig lends a transport no datagram crosses, and a scripted
 //! count reader.
@@ -479,7 +495,7 @@ use std::time::{Duration, Instant};
 
 use kept_threads::{Kept, forget_payload};
 
-use super::bringup::{self, DataplaneConfig, Held, KeptLog, Native, ReleaseReport, Stages};
+use super::bringup::{self, DataplaneConfig, KeptLog, Native, ReleaseReport, ReleaseStage, Stages};
 use super::dataplane::DataplaneError;
 use super::dma::DmaPolicy;
 use super::env::{Environment, Reservation};
@@ -517,6 +533,7 @@ mod lock_tests;
 pub(super) mod runtime;
 #[cfg(all(test, not(loom)))]
 mod runtime_tests;
+mod set_aside;
 pub(crate) mod trust;
 mod worded;
 #[cfg(all(test, not(loom)))]
@@ -537,6 +554,7 @@ pub use runtime::{
     StartError, StopReport, start,
 };
 use runtime::{Observer, Rig, Wire};
+use set_aside::SetAside;
 #[cfg(test)]
 pub(crate) use trust::{UNFOLLOWED, WALKED};
 use trust::{client_record, elsewhere, held_by, owned, pinned, private, trust, two_mounts};
@@ -1357,6 +1375,12 @@ impl Record {
         format!("{tag}{}", pairs.collect::<String>())
     }
 
+    /// The record as its file holds it: each pair as one line, `key=value`.
+    fn text(&self) -> String {
+        let pairs = self.0.iter().map(|(key, value)| format!("{key}={value}\n"));
+        pairs.collect()
+    }
+
     /// Publishes the record as `state`'s entry `name` through the crate's
     /// record writer.
     ///
@@ -1366,8 +1390,7 @@ impl Record {
     /// stream, which the caller writes where SIGNAL lets it.
     /// `publish` returns `Err` before calling `Mappings::write_bytes_in` if the encoded record exceeds [`RECORD_BYTES`].
     pub(crate) fn publish(&self, state: &HeldDirectory, name: &str) -> Result<(), String> {
-        let pairs = self.0.iter().map(|(key, value)| format!("{key}={value}\n"));
-        let bytes = pairs.collect::<String>();
+        let bytes = self.text();
         if bytes.len() as u64 > RECORD_BYTES {
             return Err(format!(
                 "the {name} record: its pairs hold {} bytes, above the {RECORD_BYTES} a record holds at most",
@@ -1696,20 +1719,24 @@ impl End {
         remainder(self.first.as_ref(), self.third.as_ref())
     }
 
-    fn record(&self, times: &[(bringup::Stage, u64)]) -> Record {
+    /// The record's pairs ahead of the stage that refused: what the start is, whatever its end.
+    fn opening(&self) -> Record {
+        Record::default()
+            .with("format", FORMAT)
+            .with("word", self.kind.word())
+            .with("run", &self.run)
+            .with("ready", self.ready)
+    }
+
+    /// `record` with the pairs that stand between the stage held and the stages' times: the page size, the backing and the counts.
+    fn counted(&self, record: Record) -> Record {
         // COUNTS: the key tells a start that made a view from one that made none, and a start whose release made no reading writes `view` as unasked.
         let (key, view) = match &self.view {
             Some((false, count)) => ("noview", counted(count.as_ref())),
             Some((true, count)) => ("view", counted(count.as_ref())),
             None => ("view", "unasked".to_owned()),
         };
-        Record::default()
-            .with("format", FORMAT)
-            .with("word", self.kind.word())
-            .with("run", &self.run)
-            .with("ready", self.ready)
-            .with("failed", &self.failed)
-            .with("held", &self.held)
+        record
             .with("page", format_args!("{}kB", kilobytes(self.page)))
             .with(
                 "backing",
@@ -1724,6 +1751,14 @@ impl End {
             .with(key, view)
             .with("third", counted(self.third.as_ref()))
             .with("stayed", self.stayed())
+    }
+
+    /// The record in its parts, which the record a contained start sets aside ([`set_aside::SetAside`]) is formed from as well: the opening, the stage that refused and the stage held, the counts, the stages' times and the verdict.
+    fn record(&self, times: &[(bringup::Stage, u64)]) -> Record {
+        let named = (self.opening())
+            .with("failed", &self.failed)
+            .with("held", &self.held);
+        self.counted(named)
             .timed(times)
             // RECORDS: the verdict is the last pair.
             .with("ok", self.ok())
@@ -1879,36 +1914,55 @@ fn second_count(seen: &Mutex<Seen>, counts: &Counts) -> Option<Free> {
 /// between the finish and the arena's release, for a start whose release
 /// got that far. That last count shows what is still out with every
 /// release stage run but the arena's unmap; it is one observation, and no
-/// verdict reads it.
+/// verdict reads it. Behind each count it gives the counts to the end
+/// record the start set aside, and where the start is contained with its
+/// network function in reach and did not come up, it publishes that
+/// record, behind the containment's notice and ahead of the thread's park.
 struct Probe {
     /// The starter's clock read behind its first count.
     began: Instant,
     counts: Counts,
     seen: Arc<Mutex<Seen>>,
+    /// The end record the start publishes where it is contained with its network function in reach, set aside ahead of its first stage; `None` for a start whose state directory gave no second descriptor, which then publishes no record on that road.
+    aside: Option<SetAside>,
+}
+
+impl Probe {
+    /// The counts read so far, given to the record set aside: each read stands ahead of the asking a failed start owes its network function, where the allocator may still be asked.
+    fn set_aside(&mut self) {
+        if let Some(aside) = &mut self.aside {
+            aside.counted(&shared(&self.seen));
+        }
+    }
 }
 
 impl Observer for Probe {
     /// The arena maps its hugepages first, so the drop in free pages from `Stage::Arena` to `Stage::Environment` measures the environment's share.
     fn completed(&mut self, stage: bringup::Stage) {
-        let mut seen = shared(&self.seen);
-        seen.took = Some(self.began.elapsed());
-        let read = match stage {
-            bringup::Stage::Arena => &mut seen.arena,
-            bringup::Stage::Environment => &mut seen.environment,
-            _ => return,
-        };
-        *read = Some(count(&self.counts));
+        {
+            let mut seen = shared(&self.seen);
+            seen.took = Some(self.began.elapsed());
+            let read = match stage {
+                bringup::Stage::Arena => &mut seen.arena,
+                bringup::Stage::Environment => &mut seen.environment,
+                _ => return,
+            };
+            *read = Some(count(&self.counts));
+        }
+        self.set_aside();
     }
 
     /// Where the runtime tells that the release begins, the release has given nothing back: everything the start acquired is still held.
     fn release_begins(&mut self) {
         second_count(&self.seen, &self.counts);
+        self.set_aside();
     }
 
     /// COUNTS: one read ahead of the arena's unmap, behind the view's drop where the start made a view, kept with whether it made one. No teardown watchdog stands by then, and SIGNAL holds: the read writes no line.
     fn ahead_of_arena_release(&mut self, view: bool) {
         let read = count(&self.counts);
         shared(&self.seen).view = Some((view, read));
+        self.set_aside();
     }
 
     fn released(&mut self, native_log: Option<String>) {
@@ -1917,6 +1971,18 @@ impl Observer for Probe {
 
     fn unlifted(&mut self, refused: &BootMarkRefusal) {
         shared(&self.seen).unlifted = Some(refused.to_string());
+    }
+
+    /// RECORDS: the end record of a start that did not come up and is contained with its network function in reach, published here, on the polling thread, behind the containment's notice and ahead of that thread's park, from what the start set aside. Nothing is asked of the allocator ([`SetAside`]). A publication that fails loses the record and nothing else: the thread goes on to its park, and the process stays.
+    fn contained(
+        &mut self,
+        failed: Stage,
+        held: Option<ReleaseStage>,
+        times: &[(bringup::Stage, u64)],
+    ) {
+        if let Some(aside) = &mut self.aside {
+            let _published = aside.publish(failed, held, times);
+        }
     }
 }
 
@@ -2503,11 +2569,38 @@ pub(crate) enum Unserved {
     Failed(String),
 }
 
+/// The word an end record's `failed` holds for a stage that refused: a
+/// stage of the bring-up by its own name, and `Thread`, `Memory` or
+/// `Driver` for a stage the hosted start adds around the bring-up's.
+struct FailedAt(Stage);
+
+impl Display for FailedAt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Stage::Dataplane(stage) => write!(f, "{stage:?}"),
+            stage => write!(f, "{stage:?}"),
+        }
+    }
+}
+
+/// The word an end record's `held` holds: the stage the release is held
+/// at, by its name, and `none` for a release that ran to its end.
+struct HeldAt(Option<ReleaseStage>);
+
+impl Display for HeldAt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(stage) => write!(f, "{stage:?}"),
+            None => f.write_str("none"),
+        }
+    }
+}
+
 /// The value an end record's `failed` holds for a start `refused`: the
-/// bring-up's stage, by its name; `Thread`, `Memory` or `Driver` for a
-/// stage the hosted start adds around the bring-up's; and `unstarted` for
-/// a start that reached no stage. A contained start publishes no end
-/// record, so no record holds the word this gives it.
+/// stage that refused, by [`FailedAt`], and `unstarted` for
+/// a start that reached no stage. A start that returned on a containment's
+/// notice publishes no end record by its starter, so no record holds the
+/// word this gives it.
 fn failed_at(refused: &StartError) -> String {
     match refused {
         // An invalid arena belongs to the arena's stage, though it is refused ahead of that stage's call, as the bring-up itself names it.
@@ -2515,10 +2608,9 @@ fn failed_at(refused: &StartError) -> String {
         StartError::Config(_) | StartError::Started => "unstarted".to_owned(),
         StartError::Contained { .. } => "contained".to_owned(),
         StartError::Stage(refusal) => match (&refusal.stage, &refusal.cause) {
-            (Stage::Dataplane(stage), _) => format!("{stage:?}"),
             // A refusal of the bring-up that belongs to none of its stages, an unreadable core, a value its own check refuses or a DMA policy that admits no address mode, reached no stage.
             (Stage::Thread, Failure::Dataplane(_)) => "unstarted".to_owned(),
-            (stage, _) => format!("{stage:?}"),
+            (stage, _) => FailedAt(*stage).to_string(),
         },
     }
 }
@@ -2600,17 +2692,23 @@ fn unmapped(words: &Start, refused: &bringup::StartError<Infallible>) -> Option<
 /// bring-up, which the runtime's start or stop resumes on this thread
 /// behind the arming of the hold.
 ///
-/// A START THAT DID NOT COME UP AND WHOSE FUNCTION IS IN REACH PUBLISHES
-/// NO END RECORD: the runtime's polling thread tells the containment and
-/// parks there, and this call answers `None`, as for every contained
+/// A START THAT DID NOT COME UP AND WHOSE FUNCTION IS IN REACH HAS ITS END
+/// RECORD PUBLISHED BY ITS POLLING THREAD: that thread tells the
+/// containment, publishes the record the start set aside and parks
+/// there, and this call answers `None`, as for every contained
 /// start. That is a start whose initialization failed over a function
 /// that is not shown stopped, and one refused at its registration, at its
 /// port's attach or at its stations whose release is held with no stop of
-/// the port proven. The attempt at the record would ask the allocator,
-/// for the refusal, for the record's pairs and for its writer's names,
-/// with the function in reach, where a refused allocation ends the
-/// process over a device that can still write memory; so the record
-/// gives way to the park. What such a start leaves for its reader is the
+/// the port proven. This thread's own attempt at the record would ask the
+/// allocator, for the refusal, for the record's pairs and for its
+/// writer's names, with the function in reach, where a refused allocation
+/// ends the process over a device that can still write memory. So this
+/// call sets the record aside ahead of the runtime's start, as far as it
+/// stands, with room for the whole of it and a descriptor of the state
+/// directory ([`SetAside`]), and the start's observer publishes it from
+/// there with nothing asked of the allocator. A publication that fails
+/// loses the record, and what such a start then leaves for its reader is
+/// the
 /// park's line and the mark of the boot.
 ///
 /// Where the bring-up's call returns, every other start returns: one
@@ -2653,10 +2751,27 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     let first = count(counts);
     let began = Instant::now();
     let seen = Arc::new(Mutex::new(Seen::default()));
+    // RECORDS: the end record of a start that is contained where it did not come up is set aside here, ahead of every stage, as far as it stands: what the start is and its first count. Such a start names no stage yet, is not ready and reads no third count.
+    let unended = End {
+        kind,
+        run: run.to_owned(),
+        ready: false,
+        failed: String::new(),
+        held: String::new(),
+        page: words.page,
+        backing: words.backing(),
+        first: first.clone(),
+        arena: None,
+        environment: None,
+        second: None,
+        view: None,
+        third: None,
+    };
     let probe = Probe {
         began,
         counts: Arc::clone(counts),
         seen: Arc::clone(&seen),
+        aside: SetAside::over(state, unended),
     };
     // RECORDS: the rig gets the mappings read under the lock of their directory and that lock, which the starter gave up for it.
     let mappings = mappings.clone();
@@ -2724,10 +2839,10 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
             (false, Some(refused), release, times)
         }
     };
-    // RECORDS: a start or a stop that returned on a containment's notice, with no release, reads no third count and publishes no end record and none of the lines behind it, as a start whose supervisor held its starter published none.
+    // RECORDS: a start or a stop that returned on a containment's notice, with no release, reads no third count and publishes no end record and none of the lines behind it on this thread, as a start whose supervisor held its starter published none. Where the notice is of a start that did not come up and whose function is in reach, the polling thread publishes the record the start set aside, behind that notice and by itself.
     let release = release?;
     let third = count(counts);
-    let holds = |held: &Held<Infallible>| format!("{:?}", held.stage);
+    let held = HeldAt(release.as_ref().err().map(|held| held.stage));
     let seen = std::mem::take(&mut *shared(&seen));
     // A start that came up names no stage that refused; one whose service then failed names the service.
     let unrefused = if matches!(unserved, Some(Unserved::Failed(_))) {
@@ -2740,7 +2855,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
         run: run.to_owned(),
         ready,
         failed: refused.as_ref().map_or(unrefused.to_owned(), failed_at),
-        held: release.as_ref().err().map_or("none".to_owned(), holds),
+        held: held.to_string(),
         page: words.page,
         backing: words.backing(),
         first,
@@ -2752,7 +2867,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     };
     let record = end.record(&times);
     let published = record.publish(state, END);
-    // RECORDS: the attempt at the end record comes first, so the exercise reads the start's and the release's results where that attempt published the record. Where the runtime read the start's network function as in reach, the process then stays alive behind that attempt, whether or not it published the record, as under containment: the device may still reach memory of the environment's, and an exit would hand that memory back. The reading is the runtime's own, made on the polling thread where the bring-up's call returned. For a start that came up the polling thread armed this thread's half of the hold there, and the half parks the thread where it drops. A start that did not come up and whose function is in reach does not reach this place: its polling thread told the containment and parked, and the call returned `None` above, with no attempt at the record (A START THAT DID NOT COME UP AND WHOSE FUNCTION IS IN REACH PUBLISHES NO END RECORD).
+    // RECORDS: the attempt at the end record comes first, so the exercise reads the start's and the release's results where that attempt published the record. Where the runtime read the start's network function as in reach, the process then stays alive behind that attempt, whether or not it published the record, as under containment: the device may still reach memory of the environment's, and an exit would hand that memory back. The reading is the runtime's own, made on the polling thread where the bring-up's call returned. For a start that came up the polling thread armed this thread's half of the hold there, and the half parks the thread where it drops. A start that did not come up and whose function is in reach does not reach this place: its polling thread told the containment, published the record the start set aside and parked, and the call returned `None` above, with no attempt at the record on this thread (A START THAT DID NOT COME UP AND WHOSE FUNCTION IS IN REACH HAS ITS END RECORD PUBLISHED BY ITS POLLING THREAD).
     drop(pays);
     let line = |(Unserved::Unready(line) | Unserved::Failed(line))| line;
     let mut unsaid: Vec<String> = unserved.into_iter().map(line).collect();

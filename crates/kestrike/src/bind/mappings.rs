@@ -20,6 +20,13 @@
 //! write a record whose reader requires that mode ([`Mappings::write_private`], `Mappings::write_private_in`,
 //! the create-only and the exchanging form) read the mode back as well and refuse where it is not 0600.
 //!
+//! The replacing form has a second writer, [`Mappings::write_bytes_unowned`], for a caller that may ask the
+//! allocator for nothing: a thread that stands between a containment's notice and its park, where a refused
+//! allocation would end the process the park is there to keep. It takes the steps of
+//! [`Mappings::write_bytes_in`] in their order and leaves the record that writer leaves. It forms the record's
+//! two names in its own frame, makes the steps that take a name through the module `named`, which copies
+//! none, and answers a refusal with `false` and no text. Every other record keeps the writer it had.
+//!
 //! - REPLACES-READ: a write of the exchanging form returns with the record's name linking the file it wrote
 //!   only where the entry it took from that name is the file its caller read, and it removes that file alone,
 //!   behind the look that shows it. Every other entry it finds at the record's name stands there at its
@@ -36,7 +43,7 @@
 //! which [`Released`](super::Released) states, rests on this pairing.
 
 use std::collections::BTreeMap;
-use std::ffi::{OsStr, OsString};
+use std::ffi::{CStr, OsStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::net::Ipv4Addr;
@@ -59,6 +66,8 @@ use super::kind::{DeviceKind, is_serial};
 use super::record_step::{RecordStep, StepWriter, step};
 use super::wc::{WcManifest, WcModule, sha256};
 use crate::net::MAX_PEERS;
+
+mod named;
 
 pub(crate) const MAPPINGS_NAME: &str = "mappings";
 
@@ -111,23 +120,49 @@ fn suffixed<'n>(name: &'n [u8], suffix: &str) -> Option<&'n [u8]> {
 /// [`STAGING_SUFFIX`]; for a displaced name, `InvalidInput` with a message identifying `name` and
 /// [`DISPLACED_SUFFIX`].
 pub(crate) fn check_record_name(name: &OsStr) -> io::Result<()> {
-    let (suffix, reserved) = if staged_record(name.as_bytes()).is_some() {
-        (
-            STAGING_SUFFIX,
-            "the staging suffix in any ASCII case, which is reserved for staging files",
-        )
-    } else if suffixed(name.as_bytes(), DISPLACED_SUFFIX).is_some() {
-        (
-            DISPLACED_SUFFIX,
-            "the displaced suffix in any ASCII case, which is reserved for the entry a record write displaced",
-        )
-    } else {
+    let Some((suffix, reserved)) = reserved(name.as_bytes()) else {
         return Ok(());
     };
     Err(io::Error::new(
         io::ErrorKind::InvalidInput,
         format!("the record name {name:?} ends in {suffix:?}, {reserved}"),
     ))
+}
+
+/// The suffix that reserves `name` for a staging entry or a displaced one, with the words of its reservation:
+/// the rule of [`check_record_name`], for a caller that forms no text.
+fn reserved(name: &[u8]) -> Option<(&'static str, &'static str)> {
+    if staged_record(name).is_some() {
+        Some((
+            STAGING_SUFFIX,
+            "the staging suffix in any ASCII case, which is reserved for staging files",
+        ))
+    } else if suffixed(name, DISPLACED_SUFFIX).is_some() {
+        Some((
+            DISPLACED_SUFFIX,
+            "the displaced suffix in any ASCII case, which is reserved for the entry a record write displaced",
+        ))
+    } else {
+        None
+    }
+}
+
+/// The most bytes the name of a directory's entry holds, and so the room a name takes as a C string with its
+/// NUL byte.
+const NAME_BYTES: usize = 255;
+
+/// `parts` joined and ended by a NUL byte in `room`, as the C string a raw call takes: a name formed in its
+/// caller's frame, with nothing asked of the allocator. `None` for a name that passes [`NAME_BYTES`] or holds a
+/// NUL byte.
+fn joined<'r>(room: &'r mut [u8; NAME_BYTES + 1], parts: &[&[u8]]) -> Option<&'r CStr> {
+    let mut len = 0usize;
+    for part in parts {
+        let end = len.checked_add(part.len())?;
+        room.get_mut(len..end)?.copy_from_slice(part);
+        len = end;
+    }
+    *room.get_mut(len)? = 0;
+    CStr::from_bytes_with_nul(room.get(..=len)?).ok()
 }
 
 /// An owner's staging sweep uses `names` to select records and `whole` to validate their staged contents: `whole`
@@ -1969,6 +2004,85 @@ impl Mappings {
             *reached = RecordStep::DirectorySync;
         }
         Self::confirmed(installed, Self::sync_in(directory))
+    }
+
+    /// Replaces the entry `name` of `directory` with `bytes` by the steps of
+    /// [`write_bytes_in`](Self::write_bytes_in), in their order, and asks the allocator for nothing, for a caller
+    /// that stands where a refused allocation would end a process it has to keep. Answers whether every step
+    /// answered: the record's name then links the written file, and the directory is synced behind the rename.
+    ///
+    /// NOTHING OWNED: the record's name and its staging name are formed as C strings in this frame, the steps
+    /// that take a name take it so ([`named`]), a step that fails answers with the operating system's own error
+    /// or a bare kind, and a refusal forms no text: the answer is `false` whatever step refused. The write makes
+    /// each step once and retries none, but for an open that a signal interrupted and a write that took a part
+    /// of its bytes.
+    ///
+    /// A WHOLE RECORD OR NONE: the file is unnamed until its bytes are written and synced, so a refusal ahead of
+    /// the link leaves the record's name as it stood and nothing staged. A refusal at the look behind the link
+    /// or at the rename unlinks the staging file where the staging name still links it, and leaves the record's
+    /// name as it stood. Behind the rename the record's name links the whole file: a refusal of the unlock, of
+    /// the look at the record's name or of the directory's sync answers `false` beside that record.
+    ///
+    /// A step can wait on its file system: the open, the write, either sync, the link and the rename. The write
+    /// bounds none of them. Its caller stands where no other thread waits on it.
+    pub(crate) fn write_bytes_unowned(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        bytes: &[u8],
+    ) -> bool {
+        Self::written_unowned(directory, name, bytes).is_some()
+    }
+
+    /// The steps of [`write_bytes_unowned`](Self::write_bytes_unowned): `None` where one refused.
+    fn written_unowned(directory: &HeldDirectory, name: &OsStr, bytes: &[u8]) -> Option<()> {
+        HeldDirectory::admits(name).ok()?;
+        if reserved(name.as_bytes()).is_some() {
+            return None;
+        }
+        let (mut own, mut beside) = ([0; NAME_BYTES + 1], [0; NAME_BYTES + 1]);
+        let staging = [name.as_bytes(), STAGING_SUFFIX.as_bytes()];
+        let staging = joined(&mut beside, &staging)?;
+        let name = joined(&mut own, &[name.as_bytes()])?;
+        let file = step(RecordStep::Create, || directory.unnamed()).ok()?;
+        file.try_lock().ok()?;
+        // The create's mode passes through the process's umask, so the mode is set on the unnamed descriptor,
+        // ahead of the write and with nothing linked, as every form of the record write sets it.
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .ok()?;
+        StepWriter(&file).write_all(bytes).ok()?;
+        step(RecordStep::FileSync, || file.sync_all()).ok()?;
+        // A link error can follow a link that was made: the link counts where the staging name links the file.
+        let staged = || named::links(directory, staging, &file).is_ok_and(|own| own);
+        let linked = step(RecordStep::Link, || named::link(directory, &file, staging));
+        if linked.is_err() && !staged() {
+            return None;
+        }
+        #[cfg(test)]
+        if let Some(act) = LINKED.take() {
+            act();
+        }
+        // The cleanup behind a refused publication, by a look of its own: the staging file goes where the
+        // staging name still links it.
+        let unstaged = || {
+            if staged() {
+                let _ = named::unlink(directory, staging);
+            }
+        };
+        if !staged() {
+            unstaged();
+            return None;
+        }
+        let renamed = step(RecordStep::Rename, || {
+            named::rename(directory, staging, name)
+        });
+        if renamed.is_err() {
+            unstaged();
+            return None;
+        }
+        file.unlock().ok()?;
+        let installed = named::links(directory, name, &file);
+        let synced = Self::sync_in(directory);
+        (installed.is_ok_and(|own| own) && synced.is_ok()).then_some(())
     }
 
     /// `installed_in` syncs `file` before linking it, so the staging link it creates exposes the complete write
