@@ -4834,8 +4834,8 @@ pub(super) fn judged(
     let word = instants::given_to(dir, base, (last, &opening));
     // What such a start was given can explain a miss that the grading would count, so its refusal ends the
     // history ahead of the grading, behind an interrupted start as behind none.
-    let lost = |why: &&String| instants::wordless(why, last);
-    let wordless = word.as_ref().err().filter(lost).cloned();
+    let neither = |why: &&String| instants::wordless(why, last);
+    let wordless = word.as_ref().err().filter(neither).cloned();
     let armed = word.and_then(|armed| {
         let passed = Record::read(dir, base, last)?.is_some_and(|record| record.pass.is_some());
         match passed && (armed.is_none() || !lone) {
