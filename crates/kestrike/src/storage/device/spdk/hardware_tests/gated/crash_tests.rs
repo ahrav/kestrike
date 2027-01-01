@@ -4313,15 +4313,16 @@ fn a_second_reuse_behind_a_torn_ledger_tail_exits_2_and_leaves_the_tail_as_it_wa
     );
 }
 
-/// A reuse record of an earlier form of its kind states no member `pass`. The reuse of start 2 runs, and the
-/// check behind it passes. The same record with that one member taken out does not read, with words that
-/// name the member, and the cycle is no result.
+/// A reuse record that states no member `pass` does not say which rows of the ledger its pass wrote. The
+/// reuse of start 2 runs, and the check behind it passes. The same record with that one member taken out does
+/// not read, with words that name the member and say nothing of who wrote the record, and the cycle is no
+/// result. A record that holds the members of its identity and no other reads the same words.
 #[test]
 fn a_reuse_record_that_states_no_pass_is_no_result_under_words_that_name_the_member() {
     let cycle = Cycle::new();
     let (exercise, dir) = (&cycle.exercise, cycle.dir());
     let name = record_name("reuse", 2);
-    let (whole, older) = behind_a_kill(&cycle, || {
+    let (whole, older, bare) = behind_a_kill(&cycle, || {
         let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
         let whole = (reused, check_with(exercise, None, 2));
         let text = state::read(dir, &name).unwrap().expect("the reuse record");
@@ -4329,7 +4330,12 @@ fn a_reuse_record_that_states_no_pass_is_no_result_under_words_that_name_the_mem
         let stated = record.as_object_mut().unwrap().remove("pass");
         assert!(stated.is_some(), "premise: the reuse wrote the member");
         state::publish(dir, &name, format!("{record}\n").as_bytes()).unwrap();
-        (whole, check_with(exercise, None, 2))
+        let older = check_with(exercise, None, 2);
+        let identity = ["form", "run", "cycle", "ordinal"];
+        let members = record.as_object_mut().unwrap();
+        members.retain(|member, _| identity.contains(&member.as_str()));
+        state::publish(dir, &name, format!("{record}\n").as_bytes()).unwrap();
+        (whole, older, check_with(exercise, None, 2))
     });
     let (reused, (exit, result, report)) = whole;
     assert_eq!(
@@ -4337,17 +4343,22 @@ fn a_reuse_record_that_states_no_pass_is_no_result_under_words_that_name_the_mem
         (0, 0, Some(true)),
         "the record as the reuse wrote it: the cycle passes: {report}"
     );
-    let (exit, result, report) = older;
-    let told = report["no_result"].as_str().unwrap_or_default();
-    assert_eq!(
-        (exit, &result, result_of(&report)),
-        (1, &Value::Null, &Value::Null),
-        "a record without the member gives no result: {report}"
-    );
-    assert!(
-        told.contains("cell-reuse.2 states no member `pass`"),
-        "the words name the missing member: {report}"
-    );
+    for (exit, result, report) in [older, bare] {
+        let told = report["no_result"].as_str().unwrap_or_default();
+        assert_eq!(
+            (exit, &result, result_of(&report)),
+            (1, &Value::Null, &Value::Null),
+            "a record without the member gives no result: {report}"
+        );
+        assert!(
+            told.contains("cell-reuse.2 states no member `pass`"),
+            "the words name the missing member: {report}"
+        );
+        assert!(
+            !told.contains("wrote") && !told.contains("earlier form"),
+            "the words say nothing of who wrote the record: {report}"
+        );
+    }
 }
 
 /// `cut_pass` lodges the reservation of a `reuse` behind start `start` as that command lodges it, beside no

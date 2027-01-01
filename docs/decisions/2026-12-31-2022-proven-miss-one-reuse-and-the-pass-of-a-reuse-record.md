@@ -122,4 +122,5 @@ is not to rest on the order in which the commands were meant to run.
   pattern. A fill that left the pattern's end unsent is not read.
 - The device cycles that were judged before this decision keep the
   results of the check that judged them. Their reuse records state no
-  `pass`, so this check would read each of them as no result.
+  `pass`, so this check would read each of their cycles as no result,
+  unless a failure stands without the record.

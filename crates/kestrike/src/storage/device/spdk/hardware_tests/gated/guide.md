@@ -2140,9 +2140,9 @@ What a verdict of `check` rests on, beside the rules above:
   pattern under its session and its record is an answer that counts fewer owed acts than those, the answer
   lowers no debt: the cycle is no result where no miss fails under the record's own count, and the words name
   the record's count, the session's rows and each filled key that missed above the count.
-- **A reuse record with no `pass`.** A record of an earlier form of its kind states no member `pass`. Its
-  reader refuses it with words that name the member, and its cycle is no result, unless a failure stands
-  without it.
+- **A reuse record with no `pass`.** A record that states no member `pass` does not say which rows of the
+  ledger its pass wrote. Its reader refuses it with words that name the member and say nothing of who
+  wrote the record, and its cycle is no result, unless a failure stands without it.
 
 `check` is started behind `reuse`. Two cases are named `check`.
 `storage::device::spdk::hardware_tests::gated::commands::check`, the case of "The case check" above, judges a

@@ -1481,8 +1481,8 @@ impl Interrupted {
 /// acknowledged to the pass, which is the refill ahead of the coverage answer that the record states. The
 /// pass appends one row behind each acknowledged refill and holds the ledger's lock from its first count to
 /// its last row, so no other command's row stands between the two, and the rows between them are the pass's
-/// own refills: [`backed`] counts a credited key's row between them alone. A record with no `pass` is one of
-/// an earlier form of this record, and its reader refuses it.
+/// own refills: [`backed`] counts a credited key's row between them alone. A record with no `pass` does not
+/// say which rows its pass wrote, and its reader refuses it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Reused {
@@ -1519,8 +1519,8 @@ impl Reused {
     ///
     /// `read` returns an error that names the record and none of its text: for an entry it cannot read, one
     /// longer than the bound among them, for text that is no JSON object, for a record of another form, run,
-    /// cycle or ordinal, for one that states no member `pass`, which the error names, since a record of an
-    /// earlier form of this kind lacks it, for one that lacks another member or holds one outside the type,
+    /// cycle or ordinal, for one that states no member `pass`, which the error names and of which it says no
+    /// more, for one that lacks another member or holds one outside the type,
     /// and for text that is another than [`instants::line`]'s rendering of the record read. It reads through
     /// [`instants::recorded_within`], which refuses a record that lacks a member without the member's name:
     /// behind that refusal alone `read` looks at the entry a second time, for the member `pass`.
@@ -1530,9 +1530,10 @@ impl Reused {
         let keys = usize::try_from(exercise.keys).unwrap_or(usize::MAX);
         let limit = state::TEXT_LIMIT.saturating_add(keys.saturating_mul(2 * key));
         let read = instants::recorded_within(&base.state, "reuse", ordinal, base, limit);
-        // A record of an earlier form of this kind states no `pass`, so it does not say which rows of the
-        // ledger its pass wrote. The reader refuses it as a record of this cycle that lacks a member, in the
-        // words below, and the refusal here names the member.
+        // A record that states no `pass` does not say which rows of the ledger its pass wrote. The reader
+        // refuses it as a record of this cycle that lacks a member, in the words below, and the refusal here
+        // names the member. It says nothing of who wrote the record: every record that lacks the member
+        // reads these words, whatever else it lacks.
         let lacking = format!("{name} holds other members than its kind's");
         let unpassed = || {
             let entry = state::read_bounded(&base.state, &name, limit)
@@ -1543,8 +1544,8 @@ impl Reused {
         };
         read.map_err(|why| match why == lacking && unpassed() {
             true => format!(
-                "{name} states no member `pass`, the ledger's rows around its pass: a reuse of an earlier \
-                 form of this record wrote it, and a record without the member gives no result"
+                "{name} states no member `pass`, the ledger's rows around its pass, and a record without \
+                 the member gives no result"
             ),
             false => why,
         })
