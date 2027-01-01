@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::parent_id;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -5552,7 +5553,12 @@ fn admission_child(dir: &Path) {
         &format!("{lifecycle} {entered} {reads}\n{why}"),
     );
     if role == "earlier" {
-        mark_of(&marks, &format!("exit.{name}"));
+        // The case can wait long ahead of its next start, so this process stays with no bound of its own. The case ends
+        // it, and so does the end of the case's process.
+        let (case, exit) = (parent_id(), marks.join(format!("exit.{name}")));
+        while !exit.exists() && parent_id() == case {
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
@@ -5638,6 +5644,9 @@ fn a_retry_start_does_not_enter_the_binder_beside_an_earlier_start_s_reader_that
         .expect("the earlier start's report");
 
     let (lifecycle, entered, reads, why) = start("retry", "state", "retry");
+    let stat = std::fs::read_to_string(format!("/proc/{}/stat", earlier.id())).unwrap();
+    let ended = stat.rsplit(')').next().unwrap().starts_with(" Z");
+    assert!(!ended, "the earlier start ended beside the retry: {stat}");
     assert!(lifecycle, "the earlier start gave the lifecycle lock up");
     assert_eq!(
         (entered, reads),
