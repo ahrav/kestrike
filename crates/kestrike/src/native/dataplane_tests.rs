@@ -697,15 +697,20 @@ pub(super) fn host() -> (Host, std::path::PathBuf) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
-    let host = Host {
-        root: root.clone(),
+    let host = host_at(&root);
+    mounted(&host, TABLE);
+    (host, root)
+}
+
+/// The scratch host whose files stand under `root`, as [`host`] wrote them there.
+pub(super) fn host_at(root: &std::path::Path) -> Host {
+    Host {
+        root: root.to_owned(),
         sys: root.join("sys"),
         proc: root.join("proc"),
         dev: root.join("dev"),
         ..Host::system()
-    };
-    mounted(&host, TABLE);
-    (host, root)
+    }
 }
 
 /// The mount table of a scratch host: a root, a `proc` and a whole `sysfs`, under which the bind module's readings take the host's files as the kernel's own.

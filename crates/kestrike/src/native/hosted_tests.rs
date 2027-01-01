@@ -4601,6 +4601,21 @@ impl Client {
     }
 
     /// [`key_file`] writes `root/principal.key`.
+    /// The client whose two directories stand under `root` as a start of another process left them, with its words for `step`: nothing is made, written or planted there.
+    fn over(root: PathBuf, step: &str) -> Self {
+        let live = Live::enter();
+        let (state, bound) = (root.join("state"), root.join("bound"));
+        let (kind, start) = Self::start_in(&root, step, &state, &bound.join("mappings"));
+        Self {
+            root,
+            state,
+            bound,
+            kind,
+            start,
+            _live: live,
+        }
+    }
+
     fn start_in(root: &Path, step: &str, state: &Path, mappings: &Path) -> (Kind, Start) {
         let key_file = root.join("principal.key");
         let changed = [

@@ -12,7 +12,7 @@ use super::super::bringup::{ReleaseStage, Stage};
 use super::super::bringup_tests::{
     Hooks, Plant, Process, hosted_native, hosted_started, process_latch, run_in_scratch,
 };
-use super::super::dataplane_tests::{BOOT, COVERS, MOUNTS, OTHER_BOOT, host, mappings};
+use super::super::dataplane_tests::{BOOT, COVERS, MOUNTS, OTHER_BOOT, host, host_at, mappings};
 use super::super::hosted::runtime::HELD_IN_REACH;
 use super::super::hosted::{Given, HEARD, HELD_CONTAINED, Kind, Start, Streams};
 use super::{
@@ -42,6 +42,9 @@ const LIFTED: &str = "native::hosted_tests::boot_mark::a_start_whose_stop_is_pro
 const HELD: &str = "native::hosted_tests::boot_mark::a_start_whose_release_holds_at_its_receive_pool_keeps_its_mark";
 const CONTAINED: &str = "native::hosted_tests::boot_mark::a_start_contained_at_its_port_s_refused_stop_parks_with_its_mark_and_no_end_record";
 const PARKED: &str = "native::hosted_tests::boot_mark::a_start_that_parks_with_its_function_in_reach_keeps_its_mark_behind_a_release_that_ran_to_its_end";
+const SECOND_START: &str = "native::hosted_tests::boot_mark::a_start_behind_the_end_of_a_contained_start_s_process_is_held_off_by_the_mark_of_its_mappings_and_its_boot_alone";
+/// The variable under which a child of the case [`SECOND_START`] is the process of the contained start.
+const CONTAINED_PROCESS: &str = "KESTRIKE_CONTAINED_START";
 const PARKED_HELD: &str = "native::hosted_tests::boot_mark::a_start_that_parks_with_its_function_in_reach_behind_a_held_unmap_shows_no_arena_given_back";
 #[cfg(all(debug_assertions, not(loom)))]
 const REFUSED: &str = "native::hosted_tests::boot_mark::a_failed_start_over_a_live_function_parks_both_its_threads_with_every_allocation_refused";
@@ -83,6 +86,15 @@ impl Site {
         inventory.expect("the case writes its own inventory");
         let (host, root) = host();
         Self { client, host, root }
+    }
+
+    /// The site a start of another process left: its client's two directories under `client`, with what stands in them, on the scratch host whose files stand under `host`. Nothing is made or written there.
+    fn over(client: PathBuf, host: PathBuf) -> Self {
+        Self {
+            client: Client::over(client, "start-fail"),
+            host: host_at(&host),
+            root: host,
+        }
     }
 
     /// The mark's entry in the mappings' directory.
@@ -492,8 +504,8 @@ enum Thread {
 /// What one thread of a start showed where it parked: the park's notice, and the mark there.
 type Park = (String, Option<Vec<u8>>);
 
-/// One `start-fail` on a site of its own, whose environment's initialization fails over a function whose clear is not shown, with `fault` as what the script plants. Each thread's park is told by a witness that names its thread. Returns the polling thread's park and the starter's, and the arenas the start's release had given back where the function answered the start's asking, by the stages' count of the releases whose unmap was taken. Asserts that the state directory holds no `end` record behind both parks.
-fn parked_in_reach(fault: Option<Plant>) -> ([Park; 2], usize) {
+/// One `start-fail` on a site of its own, whose environment's initialization fails over a function whose clear is not shown, with `fault` as what the script plants. Each thread's park is told by a witness that names its thread. Returns the site, which the parked threads keep to the end of their process; the polling thread's park and the starter's; and the arenas the start's release had given back where the function answered the start's asking, by the stages' count of the releases whose unmap was taken. Asserts that the state directory holds no `end` record behind both parks.
+fn parked_in_reach(fault: Option<Plant>) -> (Arc<Site>, [Park; 2], usize) {
     use crate::storage::device::connect::HELD as PARK;
     let site = Arc::new(Site::new());
     let (told, parked) = mpsc::channel();
@@ -541,7 +553,7 @@ fn parked_in_reach(fault: Option<Plant>) -> ([Park; 2], usize) {
     );
     assert!(!start.is_finished(), "the start ended behind its park");
     std::mem::forget(start);
-    (parks, given_back)
+    (site, parks, given_back)
 }
 
 /// The polling thread's park and the starter's of a start that is contained with its function in reach, each with the mark as the fixtures' boot lays it.
@@ -563,7 +575,7 @@ fn parked_with_the_mark() -> [Park; 2] {
 fn a_start_that_parks_with_its_function_in_reach_keeps_its_mark_behind_a_release_that_ran_to_its_end()
  {
     run_in_scratch(PARKED, DEADLINE, || {
-        let (parks, given_back) = parked_in_reach(None);
+        let (_, parks, given_back) = parked_in_reach(None);
         assert_eq!(
             parks,
             parked_with_the_mark(),
@@ -586,13 +598,122 @@ fn a_start_that_parks_with_its_function_in_reach_keeps_its_mark_behind_a_release
 #[test]
 fn a_start_that_parks_with_its_function_in_reach_behind_a_held_unmap_shows_no_arena_given_back() {
     run_in_scratch(PARKED_HELD, DEADLINE, || {
-        let (parks, given_back) = parked_in_reach(Some(Plant::Unmappable));
+        let (_, parks, given_back) = parked_in_reach(Some(Plant::Unmappable));
         assert_eq!(
             parks,
             parked_with_the_mark(),
             "it parks as a start does whose release ran to its end"
         );
         assert_eq!(given_back, 0, "a held unmap gives no arena back");
+    });
+}
+
+/// The process of a contained start, for the case of a start behind its end: a `start-fail` whose environment's initialization fails over a function whose clear is not shown is contained and parks both its threads. The process then reports the two roots of its site and stays until its parent ends it by a signal, as a service manager's stop timeout ends a parked client.
+fn contained_until_ended() {
+    let (site, parks, _) = parked_in_reach(None);
+    assert_eq!(parks, parked_with_the_mark(), "the start is contained");
+    crate::exact_child::report(&format!("client {}", site.client.root.display()));
+    crate::exact_child::report(&format!("host {}", site.root.display()));
+    loop {
+        std::thread::park();
+    }
+}
+
+/// The site a contained start left behind the end of its process. A child of the case runs [`contained_until_ended`] and is ended by `SIGKILL` once it has reported its site. Asserts what such a start leaves: the mark of the boot in its mappings' directory, and a state directory that holds no record.
+fn left_by_a_contained_start() -> Site {
+    use crate::exact_child::{ExactChild, Outcome};
+    let role = [(CONTAINED_PROCESS, std::ffi::OsStr::new("1"))];
+    let child = ExactChild::spawn(SECOND_START, &role);
+    let mut child = child.expect("the contained start's process starts");
+    let until = std::time::Instant::now() + DEADLINE;
+    let mut roots = [None, None];
+    while roots.iter().any(Option::is_none) {
+        let report = child.next_report(until);
+        let report = report.expect("the contained start reports its site");
+        for (root, word) in roots.iter_mut().zip(["client ", "host "]) {
+            if let Some(path) = report.strip_prefix(word) {
+                *root = Some(PathBuf::from(path));
+            }
+        }
+    }
+    let ended = child.kill();
+    let killed = matches!(ended, Outcome::Crashed { signal, .. } if signal == libc::SIGKILL);
+    assert!(killed, "the process is ended by a signal: {ended:?}");
+    let [Some(client), Some(host)] = roots else {
+        unreachable!("both roots were reported");
+    };
+    let site = Site::over(client, host);
+    assert_eq!(
+        held_at(&site.entry()),
+        laid(),
+        "premise: the mark stands behind the process's end"
+    );
+    let records = kept_files(&site.client.state);
+    assert_eq!(records, [], "premise: the state directory holds no record");
+    site
+}
+
+/// Behind the end of a contained start's process, the mark of the boot alone holds a later start off, and only over the same mappings' directory in the same boot. A start that did not come up and whose function is not shown stopped is contained and publishes no `end` record, so once its process is gone, by a signal or by its unit's timeouts, nothing in its state directory refuses a start. Each row runs such a start in a process of its own, which is ended by `SIGKILL` behind both parks, and then a second `start-fail` through the program's own admission:
+///
+/// - over the same mappings' directory in the same boot, the second start is refused by the mark, ahead of its records, its counts and its stages;
+/// - over the same state directory and another mappings' directory in the same boot, it is admitted: it calls its stages and ends at 0, with the first start's mark standing in the first directory throughout;
+/// - over the same two directories on a host that shows another boot's ID, it is admitted: it removes the first start's mark as stale, lays and lifts its own, and ends at 0.
+///
+/// THE TWO ADMISSIONS ARE A KNOWN LOSS. The first start's network function was not shown stopped, and no stop of it was proven since. In the same boot it can still write the memory it was given, and the second admitted start takes memory on that host. A later boot that a platform reset began finds the device reset, and loses only the record's word of the run and the stage; a later boot that a kexec began resets no device, and the mark reads stale there all the same. An `end` record that names the held stop would refuse both rows, whichever boot wrote it. That bar is owed: a writer of the record that asks the allocator for nothing publishes it where the start is contained, and turns these two rows to refusals. Until it lands, the operator's rule of the bind runbook stands alone in the bar's place: nothing is started on a host whose client parked, whatever the program admits.
+///
+/// The case rejects an admission that ignores the mark, whose first row is admitted. Its second and third rows pin the loss as it is: a change that turns either without the record's bar, as a mark read across mappings' directories or across boots would, changes what the mark promises and is to be ruled first.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_behind_the_end_of_a_contained_start_s_process_is_held_off_by_the_mark_of_its_mappings_and_its_boot_alone()
+ {
+    if std::env::var_os(CONTAINED_PROCESS).is_some() {
+        return run_in_scratch(SECOND_START, DEADLINE, contained_until_ended);
+    }
+    run_in_scratch(SECOND_START, 4 * DEADLINE, || {
+        let site = left_by_a_contained_start();
+        let ran = started(&site, &site.client.start, None, Vec::new());
+        refused(&site, &site.client.start, &ran, &[], BOOT, CURRENT_LINE);
+        drop(site);
+
+        let site = left_by_a_contained_start();
+        let other = site.client.root.join("other");
+        let mut private = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+        private.create(&other).expect("the case's own directory");
+        let inventory = mappings(false).write(&other.join("mappings"));
+        inventory.expect("the case writes its own inventory");
+        let words = Start {
+            mappings: other.join("mappings"),
+            ..site.client.start.clone()
+        };
+        let ran = started(&site, &words, None, Vec::new());
+        let row = "the same state directory over another mappings' directory";
+        assert_eq!(ran.status, 0, "{row}: {:?} {:?}", ran.heard, ran.said);
+        assert!(ran.stages.0 > 0, "{row}: the start called its stages");
+        let stood = [(); 6].map(|()| laid());
+        assert_eq!(
+            ran.marks, stood,
+            "{row}: the first start's mark at each count"
+        );
+        assert_eq!(
+            held_at(&other.join(MARK)),
+            None,
+            "{row}: its own mark is lifted"
+        );
+        drop(site);
+
+        let site = left_by_a_contained_start();
+        site.boots(Some(OTHER_BOOT));
+        let ran = started(&site, &site.client.start, None, Vec::new());
+        let row = "the same directories behind another boot's ID";
+        assert_eq!(ran.status, 0, "{row}: {:?} {:?}", ran.heard, ran.said);
+        assert!(ran.stages.0 > 0, "{row}: the start called its stages");
+        // The first count stands ahead of the start's own lay and finds no mark: the first start's was removed as stale. The scripted stages lay by their own scratch host, which shows the fixtures' boot, so the mark this start lays and lifts reads as the fixtures' boot lays it.
+        assert_eq!(ran.marks, lifted(), "{row}: the mark at each count");
+        assert_eq!(held_at(&site.entry()), None, "{row}: no mark behind it");
     });
 }
 
@@ -789,7 +910,11 @@ fn a_case_whose_start_parks_leaves_no_directory_in_its_parent_s_scratch_base() {
             names.collect::<Vec<_>>()
         };
         assert_eq!(stands(), [""; 0], "premise: the base holds nothing else");
-        let cases: [(&str, fn()); 5] = [
+        let cases: [(&str, fn()); 6] = [
+            (
+                SECOND_START,
+                a_start_behind_the_end_of_a_contained_start_s_process_is_held_off_by_the_mark_of_its_mappings_and_its_boot_alone,
+            ),
             (
                 PARKED,
                 a_start_that_parks_with_its_function_in_reach_keeps_its_mark_behind_a_release_that_ran_to_its_end,
