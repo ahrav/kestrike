@@ -5,26 +5,33 @@
 //! histories are lines of the [notation](super::retention_notation).
 
 use super::checker::check;
-use super::golden::{J, K};
-use super::ids::OpId;
+use super::golden::{A, BODY, HIT, J, K, RECOVERED};
+use super::ids::{CutId, OpId, Tenure};
 use super::obligation::Obligation;
 use super::preservation::{NEVER_SERVED, preserved};
 use super::retention_definition::{LIVE_ONLY, LOST, definition};
 use super::retention_notation::{Act, Step, rows, steps, stored};
+use super::script::Script;
 use super::verdict::{Inconclusive, Verdict};
 
-/// The word of `check` on `steps`, or `None` where it passes. The history is judged
-/// as recorded and with its rows backward, and both give one verdict.
-fn word(steps: &[Step]) -> Result<Option<&'static str>, Inconclusive> {
+/// The rule and the row by which `check` fails `steps`, or `None` where it passes.
+/// The history is judged as recorded and with its rows backward, and both give one
+/// verdict.
+fn failure(steps: &[Step]) -> Result<Option<(&'static str, OpId)>, Inconclusive> {
     let rows = rows(steps).expect("a script");
     let judged = [check(&stored(&rows)), check(&stored(rows.iter().rev()))];
     let said = judged.map(|verdict| match verdict {
         Verdict::Pass(_) => Ok(None),
-        Verdict::Violation(violation) => Ok(Some((violation.op, violation.rule.text()))),
+        Verdict::Violation(violation) => Ok(Some((violation.rule.text(), violation.op))),
         Verdict::Inconclusive(reason) => Err(reason),
     });
     assert_eq!(said[0], said[1]);
-    said[0].map(|said| said.map(|(_, text)| text))
+    said[0]
+}
+
+/// The rule alone.
+fn word(steps: &[Step]) -> Result<Option<&'static str>, Inconclusive> {
+    failure(steps).map(|said| said.map(|(text, _)| text))
 }
 
 /// The number of the step, from one, that records `op`.
@@ -52,6 +59,16 @@ fn each_control_and_legal_neighbour_reads_as_the_definition_has_it() {
         // A retry of the key's other label supersedes where no row shows it refused.
         ("B1? A2w? A3? 0<A B4? T<0", None),
         ("A1? 0<A m@5 (1B3?~@6 T<0 )1", None),
+        ("B1? A2? 0<A B3? T<0", None),
+        // Either landing may have been taken out where no hit shows which one stood.
+        ("A1? A2? 0<A x1? x2? T<0", None),
+        // No end shows that the invalidation took hold ahead of the one publication.
+        ("B1<50 fA x1-2? pA2w? 0<A T<0", None),
+        // The tenure leaves both live-only entries out.
+        ("A1w? B2w? 0<A 0<B T<0 A3?<50 B4?<50 x3-4?", None),
+        // Each label's plain retry makes its entry owed, and the first capture is named.
+        ("A1w? B3w? B4? A2? 0<A 0<B T<0", Some(LOST)),
+        ("A1w? B3w? B4? A2? 0<B 0<A T<0", Some(LOST)),
         // No sample puts the invalidation ahead of the hit that is open across it.
         ("A1w? A2? 0<A (1hA@6 x2? )1 T<0", None),
         ("A1w? A2? 0<A (1hA@6 x2? m@7 )1 T<0", None),
@@ -64,8 +81,31 @@ fn each_control_and_legal_neighbour_reads_as_the_definition_has_it() {
         let steps = steps(history);
         let rows = rows(&steps).expect(history);
         let defined = [K, J].into_iter().find_map(|key| definition(&rows, key));
-        assert_eq!(defined.map(|fault| fault.text), due, "{history}");
-        assert_eq!(word(&steps), Ok(due), "{history}");
+        let defined = defined.map(|fault| (fault.text, fault.op));
+        assert_eq!(defined.map(|fault| fault.0), due, "{history}");
+        assert_eq!(failure(&steps), Ok(defined), "{history}");
+    }
+}
+
+/// A tenure that no cut started recovered nothing, so its hit restores no live-only
+/// entry. The control starts it from the cut.
+#[test]
+fn a_hit_in_a_tenure_that_no_cut_started_restores_no_live_only_entry() {
+    for cut in [None, Some(CutId(0))] {
+        let mut s = Script::new();
+        s.untrusted_next(K);
+        s.publish(K, A, BODY);
+        if let Some(cut) = cut {
+            s.captured(RECOVERED, (K, A), cut, (0, 1));
+        }
+        s.activate(RECOVERED, Some(Tenure { g: 1, a: 0 }), cut);
+        s.lookup(K, HIT, Some(A));
+        let said = match check(&s.finish()) {
+            Verdict::Pass(_) => None,
+            Verdict::Violation(violation) => Some(violation.rule.text()),
+            verdict => panic!("{verdict:?}"),
+        };
+        assert_eq!(said, cut.map(|_| LIVE_ONLY));
     }
 }
 
@@ -174,7 +214,9 @@ fn misses_that_overlap_leave_each_word_exact_within_the_bound() {
 }
 
 /// Invalidations of unknown outcome that overlap multiply the states of a key, so
-/// enough of them stop the search.
+/// enough of them stop a search that reads every order. The account reads every
+/// order of a key with such an outcome, and the check stops at one that breaks no
+/// rule.
 #[test]
 fn a_search_that_stops_gives_its_reason_and_hides_no_failure_of_the_other_key() {
     let covered = |misses: &str, rest: &str| {
@@ -186,12 +228,33 @@ fn a_search_that_stops_gives_its_reason_and_hides_no_failure_of_the_other_key() 
             covers.join(" "),
             shut.join(" ")
         );
-        word(&steps(&history))
+        steps(&history)
     };
     let limit = super::bounds::SEARCH_BOUND;
-    let stopped = Err(Inconclusive::SearchBound { limit });
-    assert_eq!(covered("x1-2", "rC"), stopped);
-    assert_eq!(covered("x1-2", ""), Ok(Some(LOST)));
+    let stopped = Inconclusive::SearchBound { limit };
+    assert_eq!(word(&covered("x1-2", "rC")), Err(stopped));
+    assert_eq!(word(&covered("x1-2", "")), Ok(Some(LOST)));
+    let restored = covered("", "rA rC");
+    assert_eq!(word(&restored), Ok(None));
+    let account = preserved(&stored(&rows(&restored).expect("a script")));
+    assert_eq!(account, Err(Verdict::Inconclusive(stopped)));
+}
+
+/// A tenure that starts from a cut that no row recorded fails at its activation, and
+/// of two failures the one whose row stands first is named.
+#[test]
+fn a_failed_start_and_a_failed_set_are_named_by_the_first_row() {
+    let unrecorded = "host loss activated a cut no capture recorded";
+    for (history, rule, step) in [
+        ("A1w? 0<A T<3 T<0 rA", unrecorded, 3),
+        ("A1w? 0<A T<0 rA T<3", LIVE_ONLY, 4),
+        ("A1 0<A T<3 T<0", unrecorded, 3),
+        ("A1 0<A T<0 T<3", LOST, 2),
+    ] {
+        let steps = steps(history);
+        let said = failure(&steps).map(|said| said.map(|(text, op)| (text, step_of(&steps, op))));
+        assert_eq!(said, Ok(Some((rule, step))), "{history}");
+    }
 }
 
 /// A failure of a retained set is one of the restart obligation, also where the

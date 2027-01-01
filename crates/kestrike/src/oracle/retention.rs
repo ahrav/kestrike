@@ -567,11 +567,14 @@ pub(super) fn dropped_count(rows: &[&Row], log: &ActivationLog, activation: &Act
     entries.len() as u32
 }
 
+/// What one key's orders keep, or its failure, or the reason of a search that stopped.
+type Judged = Result<Result<Kept, Failure>, Inconclusive>;
+
 /// What the orders of each key say that a rule of a retained set reaches.
 pub(super) struct Joined {
     /// Each activation whose own tenure dropped its cut, with the drop's ordinal.
     drops: Vec<(Activation, Ordinal)>,
-    keys: Vec<(KeyId, Result<Result<Kept, Failure>, Inconclusive>)>,
+    keys: Vec<(KeyId, Judged)>,
 }
 
 impl Joined {
