@@ -2091,7 +2091,8 @@ fn other_bytes_than_the_last_fill_s_fail_a_cycle_of_each_word() {
 /// Rejects a step that writes a second damage beside one that no record shows, one that writes behind a control of the
 /// same cycle, whose record then bars each verdict, one that lists what its damage takes by
 /// another pattern than the cycle's fill sent, one ahead of the fill's end, behind which a later start would serve
-/// fills of its own as the recovery's, and one that writes the cycle's device and names another volume in its record.
+/// fills of its own as the recovery's, one that writes the cycle's device and names another volume in its record, one that
+/// sizes its rig by a second read of the workload, and one that states its damage without the read behind its write.
 #[test]
 fn the_step_refuses_a_cycle_in_use_or_with_no_open_and_a_failed_step_leaves_no_record() {
     let arena = Left::Suffix.arena();
@@ -2270,6 +2271,30 @@ fn the_step_refuses_a_cycle_in_use_or_with_no_open_and_a_failed_step_leaves_no_r
     };
     let failing = cell.freed(|cell| cell.stepped(word, idle(), device));
     ended(failing, 1, "a device step that failed");
+    let media = std::rc::Rc::clone(&cell.rig.media);
+    let beside = |stepping: &Stepping<'_>, rig: &mut Sim<'_>| {
+        // Another byte of the journal changes with the step's write, as a write that lands in two places leaves it.
+        let attempt = |target: Target, range: [u64; 2]| {
+            (stepping.attempt)(target, range)?;
+            media.borrow_mut()[range[1] as usize + 200] ^= 1;
+            Ok(())
+        };
+        let (stored, pattern) = (&stepping.stored, stepping.pattern);
+        damage::struck(rig, stored, pattern, stepping.word, &attempt)
+    };
+    let unshown = cell.freed(|cell| cell.stepped(word, idle(), beside));
+    assert!(
+        attempt.exists(),
+        "the attempt stays behind a write that shows another image"
+    );
+    ended(
+        unshown,
+        1,
+        "a read behind the write that shows another block changed too",
+    );
+    std::fs::remove_file(&attempt).unwrap();
+    relaunched(&cell.cycle);
+    cell.rig.media.borrow_mut().copy_from_slice(&pristine);
     let noted = RefCell::new(None);
     let kept = |stepping: &Stepping<'_>, rig: &mut Sim<'_>| {
         let found = over_the_rig(stepping, rig);
