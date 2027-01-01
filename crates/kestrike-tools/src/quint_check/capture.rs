@@ -12,7 +12,7 @@ use crate::json::Integer;
 #[path = "capture_tests.rs"]
 mod tests;
 
-const FAMILY_NAME: &str = "capture";
+pub(super) const FAMILY_NAME: &str = "capture";
 const MODEL: &str = "capture.qnt";
 const BOUND: &str = "10";
 const FIXTURES: &str = "crates/kestrike/src/storage/capture_replay_fixtures";

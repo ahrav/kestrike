@@ -87,7 +87,7 @@ fn the_control_changes_one_line_of_the_staged_model_and_declares_the_first_trace
 }
 
 /// A replay that declares a violation is a control in one form alone. Each departure from that form, and a control that
-/// names a trace the family does not commit, gets no input text and no count of steps.
+/// names a trace the family does not commit, gets no input text, no count of steps and no command.
 #[test]
 fn a_control_of_another_form_or_of_an_undeclared_trace_is_refused() {
     let clean = changed().fields().clone();
@@ -97,6 +97,8 @@ fn a_control_of_another_form_or_of_an_undeclared_trace_is_refused() {
         let case = Case::try_from(fields).unwrap();
         let refusal = DISPATCH.inputs(&case, &checkout_quint()).unwrap_err();
         assert_eq!(DISPATCH.replay_steps(&case), Err(refusal.clone()));
+        let command = DISPATCH.command(&case, "/opt/q".as_ref(), Path::new("/run/x"), None, None);
+        assert_eq!(command, Err(refusal.clone()));
         refusal.to_string()
     };
     let altered = "capture-replay-mutant-side-list-emptied: a replay of committed traces applies no mutation, recipe or extra text";
@@ -121,6 +123,37 @@ fn a_control_of_another_form_or_of_an_undeclared_trace_is_refused() {
         refused(named),
         "capture-replay-mutant-side-list-emptied: a regeneration's control names the trace cxT1, which its replay does not declare"
     );
+}
+
+/// The control's form on a replay of the joins, whose family stages its models as they stand, is refused ahead of a
+/// run: a run of it would copy a model that no one staged.
+#[test]
+fn a_control_of_a_family_that_stages_no_changed_model_is_refused() {
+    let source = checkout_quint();
+    let name = "join-replay-capture-suffix";
+    let loaded = DISPATCH.load_chosen(&source, &[name]).unwrap();
+    let replay = loaded
+        .cases()
+        .iter()
+        .find(|case| case.fields().name == name);
+    let declared = DISPATCH.replay_traces(replay.unwrap()).unwrap().unwrap();
+    let trace = declared.traces()[0].name();
+    let control = CaseFields {
+        expected: Expected::Violation,
+        invariant: Some(format!(
+            "{trace}: the committed trace differs from the model's"
+        )),
+        mutations: changed().fields().mutations.clone(),
+        ..replay.unwrap().fields().clone()
+    };
+    let control = Case::try_from(control).unwrap();
+    let refusal = Refusal(format!(
+        "{name}: a replay of committed traces applies no mutation, recipe or extra text"
+    ));
+    assert_eq!(DISPATCH.inputs(&control, &source), Err(refusal.clone()));
+    assert_eq!(DISPATCH.replay_steps(&control), Err(refusal.clone()));
+    let command = DISPATCH.command(&control, "/opt/q".as_ref(), Path::new("/run/x"), None, None);
+    assert_eq!(command, Err(refusal));
 }
 
 const DECLARED: &str = "overflow: the committed trace differs from the model's";

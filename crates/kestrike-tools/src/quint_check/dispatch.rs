@@ -13,7 +13,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 
 use super::case::property_repr;
-use super::traces::{LIMIT, Traces, unaltered, verify_fixtures};
+use super::traces::{LIMIT, Traces, verify_fixtures};
 use super::{Case, Command, Refusal, Settings, forms, join, suffix};
 use crate::json::{Object, Value};
 use crate::text::newlines;
@@ -334,9 +334,8 @@ impl Dispatch {
     /// # Errors
     ///
     /// `command` propagates the refusals of `family_checks` and of the family's `argv`, and refuses a `tlc` argv that
-    /// drops the case's step or recipe. `command` refuses a replay that binds committed traces when the replay carries
-    /// a setting, a mutation, a recipe or extra text, declares a violation, a depth or a lasso, or names an invariant,
-    /// a temporal property or a step, unless the replay is the control of a regeneration.
+    /// drops the case's step or recipe. For a replay that binds committed traces, `command` propagates the refusals of
+    /// [`Dispatch::replay_traces`], as [`Dispatch::inputs`] and [`Dispatch::replay_steps`] do.
     pub fn command(
         &self,
         case: &Case,
@@ -349,7 +348,7 @@ impl Dispatch {
         if case.fields().command == Command::Replay
             && matches!(self.binding(family, case), Traces::Bound(_))
         {
-            unaltered(case)?;
+            self.replay_traces(case)?;
         }
         let argv = (family.argv)(case, quint, directory, port, model)?;
         checked_argv(case, argv)

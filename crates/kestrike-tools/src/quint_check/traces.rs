@@ -291,12 +291,14 @@ const DIFFERS: &str = ": the committed trace differs from the model's";
 
 /// The trace that `case` names where it is the control of a regeneration: a replay that declares one replacement in its
 /// model's text and, as the violated property, the words by which its test reports the first trace that differs from its
-/// committed file. `None` for every other case, one that carries or declares anything beside those among them.
+/// committed file. `None` for every other case, one that carries or declares anything beside those among them. Its family
+/// is `capture`, whose replay stages the model with the replacement made: the replay of another family may stage its
+/// model as it stands or under another name, as that of `join` does, and the runner then has no changed model to give.
 pub(super) fn differing(case: &Case) -> Option<&str> {
     let f = case.fields();
     let plain = CaseFields {
         command: Command::Replay,
-        family: f.family.clone(),
+        family: super::capture::FAMILY_NAME.into(),
         expected: Expected::Violation,
         invariant: f.invariant.clone(),
         mutations: f.mutations.clone(),
@@ -312,7 +314,7 @@ pub(super) fn differing(case: &Case) -> Option<&str> {
 /// of every trace, which shows none of the next three and checks no property or step. A setting is refused first, with
 /// the sentence of `Dispatch::inputs`. A control by [`differing`] passes: the runner gives its replacement to the Quint
 /// that the replay starts, and its verdict is the one failure it declares.
-pub(super) fn unaltered(replay: &Case) -> Result<(), Refusal> {
+fn unaltered(replay: &Case) -> Result<(), Refusal> {
     if differing(replay).is_some() {
         return Ok(());
     }
