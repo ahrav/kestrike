@@ -686,6 +686,16 @@ impl Ids {
                 io::Error::new(io::ErrorKind::InvalidData, what)
             })
     }
+
+    /// [`Ids::read`] again and again until it gives an id, within the budget of [`waited`].
+    fn awaited(&mut self) -> Option<libc::pid_t> {
+        let mut id = None;
+        waited(|| {
+            id = self.read().ok();
+            id.is_some()
+        });
+        id
+    }
 }
 
 /// Makes the pipe over which a stand-in that `command` starts hands its case one process id. The
@@ -1009,11 +1019,7 @@ fn kills_through_the_handle() {
     let (_sleeper, mut leader) = (handing(&mut command), handing(&mut command));
     let (tell, told) = std::sync::mpsc::channel();
     let met = at_the_limit(move || {
-        let mut id = None;
-        waited(|| {
-            id = leader.read().ok();
-            id.is_some()
-        });
+        let id = leader.awaited();
         let _ = tell.send(id.filter(|id| waited(|| !push::group_alive(*id))));
     });
     let mut signalled = None;
@@ -1272,14 +1278,13 @@ fn ends_the_group_of_a_call_at_its_limit() {
     let mut ids = handing(&mut command);
     let (tell, told) = std::sync::mpsc::channel();
     let met = at_the_limit(move || {
-        waited(|| ids.read().is_ok_and(|id| tell.send(id).is_ok()));
+        let _ = tell.send(ids.awaited());
     });
     let ended = catch_unwind(AssertUnwindSafe(|| limited(command, b"", Duration::ZERO)));
-    let sleeper = told.try_recv().expect("premise: the leader writes the id");
-    assert_eq!(
-        words(ended),
-        Some(format!("the call ran past {:?}", Duration::ZERO))
-    );
+    let sleeper = told.try_recv().ok().flatten();
+    let sleeper = sleeper.expect("premise: the leader writes the sleeper's id");
+    let past = format!("the call ran past {:?}", Duration::ZERO);
+    assert_eq!(words(ended), Some(past));
     ended_by_the_signal(u32::try_from(sleeper).expect("an id is positive"), "a call");
     assert_eq!(
         kills(&met, 0),
@@ -1298,12 +1303,9 @@ fn ends_the_group_of_a_call_at_its_limit() {
 /// second call the signal function sends nothing, and the helper's own kill of the leader is refused. A
 /// helper that drops that error waits for the leader's own end and panics with the limit's words alone.
 fn a_kill_that_is_not_sent_is_named() {
-    drop(answering(libc::SYS_pidfd_send_signal, |index| {
-        failure(if index == 0 {
-            libc::EINVAL
-        } else {
-            libc::EPERM
-        })
+    let answers = [libc::EINVAL, libc::EPERM];
+    drop(answering(libc::SYS_pidfd_send_signal, move |index| {
+        failure(answers[index.min(1)])
     }));
     let refused = |signal: fn(u32, &Pinned)| {
         let mut hang = Command::new(bash());
@@ -1314,22 +1316,12 @@ fn a_kill_that_is_not_sent_is_named() {
         let ended = catch_unwind(AssertUnwindSafe(|| {
             finish_within(hang, b"", Duration::ZERO, signal)
         }));
-        let mut id = None;
-        waited(|| {
-            id = ids.read().ok();
-            id.is_some()
-        });
-        let id = u32::try_from(id.expect("premise: the leader writes its id"));
-        let id = id.expect("an id is positive");
-        assert_eq!(
-            leader(id),
-            Leader::Running,
-            "premise: no signal reaches the leader {id}"
-        );
-        (
-            id,
-            words(ended).expect("a call with a refused signal panics"),
-        )
+        let id = ids.awaited().expect("premise: the leader writes its id");
+        let id = u32::try_from(id).expect("an id is positive");
+        let read = leader(id);
+        assert_eq!(read, Leader::Running, "premise: no signal reaches {id}");
+        let said = words(ended).expect("a call with a refused signal panics");
+        (id, said)
     };
     let (group, old) = refused(kill_group);
     for word in [
@@ -1339,15 +1331,11 @@ fn a_kill_that_is_not_sent_is_named() {
     ] {
         assert!(old.contains(word), "the panic names {word:?}: {old}");
     }
+    let past = format!("the call ran past {:?}", Duration::ZERO);
     let (group, own) = refused(|_, _| ());
     let error = io::Error::from_raw_os_error(libc::EPERM);
-    assert_eq!(
-        own,
-        format!(
-            "the call ran past {:?}; the leader {group} is not killed: {error}",
-            Duration::ZERO
-        )
-    );
+    let tail = format!("the leader {group} is not killed: {error}");
+    assert_eq!(own, format!("{past}; {tail}"));
 }
 
 /// Ends the process of `pin` by `SIGKILL` through the pin and takes its status. Nothing goes
