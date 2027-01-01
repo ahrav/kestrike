@@ -4421,19 +4421,34 @@ fn a_takeover_fences_the_coverage_pages_before_its_capability_and_a_fencing_refu
         "no compare-and-swap and no page write is sent"
     );
     a_page_cap_at_the_empty_page_passes_step_one();
-    // Certified suffixes with no checkpoint hold the retained set, so the takeover refuses before its CAS.
+    // Certified suffixes with no checkpoint hold the retained set, so the takeover refuses in step 1: before its
+    // CAS, and ahead of step 2's read of the local record. The source here refuses each read and counts it, so a
+    // takeover that read it ahead of the manifest's refusal would count one read and answer `Local`.
     let suffix_only = ShardRecord {
         checkpoint: None,
         cut: 0,
         ..shard_record()
     };
     let store = restart_tests::store(suffix_only, with_c());
+    let unwritten = restart_tests::writes(&store);
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
-    let refused = takeover_of(&store, c_host())
-        .run(&mut client(&store), &stored_c(), &mut card)
+    let (local, reads) = counting(Stored(Err(Local::Absent)));
+    let path = takeover_of(&store, c_host());
+    let refused = path
+        .run(&mut client(&store), &local, &mut card)
         .unwrap_err();
-    assert_eq!((refused.check, refused.recovery), (Check::SuffixOnly, None));
+    assert_eq!(
+        (refused.check.clone(), refused.recovery),
+        (Check::SuffixOnly, None)
+    );
+    assert!(matches!(path.next(&refused), Next::Stop));
+    assert_eq!(reads.get(), 0, "the suffix refuses ahead of step 2's read");
     assert!(card.log.is_empty(), "no device command: {:?}", card.log);
+    assert_eq!(
+        restart_tests::writes(&store),
+        unwritten,
+        "no compare-and-swap and no page write is sent"
+    );
     assert_eq!(shard_now(&store), suffix_only, "the record is unchanged");
 }
 
