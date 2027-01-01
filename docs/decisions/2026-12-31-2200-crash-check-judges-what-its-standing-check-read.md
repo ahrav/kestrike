@@ -22,54 +22,84 @@ second time, from the refills that its tap noted. Reason: two builders of one
 ledger agree only while both are right, and the copy was made inside the span
 that the check's clock covers.
 
-**The judged start is the one whose record gave the clock.** `Kept` also names
-the start that the standing check selected and the digest of that start's
-record, taken from the one read that gave the check its clock (`started` of
-`cell/exercise.rs`). Both members stand in a test build alone, as the gated
-tree does that reads them. `read_start` of `gated/crash.rs` names a judged
-start only where the record under that start's name has that digest at the
-judgment, behind no later start and behind one, and a record that does not
-read there names none. The crash exercise's check samples no digest ahead of
-the standing check any more. It still reads the last start there, for its look
-at a takeover's form and for the judgment behind a standing exit of 1.
-`sampled` of `gated/check.rs` stays the one function of both checks, and the
-reading exercise's check alone reads its digest. The entry of 2026-12-20 held
-the start "behind no later start only where the record under the last start's
-name has the digest that `checking` sampled ahead of the standing check", and
-its way (7) names that sample; the file of 18:00 UTC said that the crash
-exercise's check takes two absent digests as equal. Reason: the sample was of
-older bytes than the ones that were timed. It withheld a report that was owed
-where a start began, or a record was written again, between the sample and the
-standing check's selection, and it admitted a report under an ordinal whose
-record another launch wrote behind the selection. The witness is of the bytes
-that gave the clock, so the command prints a clock and publishes a report only
-under the start that those bytes name. What brings the question back: a
-confirmed sequence that the witness wrongly admits and that a sample ahead of
-the standing check rightly refuses.
+**The judged start is the one whose record gave the clock.** The standing
+check selects its start by one read of that start's record (`selected` of
+`cell/commands.rs`, through `started` of `cell/exercise.rs`) and takes its
+clock, the digest of the record and what it hands on from that one value; it
+reads the record's name no second time. `Kept` names the selected start and
+that digest. Both members stand in a test build alone, as the gated tree does
+that reads them. `read_start` of `gated/crash.rs` names a judged start only
+where the record under that start's name has that digest at the judgment,
+behind no later start and behind one, and a record that does not read there
+names none. The crash exercise's check holds no start to a digest that was
+sampled ahead of the standing check any more. It still calls `sampled` of
+`gated/check.rs` there, the one function of both checks, which hashes the last
+start's record: the crash exercise's check reads the start's number, for its
+look at a takeover's form and for the judgment behind a standing exit of 1, and
+drops the digest, which the reading exercise's check alone reads. The entry of
+2026-12-20 held the start "behind no later start only where the record under
+the last start's name has the digest that `checking` sampled ahead of the
+standing check", and its way (7) names that sample; the file of 18:00 UTC said
+that the crash exercise's check takes two absent digests as equal. Reason: the
+sample was of older bytes than the ones that were timed. It withheld a report
+that was owed where a start began, or a record was written again, between the
+sample and the standing check's selection, and it admitted a report under an
+ordinal whose record another launch wrote behind the selection. A second read
+of the record for the clock, behind the selection, admitted the same: the
+verdict of one launch's opening with the clock and the digest of another's.
+The witness is of the bytes that selected the start and gave the clock, so the
+command prints a clock and publishes a report only under the start that those
+bytes name. What brings the question back: a confirmed sequence that the
+witness wrongly admits and that a sample ahead of the standing check rightly
+refuses.
 
-**A miss that a check refilled stays on record.** Under the ledger's lock and
-ahead of its first refill's send, the standing check of the crash exercise's
-`check` writes `cell-missed.<ordinal>`: the session of the judged start's open
-and the keys whose first read missed and that it is about to refill. The
-record stays behind the command's publication. Each later `check` of that
-start reads it and judges its keys beside its own reads, as it judges a key
-that the start's reuse record names as missed: a recorded key whose fill a
-recovery owed fails the cycle with `check:missed-fill`, also where this check
-read a hit. The recorded keys stand outside `missed_noted`, the count that is
-held to the standing check's `missed_fills`. A record that stands and does not
-read is no result: the standing check ends with 1 ahead of a refill that it
-would record, and the judgment refuses the cycle, so the command publishes the
-standing report with a null `result`. The crash exercise's check alone asks
-for the record, through the seam that it hands `checked` (`Seam::noting`); the
-cell's own `check`, the reading exercise's check, the held check and the
-replace check write none. The reading exercise's check refuses a cycle that
-holds one, as it refuses the crash exercise's other records: the kind joins
-`CRASH_KINDS` of `gated/instants.rs`. The record is read under the text limit
-and one list of the exercise's keys, by the reader of a recorded instant, as
-the reuse record is. Reason: the standing check repairs what it judges. A
-second `check` of one start read the refilled key as a hit and replaced a
-failing report with a passing one, wherever the first ended. Limits: a check
-of the start by another command than the crash exercise's `check`, ahead of
-it, writes no record, so its refills are not held by this rule; and the row of
-an earlier check's refill stands in the ledger that a later check's rules
-read, under the judged start's session, as the row of a `reuse` does.
+**A miss that a check read and was about to refill stays on record.** Under
+the ledger's lock and ahead of its first refill's send, the standing check of
+the crash exercise's `check` writes `cell-missed.<ordinal>`: the digest of the
+judged start's record as the selection read it, the session of that start's
+open, and the keys whose first read missed and that it is about to refill,
+each with the count of the ledger's rows that the check read. The record
+states a miss and no send: a check that ended behind the record may have
+refilled none of its keys. It stays behind the command's publication. Each
+`check` of that start reads it, the one that wrote it among them, and judges
+its keys beside its own reads. Behind an interrupted start it judges them as it
+judges a key that the start's reuse record names as missed: a recorded key
+whose fill a recovery owed fails the cycle with `check:missed-fill`, also where
+this check read a hit. Behind no interrupted start, where the check hands the
+standing verdict on, it reads the record ahead of that and holds its keys to
+the rule on a reuse record's misses of such a tenure: the tenure owes its own
+fills and those of the clean tenures below it. Behind `late`, a recorded key
+that the start's `reuse` credits is charged as a refill that was lost only
+where its miss was read behind the pass, which the count of rows tells: a miss
+that a check read ahead of the pass is the one that the pass refilled. The
+recorded keys stand outside `missed_noted`, the count that is held to the
+standing check's `missed_fills`.
+
+A record that does not read or does not write, or that states the start record
+of another launch, has no refill sent and is no result, on two roads. Where
+the standing check meets it at its note, that check ends with 1 and hands no
+report, so the command publishes nothing and prints no line. Where the
+judgment meets it, at a check that has nothing to refill, the judgment refuses
+the cycle, and the command publishes the standing report with a null `result`.
+On both roads a failure that was read by then stands ahead of the refusal, and
+the report names the refusal under `refused`: at the note, a hit of the scan
+that fails rule 1 or rule 2, which needs no refill; at the judgment, those two
+standing failures and a proven miss.
+
+The crash exercise's check alone asks for the record, through the seam that it
+hands `checked` (`Seam::noting`); the cell's own `check`, the reading
+exercise's check, the held check and the replace check write none. The reading
+exercise's check refuses a cycle that holds one, as it refuses the crash
+exercise's other records: the kind joins `CRASH_KINDS` of `gated/instants.rs`.
+The record is read under the text limit and one list of the exercise's keys,
+by the reader of a recorded instant, as the reuse record is. Reason: the
+standing check repairs what it judges. A second `check` of one start read the
+refilled key as a hit and replaced a failing report with a passing one,
+wherever the first ended. Limits: a check of the start by another command than
+the crash exercise's `check`, ahead of it, writes no record, so its refills
+are not held by this rule; the row of an earlier check's refill stands in the
+ledger that a later check's rules read, under the judged start's session, as
+the row of a `reuse` does; and a check that is cut between the link of the
+record's staging name and its rename leaves a stage that holds bytes, which
+each later check of the start refuses and does not take over, as for every
+record that `state::publish` writes, so that cycle ends with no result.

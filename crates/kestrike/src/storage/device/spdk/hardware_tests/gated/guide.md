@@ -1803,7 +1803,7 @@ arm and with an instant's word or none, and lists seven kinds of records through
 crash exercise's commands and an owner that such a command asks leave; the ask stands alone where a start
 was cut ahead of its owner's answer, the reservation of a `reuse` where a signal cut the pass ahead of
 its record, the record of the missed keys where a crash exercise's `check`
-refilled a miss, and the claim of a second fill where that fill of a successor was cut ahead of its first
+was about to refill a miss, and the claim of a second fill where that fill of a successor was cut ahead of its first
 act. Where one stands, the case exits 2 ahead of the
 cell's check, so it opens no ledger, refills no key, publishes no report and prints no line, and its
 refusal names the
@@ -2121,7 +2121,9 @@ What a verdict of `check` rests on, beside the rules above:
 - **A miss in a tenure that no interruption stands ahead of.** A miss that the reuse record of the
   pattern's own tenure names, or of a tenure behind clean stops alone, fails the cycle with
   `check:missed-fill` and is counted under `missed_carried`, at that start's own `check` and at each later
-  one, whatever a later recovery serves. Behind an older interruption the misses of such a record are judged
+  one, whatever a later recovery serves. A miss that the record of such a start's own checks names,
+  `cell-missed.<ordinal>`, fails the cycle the same way at each `check` of that start, the one that read
+  the miss among them. Behind an older interruption the misses of such a record are judged
   by no rule.
 - **An answer below what its fill waited for.** A fill with no instant ends only once the owner's record
   counts each act that it sent as owed. Where an interrupted start of such a fill holds every act of the
@@ -2139,15 +2141,25 @@ verdict under `control` and with no instant.
 `storage::device::spdk::hardware_tests::gated::crash::check` judges a crash exercise's cycle: it runs the
 cell's check, judges the records of the cycle's interrupted starts and the reuse record, and writes
 `cell-check.<ordinal>` anew with more members under the same name and form. It publishes under the start
-that the cell's check selected, and only where the record of that start still holds the bytes that gave the
-cell's check its clock: a start record that another launch wrote meanwhile, or one that does not read at
+that the cell's check selected, and only where the record of that start still holds the bytes that selected
+it and gave the cell's check its clock, by one read of the record: a start record that another launch
+wrote meanwhile, or one that does not read at
 the judgment, ends the case with 1 and no report. The cell's check refills each first miss of a filled key
 behind a cold open that owes no warm one, so a second `check` of one start would read a refilled key as
 served. This case therefore has the cell's check write `cell-missed.<ordinal>` under the ledger's lock,
-ahead of its first refill, with the session of the start's open and the keys that it is about to refill,
-and it judges the keys of that record at every later `check` of the start beside that check's own reads: a
-recorded key whose fill a recovery owed fails the cycle with `check:missed-fill`. The record stays behind
-the report. A record that stands and does not read is no result: the case exits 1 with no `RESULT`. A
+ahead of its first refill, with the digest of the start's record, the session of the start's open and the
+keys that it is about to refill, each with the count of the ledger's rows that the check read. The record
+states a miss that a check read, whether or not a refill of it was sent, and the case judges its keys at
+every `check` of the start beside that check's own reads, behind an interrupted start and behind none: a
+recorded key whose fill a recovery owed, or that a tenure behind no interruption filled itself, fails the
+cycle with `check:missed-fill`. Behind `late`, a miss that was recorded ahead of the start's `reuse` is not
+held against the refill that the `reuse` then had acknowledged. The record stays behind
+the report. A record that does not read or write, or that another launch left, has no refill sent and is
+no result: the case exits 1 with no `RESULT`, with no report where the cell's check met the record ahead of
+a refill, and with a report of a null `result` where the judgment met it. A failure that the case had read
+by then stands ahead of that: a hit with other bytes or at an invalidated version, and at the judgment a
+proven miss as well, end the case with their failing `RESULT`, and the report names the record under
+`refused`. A
 `check` of the start by another case, ahead of this one, writes no such record. `gated::commands::check`
 refuses such a cycle: where its state directory holds `cell-armed.<ordinal>`, `cell-instant.<ordinal>`,
 `cell-reuse.<ordinal>`, `cell-ask.<ordinal>`, `cell-reuse-attempt.<ordinal>`, `cell-missed.<ordinal>` or
