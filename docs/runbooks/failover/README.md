@@ -1733,9 +1733,19 @@ file and records them. No runbook step writes the first line.
 ## Evidence
 
 Evidence goes to `{evidence_store}`. Record versions, digests, times and the
-names of the persons who acted. Never copy key material: for a key in the
-directory file, record its host and the SHA-256 of the key's 32 bytes, the
-value that `check` prints for it.
+names of the persons who acted. Beside the time of an act, which the next
+paragraph rules, three kinds of time stay apart. Beside each time, record the
+event it dates and the clock that wrote it. A client window is the span of
+client requests a criterion is judged on, on the client's clock, recorded with
+its two edges. A receipt is the time a collector or a relay took a record in,
+on that writer's clock. A notice is the time a named person read a result, on
+the operator's wall clock, with what was known then. The client window that
+first meets the criterion dates a recovery; a receipt and a notice date when
+the evidence arrived and when it was read. Where no record holds a notice, the
+record says that the notice is unknown. Times of two clocks are compared only
+with the bound on their difference stated beside the result. Never copy key
+material: for a key in the directory file, record its host and the SHA-256 of
+the key's 32 bytes, the value that `check` prints for it.
 
 Open an acting step's entry ahead of its act, with the object, its ids and the time,
 and write what followed behind it: each wait that a step counts from its act counts
