@@ -1256,7 +1256,7 @@ fn of_two_overlapping_starts_one_gives_the_runtime_and_the_other_reads_started()
 
 /// Record `b-start-needs-no-owner-and-runs-once`: a stage that refuses returns its typed error with the stage's name behind a release that ran to its end, for each stage of the bring-up and for the runtime's own driver stage, which stands behind the burst's. A linked start that ends so behind its environment's probe with no stop of a port proven has cleared its network function's bus mastering, once, where it returns.
 ///
-/// The case rejects a clear that the client program's own steps make, which a linked start does not run.
+/// The case rejects a clear that the client program's own steps make, which a linked start does not run, and times of a refusal at the driver's stage that hold the count of the bring-up's stages and name one of them twice or out of its place.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1354,6 +1354,13 @@ fn a_failed_stage_returns_its_error_with_every_release_run() {
             times.len(),
             bringup_tests::UP.len(),
             "every stage of the bring-up ran"
+        );
+        // The loop above holds each refusal's times to a prefix that ends ahead of the burst's stage, so this refusal's times alone name that stage.
+        let completed: Vec<_> = times.iter().map(|(stage, _)| *stage).collect();
+        assert_eq!(
+            completed,
+            bringup_tests::UP,
+            "each stage of the bring-up once, in the start's order"
         );
         assert_eq!(release.expect("the release ran to its end").stages, RELEASE);
         let steps = scene.steps();
