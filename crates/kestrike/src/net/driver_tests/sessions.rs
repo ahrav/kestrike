@@ -4174,20 +4174,7 @@ fn a_wait_that_ends_behind_a_parked_answer_arms_nothing_and_an_unanswered_get_op
     a_parked_answer_then_an_unanswered_get();
 }
 
-/// The count names no round that sent a frame and no turn that receives it.
-fn first_fragments_in_flight(scene: &Scene<'_, '_>) -> usize {
-    let mut starts = 0;
-    scene.net.borrow_mut().retain(0, |bytes| {
-        let header = Message::decode(0, 0, 0, bytes).header;
-        starts += usize::from(
-            header.is_some_and(|header| header.kind == Kind::Data && header.index == 0),
-        );
-        true
-    });
-    starts
-}
-
-/// The request field of each get whose DATA frame of index 0 stands on the link toward the driver, in ascending order and each once. It reads the frames on the link and no grant: that the next poll then restarts the get's retry clock is what a case reads from the get's ending, one round behind a ladder.
+/// The request field of each get whose DATA frame of index 0 stands on the link toward the driver, in ascending order and each once. The list names no round that sent a frame and no turn that receives it. It reads the frames on the link and no grant: that the next poll then restarts the get's retry clock is what a case reads from the get's ending, one round behind a ladder.
 fn requests_of_first_fragments(scene: &Scene<'_, '_>) -> Vec<u64> {
     let mut standing = Vec::new();
     sent_by_the_owner(scene, &mut standing);
@@ -4300,14 +4287,9 @@ fn a_get_behind_two_the_owner_left_in_flight(request_slots: Option<u32>) -> Dark
             let ack_retries = scene.driver.counters().fetch.ack_retries;
             let in_flight = [(); 2].map(|()| scene.submit(key(1), Request::Get, &[], 3 * ladder));
             rounds_until(&mut scene, 20, |scene| {
-                first_fragments_in_flight(scene) == 2
+                requests_of_first_fragments(scene).len() == 2
             });
             let started = requests_of_first_fragments(&scene);
-            assert_eq!(
-                started.len(),
-                2,
-                "premise: the two first fragments on the link toward the driver are those of two requests"
-            );
             scene.round();
             let last_us = scene.now() - ROUND_US;
             cut_owner(&scene);
@@ -4506,7 +4488,7 @@ fn a_put_that_expires_unsent_in_the_only_freed_slot_admits_the_waiting_get_one_t
         );
         let first = scene.submit(key(1), Request::Get, &[], 3 * LADDER * ROUND_US);
         rounds_until(&mut scene, 20, |scene| {
-            first_fragments_in_flight(scene) == 1
+            requests_of_first_fragments(scene).len() == 1
         });
         scene.round();
         let last_us = scene.now() - ROUND_US;

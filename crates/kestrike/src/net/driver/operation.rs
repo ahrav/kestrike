@@ -832,7 +832,7 @@ impl Operation {
                 }
                 let decided = client.terminal(*id)?;
                 let (outcome, status) = match decided.outcome {
-                    // No completion names allocation zero. The wire admits a manifest that names it on START, DATA and COMPLETE, so the driver is the first to judge it, where a fragment's lease gave the manifest: the get fails with no byte, under the endpoint whose frames carried the manifest, and the fragments it copied are cleared where it ends.
+                    // No completion names allocation zero. The wire admits a manifest that names it on DATA, so the driver is the first to judge it, where a fragment's lease gave the manifest: the get fails with no byte, under the endpoint whose frames carried the manifest, and the fragments it copied are cleared where it ends.
                     fetch::Outcome::Complete
                         if manifest.is_some_and(|manifest| manifest.allocation == 0) =>
                     {
