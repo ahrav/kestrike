@@ -271,10 +271,12 @@ fn marked(root: &Dir) -> Result<bool, Error> {
 }
 
 /// `locked` reports ancestor-rule and filesystem-contract errors before
-/// attempting the lock, so they take precedence over [`Error::Busy`]. It
-/// repeats both checks once it holds the lock and then compares the
-/// resolved path's device and inode with the locked directory's,
-/// returning [`Error::Replaced`] on a mismatch.
+/// attempting the lock, so they take precedence over [`Error::Busy`]. Once
+/// it holds the lock it repeats the contract's check, compares the resolved
+/// path's device and inode with the locked directory's, returning
+/// [`Error::Replaced`] on a mismatch, and then judges the ancestors again
+/// by [`ancestors_of`](super::view::ancestors_of), through the handle that
+/// the store keeps.
 ///
 /// With `expected`, `locked` compares the opened directory's device and
 /// inode with it before either check and before attempting the lock, and
@@ -315,13 +317,10 @@ fn locked(path: &Path, expected: Option<(u64, u64)>) -> Result<(Lock, PathBuf), 
             Error::Io(error)
         }
     };
-    let ancestors = || {
-        super::view::ancestors(&path).map_err(|error| match error {
-            Error::Io(error) => missing(error),
-            error => error,
-        })
-    };
-    ancestors()?;
+    super::view::ancestors(&path).map_err(|error| match error {
+        Error::Io(error) => missing(error),
+        error => error,
+    })?;
     contract(&file)?;
     let locked = step::call(Step::Lock, || match file.try_lock() {
         Ok(()) => Ok(true),
@@ -331,7 +330,6 @@ fn locked(path: &Path, expected: Option<(u64, u64)>) -> Result<(Lock, PathBuf), 
     if !locked {
         return Err(Error::Busy);
     }
-    ancestors()?;
     let resolved = step::call(Step::Open, || path.canonicalize()).map_err(missing)?;
     if expected.is_some() && resolved != super::lexical(&path) {
         return Err(Error::Replaced);
@@ -341,6 +339,7 @@ fn locked(path: &Path, expected: Option<(u64, u64)>) -> Result<(Lock, PathBuf), 
     if !names(&resolved, pinned)? {
         return Err(Error::Replaced);
     }
+    super::view::ancestors_of(&resolved, &file)?;
     let root = Dir {
         file,
         ino: status.ino(),

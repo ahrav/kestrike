@@ -399,6 +399,12 @@ pub(crate) fn clear_default_acl(dir: &File) -> io::Result<()> {
     }
 }
 
+/// A handle on the directory above the directory `dir` refers to, which
+/// reads nothing of it, so search permission in `dir` is enough.
+pub(crate) fn above(dir: &File) -> io::Result<File> {
+    openat2(Some(dir), c"..", libc::O_PATH | libc::O_DIRECTORY, 0, 0)
+}
+
 /// Opens the parent directory of the directory `dir` refers to.
 pub(crate) fn open_parent(dir: &File) -> io::Result<File> {
     let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;

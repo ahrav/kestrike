@@ -7,8 +7,10 @@
 //! directory meets the read side of the store's filesystem contract: it
 //! lies on an ext4 or xfs mount, every ancestor passes the ownership, mode
 //! and mount policy of [`ancestors`], and the running user owns it with mode
-//! 0700, checked at the open and by each [`View::status`]. [`View::open`]
-//! takes no lock; [`View::snapshot`] holds the state directory's lock
+//! 0700, checked at the open, where [`ancestors_of`] judges the ancestors
+//! through the handle that the view keeps, and by each [`View::status`].
+//! [`View::open`] takes no lock; [`View::snapshot`] holds the state
+//! directory's lock
 //! shared while it lives, so snapshots run beside each other and a
 //! controller's `Store::open` is refused with [`Error::Busy`] while one
 //! lives. [`View::current`] tells
@@ -55,12 +57,13 @@ impl View {
     /// symlink, is owned by another non-root user, or is group- or
     /// world-writable without the sticky bit, or when an entry on the path
     /// directly below a sticky one that is group- or world-writable does not
-    /// read that directory's mount ID; [`Error::Io`] when the mount
-    /// table or an ancestor's status cannot be read.
+    /// read that directory's mount ID; [`Error::Replaced`] when the
+    /// directory opened does not stand as many levels deep as the path, as
+    /// after a change of the path during the open; [`Error::Io`] when the
+    /// mount table or an ancestor's status cannot be read.
     pub fn open(path: &Path) -> Result<Self, Error> {
         let unreadable = |error| Error::Unreadable(Unreadable::from(error));
         let path = step::call(Step::Open, || path.canonicalize()).map_err(unreadable)?;
-        ancestors(&path)?;
         let file = step::call(Step::Open, || {
             OpenOptions::new()
                 .read(true)
@@ -81,12 +84,12 @@ impl View {
         let file =
             step::call(Step::Open, || sys::open_dir_nofollow(&spelled)).map_err(unreadable)?;
         let path = super::lexical(&absolute);
-        ancestors(&path)?;
         Self::over(path, file)
     }
 
     fn over(path: PathBuf, file: std::fs::File) -> Result<Self, Error> {
         let unreadable = |error| Error::Unreadable(Unreadable::from(error));
+        ancestors_of(&path, &file)?;
         let status = step::call(Step::Stat, || file.metadata()).map_err(unreadable)?;
         mount::viewable(&file, &status)?;
         let root = Dir {
@@ -507,6 +510,45 @@ pub(super) fn ancestors_by(
         admit(ancestor, &status)?;
         held_to(ancestor, &status, below, below == path, &mount)?;
         below = ancestor;
+    }
+    Ok(())
+}
+
+/// Holds `dir`, the open directory whose canonical path is `path`, to the
+/// rule of [`ancestors`] through handles. Each ancestor is the `..` of the
+/// handle below it, and its owner and mode and both mount IDs are read
+/// through the two handles held, so the directory judged is the one that
+/// the caller goes on to use, whatever its names lead to by then. `path`
+/// names the levels in a refusal.
+///
+/// # Errors
+///
+/// As [`ancestors`], and [`Error::Replaced`] where the levels of `path` do
+/// not end at the root directory.
+pub(super) fn ancestors_of(path: &Path, dir: &std::fs::File) -> Result<(), Error> {
+    ancestors_of_by(path, dir, sys::mount_id)
+}
+
+/// [`ancestors_of`] with `mount` as the reader of a handle's mount ID.
+pub(super) fn ancestors_of_by(
+    path: &Path,
+    dir: &std::fs::File,
+    mount: impl Fn(&std::fs::File) -> std::io::Result<u64>,
+) -> Result<(), Error> {
+    let (mut level, mut held) = (path, None);
+    for ancestor in path.ancestors().skip(1) {
+        let below = held.as_ref().unwrap_or(dir);
+        let above = step::call(Step::Open, || sys::above(below))?;
+        let status = step::call(Step::Stat, || above.metadata())?;
+        admit(ancestor, &status)?;
+        held_to(ancestor, &status, level, false, |name| {
+            let handle = if name == level { below } else { &above };
+            step::call(Step::Stat, || mount(handle))
+        })?;
+        if ancestor.parent().is_none() && !names(ancestor, (status.dev(), status.ino()))? {
+            return Err(Error::Replaced);
+        }
+        (level, held) = (ancestor, Some(above));
     }
     Ok(())
 }

@@ -3,6 +3,7 @@
 //! filesystem.
 
 use std::fs::{self, DirBuilder, File};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::symlink;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -371,13 +372,16 @@ fn a_directory_the_contract_refuses_is_refused_under_a_held_lock_before_the_lock
 /// A mount directly below a sticky directory that others can write covers
 /// an entry that another account can own. The reader plants the mount IDs of
 /// the sticky directory and of the entries below it, and a third ID above
-/// them, as where the sticky directory is itself a mount. Both walks refuse
-/// the entry below the sticky directory where the two IDs differ and every
-/// user or the group alone can write that directory: a directory on the way,
-/// and for [`ancestors`](super::ancestors) the path itself. Both pass it
-/// where the two IDs are one, and where the sticky directory has no write
-/// bit but its owner's. Both refuse it where either ID is unread, by an
-/// error scripted at each step that reads one.
+/// them, as where the sticky directory is itself a mount. The walks by names
+/// and the one by handles refuse the entry below the sticky directory where
+/// the two IDs differ and every user or the group alone can write that
+/// directory: a directory on the way, and for
+/// [`ancestors`](super::ancestors) and the walk by handles the path itself.
+/// Each passes it where the two IDs are one, and where the sticky directory
+/// has no write bit but its owner's. Each refuses it where either ID is
+/// unread, the walks by names by an error scripted at each step that reads
+/// one. The walk by handles refuses a directory with more levels above it than
+/// the path has.
 #[test]
 fn an_entry_below_a_sticky_directory_is_refused_unless_both_read_one_mount_id() {
     let case = Case::new();
@@ -397,6 +401,7 @@ fn an_entry_below_a_sticky_directory_is_refused_unless_both_read_one_mount_id() 
     };
     let inner = level.join("state");
     let below = level.join("absent/state");
+    let named = |handle: &File| fs::read_link(format!("/proc/self/fd/{}", handle.as_raw_fd()));
     for (mode, id, refuses) in [
         (0o1775, 8, true),
         (0o1775, 7, false),
@@ -422,7 +427,23 @@ fn an_entry_below_a_sticky_directory_is_refused_unless_both_read_one_mount_id() 
         for path in [&level, &inner, &below] {
             held(view::given_ancestors_by(path, planted), "given_ancestors");
         }
+        for path in [&level, &inner] {
+            let dir = File::open(path).expect("the directory opens");
+            let by_handle = |handle: &File| planted(&named(handle)?);
+            held(view::ancestors_of_by(path, &dir, by_handle), "ancestors_of");
+        }
     }
+    let dir = File::open(&inner).expect("the directory opens");
+    for unread in [&level, &sticky] {
+        let by_handle = |handle: &File| match named(handle)? == *unread {
+            true => Err(std::io::Error::from_raw_os_error(libc::ENOSYS)),
+            false => Ok(7),
+        };
+        let walked = view::ancestors_of_by(&inner, &dir, by_handle);
+        refused(walked, &format!("ancestors_of {}", unread.display()));
+    }
+    let fewer = view::ancestors_of(Path::new("/state"), &dir);
+    assert!(matches!(fewer, Err(Error::Replaced)), "{fewer:?}");
     let absent = sticky.join("absent");
     let found = |path: &Path| match path == absent {
         true => Err(std::io::ErrorKind::NotFound.into()),
@@ -449,6 +470,88 @@ fn an_entry_below_a_sticky_directory_is_refused_unless_both_read_one_mount_id() 
             refused(walked.expect("the walk ran"), &format!("step {at}"));
         }
     }
+}
+
+/// Two directories that hold a private `state` take turns at one name: a
+/// private one, and one that its group can write with no sticky bit, whose
+/// entries every walk refuses. Each open takes the `state` of the second,
+/// and the name leads to the private one at some step of the call. Rejects an
+/// open that judges the ancestors of a name and not those of the directory
+/// that it takes.
+#[test]
+fn an_open_is_refused_by_the_ancestors_of_the_directory_it_takes() {
+    /// The open, its name, whether the private directory has the name first,
+    /// and whether the steps reached end at the one ahead of which the two
+    /// take turns.
+    type Row = (
+        &'static str,
+        fn(&Path) -> Result<(), Error>,
+        bool,
+        fn(&[Step]) -> bool,
+    );
+    let rows: [Row; 3] = [
+        // Behind the resolution of the path, ahead of the open.
+        (
+            "View::open",
+            |path| view::View::open(path).map(drop),
+            true,
+            |reached| reached.len() > 1 && reached.ends_with(&[Step::Open]),
+        ),
+        // Behind the open.
+        (
+            "View::open_no_symlinks",
+            |path| view::View::open_no_symlinks(path).map(drop),
+            false,
+            |reached| reached.ends_with(&[Step::Stat]),
+        ),
+        // Under the lock, ahead of the resolution of the path.
+        (
+            "Store::open",
+            |path| Store::open(path).map(drop),
+            true,
+            |reached| reached.contains(&Step::Lock) && reached.ends_with(&[Step::Open]),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (open, call, private_first, due) in rows {
+        let case = Case::new();
+        let [at, aside, private, shared] =
+            ["at", "aside", "private", "shared"].map(|name| case.root.join(name));
+        for (dir, mode) in [(&private, 0o700), (&shared, 0o770)] {
+            let state = dir.join("state");
+            fs::create_dir_all(&state).expect("the directories are created");
+            for (dir, mode) in [(&state, 0o700), (dir, mode)] {
+                fs::set_permissions(dir, fs::Permissions::from_mode(mode))
+                    .expect("the mode changes");
+            }
+        }
+        let (first, second) = match private_first {
+            true => (private, shared),
+            false => (shared, private),
+        };
+        fs::rename(first, &at).expect("the first directory takes the name");
+        let (name, mut reached, mut done) = (at.clone(), Vec::new(), false);
+        let swap = move |step| {
+            reached.push(step);
+            if done || !due(&reached) {
+                return;
+            }
+            done = true;
+            if private_first {
+                // The directory goes along, so its identity is that of the one locked.
+                fs::rename(name.join("state"), second.join("state")).expect("it moves");
+            }
+            fs::rename(&name, &aside).expect("the first directory leaves the name");
+            fs::rename(&second, &name).expect("the second directory takes the name");
+        };
+        let (opened, reached) = traced(swap, || call(&at.join("state")));
+        assert!(case.root.join("aside").exists(), "{open}: {reached:?}");
+        let at = at.display().to_string();
+        if !matches!(&opened, Err(Error::Refused(Refusal::Ancestor(named))) if *named == at) {
+            wrong.push((open, opened, reached));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
 }
 
 /// Under the lock, both open paths reject a state directory whose mode
