@@ -158,14 +158,29 @@ fn bounded(mut case: impl FnMut(u64) -> bool) {
 }
 
 /// `missed` holds an attempt whose event stayed out to what a slow start alone does to it: the
-/// command ran to its limit and refused with the limit's sentence. A command that refused ahead
-/// of its limit, or for another cause, is no attempt to run again.
-fn missed(limit: u64, took: Duration, refusal: &str) {
+/// command ran to its limit and refused with the limit's sentence, whole, alone or with the
+/// words for a child that it killed there, and its record holds that sentence. A command that
+/// refused ahead of its limit, for another cause or with a second cause behind the limit's is no
+/// attempt to run again.
+fn missed(cell: &Cell, limit: u64, took: Duration, refusal: &str) {
     let reached = format!("the command reached its {limit} s");
+    let whole = refusal == reached || refusal == format!("{reached} and killed fio");
     assert!(
-        took >= Duration::from_secs(limit) && refusal.starts_with(&reached),
+        took >= Duration::from_secs(limit) && whole,
         "{refusal:?} behind {took:?} is no limit of {limit} s that passed ahead of its event"
     );
+    assert_eq!(*of(&cell.record(), "refusal"), text(refusal));
+}
+
+/// `written` reads a file that a stand-in or a check writes at an event. An absent file is
+/// `None`. Any other failure of the read fails the case, so that no unread file passes for an
+/// event that stayed out.
+fn written(path: &Path) -> Option<String> {
+    match fs::read_to_string(path) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => panic!("{path:?}: {error}"),
+    }
 }
 
 impl Cell {
@@ -310,7 +325,7 @@ impl Cell {
     }
 
     fn starts(&self) -> usize {
-        fs::read_to_string(self.at("starts")).map_or(0, |text| text.lines().count())
+        written(&self.at("starts")).map_or(0, |text| text.lines().count())
     }
 
     fn record(&self) -> Value {
@@ -1192,7 +1207,7 @@ fn the_command_s_limit_ends_fio_and_leaves_no_process() {
         // files: a child that the command left behind fails the attempt that left it, whether
         // or not it had come as far as the line that writes `fio.pid`.
         assert_eq!(unreaped(), "", "the command reaps each child it started");
-        let id = fs::read_to_string(cell.at("fio.pid")).unwrap_or_default();
+        let id = written(&cell.at("fio.pid")).unwrap_or_default();
         let whole = id.ends_with('\n') && id.trim().parse::<u32>().is_ok();
         if whole {
             assert!(
@@ -1200,9 +1215,12 @@ fn the_command_s_limit_ends_fio_and_leaves_no_process() {
                 "fio is reaped"
             );
         }
-        let started = fs::metadata(cell.at("fio.pid")).and_then(|made| made.modified());
-        if !(whole && started.is_ok_and(|started| started < end)) {
-            missed(limit, took, &refusal);
+        let started = whole.then(|| {
+            let made = fs::metadata(cell.at("fio.pid")).and_then(|made| made.modified());
+            made.expect("the time of the file that was read")
+        });
+        if !started.is_some_and(|started| started < end) {
+            missed(&cell, limit, took, &refusal);
             return false;
         }
         let within = Duration::from_secs(limit)..Duration::from_secs(limit + 29);
@@ -1221,7 +1239,7 @@ fn the_command_s_limit_ends_fio_and_leaves_no_process() {
 fn number_that_outlasts_the_limit(path: &Path) -> Result<u64, String> {
     let root = fs::canonicalize(path).map_err(|error| error.to_string())?;
     let late = root.parent().expect("the cell").join("late");
-    if let Ok(limit) = fs::read_to_string(&late) {
+    if let Some(limit) = written(&late) {
         let limit = limit.trim().parse().expect("the limit's seconds");
         std::thread::sleep(Duration::from_secs(limit));
         fs::rename(&late, late.with_file_name("outlasted")).expect("the mark moves");
@@ -1242,8 +1260,8 @@ fn a_point_that_finished_ahead_of_the_limit_stands_in_a_record_that_ends_1() {
         let refusal = cell
             .run(Word::Point, &line)
             .expect_err("the limit passed behind the point");
-        if !cell.at("outlasted").exists() {
-            missed(limit, begun.elapsed(), &refusal);
+        if written(&cell.at("outlasted")).is_none() {
+            missed(&cell, limit, begun.elapsed(), &refusal);
             return false;
         }
         assert_eq!(refusal, format!("the command reached its {limit} s"));
@@ -1971,12 +1989,21 @@ fn a_point_behind_overwrites_that_settled_runs_past_the_end_of_their_time() {
             // the command. The time between the two is therefore the overwrites' own and a
             // little more, whatever the starts ahead of them took, and an attempt is run again
             // only where that time reached the overwrites' bound: a flat window that reads
-            // unsettled inside its time fails the case.
+            // unsettled inside its time fails the case. The refusal is one of the overwrites'
+            // two sentences, whole and with this attempt's bound: the one for a fio that ran
+            // past their end, or the one for a window behind it, with the seconds it states.
             let refusal = ran.expect_err("a command whose point started no fio");
             let phase = PASSED.get().map(|passed| returned.duration_since(passed));
+            let cut = format!(
+                "a drive has not settled in the {most} s that its overwrites may take: fio ran \
+                 past them and was killed"
+            );
+            let tail = format!(" s of the {most} that its overwrites may take");
+            let behind = refusal.strip_prefix("a drive has not settled behind ");
+            let behind = behind.and_then(|rest| rest.strip_suffix(&*tail)?.parse::<u64>().ok());
             assert!(
                 phase.is_some_and(|phase| phase >= Duration::from_secs(most))
-                    && refusal.starts_with("a drive has not settled"),
+                    && (refusal == cut || behind.is_some_and(|seconds| seconds >= most)),
                 "{refusal:?} behind {phase:?} of overwrites is no time of {most} s that they ran out of"
             );
             return false;

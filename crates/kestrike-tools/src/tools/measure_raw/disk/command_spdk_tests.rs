@@ -1128,7 +1128,7 @@ fn a_point_that_reaches_its_limit_in_a_bind_starts_no_further_bind() {
         let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("the limit");
         let order = lines(&cell, "order");
         if order.is_empty() {
-            missed(limit, begun.elapsed(), &refusal);
+            missed(&cell, limit, begun.elapsed(), &refusal);
             return false;
         }
         assert_eq!(refusal, format!("the command reached its {limit} s"));
