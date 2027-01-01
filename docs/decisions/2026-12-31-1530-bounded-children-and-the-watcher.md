@@ -13,6 +13,13 @@ watcher sends the child no signal. The fixture of the pre-push cases
 names a program by the path its own `PATH` gives and registers its umask
 hook only where its umask is another than the calling thread's.
 
+This amends the entry of 2026-12-10 under "Process supervision" in
+[Decisions](../DECISIONS.md) that opens "Each process of the tools crate's
+library test executable arranges three things before `main`", whose
+sentence on the children outside the arrangement leaves every child
+started through `posix_spawn` there: a child that `bounded` starts that
+way now stands inside it, handed to the watcher by its starter.
+
 Reason: the standard library forks the whole test process for a command
 that carries a hook, and for one that names its program with no slash
 beside an environment of its own. The C library lets one thread of a
