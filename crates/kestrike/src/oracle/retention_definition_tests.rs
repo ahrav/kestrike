@@ -263,6 +263,8 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         wrong_failures: 0,
         other_rule: 0,
         other_row: 0,
+        // 12 of these enter by the rule that an acknowledged invalidation which was sent
+        // behind the activation excuses no omission: the check names the key model's row.
         other_key_rule: 237,
         orders_part: 0,
         orders_differ: 0,
@@ -280,6 +282,8 @@ fn the_check_against_the_definition_over_every_history_of_four_operations() {
         wrong_failures: 0,
         other_rule: 0,
         other_row: 0,
+        // 78 of these enter by the rule that an acknowledged invalidation which was sent
+        // behind the activation excuses no omission: the check names the key model's row.
         other_key_rule: 2_048,
         orders_part: 0,
         orders_differ: 0,
@@ -878,6 +882,7 @@ fn the_account_against_the_definition_over_every_history_of_four_operations() {
         accounts.take(steps, &rows(steps).expect("a script"));
     });
     let registered = Accounts {
+        // By the rule on an invalidation sent behind the activation 715 more fail the check.
         histories: 42_857,
         parted: 0,
         bound: 8_920,
@@ -902,6 +907,7 @@ fn the_account_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Accounts {
+        // By the rule on an invalidation sent behind the activation 40 more fail the check.
         histories: 2_021,
         parted: 0,
         bound: 516,
