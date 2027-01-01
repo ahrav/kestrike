@@ -57,8 +57,14 @@ pub(crate) enum End {
     /// The run exits with `Marked` (status 10) before acquiring dataplane memory.
     Marked = 10,
     Planned = 11,
-    /// A stop of a device was not proven on a listed host, inside the incarnation's stop, at a deadline or
-    /// behind an unwind: the start's files and the mark of the boot stay.
+    /// A stop of a device was not proven on a listed host: inside the incarnation's stop, at a deadline,
+    /// behind an unwind, or behind a body that returned where the bring-up's release shows no proven stop
+    /// (`hold::in_reach`). The end removes nothing more. It does not promise that the start's files and the
+    /// mark of the boot stand: a containment that is asked late ends the process so whatever the release
+    /// behind it removed (`hold::Parked`). Behind a body that returned this end takes the place of the body's
+    /// own, which the run's line still names. Five ends keep theirs: a start that was refused
+    /// ([`End::Failed`]), a rerun that is not planned ([`End::Rerun`]), a hold ([`End::Held`]), a fault
+    /// ([`End::Fault`]) and the end of a store cycle ([`End::Cycle`]).
     Left = 13,
 }
 
@@ -143,8 +149,11 @@ pub(crate) const ENDS: [(End, u8, &str); 13] = [
         End::Left,
         End::Left.status(),
         "a stop of a device was not proven on a host that may run without an IOMMU, inside the \
-         incarnation's stop, at a deadline or behind an unwind: a next start that finds the mark of the boot \
-         proves the devices quiet or asks for a reboot of the host, and one that finds none goes on",
+         incarnation's stop, at a deadline, behind an unwind or in the release behind the run's end, which \
+         the line names and whose status this one replaces, but for statuses 1, 3, 4, 6 and 9; where that \
+         release or an unwind ends the run of one volume and a line was not written whole, status 8 stands \
+         ahead of this one: a next start that finds the mark of the boot proves the devices quiet or asks \
+         for a reboot of the host, and one that finds none goes on",
     ),
 ];
 
