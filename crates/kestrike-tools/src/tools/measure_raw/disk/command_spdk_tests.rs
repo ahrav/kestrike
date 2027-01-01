@@ -221,15 +221,33 @@ fn clock_that_notes_the_grant(begun: Instant, asked: Duration) -> Duration {
     asked.max(Duration::from_secs(1))
 }
 
-/// `cut` holds a run that `taken` is about to discard to the end of fio that its refusal names,
-/// by what the run left. The record ends 1 with the refusal, holds no rung and names no fio
-/// that overstayed and none whose stop is not shown. Where the signal ended fio, the command
-/// left each drive bound: the record says `bound` for each and names the signal, the binder
-/// was asked for no release, and a state directory stands for each drive with its mappings.
-/// Where fio ended otherwise, the command gave each drive back: the record says `kernel` for
-/// each and names no signal, the binder's order ends with one release a drive, and no state
-/// directory stands.
-fn cut(cell: &Cell, refusal: &str, shown: &str) {
+/// `cut` holds a run that `taken` is about to discard to the end of fio that the run came to,
+/// by what the run left. Which end that is, the case reads from what fio's stand-in wrote,
+/// where the command has no hand. A stand-in that left no line of its run through SPDK in
+/// `order` did not begin, and one whose run left no sectors read in `own`, which it writes with
+/// its last group, did not come to its end: the signal ended either, and the refusal has to
+/// name that end. A stand-in that came to its last group ended by itself, or by the signal
+/// inside its last lines, and the refusal names which. The record ends 1 with the refusal,
+/// holds no rung and names no fio that overstayed and none whose stop is not shown. Where the
+/// signal ended fio, the command left each drive bound: the record says `bound` for each and
+/// names the signal, the binder was asked for no release, and a state directory stands for
+/// each drive with its mappings. Where fio ended otherwise, the command gave each drive back:
+/// the record says `kernel` for each and names no signal, the binder's order ends with one
+/// release a drive, and no state directory stands.
+fn cut(cell: &Cell, ends: &[String; 3], refusal: &str, shown: &str) {
+    let order = lines(cell, "order");
+    let began = order.iter().any(|line| line == "fio spdk");
+    let read = lines(cell, "own");
+    let read = read
+        .first()
+        .and_then(|sums| sums.split(' ').next()?.parse::<u64>().ok());
+    let finished = began && read.is_some_and(|sectors| sectors > 0);
+    let bound = refusal == ends[1];
+    assert!(
+        finished || bound,
+        "fio's stand-in did not come to the end of its run, with {order:?} and {read:?} sectors \
+         read, so the signal ended it: {shown}"
+    );
     let record = cell.record();
     assert_eq!(*of(&record, "exit"), Value::Integer(1), "{shown}");
     assert_eq!(*of(&record, "refusal"), text(refusal));
@@ -237,8 +255,7 @@ fn cut(cell: &Cell, refusal: &str, shown: &str) {
     assert_eq!(*of(&record, "spdk.overstayed_fio"), Value::Null, "{shown}");
     assert_eq!(*of(&record, "spdk.fio_unstopped"), Value::Null, "{shown}");
     let drives = items(of(&record, "drives")).len();
-    let bound =
-        refusal.ends_with("so its drives stay bound: reboot the host ahead of the next bind");
+    let bound = refusal == ends[1];
     let (stands, signal, releases, states) = match bound {
         true => ("bound", Value::Integer(2), 0, drives),
         false => ("kernel", Value::Null, drives, 0),
@@ -248,7 +265,6 @@ fn cut(cell: &Cell, refusal: &str, shown: &str) {
         assert_eq!(*stood, text(stands), "drive {drive} behind {shown}");
     }
     assert_eq!(*of(&record, "spdk.fio_killed_by"), signal, "{shown}");
-    let order = lines(cell, "order");
     let released = |line: &&String| *line == "bind release";
     assert_eq!(
         order.iter().filter(released).count(),
@@ -281,10 +297,17 @@ fn cut(cell: &Cell, refusal: &str, shown: &str) {
 /// begins its run through SPDK was not found ahead of that end, both on the clock the command
 /// counted the bound from. Only that run writes the line, so a fio that the condition ran
 /// ahead of the point does not stand for it. Ahead of the discard `cut` holds the run to what
-/// the end it named leaves of the record, the binder's order and each drive. A run that was
+/// the end it came to leaves of the record, the binder's order and each drive. A run that was
 /// cut though its stand-in had begun or ahead of the bound's end, any other refusal, and a
 /// second cut fail the case with what each attempt showed.
-fn taken(said: &str, mut made: impl FnMut() -> (Cell, String)) -> Cell {
+fn taken(said: &str, made: impl FnMut() -> (Cell, String)) -> Cell {
+    taken_without(said, &[], made)
+}
+
+/// `taken_without` is `taken` for a case that forbids marks, files of its cell that a wrong
+/// tool leaves. It looks for each of `marks` in the cell of a run that it is about to discard
+/// as well, so a mark that the first run left fails the case though the second cell is clean.
+fn taken_without(said: &str, marks: &[&str], mut made: impl FnMut() -> (Cell, String)) -> Cell {
     let bound = "a run of fio reached its 42 s";
     // A fio that began behind the bound's end is ended by the command's SIGINT, as a process
     // that takes it or as one that it kills, or it has ended by itself ahead of the command's
@@ -319,7 +342,11 @@ fn taken(said: &str, mut made: impl FnMut() -> (Cell, String)) -> Cell {
             "{said}: {shown}{}",
             earlier.map_or_else(String::new, |first| format!("; and ahead of it {first}"))
         );
-        cut(&cell, &refusal, &shown);
+        for mark in marks {
+            let left = cell.at(mark).exists();
+            assert!(!left, "{said}: the run left {mark:?}: {shown}");
+        }
+        cut(&cell, &ends, &refusal, &shown);
         earlier = Some(shown);
     }
 }
@@ -342,7 +369,7 @@ fn volume(serial: &str) -> String {
 
 #[test]
 fn a_point_on_two_drives_binds_each_in_a_directory_and_under_a_name_of_its_own() {
-    let cell = taken("the point is taken", || {
+    let cell = taken_without("the point is taken", &["leaked", "inherited"], || {
         let cell = seated("measure-raw-two");
         cell.fact(1, "nsid", "7\n");
         cell.write("binder-behavior", "back=disk\n");
@@ -1639,7 +1666,7 @@ fn fio_loads_the_plugin_that_was_digested_wherever_its_path_leads_meanwhile() {
 
 #[test]
 fn the_fio_that_was_checked_runs_through_spdk_wherever_its_path_leads_meanwhile() {
-    let cell = taken("the checked fio runs", || {
+    let cell = taken_without("the checked fio runs", &["other"], || {
         let cell = seated("measure-raw-spdk-replaced");
         let swap = "mv \"$dir/fio\" \"$dir/checked\"\n\
                     printf '#!/bin/sh\\ntouch %s/other\\n' \"$dir\" > \"$dir/fio\"\n\

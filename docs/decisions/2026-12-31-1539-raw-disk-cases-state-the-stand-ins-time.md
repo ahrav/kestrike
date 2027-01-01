@@ -9,11 +9,17 @@ its file for the road through SPDK. No line of the tool changes.
   answers with the seconds the command asked of fio, warm seconds among
   them and one at the least, or with a fixed 20 s or 60 s where a case
   sets one. The seconds it returns read the host's clock for none of
-  them. One case hands each of these clocks an instant that lies 120 s
-  back and holds the answer to the stated seconds. Two cases install a
-  clock that returns the same seconds and also notes the host's instant
-  at which it is asked; that note is a witness of the case and no time
-  the command sees. This is not the run time that the stand-in states
+  them. One case hands the clocks of the kernel road's cases an
+  instant that lies 120 s back and holds each answer to the stated
+  seconds: the cell's own clock, the fixed 20 s, the clock of a timed
+  cell, and the clock of the two cases below. Those two cases, of the
+  kernel road, install a clock that returns the same seconds and also
+  notes the host's instant at which it is asked. The eight cases of a
+  point that is taken on the road through SPDK install, through their
+  helper, a clock of their own, which returns the same seconds and
+  notes the instant it is handed and the instant at which it is asked;
+  the case of the 120 s does not ask that clock. Each note is a witness
+  of its case and no time the command sees. This is not the run time that the stand-in states
   in its output, and it moves neither the command's limit nor the end
   of the overwrites: both read the host's clock in the tool.
 - **A limit that has to pass at an event.** Four cases need a limit to
@@ -120,14 +126,18 @@ What each case holds, by hit and by miss:
   process id that fio's stand-in writes, found whole by a thread of the
   case ahead of the limit's end, on the clock from which the command
   counts that limit. The look that finds the id opens a process
-  descriptor on it, which names that fio whether or not it is a child
-  of the test program. At the command's return the case asks two
+  descriptor on it, which names the process that holds the id at that
+  open, whether or not it is a child of the test program. At the
+  command's return the case asks two
   things through that descriptor: whether the process it names still
-  stands, by a signal 0, which the kernel refuses only once the process
+  stands, by a signal 0, which the kernel refuses with `ESRCH` only
+  once the process
   has ended and its parent has reaped it, and whether it is a
   child that any thread of the process has yet to reap. The look's
-  read of the id behind the command's end pins a fio whose id was
-  written ahead of that end, and a fio that was pinned only there is
+  read of the id behind the command's end is for an id that no look
+  had found: it pins the process that holds the id then, and pins
+  nothing where that process has been reaped. A fio that was pinned
+  only there is
   asked the same ahead of any
   discard. Whether the thread has a child left is asked of
   the kernel by a wait that reaps nothing, the form that other suites
@@ -218,13 +228,24 @@ What each case holds, by hit and by miss:
   point does not stand for it. The end is the instant
   that the command hands the fixture's clock for the run and 42 s, and
   the command asks that clock as it comes back from its wait. Ahead of
-  the discard the run is held to what the end it named leaves. Where
+  the discard the run is held to the end it came to. Which end that
+  is, the case reads from what fio's stand-in wrote, where the command
+  has no hand: a stand-in that left no line of its run in the binder's
+  order did not begin, and one whose run left no sectors read, which
+  it writes with its last group, did not come to its end. The signal
+  ended either, and the refusal has to name that end. A stand-in that
+  came to its last group ended by itself, or by the signal inside its
+  last lines, and the refusal names which. Where
   the signal ended fio: each drive bound in the record, which names
   the signal, no release in the binder's order, and a state directory
   with its mappings for each drive. Otherwise: each drive the kernel's
   in the record, one release a drive at the end of the binder's order,
   and no state directory. In both the record ends 1 with the refusal
-  and holds no rung. A
+  and holds no rung. Two of the eight forbid marks in their cell, the
+  mark of another executable than the one that was checked and the
+  marks of a plugin that a binder saw and of a drive that a bind or a
+  release inherited; the helper looks for
+  them in the cell of a run that it is about to discard as well. A
   run that was cut though its stand-in had begun or ahead of the
   bound's end, any other refusal and
   a second cut fail the case with what each attempt showed. The case
