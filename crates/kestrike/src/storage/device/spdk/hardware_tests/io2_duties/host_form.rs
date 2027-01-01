@@ -29,8 +29,8 @@ use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
-    CommandTable, CpuSet, Disk, EngineBudget, HostGrant, PhysicalClock, Storage, TickConfig,
-    VolumeConfig, VolumeWatermarks,
+    CommandTable, CpuSet, Disk, EngineBudget, HostGrant, PhysicalClock, SMALL_UNITS, Storage,
+    TickConfig, VolumeConfig, VolumeWatermarks,
 };
 
 /// Starts the store lane in `scope` over `client`. A failed start drops the client in either form: this tree's
@@ -220,6 +220,7 @@ pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
             client_large: put.peer_puts - put.peer_small_puts,
             client_small: put.peer_small_puts,
         },
+        small_units: SMALL_UNITS,
         owner,
         reserve: data.reserve,
         requests: owner.request_slots,
@@ -550,6 +551,21 @@ mod deployed_tests {
         );
         assert!(record.contains("table_depth: 192"), "{why}");
         assert_eq!(over(64 << 20, 24), Ok(192));
+    }
+
+    /// The low watermark of a tenure at the workload's sizes is the floor that its owner asks at its start, by the owner's own
+    /// count of its two classes of places. The figures of the count stand in the case of the workload's population.
+    #[test]
+    fn the_low_watermark_is_the_floor_that_the_owner_asks_for_both_classes_of_places() {
+        let shape = Shape {
+            bytes: 64 << 30,
+            keys: 600_000,
+            ..mixed(24).0
+        };
+        let plan = Plan::new(&shape, &[150_000; 4], 600_000, 8).unwrap();
+        let terms = plan.storage().unwrap().floor_terms().unwrap();
+        assert_eq!(terms.floor_classed(23, 233), Ok(17_394));
+        assert_eq!(terms.marks.unwrap().low_units, 17_394);
     }
 
     /// A serving tenure's owner checks bodies on as many threads beside its own as its plan states, in each call of the

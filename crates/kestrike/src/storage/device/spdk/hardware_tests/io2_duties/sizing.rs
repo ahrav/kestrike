@@ -55,10 +55,13 @@ const PACED_UNIT_NS: u64 = 100_000;
 /// The clean reserve of the storage, in units.
 const RESERVE_UNITS: u64 = 1;
 
-/// The low watermark over a retired allowance of `retired_units`: the reserve, a largest object for each PUT in flight,
-/// which comes to the allowance once more, and the allowance. It is the floor that the owner's start asks.
-fn low_units(retired_units: u64) -> u64 {
-    RESERVE_UNITS + 2 * retired_units
+/// The low watermark over a retired allowance of `retired_units`, for an owner of `places` whose largest object charges
+/// `largest` units: the reserve, the allowance, and what each PUT in flight can still ask, which is a largest object for
+/// one of a large place and at most `small_units` for one of a small place. It is the floor that the owner's start asks.
+fn low_units(retired_units: u64, places: Places, (largest, small_units): (u64, u64)) -> u64 {
+    let asked =
+        u64::from(places.large) * largest + u64::from(places.small) * largest.min(small_units);
+    RESERVE_UNITS + retired_units + asked
 }
 
 /// The largest metadata and the largest body of `classes`, which two of them can hold.
@@ -215,6 +218,8 @@ pub(super) struct Host {
     pub(super) owner: OwnerConfig,
     /// The endpoint's places for live PUTs.
     pub(super) places: Places,
+    /// The most units that a PUT of a small place asks of the payload, and none where the owner has no such place.
+    pub(super) small_units: u64,
     /// The packets of the arena's receive pool that the endpoint keeps from data use.
     pub(super) reserve: u32,
     /// The live requests that the storage holds leases and object rights for.
@@ -244,6 +249,8 @@ pub(super) struct Plan {
     /// The units of retired objects at which the storage refuses a fill: one largest object for each PUT that the owner
     /// admits at once, a small one's place among them.
     retired_units: u64,
+    /// The storage's low watermark, in units ([`low_units`]).
+    low_units: u64,
 }
 
 impl Plan {
@@ -324,7 +331,11 @@ impl Plan {
         let resident = (residents.iter().zip(&charges.classes))
             .map(|(&keys, &units)| u128::from(keys) * u128::from(units))
             .sum::<u128>();
-        let low = low_units(retired_units);
+        let low = low_units(
+            retired_units,
+            host.places,
+            (charges.capped, host.small_units),
+        );
         let free = u128::from(payload).saturating_sub(resident);
         let placeable = free - free % u128::from(charges.first);
         if placeable < u128::from(low) {
@@ -337,6 +348,7 @@ impl Plan {
             limits: asked.limits,
             layout,
             retired_units,
+            low_units: low,
         })
     }
 
@@ -527,8 +539,8 @@ impl Plan {
         let mut volume = host_form::volume_on(cpus, payload, self.layout.units, slots, &values);
         volume.record.chunk_len = CHUNK_LEN;
         volume.reserve_units = RESERVE_UNITS;
-        let retired = self.retired_units;
-        volume.maintenance = Some(host_form::watermarks(low_units(retired), retired));
+        let (low, retired) = (self.low_units, self.retired_units);
+        volume.maintenance = Some(host_form::watermarks(low, retired));
         volume.read_ops = values.read_ops;
         volume.read_commands = values.read_commands;
         volume.read_ahead = values.read_ahead;

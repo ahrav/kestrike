@@ -119,6 +119,7 @@ pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
             client_large: puts,
             client_small: 0,
         },
+        small_units: 0,
         reserve: owner.batch,
         requests: puts,
         helpers: beside(shape)?,

@@ -99,6 +99,10 @@ pub(super) fn hosted(shape: &Shape, residents: &[u64]) -> Shape {
 /// and runs the maintenance that the owner's turn asks of it. The duties take its policy, which admits a full pool.
 /// The one client's share of the endpoint's places holds the workload's eight as large PUTs, with a slot beside them for a
 /// GET.
+/// The low watermark is the floor that the owner asks for its places. This tree's 23 large places and 233 small ones charge
+/// a largest object of 59 units for each of the first and 4 units for each of the second, 1,357 and 932, beside an allowance
+/// of 256 largest objects, 15,104, and the reserve of one: 17,394. The start commit's eight charge 472 and an allowance of
+/// as much: 945.
 #[test]
 fn the_workload_s_population_is_planned_with_no_sequence_arena_under_a_policy_the_duties_admit() {
     const POPULATION: u64 = 600_000;
@@ -130,9 +134,15 @@ fn the_workload_s_population_is_planned_with_no_sequence_arena_under_a_policy_th
     let config = plan.host.owner;
     let places = plan.host.places;
     assert!(places.client_large >= shape.concurrency, "{places:?}");
+    let mark = match places.small {
+        0 => 945,
+        _ => 17_394,
+    };
     assert!(config.caps.slots > config.put.peer_puts, "{config:?}");
 
     let storage = plan.storage().unwrap();
+    let marks = storage.floor_terms().unwrap().marks.unwrap();
+    assert_eq!(marks.low_units, mark, "the low watermark");
     let (reads, values) = (
         (storage.read_ops, storage.read_commands),
         plan.shape().values(),
