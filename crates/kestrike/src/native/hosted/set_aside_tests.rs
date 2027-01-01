@@ -213,7 +213,7 @@ fn a_copy_counts() {
     assert_ne!(allocations(), counted, "premise: a count's copy counts");
 }
 
-/// The start's observer takes its counts on the release's road with nothing asked of the allocator of its own, from each call's entry to its return, and keeps each count where it stands. The runtime tells a start that came up that its release begins ahead of its port's stop, so a refused allocation in that call ends the process with the port running:
+/// The start's observer takes its counts on the release's road with nothing asked of the allocator of its own, from each call's entry to its return, and keeps each count where it stands. The runtime tells every start that its release begins behind its port's stop, so a reader may ask the allocator in that call; what the observer does of its own there asks for nothing:
 ///
 /// - where the release begins, for a start whose starter read its second count: the count stays as it is, and the reader, which hands over no count, is not called;
 /// - where the release begins, for a start that read no second count: the count is read once, by a reader that moves a count made ahead into the call, and kept;

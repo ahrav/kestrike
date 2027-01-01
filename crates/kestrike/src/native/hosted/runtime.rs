@@ -630,7 +630,7 @@ pub(crate) trait Observer {
     /// Behind each acquisition stage of the bring-up that completed, in the start's order, behind the read of that stage's time and ahead of the clock read the next stage's time runs from.
     fn completed(&mut self, _stage: bringup::Stage) {}
 
-    /// Where the release begins, with everything the start acquired still held; only a start that got behind the caller's attach is told. A start that came up is told ahead of its port's stop. One that did not is told directly behind that stop, where it ran to its end, and is not told where it did not: an observer may ask the allocator here, and a start that did not come up has its function in reach of memory until that stop.
+    /// Where the release begins, directly behind the port's stop, with everything else the start acquired still held; only a start that got behind the caller's attach is told, and only where that stop ran to its end. An observer may ask the allocator here, and until that stop the start's function is in reach of memory, whether or not the start came up: a start comes up ahead of its starter's read of that word, so a turn that unwinds in between begins a release in which no thread has read what the observer reads here.
     fn release_begins(&mut self) {}
 
     /// Between the bring-up's finish and the arena's release, with every release stage of the start run but the arena's and the teardown watchdog ended, or, where the environment's stage refused ahead of its native initialization's call, behind no finish and no watchdog: `view` says whether the start made a receive view, which the finish dropped. Only a start whose release got that far is told: one refused at its arena's stage or ahead of it is not, and neither is one whose release held at the environment's finish or ahead of it. A start whose environment's stage refused at or behind that call, with no finish behind it, is not told either: the place stands ahead of the asking that start owes its network function, where what an observer does could ask the allocator for memory and end the process on its refusal.
@@ -1387,7 +1387,7 @@ struct Timed<'s> {
     observer: Box<dyn Observer>,
     /// Whether the polling thread told its starter that the start came up, which it does once, where the driver stands over the lent transport.
     came_up: bool,
-    /// Whether the observer is owed the word that the release begins: set at the stage's own stop of a start that did not come up, and paid behind the port's stop stage.
+    /// Whether the observer is owed the word that the release begins: set at the stage's own stop, and paid behind the port's stop stage.
     owed: bool,
 }
 
@@ -1403,11 +1403,8 @@ impl<P: Platform> CallerStage<P> for Timed<'_> {
     }
 
     fn stop(&mut self) -> Result<Option<DeviceStopped>, Infallible> {
-        // THE OBSERVER'S WORD OF A RELEASE THAT BEGINS WAITS FOR THE PORT'S STOP WHERE THE START DID NOT COME UP: the observer may ask the allocator there, as the client program's does for its second count, and this stage stands ahead of the port's stop stage, with the network function in reach of memory. A refused allocation would end the process ahead of that stop. So a start that did not come up gives the word behind the port's stop stage, where that stage ran, with everything else it acquired still held; a release that is held at that stage gives none. A start that came up gives it here, as it did.
-        match self.came_up {
-            true => self.observer.release_begins(),
-            false => self.owed = true,
-        }
+        // THE OBSERVER'S WORD OF A RELEASE THAT BEGINS WAITS FOR THE PORT'S STOP: the observer may ask the allocator there, as the client program's does for a second count that no thread has read, and this stage stands ahead of the port's stop stage, with the network function in reach of memory. A refused allocation would end the process ahead of that stop. That holds for a start that came up as for one that did not: a start comes up ahead of its starter's read of that word, and a turn that unwinds in between begins the release with the second count unread. So every start gives the word behind the port's stop stage, where that stage ran, with everything else it acquired still held; a release that is held at that stage gives none.
+        self.owed = true;
         Ok(None)
     }
 

@@ -48,10 +48,12 @@
 //!   takes no `--state`: it reads no such ID and opens no directory.
 //! - COUNTS: a start reads the free hugepages of each page size ahead of
 //!   its first stage (first), with everything it acquired still held
-//!   (second: behind the start's return for a start that came up, with its
-//!   runtime up and no release step run; behind the port's stop, the
+//!   (second: behind the start's return for a start that came up, on its
+//!   starter's thread; on the polling thread behind the port's stop, the
 //!   release's first step that stops the network function, for every
-//!   other start that got behind the caller's attach, and at no place
+//!   other start that got behind the caller's attach, and for a start that
+//!   came up where a turn's unwind began its release ahead of that read of
+//!   its starter's, and at no place on that thread
 //!   where that stop is not shown: the read asks the allocator, and ahead
 //!   of that stop a refused allocation would end the process with the
 //!   function in reach of memory), between the
@@ -2063,8 +2065,8 @@ fn second_count(seen: &Mutex<Seen>, counts: &Counts) {
 /// The program's observer of its start, on the polling thread. It reads
 /// the start's clock behind each acquisition stage, the count behind the
 /// arena's and the environment's stage, the second count where it is
-/// told that the release begins, which the runtime tells a start that
-/// did not come up behind its port's stop, for a start whose starter read
+/// told that the release begins, which the runtime tells every start
+/// behind its port's stop, for a start whose starter read
 /// none, and one count
 /// between the finish and the arena's release, for a start whose release
 /// got that far. That last count shows what is still out with every
@@ -2095,7 +2097,7 @@ impl Observer for Probe {
         *read = Some(count(&self.counts));
     }
 
-    /// Where the runtime tells that the release begins, the release has given nothing back: everything the start acquired is still held.
+    /// Where the runtime tells that the release begins, the port's stop has run and the release has given nothing else back: everything else the start acquired is still held.
     fn release_begins(&mut self) {
         second_count(&self.seen, &self.counts);
     }
@@ -2940,7 +2942,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     let config = words.hosted(credential);
     let (ready, refused, release, times) = match runtime::start_over(config, reserve, rig) {
         Ok(runtime) => {
-            // COUNTS: every start that came up reads its second count here, behind the start's return, with no release step run.
+            // COUNTS: a start that came up reads its second count here, behind the start's return. Its polling thread reads it first only behind the port's stop of a release that a turn's unwind began ahead of this read.
             second_count(&seen, counts);
             let second = asked(&shared(&seen).second);
             let times = runtime.stages().to_vec();

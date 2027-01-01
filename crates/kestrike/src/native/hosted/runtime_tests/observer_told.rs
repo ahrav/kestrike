@@ -1,11 +1,14 @@
 //! Cases of the word a start's polling thread gives its observer where the start is contained with its network function in reach and did not come up: what the word names, where it stands between the containment's notice and the thread's park, and that the thread parks whatever the observer does with it.
 
+use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
-use super::super::runtime::{Observer, Stage, StartError};
-use super::{HELD_IN_REACH, PROMPT, QUIET, config};
+use super::super::runtime::{AT_CONTAINMENT, Observer, Plant as TurnPlant, Stage, StartError};
+use super::super::{Free, Probe, Seen};
+use super::contained::{ended, on_the_notice};
+use super::{HELD_IN_REACH, PROMPT, QUIET, Scripted, config, stop_returned};
 use crate::native::bringup::{self, ReleaseStage};
 use crate::native::bringup_tests::{
     Plant, Script, hosted_start_observed, process_latch, run_in_scratch,
@@ -136,4 +139,95 @@ fn a_start_contained_where_it_did_not_come_up_tells_its_observer_behind_the_noti
             assert!(again.is_err(), "{row}: the observer is told once");
         }
     });
+}
+
+/// A count of `pages` free pages of 2 MiB and none of 1 GiB.
+fn free(pages: u64) -> Option<Free> {
+    Some(Free::from([(2048, pages), (1_048_576, 0)]))
+}
+
+/// A start that came up in its polling thread's eyes and whose first turn unwinds, with a starter that reads no count, reads its second count behind its port's stop: the client program's own observer stands over the scripted stages, the turn's unwind contains the runtime, and the release behind it runs to its end. The case is the start's starter and reads no second count, as a starter does that has not read the start's success where the turn unwinds. Each read of a count is recorded with whether the containment had been entered and whether the scripted port's stop had run by then.
+///
+/// The case rejects a runtime that tells its observer that the release begins ahead of the port's stop for a start that came up: the observer then reads the second count between the containment and that stop, where the production reader asks the allocator and a refused allocation ends the process with the function in reach.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_that_came_up_and_whose_first_turn_unwinds_reads_its_second_count_behind_its_port_s_stop()
+{
+    let scene = Scripted::new();
+    let config = config();
+    let (contained, stopped) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let on_polling_thread = {
+        let contained = Arc::clone(&contained);
+        move || {
+            AT_CONTAINMENT.set(Some(Box::new(move || {
+                contained.store(true, Ordering::SeqCst);
+            })));
+        }
+    };
+    let first_turn = Some(TurnPlant::TurnPanics);
+    let scripted = scene.scripted(&config, None, first_turn, on_polling_thread);
+    let prepare = {
+        let stopped = Arc::clone(&stopped);
+        move |script: &Script| {
+            script.at_port_stop.replace(Some(Box::new(move || {
+                stopped.store(true, Ordering::SeqCst);
+            })));
+            scripted(script)
+        }
+    };
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    let seen: Arc<Mutex<Seen>> = Arc::default();
+    let observer = {
+        let (reads, seen) = (Arc::clone(&reads), Arc::clone(&seen));
+        move || -> Box<dyn Observer> {
+            let read = move || {
+                let at = (
+                    contained.load(Ordering::SeqCst),
+                    stopped.load(Ordering::SeqCst),
+                );
+                reads.lock().unwrap().push(at);
+                free(6)
+            };
+            Box::new(Probe {
+                began: Instant::now(),
+                counts: Arc::new(Mutex::new(read)),
+                seen,
+                aside: None,
+            })
+        }
+    };
+    let started = hosted_start_observed(config, scene.latch, prepare, observer);
+    // The start's call reads the word that stands where it wakes: the start's success, or the containment that the turn's unwind told behind it. A runtime it holds is stopped on a thread of its own, ahead of the assertions, since a contained runtime that drops in a failed assertion's unwind parks this thread.
+    let stop = started.ok().map(|runtime| {
+        let runtime = ManuallyDrop::new(runtime);
+        let stopper = std::thread::spawn(move || ManuallyDrop::into_inner(runtime).stop());
+        stop_returned(&scene.gate, stopper)
+    });
+    ended(&scene);
+    let reads = reads.lock().unwrap().clone();
+    let ahead: Vec<_> = (reads.iter().copied())
+        .filter(|(entered, stopped)| *entered && !*stopped)
+        .collect();
+    assert_eq!(
+        ahead,
+        [],
+        "the reads of a count between the containment and the port's stop"
+    );
+    assert_eq!(
+        reads.get(..3),
+        Some(&[(false, false), (false, false), (true, true)][..]),
+        "the counts behind the arena's and the environment's stage, then the second count behind the port's stop"
+    );
+    if let Some(report) = stop {
+        let on_the_notice = on_the_notice();
+        assert_eq!(report, on_the_notice, "a stop of the start");
+    }
+    let second = seen.lock().unwrap().second.clone();
+    assert_eq!(second, Some(free(6)), "the second count the start keeps");
 }

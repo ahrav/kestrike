@@ -70,8 +70,8 @@ counts its observer holds, which it borrows under their lock, the stage
 that refused, the stage held and the stages' times. It gives the lock
 back ahead of the write's first step. The start's observer keeps each
 count where it stands and copies none: where the release begins it fills
-the second count only where none is taken yet, since the runtime tells a
-start that came up of its release ahead of its port's stop.
+the second count only where none is taken yet, which the runtime tells
+every start behind its port's stop, as a section below states.
 
 **One list of pairs.** An end record's pairs are one list
 (`Pairs::each`, `crates/kestrike/src/native/hosted.rs`), whose keys and
@@ -199,6 +199,37 @@ behind another boot's ID, are admitted. A bar for this arm would have
 and would change what `check`, the admission and the runbook answer for
 it; it is left to a ruling of its own (the work
 `bar-behind-a-failed-initialization`).
+
+## The word that a release begins stands behind the port's stop, for every start
+
+The entry named above moved the observer's word that a release begins
+behind the port's stop for a start that did not come up, and kept it
+ahead of that stop for a start that came up. **This replaces its
+sentence "A start that came up is told where it was."** Every start is
+told behind its port's stop, where that stop ran to its end, and none
+where it did not (`Timed::stop`,
+`crates/kestrike/src/native/hosted/runtime.rs`).
+
+A start comes up in its polling thread's eyes before its starter has
+read that word. Where a turn unwinds in between, the release begins with
+no second count read, and the client program's observer, told ahead of
+the stop, read it there: the reader lists a directory and fills a map
+between the containment and the port's stop, where a refused allocation
+ends the process with the function in reach. Behind the stop the read
+stands where a start that did not come up has it, with everything else
+the start acquired still held.
+
+What such a start holds for its second count: its starter's own read
+behind the start's return, where that came first; else the polling
+thread's read behind the port's stop; else none, where that stop is not
+shown and the starter read none. The starter's read stays as it was, and
+the release waits for no starter. Such a start publishes no end record,
+as before: its starter returns on the containment's notice and parks. A
+`ready` record that it publishes behind a late read of the success holds
+the count that stands by then.
+
+The case is
+`native::hosted::runtime_tests::observer_told::a_start_that_came_up_and_whose_first_turn_unwinds_reads_its_second_count_behind_its_port_s_stop`.
 
 ## What this entry leaves as it is
 
