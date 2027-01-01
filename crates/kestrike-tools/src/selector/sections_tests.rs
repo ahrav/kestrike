@@ -228,6 +228,34 @@ fn an_ok_line_outside_the_asked_sections_meets_neither_the_positive_test_nor_a_f
     assert_eq!(lines[3..], ["filter index:: 1"]);
 }
 
+/// `--lib` reads each section whose `Running` line stands in the library's form, and the judge holds
+/// no library's name beside that form. A run with two such sections, of the executables `kestrike`
+/// and `other`, passes: each section gives its result line and a `library` line with its path, in the
+/// run's order, and a test that passes in either section counts for `--positive` and for a
+/// `--filter`. The two `library` lines are what a caller that needs one library reads.
+#[test]
+fn each_section_in_the_library_s_form_is_read_whichever_executable_its_line_names() {
+    const OTHER: &str = "     Running unittests src/lib.rs (target/tsan/debug/deps/other-89ab)\n";
+    let run =
+        format!("{LIBRARY}test storage::a ... ok\n{THREE}\n{OTHER}test {GATE} ... ok\n{ONE}\n");
+    let asked = Asked {
+        library: true,
+        positive: Some(GATE.to_owned()),
+        filters: vec!["storage::".to_owned()],
+        ..Asked::default()
+    };
+    assert_eq!(
+        judged(&run, &asked).expect("the run passes"),
+        [
+            format!("result kestrike {THREE}"),
+            "library target/tsan/debug/deps/kestrike-0123abcd".to_owned(),
+            format!("result other {ONE}"),
+            "library target/tsan/debug/deps/other-89ab".to_owned(),
+            "filter storage:: 2".to_owned(),
+        ]
+    );
+}
+
 fn served(args: &[&str]) -> (u8, String, String) {
     let args: Vec<OsString> = args.iter().map(OsString::from).collect();
     let (mut out, mut err) = (Vec::new(), Vec::new());

@@ -3,8 +3,13 @@
 //! [`judged`] rejects a run containing a NUL byte and requires a section for each named executable,
 //! exactly one complete passing result line in each section, a passing line of the `--positive` test,
 //! and a passed test for each `--filter` prefix. A test passes for those two options where its line
-//! `test NAME ... ok` stands in a section of a named executable: a line ahead of the first section, in
-//! the section of another executable or among the doc-tests counts for neither. If the `--skipped`
+//! `test NAME ... ok` stands in a section the judge reads: a line ahead of the first section, in a
+//! section it does not read or among the doc-tests counts for neither. The judge reads a section by
+//! the form of its `Running` line and holds no executable's name of its own: for `--lib` each section
+//! whose line starts `Running unittests src/lib.rs (`, whichever library's executable that line
+//! names, and for a `--test` each section whose line names that target. It prints one `library` line
+//! for each section in the library's form, so a run with the sections of two libraries gives two,
+//! and a caller that needs one library holds the run to one such line. If the `--skipped`
 //! text occurs anywhere in the run,
 //! [`judged`] rejects the run. When the run fails the section check, `sections` exits 2 and writes one line to
 //! standard error: `select-tests: <words>`.
@@ -35,8 +40,9 @@ const HELP: &str = concat!(
     "needs a section, and each section exactly one complete passing result line\n",
     "with a count above zero. ID needs a passing line, TEXT occurs nowhere in the\n",
     "run, and each PREFIX starts a passed test. A test passes for ID and PREFIX in\n",
-    "a section of one of those executables alone. --test and --filter may be given\n",
-    "more than once.\n\n",
+    "a section that --lib or a --test reads, and nowhere else. --lib reads each\n",
+    "section whose line starts \"Running unittests src/lib.rs (\", whichever\n",
+    "library that line names. --test and --filter may be given more than once.\n\n",
     "optional arguments:\n",
     "  -h, --help       show this help message and exit\n",
     "  --output OUTPUT\n",
