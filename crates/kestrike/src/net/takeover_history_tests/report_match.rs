@@ -30,20 +30,20 @@
 //! The leg counts every damaged unit the load read, whether or not the load's cut captured an entry on it, until
 //! one of two things shows the unit whole behind its last damage row, and it holds `failed_units` to that count
 //! exactly. A damage row between the cut record and the unit's first `Captured` row of the cut makes the unit
-//! count like any other, where the oracle accounts a damage row to an entry only behind the entry's capture.
+//! count like any other, where the oracle accounts damage on an entry's own unit to it only behind the entry's
+//! capture.
 //!
-//! The first is the oracle's witness for row-unit damage (`oracle::retention`, `damages`), which accounts a
-//! damage row to an entry of the judged cut whose row unit it names, until a restore that binds the unit shows it
-//! read whole: a `Restore` row behind the unit's last damage row, ahead of the load's activation or in the load's
-//! tenure, from the load's own cut, of an
+//! The first is the leg's own test for a restore that must have read the unit: a `Restore` row behind the unit's
+//! last damage row, ahead of the load's activation or in the load's tenure, from the load's own cut, of an
 //! object and label that the cut captured on the unit and on no other. The leg reads for it the cut's `Captured`
 //! rows of that object and label ahead of the activation of the tenure that restored, and no later than the load's
-//! own `Activate` row. The oracle applies that witness to each entry of the judged
-//! cut. The leg applies it once for a unit, since a load reads a unit whole or fails it whole. A restore of an
-//! entry that the cut captured on another unit, as another label of the object may be, shows nothing of the
-//! unit. A restore from another cut read a unit of that cut's own checkpoint, and an entry that the cut captured on
-//! two units leaves open which of them the restore read: neither shows the unit whole. The oracle judges an entry and
-//! no unit, so it takes the restore of such an entry for a read of one of the two and judges the captures together.
+//! own `Activate` row. It applies the test once for a unit, since a load reads a unit whole or fails it whole. A
+//! restore of an entry that the cut captured on another unit, as another label of the object may be, shows nothing
+//! of the unit. A restore from another cut read a unit of that cut's own checkpoint, and an entry that the cut
+//! captured on two units leaves open which of them the restore read: neither shows the unit whole. The oracle's rule
+//! for row-unit damage (`oracle::retention`, `damages`) takes a restore that passes this test for each entry on the
+//! unit as well. Of the judged entry's own restore it does not ask for a capture on one unit alone: it takes the
+//! restore of an entry captured on two units for a read of one of the two and judges the captures together.
 //!
 //! The leg reads the `Captured` rows by their place in the history. For a restore whose tenure has no `Activate`
 //! row ahead of it, it takes the rows ahead of the `Restore` row. The oracle passes no history with such a restore,
@@ -1901,11 +1901,11 @@ fn a_history_the_ownership_monitor_fails_returns_its_verdict_ahead_of_a_broken_l
 }
 
 /// The failed-units leg counts the units of the checkpoint that the load's damage rows name, and stops counting a
-/// unit on the oracle's witness for row-unit damage, over rows built by hand. The checkpoint names the device units
-/// 9 to 11. The load's cut captured object 1's first label on unit 10 and its second label on unit 11, a second
-/// cut captured the first label on unit 11, and a third captured it on unit 10. Each row of the table gives the
-/// rows ahead of the cut record, between it and the `Activate` row, and behind that row; the `Captured` rows stand
-/// ahead of them all, so the first of the rows between stands directly behind the cut record.
+/// unit by the leg's own test for a restore that must have read it, over rows built by hand. The checkpoint names
+/// the device units 9 to 11. The load's cut captured object 1's first label on unit 10 and its second label on
+/// unit 11, a second cut captured the first label on unit 11, and a third captured it on unit 10. Each row of the
+/// table gives the rows ahead of the cut record, between it and the `Activate` row, and behind that row; the
+/// `Captured` rows stand ahead of them all, so the first of the rows between stands directly behind the cut record.
 ///
 /// A damage row counts where it stands between the cut record and the `Activate` row and names a unit of the
 /// checkpoint, once for each unit, whether or not the load's cut captured an entry on it, as it captured none on
@@ -2400,6 +2400,18 @@ fn a_damaged_unit_stops_counting_only_behind_a_restore_that_read_it_whole() {
                     whole(),
                 ],
                 vec![],
+            ],
+            0,
+        ),
+        (
+            "a second unit captured behind the load's own activation",
+            [
+                vec![],
+                hit(),
+                vec![
+                    captured(first(1), elsewhere, CUT),
+                    restore(1, first(1), tenure, CUT),
+                ],
             ],
             0,
         ),

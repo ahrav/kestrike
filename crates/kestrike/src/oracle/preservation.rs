@@ -12,13 +12,17 @@
 //! losing an entry. A live-only entry, which that module defines, is no member.
 //! An entry that the activated tenure left out is no member where an invalidation
 //! of a lower tenure covers it, or one that this tenure acknowledged and that was
-//! sent ahead of its activation. One that was sent behind the activation takes
-//! nothing out of the set, also where it was acknowledged ahead of the first lookup
-//! of the key. One that nobody answered can have taken the entry out wherever it was
-//! sent, so the entry is unknown there and `check` passes. One loss passes both: an
-//! invalidation that was sent ahead of the activation accounts for an entry that the
-//! load lost by itself, also where its first attempt never took hold, and no row
-//! tells the two apart.
+//! sent ahead of its activation. One that this tenure acknowledged and that was sent
+//! behind its activation gives no excuse, also where it was acknowledged ahead of the
+//! first lookup of the key. One that nobody answered can have taken the entry out
+//! wherever it was sent. So an entry that is owed and that the tenure restored nowhere
+//! is unknown, and `check` passes, where such an attempt names it, one order has the
+//! attempt landed and another one has it refused, and no fact row decides. Two losses
+//! pass both judgments. An invalidation that the tenure acknowledged and that was sent
+//! ahead of its activation accounts for an entry that the load lost by itself, also
+//! where its first attempt never took hold. One that an earlier tenure acknowledged is
+//! ordered below the activation, also where it was sent behind it, so it hides such a
+//! loss as well. No row tells either of them from a right omission.
 //! No effect of the activated tenure behind the entry's restore removes it: a
 //! member that an acknowledged
 //! invalidation, a publication of another label of its key, an expiry or an
@@ -41,7 +45,9 @@
 //! read behind, the one of the first tenure activated behind the row. A
 //! `RecoveryExclusion` row, on either side of the invalidation, states that a
 //! committed coverage page covers the entry or that the load applies a whole
-//! record of its removal: the entry is no member. An exclusion row that the
+//! record of its removal: the entry is no member, also where its version lies
+//! outside each interval, and [`check`](super::checker::check) asks a tenure
+//! that left it out for no restore of it ([`removed`]). An exclusion row that the
 //! ledger did not count is evidence for nobody and certifies no omission. Yet
 //! each exclusion row of the entry, counted or not, forbids it: in the activated
 //! tenure a restore of it from the activated cut fails, as does a lookup that
@@ -49,12 +55,17 @@
 //! unless that very tenure acknowledged a live publication or replacement of its
 //! key and label invoked ahead of the lookup's answer. An unanswered one stands
 //! behind the capture of its label, so it did not land and explains no such
-//! lookup. A `Binding` row states that neither holds for the invalidations
+//! lookup. `check` speaks ahead of this rule: an entry that the tenure owed and
+//! restored nowhere, and that a lookup or an end of the tenure shows it held, fails
+//! there, as lost or as a stale refusal, unless damage accounts for it. A `Binding`
+//! row states that neither holds for the invalidations
 //! invoked ahead of the row: with no exclusion beside it, an entry that the
 //! retained set holds once those of them that can take hold below its fence
 //! alone are left out is a member. A binding of the exclusion's fence or of a
-//! later one disputes the exclusion. One of an earlier fence does not, since
-//! what removed the entry can have landed behind that fence. An entry that
+//! later one disputes the exclusion, and an entry that some order keeps is then
+//! unknown, also where no interval holds its version. One of an earlier fence
+//! does not, since what removed the entry can have landed behind that fence. An
+//! entry that
 //! unknown outcomes alone remove stays inconclusive with no row that decides,
 //! with a binding that leaves an unknown removal of it standing, and with an
 //! exclusion that a binding disputes, where neither that restore
@@ -212,7 +223,7 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             let observed = |fact| observed(&rows, &counted, &log, activation, entry, fact);
             let speaks = |at| !unanswered(&live, entry, at).is_empty();
             let bound_by = observed(DurableFact::Binding);
-            let excluded_by = observed(DurableFact::RecoveryExclusion);
+            let removed_by = removed(&rows, &counted, &live, &log, activation, entry);
             let mut forbids = facts(&rows, activation, entry, DurableFact::RecoveryExclusion);
             let named = |of: &&Member| (of.activation, of.capture) == (index, entry.responded);
             let of = joined.claims().find(named);
@@ -228,10 +239,10 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
                     rule: rule!(EXCLUSION_REVIVED),
                 }));
             }
-            if let Some(excluded) = excluded_by.filter(|_| speaks(activation.at)) {
-                let disputes = |bound: Observed| bound.fence >= excluded.fence && speaks(bound.at);
+            if let Some(removed) = removed_by {
+                let disputes = |bound: Observed| bound.fence >= removed.fence && speaks(bound.at);
                 if bound_by.is_some_and(disputes) {
-                    unknown = unknown.or(doubt);
+                    unknown = unknown.or(ever.then_some(entry.op));
                 }
             } else if always
                 || bound_by.is_some_and(|read| bound(&rows, &live, &log, index, entry, read))
@@ -308,9 +319,28 @@ fn facts<'r>(
 /// and the fence that it was read behind, which is the first tenure activated behind
 /// the row.
 #[derive(Debug, Clone, Copy)]
-struct Observed {
+pub(super) struct Observed {
     at: Ordinal,
     fence: Tenure,
+}
+
+/// The observation that captured `entry` was removed ahead of `activation`: an
+/// exclusion of it that is evidence of the activation's load ([`observed`]), where an
+/// unanswered invalidation of the key was invoked ahead of the activation too. Such an
+/// entry is no member of the account, and the retention check asks a tenure that left
+/// it out for no restore of it, whatever versions the invalidation names: an owner
+/// removes an entry below the interval as well.
+pub(super) fn removed(
+    rows: &[&Row],
+    counted: &[&Row],
+    live: &[&Row],
+    log: &ActivationLog,
+    activation: &Activation,
+    entry: &Row,
+) -> Option<Observed> {
+    let fact = DurableFact::RecoveryExclusion;
+    observed(rows, counted, log, activation, entry, fact)
+        .filter(|_| !unanswered(live, entry, activation.at).is_empty())
 }
 
 /// The latest observation of `fact` on captured `entry` that is evidence of

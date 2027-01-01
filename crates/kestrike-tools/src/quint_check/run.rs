@@ -256,8 +256,13 @@ pub(super) fn plain(name: &str) -> Result<&Path, String> {
     }
 }
 
+/// The path's field is its `Debug` form between double quotes: each byte of a sequence that is no
+/// UTF-8 as `\x` and two hex digits, a line feed as `\n` and a backslash doubled. Two paths that
+/// differ give two fields, and the field holds no line feed; `error` stands behind it as it displays.
+/// The form is the standard library's, as the toolchain that builds this file writes it. A search of
+/// a sentence for a path's own bytes is unreliable where the form escapes a character of the path.
 pub(super) fn at(path: &Path, error: impl std::fmt::Display) -> String {
-    format!("{}: {error}", path.display())
+    format!("{path:?}: {error}")
 }
 
 pub(super) fn mkdir(path: &Path) -> Result<(), String> {
@@ -352,6 +357,21 @@ fn first_on_path(
     let mut environ = environ.clone();
     environ::set(&mut environ, "PATH", path);
     Ok(environ)
+}
+
+/// Quint hands a case's model to an Apalache server for its translation. The server's parser recurses over the
+/// model, and on Java's default stack the deepest models end it in some starts, so its threads get 8 MiB. The word
+/// stands ahead of the caller's own `JVM_ARGS`, of which a later `-Xss` counts. Quint drops the status and the text
+/// of an answer that failed, so its client writes them into the case's log.
+fn server_environment(environ: &mut Environ) {
+    let mut words = OsString::from("-Xss8m");
+    if let Some(given) = environ::get(environ, "JVM_ARGS") {
+        words.push(" ");
+        words.push(given);
+    }
+    environ::set(environ, "JVM_ARGS", words);
+    environ::set(environ, "GRPC_NODE_VERBOSITY", "DEBUG".into());
+    environ::set(environ, "GRPC_NODE_TRACE", "subchannel_call".into());
 }
 
 pub(super) fn clean_apalache(directory: &Path) -> Result<(), String> {
@@ -504,6 +524,9 @@ impl<'a> Runner<'a> {
             self.environ.clone()
         };
         environ::set(&mut uncolored, "FORCE_COLOR", "0".into());
+        if f.command == Command::Tlc {
+            server_environment(&mut uncolored);
+        }
         let (cwd, environ) = replay
             .as_ref()
             .map_or((directory.as_path(), &uncolored), |environ| {
@@ -558,7 +581,10 @@ impl<'a> Runner<'a> {
             Bounded::Deadline => 124,
             Bounded::Exited(status) => status,
         };
-        clean_apalache(&directory)?;
+        // The log of the Apalache server stays where the case does not pass.
+        if !directory.join("_apalache-out/server").is_dir() {
+            clean_apalache(&directory)?;
+        }
         if incomplete(status) {
             return Ok(End::Incomplete(format!(
                 "{}: incomplete command exit {status}",
@@ -599,6 +625,7 @@ impl<'a> Runner<'a> {
             | Refused::Value(reason)
             | Refused::Key(reason) => reason,
         })?;
+        clean_apalache(&directory)?;
         let seconds = Value::Float(started.elapsed().as_secs_f64());
         let Some(Value::Float(seconds)) = python::round(&seconds, 2) else {
             unreachable!("rounding a float returns a float")

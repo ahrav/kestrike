@@ -9,7 +9,7 @@ use super::action::ActionKind;
 use super::bounds::{SEARCH_BOUND, SearchBudget};
 use super::checker::{check, check_within};
 use super::coverage::Cover;
-use super::golden::{A, BODY, HIT, J, K, RECOVERED};
+use super::golden::{A, BODY, HIT, J, K, MISSING, RECOVERED};
 use super::ids::{CutId, OpId, Ordinal, Tenure};
 use super::obligation::Obligation;
 use super::outcome::LoadCause;
@@ -150,6 +150,7 @@ fn each_interval_of_a_key_covers_version_0_and_spares_another_version_outside_it
 #[test]
 fn an_acknowledged_invalidation_accounts_for_an_omission_only_where_it_was_sent_ahead_of_the_activation()
  {
+    let late = "a hit at or past the deadline";
     for (history, due) in [
         // Sent behind the activation: behind the miss, across it, and ahead of it.
         ("A1 0<A T<0 m x1", Some((LOST, 2))),
@@ -159,19 +160,26 @@ fn an_acknowledged_invalidation_accounts_for_an_omission_only_where_it_was_sent_
         ("A1 0<A T<0 x1", Some((LOST, 2))),
         // The plain attempt may be the one that landed, and then the entry was owed.
         ("A1w? A2? 0<A T<0 x2", Some((LOST, 3))),
-        // Sent ahead of the activation and answered by the tenure behind it, or by the lower
-        // one. The first attempt may have taken hold nowhere, and then a loss passes here.
+        // Sent ahead of the activation and answered by the tenure behind it. The first attempt
+        // may have taken hold nowhere, and then a loss passes here.
         ("A1 0<A (11'x1 T<0 m )1", None),
+        ("A1 0<A (11'x1 T<0 )1", None),
+        // The same, answered by the lower tenure.
         ("A1 0<A (1x1 T<0 m )1", None),
         ("A1 0<A (1x1 T<0 )1", None),
         // Each attempt is asked by itself: the one sent ahead accounts for the entry beside
-        // a later one that was answered first.
+        // a later one that was answered first. One that spares the entry's version lends its
+        // place to none that names it, and each interval names version 0.
         ("A1 0<A (11'x1 T<0 m x1 )1", None),
         ("A1 0<A x1? T<0 m x1", None),
+        ("A8 0<A (11'x7 T<0 x8 )1", Some((LOST, 2))),
+        ("A0 0<A (11'x7 T<0 )1", None),
         // Nobody answered the attempt, wherever it was sent.
         ("A1 0<A T<0 x1? m x1", None),
         ("A1 0<A T<0 m x1?", None),
-        // The lower tenure acknowledged it behind the activation.
+        // The lower tenure acknowledged it behind the activation, and the order of the tenures
+        // puts it below. So it hides a loss, though no request had been sent when the load
+        // ended.
         ("A1 0<A T<0 0'x1 m", None),
         // The restore answers what the cut owes.
         ("A1 0<A T<0 rA hA x1 m", None),
@@ -183,9 +191,18 @@ fn an_acknowledged_invalidation_accounts_for_an_omission_only_where_it_was_sent_
         ("A1 0<A T<0 rA x1 hA", Some((COVERED_HIT, 6))),
         ("A1 0<A T<0 rA x1 T<0 m", None),
         ("A1 0<A T<0 rA T<0 x1 m", Some((LOST, 2))),
+        ("A1 0<A T<0 rA (12'x1 T<0 )1", None),
         // The covered hit fails as well, and the loss stands ahead of it. The attempt that is
         // still to come accounts for no loss.
         ("A1? 0<A T<0 x1 A2? hA x1", Some((LOST, 2))),
+        // Nor does one that nobody answered and that cannot land, with no clock reading. One
+        // that can land accounts for it, and the late hit is the failure.
+        ("A1?<5 0<A A2? T<0 0'hA@9 x1?@-", Some((LOST, 2))),
+        ("A1?<5 0<A A2? T<0 0'hA@9 x1?", Some((late, 5))),
+        // One that the lower tenure has still to take stands below the activation.
+        ("A1?<5 0<A A2? T<0 0'hA@9 0'x1", Some((late, 5))),
+        // One that the first hit overtook lands no more ahead of the second one.
+        ("A1? 0<A A2? T<0 x1?~ hA x1 hA", Some((COVERED_HIT, 6))),
     ] {
         assert_eq!(said(history), due, "{history}");
     }
@@ -288,6 +305,7 @@ fn the_account_reads_each_member_from_the_orders_of_its_key() {
         ("A1 0<A (1x1 T<0 m )1", members(0)),
         ("A1 0<A (11'x1 T<0 m )1", members(0)),
         ("A1 0<A (11'x1 T<0 m x1 )1", members(0)),
+        ("A0 0<A (11'x7 T<0 )1", members(0)),
         // Nobody knows whether the unanswered attempt took hold, and the one that the tenure
         // acknowledged was sent behind its activation.
         ("A1 0<A T<0 x1? m x1", unknown(2)),
@@ -548,11 +566,17 @@ fn a_search_that_stops_is_named_ahead_of_a_sample_of_either_tenure() {
 
 /// Damage of the whole volume behind the first capture still excuses it where a
 /// restore read its row unit, so the restore may have read that unit and retires no
-/// damage. The account of preservation reads no damage of the whole volume, so the
-/// restore retires both rows there and the entry is owed a witness.
+/// damage. The whole-volume row alone excuses the capture, also where the capture's
+/// own unit took no damage. The account of preservation reads no damage of the whole
+/// volume, so the restore retires the rows on the entry's units there and the entry is
+/// owed a witness.
 #[test]
 fn damage_of_the_whole_volume_excuses_a_capture_whose_unit_a_restore_may_have_read() {
-    for (volume, due) in [(true, None), (false, Some(LOST))] {
+    for (volume, own, due) in [
+        (true, true, None),
+        (true, false, None),
+        (false, true, Some(LOST)),
+    ] {
         let (first, second) = (Tenure { g: 1, a: 0 }, Tenure { g: 2, a: 0 });
         let mut s = Script::new();
         s.publish(K, A, BODY);
@@ -561,11 +585,14 @@ fn damage_of_the_whole_volume_excuses_a_capture_whose_unit_a_restore_may_have_re
             s.damaged(RECOVERED, None);
         }
         s.captured(RECOVERED, (K, A), CutId(0), (2, 3));
-        s.damaged(RECOVERED, Some(0));
+        if own {
+            s.damaged(RECOVERED, Some(0));
+        }
         s.damaged(RECOVERED, Some(2));
         s.activate(RECOVERED, Some(first), Some(CutId(0)));
         s.restore(K, A, CutId(0));
         s.activate(RECOVERED, Some(second), Some(CutId(0)));
+        s.lookup(K, MISSING, None);
         let history = s.finish();
         let defined = definition(history.rows(), K).map(|fault| fault.text);
         assert_eq!(defined, due);

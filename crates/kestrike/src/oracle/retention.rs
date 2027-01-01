@@ -33,10 +33,11 @@
 //!   it, below that tenure, or in it where the tenure does not restore the entry. One
 //!   that the tenure acknowledged accounts for the omission only where it was sent ahead
 //!   of the tenure's activation, which is recorded behind the end of the tenure's load:
-//!   one that was sent behind it took nothing from what the load had left out, wherever
-//!   its answer stands. Each attempt is asked by itself, one that nobody answered can
-//!   account for the omission wherever it was sent, and each covers the entry for
-//!   every later operation and every later activation all the same. A
+//!   one that was sent behind it gives no excuse, since it took nothing from what the
+//!   load had left out, wherever its answer stands. Each attempt is asked by itself. One
+//!   that nobody answered can account for the omission wherever it was sent, in an order
+//!   where it lands. Each that lands covers the entry for every later operation and
+//!   every later activation all the same. A
 //!   visibility end of an entry that an earlier row took out reports that removal
 //!   and makes none.
 //! - Each capture row of the cut is a member of its own. An end behind one takes
@@ -46,8 +47,22 @@
 //!   no order explains the entry. It is a member as well, since the cut holds it, and
 //!   no effect takes it out.
 //! - The tenure restores each member from the cut, unless recorded damage accounts
-//!   for its loss ([`damages`]). A member that the tenure evicts ahead of its first
-//!   restore from the cut is a stale refusal standing in for a recorded eviction.
+//!   for its loss ([`damages`]), or the rows record ahead of the activation that the
+//!   entry was removed ([`removed`]) and the tenure left it out. A live lookup of the
+//!   tenure that finds the entry, a hit or an expired one, shows that the tenure held
+//!   it, as an end of the entry there does. A miss shows nothing, whatever label it
+//!   names. Such a removal is no damage, and the capture keeps its place in the order.
+//!   A member that the tenure evicts ahead of its first restore from the cut is a stale
+//!   refusal standing in for a recorded eviction.
+//! - So an invalidation can account for one omission in two ways, and one of the two has
+//!   to do it alone. The recorded removal answers first: the rows decide it ahead of
+//!   the search, and it holds in every order. It asks for an exclusion that is evidence
+//!   of the judged load and for an attempt that nobody answered and that was sent ahead
+//!   of the activation, whatever versions that attempt names. A cover answers behind it,
+//!   in each order by its own place and its own versions, and asks for no fact. An
+//!   exclusion lends nothing to an acknowledged attempt that was sent behind the
+//!   activation or that spares the entry's version, and such an attempt makes no
+//!   exclusion a removal.
 //! - An entry whose landing carries the witness is live-only: its provider read
 //!   untrusted, so the publication stored no portable expiry and no load can honor
 //!   its deadline. The tenure leaves it out. A restore, a hit, an expired lookup or
@@ -94,6 +109,16 @@
 //! the second one landed, and can pass wrongly. Such a failure alone is no ground to
 //! change product code. What no row records, as a removal that the recorder did not
 //! see, the check cannot judge.
+//!
+//! So a right omission can fail as a loss. An owner removes an entry below the interval
+//! of an invalidation as well, and a saturated coverage page excludes each key that lies
+//! on it, whatever versions its invalidations named. The key model covers an entry by
+//! the interval alone. A recorder that reads such a page behind the successor's fence, or
+//! a removal that the load applied, records an exclusion of the entry ahead of the
+//! activation and under its evidence, and the invalidation of the entry's own key that
+//! nobody answered. With both rows the omission passes ([`removed`]). Without one of them
+//! an entry whose version no interval holds is a loss here, though the cache left it out
+//! rightly.
 //!
 //! # Starts, drops and damage
 //!
@@ -168,6 +193,7 @@ use super::ids::{CutId, KeyId, OpId, Ordinal, Tenure};
 use super::key_model::expired;
 use super::obligation::Obligation;
 use super::outcome::{LoadCause, Outcome};
+use super::preservation::removed;
 use super::retention_order::{Claim, Dropped, Failure, Kept, Member, Orders, orders};
 use super::row::Row;
 use super::tenure::{Activation, ActivationLog};
@@ -334,11 +360,16 @@ fn damaged_before_serving(
 /// restore that a script leaves open, and it could raise a doubt where a move
 /// follows the restore.
 ///
-/// Two limits keep an excuse that a read behind the damage makes false. A
+/// Three limits keep an excuse that a read behind the damage makes false. A
 /// read that began again behind the damage on a lease that a refused read
 /// returned retires nothing. Where one cut captured the entry on two payload
 /// units, its captures are not judged together against a delivery, though it
-/// read one of the two whole: one cut names two only if the entry moved.
+/// read one of the two whole: one cut names two only if the entry moved. A
+/// delivery whose lookup comes after no restore of its tenure retires nothing
+/// where no capture says where the tenure's own copy stands, also in a tenure
+/// that never published the label, whose answer the restored copy alone can have
+/// supplied; the [definition](super::retention_definition) judges no delivery,
+/// so no comparison with it shows this one.
 ///
 /// Evidence from after the activation, in a later tenure, judges only later
 /// activations.
@@ -688,16 +719,18 @@ pub(super) struct Joined {
 
 impl Joined {
     /// Searches the orders of each key of `rows`, which stand in the order of their
-    /// response ordinals, each search in the steps of `budget`. With `account`, each
-    /// claim's membership is read from every order of its key.
+    /// response ordinals, each search in the steps of `budget`. `counted` holds the fact
+    /// rows that the recovery ledger counts. With `account`, each claim's membership is
+    /// read from every order of its key.
     pub(super) fn of(
         rows: &[&Row],
+        counted: &[&Row],
         log: &ActivationLog,
         budget: &mut SearchBudget,
         account: bool,
     ) -> Self {
         let drops = drops(rows, log);
-        let keys = each_key(rows, log, &drops, None, |orders| {
+        let keys = each_key(rows, counted, log, &drops, None, |orders| {
             orders.judge(budget, account)
         });
         Self { drops, keys }
@@ -759,7 +792,8 @@ fn drops(rows: &[&Row], log: &ActivationLog) -> Vec<(Activation, Ordinal)> {
 
 /// Each claim's membership in the orders of `key`, with each effect of unknown
 /// outcome that `refuses` picks refused. These orders are a part of those that the
-/// account read, so a search of them stops nowhere that the account's did not.
+/// account read, so a search of them stops nowhere that the account's did not. An order
+/// that loses an entry counts here as well, so no fact is asked for.
 pub(super) fn refusing(
     rows: &[&Row],
     log: &ActivationLog,
@@ -767,7 +801,9 @@ pub(super) fn refusing(
     refuses: &dyn Fn(&Row) -> bool,
 ) -> Vec<Member> {
     let drops = drops(rows, log);
-    let keys = each_key(rows, log, &drops, key, |orders| orders.refusing(refuses));
+    let keys = each_key(rows, &[], log, &drops, key, |orders| {
+        orders.refusing(refuses)
+    });
     Joined { drops, keys }.claims().copied().collect()
 }
 
@@ -808,6 +844,7 @@ fn judge_starts(
 /// started a tenure, which can use the entry of a live-only landing.
 fn each_key(
     rows: &[&Row],
+    counted: &[&Row],
     log: &ActivationLog,
     drops: &[(Activation, Ordinal)],
     of: Option<KeyId>,
@@ -887,7 +924,7 @@ fn each_key(
         answered
     });
     let restarts: Vec<Row> = restarts.collect();
-    let claims = claims(rows, log, drops);
+    let claims = claims(rows, counted, &live, log, drops);
     let drops = drops.iter().filter_map(|&(activation, at)| {
         Some(Dropped {
             tenure: activation.tenure,
@@ -941,6 +978,8 @@ fn each_key(
 /// captured ahead of it, and none where its own tenure dropped the cut.
 fn claims<'r>(
     rows: &[&'r Row],
+    counted: &[&Row],
+    live: &[&Row],
     log: &ActivationLog,
     drops: &[(Activation, Ordinal)],
 ) -> Vec<Claim<'r>> {
@@ -952,19 +991,34 @@ fn claims<'r>(
         };
         let captured = captured_in(rows, activation, cut);
         for &entry in &captured {
-            let restored = rows.iter().any(|row| {
-                row.kind == ActionKind::Restore
-                    && row.records_event()
+            let in_tenure = |row: &Row| {
+                row.records_event()
                     && log.tag(row) == activation.tenure
-                    && row.cut == Some(cut)
-                    && row.key() == entry.key()
+                    && row.acquired_key() == entry.key()
                     && row.label == entry.label
+            };
+            let restored = rows.iter().any(|row| {
+                row.kind == ActionKind::Restore && row.cut == Some(cut) && in_tenure(row)
+            });
+            // A removal accounts for an entry that the tenure left out. A live lookup that
+            // found the entry, or an end of it, shows that the tenure held it. A miss shows
+            // nothing, also where it names the entry's label.
+            let held = live.iter().any(|row| {
+                let shows = match row.kind {
+                    ActionKind::Lookup => {
+                        matches!(row.outcome, Some(Outcome::Hit | Outcome::Expired))
+                    }
+                    ActionKind::Evict | ActionKind::Expire | ActionKind::VisibilityEnded => true,
+                    _ => false,
+                };
+                shows && in_tenure(row)
             });
             claims.push(Claim {
                 activation: index,
                 entry,
                 restored,
-                excused: excused(rows, log, activation, entry, &captured),
+                excused: (!held && removed(rows, counted, live, log, activation, entry).is_some())
+                    || excused(rows, log, activation, entry, &captured),
             });
         }
     }

@@ -19,7 +19,7 @@ use super::obligation::Obligation;
 use super::outcome::Outcome;
 use super::retention::excused;
 use super::row::Row;
-use super::search::{Constraint, Mapping, REGRESSED, explore};
+use super::search::{Constraint, Mapping, REGRESSED, can_land, explore};
 use super::tenure::{ActivationLog, Place};
 use super::verdict::{Inconclusive, RuleText, Violation};
 
@@ -35,7 +35,8 @@ pub(super) struct Claim<'r> {
     pub(super) activation: usize,
     pub(super) entry: &'r Row,
     /// Whether the activated tenure restored the entry from the cut, and whether
-    /// recorded damage accounts for its loss beside every capture of the cut.
+    /// its recorded removal, where the tenure left it out, or recorded damage
+    /// beside every capture of the cut accounts for its loss.
     pub(super) restored: bool,
     pub(super) excused: bool,
 }
@@ -518,7 +519,7 @@ impl<'r, 'l> Orders<'r, 'l> {
     }
 
     /// The losses of the tenure at `index`: each member that it neither restored nor
-    /// lost to damage nor covers.
+    /// covers, and whose loss neither damage nor a recorded removal accounts for.
     fn losses(&self, state: &Order, index: usize) -> impl Iterator<Item = (&Placed<'r>, Fault)> {
         let held = state.members.get(index).copied().unwrap_or(0);
         let at = self.log.activations()[index].at.0;
@@ -538,8 +539,8 @@ impl<'r, 'l> Orders<'r, 'l> {
         })
     }
 
-    /// Whether damage accounts for the loss of a claim in an order that holds its
-    /// activation to the captures `held`.
+    /// Whether a recorded removal or damage accounts for the loss of a claim in an order
+    /// that holds its activation to the captures `held`.
     fn excused(&self, index: usize, of: &Placed<'_>, held: u128) -> bool {
         let claims = self.bounds[index].claims.iter();
         let (held, out): (Vec<&Placed<'_>>, Vec<_>) = (claims
@@ -650,20 +651,28 @@ impl<'r, 'l> Orders<'r, 'l> {
 
     /// The first failure of an order that the key model refuses with `failure`
     /// behind `from`. A loss counts where no invalidation is left that could account for
-    /// it.
+    /// it: an attempt that the tenure acknowledged and that [`accounts`](Self::accounts), or
+    /// one that nobody answered and that can still land there. One that an earlier tenure
+    /// has still to take covers the entry ahead of the activation, whenever it was sent.
     fn refusal(&self, from: &Order, step: Step, failure: Violation) -> Refusal {
         let owed = |state: &Order, index: usize| {
             let tenure = self.log.activations()[index].tenure;
+            let lands = |op: usize, row: &Row, at: Tenure| {
+                if row.pending_effect() {
+                    let behind = (&from.key, step.done);
+                    return can_land(op, at, behind, &self.ops, &self.constraints);
+                }
+                row.outcome == Some(Outcome::Acknowledged)
+                    && self.log.tag(row) == at
+                    && (at < tenure || self.accounts(row, index))
+            };
             let covers = |of: &Placed<'_>| {
-                let mut left = self.ops.iter().enumerate().filter(|(op, row)| {
+                let mut left = self.ops.iter().enumerate().filter(|&(op, row)| {
                     row.kind == ActionKind::Invalidate
                         && step.done & (1 << op) == 0
-                        && self.log.tag(row) == tenure
+                        && (lands(op, row, tenure) || (step.at < tenure && lands(op, row, step.at)))
                 });
-                !self.hollow(state, of)
-                    && left.any(|(_, row)| {
-                        self.accounts(row, index) && self.names(state, row, of.label)
-                    })
+                !self.hollow(state, of) && left.any(|(_, row)| self.names(state, row, of.label))
             };
             let mut losses = self.losses(state, index).filter(|(of, _)| !covers(of));
             losses.next().map(|of| of.1)
