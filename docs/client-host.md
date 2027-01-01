@@ -350,9 +350,11 @@ checkpoint of the environment's finish, the port's stop and the pools'
 release among them, where the release's watchdog thread starts: behind it
 the client is asked to contain and parks, and it ends no stage that is
 under way. By the sums of the source's constants, which are no readings of
-a run, the pauses the port's stop asks for sum to 8.19 s on the road where
+a run and both of which
+[the decision record of the teardown watchdog](decisions/2026-12-31-2255-teardown-watchdog-covers-the-release.md)
+states, the pauses the port's stop asks for sum to less on the road where
 the function's own reset is shown behind every pause of its waits, and to
-30.17 s on the longest road counted, where that reset is not shown once its
+more on the longest road counted, where that reset is not shown once its
 read-back's wait has run out and the kernel's reset follows with every
 pause of its clear, of its 21 read-backs and between them. Its driver's
 native calls, the kernel's write of the reset and the caller's stop come on
