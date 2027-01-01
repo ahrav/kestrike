@@ -1024,43 +1024,47 @@ fn a_counted_record_with_no_open_of_its_start_refuses_the_lookup_above_the_start
 /// The owner of a start below the asked one publishes its accepted open and then a record of each counted kind,
 /// all behind the lookup's listings of those kinds and ahead of its listing of the open records. No record left
 /// the directory, so the lookup refuses no entry and answers that start. A lookup that listed the open records
-/// first would hold no open of that start beside its entries, and would refuse the first of them.
+/// first would hold no open of that start beside its entries, and would refuse the first of them. An owner with no
+/// recording disk publishes its open and an endings record alone, and that start answers too: a lookup that listed
+/// the open records first and once more for an entry of [`DISK`] would refuse the endings entry.
 #[test]
 fn an_open_and_an_entry_of_each_counted_kind_that_a_start_below_publishes_between_the_lookup_s_listings_answer_it_with_that_start()
  {
     use super::super::cell::state;
-    let (setup, accepted) = standing();
-    let (dir, base) = (setup.state.clone(), based(&setup.state));
-    let found = || earlier(&dir, &base, 3).map(|found| found.map(|(before, _)| before));
-    assert_eq!(found(), Ok(Some(1)), "ahead of the owner of start 2");
-    let between = Rc::new(Cell::new(0));
-    let (counted, held) = (Rc::clone(&between), dir.clone());
-    let publishing = move |reader: &str| {
-        assert_eq!(reader, "earlier");
-        counted.set(counted.get() + 1);
-        state::publish(&held, "cell-open.2", accepted(2).as_bytes()).unwrap();
-        for kind in COUNTED {
-            std::fs::write(held.join(record_name(kind, 2)), b"").unwrap();
-        }
-    };
-    BETWEEN.with(|hook| *hook.borrow_mut() = Some(Box::new(publishing)));
-    let answered = found();
-    BETWEEN.with(|hook| hook.borrow_mut().take());
-    assert_eq!(
-        between.get(),
-        1,
-        "the hook runs once, behind the last listing of a counted kind"
-    );
-    assert_eq!(
-        answered,
-        Ok(Some(2)),
-        "an open and its entries that came between the listings are no lost record"
-    );
-    assert_eq!(
-        found(),
-        Ok(Some(2)),
-        "and a lookup behind them answers the same"
-    );
+    for entries in [&COUNTED[..], &["endings"][..]] {
+        let (setup, accepted) = standing();
+        let (dir, base) = (setup.state.clone(), based(&setup.state));
+        let found = || earlier(&dir, &base, 3).map(|found| found.map(|(before, _)| before));
+        assert_eq!(found(), Ok(Some(1)), "ahead of the owner of start 2");
+        let between = Rc::new(Cell::new(0));
+        let (counted, held) = (Rc::clone(&between), dir.clone());
+        let publishing = move |reader: &str| {
+            assert_eq!(reader, "earlier");
+            counted.set(counted.get() + 1);
+            state::publish(&held, "cell-open.2", accepted(2).as_bytes()).unwrap();
+            for kind in entries {
+                std::fs::write(held.join(record_name(kind, 2)), b"").unwrap();
+            }
+        };
+        BETWEEN.with(|hook| *hook.borrow_mut() = Some(Box::new(publishing)));
+        let answered = found();
+        BETWEEN.with(|hook| hook.borrow_mut().take());
+        assert_eq!(
+            between.get(),
+            1,
+            "the hook runs once, behind the last listing of a counted kind"
+        );
+        assert_eq!(
+            answered,
+            Ok(Some(2)),
+            "an open that came between the listings with {entries:?} is no lost record"
+        );
+        assert_eq!(
+            found(),
+            Ok(Some(2)),
+            "and a lookup behind {entries:?} answers the same"
+        );
+    }
 }
 
 /// A `start` holds its stream to the start it stands behind through the lookup, so the lookup's refusal is the

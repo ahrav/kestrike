@@ -208,9 +208,12 @@ impl Pending {
     }
 
     /// Whether the record does not contradict itself: the number of its first block is not 0, and an end that it states adds
-    /// up. Each status there has a write, no more writes have no terminal than the extents hold, and the two together are as
-    /// many as were submitted. A stream that had four writes out together submitted no fewer.
+    /// up. Each status there has a write, and the writes with a terminal and those with none are together as many as were
+    /// submitted. A stream that had four writes out together submitted no fewer. The stream submits nothing behind the first
+    /// status that deposes the owner, so the writes that ended with such a status and those with no terminal were all out at
+    /// that one: they are no more than the extents.
     pub(super) fn sound(&self) -> bool {
+        let deposing = |terminal: &&Terminals| DeviceStatus::from(terminal.status).deposes();
         let adds = |ended: &Ended| {
             let landed = ended.terminals.iter().try_fold(0_u64, |sum, terminal| {
                 sum.checked_add(terminal.count)
@@ -218,7 +221,11 @@ impl Pending {
             });
             let all = landed.and_then(|landed| landed.checked_add(ended.outstanding));
             let four = !self.together || ended.submitted >= EXTENTS as u64;
-            four && ended.outstanding <= EXTENTS as u64 && all == Some(ended.submitted)
+            let met = ended.terminals.iter().filter(deposing);
+            let met = met.fold(ended.outstanding, |met, terminal| {
+                met.saturating_add(terminal.count)
+            });
+            four && met <= EXTENTS as u64 && all == Some(ended.submitted)
         };
         self.first > 0 && self.ended.as_ref().is_none_or(adds)
     }

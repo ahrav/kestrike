@@ -91,18 +91,23 @@ pub(crate) type Var<'v> = &'v dyn Fn(&str) -> Option<std::ffi::OsString>;
 pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8], Put) -> std::io::Result<()>;
 
 /// The sixth argument of [`checked`]: the caller's publisher of the check report, or none, and for a caller
-/// that publishes a report behind its own judgment the place where `checked` leaves the ledger's hold. An
+/// that publishes a report behind its own judgment the place where `checked` leaves the ledger's hold and the place
+/// where it leaves the boundary record that it judged by. An
 /// `Option` of a [`Publish`] is a seam that keeps no hold: for a caller that hands `None` or
 /// `Some(publisher)` the ledger's lock is let go as `checked` returns.
 pub(crate) struct Seam<'p> {
     publisher: Option<Publish<'p>>,
     kept: Option<&'p mut Option<(Ledger, Book)>>,
+    marked: Option<&'p mut Option<super::boundary::Record>>,
 }
 
 impl<'p> From<Option<Publish<'p>>> for Seam<'p> {
     fn from(publisher: Option<Publish<'p>>) -> Self {
-        let kept = None;
-        Self { publisher, kept }
+        Self {
+            publisher,
+            kept: None,
+            marked: None,
+        }
     }
 }
 
@@ -114,8 +119,22 @@ impl<'p> Seam<'p> {
     /// caller's from there: no other command opens the ledger until the caller drops the `Book`. Where
     /// `checked` exits above 0 it leaves `kept` as it stood and lets the lock go as it returns.
     pub(crate) fn keeping(publisher: Publish<'p>, kept: &'p mut Option<(Ledger, Book)>) -> Self {
-        let (publisher, kept) = (Some(publisher), Some(kept));
-        Self { publisher, kept }
+        Self {
+            publisher: Some(publisher),
+            kept: Some(kept),
+            marked: None,
+        }
+    }
+
+    /// `stating` has `checked` leave in `marked`, where it exits 0, the boundary record as it read it for its own rules, or
+    /// `None` for a check that was given none. A caller whose further rules judge that record so judges the one that the
+    /// standing verdict rests on, whatever stands at its path by then.
+    #[cfg(test)]
+    pub(crate) fn stating(self, marked: &'p mut Option<super::boundary::Record>) -> Self {
+        Self {
+            marked: Some(marked),
+            ..self
+        }
     }
 }
 
@@ -3773,7 +3792,11 @@ pub(crate) fn checked<'p, C: Call>(
     publisher: impl Into<Seam<'p>>,
 ) -> i32 {
     let _said = super::said::Deferred::begin();
-    let Seam { publisher, kept } = publisher.into();
+    let Seam {
+        publisher,
+        kept,
+        marked: stated,
+    } = publisher.into();
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let taken = outside_state(&base.state, &inputs(exercise)).and_then(|()| {
         reserved(&base.state, "check", CHECK_RESERVE)?;
@@ -3903,6 +3926,9 @@ pub(crate) fn checked<'p, C: Call>(
                 Ok(()) => {
                     if let (Some(kept), Some(read)) = (kept, read) {
                         *kept = Some((read, book));
+                    }
+                    if let Some(stated) = stated {
+                        *stated = marked;
                     }
                     0
                 }

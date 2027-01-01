@@ -169,7 +169,7 @@ fn asked(
         let live = units.active(&prefix(base), limit_us).map_err(unmet)?;
         let end = ending(dir, ordinal, base).map_err(unmet)?;
         let caused = ended(dir, ordinal, base).map_err(unmet)?;
-        let caused = caused.and_then(|(cause, _)| cause);
+        let caused = caused.and_then(|caused| caused.0);
         let own = match transfer {
             None => end == Some((0, true)),
             Some(fault) => caused.as_deref() == Some(fault.cause()),

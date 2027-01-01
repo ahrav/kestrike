@@ -390,7 +390,7 @@ fn behind_each_fault_of_the_transfer_the_host_that_resolve_names_serves_and_the_
         assert_eq!(*exit, 0, "{fault:?}: {out} {:?}", former.tenured);
         let line: Value = tagged(out, "HANDOFF").expect("the command's line");
         assert_eq!(line["outcome"], word);
-        let (cause, _) = ended(cycle.dir(), 1, cycle.base()).unwrap().unwrap();
+        let cause = ended(cycle.dir(), 1, cycle.base()).unwrap().unwrap().0;
         assert_eq!(cause.as_deref(), Some(fault.cause()));
         assert_eq!(former.tenured.stopped, Stopped::Clean);
 
