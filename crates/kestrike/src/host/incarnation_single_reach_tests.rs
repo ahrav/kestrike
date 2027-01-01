@@ -34,6 +34,7 @@ use crate::failover::single_reach::tests::{
     Locals, execution_bytes, first_generation, fresh_store, instance, named_checkpoint, single,
 };
 use crate::failover::single_reach::{HoldRecords, HoldSource, SingleReachCheck};
+use crate::host::agent::tests::serves_under_a_park_or_a_hold;
 use crate::host::cause::Cause;
 use crate::host::duties::tests::fill_bytes_until;
 use crate::host::duties::{PassEnd, Periods, Unpublished};
@@ -1542,6 +1543,67 @@ fn each_parked_refusal_of_a_single_reach_sequence_reads_its_entry_in_the_host_s_
             !ran.told_ahead,
             "{arm}: no parked status stood in the cell as the stop ran"
         );
+    }
+}
+
+/// A single-reach incarnation that refuses, ahead of its sequence or in it, parks on the status of that
+/// refusal, and one whose bring-up finds a blank device parks on the status of the device's refusal. Neither
+/// end served, and each status is built over an entry that no authority stood behind. Each status the park
+/// publishes has the phase `Parked`, and each entry the host's agent took or sealed reads the phase `Parked`
+/// with no serving state.
+#[test]
+fn a_refused_single_reach_incarnation_parks_on_an_entry_with_no_serving_state() {
+    type Refuses = fn(&Exit) -> bool;
+    let reach = instance();
+    let sequence: Refuses = |exit| matches!(exit, Exit::Refused(Refusal::SingleReach(_)));
+    let blank: Refuses = |exit| matches!(exit, Exit::Refused(Refusal::Device { .. }));
+    let warm = (warm_single(reach).0, holding());
+    let rows = [
+        (
+            "a restart handed no single-reach parts",
+            restart_at(reach),
+            Handed::Reserving,
+            sequence,
+        ),
+        (
+            "a fresh role handed no single-reach parts",
+            fresh_at(reach),
+            Handed::Reserving,
+            sequence,
+        ),
+        (
+            "a restart over a record of suffixes alone",
+            restart_over(suffixed),
+            Handed::Single(reach),
+            sequence,
+        ),
+        (
+            "a restart over a blank device",
+            warm,
+            Handed::Single(reach),
+            blank,
+        ),
+    ];
+    for (arm, (store, mut local), handed, refuses) in rows {
+        let device = media(MEDIA);
+        let handed = (handed, false);
+        let ran = incarnation((&store, &device), &mut local, handed, Drive::Stops);
+        assert!(refuses(&ran.exit), "{arm}: {:?}", ran.exit);
+        assert_eq!(ran.left, Some(Exit::Stopped), "{arm}");
+        let statuses: Vec<&Status> = ran.took.iter().flatten().collect();
+        assert_eq!(statuses.len(), PARK_CALLS, "{arm}");
+        for status in statuses {
+            assert_eq!(status.phase, Phase::Parked, "{arm}");
+            let entry = status.entry.expect("the parked status carries its entry");
+            assert_eq!(entry.serving, None, "{arm}");
+        }
+        let entries: Vec<&VolumeEntry> = ran.reported.iter().flatten().collect();
+        assert_eq!(entries.len(), PARK_CALLS, "{arm}");
+        for entry in entries {
+            let read = (entry.phase, entry.serving);
+            assert_eq!(read, (Some(Phase::Parked), None), "{arm}");
+            assert!(!serves_under_a_park_or_a_hold(entry), "{arm}");
+        }
     }
 }
 

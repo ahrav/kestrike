@@ -266,3 +266,160 @@ pub(crate) fn statuses_of_a_retired_tenure() -> Vec<Status> {
     let statuses = served.turns.iter().flat_map(|(took, _)| took);
     statuses.copied().collect()
 }
+
+/// An incarnation that ends with no tenure served, or behind duties that hold no status link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Road {
+    /// A fresh acquisition whose connect refuses behind its bump asks to retire (`fresh_request_status`).
+    FreshRequest,
+    /// A bring-up over a volume of an earlier build's format asks to retire while its authority stands
+    /// (`short_request_status`).
+    ForeignFormat,
+    /// A bring-up whose Report shows a foreign pair holding the reservation withdraws and asks to retire
+    /// (`short_request_status`).
+    WithdrawnRise,
+    /// A restart that finds nobody holding the reservation is refused (`unheld_status`).
+    Unheld,
+    /// A restart over a shard record whose page cap lies below the empty coverage page is refused
+    /// (`uncompletable_status`).
+    PageCap,
+    /// A role read that returns another shard's name on the owned, active volume reads the role retired, and
+    /// the park publishes the `Starting` status as parked.
+    NamedElsewhere,
+    /// A tenure served under duties that hold no status link is retired by their poll, and the park publishes
+    /// the `Starting` status as parked.
+    NoLink,
+}
+
+/// Runs the incarnation of `road` with its host's agent on the link: the agent turns in each of a park's four
+/// calls and three times behind the incarnation's end.
+fn unserved(road: Road) -> (Ending<Recorder, MemLog, (), ()>, Vec<Read>) {
+    let warm = || World::warm(false);
+    let world = match road {
+        Road::FreshRequest => World::fresh(),
+        Road::ForeignFormat => {
+            let world = warm();
+            earlier_format(world.media.as_ref().expect("the warm volume's media"));
+            world
+        }
+        Road::Unheld => unheld(),
+        Road::PageCap => {
+            let world = warm();
+            rewrite(&world.store, |record| ShardRecord {
+                page_cap: restart::tests::below_the_empty_page(),
+                ..record
+            });
+            world
+        }
+        Road::NamedElsewhere => {
+            let another = inputs().shard().get() + 1;
+            let owned = ShardRecord {
+                standby: Some(c_host()),
+                ..fresh_tests::shard_record(0)
+            };
+            let stamped = VolumeRecord {
+                shard: Some(crate::net::ownership::Shard::new(another).unwrap()),
+                ..fresh_tests::volume_record()
+            };
+            World {
+                store: fresh_tests::store(owned, stamped),
+                ..World::fresh()
+            }
+        }
+        Road::WithdrawnRise | Road::NoLink => warm(),
+    };
+    let link: &'static Link = Box::leak(Box::default());
+    let holder = *inputs().holder();
+    let (turn, turns) = watched(holder.host, &world.store, link);
+    let turn = Rc::new(RefCell::new(turn));
+    let parking = Rc::clone(&turn);
+    let mut park = move || (parking.borrow_mut())();
+    let drive = Drive {
+        park: &mut park,
+        park_calls: 2,
+        ..Drive::plain()
+    };
+    let registry = world.registry.clone();
+    let drive = match road {
+        Road::FreshRequest => Drive {
+            refused: Some(SpdkAttachError::Connect),
+            ..drive
+        },
+        // The registrants change at the turn clock's second reading, which stands behind the restart's sequence
+        // and ahead of the Report the bring-up's authority judges.
+        Road::WithdrawnRise => Drive {
+            reading: Box::new(move |reading, _, _| {
+                if reading == 2 {
+                    let held = vec![registrant(own(), 1, false), registrant(foreign(), 2, true)];
+                    registry.borrow_mut().entries = held;
+                }
+            }),
+            ..drive
+        },
+        Road::NoLink => Drive {
+            hooked: Some(Box::new(|_| None)),
+            serving: Serving {
+                status_us: None,
+                ..retiring()
+            },
+            ..drive
+        },
+        _ => drive,
+    };
+    let ran = incarnation(&world, link, drive);
+    for _ in 0..3 {
+        (turn.borrow_mut())();
+    }
+    let ending = ran.ending.expect("the incarnation's end");
+    (ending, read(&turns))
+}
+
+/// A park with no served tenure behind it publishes the status its own end built, and a park behind duties
+/// that hold no status link the `Starting` status as parked. Each end is driven here as the tree's code reaches
+/// it. The request of a fresh acquisition and the two restart refusals carry an entry that no authority ever
+/// stood behind, so it reads no serving state. The request of a bring-up carries the state of the authority in
+/// its custody: `Recovering` where the authority stood over a volume of an earlier format, and `Withdrawn`
+/// where a Report withdrew it. The park under another shard's name and the park behind unlinked duties carry
+/// no entry, and no report holds one. Each of a park's four statuses has the phase `Parked`, and each entry
+/// the agent took or sealed reads the phase `Parked` beside a serving state other than `Serving`.
+#[test]
+fn a_park_with_no_served_tenure_behind_it_publishes_no_entry_that_reads_serving() {
+    type Exits = fn(&Exit) -> bool;
+    let retire: Exits = |exit| matches!(exit, Exit::Retire(_));
+    let refused: Exits = |exit| matches!(exit, Exit::Refused(Refusal::Restart(_)));
+    let retired: Exits = |exit| *exit == Exit::Retired;
+    // The four publications of a park, and the seven reports that carry an entry of them: four in the park's
+    // calls and three behind the incarnation's end.
+    let (publications, reports) = (4, 7);
+    let rows = [
+        (Road::FreshRequest, retire, Some(None)),
+        (Road::ForeignFormat, retire, Some(Some(State::Recovering))),
+        (Road::WithdrawnRise, retire, Some(Some(State::Withdrawn))),
+        (Road::Unheld, refused, Some(None)),
+        (Road::PageCap, refused, Some(None)),
+        (Road::NamedElsewhere, retired, None),
+        (Road::NoLink, retire, None),
+    ];
+    for (road, exits, entry) in rows {
+        let (ending, turns) = unserved(road);
+        assert!(exits(&ending.exit), "{road:?}: {:?}", ending.exit);
+        assert_eq!(ending.left, Some(Exit::Stopped), "{road:?}");
+        let statuses: Vec<&Status> = turns.iter().flat_map(|(took, _)| took).collect();
+        assert_eq!(statuses.len(), publications, "{road:?}");
+        for status in statuses {
+            assert_eq!(status.phase, Phase::Parked, "{road:?}");
+        }
+        let (taken, reported) = (taken(&turns), reported(&turns));
+        for (step, (phase, serving)) in taken.iter().chain(&reported).enumerate() {
+            assert_eq!(*phase, Some(Phase::Parked), "{road:?}: step {step}");
+            assert_ne!(*serving, Some(State::Serving), "{road:?}: step {step}");
+        }
+        let parked = entry.map(|state| (Some(Phase::Parked), state));
+        let each = |count| parked.map_or(Vec::new(), |parked| vec![parked; count]);
+        assert_eq!(taken, each(publications), "{road:?}: each parked status");
+        assert_eq!(reported, each(reports), "{road:?}: each report");
+        let entries = turns.iter().flat_map(|(_, sealed)| sealed);
+        let named = entries.filter(|entry| serves_under_a_park_or_a_hold(entry));
+        assert_eq!(named.count(), 0, "{road:?}: an entry serves under the park");
+    }
+}
