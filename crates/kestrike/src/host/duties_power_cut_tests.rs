@@ -4632,6 +4632,41 @@ fn a_key_under_an_unacknowledged_cover_restarts_missing_or_at_the_value_of_the_s
     assert_eq!(behind(&[], &[]), (Some(0), vec![lost.to_owned()]));
 }
 
+/// A key whose covered INVALIDATE a page completion acknowledged stands outside the prefix comparison. So the GET mark
+/// alone shows that its GET ended otherwise than with bytes or a miss, and the BYTES mark alone that no FILL wrote
+/// the bytes it serves.
+#[test]
+fn a_key_under_an_acknowledged_cover_is_judged_by_the_get_and_bytes_marks_as_every_key_is() {
+    let n = 1_u8;
+    let [held, filled, unwritten] = [0, 1, 2].map(|fill| sized(n, fill, 40));
+    let start: Held = [(n, held)].into();
+    let acked = [Mutation::Fill(n, filled), Mutation::Invalidate(n)];
+    let ledger = Ledger {
+        acked: &acked,
+        pending: None,
+        durable: 0,
+        covers: &[n],
+        paged: &[n],
+        acknowledged: &[n],
+    };
+    let marks = |got: Got| {
+        let mut served: BTreeMap<u8, Got> = KEYS.map(|key| (key, Got::Missing)).collect();
+        served.insert(n, got);
+        prefix_and_marks(&ledger, &start, &served).1
+    };
+    let unanswered = marks(Got::Other(UNANSWERED.to_owned()));
+    let foreign = marks(Got::Bytes(unwritten));
+    let marked = |marks: &[String], mark: &str| marks.iter().any(|of| of.starts_with(mark));
+    assert_eq!(
+        [
+            marked(&unanswered, "GET: object 1 "),
+            marked(&foreign, "BYTES: object 1 "),
+        ],
+        [true, true],
+        "GET over {unanswered:?}, BYTES over {foreign:?}"
+    );
+}
+
 #[test]
 fn control_a_cut_record_read_as_pending_fails_the_label_premise_of_the_instance_reach_sweep() {
     use crate::host::serve::tests::inline;
