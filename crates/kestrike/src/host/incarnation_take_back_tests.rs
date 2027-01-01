@@ -658,7 +658,9 @@ fn a_handoff_target_s_reports_count_its_role_missing_from_the_owner_sync_to_its_
     let says = |status: &Status| (said(status), status.entry.and_then(|entry| entry.named));
     let mut says: Vec<_> = waited.iter().map(|(_, status)| says(status)).collect();
     says.dedup();
-    let (ends, restart) = comes_up(&world, Begins::under(named.ended));
+    // The supervisor starts the restart under the label of the exit that the wait ended with.
+    let exit = waits.1.as_ref().expect("the wait ended by itself");
+    let (ends, restart) = comes_up(&world, Begins::under(Label::from(exit)));
     let standby = (None, Some(RecordedRole::Standby), None, None, None);
     let handed: Road = (c_host(), None, 6);
     assert_eq!(
