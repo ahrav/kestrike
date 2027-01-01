@@ -1379,11 +1379,7 @@ impl Environment {
     /// buffer whose address the probe programmed is freed or loses its
     /// mapping, as this module's `Finalizer` states from the pinned
     /// native sources. The end of a ring this environment made ends the
-    /// pins that hold the frames of the libraries' pages. For its network
-    /// port the bring-up's own stop serves, at
-    /// [`ReleaseStage::PortStop`](super::bringup::ReleaseStage::PortStop):
-    /// where a port of the environment holds the function, it resets the
-    /// function and reads the reset back. The
+    /// pins that hold the frames of the libraries' pages. The
     /// acceptance mode of `kestrike-soak` states at its step
     /// (`soak::acceptance::opened`) why its one allowed function stands
     /// unopened wherever it finishes with nothing registered.

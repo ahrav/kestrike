@@ -179,8 +179,7 @@ extern "C" {
  * and otherwise by reads where the library made no write. Among the
  * others is a start whose timers or whose core refused it behind an
  * initialization that returned: the environment's finalizers ran ahead
- * of that read, and they stop no function and give back no memory that
- * one writes.
+ * of that read, and they stop no function.
  * KESTRIKE_START_STAGE_REGISTRATION through
  * KESTRIKE_START_STAGE_DRIVER, by their numbers: the function's bus
  * mastering read off with no request of its own pending, by a proven stop
