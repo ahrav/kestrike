@@ -323,6 +323,7 @@
         "net::owner_tests::a_reread_below_the_tenures_fence_while_covering_withdraws_the_authority_in_that_call"
       ],
       "controls": [],
+      "no_control": "A disposable source patch, not a compiled control: the owner takes a store regression that its fencing returns as no cause to withdraw the serving authority. On Linux aarch64 at 38b3f72a1c062b80a7cb8966ca8b43ea33fc7194 both cases passed unpatched and failed with the patch in each of three runs: net::owner_tests::a_store_regression_observed_while_covering_withdraws_the_authority_in_that_call at crates/kestrike/src/net/owner_tests.rs:10551, `the regression withdraws the serving authority before the call returns`, and net::owner_tests::a_reread_below_the_tenures_fence_while_covering_withdraws_the_authority_in_that_call at line 10647 of that file, where the authority still read as Serving behind the call.",
       "reference": "the coverage page key the test derives from the key and the shard record, the simulated store's scheduled stale read, and the owner's held-entry count and sent count read before the call. For the second case: the same key, the page value it plants, the simulated store's commit count of the page read before the call, which stands behind both calls, and the same two counts of the owner"
     },
     {
@@ -23265,6 +23266,7 @@
         "net::owner_maintain_rest_tests::the_wake_that_takes_a_get_out_to_wait_for_its_bytes_ends_the_maintenance_rest"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls, each planted alone. On Linux aarch64 at 38b3f72a1c062b80a7cb8966ca8b43ea33fc7194 the twelve cases passed unpatched, and each patch failed one of them in each of three runs. The owner report keeps the last open call's contended count in place of the sum: net::attribution_tests::a_poisoned_pool_gate_accumulates_in_the_owner_reports_contended_count failed at crates/kestrike/src/net/attribution_tests.rs:589, where the calls had added `[2, 0, 0, 0, 0]`. The report takes no certification stall from a call: net::attribution_tests::a_poisoned_grace_gate_shows_in_the_owner_report failed at line 566 with None for Some(Poisoned). A refused call starts the rest: net::attribution_tests::a_refused_maintenance_call_counts_its_cause_and_leaves_the_stage_unrested failed at line 615 with Some(1000) for None.",
       "reference": "the owner report and rest deadline read each turn"
     },
     {
@@ -29031,6 +29033,7 @@
         "storage::recovery::root_tests::a_continuation_root_carries_its_history_in_the_block_trailer"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls, each planted alone. On Linux aarch64 at 38b3f72a1c062b80a7cb8966ca8b43ea33fc7194 the record's case passed unpatched and failed with each patch in each of three runs. The encoder writes a zero trailer for a continuation root: storage::recovery::root_tests::a_continuation_root_carries_its_history_in_the_block_trailer failed at crates/kestrike/src/storage/recovery/root_tests.rs:481, with a first byte of 0 for 6. The decoder takes a history beside a nonzero sequence: the same case failed at line 491, `a continuation root carries sequence zero`.",
       "reference": "hand-built root blocks"
     },
     {
@@ -30298,6 +30301,7 @@
         "storage::volume::authority_tests::completing_fill_outside_the_window_refuses_publication_as_closed"
       ],
       "controls": [],
+      "no_control": "A disposable source patch, not a compiled control: a round of control replies asks for the serving authority's admission neither ahead of the round nor at each reply. On Linux aarch64 at 38b3f72a1c062b80a7cb8966ca8b43ea33fc7194 the three cases passed unpatched. With the patch net::owner::authority_tests::a_reply_queued_before_expiry_or_withdrawal_sends_nothing failed in each of three runs at crates/kestrike/src/net/owner.rs:1216 with Left(7, 3) for Refused, behind the expired window. No patch was run against the two cases of storage::volume.",
       "reference": "simulated media and the production metadata prefix"
     },
     {
@@ -38292,6 +38296,7 @@
         "net::tag_input_tests::the_reference_meets_the_published_sha_256_hmac_and_polyval_vectors"
       ],
       "controls": [],
+      "no_control": "Disposable source patches, not compiled controls, each planted alone. On Linux aarch64 at 38b3f72a1c062b80a7cb8966ca8b43ea33fc7194 the seventeen cases passed unpatched, and each patch failed the same ones in each of three runs. The MAC's domain block leaves the session epoch out: five cases failed, net::tag_input_tests::two_inputs_that_differ_in_the_epoch_alone_get_two_tags_under_one_key among them at crates/kestrike/src/net/tag_input_tests.rs:122, `kind 5: each tag is its own input's`. The parse takes a frame of an older version for one of its own: five cases failed, net::auth_tests::frames_of_another_version_refuse_at_parse_before_either_session_table among them at crates/kestrike/src/net/auth_tests.rs:5701, with None for Some(Version { found: 2 }). The owner counts a refusal by version as Malformed: three cases failed, net::owner::tests::a_hello_of_another_version_counts_under_version_and_changes_no_session among them at crates/kestrike/src/net/owner_tenure_tests.rs:1580, `the version 2 HELLO counts under Version alone`.",
       "reference": "fixed HMAC-SHA256 tags written into the corpus by a generator outside the crate; net::tag_reference, which builds the MAC input and computes SHA-256, HMAC and POLYVAL with its own offsets and constants and meets the FIPS 180-4, RFC 4231 and RFC 8452 vectors; an independent hand HMAC; body tampering; copies with the version field changed, whose header crc and tag are recomputed over the recast header in this version's layout; and report snapshots with the matching v4 frame succeeding"
     },
     {
