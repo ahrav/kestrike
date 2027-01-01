@@ -378,7 +378,7 @@ impl Arm<'_> {
         let until = behind.map_or(1, |_| phases.len());
         for phase in &phases[from..until] {
             let commanded = matches!(*phase, "restart" | "refill");
-            samples.begin(*phase, at_us, commanded.then_some(at_us))?;
+            samples.begin(phase, at_us, commanded.then_some(at_us))?;
             samples.end(at_us)?;
         }
         Ok(())

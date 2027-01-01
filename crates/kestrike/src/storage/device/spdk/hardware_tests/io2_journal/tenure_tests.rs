@@ -173,7 +173,9 @@ impl<'a, const POLLS: usize> Rig<'a> for Latching<'_, 'a, POLLS> {
             self.chunks.set(self.chunks.get() + given);
         }
         if let Some(turn) = &mut self.turn {
-            out[before..].iter_mut().for_each(|event| turn(event));
+            for event in &mut out[before..] {
+                turn(event);
+            }
         }
         if self.swaps {
             self.swapped(out, before);

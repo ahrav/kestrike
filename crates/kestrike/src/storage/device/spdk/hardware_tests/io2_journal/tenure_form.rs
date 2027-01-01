@@ -2,7 +2,6 @@
 
 use std::ffi::OsString;
 use std::fs::File;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 
@@ -14,6 +13,7 @@ use super::super::cell::owner::Shape;
 use super::super::cell::phases::Plan;
 use super::super::cell::record::Ended;
 use super::super::cell::state;
+use super::measure::Published;
 use crate::failover::records::{Layout, ShardRecord};
 use crate::failover::retire::Target;
 use crate::storage::checkpoint::{PossiblyNamed, SuffixBounds, SuffixLimits, WriteRefused};
@@ -180,7 +180,7 @@ pub(super) fn serial_named(
 pub(super) fn sealed_over(
     ended: Ended,
     stood: Option<File>,
-    publish: &mut dyn FnMut(&[u8]) -> (Option<File>, io::Result<()>),
+    publish: &mut dyn FnMut(&[u8]) -> Published,
     retire: &mut dyn FnMut(&[File]) -> bool,
     settle: &dyn Fn(&str),
 ) -> Ended {
@@ -194,7 +194,7 @@ pub(super) fn standing(dir: &Path, name: &str) -> Option<File> {
 }
 
 /// One publication of a record's bytes at `name` in `dir`, as this tree's seal makes it: the file that it wrote, where the writer handed that file back, beside its result.
-pub(super) fn published(dir: &Path, name: &str, bytes: &[u8]) -> (Option<File>, io::Result<()>) {
+pub(super) fn published(dir: &Path, name: &str, bytes: &[u8]) -> Published {
     state::published(dir, name, bytes)
 }
 

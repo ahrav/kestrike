@@ -539,7 +539,7 @@ pub(super) fn recorded(mut ended: Ended, stated: Stated<'_>) -> Ended {
     record["measures"] = ended.measures.len().into();
     record["verdict"] = Value::Null;
     record["judge"] = (judged.iter())
-        .map(|judged| refusal(*judged))
+        .map(|judged| refusal(judged))
         .find(|refusal| !refusal.is_null())
         .unwrap_or(Value::Null);
     // The three files' members stand under the names of their stretches, in the order of the files.
@@ -626,6 +626,9 @@ pub(super) fn unsealed(record: &mut Value) -> bool {
     true
 }
 
+/// What one publication of the run's record gives its seal: the file that it wrote, where the writer handed that file back, beside its result. The start commit's writer hands no file back.
+pub(super) type Published = (Option<std::fs::File>, std::io::Result<()>);
+
 /// The bytes of one publication of the run's record as the seal hands them on: a record that states the seal's failure under `unsynced`, which is the cell's amended one, with its groups turned ([`unsealed`]), and every other publication's bytes as they are.
 fn turned(line: &[u8]) -> Vec<u8> {
     let text = std::str::from_utf8(line).ok();
@@ -641,7 +644,7 @@ fn turned(line: &[u8]) -> Vec<u8> {
 pub(super) fn sealed_turned(
     ended: Ended,
     stood: Option<std::fs::File>,
-    mut publish: impl FnMut(&[u8]) -> (Option<std::fs::File>, std::io::Result<()>),
+    mut publish: impl FnMut(&[u8]) -> Published,
     mut retire: impl FnMut(&[std::fs::File]) -> bool,
     settle: impl Fn(&str),
 ) -> Ended {
