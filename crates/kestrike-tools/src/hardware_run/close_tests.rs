@@ -1576,3 +1576,111 @@ fn a_record_unread_at_the_proof_s_limit_refuses_the_proof_and_asks_no_controller
     assert_eq!(status_of(pid), 'T', "the group stands stopped and unkilled");
     drop(cleanup);
 }
+
+/// A ready case that ends abnormally at the last reading of its grace, and whose containment
+/// the controller does not acknowledge, leaves the host held by the device marker. The leader
+/// ignores SIGTERM and runs at every sample of its grace; at the reading that finds the grace
+/// spent it exits 7, so only the observation behind that reading sees the exit and the close
+/// records `exited within grace`. The controller answers for another case with exit 0. The
+/// close writes the device marker, which names no group and gives the end with no clean close
+/// as its cause, and holds its row under group 0; the entry gains no `device_stop`. The ending
+/// step then reaps the leader with the marker and the row standing.
+///
+/// The case rejects a close that marks the host only where the leader is alive behind its
+/// grace: the exit at the last reading then leaves no marker and no row, and the ending step
+/// frees the host of a case whose device stop nothing has shown.
+#[test]
+fn a_ready_case_that_ends_abnormally_at_the_last_reading_of_its_grace_leaves_the_host_held() {
+    let name =
+        "a_ready_case_that_ends_abnormally_at_the_last_reading_of_its_grace_leaves_the_host_held";
+    if !isolated(name) {
+        return;
+    }
+    let place = Place::new("close-unclean-end");
+    let token = Token::new(KEY);
+    mode(&token, "deadline-failed");
+    let mut entry = entry();
+    let mut manifest = entry.clone();
+    manifest.insert("deadline", Value::Float(120.0));
+    manifest.insert("closes_on_sigterm", Value::Bool(true));
+    manifest.insert("grace", Value::Float(0.125));
+    manifest.insert("restoration", Value::Null);
+    let case = Case::new(&manifest).unwrap();
+    let replying = Token::new(KEY);
+    let interrupt = Interrupt::new();
+    let clocks = Clock {
+        now: 1_000_000_000,
+        pauses: Vec::new(),
+        after_pause: None,
+        before_read: None,
+        token: &token,
+        interrupt: &interrupt,
+        stop: true,
+        synthetic: false,
+        replying: &replying,
+        after_request: std::cell::Cell::new(None),
+        fail_first_read: std::cell::Cell::new(false),
+    };
+    let ready = role("owner", r#"{"ready":"READY"}"#);
+    let host = place.host(OsStr::new(""));
+    let mut lane = Lane::new_over(&host, Path::new("/proc"), ready, &interrupt, clocks).unwrap();
+    let start = Start {
+        argv: &args(),
+        environ: &vec![(KEY.into(), token.place().into())],
+        cwd: None,
+        stdout: place.stdout(),
+        stderr: place.stderr(),
+    };
+    let mut handle = lane.supervise(&case, &mut entry, &start).unwrap();
+    let pid = handle.pid();
+    let cleanup = Cleanup::new(pid);
+    assert!(matches!(handle.ended(), Ok(Ended::Stopped(_))));
+    let leave = token.place().join("leave");
+    lane.clocks.before_read = Some(Box::new(move |now| {
+        if now >= CLOSE_NS + 125_000_000 && !leave.exists() {
+            fs::write(&leave, "").unwrap();
+            until(|| matches!(held(pid).unwrap(), Held::Ended(_)));
+        }
+    }));
+    lane.clocks.now = CLOSE_NS;
+    lane.clocks.pauses.clear();
+    let cmd = controller(&replying, "wrong");
+    lane.close(&case, &mut entry, &handle, Some(&cmd), 5.0)
+        .unwrap();
+    let grace = [1, 2, 4, 8, 16, 32, 50, 12].map(Duration::from_millis);
+    assert!(
+        lane.clocks.pauses.starts_with(&grace),
+        "the leader runs at every sample of its grace: {:?}",
+        lane.clocks.pauses
+    );
+    assert_eq!(held(pid).unwrap(), Held::Ended(7));
+    let stated = |text: &str| Some(Value::String(Text::from(text)));
+    assert_eq!(entry.get("grace").cloned(), stated("exited within grace"));
+    let Some(Value::Object(containment)) = entry.get("containment") else {
+        panic!("the close asks containment: {entry:?}");
+    };
+    assert_eq!(containment.get("acknowledged"), Some(&Value::Bool(false)));
+    assert_eq!(
+        containment.get("answer").cloned(),
+        stated("exit 0: contained other")
+    );
+    assert_eq!(entry.get("device_stop"), None);
+    let custody = device_custody(
+        "the stop of the case's device functions is unproven: the ready case ended inside its \
+         grace behind SIGTERM with no clean close; no mappings file names its port",
+    );
+    let record = format!(
+        "{{\"boot\": \"{BOOT}\", \"case\": \"the::case\", \"custody\": \"{custody}\", \
+         \"episode\": \"e1\", \"pgid\": null, \"profile\": \"host-pair\", \"release\": \"the \
+         case's device functions are shown stopped or the host is contained\", \"role\": \
+         \"owner\"}}\n"
+    );
+    let row = [(0, Text::from(custody.as_str()))];
+    assert_eq!(device_marker(&place, pid), Some(record.clone()));
+    assert_eq!(lane.held(), row);
+    lane.end(&mut handle, &mut entry).unwrap();
+    assert!(crate::process::tests::released(&cleanup.record));
+    assert_eq!(device_marker(&place, pid), Some(record));
+    assert_eq!(lane.held(), row);
+    drop(cleanup);
+}

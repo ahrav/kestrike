@@ -9,7 +9,7 @@ use std::thread;
 use super::super::case::tests::{Bench, Ran, locked, log, opened_twice, profile, run, waits};
 use super::super::kill::tests::{Cue, Group, fifo, until, writer};
 use super::super::lane::tests::BOOT;
-use super::super::role::Execution;
+use super::super::role::{Execution, UNCREDITED};
 use super::super::supervise::NOTICE_END;
 use crate::hardware_host::held_custody;
 use crate::json::{Integer, Value};
@@ -573,4 +573,183 @@ fn a_marker_written_ahead_of_the_stop_outlasts_a_leader_that_exits_0_behind_its_
     assert_eq!(ran.get("reaped"), Value::Integer(Integer::from(0_u64)));
     assert_eq!(ran.held, [(0, Text::from(device_custody()))]);
     assert_eq!(ran.markers, [format!("device-e1-{group}.json")]);
+}
+
+/// The custody text of the device marker for an unproven device stop whose cause is `why`, for
+/// an entry that names no mappings file.
+fn unproven_custody(why: &str) -> String {
+    format!(
+        "unknown: the stop of the case's device functions is unproven: {why}; no mappings file \
+         names its port; the host is left for an operator"
+    )
+}
+
+/// The cause the device marker names for a case whose kill the watch withheld at its kill point
+/// for what it `read` of the case's output.
+fn withheld_kill(read: &str) -> String {
+    format!("the case's kill was withheld at its kill point: {read}")
+}
+
+/// The cause the device marker names for a ready case that ended inside its grace with no clean
+/// close.
+const UNCLEAN: &str = "the ready case ended inside its grace behind SIGTERM with no clean close";
+
+/// `held_for_the_device` requires what a close leaves where the stop of a case's device
+/// functions is unproven and no containment was acknowledged. The device marker of `group`
+/// stands alone in the custody directory, so the end of the group lifted it with nothing: it
+/// names no group, and holds the case and `custody`. The lane holds one row, under group 0,
+/// with that text, and the reading a sweep makes of the directory holds the host by the marker.
+/// The entry holds neither `device_stop` nor `killed`, the log holds no `killed` event, and no
+/// kill marker stands. The role's end then exits 4, the status of a held host, whatever code
+/// its cases gave it.
+fn held_for_the_device(
+    bench: &Bench,
+    execution: Execution<'_>,
+    ran: &Ran,
+    group: u32,
+    custody: &str,
+) {
+    let name = format!("device-e1-{group}.json");
+    assert_eq!(ran.held, [(0, Text::from(custody))]);
+    assert_eq!(ran.markers, [name.as_str()]);
+    let marker = fs::read_to_string(bench.place.custody.join(&name)).expect("the marker reads");
+    let Value::Object(marker) = crate::json::parse(&marker).expect("the marker is JSON") else {
+        panic!("the marker is an object: {marker}");
+    };
+    assert_eq!(marker.get("pgid"), Some(&Value::Null));
+    assert_eq!(marker.get("case"), Some(&text("the::case")));
+    assert_eq!(marker.get("custody"), Some(&text(custody)));
+    let line = format!(
+        "an unknown group of host-pair/owner (episode e1): {custody}; remove \
+         {}/custody/{name} once the case's device functions are shown stopped or the host is \
+         contained",
+        bench.root()
+    );
+    assert_eq!(holding(bench), [line]);
+    assert_eq!(ran.get("device_stop"), Value::Null);
+    assert_eq!(ran.get("killed"), Value::Null);
+    assert!(
+        !ran.kinds.iter().any(|kind| kind == "killed"),
+        "{:?}",
+        ran.kinds
+    );
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = execution.finish(Ok(UNCREDITED), &mut out, &mut err);
+    assert_eq!(code.expect("the role's lines are written"), 4);
+}
+
+/// A kill that the watch withheld for the case's output leaves the host held by the device
+/// marker, whatever then ends the case, with no controller to contain it. Each row's role has
+/// its kill point at its readiness and its case closes on SIGTERM with a grace of 5 s. In the
+/// first row the leader writes the readiness line and a custody notice to standard error in
+/// one write and ends by the close's SIGTERM, inside its grace. In the second the leader moves
+/// the file of its standard output away ahead of its readiness line, so the watch cannot read
+/// its output, and ends by the SIGTERM as well. In the third the leader writes the notice and
+/// exits 0 on the SIGTERM with an empty group, a clean close inside its grace.
+///
+/// The case rejects a close that marks the host only where the leader outlives its grace: each
+/// row then ends with no marker and no row, the role ends with the host free, and the next
+/// sweep starts on a host where the case's device may still reach memory. The second row rejects a mark that
+/// follows the notice's sentence alone, and the third a mark that a clean exit lifts or that
+/// is written only where the close was no clean one.
+#[test]
+fn a_kill_withheld_for_the_case_s_output_leaves_the_host_held_however_the_case_ends() {
+    const NOTICED: &str = "the case's output holds a custody notice";
+    const UNREAD: &str = "the case's output cannot be read";
+    for (label, read, clean) in [
+        ("ending-withheld-dies", NOTICED, false),
+        ("ending-withheld-unread", UNREAD, false),
+        ("ending-withheld-clean", NOTICED, true),
+    ] {
+        let held = profile(
+            r#"{"ready":"READY","kill":0}"#,
+            r#"{"closes_on_sigterm":true,"grace":5}"#,
+        );
+        let bench = Bench::new(label, held);
+        let lines = format!(
+            "READY\nkestrike: the case's device may still reach memory; {NOTICE_END}\nkestrike: \
+             SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none \
+             of them proves the device contained\n"
+        );
+        bench.set("lines", &lines);
+        bench.set("out", "");
+        let root = bench.root();
+        let written = if read == NOTICED {
+            format!("/usr/bin/cat '{root}/lines' >&2\n")
+        } else {
+            let stdout = "artifacts/ci-7-1-hardware-host-pair-owner/the-case.stdout";
+            format!("/usr/bin/mv '{root}/{stdout}' '{root}/moved'\necho READY >&2\n")
+        };
+        let then = if clean {
+            format!(
+                "trap 'exit 0' TERM\necho $$ > '{root}/leader'\n{written}while :; do \
+                 /usr/bin/sleep 0.05; done\n"
+            )
+        } else {
+            format!("echo $$ > '{root}/leader'\n{written}{}", waits(&bench))
+        };
+        bench.set("then", &then);
+        let host = bench.host();
+        let mut execution = bench.execution(&host, &[], Path::new("/proc"));
+        let ran = run(&mut execution, &bench);
+        ran.failed(&format!("the::case: kill withheld: {read}"));
+        assert_eq!(ran.get("grace"), text("exited within grace"), "{label}");
+        let (reaped, containment) = if clean {
+            (Value::Integer(Integer::from(0_u64)), Value::Null)
+        } else {
+            let mut asked = crate::json::Object::new();
+            asked.insert("acknowledged", Value::Bool(false));
+            asked.insert("answer", text("no controller"));
+            (negative(libc::SIGTERM), Value::Object(asked))
+        };
+        assert_eq!(ran.get("reaped"), reaped, "{label}");
+        let mut found = ran.get("containment");
+        if let Value::Object(found) = &mut found {
+            found.remove("requested");
+        }
+        assert_eq!(found, containment, "{label}");
+        let custody = unproven_custody(&withheld_kill(read));
+        held_for_the_device(&bench, execution, &ran, leader(&bench), &custody);
+    }
+}
+
+/// A ready case that ends inside its grace with no clean close, and whose containment no
+/// controller acknowledges, leaves the host held by the device marker. The leader prints its
+/// readiness line and ends by the close's SIGTERM, inside its grace of 5 s, and the controller
+/// answers for another case with exit 0, which is no acknowledgement.
+///
+/// The case rejects a close that marks the host only where the leader outlives its grace: the
+/// leader's end then leaves no marker and no row, and the role ends with the host free. It
+/// rejects a release by any answer of a controller as well.
+#[test]
+fn a_ready_case_that_ends_inside_its_grace_with_no_clean_close_leaves_the_host_held() {
+    let closing = profile(
+        r#"{"ready":"READY","closing":"CLOSING"}"#,
+        r#"{"closes_on_sigterm":true,"grace":5}"#,
+    );
+    let mut bench = Bench::new("ending-unclean", closing);
+    bench.args.controller = Some(Text::from(r#"/bin/sh -c 'printf "contained other"'"#));
+    bench.set("out", "");
+    let then = format!(
+        "echo $$ > '{}/leader'\necho READY\n{}",
+        bench.root(),
+        waits(&bench)
+    );
+    bench.set("then", &then);
+    let host = bench.host();
+    let mut execution = bench.execution(&host, &[], Path::new("/proc"));
+    let ran = closed(&mut execution, &bench);
+    ran.failed("the::case stopped by lane signal 15; its output is cut off");
+    assert_eq!(ran.get("grace"), text("exited within grace"));
+    assert_eq!(ran.get("reaped"), negative(libc::SIGTERM));
+    let Value::Object(containment) = ran.get("containment") else {
+        panic!("the close asks containment: {:?}", ran.entry);
+    };
+    assert_eq!(containment.get("acknowledged"), Some(&Value::Bool(false)));
+    assert_eq!(
+        containment.get("answer"),
+        Some(&text("exit 0: contained other"))
+    );
+    let custody = unproven_custody(UNCLEAN);
+    held_for_the_device(&bench, execution, &ran, leader(&bench), &custody);
 }
