@@ -195,6 +195,23 @@ impl TableMemory {
             links,
         ]
     }
+
+    /// What each of the seven blocks holds, in the order of [`rooms`](Self::rooms): nothing, since the build writes each.
+    #[cfg(test)]
+    pub(crate) fn lens(&self) -> [usize; 7] {
+        let [records, free] = self.operations.lens();
+        let [heads, links] = self.invalidates.lens();
+        let (words, stepped) = (self.occupied.len(), self.stepped.len());
+        [
+            records,
+            free,
+            words,
+            stepped,
+            self.waiting.len(),
+            heads,
+            links,
+        ]
+    }
 }
 
 /// The memory a driver's clients borrow or take: the parts of a [`ClientMemory`](crate::net::ClientMemory) for each endpoint, with each client's request table built from `endpoint` and charged to the driver's budget; and the memory of the driver's own table.

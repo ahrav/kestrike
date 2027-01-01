@@ -4275,9 +4275,9 @@ fn refusal(config: DriverConfig<'_>, budget: &mut EngineBudget) -> Option<Driver
     refused
 }
 
-/// THE TABLE'S MEMORY IS RESERVED AHEAD OF THE BUILD, for the build's own count: a driver of six entries built over memory reserved for five entries, and over memory reserved for seven, is refused `Entries`, with the budget as it was and no nonce drawn, and the same configuration over memory reserved for its six entries builds.
+/// THE TABLE'S MEMORY IS RESERVED AHEAD OF THE BUILD, for the build's own count: a driver of six entries built over memory reserved for five entries, and over memory reserved for seven, is refused `Entries`, with no nonce drawn, the budget's use as a charge of 4,096 bytes ahead of the build left it, and the shard route table's held places and refused frames as they stood, none of either; and the same configuration over memory reserved for its six entries builds.
 ///
-/// The case rejects a build that takes whatever memory it is handed, which would fill a table of another count than the one it charges and holds its submits to.
+/// The case rejects a build that takes whatever memory it is handed, which would fill a table of another count than the one it charges and holds its submits to; a refused build that gives back more of the budget than it charged; and one that holds its declared shards' places ahead of the refusal.
 #[test]
 fn a_build_over_table_memory_reserved_for_another_count_of_entries_is_refused() {
     let config = config();
@@ -4288,13 +4288,15 @@ fn a_build_over_table_memory_reserved_for_another_count_of_entries_is_refused() 
             ..STAND
         };
         let mut budget = EngineBudget::new(1 << 24);
-        let refused = refusal_over(config, &mut budget, stand);
+        budget.charge(4096).expect("the budget holds the charge");
+        let (refused, drawn, table) = refusal_and_table(config, &mut budget, stand);
         assert_eq!(
-            refused,
+            (refused, drawn),
             (Some(DriverError::Entries), 0),
             "memory for {reserved} entries"
         );
-        assert_eq!(budget.used(), 0, "memory for {reserved} entries");
+        assert_eq!(budget.used(), 4096, "memory for {reserved} entries");
+        assert_eq!(table, [(0, 0); 2], "memory for {reserved} entries");
     }
     let mut budget = EngineBudget::new(1 << 24);
     assert_eq!(refusal(config, &mut budget), None, "memory for 6 entries");
@@ -4302,10 +4304,17 @@ fn a_build_over_table_memory_reserved_for_another_count_of_entries_is_refused() 
 
 /// Each of the seven reservations of a table's memory, refused in turn by the allocator's scripted refusal, gives no memory and keeps nothing, by the thread's live bytes, the refusal having fired once. With seven calls let through, the memory stands for its count and no refusal fired, so the seven are every allocation the reservation makes. Seven by hand: the operation records and their free IDs, the occupied words, the stepped words, the waiting queue, and the buckets and the links of the index of sent pending invalidates. The scripted refusal stands in a test build with debug assertions alone.
 ///
-/// The case rejects a block left to an allocation that aborts where the allocator refuses, which ends the process inside the case, and a block the reservation leaves to the driver's build.
+/// The case rejects a block left to an allocation that aborts where the allocator refuses, which ends the child process the case runs in, and a block the reservation leaves to the driver's build.
 #[cfg(debug_assertions)]
 #[test]
 fn each_reservation_of_a_table_s_memory_refused_in_turn_gives_no_memory_and_keeps_nothing() {
+    const ID: &str = "net::driver_tests::each_reservation_of_a_table_s_memory_refused_in_turn_gives_no_memory_and_keeps_nothing";
+    crate::exact_child::run(ID, std::time::Duration::from_secs(60), refused_table_memory);
+}
+
+/// The body of the case of a table's refused reservations, which its child process runs: a refusal that meets an allocation that aborts ends that child alone.
+#[cfg(debug_assertions)]
+fn refused_table_memory() {
     const RESERVATIONS: usize = 7;
     let reserved = |passed: usize| {
         let (live, fired) = (

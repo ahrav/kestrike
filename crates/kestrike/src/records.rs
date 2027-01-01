@@ -42,6 +42,12 @@ impl<T> Room<T> {
     pub(crate) fn capacities(&self) -> [usize; 2] {
         [self.entries.capacity(), self.free.capacity()]
     }
+
+    /// The entries and the free slots the room holds: none, since the fill writes them.
+    #[cfg(test)]
+    pub(crate) fn lens(&self) -> [usize; 2] {
+        [self.entries.len(), self.free.len()]
+    }
 }
 
 impl<T> Records<T> {

@@ -50,6 +50,12 @@ impl Room {
     pub(super) fn capacities(&self) -> [usize; 2] {
         [self.heads.capacity(), self.links.capacity()]
     }
+
+    /// The buckets and the links the room holds: none, since the index's build writes them.
+    #[cfg(test)]
+    pub(super) fn lens(&self) -> [usize; 2] {
+        [self.heads.len(), self.links.len()]
+    }
 }
 
 impl Invalidates {

@@ -8,7 +8,9 @@
 //! it, and its next `alloc`, `alloc_zeroed` or `realloc` returns null, or the
 //! one behind a count of such calls that the thread lets through first. The
 //! other covers the process: while a case holds it set, each such call of
-//! every thread returns null. A test build with
+//! every thread returns null. Such a build also compiles a watch: while a
+//! thread holds one, each of its frees reads one flag ahead of the free. A
+//! test build with
 //! debug assertions off forwards every call to the system allocator.
 //!
 //! Per-thread counters prevent concurrent tests from affecting one another.
@@ -226,6 +228,36 @@ pub(crate) fn refuse_every(refused: bool) {
 }
 
 #[cfg(test)]
+#[cfg(debug_assertions)]
+thread_local! {
+    /// The flag each free of the current thread reads while a watch stands,
+    /// with the frees the watch met so far and those of them that read the
+    /// flag clear; `None` while no watch stands.
+    static WATCH: Cell<Option<(&'static std::sync::atomic::AtomicBool, usize, usize)>> =
+        const { Cell::new(None) };
+}
+
+/// Starts a watch on the current thread: until [`watched`] ends it, each
+/// `dealloc` of the thread through [`CountingAlloc`] loads `flag` ahead of
+/// its free and counts the free, and counts it again where the flag read
+/// clear. A case holds the order of a drop by it: a flag that a drop clears
+/// reads set at each free the drop makes ahead of the clear.
+#[cfg(test)]
+#[cfg(debug_assertions)]
+pub(crate) fn watch_frees(flag: &'static std::sync::atomic::AtomicBool) {
+    WATCH.with(|watch| watch.set(Some((flag, 0, 0))));
+}
+
+/// Ends the current thread's watch and returns the frees it met and how
+/// many of them read its flag clear; two zeros where no watch stood.
+#[cfg(test)]
+#[cfg(debug_assertions)]
+pub(crate) fn watched() -> (usize, usize) {
+    let watch = WATCH.with(Cell::take);
+    watch.map_or((0, 0), |(_, frees, clear)| (frees, clear))
+}
+
+#[cfg(test)]
 #[global_allocator]
 static GLOBAL: CountingAlloc = CountingAlloc;
 
@@ -237,8 +269,8 @@ static GLOBAL: CountingAlloc = CountingAlloc;
 // `System`, and while `refuse_every` holds its refusal set, each such call
 // of every thread does. Null is the `GlobalAlloc` contract's report of a failed
 // allocation, and a `realloc` that returns null leaves its block valid. The
-// counter and refusal updates touch only thread-local `Cell`s and one
-// atomic flag and never
+// counter, refusal and watch updates touch only thread-local `Cell`s and
+// atomic flags, the watch's own by a load alone, and never
 // allocate.
 unsafe impl GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
@@ -288,6 +320,14 @@ unsafe impl GlobalAlloc for CountingAlloc {
         DEALLOCATIONS.with(|count| count.set(count.get() + 1));
         DEALLOCATED_BYTES.with(|total| total.set(total.get().wrapping_add(layout.size())));
         live(0, layout.size());
+        #[cfg(test)]
+        #[cfg(debug_assertions)]
+        WATCH.with(|watch| {
+            if let Some((flag, frees, clear)) = watch.get() {
+                let set = flag.load(std::sync::atomic::Ordering::SeqCst);
+                watch.set(Some((flag, frees + 1, clear + usize::from(!set))));
+            }
+        });
         unsafe { System.dealloc(ptr, layout) }
     }
 }
@@ -402,5 +442,26 @@ mod tests {
         let mut behind: Vec<u8> = Vec::new();
         assert!(behind.try_reserve_exact(64).is_ok());
         assert_eq!(super::refusals(), fired + 1);
+    }
+
+    /// A watch counts each free of its thread and, among them, those that
+    /// read its flag clear: two frees under a set flag and one behind its
+    /// clear read three and one. The read ends the watch, so a free behind
+    /// it is counted by none, and a thread with no watch reads two zeros.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_watch_counts_its_thread_s_frees_and_those_that_read_its_flag_clear() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static FLAG: AtomicBool = AtomicBool::new(true);
+        let boxes = [0u8; 3].map(|byte| std::hint::black_box(Box::new(byte)));
+        let [first, second, third] = boxes;
+        super::watch_frees(&FLAG);
+        drop(first);
+        drop(second);
+        FLAG.store(false, Ordering::SeqCst);
+        drop(third);
+        assert_eq!(super::watched(), (3, 1));
+        drop(std::hint::black_box(Box::new(0u8)));
+        assert_eq!(super::watched(), (0, 0));
     }
 }

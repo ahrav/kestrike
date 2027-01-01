@@ -39,6 +39,12 @@ impl Room {
     pub(super) fn capacity(&self) -> usize {
         self.words.capacity()
     }
+
+    /// The words the room holds: none, since the set's build writes them.
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.words.len()
+    }
 }
 
 impl Occupied {

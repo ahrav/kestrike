@@ -1,4 +1,4 @@
-//! Two cases use [`contained_behind_a_stalled_stop`] to check that a containment during a stalled port stop wakes the client's callers and retains the client's memory: one uses the client host's ENA port, the other a detached port. A third case uses a scripted function to check that, when a bring-up stage fails, [`raised_or_held`] parks the case thread indefinitely, whatever the claim's stop of the function returned.
+//! Two cases use [`contained_behind_a_stalled_stop`] to check that a containment during a stalled port stop wakes the client's callers and retains the client's memory: one uses the client host's ENA port, the other a detached port. A third case uses a scripted function to check that, when a bring-up stage fails, [`raised_or_held`] parks the case thread indefinitely, whatever the claim's stop of the function returned. A fourth checks that [`contained_behind_a_stalled_stop`] reserves the room of what grows with the entries as its first step: where the allocator refuses it, the function returns ahead of its bind and its attach.
 //!
 //! The device case is ignored by default. Run it as root on the lab pair's client host. It needs a dataplane ENI bound by `kestrike-bind`, a recorded next hop for the pair's owner, and reserved 2 MiB hugepages. `KESTRIKE_MAPPINGS` names the ENI's record, and its value is the supervisor's endpoint id. The hardware lane makes the controller's FIFOs and names them in `KESTRIKE_CONTROLLER_REQUESTS` and `KESTRIKE_CONTROLLER_ACKS`. The lane's controller may answer the request at any time after it is written. The case's process exits with the registration retained and the arena mapped. The controller restores the fenced endpoint, and `kestrike-bind --release` then restores the device.
 //!
@@ -12,6 +12,7 @@
 //! - A CONTAINED CLIENT HOLDS ITS MEMORY: after the stall, the stop produces the proof. The pools release on that proof; the registration takes the proof last. The expired watchdog blocks undo before its first native step. The registration retains its undo, and its single hold blocks arena release. At `Held`, the detached-port case checks the registration's `Fake` call log; the device case checks each page's translation and the host's free 2 MiB hugepage count. The count falls by at least the arena's pages from the first read to the read ahead of the stop and to the read at `Held`, and the read at `Held` equals the read at `Proven`, behind the pools' release. The device case does not hold that nothing rose between the read ahead of the stop and the read at `Proven`: the driver's stop frees the memory of its queues and a pool's release frees the pool's own structures, and with dynamic memory whole pages can return to the host.
 
 use std::cell::{Cell, RefCell};
+use std::collections::TryReserveError;
 use std::convert::Infallible;
 use std::fs::OpenOptions;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -43,7 +44,7 @@ use super::super::registration::{ArenaRegistration, DeviceStopped, RegistrationS
 use super::super::registration_tests::{self, Call, Fake};
 use super::super::watchdog::{Supervisor, Watchdog};
 use super::super::wire::Wire;
-use super::config::{Config, Dataplane};
+use super::config::{Config, Dataplane, Valid};
 use super::config_tests;
 use super::contained;
 use super::handle::{Outcome, Refusal, Shell, Taken};
@@ -161,9 +162,15 @@ fn raised_or_held<T, E: std::fmt::Debug>(
 }
 
 /// The `at` hook observes `At::Held` while the registration retains its undo and blocks `arena.release()`.
+///
+/// THE START'S STORAGE IS RESERVED AHEAD OF THE BRING-UP, as the runtime's own start keeps it: the room of what grows with the entries is the function's first step, behind its caller's checks of the configuration and ahead of the completion table, of `bind` and of `attach`, whose port starts.
+///
+/// # Errors
+///
+/// The allocator's refusal of a block of that room, with nothing kept and neither `bind` nor `attach` called.
 fn contained_behind_a_stalled_stop<B, W, R>(
     controller: &Arc<ControllerSupervisor<W, R>>,
-    config: Config,
+    valid: Valid,
     mappings: &Mappings,
     lent: runtime::Wire,
     bind: impl FnOnce(&DataplaneConfig<'_>, &mut EngineBudget) -> (B, BufferArena<TestPlatform>),
@@ -175,13 +182,12 @@ fn contained_behind_a_stalled_stop<B, W, R>(
         &mut EngineBudget,
     ) -> Raised<'a>,
     mut at: impl FnMut(At, &B),
-) where
+) -> Result<(), TryReserveError>
+where
     W: Write + Send + 'static,
     R: BufRead + Send + 'static,
 {
-    let valid = config
-        .validate()
-        .expect("the case's configuration is valid");
+    let storage = Reserved::of(valid.config())?;
     let (table, charged) = valid.table();
     let shell = Shell::new(table, charged.config.clients.len());
     let handle = shell.handle();
@@ -233,7 +239,7 @@ fn contained_behind_a_stalled_stop<B, W, R>(
         view,
         releases: &releases,
         arena: &arena,
-        storage: Reserved::of(&charged.config).expect("the allocator gives the start its room"),
+        storage,
     };
     let (mut turns, mut callers, mut tickets) = (0, Vec::new(), Vec::new());
     let between = |_: u64| {
@@ -411,6 +417,7 @@ fn contained_behind_a_stalled_stop<B, W, R>(
     eprintln!("controller acknowledged {}", controller.acknowledged());
     assert!(controller.acknowledged());
     drop(guard);
+    Ok(())
 }
 
 #[test]
@@ -469,9 +476,12 @@ fn a_port_stop_stalled_before_its_proof_contains_the_client_and_holds_its_memory
     admitted.expect("the mappings' directory admits a start in the running boot");
     let (arena_pages, translated, laid) = (Cell::new(0), Cell::new(None), Cell::new(None));
     let (mut ahead, mut proven) = (None, None);
-    contained_behind_a_stalled_stop(
+    let valid = config
+        .validate()
+        .expect("the case's configuration is valid");
+    let served = contained_behind_a_stalled_stop(
         &controller,
-        config,
+        valid,
         &mappings,
         runtime::Wire::Port,
         |dataplane, budget| {
@@ -596,6 +606,7 @@ fn a_port_stop_stalled_before_its_proof_contains_the_client_and_holds_its_memory
             }
         },
     );
+    served.expect("the allocator gives the start its room");
 }
 
 #[test]
@@ -618,9 +629,11 @@ fn a_detached_port_s_stalled_stop_contains_the_client_before_the_controller_answ
             (request, checked, further)
         });
         let fake = Fake::iommu();
-        contained_behind_a_stalled_stop(
+        let valid = config_tests::config().validate();
+        let valid = valid.expect("the case's configuration is valid");
+        let served = contained_behind_a_stalled_stop(
             &controller,
-            config_tests::config(),
+            valid,
             &mappings(false),
             runtime::Wire::Silent,
             |dataplane, budget| {
@@ -688,11 +701,55 @@ fn a_detached_port_s_stalled_stop_contains_the_client_before_the_controller_answ
                 }
             },
         );
+        served.expect("the allocator gives the start its room");
         drop(controller);
         let (request, checked, further) = played.join().unwrap();
         assert_eq!(request, format!("contain {ENDPOINT}\n"));
         assert_eq!(further, "", "the controller took one request");
         assert!(checked, "the controller answered after the held checks");
+    });
+}
+
+/// The fixture reserves its start's room ahead of its bring-up: with the allocator's scripted refusal armed for the fixture's first allocation, [`contained_behind_a_stalled_stop`] over the detached port's configuration returns the refusal, which fired once, and has called neither its bind nor its attach. The scripted refusal stands in a test build with debug assertions alone.
+///
+/// The case rejects a fixture that reserves the room behind its completion table, its bind or its attach, whose port starts: the refusal then meets an allocation that aborts, which ends the child process the case runs in, or the bind is called.
+#[cfg(debug_assertions)]
+#[cfg_attr(
+    miri,
+    ignore = "runs in a child process, whose start reads the test executable's path, which Miri's isolation refuses"
+)]
+#[test]
+fn a_fixture_whose_room_the_allocator_refuses_returns_ahead_of_its_bind_and_its_attach() {
+    let name =
+        "a_fixture_whose_room_the_allocator_refuses_returns_ahead_of_its_bind_and_its_attach";
+    crate::exact_child::run(&format!("{TESTS}::{name}"), CHILD_DEADLINE, || {
+        let controller = ControllerSupervisor::new(ENDPOINT, std::io::sink(), std::io::empty());
+        let controller = Arc::new(controller.unwrap());
+        let valid = config_tests::config().validate();
+        let valid = valid.expect("the case's configuration is valid");
+        let inventory = mappings(false);
+        let (binds, attaches) = (Cell::new(0), Cell::new(0));
+        let fired = crate::instrument::refusals();
+        crate::instrument::refuse_next();
+        let refused = contained_behind_a_stalled_stop(
+            &controller,
+            valid,
+            &inventory,
+            runtime::Wire::Silent,
+            |_, _| -> ((), BufferArena<TestPlatform>) {
+                binds.set(binds.get() + 1);
+                panic!("the fixture binds behind a refused reservation")
+            },
+            |(), _, _, _, _| {
+                attaches.set(attaches.get() + 1);
+                panic!("the fixture attaches behind a refused reservation")
+            },
+            |_, ()| {},
+        );
+        let fired = crate::instrument::refusals() - fired;
+        assert_eq!(fired, 1, "the refusal met the fixture's room");
+        assert!(refused.is_err(), "the fixture returns the refusal");
+        assert_eq!((binds.get(), attaches.get()), (0, 0), "binds and attaches");
     });
 }
 

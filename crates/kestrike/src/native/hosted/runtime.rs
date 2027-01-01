@@ -1074,6 +1074,24 @@ impl Reserved {
         rest.copy_from_slice(&self.table.rooms());
         rooms
     }
+
+    /// What each of the eleven blocks holds, in the order of [`rooms`](Self::rooms): nothing, since the polling thread writes each.
+    #[cfg(test)]
+    pub(crate) fn lens(&self) -> [usize; 11] {
+        let PollingRoom {
+            driven,
+            outstanding,
+            work,
+            reports,
+            ..
+        } = &self.polling;
+        let side = [driven.len(), outstanding.len(), work.len(), reports.len()];
+        let mut lens = [0; 11];
+        let (first, rest) = lens.split_at_mut(side.len());
+        first.copy_from_slice(&side);
+        rest.copy_from_slice(&self.table.lens());
+        lens
+    }
 }
 
 /// The first half of a start: the configuration's checks, then the reservation of the process's one environment that `reserve` gives, then the room the start reserves for what grows with its entries.
