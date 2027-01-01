@@ -61,10 +61,16 @@ of the paragraphs of the page's rule, and the word "above" of its
 reference to the entry of 2026-12-27 on forty-six cases was false where
 it stands, so the word is dropped by the same form.
 
-Two entries changed in place on the same day for another reason. The
-public repository holds no figure of a benchmark, so each lost the
-readings of its measured runs and still says what was measured and which
-way each result fell:
+Two entries changed in place on the same day for another reason. Each
+held the readings of runs that its own work made to compare forms of the
+code. Those readings are no end-to-end measure that a decision of the
+page names, and the rule of 2026-12-03 under "What is committed" in
+[Decisions](../DECISIONS.md) commits a benchmark as such a measure
+alone, with the harness and the baseline it needs. So each of the two
+lost those readings and still says what was measured and which way each
+result fell. The reading adds no figure to the page and states no wider
+rule: this paragraph says nothing of a figure that another entry holds
+or that an admitted measure requires. The two entries:
 
 - 2026-12-26, "The hosted client's counters carry the member `link`"
 - 2026-12-21, "The hosted client's polling side lists the entries whose requests it drives"
