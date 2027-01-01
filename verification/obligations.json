@@ -16018,6 +16018,7 @@
         "failover::fresh::tests::resume::a_refusal_from_the_activation_write_on_that_requests_a_flip_is_retained_as_the_resume_returns",
         "failover::fresh::tests::resume::a_flip_that_commits_between_the_resume_s_bump_and_its_acquire_ends_the_resume_superseded",
         "failover::fresh::tests::resume::a_suffix_under_no_checkpoint_stored_behind_the_resume_s_bump_refuses_the_confirm",
+        "failover::fresh::tests::resume::a_suffix_of_an_earlier_session_that_the_confirm_reads_first_refuses_the_resume",
         "failover::fresh::tests::resume::a_late_acquire_of_the_ended_process_leaves_the_own_pair_the_one_holder_wherever_it_lands",
         "failover::fresh::tests::resume::a_late_acquire_for_an_unregistered_pair_is_refused_and_creates_no_registration",
         "failover::fresh::tests::resume::a_late_activation_write_of_the_ended_process_refuses_the_resume_with_no_flip_and_the_restart_opens",

@@ -1258,6 +1258,84 @@ fn a_suffix_under_no_checkpoint_stored_behind_the_resume_s_bump_refuses_the_conf
     );
 }
 
+/// The Confirm of a resume at `E = 2` judges the record that its own read returns, whichever session a suffix is of.
+/// The stored record moves while the activation unit is read back, behind the activation write, so the Confirm's
+/// read is the first that shows it. A suffix of the ended first attempt's session alone, at epoch 2, and one of the
+/// resume's own, at epoch 4, each under no checkpoint, refuse `Named` with the flip of the bumped tenure: the
+/// refusal is retained, the record stands as the other write left it, and no page is written. The control stores
+/// the bumped value again at a higher version, and the resume activates over it and fences both pages.
+#[test]
+fn a_suffix_of_an_earlier_session_that_the_confirm_reads_first_refuses_the_resume() {
+    let suffix_at = |epoch| {
+        let suffix = Suffix {
+            session: session(generation(), epoch),
+            start: 0,
+            certified: 0,
+            end: 1,
+        };
+        ShardRecord {
+            ancestry: Ancestry::new(&[suffix]).unwrap(),
+            ..shard_record(2)
+        }
+    };
+    let commands = [
+        "report", "register", "acquire", "report", "look", "write", "read",
+    ];
+    let pages = 0..shard_record(0).pages.get();
+    for (row, moved) in [
+        ("the first attempt's session alone", Some(suffix_at(2))),
+        ("the resume's own session", Some(suffix_at(4))),
+        ("the bumped value at a higher version", None),
+    ] {
+        let mut ended = ended(2);
+        let store = ended.store.clone();
+        ended.card.on = Some((
+            "read",
+            Box::new(move || {
+                shard_edit(&store, |held| {
+                    assert_eq!(held, shard_record(2), "premise: the resume's bump landed");
+                    moved.unwrap_or(held)
+                });
+            }),
+        ));
+        let resumed = ended.resume();
+        assert_eq!(*ended.log.borrow(), commands, "{row}: the read-back ran");
+        assert!(ended.card.on.is_none(), "{row}: the record moved there");
+        let Some(moved) = moved else {
+            let Ok(Ok(activated)) = resumed else {
+                panic!("{row}: the resume did not activate: {resumed:?}");
+            };
+            assert_eq!(shard_now(&ended.store), shard_record(2), "{row}");
+            for page in pages.clone() {
+                let fence = fence_of(&ended.store, page);
+                assert_eq!(fence, session(generation(), 4), "{row}: page {page}");
+            }
+            assert_eq!(activated.session().get(), session(generation(), 4));
+            continue;
+        };
+        let named = refused(resumed);
+        assert_eq!(
+            (named.check, named.flip),
+            (Check::Named, Some(bumped_target())),
+            "{row}"
+        );
+        assert!(ended.local.refused, "{row}: the refusal is retained");
+        assert_eq!(shard_now(&ended.store), moved, "{row}");
+        assert_eq!(
+            ended.commits(Key::Shard(shard())),
+            4,
+            "{row}: the creation, the two bumps and the other write"
+        );
+        for page in pages.clone() {
+            let written = (
+                ended.commits(Key::Page(shard(), page)),
+                fence_of(&ended.store, page),
+            );
+            assert_eq!(written, (1, 0), "{row}: page {page} stands as created");
+        }
+    }
+}
+
 #[test]
 fn a_page_0_the_store_never_held_holds_the_resume() {
     let store = Shared::new();
