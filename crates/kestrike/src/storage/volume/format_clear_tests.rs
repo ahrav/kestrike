@@ -36,9 +36,9 @@ use crate::storage::store::sim::Shared;
 use crate::storage::store_tests::client;
 use crate::storage::store_tests::format_fixture;
 use crate::storage::upcoming_session;
-use crate::storage::volume_fixture::{MEDIA, arena_with, attach_under, bootstrap};
+use crate::storage::volume_fixture::{MEDIA, arena_with, attach_under, bootstrap, read_back};
 use crate::storage::warm_sim as warm;
-use crate::storage::{Readiness, ServingAuthority, Session};
+use crate::storage::{ReadStatus, Readiness, ServingAuthority, Session};
 
 const UNIT: u64 = 4096;
 
@@ -1129,7 +1129,7 @@ fn content(n: u8) -> Vec<u8> {
     [&warm::object_key(n)[..4], &[n; 40][..]].concat()
 }
 
-/// `Loaded` records a successor's recovery outcome for a tenure whose suffix holds one block. `found` holds the lookup of the key that the block's record names.
+/// `Loaded` records a successor's recovery outcome for a tenure whose suffix holds one block. `found` holds the lookup of the key that the block's record names. A hit in it was read whole and gave the published bytes.
 #[derive(Debug, PartialEq, Eq)]
 struct Loaded {
     refused: bool,
@@ -1180,11 +1180,11 @@ fn loaded_behind_a_held_clear(certified: u64, lands: bool) -> Loaded {
         let unit = &store.borrow()[first..first + UNIT as usize];
         assert!(unit.iter().all(|&byte| byte == 0), "the held clear landed");
     }
-    loaded_by_a_successor(&records, &store, &warm::object_key(REMOVED))
+    loaded_by_a_successor(&records, &store, REMOVED)
 }
 
-/// `loaded_by_a_successor` takes the shard of `records` over on the standby, drives its warm load from `store` and looks up `sought` where the load opens.
-fn loaded_by_a_successor(records: &Shared, store: &Media, sought: &[u8; 32]) -> Loaded {
+/// `loaded_by_a_successor` takes the shard of `records` over on the standby, drives its warm load from `store` and looks up object `sought` where the load opens. A hit reads the object back and holds it to its [`content`].
+fn loaded_by_a_successor(records: &Shared, store: &Media, sought: u8) -> Loaded {
     let mut card = Card::new(c_pair(), &a_holds_c_registered());
     fence_owner(records);
     let taken = takeover_of(records, c_host())
@@ -1217,7 +1217,15 @@ fn loaded_by_a_successor(records: &Shared, store: &Media, sought: &[u8; 32]) -> 
         };
         assert!(live, "the warm volume reaches Live");
         let mut reader = storage.register().expect("a registration");
-        lookup(&mut reader, sought, 4).map(drop)
+        lookup(&mut reader, &warm::object_key(sought), 4).map(|lease| {
+            let read = read_back(&mut volume, &control, &lease);
+            let whole = (ReadStatus::Complete, content(sought));
+            assert_eq!(
+                (read.status, read.bytes),
+                whole,
+                "object {sought} reads back"
+            );
+        })
     });
     Loaded {
         refused,
@@ -1374,7 +1382,7 @@ fn loaded_behind_a_failed_zero_write(certified: u64, writer: Writer) -> Loaded {
     drop(volume);
     let recorded = [suffix(session, certified, 1)];
     let records = warm::shard_store_with(warm::named(), false, 4, (0, &recorded));
-    loaded_by_a_successor(&records, &store, &key)
+    loaded_by_a_successor(&records, &store, PUBLISHED)
 }
 
 #[test]
