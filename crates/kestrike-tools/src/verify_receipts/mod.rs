@@ -91,6 +91,8 @@ mod row;
 #[cfg(target_os = "linux")]
 mod row_copy;
 #[cfg(target_os = "linux")]
+mod row_long_run;
+#[cfg(target_os = "linux")]
 mod row_loom;
 #[cfg(target_os = "linux")]
 mod row_quint;

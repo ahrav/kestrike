@@ -1,25 +1,27 @@
 //! The items the pointer rule compares of a ledger entry between two sides, and the two
 //! registries an entry's link names on each side: the obligation catalog, read through the
-//! catalog's record reader, and the Quint lane's expected-outcome file. A side's registries are
+//! catalog's record reader, and the file in which the record's lane declares its outcomes or its
+//! rows. A side's registries are
 //! read once for every entry that names them. An item is compared as bytes: a JSON value as its
 //! text with sorted keys, and `None` where a side lacks it; a file as its content, read on both
 //! sides when the comparison reaches it and dropped behind it. The four members that state a
 //! held property are the one exception: a member of them that a side lacks reads as `null`, by
 //! [`stated`]. A lane whose link the rule reads
-//! has its items here: [`record_items`] holds the Quint lane's.
+//! has its items here: [`record_items`] holds those of the Quint, the TLC and the long-run lane.
 
 use std::cell::OnceCell;
 use std::collections::HashSet;
 
-use super::admit::{CATALOG, quint_gates};
+use super::admit::{CATALOG, INVENTORY, quint_gates};
 use super::checker::{Checker, QUINT};
 use super::fault::Fault;
 use super::pointer::shown as quoted;
 use super::pointer_ledgers::entry;
-use super::pointer_links::{assumed, judge, linked, record, reference, text, texts};
+use super::pointer_links::{assumed, held, judge, linked, record, reference, text, texts};
 use super::pointer_sides::Side;
 use super::quint_cases::Listed;
 use super::records::records_of;
+use super::row_long_run::LONG_RUN;
 use super::row_tlc::TLC;
 use super::shared::Crash;
 use crate::json::{self, Object, Text, Value};
@@ -34,6 +36,7 @@ pub(super) struct Registered<'a> {
     catalog: OnceCell<Option<Value>>,
     expected: OnceCell<Option<Value>>,
     tlc: OnceCell<Option<Value>>,
+    inventory: OnceCell<Option<Value>>,
     /// The `blocked` mapping of the side's expected-outcome file as the lane validates it, read
     /// once, and for a side whose mapping the lane refuses, the lane's fault.
     gates: OnceCell<Result<Object, Fault>>,
@@ -54,6 +57,7 @@ impl<'a> Registered<'a> {
             catalog,
             expected,
             tlc: OnceCell::new(),
+            inventory: OnceCell::new(),
             gates: OnceCell::new(),
         }
     }
@@ -160,6 +164,37 @@ impl<'a> Registered<'a> {
             return Err(Crash::new(Text::from(sentence)).into());
         }
         Ok(held)
+    }
+
+    /// `qualified` is what the side's inventory declares for `cases` of the job [`LONG_RUN`]: the
+    /// lane's `qualified` entry, of whose rows it keeps those alone that hold one of `cases`. A
+    /// change of another row of the lane changes nothing of those cases.
+    ///
+    /// # Errors
+    ///
+    /// `qualified` returns a crash where the working tree's inventory declares no such lane: a
+    /// declaration that both sides lack would compare equal, and a credit would stand on a lane
+    /// with no rule.
+    fn qualified(&self, cases: &[&Text]) -> Result<Option<Value>, Fault> {
+        let inventory = self.registry(&self.inventory, INVENTORY)?;
+        let lanes = inventory.and_then(|inventory| held(inventory, "qualified"));
+        let mut lane = lanes.and_then(|lanes| held(lanes, LONG_RUN)).cloned();
+        if lane.is_none() && self.side.commit.is_none() {
+            let sentence = format!(
+                "{INVENTORY} of the working tree declares no qualified lane {LONG_RUN}, which an entry under a credit names"
+            );
+            return Err(Crash::new(Text::from(sentence)).into());
+        }
+        if let Some(Value::Object(lane)) = &mut lane
+            && let Some(Value::Array(rows)) = lane.get_mut("rows")
+        {
+            let cited = |test: &str| cases.iter().any(|case| **case == test);
+            rows.retain(|row| {
+                let named = texts(held(row, "tests")).unwrap_or_default();
+                named.into_iter().any(cited)
+            });
+        }
+        Ok(lane)
     }
 
     /// `gates` is the `blocked` mapping of the side's expected-outcome file as the lane
@@ -394,7 +429,8 @@ pub(super) const LINKED: &str = "the obligation record";
 /// is named at, so a case named again adds no item, in this record or in a later one of the
 /// entry whose items share `seen`: the items of a case stand once at the first record that
 /// cites it, where a change of its outcome or of its block differs. The first occurrence of a
-/// case in the TLC lane contributes its expected outcome.
+/// case in the TLC lane contributes its expected outcome. A long-run record brings one item
+/// more, what the lane's inventory declares of its [`cases`], by [`Registered::qualified`].
 pub(super) fn record_items<'s>(
     side: &'s Registered,
     id: Option<&str>,
@@ -411,6 +447,11 @@ pub(super) fn record_items<'s>(
         return Ok(());
     };
     let job = text(record, "job");
+    if job == Some(LONG_RUN) {
+        let lane = side.qualified(&cases(record))?;
+        let item = format!("the qualified rows of {name}");
+        items.push((item, shown(lane.as_ref())));
+    }
     let Some(job) = [QUINT, TLC].into_iter().find(|lane| job == Some(*lane)) else {
         return Ok(());
     };

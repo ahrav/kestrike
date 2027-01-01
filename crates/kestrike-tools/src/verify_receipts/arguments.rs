@@ -97,8 +97,8 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     no longer stands where the run checked it. --mutant applies the row's one-line mutant in\n\
     a scratch copy, where an item of frozen_paths of the project file covers its target, and\n\
     reruns the selection's tests through reproduce-test, under the stable toolchain that\n\
-    HEAD's workflow states and, for a rerun of the workspace lane, the lane's dev profile.\n\
-    The toolchain is set as\n\
+    HEAD's workflow states and, for a rerun of the workspace or the long-run lane, the\n\
+    workspace lane's dev profile. The toolchain is set as\n\
     RUSTUP_TOOLCHAIN, which binds a cargo that rustup starts: for a caller whose cargo on the\n\
     search path is no rustup proxy, the rerun builds with that Cargo, whatever the workflow\n\
     pins, and a run of exact tests reads HEAD's targets with it. The lane's steps, the\n\
@@ -147,9 +147,9 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     or /tmp where it names none: a TMPDIR inside the tree, its Git directories or the evidence, or\n\
     one at or under a directory that a user other than the caller and root owns, or that its group\n\
     or others can write with no sticky bit, is exit 2.\n\
-    A stored run of the workspace, the loom or the tlc lane is judged where its evidence\n\
-    holds commit.txt, which the lane writes ahead of its first build, with HEAD's commit and\n\
-    one line feed: evidence with no such record, or with another commit, is exit 2, and so is\n\
+    A stored run of the workspace, the long-run, the loom or the tlc lane is judged where its\n\
+    evidence holds commit.txt, which the lane writes ahead of its main build, with HEAD's commit\n\
+    and one line feed: evidence with no such record, or with another commit, is exit 2, and so is\n\
     a lane receipt that binds another digest of the record than row's own read gives, or none.\n\
     The rc11, genmc, verus, kani, tlc and quint lanes record their own end behind their judge.\n\
     credit, aggregate and row take a credited receipt of one only beside an exit.txt of 0 and\n\
@@ -176,6 +176,18 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     path; no such control, or two, is exit 2. Exit 1 names that control with its declared\n\
     outcome, where the row's expected text ends that line and holds the outcome whole; with\n\
     another expected text it is exit 2.\n\
+    For the long-run lane row judges a record of the lane, and exact tests are exit 2. With no\n\
+    EVIDENCE row runs the long-run job's two steps, the lane's and its summary's, in a clean\n\
+    copy: the steps are this tool's own, whatever HEAD's workflow states, and its pins and its\n\
+    counts of Cargo's jobs and of test threads are HEAD's, with SPDK_PKG_CONFIG_PATH as the\n\
+    caller names it. An inventory that declares no such lane is exit 2. --mutant reruns the\n\
+    record's cases through reproduce-test, in the record's order and in the one target that\n\
+    HEAD's inventory names for the lane, built by its package alone, with a watchdog of 1800\n\
+    seconds a case. It stops at the first case that fails with the row's expected text in any\n\
+    line it printed, so a rejection says nothing of the cases behind that one. A rerun judges no\n\
+    witness line, so a mutant that changes such a line alone survives. --mutant is exit 2 for\n\
+    the record grace-other-seed-traces-replay, whose case starts tools that the lane puts in\n\
+    place, and for a lane whose target is an integration test named lib.\n\
     For the loom lane row judges a record of the judge's module, or exact tests of the\n\
     library that holds the module, named as --package and --target lib. A credited or a\n\
     mismatched detail states what the run shows of Loom's search, ahead of the records the row\n\

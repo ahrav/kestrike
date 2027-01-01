@@ -4,12 +4,12 @@
 //! ledger, one whose `intent.ref` names a record, names it there, and a held status carries the
 //! evidence form the credit job writes. [`judgment`] reads the set of ledgers as one value,
 //! judges each at the head and, with a base, against the merge base. The rule reads a row's link
-//! to a record of the `workspace`, the `quint`, the `loom` or the `tlc` lane, a row's selection
-//! of exact tests for the `workspace` lane and, of the library that holds its module, for the
-//! `loom` lane, a row's link to each record its `assumptions` name and a property's link to a
-//! `quint` record, and refuses every other link until its reading is added: [`row_gap`] holds
-//! the jobs a row links, [`property_gap`] the lane whose target and evidence form a property
-//! is held to, and the items module the items that lane's credit is compared by.
+//! to a record of the `workspace`, the `long-run`, the `quint`, the `loom` or the `tlc` lane, a
+//! row's selection of exact tests for the `workspace` lane and, of the library that holds its
+//! module, for the `loom` lane, a row's link to each record its `assumptions` name and a
+//! property's link to a `quint` record, and refuses every other link until its reading is added:
+//! [`row_gap`] holds the jobs a row links, [`property_gap`] the lane whose target and evidence
+//! form a property is held to, and the items module the items that lane's credit is compared by.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -29,6 +29,7 @@ use super::pointer_standing as standing;
 use super::quint_cases::{Listed, Runner};
 use super::report::{Refusal, TOOL};
 use super::row::{formed, reported, unexpected};
+use super::row_long_run::LONG_RUN;
 use super::row_loom::{LOOM, library};
 use super::row_tlc::TLC;
 use super::shared::nonblank;
@@ -51,7 +52,7 @@ const PROJECT_FILE: &str = "ledger-project";
 /// A row selects `workspace` tests by id in a target that `row` can map to the judge's package.
 pub(super) const WORKSPACE: &str = "workspace";
 /// The rule links a row to a record of one of these jobs.
-const LINKED: [&str; 4] = [WORKSPACE, QUINT, LOOM, TLC];
+const LINKED: [&str; 5] = [WORKSPACE, LONG_RUN, QUINT, LOOM, TLC];
 /// The target by which a judge names a package's library. The library's own name is Cargo's
 /// to give, which the rule does not ask, so it holds a row of that target to no one name of
 /// the inventory, and by [`library_gap`] to a package that the inventory lists.

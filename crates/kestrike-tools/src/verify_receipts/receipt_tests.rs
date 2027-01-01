@@ -536,6 +536,7 @@ fn a_record_that_an_earlier_lane_left_is_bound_by_no_receipt_of_a_lane_that_writ
     }
     for (job, binds) in [
         ("workspace", [true, false]),
+        ("long-run", [true, false]),
         ("loom", [true, true]),
         ("tlc", [true, false]),
     ] {

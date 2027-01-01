@@ -1,0 +1,240 @@
+use std::fs;
+use std::path::Path;
+
+use super::super::admit::{CATALOG as CATALOG_FILE, Checkout, WORKFLOW};
+use super::super::pointer_links::{Judge, Selection, record};
+use super::super::pointer_sides::Tree;
+use super::super::quint_cases::Runner;
+use super::super::quint_declaration::QuintDeclaration;
+use super::super::row::{Arm, Mutant, Run};
+use super::super::row_workspace::entries;
+use super::super::starts::Starts;
+use super::super::unheld::LANE_SCRIPT;
+use super::{COUNTS, HOSTED_STEPS, LONG_RUN, LongRun, RERUN_BUILD, TOOLED, reruns};
+use crate::environ::Environ;
+use crate::json::{self, Value};
+use crate::paths::tests::Scratch;
+
+fn own(path: &str) -> String {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    fs::read_to_string(top.join(path)).expect("a file of the checkout reads")
+}
+
+/// The recipe is the hosted job as the checkout's workflow states it. The job's lines up to the
+/// step that saves the evidence are held as they stand, but for the commit that its checkout
+/// action is pinned at, and so are the workflow's own keys and the names of its `env` block: a
+/// step, a condition, a runner or an environment that either gains fails here until the recipe
+/// gives the lane the same. Of the block's names the recipe sets the toolchains, the native
+/// install's versions, the color and the two counts; the place of the native install is the
+/// caller's, and the others name tools of other lanes.
+#[test]
+fn the_recipe_is_the_hosted_job_and_neither_it_nor_the_workflow_states_more_for_the_lane() {
+    let workflow = own(WORKFLOW);
+    let (_, job) = workflow
+        .split_once("\n  long-run:\n")
+        .expect("the workflow holds the job");
+    let (job, _) = job
+        .split_once("      - name: Evidence\n")
+        .expect("the job saves its evidence");
+    let (ahead, behind) = job
+        .split_once("actions/checkout@")
+        .expect("the job checks its commit out");
+    let behind = behind.trim_start_matches(|digit: char| digit.is_ascii_hexdigit());
+    let [lane, summary] = HOSTED_STEPS;
+    let lane = lane.replacen(" bash ", "\n          bash ", 1);
+    let summary = summary.strip_prefix("exec ").expect("the summary's step");
+    let stated = format!(
+        r#"    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch'
+    needs: [preflight, workspace]
+    runs-on: [self-hosted, linux, x64, kestrike-ci-heavy]
+    timeout-minutes: 90
+    env:
+      EVIDENCE: ${{{{ github.workspace }}}}/evidence
+    steps:
+      - uses: actions/checkout@
+        with:
+          persist-credentials: false
+      - name: Pinned toolchains
+        run: >-
+          exec timeout --kill-after=60s 10m
+          bash scripts/rust-lane.sh toolchains
+      - name: Long-run gate
+        run: >-
+          {lane}
+      - name: Summary
+        if: always()
+        run: {summary}
+      - name: Obligation receipt and credit
+        if: always()
+        run: bash scripts/tool.sh verify-receipts credit --job long-run --evidence evidence
+"#
+    );
+    assert_eq!(format!("{ahead}actions/checkout@{behind}"), stated);
+    let keys = workflow
+        .lines()
+        .filter(|line| line.starts_with(|first: char| !first.is_whitespace() && first != '#'));
+    let keys: Vec<&str> = keys.map(|line| line.split(':').next().unwrap()).collect();
+    let known = ["name", "on", "permissions", "concurrency", "env", "jobs"];
+    assert_eq!(keys, known, "the workflow's own keys");
+    let entries = entries(&workflow).expect("the workflow's values read");
+    let names: Vec<&str> = entries.iter().map(|(name, _)| name.as_str()).collect();
+    let tools = ["CARGO_FUZZ", "LOOM", "HERDTOOLS7", "LLVM", "KANI"];
+    let native = ["SPDK_COMMIT", "SPDK_VERSION", "DPDK_COMMIT", "DPDK_VERSION"];
+    let places = ["SPDK_PKG_CONFIG_PATH", "CARGO_TERM_COLOR"];
+    let known = [
+        &["STABLE", "NIGHTLY"][..],
+        &tools,
+        &native,
+        &places,
+        &COUNTS,
+    ]
+    .concat();
+    assert_eq!(names, known, "the names of the workflow's env block");
+}
+
+/// The watchdog of a rerun is the limit that the lane's script gives the lane's whole run, so no
+/// case is cut in a rerun that the lane itself would have let end.
+#[test]
+fn the_watchdog_of_a_rerun_is_the_lane_script_s_limit_of_the_lane_s_run() {
+    let script = own(LANE_SCRIPT);
+    let (_, qualified) = script
+        .split_once("\nqualified() {\n")
+        .expect("the script holds the lanes' function");
+    let (qualified, _) = qualified.split_once("\n}\n").expect("the function ends");
+    let (_, limit) = qualified
+        .split_once("\n  judge ")
+        .expect("the lane's run has a limit");
+    let (limit, words) = limit.split_once(' ').expect("the lane's words");
+    assert!(
+        words.starts_with("--cfg qualified --module \"$lane\""),
+        "{words}"
+    );
+    let minutes = limit
+        .strip_suffix('m')
+        .and_then(|limit| limit.parse::<u32>().ok());
+    let seconds = (minutes.expect("a limit in minutes") * 60).to_string();
+    assert_eq!(RERUN_BUILD.reproducer_words, ["--watchdog", &seconds]);
+}
+
+/// A record's cases are rerun in the record's order under the package and the target of the
+/// lane's own entry, and in no other lane's. A target that the entry names as the crate is the
+/// package's library, as the lane's script selects it, whatever integration test shares the name.
+/// A record whose rerun would show nothing of the lane is refused: one with no case, one whose
+/// case's id holds the row's expected text, one whose case starts tools that the lane's script
+/// puts in place, each record where the lane runs an integration test that the reproducer takes for
+/// the library, and every record under an inventory that gives the lane no target. A live judgment
+/// asks for that target alone, ahead of a stored run as well, and for nothing that only a rerun
+/// needs.
+#[test]
+fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
+    const LANES: &str = r#"{"qualified": {
+        "campaigns": {"crate": "other", "target": "other_it"},
+        "long-run": {"crate": "replay", "target": "replay_it"}}}"#;
+    const CATALOG: &str = r#"{"records": [
+        {"id": "two", "job": "long-run", "tests": ["camp::third", "camp::first"], "controls": []},
+        {"id": "bare", "job": "long-run", "tests": [], "controls": []},
+        {"id": "grace-other-seed-traces-replay", "job": "long-run", "tests": ["grace::traces"],
+         "controls": []},
+        {"id": "worded", "job": "long-run", "tests": ["camp::second"], "controls": []}]}"#;
+    let scratch = Scratch::new("row-long-run-reruns");
+    let top = scratch.0.as_path();
+    let environ = Environ::new();
+    let taken = |inventory: &str, id: &'static str| {
+        let checkout = Checkout {
+            top,
+            quint: Runner::new(Starts::own(top)),
+            declaration: QuintDeclaration::new(top),
+            catalog: json::parse(CATALOG).expect("a catalog"),
+            committed: Value::Null,
+            inventory: json::parse(inventory).expect("an inventory"),
+            fuzz: Vec::new(),
+            qualified: Vec::new(),
+        };
+        let judge = Judge {
+            ledger: "verification/e/ledger.json",
+            project: None,
+            row: "e-row",
+            job: LONG_RUN,
+            module: None,
+            selection: Selection::Record(id),
+        };
+        let run = Run {
+            top,
+            environ: &environ,
+            checkout: &checkout,
+            commit: "0123456789abcdef0123456789abcdef01234567",
+            side: Tree::new(top, &environ).at("0123456789abcdef0123456789abcdef01234567"),
+            judge: &judge,
+            mutant: Mutant {
+                path: "crates/replay/src/lib.rs",
+                old: "a",
+                new: "b",
+                expect: "second",
+            },
+            reported: None,
+        };
+        let named =
+            |rerun: &super::Rerun<'_>| format!("{} {} {}", rerun.package, rerun.target, rerun.test);
+        let live = LongRun.planned(&run, false);
+        let live = live.map_err(|fault| fault.reason().to_string());
+        let own = reruns(&run)
+            .map(|tests| tests.iter().map(named).collect::<Vec<_>>())
+            .map_err(|fault| fault.reason().to_string());
+        (live, own)
+    };
+    let two = [
+        "replay replay_it camp::third",
+        "replay replay_it camp::first",
+    ];
+    let planned = (Ok(Ok(None)), Ok(two.map(str::to_owned).to_vec()));
+    assert_eq!(taken(LANES, "two"), planned);
+    let untargeted = LANES.replace(r#", "target": "replay_it""#, "");
+    let named = |entry: &str| LANES.replace(r#""crate": "replay", "target": "replay_it""#, entry);
+    for (entry, package) in [
+        (r#""crate": "replay", "target": "replay""#, "replay"),
+        (r#""crate": "re-play", "target": "re_play""#, "re-play"),
+    ] {
+        let own = ["camp::third", "camp::first"].map(|test| format!("{package} lib {test}"));
+        assert_eq!(
+            taken(&named(entry), "two"),
+            (Ok(Ok(None)), Ok(own.to_vec()))
+        );
+    }
+    let library = named(r#""crate": "replay", "target": "lib""#);
+    assert_ne!(untargeted, LANES);
+    for (inventory, id, ground) in [
+        (LANES, "bare", "holds no test to rerun"),
+        (
+            LANES,
+            "worded",
+            "is part of the id of the test camp::second",
+        ),
+        (
+            LANES,
+            TOOLED,
+            "starts the Quint and the trace writer that the lane's script puts in place",
+        ),
+        (
+            &library,
+            "two",
+            "the reproducer takes the word lib as the package's library",
+        ),
+        (
+            &untargeted,
+            "two",
+            "declares no qualified lane long-run with a crate and a target",
+        ),
+    ] {
+        let (live, refused) = taken(inventory, id);
+        let refused = refused.expect_err(ground);
+        assert!(refused.contains(ground), "{ground}: {refused}");
+        let declared = inventory != untargeted;
+        assert_eq!(live, if declared { Ok(Ok(None)) } else { Err(refused) });
+    }
+    let catalog = json::parse(&own(CATALOG_FILE)).expect("the catalog is JSON");
+    let held = record(&catalog, TOOLED).unwrap_or_else(|fault| panic!("{}", fault.reason()));
+    let job = held.and_then(|held| super::held(held, "job"));
+    assert_eq!(job, Some(&Value::String(LONG_RUN.into())), "{TOOLED}");
+}
