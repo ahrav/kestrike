@@ -1,4 +1,4 @@
-//! The eighteen calls whose form differs between the two trees that the module is built in, in this tree's form.
+//! The nineteen calls whose form differs between the two trees that the module is built in, in this tree's form.
 //! `host_form.start.rs` holds the same functions in the start commit's form. Each form holds cases of what it answers on its
 //! own tree. Those here are of the literal answers of `endpoint`, `rest` and `mismatched`, of what `host` takes from the
 //! host's plan and what it refuses, of the load that a record states over that plan, and of the cut and the road of a fill
@@ -29,8 +29,8 @@ use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::store::{Client, Store, WatermarkLog};
 use crate::storage::{
-    CommandTable, CpuSet, Disk, HostGrant, PhysicalClock, Storage, TickConfig, VolumeConfig,
-    VolumeWatermarks,
+    CommandTable, CpuSet, Disk, EngineBudget, HostGrant, PhysicalClock, Storage, TickConfig,
+    VolumeConfig, VolumeWatermarks,
 };
 
 /// Starts the store lane in `scope` over `client`. A failed start drops the client in either form: this tree's
@@ -324,6 +324,20 @@ pub(super) fn check_threads<'a, D: Disk, T: Datagrams<'a>>(
     owner: &Owner<'_, 'a, '_, TestPlatform, D, T>,
 ) -> Option<usize> {
     Some(owner.body_check_threads())
+}
+
+/// Ends those threads, for an owner that stays with the rig and that nobody turns any more. The owner then checks a body on
+/// its own thread, and it has none to check.
+///
+/// # Errors
+///
+/// The text of the owner's refusal where one of the threads has a job out: a turn of the owner alone takes the job back, so
+/// the threads run on.
+pub(super) fn end_checks<'a, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, TestPlatform, D, T>,
+) -> Result<(), String> {
+    let ended = owner.check_bodies_on(&[], &mut EngineBudget::unlimited());
+    ended.map_err(|refused| refused.to_string())
 }
 
 /// The nanoseconds that the pace of this tree's log can hold an open block back, from the bounds that a tenure hands its

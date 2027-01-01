@@ -50,6 +50,8 @@
 //!   three the tenure has nothing of the driver in hand, and it calls `contain` all the same, so a rig that counts those
 //!   calls refuses the next tenure over it. Where the rig's own refusal of a start reads unproven, the cut takes that
 //!   word and the rig keeps the record. The caller of a tenure whose cut reads unproven keeps the arena mapped.
+//! - CHECKS-ENDED: no thread that the owner checked bodies on outlives the tenure, also where the owner stays with the
+//!   rig. A kept owner that has a job out with such a thread cannot end it, and the cut then says that it runs on.
 //!
 //! The tenure starts its driver by `CellRig::driver`, the one start that both trees the module is built in hold. Over
 //! a bound volume that start reads the canary ahead of the fence, so a volume that another pair holds reserved
@@ -91,7 +93,7 @@ use crate::host::recover::{Reached, Recovery, Role, Sources};
 use crate::host::serve::{Custody, Served};
 use crate::host::{Duties, Exit, HostGate, Inputs, Lane};
 use crate::net::ownership::{Shard, ShardGeneration};
-use crate::net::{Keys, MAX_DATAGRAM, PacketPool, owner_tests};
+use crate::net::{Datagrams, Keys, MAX_DATAGRAM, Owner, PacketPool, owner_tests};
 use crate::soak::STORE_DIR;
 use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::device::spdk::connect::ConnectError;
@@ -128,6 +130,9 @@ thread_local! {
     pub(super) static TICKS: Cell<fn() -> Option<u64>> = const { Cell::new(boot_ticks) };
     /// The count of the tenure's [`Turns::own`] readings on this thread, the one under way among them.
     pub(super) static OWN: Cell<u32> = const { Cell::new(0) };
+    /// The references to buffers that the link of this thread's last tenure held behind its teardown, for a case: where the
+    /// owner stays with the rig, so does the link, and no one else can read it.
+    pub(super) static LINKED: Cell<usize> = const { Cell::new(0) };
 }
 
 /// What the owner takes of a rig's driver: the driver as the fencer connects it, the pair it issues reservation
@@ -411,6 +416,27 @@ fn kept<'a, R: CellRig<'a>, T>(rig: &RefCell<&mut R>, held: T, what: &str) -> Cu
     Cut::unproven(what)
 }
 
+/// [`kept`] for an owner. The threads that it checks bodies on are no part of what stays: each turns on its CPU until its
+/// owner ends it, which a kept owner does no more. So they end here, and a cut whose owner has a job out with one of them
+/// says that it runs on. Nothing of the owner's driver, its commands or their buffers is given up for it.
+fn kept_owner<'a, 'r, R, D, T>(
+    rig: &RefCell<&mut R>,
+    mut owner: Owner<'_, 'r, '_, TestPlatform, D, T>,
+    what: String,
+) -> Cut
+where
+    R: CellRig<'a>,
+    D: Disk,
+    T: Datagrams<'r>,
+{
+    let ended = contain(|| host_form::end_checks(&mut owner));
+    let what = match ended.unwrap_or_else(|_| Err("their end unwound".to_owned())) {
+        Ok(()) => what,
+        Err(why) => format!("{what}; the threads of its checks run on: {why}"),
+    };
+    kept(rig, owner, &what)
+}
+
 /// Creates the shard and the volume record of a tenure's start, each by the file store's create, and returns the reach
 /// the shard record states. The tenure acknowledges no invalidation, so it writes no coverage entry, and one page
 /// suffices for any population: each page more is one more fence write at the open. The page's cap takes the intervals
@@ -688,7 +714,7 @@ where
                 Custody::Volume { volume, .. } => Err(kept(&rig, volume, "the volume")),
                 Custody::Owner(owner) => {
                     let what = format!("the owner, {:?}", owner.open_reason());
-                    Err(kept(&rig, owner, &what))
+                    Err(kept_owner(&rig, *owner, what))
                 }
             };
             return Err(Cut::new(what).behind(released));
@@ -714,7 +740,8 @@ where
         });
         let mut duties = setup.unwrap_or_else(|_| Err("the duties' setup unwound".to_owned()));
         // Set by the hook of each serving turn and cleared by each reading of the loop's clock, so a reading that finds it
-        // clear stands behind the last turn, where nothing takes the client's datagrams out of the link any more.
+        // clear stands behind the last turn, where nothing takes the client's datagrams out of the link any more. The
+        // teardown's second reading is the first such one, and its drain waits for what the link gives back there.
         let turned = Cell::new(true);
         // The owner's last release runs outside the loop's own unwind boundary, with the driver in its hands.
         let served = contain(|| {
@@ -778,6 +805,15 @@ where
                 PATIENCE_US,
             )
         });
+        // A teardown that lost its clock ahead of that reading has left the link as it was. Neither end takes anything from
+        // it behind the loop, so what stands in it goes here, with the references to the owner's buffers.
+        {
+            let mut link = link.borrow_mut();
+            link.kill(0);
+            link.kill(1);
+            link.release_tx();
+            LINKED.set(link.nic_held());
+        }
         // The driver stops ahead of the lane's end, which waits for the running job and joins the thread.
         let ended = match served {
             Ok(Served::Ended { exit, shutdown }) => match stopped(shutdown.disk) {
@@ -785,8 +821,9 @@ where
                 failed => Err(Cut::new(format!("serve: {exit:?}")).behind(failed)),
             },
             Ok(Served::Kept { ending, kept: held }) => {
-                let what = format!("shutdown: {ending:?} {:?}", held.1);
-                Err(kept(&rig, held, &what))
+                let (owner, blockers) = *held;
+                let what = format!("shutdown: {ending:?} {blockers:?}");
+                Err(kept_owner(&rig, owner, what))
             }
             Err(_) => Err(kept(&rig, (), "the owner's release unwound")),
         };

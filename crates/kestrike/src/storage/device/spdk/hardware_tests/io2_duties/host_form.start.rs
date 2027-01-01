@@ -1,4 +1,4 @@
-//! The eighteen calls whose form differs between the two trees that the module is built in, in the start commit's form.
+//! The nineteen calls whose form differs between the two trees that the module is built in, in the start commit's form.
 //! The lay copies this file over `host_form.rs`, which holds the same functions in the measured tree's form.
 
 use std::io::Write;
@@ -266,6 +266,14 @@ pub(super) fn check_threads<'a, D: Disk, T: Datagrams<'a>>(
 ) -> Option<usize> {
     let _ = owner;
     None
+}
+
+/// Ends nothing: this owner has no thread of its own for the checks of bodies.
+pub(super) fn end_checks<'a, D: Disk, T: Datagrams<'a>>(
+    owner: &mut Owner<'_, 'a, '_, TestPlatform, D, T>,
+) -> Result<(), String> {
+    let _ = owner;
+    Ok(())
 }
 
 /// Reads nothing: this tree's log holds no open block back for a pace, and its bounds have no such member.

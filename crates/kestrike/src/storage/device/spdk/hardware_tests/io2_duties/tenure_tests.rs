@@ -10,13 +10,15 @@ use std::thread::LocalKey;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use super::super::cell::cap::Capped;
+use super::super::cell::ops::{Op, Outcome};
 use super::super::cell::owner::{CellRig, Cut, MARKED, Refused, Shape};
 use super::super::cell::sim::Sim;
 use super::super::gated::owner::{BOUNDS, DEADLINE_FLOOR_US, WINDOW_US, boot_ticks};
-use super::client_tests::watched_within;
+use super::client::{Flight, Objects};
+use super::client_tests::{SEED, frames, mixed, now_us, planned, request, watched_within};
 use super::sizing::{Plan, RECORD};
 use super::sizing_tests::{hosted, small};
-use super::tenure::{Adapter, OWN, TICKS, journal, tenure, timed};
+use super::tenure::{Adapter, LINKED, OWN, TICKS, journal, tenure, timed};
 use crate::bind::FreshRecords;
 use crate::bind::authority_tests::{owner_records, owner_setup};
 use crate::failover::evidence::{Pair, RESERVATION_CONFLICT};
@@ -25,6 +27,7 @@ use crate::failover::record::{Binding, LocalRecord};
 use crate::failover::records::{ShardRecord, Suffix, attachment_key};
 use crate::host::Exit;
 use crate::host::fencer::KEEPS_COMMAND;
+use crate::net::Kind;
 use crate::net::ownership::Shard;
 use crate::soak::{FAULT, Fault, STORE_DIR};
 use crate::storage::cache::INTERPOSE_AFTER_ISSUE;
@@ -459,6 +462,99 @@ fn a_turn_clock_that_does_not_read_ends_the_tenure_in_words() {
     let cut = ended.expect_err("a drain with no clock");
     assert!(cut.what.starts_with("shutdown: "), "{cut:?}");
     assert_eq!((cut.unproven, rig.stops, rig.contained), (true, 0, 1));
+}
+
+/// The threads of this process that check the bodies of an owner whose own thread has the name `owner-` and `name`, four
+/// letters.
+fn checkers(name: &str) -> usize {
+    let named = format!("body-check-{name}");
+    let tasks = std::fs::read_dir("/proc/self/task").unwrap();
+    let comm = |task: std::io::Result<std::fs::DirEntry>| {
+        std::fs::read_to_string(task.ok()?.path().join("comm")).ok()
+    };
+    let comms = tasks.filter_map(comm);
+    comms.filter(|comm| comm.trim_end() == named).count()
+}
+
+/// Whether none of those threads stands within a second. A joined one can stand in the list for a moment.
+fn unchecked(name: &str) -> bool {
+    let mut bound = Bound::of(Duration::from_secs(1));
+    while checkers(name) > 0 {
+        if bound.passed() {
+            return false;
+        }
+        std::thread::yield_now();
+    }
+    true
+}
+
+/// An owner that stays with the rig leaves no thread of its checks behind, which would turn on its CPU for as long as the
+/// process lives, and nothing in the link, whose references to its buffers nobody would give back. The turn clock fails for
+/// good in two places:
+///
+/// - at the tenure's own reading behind the bring-up, ahead of the first turn;
+/// - behind the last call of the watch, which stops the tenure while a get's data stands in the link. The teardown's first
+///   reading is then the failed one, so the teardown never comes to the reading at which it drops what the link holds.
+///
+/// Each ends with the owner contained and no word of a thread that runs on. The thread's name tells the checks of this
+/// case's owner from those of another case. This tree's owner has one such thread where its plan states it, which the case
+/// counts while the tenure serves, and the start tree's has none.
+#[test]
+fn a_kept_owner_leaves_no_thread_of_its_checks_and_nothing_in_the_link() {
+    let kept = std::thread::Builder::new().name("owner-kept".to_owned());
+    let run = || {
+        let sized = mixed(4);
+        let plan = planned(&sized);
+        let objects = Objects {
+            seed: SEED,
+            classes: &sized.0.classes,
+        };
+        for own in [Some(3), None] {
+            let setup = owner_setup();
+            let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
+            let mut rig = Sim::shaped(&arena, plan.shape());
+            let (stop, records) = (AtomicBool::new(own.is_some()), owner_records(&setup));
+            let _clocked = Clocked::by(own.map(|own| (own, Plant::StaysFailed)));
+            let (mut op, mut standing, mut bound) = (Op::Fill, None, Bound::of(WAIT));
+            let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |turn| {
+                let mut client = turn.client.borrow_mut();
+                assert!(!bound.passed(), "no stop inside the case's bound");
+                let arrived = frames(&client.net, 0);
+                if arrived.iter().any(|frame| frame.kind == Kind::Data) {
+                    if turn.behind {
+                        let held = client.net.borrow().nic_held();
+                        let threads = turn.check_threads().unwrap_or(0);
+                        assert_eq!(checkers("kept"), threads, "the checks' threads");
+                        standing = Some(held);
+                        PLANT.set(Some((0, Plant::StaysFailed)));
+                        stop.store(true, Ordering::Release);
+                    }
+                    return;
+                }
+                let now = now_us();
+                if client.ready() && client.in_flight() == 0 {
+                    client.start((now, now), request(op, 2), objects).unwrap();
+                }
+                let end = &mut |flight: Flight, outcome, _| {
+                    match (flight.request.op, outcome) {
+                        (Op::Fill, Outcome::Acked) => op = Op::Get,
+                        other => assert_eq!(other, (Op::Fill, Outcome::Refused)),
+                    }
+                    Ok(())
+                };
+                client.turn(&mut || Some(now), end).unwrap();
+            });
+            let cut = ended.expect_err("a teardown with no clock");
+            let stated = cut.what.starts_with("shutdown: ") && !cut.what.contains("run on");
+            assert!(stated, "{cut:?}");
+            assert_eq!((cut.unproven, rig.stops, rig.contained), (true, 0, 1));
+            assert_eq!(standing.is_some(), own.is_none(), "{standing:?}");
+            assert!(standing.is_none_or(|held| held > 0), "{standing:?}");
+            assert!(unchecked("kept"), "a thread of the checks at {own:?}");
+            assert_eq!(LINKED.get(), 0, "what the link holds at {own:?}");
+        }
+    };
+    kept.spawn(run).unwrap().join().unwrap();
 }
 
 /// The open's ten seconds count from behind the seed, and each reading of the open's clock holds them. The turn clock
