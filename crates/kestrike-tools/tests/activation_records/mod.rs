@@ -1272,6 +1272,8 @@ fn a_runbook_s_name_is_compared_and_written_by_its_bytes() {
 }
 
 /// The word holds a changed runbook to the size bound of the word `check`, ahead of its read.
+/// Git's own trace shows that the tool asks the type of the runbook over the bound and never its
+/// bytes, whichever of the two commits holds it: the sentence alone stands also behind a read.
 #[test]
 fn a_changed_runbook_over_the_size_bound_is_unread_and_one_at_the_bound_is_compared() {
     let repo = Repo::new("activation-records-revision-size");
@@ -1285,13 +1287,29 @@ fn a_changed_runbook_over_the_size_bound_is_unread_and_one_at_the_bound_is_compa
     let pass = format!("changed runbooks: 1; each reads a `Revision` above that of {base}\n");
     assert_eq!(passed(revisions(&repo, &["--base", &base])), pass);
     let over = repo.commit(&[(PATH, sized("44", 4_194_305))]);
-    let run = revisions(&repo, &["--base", &brim]);
+    let small = repo.commit(&[(PATH, revised("45"))]);
+    let object = repo.git(&["rev-parse", &format!("{over}:{PATH}")]);
     let line = format!(
         "activation-records: the revisions are unread: {PATH} at the commit {over} holds more than \
          4194304 bytes\n"
     );
-    let ended = (run.code, run.stdout.as_str(), run.stderr.as_str());
-    assert_eq!(ended, (Some(2), "", line.as_str()));
+    for (base, head) in [(&brim, &over), (&over, &small)] {
+        let trace = repo.temp.join(format!("events-{head}"));
+        let mut command = repo.command(BINARY);
+        let args = [NAME, "revisions", "--base", base, "--commit", head];
+        command.arg(&repo.temp).args(args);
+        command.env("GIT_TRACE2_EVENT", &trace);
+        let run = finished(spawn_with_input(&mut command, ""));
+        let ended = (run.code, run.stdout.as_str(), run.stderr.as_str());
+        assert_eq!(ended, (Some(2), "", line.as_str()), "{base} to {head}");
+        let events = fs::read_to_string(&trace).expect("Git writes its events");
+        let asked = |what: &str| events.contains(&format!(r#""cat-file","{what}","{object}""#));
+        assert_eq!(
+            (asked("-t"), asked("blob")),
+            (true, false),
+            "{base} to {head}"
+        );
+    }
 }
 
 /// A launcher of Git that drops `GIT_NO_REPLACE_OBJECTS` leaves the repository's setting to
