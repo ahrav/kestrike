@@ -17,7 +17,7 @@ use std::ops::Range;
 
 use super::*;
 use crate::failover::detect::beat::BeatError;
-use crate::failover::detect::host::WatchRefusal;
+use crate::failover::detect::host::{Revalidated, WatchRefusal};
 use crate::failover::detect::{Failure, Liveness};
 use crate::failover::takeover::tests::{b_record, holder_of};
 use crate::failover::zone_loop::directory::{Directory, HostProjection};
@@ -28,6 +28,7 @@ use crate::host::serve::tests::content;
 use crate::host::standby_tests::waits_on;
 use crate::host::supervise::{BACKOFF_CAP_US, BACKOFF_US};
 use crate::net::owner_tests::{PRINCIPALS, entries};
+use crate::net::ownership::Shard;
 
 /// A's agent reads the record with its serving tenure up to this second.
 const SERVES: u64 = 5;
@@ -140,6 +141,8 @@ struct Seconds {
     reports: Vec<(u64, Vec<u8>)>,
     /// Each nomination an agent sent its process, with its second.
     nominated: Vec<(u64, Host)>,
+    /// The nominations that the inbox of the last wait's process handed that wait.
+    handed: Vec<Revalidated>,
     /// The second on which the last fence was laid.
     fenced: Option<u64>,
     read: Vec<Second>,
@@ -187,6 +190,7 @@ impl Seconds {
             served: None,
             reports: Vec::new(),
             nominated: Vec::new(),
+            handed: Vec::new(),
             fenced: None,
             read: Vec::new(),
         }
@@ -258,7 +262,9 @@ impl Seconds {
             sent.extend(beats.map(|(to, bytes)| (to, true, bytes)));
             let probes = out.probes.into_iter();
             sent.extend(probes.map(|(to, bytes)| (to, false, bytes.to_vec())));
-            for (_, message) in out.messages {
+            for (volume, message) in out.messages {
+                let ours = inputs().holder().volume;
+                assert_eq!(volume, ours, "the volume of a message at {at}");
                 if matches!(message, Inbound::Nominate(_)) {
                     self.nominated.push((at, peer.host));
                     read.nominates |= peer.host == b_host();
@@ -376,13 +382,14 @@ impl Seconds {
             self.waited(identity.host, fence);
             self.at >= until
         };
-        let took = waits_on(
+        let (took, handed) = waits_on(
             (&store, &registry),
             identity,
             refused,
             (&link, &now),
             &mut second,
         );
+        self.handed = handed;
         Taken {
             from,
             to: road(&store),
@@ -514,6 +521,14 @@ fn designated(laid: Laid) -> Seconds {
     let back: Road = (a_host(), None, 7);
     let stopped = Taken::refused((successor, back), check, device, issued);
     assert_eq!((taken, run.at), (stopped, BACK), "the take-back");
+    // The wait takes a valid nomination of the tenure it reads ahead of the mark of that tenure's fence. The fence is
+    // laid on the nomination's own second, and its mark alone starts the same takeover, so the end above tells no
+    // witness from a lost one.
+    let now = run.at * STATUS_US;
+    let handed = (run.handed.iter()).map(|sent| (sent.shard, sent.target, now < sent.until_us));
+    let handed: Vec<(Shard, Target, bool)> = handed.collect();
+    let over = (shard(), target(c_host(), successor.2), true);
+    assert_eq!(handed, [over], "the nomination that A's wait was handed");
     run.read.clear();
     run.fenced = None;
 

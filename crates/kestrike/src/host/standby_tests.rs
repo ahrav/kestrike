@@ -5898,24 +5898,28 @@ pub(super) fn takes_over(
 /// to the cell of `link`, takes the nominations its inbox holds, and reads its clock from `now`, which `second`
 /// moves. `second` runs once in each view period, ahead of the period's role read, and answers whether the wait
 /// stops there. The fencer's connect, behind a takeover's acknowledged compare-and-swap, returns the attach error
-/// `refused` where one is given.
+/// `refused` where one is given. Beside what the wait left come the nominations that the inbox handed it, in order.
 pub(super) fn waits_on(
     (store, registry): (&Shared, &Control),
     identity: super::recover_tests::Identity,
     refused: Option<crate::storage::SpdkAttachError>,
     (link, now): (&super::Link, &Cell<u64>),
     second: &mut dyn FnMut() -> bool,
-) -> Took {
+) -> (Took, Vec<Revalidated>) {
     let run = Standby {
         refused,
         link: Some(link),
         ..standby(identity.host, (identity.local)(), registry, now)
     };
+    let mut handed = Vec::new();
     let mut script = |_, stop: &AtomicBool| {
         stop.store(second(), Ordering::Release);
-        link.inbox.nomination()
+        let witness = link.inbox.nomination();
+        handed.extend(witness);
+        witness
     };
-    stood(store, &run, &mut script, &no_persist).took()
+    let took = stood(store, &run, &mut script, &no_persist).took();
+    (took, handed)
 }
 
 #[path = "standby_listing_tests.rs"]
