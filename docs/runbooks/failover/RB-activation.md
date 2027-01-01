@@ -691,7 +691,7 @@ blocked for an x86-64 host that lacks a condition of its Pass.
      tool reads, so such a program takes the disk for an empty one. A disk bound to `vfio-pci` has no block device,
      so the exposure is each boot ahead of the bind and each release of the disk. The read has three parts, on each
      host of a listed disk, as root, each recorded with its commands' output and exit statuses. The units that a
-     boot starts: `systemctl list-dependencies --all --plain default.target`, for each timer, path and socket unit of that list the units it starts, `systemctl show -p Triggers -- UNIT`,
+     boot starts: `systemctl list-dependencies --all --plain default.target`, for each unit of that list the units that it starts as a timer, a path or a socket and those that its failure and its success start, `systemctl show -p Triggers -p OnFailure -p OnSuccess -- UNIT`,
      and for each unit so found the same list with its name in the place of `default.target` and the same read, until a pass adds no unit.
      The programs they call: for each of those units `systemctl show -p LoadState -- UNIT` and `systemctl show -- UNIT | grep '^Exec'`, which prints every `Exec` line of the unit, those of `ExecStop` and `ExecStopPost` among them, which run where a start fails, and reads
      a vendor unit under `/usr/lib/systemd` as it reads a local one, and the text of each script that a line
@@ -705,7 +705,7 @@ blocked for an x86-64 host that lacks a condition of its Pass.
      manual does not state what it writes, and a host whose launch data another program than `cloud-init`
      applies, until the record names that program and its read. A unit, a program or an item that can act on a
      listed disk fails until it is out of the host's image and its launch data. The read covers the units that the
-     default target pulls in, what their timers, paths and sockets start and what those units pull in. It shows nothing of a program that a
+     default target pulls in, what their timers, paths and sockets and their failure and success start, and what those units pull in. It shows nothing of a program that a
      udev rule, a generator or the initial RAM disk starts, and nothing of a command that a person enters: where
      the host's image holds such a program that can act on a local disk, the record names its read as well, or
      the premise fails.
