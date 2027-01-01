@@ -2811,8 +2811,9 @@ fn the_first_listing_waits_a_settle_time_behind_an_attach_request_of_a_displaced
     while cell.now_us < first.at + SETTLE_US / 2 {
         turn(&mut cell);
     }
-    // The request is sent on the actuation two ticks ahead of the next survey, which stamps its return: the send and
-    // the return stand two ticks apart, and the settle counts from the return.
+    // The case models a pending attach request: it sets the stored request's `last_us` two ticks ahead of the next
+    // survey and clears its return stamp. That survey stamps the return, two ticks behind the send, and the settle
+    // counts from the return.
     let requests = cell.zone.requests.iter_mut();
     let mut entries = requests.filter(|((volume, _), _)| *volume == lost.active);
     let (_, requested) = entries
@@ -2881,10 +2882,19 @@ fn the_first_listing_waits_a_settle_time_behind_a_detach_whose_gone_entry_a_full
     turn(&mut cell);
     let floor = cell.zone.fence_origin(shard(1)).expect("the fence stands");
     assert_eq!(floor, made + 2 * TICK_US, "the fence's floor");
+    // Further turns run through the last survey less than a settle time behind the detach's return, which stands
+    // past the floor. The loop drops a detach by its age since its return, so it still holds this one, and the
+    // fence's origin rests at the floor.
+    let mut past = floor;
+    while cell.now_us < first_return + SETTLE_US {
+        past = turn(&mut cell).at;
+    }
+    assert!(past > floor, "{past} {floor}");
+    assert_eq!(cell.zone.fence_origin(shard(1)), Some(floor));
     // The record no longer binds the detached instance, and the loop still holds its detach, under the return that
-    // the first survey behind it stamped. The request then moves to two ticks ahead of the next survey, which
-    // stamps its return past the fence's floor, so that return alone decides the origin and the first listing waits
-    // a settle time behind it.
+    // the first survey behind it stamped. The request then moves past the floor, to two ticks ahead of the next
+    // survey, which stamps its return, so that return alone decides the origin and the first listing waits a settle
+    // time behind it.
     let stored = cell.zone.detached.get_mut(&(lost.active, relisted));
     let stored = stored.expect("the loop holds the detach of the shed entry");
     assert_eq!(
@@ -2892,7 +2902,9 @@ fn the_first_listing_waits_a_settle_time_behind_a_detach_whose_gone_entry_a_full
         Some(first_return),
         "the detach's return"
     );
-    (stored.at_us, stored.returned_us) = (cell.now_us - TICK_US, None);
+    let sent = cell.now_us - TICK_US;
+    assert!(sent > floor, "{sent} {floor}");
+    (stored.at_us, stored.returned_us) = (sent, None);
     cell.now_us += TICK_US;
     let returned = cell.now_us;
     assert!(returned > floor, "{returned} {floor}");
