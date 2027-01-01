@@ -864,3 +864,16 @@ fn damage_of_a_left_out_members_row_unit_ahead_of_the_load_excuses_no_other_memb
     assert_eq!(world.credited(), BTreeSet::new());
     assert_eq!(violated(world.judged_history()), LOST);
 }
+
+/// The same holds for damage of object 1's row unit that is recorded behind the load's commit and ahead of the
+/// tenure's first lookup. No row behind a commit tells what the load saw, and the report's counts are one entry
+/// short, so object 2 is lost.
+#[test]
+fn damage_of_a_left_out_members_row_unit_behind_the_commit_excuses_no_other_member() {
+    let mut world = on_saturated_pages(2);
+    on_own_row_unit(&mut world, 1);
+    commits_by_hand(&mut world, 1);
+    world.events.push(Event::Damaged { unit: OWN_UNIT });
+    assert_eq!(world.credited(), BTreeSet::new());
+    assert_eq!(violated(world.judged_history()), LOST);
+}
