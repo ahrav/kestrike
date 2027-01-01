@@ -2192,7 +2192,10 @@ const STOPPED_END: &str = "end volume=vol-0a incarnation=2 at_us=5200 exit=0 lab
 /// end would pass a child that ended by itself; an end line with a later child's lines behind it, a
 /// `start` line that a write cut and that child's end by a signal, which the reader gives to no child,
 /// and with the cut part alone, closed or not, where a proof that took the newest child's end for the
-/// record's last event would pass; a read of the mark that gave its line, which the proof hands on,
+/// record's last event would pass; a newest child that states the held child's start under another
+/// start tick or another command line, another process's line, which a proof that compared the
+/// start's other fields alone would take for the held child; a read of the mark that gave its line,
+/// which the proof hands on,
 /// where a proof that took
 /// the exit at status 0 for the child's word of its release would pass; seven other words of the result
 /// and one that is none, which claim no whole list of the
@@ -2253,6 +2256,22 @@ fn an_orderly_end_is_proven_by_an_exit_0_in_the_record_and_the_unit_s_own_invoca
     ] {
         let record = format!("{stopped}{tail}");
         assert_eq!(asked(5200, &record), behind, "{tail:?}");
+    }
+    // One read judges one child: a newest child that states the held child's start under another
+    // start tick, or another command line, is another process's line.
+    let other = Err(
+        "the record's newest child states the start of incarnation 2 under another start tick or \
+         command line than the child the word held"
+            .to_owned(),
+    );
+    for (from, to) in [
+        ("pid=43 started=12", "pid=43 started=13"),
+        (
+            "pid=43 started=12 command=owner run",
+            "pid=43 started=12 command=owner ran",
+        ),
+    ] {
+        assert_eq!(asked(5200, &stopped.replace(from, to)), other, "{to}");
     }
     let newest = |end: &str| Err(format!("the record's newest child shows {end}"));
     for end in ["signal=15", "exit=13"] {
@@ -2711,7 +2730,9 @@ fn stop_proven_ends_at_0_with_the_proof_alone_and_at_6_with_what_it_read_and_not
 /// print as the restart, where a child of the volume between the ended child and the one that serves
 /// reached `Serving` and was ended by a signal, which a word that reported from the child that
 /// serves alone would print as the restart, and where such a child was ended by a signal ahead of any
-/// service, where the record no longer holds the ended child's start, where its last
+/// service, where the record no longer holds the ended child's start, or states that start under
+/// another start tick, which a word that held the child by its start's other fields alone would
+/// report a restart over, where its last
 /// start line reads as no child, and where the record is gone or fails its rule behind the request,
 /// with the one start request in what ran and no word that the unit was not asked for, each of which a
 /// word that read on would wait across.
@@ -2861,6 +2882,22 @@ fn start_kept_asks_for_the_unit_with_no_bind_and_holds_the_serving_child_s_tenur
     let cut = format!("{REPLACED}{}", bound(serves));
     let cut = run(&ended, &opened(2, "3.4"), "", &rest, &[&cut]);
     failed(cut, "the record no longer holds the ended child's start");
+    // One read judges one child: behind the request the record states the ended child's start under
+    // another start tick, and a child behind it serves at a tenure above. The line is another
+    // process's, so the record no longer holds the ended child's start.
+    let ticked = format!(
+        "{REPLACED}{}{}",
+        ended.replace("pid=43 started=12", "pid=43 started=13"),
+        bound(serves)
+    );
+    let ticked = run(
+        &ended,
+        &opened(2, "3.4"),
+        &opened(4, "3.6"),
+        &rest,
+        &[&ticked],
+    );
+    failed(ticked, "the record no longer holds the ended child's start");
     let torn = bound("start volume=vol-0a incarnation=x at_us=6000 pid=45\n");
     let torn = run(&ended, &opened(2, "3.4"), "", &rest, &[&torn]);
     failed(torn, "the record's last start line reads as no child");

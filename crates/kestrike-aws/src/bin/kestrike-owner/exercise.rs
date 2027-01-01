@@ -840,7 +840,8 @@ fn restart(
 
 /// The proof of an orderly end (ORDERLY-BY-PROOF), as the words of the report of `stop-proven` that name
 /// the stopped child: `held`, the child the word held ahead of its request, where `newest`, the read of
-/// the record behind the stop ([`newest`]), is that whole start with an end that is an exit at status 0,
+/// the record behind the stop ([`newest`]), is that whole start, by its tick and its command line as
+/// well ([`same`]), with an end that is an exit at status 0,
 /// at a time that does not lie ahead of `asked_us`, the word's reading of the boot clock right ahead of
 /// its request, and with no byte of the record behind that `end` line;
 /// `marked`, the read of the mark of the boot behind the stop ([`unmarked`]), shows no mark that stands;
@@ -860,8 +861,15 @@ pub(crate) fn orderly(
     events: io::Result<String>,
 ) -> Result<String, String> {
     let newest = newest?;
-    if newest.start != held.start {
+    if !same(&newest, held) {
+        // One read judges one child: the held child is the read's by its whole `start` line.
         let later = newest.start.incarnation.get();
+        if newest.start == held.start {
+            return Err(format!(
+                "the record's newest child states the start of incarnation {later} under another \
+                 start tick or command line than the child the word held"
+            ));
+        }
         return Err(format!(
             "the record's newest child is incarnation {later}, started behind the stop's request"
         ));
@@ -910,6 +918,15 @@ pub(crate) fn orderly(
         "volume={volume} incarnation={child} end_us={}",
         end.at_us
     ))
+}
+
+/// Whether `read`, a child of a read of the record, is the child `held` of an earlier read: the two
+/// hold one `start` line, by its volume, its incarnation, its time, its process ID and its digest
+/// (`Run::start`), by the tick that its process started in and by its command line. The words hold a
+/// process to its record by the ID, the tick and the command line, so a line that differs in one of
+/// the last two names another process.
+fn same(read: &Run, held: &Run) -> bool {
+    (read.start, read.tick, &read.command) == (held.start, held.tick, &held.command)
 }
 
 /// The child's own word of its release, read behind its stop (ORDERLY-BY-PROOF): whether no mark of the
@@ -1422,7 +1439,7 @@ impl Exercise<'_> {
                 Err(error) => Err(format!("the supervisor's record or the open file: {error}")),
             };
             let read = read.and_then(|(runs, open)| {
-                let at = runs.iter().rposition(|run| run.start == ended.start);
+                let at = runs.iter().rposition(|run| same(run, &ended));
                 let at = at.ok_or("the record no longer holds the ended child's start")?;
                 Ok((runs, at + 1, open))
             });
