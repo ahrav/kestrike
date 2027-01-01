@@ -1,9 +1,11 @@
 //! Off-volume store records: the shard record, the volume record and the coverage page, each with its codec and the
 //! fields a successor value must keep.
 //!
-//! Every value is big-endian at a fixed offset behind a 4-byte magic and a 2-byte format version. A decoder accepts
-//! exactly the encodings its encoder produces: the length, the magic, the version, every flag byte and every typed
-//! field are checked, and the bytes of an absent part are zero. The shard decoder accepts formats 2 to 7 and the
+//! Every value is big-endian at a fixed offset behind a 4-byte magic and a 2-byte format version. A decoder checks
+//! the length, the magic, the version, every flag byte and every typed field, and that the bytes of an absent part are
+//! zero; a value it accepts encodes back to the same bytes. [`Record::encode`] checks no field, so a value outside
+//! the rules encodes to bytes that its decoder refuses, and the store client's encoding refuses it ahead of a write.
+//! The shard decoder accepts formats 2 to 7 and the
 //! volume decoder formats 2 to 5. Each later format's decoder accepts every earlier format a retained record may
 //! hold. Deploy all readers of a new format before its first writer so every retained record stays readable. A
 //! version-1 reader rejects format-2 and format-3 records at its length check. Shard format 3 is format 2 followed
@@ -3434,7 +3436,8 @@ mod tests {
         top.fence = session(u64::from(ActivatedEpoch::MAX));
         assert_eq!(VolumeRecord::decode(&top.encode()), Ok(top));
         // A page's fence, through both decoders and in both formats: epoch zero passes under every generation, the
-        // last one's included, and at every other epoch the fence is an activated session.
+        // last one's included, and at every other epoch the fence is an activated session. The version answers ahead
+        // of the fence, and the fence ahead of the flag.
         for golden in [&page_golden, &page_golden_2] {
             for (fence, passes) in [
                 (2, false),
@@ -3448,12 +3451,27 @@ mod tests {
             ] {
                 let mut bytes = golden.clone();
                 bytes[6..14].copy_from_slice(&fence.to_be_bytes());
-                // A flag byte outside its set, which the fence ahead of it hides.
-                bytes[14] |= u8::from(!passes) << 1;
-                let expected = passes.then_some(fence).ok_or(CodecError::Field);
-                let borrowed = CoveragePage::decode(&bytes).map(|page| page.fence);
-                let owned = CoveragePage::decode_owned(bytes).map(|page| page.fence);
-                assert_eq!([borrowed, owned], [expected; 2], "page fence {fence:#x}");
+                let version = bytes[5];
+                for (version, flag, expected) in [
+                    (version, 0, Ok(fence)),
+                    (version, 1, Ok(fence)),
+                    (version, 2, Err(CodecError::Flag)),
+                    (9, 0, Err(CodecError::Version)),
+                ] {
+                    (bytes[5], bytes[14]) = (version, flag);
+                    let expected = match expected {
+                        Err(CodecError::Version) => expected,
+                        _ if !passes => Err(CodecError::Field),
+                        _ => expected,
+                    };
+                    let borrowed = CoveragePage::decode(&bytes).map(|page| page.fence);
+                    let owned = CoveragePage::decode_owned(bytes.clone()).map(|page| page.fence);
+                    assert_eq!(
+                        [borrowed, owned],
+                        [expected; 2],
+                        "page fence {fence:#x}, version {version}, flag {flag}"
+                    );
+                }
             }
         }
         assert_eq!(
@@ -3666,8 +3684,7 @@ mod tests {
     /// the count and would refuse `Flag` alone, and in a full chain whose last suffix ends in that byte.
     #[test]
     fn a_counted_suffix_outside_its_rules_refuses_field_ahead_of_a_set_last_byte() {
-        let mut short = chain(&[suffix(9, 90, 140, 140)]);
-        short.suffixes[MAX_CHAIN - 1].end = 1;
+        let short = chain(&[suffix(9, 90, 140, 140)]);
         let full = chain(&[
             suffix(2, 90, 110, 110),
             suffix(4, 110, 120, 120),
@@ -3675,12 +3692,13 @@ mod tests {
             suffix(10, 130, 140, 141),
         ]);
         for (what, ancestry) in [("past the count", short), ("counted", full)] {
-            let bytes = ShardRecord {
+            let mut bytes = ShardRecord {
                 ancestry,
                 ..shard()
             }
             .encode();
-            assert_ne!(bytes[SHARD_LEN - 1], 0, "{what}: the field's last byte");
+            // The full chain's last end is odd, so this sets the byte in the short chain's padding alone.
+            bytes[SHARD_LEN - 1] |= 1;
             assert_eq!(
                 ShardRecord::decode(&bytes),
                 Err(CodecError::Field),

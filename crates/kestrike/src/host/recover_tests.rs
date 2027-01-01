@@ -1475,8 +1475,9 @@ fn a_fresh_sequence_that_unwinds_returns_the_table_that_owns_its_register() {
 }
 
 /// Each seeded coverage page ends both sequences through `recover` in one exit: entries past the interval bound, a
-/// record that does not decode and a fence that is no activated session, which does not decode either, park as
-/// `Refused`, and a later tenure's session deposes. The fresh path at `E = 0` refuses after its bump with nothing retained, and the restart at
+/// record that does not decode, a fence that breaks PAGE-FENCE, which does not decode either, and the seal of the
+/// next generation, which decodes as a newer fence, park as `Refused`, and a later tenure's session deposes. The
+/// fresh path at `E = 0` refuses after its bump with nothing retained, and the restart at
 /// `E = 1`, over the same host-local records, refuses after its bump; each leaves the page as it was, issues no
 /// medium command after the refusal, and returns its driver.
 #[test]

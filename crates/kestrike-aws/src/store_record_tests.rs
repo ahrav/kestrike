@@ -1440,9 +1440,9 @@ fn recorded_scenarios_over_an_in_memory_table_satisfy_the_store_contract() {
         Duration::from_nanos(paused) >= in_memory().pause,
         "paused wrote {paused} ns after its read"
     );
-    // A page starts at fence zero and each commit writes a fence above the
-    // one its read returned, so the raced page's fence exceeds its count of
-    // commits.
+    // A page starts at fence zero and each commit writes the session of a later
+    // attempt than the one its read returned, so the attempt that the raced
+    // page's fence names exceeds the page's count of commits.
     let raced = text(&Key::Page(Shard::new(2).unwrap(), 1));
     let commits = lines
         .iter()
@@ -1455,8 +1455,9 @@ fn recorded_scenarios_over_an_in_memory_table_satisfy_the_store_contract() {
         .to_owned();
     let page = CoveragePage::decode_owned(STANDARD.decode(stored).unwrap()).unwrap();
     assert!(commits >= 1, "the raced page's first writes commit one");
+    let (generation, attempt) = (page.fence >> 32, u64::from(page.fence as u32) / 2);
     assert!(
-        page.fence > commits as u64,
+        generation == 1 && attempt > commits as u64,
         "{commits} commits on {raced} left its fence at {}",
         page.fence
     );

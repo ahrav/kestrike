@@ -6,7 +6,7 @@ use std::rc::Rc;
 use super::tests::{TEST_VIEW_US, periods, records};
 use super::view_tests::{Events, Listing};
 use super::{Duties, Open};
-use crate::failover::records::CoveragePage;
+use crate::failover::records::{CodecError, CoveragePage};
 use crate::failover::report::Resume;
 use crate::failover::serving::{Cause, Event};
 use crate::host::lane::tests::bounds;
@@ -20,7 +20,9 @@ use crate::storage::page_coverage::{
     Cover, ENTRY_LEN, Entry, Interval, PageRequest, Withdraw, decode_entries, page_len, page_of,
 };
 use crate::storage::store::sim::{Arm, MemLog, Shared};
-use crate::storage::store::{Client, Item, Key, Outcome, Read, Refusal, Store, Unavailable, Write};
+use crate::storage::store::{
+    Client, Item, Key, Outcome, Read, Refusal, Store, StoreError, Unavailable, Write,
+};
 use crate::storage::store_tests::{client as store_client, page as stored, plant_page, shard};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::{CacheVersion, WorkBudget};
@@ -390,8 +392,9 @@ fn a_size_rejection_saturates_and_a_failed_condition_rereads_before_any_acknowle
 
 /// Serves a tenure whose page 0 the store replaces with one fenced at `fence(own)`, above the tenure's session, with
 /// one INVALIDATE held on it. The turn that adopts the page's re-read returns `exit`, the incarnation's exit, with
-/// the held entry dropped unacknowledged. Where the planted page `decodes`, the authority withdraws on its fence;
-/// where the page's decoder refuses it, the re-read ends in the codec's error and names the authority no cause.
+/// the held entry dropped unacknowledged and the fencing latched on the re-read's refusal. Where the planted page
+/// `decodes`, that is its newer fence, on which the authority withdraws; where the page's decoder refuses it, that is
+/// the codec's error, which names the authority no cause.
 fn a_newer_fence_ends_the_tenure(fence: impl Fn(u64) -> u64, decodes: bool, exit: &Exit) {
     staged(|mut stage| {
         let (mut duties, _) = page_duties(&stage);
@@ -423,6 +426,15 @@ fn a_newer_fence_ends_the_tenure(fence: impl Fn(u64) -> u64, decodes: bool, exit
                         page: 0,
                         fence: planted,
                     };
+                    let latched = match decodes {
+                        true => Withdraw::NewerFence {
+                            page: 0,
+                            fence: planted,
+                        },
+                        false => Withdraw::Store(StoreError::Codec(CodecError::Field)),
+                    };
+                    let fencing = owner.coverage_mut().expect("an installed fencing");
+                    assert_eq!(fencing.cover_reread(0).err(), Some(latched));
                     assert_eq!(
                         owner.authority_report().withdrawal,
                         decodes.then_some(named)
@@ -445,16 +457,14 @@ fn a_newer_fence_on_the_page_withdraws_and_drops_the_held_entries() {
     a_newer_fence_ends_the_tenure(|own| own + (1 << 33), true, &Exit::Deposed);
 }
 
-/// A page fence above the tenure's session that is no activated session shows no later tenure, here generation
-/// `u32::MAX`, which `Session::activate` refuses: the page does not decode, the turn returns `Rerun(Withdrawn)`, and
-/// the authority takes no newer fence.
+/// A page fence above the tenure's session that is no activated session shows no later tenure, and the turn returns
+/// `Rerun(Withdrawn)`. The seal of the next generation decodes, and the authority withdraws on it. A fence of
+/// generation `u32::MAX`, which `Session::activate` refuses, does not decode, and the authority takes no newer fence.
 #[test]
 fn a_newer_fence_of_no_activated_session_reruns() {
-    a_newer_fence_ends_the_tenure(
-        |own| session_of(u32::MAX, own as u32),
-        false,
-        &Exit::Rerun(Rerun::Withdrawn),
-    );
+    let rerun = Exit::Rerun(Rerun::Withdrawn);
+    a_newer_fence_ends_the_tenure(|own| ((own >> 32) + 1) << 32, true, &rerun);
+    a_newer_fence_ends_the_tenure(|own| session_of(u32::MAX, own as u32), false, &rerun);
 }
 
 /// When the re-read that observes a newer page fence, the seal of the next generation, lands after a `Cause::Unheld`
@@ -466,15 +476,16 @@ fn a_newer_fence_of_no_activated_session_after_a_withdrawal_reruns() {
         let (mut duties, probe) = page_duties(&stage);
         let store = stage.store.clone();
         let (mut planted, mut armed, mut withdrew) = (false, false, false);
-        let mut ended = None;
+        let (mut ended, mut seal) = (None, 0);
         let (served, _) = stage.serve_until(
             |_, _, _| {},
             |owner, now| {
                 if duties.open == Open::Opened && !planted {
                     let mut client = store_client(&store);
                     let read: Read<CoveragePage> = client.read(Key::Page(shard(), 0)).unwrap();
+                    seal = session_of((read.value().fence >> 32) as u32 + 1, 0);
                     let newer = CoveragePage {
-                        fence: session_of((read.value().fence >> 32) as u32 + 1, 0),
+                        fence: seal,
                         ..read.value().clone()
                     };
                     client.replace(&read, newer).unwrap();
@@ -496,14 +507,21 @@ fn a_newer_fence_of_no_activated_session_after_a_withdrawal_reruns() {
                     while duties.lane.inline_mut().release() {}
                 }
                 if exit.is_some() {
-                    ended = Some((owner.has_successor(), owner.authority_report().withdrawal));
+                    let withdrawal = owner.authority_report().withdrawal;
+                    let fencing = owner.coverage_mut().expect("an installed fencing");
+                    let latched = fencing.cover_reread(0).err();
+                    ended = Some((owner.has_successor(), withdrawal, latched));
                 }
                 exit
             },
         );
         assert!(withdrew, "the re-read landed after the withdrawal");
         assert_eq!(probe.on(0), [true, false], "write, re-read");
-        assert_eq!(ended, Some((false, Some(Cause::Unheld))));
+        let newer = Withdraw::NewerFence {
+            page: 0,
+            fence: seal,
+        };
+        assert_eq!(ended, Some((false, Some(Cause::Unheld), Some(newer))));
         assert_eq!(served.exit, Exit::Rerun(Rerun::Withdrawn));
     });
 }

@@ -11,6 +11,7 @@ use super::super::super::store::{
     Tallied, Version, Write,
 };
 use super::super::super::store_tests::{page, record, seeded, shard};
+use super::tests::interval;
 use super::{
     Answer, Cover, Entry, Fencing, FencingRefusal, Interval, PageRequest, Progress, Withdraw,
     decode_entries, page_len, page_of,
@@ -769,11 +770,7 @@ fn fence_refusing_an_undecodable_misplaced_or_oversized_page_writes_nothing() {
     let mut sibling = entry(0, 1, 1);
     sibling.0[31] ^= 1;
     let oversized = super::encode_entries(&[entry(0, 1, 1), sibling]);
-    // The one entry of the rows that the fence alone refuses lies on page 0 of two pages and of `AT_ONCE + 1`,
-    // since it lies on page 0 of their product: under the wide record below those pages are well formed as well,
-    // and their fence is what refuses them.
-    let both = NonZeroU16::new(2 * (AT_ONCE as u16 + 1)).unwrap();
-    let planted_entry = (super::key_on(0, both, 0), entry(0, 1, 1).1);
+    let planted_entry = entry(0, 1, 1);
     let held = super::encode_entries(&[planted_entry]);
     let lower = earlier().get();
     let odd = session_of(record().generation.get() as u32, 1);
@@ -1502,7 +1499,7 @@ fn fence_all_reads_on_behind_a_read_that_returns_no_value_and_ends_at_a_store_er
     let own_key = super::key_on(1, three.pages, 0);
     let malformed = CoveragePage {
         saturated: true,
-        entries: super::encode_entries(&[(own_key, entry(1, 5, 9).1)]),
+        entries: super::encode_entries(&[(own_key, interval(5, 9))]),
         ..empty.clone()
     };
     let stored = [(0, &empty), (1, &malformed), (2, &empty)];
@@ -1524,7 +1521,7 @@ fn fence_all_reads_on_behind_a_read_that_returns_no_value_and_ends_at_a_store_er
     assert_eq!(
         requests.seen(),
         (opened.0 + 3, opened.1),
-        "behind malformed page 1: the three page reads of one store call and no page write"
+        "behind malformed page 1: three page reads and no page write"
     );
     for (at, value) in stored {
         assert!(fencing.known(at).is_none(), "page {at} is unknown");
