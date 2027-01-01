@@ -2539,6 +2539,41 @@ fn the_kill_point_withholds_the_kill_of_a_case_whose_output_cannot_be_read() {
     withheld_at_the_kill_point(&place, "ready", steps, 2, sentence);
 }
 
+/// The kill point reads the files the lane made for the case, whatever stands at their names.
+/// The role prints the readiness line on standard output. Behind the turn that noted the
+/// readiness the case moves the file of the role's standard error to another name and puts a
+/// file of its own, one line that is no notice, at the stream's name; the role then writes its
+/// custody notice to the file it was given, on the case's cue. When the kill point falls due
+/// the stream's name so holds a file that reads and holds no notice, and the notice stands in
+/// the file the lane made. The watch takes the stream as one that gives no text and withholds
+/// the kill under the sentence of an output that cannot be read.
+///
+/// The case rejects a watch that reads the streams by their names: both reads succeed, neither
+/// holds the notice, and the watch ends the case as [`Ended::Kill`], whose caller sends SIGKILL
+/// to a process that keeps custody.
+#[test]
+fn the_kill_point_withholds_the_kill_of_a_case_whose_stream_s_name_holds_another_file() {
+    const ENDS: &str = "none of them proves the device contained\n";
+    const OTHER: &str = "a line of another file\n";
+    let place = Place::new("run-kill-replaced");
+    let (name, moved) = (place.stderr().to_owned(), place.scratch.0.join("err.moved"));
+    let given = moved.clone();
+    let steps = Steps {
+        first: Box::new(printed(place.stdout(), "READY\n")),
+        between: Box::new(move || {
+            fs::rename(&name, &moved).expect("the stream's file takes another name");
+            fs::write(&name, OTHER).expect("another file takes the stream's name");
+        }),
+        second: Box::new(printed(&given, ENDS)),
+    };
+    let sentence = "kill withheld: the case's output cannot be read";
+    withheld_at_the_kill_point(&place, "ready-held", steps, 2, sentence);
+    let at_the_name = fs::read_to_string(place.stderr()).expect("the stream's name reads");
+    assert_eq!(at_the_name, OTHER, "the file at the stream's name");
+    let given = fs::read_to_string(&given).expect("the file the case was given reads");
+    assert_eq!(given, notice(CAUSE), "the file the case was given");
+}
+
 /// The park of the cache crate ends the last line of its cause with the words the kill point
 /// reads: outside its comments, the park's file holds on exactly one line the format text of a
 /// notice, `kestrike: {why}; `, then [`super::NOTICE_END`], a line feed and the line the park

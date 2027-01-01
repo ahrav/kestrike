@@ -631,6 +631,77 @@ fn each_walk_reads_the_table_as_it_stands_then() {
     assert_eq!((clocks.read.get(), clocks.slept), (2, 0));
 }
 
+/// A member that ran at the walk ahead of the limit and whose record cannot be read at the limit,
+/// for another cause than its absence, refuses the proof. Each row stands member 9 as running
+/// beside the stopped leader 7 and changes the table at the reading that stands at the limit,
+/// behind the one walk that listed 9 as running. The first row puts a directory where the
+/// member's record stood, whose read the kernel fails with `EISDIR`. The second restates the
+/// member as stopped and puts a directory where the record of its one task stood. The third
+/// restates the member as stopped and puts a file where its task list stood, whose listing the
+/// kernel fails with `ENOTDIR`. Each is an error of the last walk, the table's own
+/// ([`CustodyError::Processes`]) with the kernel's number.
+///
+/// The case rejects a proof that takes a read that failed for a member or a task that is gone:
+/// its last walk lists no running member in each row, which reads as every member stopped, and
+/// the close then asks the controller. The control row removes the member's entry at that
+/// reading: a member that is gone leaves an empty list.
+#[test]
+fn a_record_that_cannot_be_read_at_the_limit_for_another_cause_than_absence_refuses_the_proof() {
+    type Change = fn(&Path);
+    let member: Change = |proc| {
+        let record = proc.join("9/stat");
+        fs::remove_file(&record).expect("the member's record is removed");
+        fs::create_dir(&record).expect("a directory takes the record's name");
+    };
+    let task: Change = |proc| {
+        restate(proc, 9, "T", 7);
+        let record = proc.join("9/task/9/stat");
+        fs::remove_file(&record).expect("the task's record is removed");
+        fs::create_dir(&record).expect("a directory takes the task record's name");
+    };
+    let tasks: Change = |proc| {
+        restate(proc, 9, "T", 7);
+        let list = proc.join("9/task");
+        fs::remove_dir_all(&list).expect("the task list is removed");
+        fs::write(&list, "").expect("a file takes the task list's name");
+    };
+    let gone: Change = |proc| fs::remove_dir_all(proc.join("9")).expect("the member goes");
+    let rows: [(&str, Change, Option<i32>); 4] = [
+        ("member", member, Some(libc::EISDIR)),
+        ("task", task, Some(libc::EISDIR)),
+        ("tasks", tasks, Some(libc::ENOTDIR)),
+        ("gone", gone, None),
+    ];
+    let mut wrong = Vec::new();
+    for (name, change, refusal) in rows {
+        let scratch = Scratch::new("stop-unread");
+        let proc = scratch.0.join(name);
+        short(&proc, 7, "T", 7, &["T"]);
+        short(&proc, 9, "R", 7, &["R"]);
+        assert_eq!(
+            group_running(7, &proc).expect("the table reads ahead of the limit"),
+            integers(&[9]),
+            "{name}: the member runs at the walk ahead of the limit"
+        );
+        let table = proc.clone();
+        let mut clocks = Scripted::new(&[0, 10 * SECOND]);
+        clocks.on_read = RefCell::new(Box::new(move |at| {
+            if at == 1 {
+                change(&table);
+            }
+        }));
+        let proved = stopped(7, Duration::from_secs(10), &proc, &mut clocks);
+        assert_eq!((clocks.read.get(), clocks.slept), (2, 0), "{name}");
+        match (refusal, &proved) {
+            (None, Ok(running)) if running.is_empty() => {}
+            (Some(number), Err(StopError::Processes(CustodyError::Processes(error))))
+                if error.raw_os_error() == Some(number) => {}
+            _ => wrong.push(format!("{name}: the proof gave {proved:?}")),
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 #[test]
 fn a_failed_reading_of_the_clock_is_an_error() {
     let scratch = Scratch::new("stop-failing-clock");

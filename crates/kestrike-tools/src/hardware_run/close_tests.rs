@@ -22,7 +22,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::hardware_host::{group_alive, group_running};
+use crate::hardware_host::{CustodyError, StopError, group_alive, group_running};
 use crate::hardware_run::ask;
 use crate::hardware_run::lane::tests::{BOOT, Place, entry, role};
 use crate::hardware_run::recorded::{Family, SCRIPTS, admitted};
@@ -1483,5 +1483,94 @@ fn a_group_that_outlives_its_acknowledged_sigkill_keeps_its_own_custody_alone() 
         unreachable!()
     };
     assert_eq!(marker.get("custody"), Some(&Value::String(custody)));
+    drop(cleanup);
+}
+
+/// The lane reads the built process table, where the case's leader stands as a running member
+/// of its group at each walk of the stop proof. At the reading that finds the proof's limit
+/// reached, a directory takes the place of the member's record, so the last walk's read of it
+/// fails for another cause than the member's absence. The close returns the proof's error: the
+/// entry holds neither `stopped` nor `containment`, no controller starts, and the case's process
+/// stands stopped with no SIGKILL sent.
+///
+/// The case rejects a proof that takes the failed read for a member that is gone: its last walk
+/// lists no member, the entry records every member stopped, and the lane asks the controller,
+/// whose acknowledgement sends the group its SIGKILL.
+#[test]
+fn a_record_unread_at_the_proof_s_limit_refuses_the_proof_and_asks_no_controller() {
+    if !isolated("a_record_unread_at_the_proof_s_limit_refuses_the_proof_and_asks_no_controller") {
+        return;
+    }
+    let place = Place::new("close-unread-member");
+    let token = Token::new(KEY);
+    mode(&token, "disabled");
+    let mut entry = entry();
+    let mut manifest = entry.clone();
+    manifest.insert("deadline", Value::Float(120.0));
+    manifest.insert("closes_on_sigterm", Value::Bool(false));
+    manifest.insert("grace", Value::Float(5.0));
+    manifest.insert("restoration", Value::Null);
+    let case = Case::new(&manifest).unwrap();
+    let replying = Token::new(KEY);
+    let interrupt = Interrupt::new();
+    let clocks = Clock {
+        now: 1_000_000_000,
+        pauses: Vec::new(),
+        after_pause: None,
+        before_read: None,
+        token: &token,
+        interrupt: &interrupt,
+        stop: true,
+        synthetic: true,
+        replying: &replying,
+        after_request: std::cell::Cell::new(None),
+        fail_first_read: std::cell::Cell::new(false),
+    };
+    let ready = role("owner", r#"{"ready":"READY"}"#);
+    let table = place.proc.as_path();
+    let host = place.host(OsStr::new(""));
+    let mut lane = Lane::new_over(&host, table, ready, &interrupt, clocks).unwrap();
+    let start = Start {
+        argv: &args(),
+        environ: &vec![(KEY.into(), token.place().into())],
+        cwd: None,
+        stdout: place.stdout(),
+        stderr: place.stderr(),
+    };
+    let handle = lane.supervise(&case, &mut entry, &start).unwrap();
+    let pid = handle.pid();
+    let cleanup = Cleanup::new(pid);
+    assert!(matches!(handle.ended(), Ok(Ended::Stopped(_))));
+    let record = table.join(pid.to_string()).join("stat");
+    fs::create_dir(table.join(pid.to_string())).unwrap();
+    fs::write(
+        &record,
+        format!("{pid} (case) R 1 {pid} {}", "0 ".repeat(17)),
+    )
+    .unwrap();
+    assert_eq!(group_running(pid, table).unwrap().len(), 1);
+    lane.clocks.now = CLOSE_NS;
+    let (limit, unread) = (CLOSE_NS + 10_000_000_000, record.clone());
+    lane.clocks.before_read = Some(Box::new(move |now| {
+        if now >= limit && unread.is_file() {
+            fs::remove_file(&unread).unwrap();
+            fs::create_dir(&unread).unwrap();
+        }
+    }));
+    let cmd = controller(&replying, "fixture-ack");
+    let refused = lane.close(&case, &mut entry, &handle, Some(&cmd), 5.0);
+    let Err(Error::Custody(StopError::Processes(CustodyError::Processes(error)))) = &refused else {
+        panic!("the close gave {refused:?} with the entry {entry:?}");
+    };
+    assert_eq!(error.raw_os_error(), Some(libc::EISDIR), "{error}");
+    assert!(record.is_dir(), "the proof ran to its limit");
+    assert_eq!(
+        lane.clocks.now, limit,
+        "the close ends at the walk at the limit"
+    );
+    assert_eq!(entry.get("stopped"), None);
+    assert_eq!(entry.get("containment"), None);
+    assert!(!replying.taken(), "no controller starts");
+    assert_eq!(status_of(pid), 'T', "the group stands stopped and unkilled");
     drop(cleanup);
 }
