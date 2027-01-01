@@ -3719,8 +3719,9 @@ prefix, so every unit that it reads or writes is one of that prefix and no paylo
 which the next start's warm attach does not reach its load. Under a journal word it also refuses one that the cold
 open behind the drop would not write over: over such a pair the cold fallback holds the checkpoint, and the cycle
 would show no drop. Both are the cache's own decisions under the record's label. It reads the two root slots and no
-other block of the root area. Ahead of its driver it refuses a shard record whose attempts or generation leave the
-starts behind it none.
+other block of the root area. On the device the driver's own start reads block 0, root slot A, as its canary ahead of
+these reads, and the step takes nothing from it. Ahead of its driver the step refuses a shard record whose attempts or
+generation leave the starts behind it none.
 
 - `checkpoint-unit`: the lowest data unit, never unit 0, that holds a row of a fill of the pattern while another
   fill of the pattern stands on other units alone. The step places the rows by the intact slot: the cache's encode

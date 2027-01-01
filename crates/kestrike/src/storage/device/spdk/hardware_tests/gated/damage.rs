@@ -1029,7 +1029,8 @@ impl Reading<'_> {
 /// `struck` starts a driver of `rig`, reads what `stored` names, writes the damage of `word`, shows it by a second
 /// read of the slot and the suffixes, and stops the driver on every way out. It reads the root pair once, and under
 /// the word `none` the slot and the suffixes once as well: there it returns behind the first read, with no target
-/// shown to fail. It calls `attempt` with the target and its device bytes ahead of the write, and writes only behind
+/// shown to fail. On the device the driver's own start reads block 0 as its canary ahead of these reads, and nothing
+/// of it is taken. It calls `attempt` with the target and its device bytes ahead of the write, and writes only behind
 /// its success.
 ///
 /// # Errors
