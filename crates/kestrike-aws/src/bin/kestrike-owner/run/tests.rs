@@ -69,7 +69,7 @@ use kestrike::storage::store::{
     Client, Item, Key, Store, StoreError, Unavailable, Watermark, WatermarkLog,
 };
 use kestrike::storage::{
-    BufferConfigError, CpuSet, OsCode, Region, RetainedMapping, RunBounds, ServingClock,
+    BufferConfigError, CpuSet, OsCode, Region, RetainedMapping, RunBounds, ServingClock, SpdkConfig,
 };
 
 use super::clock::{Clocks, clocks};
@@ -80,6 +80,7 @@ use super::lines::{
     tell_passes,
 };
 use super::relayed::relayed;
+use super::stage::{Stage, holds};
 use super::start::{
     Built, Seated, Start, Words, cleaned, closed, finished, first_records, guarded, held_under,
     left, mapped, on, over, permits_format, settled,
@@ -114,9 +115,9 @@ const USAGE: &str = concat!(
     "serving, as on a stop request\n",
     "  5  a later tenure of the shard exists\n",
     "  6  the incarnation ended, or left its park, on a fault\n",
-    "  7  the records name this host standby or in no role; the wait of a standby ended, and the run's line ",
-    "says whether its pair states the limits of the process; this build runs no takeover, and no recovery ",
-    "ran\n",
+    "  7  where the last read of the records gave a role, they name this host in no role, or standby, and ",
+    "the line says whether its pair states the limits of the process; where it gave none, the line says ",
+    "that the wait ended and what is known of the pair; this build runs no takeover, and no recovery ran\n",
     "  8  a line of the run was not written whole; the last line on standard error names the tallies of ",
     "the two streams, and the line ahead of it the end\n",
     "  9  a store request ended unknown or failed as unavailable, or the cycle's end is not proven, as ",
@@ -2538,14 +2539,6 @@ fn an_incarnation_ends_by_its_exit_by_a_store_cycle_s_end_or_as_a_waiting_role()
             "its pair in the volume record does not state the limits of this process",
         ),
         (Pair::Planless, "this process states no limits for its pair"),
-        (
-            Pair::Unread,
-            "the volume record was not read behind the wait, so its pair is not known",
-        ),
-        (
-            Pair::Marked,
-            "the volume record marks the shard's owner as removed, and this build runs no takeover",
-        ),
     ] {
         let line = format!("the records name this host standby: {says}; no recovery ran");
         assert_eq!(told(Outcome::Standby(pair)), (7, line), "{pair:?}");
@@ -2684,39 +2677,110 @@ fn a_park_ahead_of_every_stop_lets_one_turn_run_and_then_stops_and_one_behind_th
     assert_eq!((slept.take(), parked.get()), (vec![50_000], 50_000));
 }
 
-/// STANDBY-STATES-THEN-ENDS and CYCLE-ENDS-THE-RUN, which ends of a wait end the run as a waiting role's. The wait's
-/// own stop does, and so does the vetting step's refusal at the mark of a removed owner, each over a whole cycle
-/// alone. A wait that the step refused for the plan's sake, one whose role changed and one over a cycle that ended
-/// or is not proven keep their own ends, and so does a tenure or a park that a stop ended. A rule that read the
-/// park's mark alone would hide each of them behind status 7, the unknown store write among them.
+/// STANDBY-STATES-THEN-ENDS, which ends of an incarnation are the end of a waiting role's wait. The wait's own stop
+/// is, and so is the vetting step's refusal at the mark of a removed owner. A wait that the step refused for the
+/// plan's sake and one whose role changed keep their own ends, and so does a tenure or a park that a stop ended. A
+/// rule that read the park's mark alone would hide each of them behind status 7.
 #[test]
-fn a_standby_s_wait_ends_its_run_as_a_waiting_role_by_its_stop_or_at_the_mark_and_over_a_whole_cycle()
- {
+fn a_standby_s_wait_ends_its_run_as_a_waiting_role_by_its_stop_or_at_the_mark() {
     let refused = Exit::Fault("the step refused".to_owned());
     let (stopped, changed) = (Exit::Stopped, Exit::Rerun(Rerun::RoleChanged));
-    let unknown = Cycle::Ended(CycleEnd::Unknown);
     use Parking::{Standby, Stopped, Unstopped};
-    for (parking, exit, cycle, marked, waits) in [
-        (Standby, &stopped, Cycle::Whole, false, true),
-        (Standby, &refused, Cycle::Whole, true, true),
-        (Standby, &refused, Cycle::Whole, false, false),
-        (Standby, &changed, Cycle::Whole, false, false),
-        (Standby, &stopped, unknown, false, false),
-        (Standby, &refused, unknown, true, false),
-        (Standby, &stopped, Cycle::Unproven, false, false),
-        (Stopped, &stopped, Cycle::Whole, false, false),
-        (Unstopped, &stopped, Cycle::Whole, false, false),
+    for (parking, exit, marked, waits) in [
+        (Standby, &stopped, false, true),
+        (Standby, &refused, true, true),
+        (Standby, &refused, false, false),
+        (Standby, &changed, false, false),
+        (Stopped, &stopped, false, false),
+        (Unstopped, &stopped, false, false),
     ] {
-        let read = waited(parking, exit, cycle, marked);
-        assert_eq!(read, waits, "{parking:?} {exit:?} {cycle:?} {marked}");
+        let read = waited(parking, exit, marked);
+        assert_eq!(read, waits, "{parking:?} {exit:?} {marked}");
     }
 }
 
+/// STANDBY-STATES-THEN-ENDS and CYCLE-ENDS-THE-RUN, the run's end by what the read behind its wait found. The line
+/// names the role of that read: a host whose designation moved while it waited is in no role, whatever its pair
+/// states. A read that shows the host owner ends the run with the status of a changed role, 3. Where no read gave a
+/// role, as behind a failed one and at the mark, the line names none. Over a cycle that ended, by that read alone
+/// among the others, or that is not proven the wait gives no end, and the run takes the cycle's.
+#[test]
+fn a_waiting_role_s_run_ends_by_the_role_read_behind_its_wait_and_over_a_whole_cycle_alone() {
+    let standby = Role::Standby { target: target() };
+    let in_no_role =
+        |role: &str| format!("the records name this host in no role ({role}); no recovery ran");
+    let changed = || "ended role-changed: Rerun(RoleChanged)".to_owned();
+    let unread = "this host's wait ended: the records were not read behind the wait, so its pair is not known; \
+                  no recovery ran";
+    let marked = "this host's wait ended: the volume record marks the shard's owner as removed, and this build \
+                  runs no takeover; no recovery ran";
+    for (role, pair, status, line) in [
+        (Some(standby), Pair::Stated, 7, STATED.to_owned()),
+        (Some(Role::Unnamed), Pair::Stated, 7, in_no_role("Unnamed")),
+        (
+            Some(Role::Retired),
+            Pair::Unstated,
+            7,
+            in_no_role("Retired"),
+        ),
+        (Some(Role::Restart), Pair::Unstated, 3, changed()),
+        (Some(Role::Fresh), Pair::Unstated, 3, changed()),
+        (None, Pair::Unread, 7, unread.to_owned()),
+        (None, Pair::Marked, 7, marked.to_owned()),
+    ] {
+        let found = Outcome::found(Cycle::Whole, role, pair).expect("an end of the wait");
+        let (end, read) = closed(found);
+        assert_eq!((end.status(), read), (status, line), "{role:?}");
+        for cycle in [
+            Cycle::Ended(CycleEnd::Unknown),
+            Cycle::Ended(CycleEnd::Unavailable),
+            Cycle::Unproven,
+        ] {
+            let found = Outcome::found(cycle, role, pair);
+            assert!(found.is_none(), "{role:?} {cycle:?}: {found:?}");
+        }
+    }
+}
+
+/// The stage's answer whether the volume is attached: no for a stage whose place holds no stopped controller, as one
+/// that has yet to attach, and yes over a place that holds a handle, which the question leaves there. A turn of the
+/// wait enrolls by that answer. Both places of this stage are empty, so which of them the answer reads is held by its
+/// code read as tokens.
+#[test]
+fn a_stage_stands_attached_over_a_stopped_handle_alone_and_keeps_it() {
+    let _locks = locking();
+    let (files, state, config) = keyed_host("run-stage");
+    let host = Host::system();
+    let loaded = kestrike::host::lab::lab_provision(&config, &host);
+    let (_, loaded) = loaded.expect("the lab configuration loads");
+    let lock = OwnerLock::acquire(&state).expect("the owner lock");
+    let mappings = lock.mappings().expect("the mappings");
+    let spdk = SpdkConfig {
+        queue_depth: 16,
+        queue_pairs: 1,
+        timeout_io_us: None,
+        timeout_admin_us: 30_000_000,
+        slice: None,
+    };
+    let stage = Stage::new(&host, &lock, &mappings, spdk, loaded.limits);
+    assert!(!stage.stands_attached(), "no controller was attached");
+    let answer = "pub(crate) fn stands_attached(&self) -> bool { holds(&self.stopped) }";
+    assert_eq!(stands(&tokens(include_str!("stage.rs")), answer), 1);
+    let place = Cell::new(Some("a stopped handle"));
+    assert!(holds(&place) && holds(&place));
+    assert_eq!(place.take(), Some("a stopped handle"));
+    assert!(!holds(&place));
+    drop(stage);
+    drop(lock);
+    removed([files, state]);
+}
+
 /// The parts of a waiting role's wait that no case of this target runs, by the tenure's code read as tokens. The
-/// refusal at the mark stands ahead of the plan's judgment in the vetting step. The step that persists is the
-/// owner lock's for a standby, and the answer of an attach is the stage's. The park stops the stage's controller
-/// ahead of the wait's decision. The cycle is read ahead of the last read of the pair, so that read changes no
-/// status. The inbox of the link is named nowhere: no nomination reaches the wait.
+/// refusal at the mark stands ahead of the plan's judgment in the vetting step and ahead of the owner lock's persist
+/// step for a standby. The answer of an attach is the stage's. The park stops the stage's controller ahead of the
+/// wait's decision. The read behind the wait is made in the statement ahead of the cycle's last reading, so that
+/// reading counts it, and the role that it returns alone reaches the run's end. The inbox of the link is named
+/// nowhere: no nomination reaches the wait.
 #[test]
 fn the_tenure_composes_the_wait_from_the_lock_the_stage_and_the_refusal_ahead_of_the_plan_s_judgment()
  {
@@ -2724,19 +2788,19 @@ fn the_tenure_composes_the_wait_from_the_lock_the_stage_and_the_refusal_ahead_of
     for run in [
         "stating.vets(named, volume, shard)?; \
          kestrike::host::ranges::vet(plan, client, (named, &config.state), volume, shard)",
-        "let mut persist = |key: Key| lock.persist_standby(host, metadata, key);",
+        "let mut persist = |key: Key| stating.persists(key, |key| lock.persist_standby(host, metadata, key));",
         "let mut attached = || stage.stands_attached();",
         "if let Some(pending) = stage.take() { halted(stage, LabHanded::Pending(pending), unproven); } \
          park((&parking, &stating), stop, &parked, bound_us, std::thread::sleep)",
+        "let found = waited(parking.get(), &exit, stating.marked()) \
+             .then(|| stating.found(client.as_mut(), &inputs)); \
+         let tallied = client.as_ref().map(|client| CycleEnd::of(&client.outcomes()));",
+        "stating.found(",
+        "client.outcomes()",
+        "found.and_then(|(last, pair)| Outcome::found(cycle, last, pair))",
     ] {
         assert_eq!(stands(&tenure, run), 1, "{run}");
     }
-    let at = |run: &str| {
-        let run = tokens(run);
-        let found = tenure.windows(run.len()).position(|held| *held == run);
-        found.unwrap_or_else(|| panic!("{run:?} stands in the tenure"))
-    };
-    assert!(at("CycleEnd::of(&client.outcomes())") < at("stating.pair(client.as_mut(), &inputs)"));
     assert!(!tenure.contains(&"inbox"));
 }
 

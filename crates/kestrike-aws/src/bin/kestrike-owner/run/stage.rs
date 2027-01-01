@@ -18,7 +18,8 @@
 //! of a connect that ran and refused, and leaves the
 //! stopped controller in the stage's place. The wait of a waiting role stops the handle of the withheld attach
 //! the same way, ahead of its first status. A stop that stays unproven there keeps the process in the stop
-//! itself and never comes back to the release. Where no stop of the incarnation ran, as behind a bring-up
+//! itself, or ends it there with status 13 where the start's files stand for the next start's proofs
+//! (`hold::Unproven`), and never comes back to the release. Where no stop of the incarnation ran, as behind a bring-up
 //! that ended ahead of its body or an incarnation that ended ahead of its connect with no park, the handle is
 //! still the stage's, and the stage stops it where the release asks for its proof. That stop, where it stays
 //! unproven, is returned to the release as the stage's refusal, which ends the release there with the port
@@ -52,6 +53,14 @@ pub(crate) struct Stage<'l> {
     pending: Cell<Option<LabPending<'l>>>,
     /// The controller behind its proven stop, until the release detaches it.
     stopped: Cell<Option<LabStopped<'l>>>,
+}
+
+/// Whether `place` holds a handle, which stays in it.
+pub(crate) fn holds<T>(place: &Cell<Option<T>>) -> bool {
+    let held = place.take();
+    let stands = held.is_some();
+    place.set(held);
+    stands
 }
 
 impl<'l> Stage<'l> {
@@ -93,10 +102,7 @@ impl<'l> Stage<'l> {
     /// the release detaches it. It says nothing of a driver: a stopped controller takes no command. A waiting
     /// role's wait asks it ahead of an enrollment.
     pub(crate) fn stands_attached(&self) -> bool {
-        let stopped = self.stopped.take();
-        let stands = stopped.is_some();
-        self.stopped.set(stopped);
-        stands
+        holds(&self.stopped)
     }
 
     /// Stops what `handed` holds to its proven stop and keeps the stopped controller for the release.

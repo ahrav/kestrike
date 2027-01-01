@@ -16,7 +16,10 @@
 //!   file that stands is kept only where a start accepts it: over a key file the key source
 //!   refuses, or an assignment that does not verify or that the admission of a start refuses, for its
 //!   zone or its deletion observation among its reasons, `init` ends short and writes
-//!   nothing. It never writes the
+//!   nothing. The assignment carries the incarnation that this host's live attach needs, by the volume record of
+//!   the state directory's store, and a first start's where the store holds none; over one that stands under
+//!   another incarnation than that attach's, and over a record that cannot be read, `init` ends short the same
+//!   way. It never writes the
 //!   configuration. Over the root of a drive that several owners share it takes each owner's lock behind the root's
 //!   and writes the host key and an assignment for that owner's range in each `owner.<k>` as well, and its line ends
 //!   with the word that no shipped build starts several owners.

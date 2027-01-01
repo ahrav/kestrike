@@ -124,6 +124,12 @@
 //!   zone; where either refuses, the provision ends there, names the
 //!   file with the loader's own refusal and writes nothing, so a run that ends with every file written or kept
 //!   left three files a start loads.
+//! - INCARNATION-OF-ATTACH: an assignment to write carries the incarnation of the key that this host's live attach
+//!   enrolls under, by the volume record that the root's store holds, and incarnation 1, the one of a first
+//!   start's attach, where no record stands or it shows no live attach of this host. An assignment that stands is
+//!   kept only under that incarnation where the record shows the attach, since the owner lock persists no local
+//!   record of another one. The record is read once, ahead of the first write and without the store's lock
+//!   (`recorded_volume`), and one that cannot be read ends the provision with nothing written.
 //! - ONE-WRITER: each file goes through the bind module's record writer. The writer opens an unnamed file
 //!   in the destination directory, writes and syncs it, links it under its staging name, sets it to mode
 //!   0600 through a descriptor of that entry, renames it into place only if the destination name is
@@ -201,8 +207,9 @@ use crate::entropy::EntropyError;
 use crate::failover::admission::{AdmissionError, admit};
 use crate::failover::assignment::{ASSIGNMENT_BYTES, Assignment, AssignmentError, Content, verify};
 use crate::failover::identity::{Generation, Incarnation, Split};
+use crate::failover::records;
 use crate::net::KEY_LEN;
-use crate::soak::store::{STORE_DIR, emptied_with};
+use crate::soak::store::{HOST, STORE_DIR, emptied_with, recorded_volume};
 
 /// The label [`lab_key`] hashes ahead of the principal.
 const KEY_LABEL: &[u8] = b"kestrike-lab-principal-key-v1";
@@ -749,6 +756,14 @@ enum Unprovisioned {
     /// and its mappings' (`Binding`), holds a deletion observation that admission refuses for the reach of
     /// the mappings' volume (`DeleteOnTermination`), or names another zone than the host's (`Az`).
     KeptAssignment(AdmissionError),
+    /// INCARNATION-OF-ATTACH: the assignment that stands is one of this host and volume under another incarnation
+    /// than this host's live attach needs.
+    KeptIncarnation {
+        stands: Incarnation,
+        needs: Incarnation,
+    },
+    /// INCARNATION-OF-ATTACH: the volume record of the root's store cannot be read.
+    Unrecorded(String),
     /// RANGE-BY-NAME: the assignment that stands in an owner's directory verifies and names another instance or
     /// volume than the owner's.
     KeptRange { stands: Signee, own: Signee },
@@ -811,6 +826,16 @@ impl fmt::Display for Unprovisioned {
             Self::KeptAssignment(refusal) => write!(
                 f,
                 "the assignment that stands is one no start of this host accepts ({refusal:?}); it is kept as it stands and nothing is written"
+            ),
+            Self::KeptIncarnation { stands, needs } => write!(
+                f,
+                "the assignment that stands carries incarnation {}, and this host's live attach needs incarnation {}; it is kept as it stands and nothing is written",
+                stands.get(),
+                needs.get()
+            ),
+            Self::Unrecorded(why) => write!(
+                f,
+                "the incarnation that this host's attach needs is not known, and nothing is written: {why}"
             ),
             Self::KeptRange { stands, own } => write!(
                 f,
@@ -990,7 +1015,8 @@ struct Prepared {
 type Swept = Vec<(PathBuf, Vec<KeptStaging>)>;
 
 /// The lab assignment of the host `signs` names for `volume` and `shard`: the instance as its own owner, its zone, a
-/// volume that outlasts its instance, as admission asks of a shared volume, and every other field a constant.
+/// volume that outlasts its instance, as admission asks of a shared volume, and every other field a constant, the
+/// incarnation that of a first start's attach.
 /// That the volume outlasts its instance is the lab's word and no observation: the provision reads no
 /// attachment, and a lab volume that is deleted with its instance is its operator's to exclude.
 fn lab_assignment(signs: Signs<'_>, volume: String, shard: u32) -> Assignment {
@@ -1315,9 +1341,10 @@ impl Provision {
     /// In order: `Lock`, for the root; `Directory`; `Mappings`; `Instance` and `Boot`, for
     /// mappings of another instance or boot than `signs` names; `Look` for the key
     /// file, the host key and the assignment; `Orphaned`; `Staged` for a file to write whose staging name
-    /// holds an entry the provision keeps; `KeptKeys` for a key file that stands and
-    /// `KeptAssignment` or `KeptRange` for an assignment that stands (KEPT-LOADS, RANGE-BY-NAME); `Entropy` for a
-    /// host key to draw, or `HostKey` for one to read, and `OtherHostKey`; `Assignment`.
+    /// holds an entry the provision keeps; `KeptKeys` for a key file that stands; `Unrecorded`; `KeptAssignment`,
+    /// `KeptRange` or `KeptIncarnation` for an assignment that stands (KEPT-LOADS, RANGE-BY-NAME,
+    /// INCARNATION-OF-ATTACH); `Entropy` for a host key to draw, or `HostKey` for one to read, and `OtherHostKey`;
+    /// `Assignment`.
     /// `Unremoved` for a host key or an assignment to write whose staging sweep failed at its listing, a
     /// user's read, an entry's open, read or unlink, or the directory's sync. It is returned in `Staged`'s
     /// place in the order above. A staging file that the sweep unlinked ahead of the failure stays unlinked,
@@ -1434,6 +1461,11 @@ impl Provision {
                 PrincipalKeys::load_in(&self.above, &self.name, &self.principals, &self.put);
             loaded.map(drop).map_err(Unprovisioned::KeptKeys)?;
         }
+        let attached = recorded_volume(&self.root, &entry).map_err(Unprovisioned::Unrecorded)?;
+        let attached = attached.and_then(|record| {
+            let key = record.enrollment_key(records::Host::new(HOST)?)?;
+            Some(key.incarnation())
+        });
         let mut key = [0; KEY_LEN];
         if !unassigned {
             let (standing, verified) = lock
@@ -1463,6 +1495,10 @@ impl Provision {
                     other => Unprovisioned::KeptAssignment(other),
                 },
             )?;
+            let stands = verified.fields().incarnation;
+            if let Some(needs) = attached.filter(|needs| *needs != stands) {
+                return Err(Unprovisioned::KeptIncarnation { stands, needs });
+            }
             key = standing;
         } else if !host_key_absent {
             key = Mappings::read_bytes_in(directory, host_key, KEY_LEN as u64, private)
@@ -1489,7 +1525,15 @@ impl Provision {
             }
         };
         let signed = match unassigned {
-            true => lab_assignment(signs, entry.volume.clone(), shard).sign(&key),
+            true => {
+                let first = lab_assignment(signs, entry.volume.clone(), shard);
+                let incarnation = attached.unwrap_or(first.incarnation);
+                let own = Assignment {
+                    incarnation,
+                    ..first
+                };
+                own.sign(&key)
+            }
             false => Ok(Vec::new()),
         }
         .map_err(Unprovisioned::Assignment)?;

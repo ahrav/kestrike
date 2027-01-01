@@ -1228,6 +1228,10 @@ pub(crate) fn closed(outcome: Outcome) -> (End, String) {
             let line = format!("the records name this host standby: {pair}; no recovery ran");
             (End::Waits, line)
         }
+        Outcome::Waited(pair) => {
+            let line = format!("this host's wait ended: {pair}; no recovery ran");
+            (End::Waits, line)
+        }
         Outcome::Ended {
             exit,
             left,

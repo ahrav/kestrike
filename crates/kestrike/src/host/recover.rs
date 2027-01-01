@@ -1550,7 +1550,7 @@ fn unwritten(standing: Status) -> Status {
     Status { entry, ..standing }
 }
 
-fn recorded(holder: &Holder, volume: &VolumeRecord, record: &ShardRecord) -> bool {
+pub(super) fn recorded(holder: &Holder, volume: &VolumeRecord, record: &ShardRecord) -> bool {
     let active = record.active == holder.volume;
     let current = matches!(volume_state(record, volume), Ok(VolumeState::Active));
     let enrolled = (volume.enrolled(holder.host))
