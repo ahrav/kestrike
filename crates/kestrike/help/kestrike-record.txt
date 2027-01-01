@@ -217,12 +217,13 @@ Compound values can share a line. Collections print a count and item lines:
 Hosts print by their fleet number, volumes and instances by their IDs. A
 session prints as the number g * 2^32 + a of its generation g and epoch a,
 and so does a volume's nonzero fence; a volume's fence of 0 is no fence yet.
-A page's fence prints as the page stores it. Behind each of these numbers
-but 0 the command prints the words generation and epoch with the two parts,
-the quotient and the remainder of the number by 4294967296, as
-12884901898 generation 3 epoch 10: the split is of the number alone and
-judges nothing, so a page's fence that is no session prints its two parts
-as well. A shard record's own session is its generation with an epoch of
+A page's fence prints as the page stores it: a session, or a seal, which is
+a generation with an epoch of 0. Behind each of these numbers but 0 the
+command prints the words generation and epoch with the two parts, the
+quotient and the remainder of the number by 4294967296, as
+12884901898 generation 3 epoch 10: the split is of the number alone. A page
+whose fence is neither of the two nor 0 is refused as Field and prints no
+field. A shard record's own session is its generation with an epoch of
 twice its attempts.
 
 A coverage page holds no shard and no page number of its own, so a page's
@@ -251,7 +252,8 @@ the magic is not the one the decoder reads for that value, or a volume
 record stands in format 3 where format 2 expresses it. Flag: a flag or
 enumeration byte is outside its values, or an absent part holds nonzero
 bytes. Field: a field breaks its rule, as a zero shard, a spare equal to the
-active volume or a standby equal to the owner.
+active volume, a standby equal to the owner or a page's fence with an epoch
+that no tenure activates.
 
 Behind that line the command prints two lines more, `kestrike-record:
 cause:` and `kestrike-record: remedy:`, where the value's own bytes show one
