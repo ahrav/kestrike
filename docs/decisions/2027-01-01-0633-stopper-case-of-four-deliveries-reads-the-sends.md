@@ -35,6 +35,8 @@ What it gives up, and which case holds that:
   than one. The instant of SIGKILL that a later SIGTERM keeps is held as
   well by
   `the_first_sigterm_sets_sigkill_one_stop_wait_ahead_and_a_later_sigterm_keeps_that_instant`.
+  No case of the file holds one SIGTERM for each of several deliveries
+  found in one look.
 
 Four budgets bound the case, and a host that overruns one fails it under a
 right stopper: each poll of the listener ends after 20 seconds; the
@@ -43,5 +45,8 @@ its limit; and the case's own stop wait is 4 seconds. The case fails a
 right stopper whose host holds the feed of the deliveries longer than that
 wait, since a look that begins at or behind the instant SIGKILL is due
 sends SIGKILL ahead of the SIGTERM for the delivery fed inside that look.
+The case asserts that the third SIGTERM's report stands ahead of that
+instant: behind it, the record of signals does not tell a right stopper
+from one that sends a SIGTERM for a delivery that none of its looks found.
 The last ordering reads SIGKILL at the listener's report, so it passes a
 SIGKILL that goes early by less than the listener's delay.

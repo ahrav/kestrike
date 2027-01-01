@@ -866,7 +866,10 @@ fn fed(
 /// case alone has its limit. And the stop wait of this case is 4 seconds: the case fails a
 /// right stopper whose host holds the feed of the deliveries longer than that wait, since a
 /// look that begins at or behind the instant SIGKILL is due sends SIGKILL behind the SIGTERM it
-/// owes, and so ahead of the SIGTERM for the delivery fed inside that look.
+/// owes, and so ahead of the SIGTERM for the delivery fed inside that look. The case asserts
+/// that the third SIGTERM's report stands ahead of that instant: behind it, the record of
+/// signals does not tell a right stopper from one that sends a SIGTERM for a delivery that none
+/// of its looks found.
 #[test]
 fn each_delivery_sends_one_sigterm_and_the_last_signal_is_the_runs_as_in_the_script() {
     let name = "each_delivery_sends_one_sigterm_and_the_last_signal_is_the_runs_as_in_the_script";
@@ -917,6 +920,10 @@ fn each_delivery_sends_one_sigterm_and_the_last_signal_is_the_runs_as_in_the_scr
         .kill_at
         .expect("the first SIGTERM sets the instant of SIGKILL");
     let (first, killed) = (feed.heard[0].1, feed.heard[4].1);
+    assert!(
+        feed.heard[2].1 < due,
+        "the third SIGTERM's report stands ahead of the instant SIGKILL is due"
+    );
     assert!(
         due >= before + wait,
         "SIGKILL is due no less than {wait:?} behind the run's start"
