@@ -2170,7 +2170,8 @@ pub enum Cover {
     /// The step's write committed with an acknowledged success, the acknowledgment point of every entry it carried.
     Done,
     /// The step ended with no acknowledged commit and no value of the page from the store, an unknown outcome, a write
-    /// that was not sent or an unavailable re-read; its entries stay in the coverage, and a later step writes them.
+    /// that was not sent or an unavailable re-read; its entries stay in the coverage, and a later step writes them
+    /// only where such a step comes.
     Unresolved,
     /// The store throttled the step's write, which may have committed. The page keeps its known value as the basis
     /// of a later step, and the entries stay in the coverage for that step's write.
