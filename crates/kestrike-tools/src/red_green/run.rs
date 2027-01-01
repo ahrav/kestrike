@@ -656,6 +656,7 @@ impl Checks<'_> {
              you control",
         )?;
         options::check_receipt_directory(&parent).map_err(Halt::Rejected)?;
+        self.name_uncommitted()?;
         self.stop()?;
         Ok(Checked {
             options,
@@ -666,6 +667,23 @@ impl Checks<'_> {
             target_dir,
             temp_root,
         })
+    }
+
+    /// `name_uncommitted` says on standard error that the checkout holds changes of tracked files which no
+    /// commit holds, since both legs run commits. The read takes no lock, so the index keeps its bytes. A
+    /// Git that prints nothing, a failed one among them, adds no line.
+    fn name_uncommitted(&self) -> Result<(), Halt> {
+        let status = [
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "--untracked-files=no",
+        ];
+        if self.git(&status.map(OsStr::new))?.stdout.is_empty() {
+            return Ok(());
+        }
+        let line = ": the checkout holds uncommitted changes, which neither leg runs";
+        warn(&text!(TOOL, line)).map_err(|error| Halt::Failed(text!(error.to_string())))
     }
 
     /// `carried` is each carried path with its blob ID at the head.

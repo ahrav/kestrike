@@ -249,6 +249,36 @@ fn a_checkout_hook_never_runs_in_a_leg_worktree() {
     fx.git(&["worktree", "remove", "--force", &control.to_string_lossy()]);
 }
 
+/// Both legs run commits, so a change of the checkout that no commit holds is in neither. The run says so
+/// once on standard error, for a tracked file changed in the working tree and for one changed in the index
+/// alone, and goes on to the result of the two commits. An untracked file, which a later commit has to
+/// name first, adds no line.
+#[test]
+fn uncommitted_changes_of_the_checkout_are_named_and_the_run_goes_on() {
+    const LINE: &str =
+        "red-green: the checkout holds uncommitted changes, which neither leg runs\n";
+    let mut fx = Fixture::new();
+    write(&fx.repo.join("scratch.txt"), "untracked\n");
+    for (name, told) in [("untracked", 0), ("working", 1), ("staged", 1)] {
+        if name == "working" {
+            write(&fx.repo.join("table.rs"), "a later fix\n");
+        }
+        if name == "staged" {
+            fx.git(&["add", "table.rs"]);
+        }
+        fx.status = fx.git(&["status", "--porcelain"]);
+        let done = fx.run(|_| {});
+        assert_eq!(done.code, 0, "{name}: {}", done.shown());
+        assert_eq!(
+            done.stderr.matches(LINE).count(),
+            told,
+            "{name}: {}",
+            done.shown()
+        );
+        fx.assert_checkout_unchanged();
+    }
+}
+
 /// A named head, package, integration target, release profile and build directory reach both legs: the
 /// default base is the merge base with `refs/remotes/origin/main`, a `--cargo` without a directory
 /// part runs from `PATH`, and the invoking checkout's index and working tree stay as they were. Each

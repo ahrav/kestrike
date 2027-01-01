@@ -248,7 +248,10 @@ the toolchain the invoking environment provides, through `PATH`, `--cargo`,
 the Cargo home and the rustup home, and the command examines those locations
 only where they are entries of the temporary directory's ancestors.
 
-The invoking checkout keeps its index and working tree. The worktrees are
+The invoking checkout keeps its index and working tree. Both legs run commits:
+where `git status --porcelain --untracked-files=no` prints anything there, the
+command says once on stderr that the checkout holds uncommitted changes, which
+neither leg runs, and goes on. The worktrees are
 removed on exit by their own paths, and the temporary directory by a walk by
 directory descriptors that follows no link and leaves a directory more than 512
 levels below it in place. SIGTERM, SIGHUP and SIGINT are recorded
