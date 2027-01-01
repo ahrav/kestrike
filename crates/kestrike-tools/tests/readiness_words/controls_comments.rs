@@ -85,7 +85,9 @@ fn a_markdown_document_that_holds_a_comment_opener_is_refused_with_the_opener_s_
 /// page shows nothing of it. So a row finds the sentences around each mark and no word of the mark:
 /// a row whose sentence is the mark's own words fails. Every other comment refuses its document,
 /// also where it stands beside a mark, runs on over a second line or holds other words than the five.
-/// A reader that passed the line and kept its words in the text would pass that row.
+/// So does a mark in a fenced or an indented code block, which the page shows as an example.
+/// A reader that passed the line and kept its words in the text would pass that row, and one that
+/// knew a mark by its words alone would hide the two examples.
 #[test]
 fn a_figure_mark_alone_on_its_line_passes_and_no_row_finds_a_word_of_it() {
     let tree = Tree::new();
@@ -135,12 +137,17 @@ fn a_figure_mark_alone_on_its_line_passes_and_no_row_finds_a_word_of_it() {
         ("two", "<!-- figures: input --><!-- a note -->"),
         ("broken", "<!-- figures: input\n-->"),
         ("parted", "<!-- figures:\ninput -->"),
+        ("indented", "    <!-- figures: input -->"),
+        ("tabbed", "\t<!-- figures: input -->"),
     ] {
         let name = format!("{name}.md");
         let text = format!("It ran.\n\n{line}\nThe gate holds.\n");
         tree.write(&name, text.as_bytes());
         assert_eq!(tree.document(&name), Err(refusal(3)), "{line}");
     }
+    let fenced = "```text\n<!-- figures: input -->\n```\nThe gate holds.\n";
+    tree.write("fenced.md", fenced.as_bytes());
+    assert_eq!(tree.document("fenced.md"), Err(refusal(2)));
 }
 
 /// For a path with a suffix other than `.md`, or with no suffix, `document` preserves comment
