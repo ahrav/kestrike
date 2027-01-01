@@ -8940,7 +8940,9 @@ pull request that cites a mutation report, follow
   `verification/obligations.json` can name but `quint`, and for the barrier scan.
   For `workspace`, `long-run`, `search-nightly` and `loom` another commit in the record ends the
   receipt's derivation ahead of that rule: `credit` exits 2 with an empty list of
-  refusals, and `aggregate` names the lane `unbound-input`.
+  refusals, and `aggregate` names the lane `unbound-input` where it holds an
+  otherwise good receipt of a completed run. A receipt step that is refused so
+  writes none, and `aggregate` then says that the artifact holds no receipt.
 
   | Lane | Where its commit stands | What reads it |
   | --- | --- | --- |

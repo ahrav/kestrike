@@ -147,7 +147,7 @@ fn the_watchdog_of_a_rerun_is_the_lane_script_s_limit_of_the_lane_s_run() {
 /// lane runs an integration test that the reproducer takes for
 /// the library, and every record under an inventory that gives the lane no target. A live judgment
 /// asks for that target alone, ahead of a stored run as well, and for nothing that only a rerun
-/// needs.
+/// needs. The nightly searches' lane reserves no name, so the same records as its own are each rerun.
 #[test]
 fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
     const LANES: &str = r#"{"qualified": {
@@ -171,7 +171,7 @@ fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
             top,
             quint: Runner::new(Starts::own(top)),
             declaration: QuintDeclaration::new(top),
-            catalog: json::parse(CATALOG).expect("a catalog"),
+            catalog: json::parse(&CATALOG.replace(LONG_RUN, lane.jobs[0])).expect("a catalog"),
             committed: Value::Null,
             inventory: json::parse(inventory).expect("an inventory"),
             fuzz: Vec::new(),
@@ -217,11 +217,19 @@ fn a_record_s_cases_are_rerun_in_the_lane_s_one_target_or_refused_by_name() {
     let planned = (Ok(Ok(None)), Ok(two.map(str::to_owned).to_vec()));
     assert_eq!(taken(LANES, "two"), planned);
     let nightly = LANES.replace("\"campaigns\"", "\"search-nightly\"");
-    let apart = ["other other_it camp::third", "other other_it camp::first"];
-    assert_eq!(
-        taken_in(&SEARCH_NIGHTLY_LANE, &nightly, "two"),
-        (Ok(Ok(None)), Ok(apart.map(str::to_owned).to_vec()))
-    );
+    for (id, tests) in [
+        ("two", &["camp::third", "camp::first"][..]),
+        (TOOLED, &["grace::a_later_name"]),
+        ("tooled", &[TOOLED_CASE]),
+        ("cites-it-too", &["camp::first", TOOLED_CASE]),
+    ] {
+        let own = tests.iter().map(|test| format!("other other_it {test}"));
+        assert_eq!(
+            taken_in(&SEARCH_NIGHTLY_LANE, &nightly, id),
+            (Ok(Ok(None)), Ok(own.collect())),
+            "{id}"
+        );
+    }
     let untargeted = LANES.replace(r#", "target": "replay_it""#, "");
     let named = |entry: &str| LANES.replace(r#""crate": "replay", "target": "replay_it""#, entry);
     for (entry, package) in [

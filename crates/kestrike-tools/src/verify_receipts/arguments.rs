@@ -103,14 +103,15 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     a scratch copy, where an item of frozen_paths of the project file covers its target, and\n\
     reruns the selection's tests through reproduce-test, under the stable toolchain that\n\
     HEAD's workflow states and, for a rerun of the workspace, the long-run or the\n\
-    search-nightly lane, the workspace lane's dev profile. The toolchain is set as\n\
+    search-nightly lane, three values of the dev profile: its optimization level, its debug\n\
+    information, and that of build scripts and procedural macros. The toolchain is set as\n\
     RUSTUP_TOOLCHAIN, which binds a cargo that rustup starts: for a caller whose cargo on the\n\
     search path is no rustup proxy, the rerun builds with that Cargo, whatever the workflow\n\
     pins, and a run of exact tests reads HEAD's targets with it. The lane's steps, the\n\
     reading of HEAD's targets and a rerun inherit no CARGO_PROFILE_* variable of the\n\
-    caller's: the lane's script exports its own values, and the other two hold three values\n\
-    of the dev profile alone, of which the long-run lane's script sets two: the third is the\n\
-    debug information of build scripts and procedural macros. A profile that a Cargo\n\
+    caller's: the lane's script exports its own values, and the other two hold those three\n\
+    alone, of which the script sets the first two for the long-run and the search-nightly\n\
+    lane. A profile that a Cargo\n\
     configuration file states, the compiler's flags and a compiler wrapper stay the caller's.\n\
     The reading and a rerun run under a home directory of their own beside their scratch\n\
     copy, which goes with the copy, and read the caller's rustup and Cargo homes: RUSTUP_HOME\n\
@@ -192,7 +193,7 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     jobs and of test threads are HEAD's, with SPDK_PKG_CONFIG_PATH as the caller names it. An\n\
     inventory that declares no such lane is exit 2. The search-nightly lane declares each\n\
     scheduled root of a fleet case as a member of its row, so a stored run that skipped one\n\
-    credits no record of the lane. A plan states no roots, and row checks none ahead of a run.\n\
+    credits no record of the lane. A plan names no root and does not say whether each ran.\n\
     --mutant reruns the record's tests in\n\
     order, and an entry of its controls adds none, through reproduce-test, in the one target\n\
     that HEAD's inventory names for the lane, built by its package alone, with a watchdog of\n\

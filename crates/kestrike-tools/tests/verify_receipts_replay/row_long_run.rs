@@ -102,7 +102,8 @@ const SOURCE: (&str, &str) = (
 );
 /// The stand-in of the lane, behind the stand-in of the other lanes: it holds its environment to
 /// the values that the workflow states and to Cargo's plain terminal settings, holds the copy to
-/// its commit, and leaves the lane's evidence; under `link-home` it then leaves a link in the place of its home directory, and under
+/// its commit, and leaves the lane's evidence, with the report of the selection's judge under another name, which the
+/// summary's step puts in its place for this lane alone; under `link-home` it then leaves a link in the place of its home directory, and under
 /// `kill-long-run` it ends its own shell with SIGKILL in the place of all this.
 const SCRIPT: &str = r#"case "${1-}:${ROW_STANDIN-}" in
   long-run:kill-long-run) kill -KILL "$$" ;;
@@ -113,11 +114,13 @@ const SCRIPT: &str = r#"case "${1-}:${ROW_STANDIN-}" in
     [ "${SPDK_VERSION-}:${DPDK_VERSION-}:${SPDK_COMMIT-}:${DPDK_COMMIT-}" = 25.5.1:25.03.0:44b23be7:cf36799c ] || exit 1
     [ "${CARGO_TERM_COLOR-}:${CARGO_TERM_QUIET-}:${CARGO_TERM_VERBOSE-}" = never:false:false ] || exit 1
     [ -z "${GITHUB_STEP_SUMMARY-}$(git status --porcelain)" ] || exit 1
-    mkdir -p "$EVIDENCE" && git rev-parse HEAD > "$EVIDENCE/commit.txt" && cp fixture/e/* "$EVIDENCE"/ || exit 1
+    mkdir -p "$EVIDENCE" && git rev-parse HEAD > "$EVIDENCE/commit.txt" && cp fixture/e/* "$EVIDENCE"/ \
+      && mv "$EVIDENCE/report.json" "$EVIDENCE/report.staged" || exit 1
     if [ "${ROW_STANDIN-}" = link-home ]; then
       rmdir "$HOME" && ln -s "${PWD%/tmp/verify-receipts-row-*/tree}/work" "$HOME" || exit 1
     fi ;;
 esac
+if [ "${1-}:${2-}" = summary:long-run ]; then mv "$EVIDENCE/report.staged" "$EVIDENCE/report.json" || exit 1; fi
 "#;
 /// The list of the target's cases, all of them ignored ones.
 const LISTED: &str = "     Running tests/replay_it.rs (target/debug/deps/replay_it-0a1b2c3d4e5f6a7b)\ncamp::begins: test\ncamp::endures: test\n\n2 tests, 0 benchmarks\n";
