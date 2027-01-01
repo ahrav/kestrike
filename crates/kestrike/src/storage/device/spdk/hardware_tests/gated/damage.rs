@@ -1346,7 +1346,8 @@ fn subject(exercise: &Exercise, volume: &str) -> Result<String, String> {
 }
 
 /// `stepped` runs the step of `word` in the cycle of `exercise`: its refusals, the store's read, `device` over the
-/// held owner lock, the record and the line. `device` returns behind the device's hand-back.
+/// held owner lock, the record and the line. `device` returns behind the device's hand-back. A refusal of the device part
+/// calls the second of the pair, which writes what the native code told ([`turned_away`]).
 ///
 /// It exits 0 behind the line `DAMAGE`. It exits 2 with no write to the device and no record for a state directory
 /// that the cell's rule refuses, a pattern that the cycle's fill did not send, a lifecycle or an owner lock that
@@ -1359,7 +1360,10 @@ pub(super) fn stepped<U: Units>(
     mut exercise: Exercise,
     (owner, word): (u32, Word),
     units: impl FnOnce(&Base) -> U,
-    device: impl FnOnce(&Stepping<'_>, OwnerLock) -> Result<Found, Unstruck>,
+    (device, drain): (
+        impl FnOnce(&Stepping<'_>, OwnerLock) -> Result<Found, Unstruck>,
+        impl FnOnce(),
+    ),
     out: &mut impl Write,
 ) -> i32 {
     let _said = Deferred::begin();
@@ -1434,7 +1438,7 @@ pub(super) fn stepped<U: Units>(
     };
     let found = match device(&stepping, lock) {
         Ok(found) => found,
-        Err(Unstruck::Refused(why)) => return turned_away(&why),
+        Err(Unstruck::Refused(why)) => return turned_away(&why, drain),
         Err(Unstruck::Failed(why)) => return failed(&why),
     };
     let shard = &stepping.stored.shard;
@@ -1460,12 +1464,11 @@ pub(super) fn stepped<U: Units>(
 }
 
 /// Ends the device part of a step with 2, as [`usage`] does, with `why` the first line of the error stream and the closing
-/// line its last. The acts of that part queued what they tell of the device, the environment's startup among it, and a
-/// held log keeps what the native code told: both follow the reason, the held log at once, since its hold outlives the
-/// step's own lines.
-fn turned_away(why: &str) -> i32 {
+/// line its last. The acts of that part queued what they tell of the device, the environment's startup among it, and
+/// `drain` writes what the native code told meanwhile: both stand between the two.
+fn turned_away(why: &str, drain: impl FnOnce()) -> i32 {
     written(&format_args!("cell: {why}"));
-    HeldLog::aside();
+    drain();
     let closed = commands::closed(why, USAGE);
     let rest = closed.strip_prefix(why).unwrap_or(&closed);
     told(format_args!("the step wrote nothing{rest}"));
@@ -1480,9 +1483,8 @@ pub(super) fn damage_command(var: Var<'_>) -> i32 {
     // SAFETY: The installing thread has exclusive access to SPDK's log callback and DPDK's log stream during callback installation.
     let held = unsafe { HeldLog::begin() };
     let units = |base: &Base| Systemd::new(base.limit_s);
-    let exit = stepped(exercise, (0, word), units, reached, &mut Printed);
-    drop(held);
-    exit
+    let device = (reached, move || drop(held));
+    stepped(exercise, (0, word), units, device, &mut Printed)
 }
 
 /// The word and the exercise of a command of root in the host's PID namespace. A word of an instant or of a takeover

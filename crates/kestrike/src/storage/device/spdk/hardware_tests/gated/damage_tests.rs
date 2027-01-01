@@ -18,7 +18,7 @@ use std::time::{Duration, Instant as Reading};
 
 use serde_json::{Value, json};
 
-use super::super::cell::binding::{Host, Manifest, OwnerLock};
+use super::super::cell::binding::{HeldLog, Host, Manifest, OwnerLock};
 use super::super::cell::channel::{Call, Replied, Reply};
 use super::super::cell::commands::{self, Seen, own_euid};
 use super::super::cell::exercise::{
@@ -343,10 +343,24 @@ impl<'a> Cell<'a> {
         live: Result<Vec<Live>, String>,
         device: impl FnOnce(&Stepping<'_>, &mut Sim<'a>) -> Result<Found, Unstruck>,
     ) -> (i32, String) {
+        self.stepped_over(word, live, (device, || ()))
+    }
+
+    /// [`stepped`](Self::stepped), with `drain` in the place of a held log.
+    fn stepped_over(
+        &mut self,
+        word: Word,
+        live: Result<Vec<Live>, String>,
+        (device, drain): (
+            impl FnOnce(&Stepping<'_>, &mut Sim<'a>) -> Result<Found, Unstruck>,
+            impl FnOnce(),
+        ),
+    ) -> (i32, String) {
         let (exercise, mut out) = (self.cycle.exercise.clone(), Vec::new());
         let (owner, rig) = ((own_euid(), word), &mut self.rig);
         let over = |stepping: &Stepping<'_>, _lock: OwnerLock| device(stepping, rig);
-        let exit = damage::stepped(exercise, owner, |_| Listed(live), over, &mut out);
+        let acts = (over, drain);
+        let exit = damage::stepped(exercise, owner, |_| Listed(live), acts, &mut out);
         (exit, String::from_utf8(out).unwrap())
     }
 
@@ -2869,9 +2883,10 @@ fn a_bare_status_with_a_part_of_its_evidence_missing_gives_no_verdict_and_names_
 }
 
 /// A step that finds no target on the device ends with the reason first and the closing line last, also where the acts
-/// that reached the device queued lines of their own ahead of it.
+/// that reached the device queued lines of their own ahead of it and where a held log kept a line of the native code.
 ///
-/// Rejects a step whose first line tells of the environment's startup.
+/// Rejects a step whose first line tells of the environment's startup, and one that writes the held log out behind its
+/// closing line.
 #[test]
 fn a_device_with_no_target_gives_its_reason_ahead_of_what_the_driver_told() {
     let id = "storage::device::spdk::hardware_tests::gated::damage_tests::a_device_with_no_target_gives_its_reason_ahead_of_what_the_driver_told";
@@ -2880,10 +2895,19 @@ fn a_device_with_no_target_gives_its_reason_ahead_of_what_the_driver_told() {
         let mut cell = Cell::filled(&arena, Left::Suffix);
         let device = |stepping: &Stepping<'_>, rig: &mut Sim<'_>| {
             super::super::cell::device::noted("startup", &"a report");
+            let mut id = spdk_sys::spdk_nvme_transport_id::default();
+            // SAFETY: `id` is a writable transport ID, and the text is NUL-terminated and outlives the call.
+            let parsed =
+                unsafe { spdk_sys::spdk_nvme_transport_id_parse(&raw mut id, c"traddr".as_ptr()) };
+            assert_ne!(parsed, 0, "premise: the parse logs its refusal");
             over_the_rig(stepping, rig)
         };
-        let (ended, told) =
-            heard(|| cell.freed(|cell| cell.stepped(Word::CheckpointUnit, Ok(Vec::new()), device)));
+        // SAFETY: this thread is the child's one caller of SPDK.
+        let held = unsafe { HeldLog::begin() }.expect("a hold");
+        let (ended, told) = heard(|| {
+            let acts = (device, move || drop(held));
+            cell.freed(|cell| cell.stepped_over(Word::CheckpointUnit, Ok(Vec::new()), acts))
+        });
         assert_eq!(ended, Some((2, String::new())), "{told}");
         let reason = "the slot holds 0 data units";
         let lines: Vec<&str> = told.lines().collect();
@@ -2894,6 +2918,7 @@ fn a_device_with_no_target_gives_its_reason_ahead_of_what_the_driver_told() {
         let closing = format!("cell: refused with 2: {reason}");
         assert!(last.starts_with(&closing), "{last}");
         assert!(lines.contains(&"measure: startup: \"a report\""), "{told}");
+        assert!(told.contains("Failed to parse transport ID"), "{told}");
     });
 }
 
