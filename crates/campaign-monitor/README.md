@@ -49,7 +49,7 @@ it waits, or why the fetch failed.
 | `--timeout SECONDS` | kill a snapshot command after this long (default 300) |
 | `--history PATH` / `--no-history` | where samples go, one file for each state directory; default `~/.local/state/campaign-monitor/HASH.jsonl` for `--state` |
 | `--color never\|16\|256\|truecolor` | override color detection |
-| `--ascii` | ASCII glyphs for consoles without Unicode |
+| `--ascii` | ASCII glyphs for consoles without Unicode; the commands on Findings and in a signal's detail keep their paths as they are |
 
 The warning that the state filesystem fills within a day needs a sample
 with free bytes that is at least an hour older than the snapshot. The

@@ -161,8 +161,8 @@ pub(super) fn group_detail(
             );
         }
         Some(id) => {
-            let quoted = shell_quote(id);
-            let state = shell_quote(state);
+            let quoted = t.glyphs.literal(&shell_quote(id));
+            let state = t.glyphs.literal(&shell_quote(state));
             let shown_id = if width >= 160 {
                 quoted.clone()
             } else {

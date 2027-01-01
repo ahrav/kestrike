@@ -5,6 +5,7 @@
 
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier, Style};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::outcome::{Domain, Outcome};
 use crate::signals::Severity;
@@ -56,7 +57,8 @@ impl ColorDepth {
 /// The symbols the views draw. Views draw Unicode; [`Glyphs::Ascii`] maps
 /// every non-ASCII symbol they use to an ASCII one after the frame is
 /// drawn, so a console without those glyphs shows the same layout. Box
-/// borders stay as drawn.
+/// borders stay as drawn, and so does the text that [`Glyphs::literal`]
+/// marked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Glyphs {
     Unicode,
@@ -90,6 +92,29 @@ const ASCII: [(&str, &str); 21] = [
 ];
 
 impl Glyphs {
+    /// The zero-width character, a text variation selector, that marks a
+    /// drawn symbol as literal text until [`Glyphs::apply`] takes it off.
+    const LITERAL: char = '\u{fe0e}';
+
+    /// `text` marked so that [`Glyphs::apply`] leaves it as written. A
+    /// command needs it: with a stand-in in its state path it would name
+    /// another directory.
+    pub fn literal(self, text: &str) -> String {
+        let mut marked = String::with_capacity(text.len());
+        for symbol in text.graphemes(true) {
+            marked.push_str(symbol);
+            if self == Self::Ascii && Self::redrawn(symbol) {
+                marked.push(Self::LITERAL);
+            }
+        }
+        marked
+    }
+
+    /// Whether `symbol`, less its variation selectors, has a stand-in.
+    fn redrawn(symbol: &str) -> bool {
+        Self::ascii(symbol.trim_end_matches(Self::LITERAL)).is_some()
+    }
+
     /// The ASCII stand-in for `symbol`, or `None` for a symbol drawn as is.
     pub fn ascii(symbol: &str) -> Option<&'static str> {
         ASCII
@@ -106,6 +131,11 @@ impl Glyphs {
         for cell in &mut buffer.content {
             if let Some(ascii) = Self::ascii(cell.symbol()) {
                 cell.set_symbol(ascii);
+            } else if let Some(text) = cell.symbol().strip_suffix(Self::LITERAL)
+                && Self::redrawn(text)
+            {
+                let text = text.to_owned();
+                cell.set_symbol(&text);
             }
         }
     }

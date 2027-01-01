@@ -93,7 +93,7 @@ pub(super) fn signals(
                 ))
                 .style(t.muted),
                 Line::from(""),
-                Line::from(signal.detail.clone()),
+                Line::from(t.glyphs.literal(&signal.detail)),
             ];
             if !signal.subjects.is_empty() {
                 lines.push(Line::from(""));

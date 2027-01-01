@@ -1456,6 +1456,55 @@ fn ascii_glyphs_leave_only_ascii_and_borders_on_screen() {
     }
 }
 
+/// `--ascii` draws a middle dot of the monitor as `-`. Rejects a command
+/// whose state directory is redrawn with it, which names another directory
+/// than the command that `y` copies, and a separator that stays as it is.
+#[test]
+fn ascii_replay_text_names_the_same_state_as_the_copy_key() {
+    let theme = Theme::resolve(ColorDepth::Ansi16, Glyphs::Ascii);
+    for state in [
+        "trial runs-west",
+        "trial runs·west",
+        "trial runs·\u{fe0e}west",
+        "trial runs☎\u{fe0e}west",
+    ] {
+        let mut extra = findings();
+        extra["state"] = json!(state);
+        let mut app = app(vec![job(0, "get", "violation")], extra);
+        let drawn = |app: &App, text: &str| {
+            let terminal = styled(app, 200, 55, &theme);
+            let buffer = terminal.backend().buffer();
+            let mut lines = (0..55).map(|y| {
+                let cells = (0..200).map(|x| buffer[(x, y)].symbol());
+                cells.collect::<String>()
+            });
+            lines.find(|line| line.contains(text)).unwrap()
+        };
+        app.tab = Tab::Findings;
+        let replay = drawn(&app, "campaign triage --state ");
+        let dispose = drawn(&app, "campaign dispose --state ");
+        let crate::state::Effect::Yank(copied) = key(&mut app, KeyCode::Char('y').into()) else {
+            panic!("y copies the replay command");
+        };
+        let named = format!("--state '{state}' ");
+        assert!(copied.contains(&named), "{copied}");
+        assert!(
+            replay.contains(&copied),
+            "shown: {replay}\ncopied: {copied}"
+        );
+        assert!(dispose.contains(&named), "{dispose}");
+        app.tab = Tab::Signals;
+        let groups = app.signals().iter();
+        app.selections[Tab::Signals.index()] = groups
+            .map(|signal| signal.detector)
+            .position(|detector| detector == "failure-group")
+            .unwrap();
+        let detail = drawn(&app, "Replay with `campaign triage");
+        assert!(detail.contains(&named), "{detail}");
+        drawn(&app, "critical - service - detector failure-group");
+    }
+}
+
 /// The layout is a pure function of the frame size and the state: below
 /// the minimum the compact view takes the frame, the header and footer
 /// keep their rows at every size, and the Overview drops its outcome band
