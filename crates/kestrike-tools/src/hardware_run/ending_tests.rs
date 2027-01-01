@@ -9,7 +9,7 @@ use std::thread;
 use super::super::case::tests::{Bench, Ran, locked, log, opened_twice, profile, run, waits};
 use super::super::kill::tests::{Cue, Group, fifo, until, writer};
 use super::super::lane::tests::BOOT;
-use super::super::role::{Execution, UNCREDITED};
+use super::super::role::{Ending, Execution, UNCREDITED};
 use super::super::supervise::NOTICE_END;
 use crate::hardware_host::held_custody;
 use crate::json::{Integer, Value};
@@ -468,7 +468,8 @@ fn a_device_marker_that_cannot_be_written_fails_the_role_and_says_to_take_the_ho
 /// The lane reads the bench's built process table, where a record that is no UTF-8 stands once
 /// the case is ready. The stop proof behind the grace fails on that record, so the close returns
 /// an error and the ending step's hold another, and the role halts. The device marker stands
-/// beside the group's, with its row.
+/// beside the group's, with its row, and the lane holds a row for the group as well, whose stop
+/// the hold did not prove.
 ///
 /// The case rejects a row that the close adds only behind a containment that returned.
 #[test]
@@ -484,7 +485,14 @@ fn a_close_that_fails_behind_the_grace_leaves_the_host_held_for_the_unproven_dev
     let group = leader(&bench);
     let _ended = Group(group);
     assert_eq!(ran.halt, Some(2), "{:?}", ran.failure);
-    assert_eq!(ran.held, [(0, Text::from(device_custody()))]);
+    let unproven = format!("{}; {UNPROVEN}", unproven_stop(&bench, group));
+    assert_eq!(
+        ran.held,
+        [
+            (0, Text::from(device_custody())),
+            (group, Text::from(unproven))
+        ]
+    );
     assert_eq!(
         ran.markers,
         [format!("{group}.json"), format!("device-e1-{group}.json")]
@@ -767,7 +775,8 @@ fn a_ready_case_that_ends_inside_its_grace_with_no_clean_close_leaves_the_host_h
 /// a record that is no UTF-8 stands once the case is ready, so the census behind the exit is an
 /// error. The close writes the device marker for an end with no clean close ahead of that
 /// error's return and holds its row. The ending step's hold fails on the same record, so the
-/// role halts with the device marker beside the group's.
+/// role halts with the device marker beside the group's, and the lane holds a row for the group
+/// whose stop the hold did not prove.
 ///
 /// The case rejects a close that returns the census's error ahead of the marker: the role then
 /// halts with the group's marker alone, which the next reading of the custody directory drops
@@ -798,9 +807,121 @@ fn a_census_that_fails_behind_an_exit_0_inside_the_grace_leaves_the_host_held() 
     assert_eq!(ran.halt, Some(2), "{:?}", ran.failure);
     assert_eq!(ran.get("grace"), text("exited within grace"));
     assert_eq!(ran.get("containment"), Value::Null);
-    assert_eq!(ran.held, [(0, Text::from(unproven_custody(UNCLEAN)))]);
+    assert_eq!(
+        ran.held,
+        [
+            (0, Text::from(unproven_custody(UNCLEAN))),
+            (group, Text::from(unproven_stop(&bench, group)))
+        ]
+    );
     assert_eq!(
         ran.markers,
         [format!("{group}.json"), format!("device-e1-{group}.json")]
     );
+}
+
+/// The row the lane holds for `group` where the ending step's hold fails on the record of
+/// process 1 in the bench's built process table, which is no UTF-8.
+fn unproven_stop(bench: &Bench, group: u32) -> String {
+    format!(
+        "unknown: the stop of process group {group} is not proven: {}/proc/1/stat is no UTF-8; \
+         the group is left for an operator",
+        bench.root()
+    )
+}
+
+/// What the end of a role left whose stop proof was refused at its close and at its ending
+/// step: the exit of its `finish`, the lines `finish` wrote to standard output, the case's
+/// process group and the rows the lane held.
+pub(crate) struct Refused {
+    pub(crate) code: u8,
+    pub(crate) said: String,
+    pub(crate) group: u32,
+    pub(crate) held: Vec<(u32, Text)>,
+}
+
+/// The sentence of a walk of the stop proof that meets a directory at a record's name.
+const UNREAD: &str = "the process table cannot be listed: Is a directory (os error 21)";
+
+/// `refused_proof` runs a role to its end whose stop proof is refused. The lane reads the
+/// bench's built process table, where a directory stands at the name of the record of process
+/// 1, which is no member of the case's group; once the leader has written its pid, the
+/// leader's entry of the kernel's table stands in the built one as well, so the leader's
+/// record reads. The case declares no close on SIGTERM and the lane stops it at its deadline.
+/// The walk of the close's stop proof fails on the record it cannot read: the close returns
+/// that error, records neither `stopped` nor `containment`, and the controller, which would
+/// write the file `asked`, is not started. The ending step's hold fails on the same record,
+/// the step returns its error, and the group's marker stands.
+///
+/// `refused_proof` then ends the role through `finish` with the halt the case gave.
+pub(crate) fn refused_proof(label: &str) -> Refused {
+    let mut bench = Bench::new(label, profile("{}", r#"{"deadline":1}"#));
+    let asked = bench.at("asked");
+    let contains = format!(
+        r#"/bin/sh -c 'echo asked > "$0"; printf "contained the::case"' '{}'"#,
+        asked.display()
+    );
+    bench.args.controller = Some(Text::from(contains));
+    bench.set("out", "");
+    let then = format!("echo $$ > '{}/leader'\n{}", bench.root(), waits(&bench));
+    bench.set("then", &then);
+    fs::create_dir_all(bench.place.proc.join("1/stat")).expect("the directory is made");
+    let host = bench.host();
+    let mut execution = bench.execution(&host, &[], &bench.place.proc);
+    let (written, table) = (bench.at("leader"), &bench.place.proc);
+    let ran = thread::scope(|scope| {
+        scope.spawn(move || {
+            until("the leader writes its pid", || {
+                fs::read_to_string(&written).is_ok_and(|pid| pid.ends_with('\n'))
+            });
+            let pid = fs::read_to_string(&written).expect("the leader wrote its pid");
+            let pid = pid.trim();
+            std::os::unix::fs::symlink(format!("/proc/{pid}"), table.join(pid))
+                .expect("the leader's entry is linked");
+        });
+        run(&mut execution, &bench)
+    });
+    let group = leader(&bench);
+    let _ended = Group(group);
+    assert_eq!(ran.halt, Some(2), "{:?}", ran.failure);
+    assert_eq!(ran.failure.as_deref(), Some(UNREAD));
+    assert_eq!(ran.get("stop"), text("deadline"));
+    assert_eq!(ran.get("stopped"), Value::Null);
+    assert_eq!(ran.get("containment"), Value::Null);
+    assert!(!asked.exists(), "no controller is asked");
+    assert_eq!(ran.markers, [format!("{group}.json")]);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = execution.finish(Err(Ending::Halt(2)), &mut out, &mut err);
+    Refused {
+        code: code.expect("the role's lines are written"),
+        said: String::from_utf8(out).expect("the role's lines are UTF-8"),
+        group,
+        held: ran.held,
+    }
+}
+
+/// A role whose stop proof is refused at the close and again at the ending step's hold has
+/// not shown its group stopped, so what the group holds is not known. The lane holds a row
+/// for the group that names the hold's error, and the role ends with exit 4, the status of a
+/// held host. The role's first failure is the close's error, and `finish` prints it in the
+/// verdict line ahead of the custody line.
+///
+/// The case rejects an ending step that returns the hold's error with no row: the role then
+/// exits 2 with the group's marker standing, and a sweep takes that exit for a host on which
+/// it may start its next role.
+#[test]
+fn a_stop_proof_refused_at_the_close_and_at_the_hold_ends_the_role_held_with_its_error_printed() {
+    let ended = refused_proof("ending-proof-refused");
+    let custody = format!(
+        "unknown: the stop of process group {} is not proven: {UNREAD}; the group is left for \
+         an operator",
+        ended.group
+    );
+    assert_eq!(ended.code, 4);
+    assert_eq!(ended.held, [(ended.group, Text::from(custody.as_str()))]);
+    let lines = format!(
+        "host-pair/owner: not credited: {UNREAD}\ncustody {custody}; contain it before \
+         releasing its memory\n"
+    );
+    assert_eq!(ended.said, lines);
 }

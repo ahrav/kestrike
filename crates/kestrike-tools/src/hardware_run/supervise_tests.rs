@@ -3161,7 +3161,15 @@ fn a_census_that_fails_outranks_the_hold_that_fails_behind_it() {
         Some(Held::Ended(3)),
         "the leader stays unreaped"
     );
-    assert!(lane.held().is_empty());
+    let unproven = format!(
+        "unknown: the stop of process group {pid} is not proven: the process table cannot be \
+         listed: Is a directory (os error 21); the group is left for an operator"
+    );
+    assert_eq!(
+        lane.held(),
+        [(pid, Text::from(unproven))],
+        "the hold that proved no stop leaves the group's custody unknown"
+    );
 }
 
 #[test]

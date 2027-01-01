@@ -403,7 +403,9 @@ impl<'a, C: Clocks> Lane<'a, C> {
 
     /// Each group whose hold found it alive, by its ID, with the custody text the hold set in the
     /// case's entry. The text can name a stop that the hold could not prove or a marker it could not
-    /// write; the custody directory shows whether the marker exists. A row under group 0 names no
+    /// write; the custody directory shows whether the marker exists. A group whose hold by the
+    /// ending step returned an error has a row as well, with the lane's sentence that its stop is
+    /// not proven and that error, which no entry holds. A row under group 0 names no
     /// group: it carries the custody text of a marker with a null `pgid`, a silent controller's
     /// or an unproven device stop's, which holds the host whatever process lives on it.
     pub fn held(&self) -> &[(u32, Text)] {

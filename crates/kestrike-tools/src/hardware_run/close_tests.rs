@@ -23,10 +23,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::hardware_host::{CustodyError, StopError, group_alive, group_running};
+use crate::hardware_host::{CustodyError, StopError, group_alive, group_running, held_custody};
 use crate::hardware_run::ask;
 use crate::hardware_run::lane::tests::{BOOT, Place, entry, role};
 use crate::hardware_run::recorded::{Family, SCRIPTS, admitted};
+use crate::hardware_run::supervise::NOTICE_END;
 use crate::hardware_run::{Ended, Start};
 use crate::host_stop::Interrupted;
 use crate::json;
@@ -267,7 +268,7 @@ fn child_role() {
     let handler = match name.as_str() {
         "clean" | "survivor" | "withheld" => clean as extern "C" fn(i32) as libc::sighandler_t,
         "failed" => failed as extern "C" fn(i32) as libc::sighandler_t,
-        "slow" | "slow-mapped" | "slow-unnamed" | "slow-malformed" | "slow-null"
+        "slow" | "slow-mapped" | "slow-unnamed" | "slow-malformed" | "slow-null" | "noticed"
         | "brief-member" | "deadline-clean" | "deadline-failed" | "deadline-gone" => libc::SIG_IGN,
         _ => libc::SIG_DFL,
     };
@@ -290,6 +291,9 @@ fn child_role() {
         unsafe { libc::signal(libc::SIGTERM, handler) },
         libc::SIG_ERR
     );
+    if name == "noticed" {
+        println!("kestrike: the case's device may still reach memory; {NOTICE_END}");
+    }
     if name != "unready" {
         println!("READY");
     }
@@ -1692,4 +1696,281 @@ fn a_ready_case_that_ends_abnormally_at_the_last_reading_of_its_grace_leaves_the
     assert_eq!(device_marker(&place, pid), Some(record));
     assert_eq!(lane.held(), row);
     drop(cleanup);
+}
+
+/// The sentence of the device marker of a case whose kill the watch withheld for a custody
+/// notice, for an entry that names no mappings file.
+const WITHHELD: &str = "the stop of the case's device functions is unproven: the case's kill was withheld at its kill point: the case's output holds a custody notice; no mappings file names its port";
+
+/// The line by which the next reading of the custody directory reports the device marker of
+/// the case `pid` with the custody text `custody`.
+fn device_line(place: &Place, pid: u32, custody: &str) -> String {
+    format!(
+        "an unknown group of host-pair/owner (episode e1): {custody}; remove \
+         {}/device-e1-{pid}.json once the case's device functions are shown stopped or the host \
+         is contained",
+        place.custody.display()
+    )
+}
+
+/// The role's kill point stands at its readiness, and the case writes a custody notice ahead
+/// of its readiness line, so the watch withholds the kill and the close marks the host at its
+/// start. The boot path of the lane's marks names a file that holds no boot identity then, so
+/// that first write fails ahead of SIGTERM. The leader ignores SIGTERM and outlives its grace,
+/// and no controller is asked.
+///
+/// In the row `mended` the file holds the boot identity from the first clock reading behind
+/// the grace's first pause. The close writes the marker at the reading that finds the grace
+/// spent, with the cause of the withheld kill, and holds one row of it that gives no
+/// instruction; the entry's `device_stop` names the outlived grace. Once the group has gone,
+/// the next reading of the custody directory still holds the host by the marker. In the other
+/// row the file never holds an identity: the second write fails as the first did, and the lane
+/// holds one row, which says to take the host offline.
+///
+/// The case rejects a close that takes a write it attempted for one it made: it skips the
+/// write at the grace's end, no marker stands, and the host is free once the group has gone.
+/// The second row rejects a close that holds a row for each attempt.
+#[test]
+fn a_device_marker_whose_first_write_failed_is_written_at_the_grace_s_end_with_its_first_cause() {
+    let name = "a_device_marker_whose_first_write_failed_is_written_at_the_grace_s_end_with_its_first_cause";
+    if !isolated(name) {
+        return;
+    }
+    for mended in [true, false] {
+        let place = Place::new("close-marker-again");
+        let token = Token::new(KEY);
+        mode(&token, "noticed");
+        let mut entry = entry();
+        let mut manifest = entry.clone();
+        manifest.insert("deadline", Value::Float(120.0));
+        manifest.insert("closes_on_sigterm", Value::Bool(true));
+        manifest.insert("grace", Value::Float(0.125));
+        manifest.insert("restoration", Value::Null);
+        let case = Case::new(&manifest).unwrap();
+        let replying = Token::new(KEY);
+        let interrupt = Interrupt::new();
+        let clocks = Clock {
+            now: 1_000_000_000,
+            pauses: Vec::new(),
+            after_pause: None,
+            before_read: None,
+            token: &token,
+            interrupt: &interrupt,
+            stop: false,
+            synthetic: false,
+            replying: &replying,
+            after_request: std::cell::Cell::new(None),
+            fail_first_read: std::cell::Cell::new(false),
+        };
+        let kills = role("owner", r#"{"ready":"READY","kill":0}"#);
+        let host = place.host(OsStr::new(""));
+        let mut lane =
+            Lane::new_over(&host, Path::new("/proc"), kills, &interrupt, clocks).unwrap();
+        let start = Start {
+            argv: &args(),
+            environ: &vec![(KEY.into(), token.place().into())],
+            cwd: None,
+            stdout: place.stdout(),
+            stderr: place.stderr(),
+        };
+        let mut handle = lane.supervise(&case, &mut entry, &start).unwrap();
+        let pid = handle.pid();
+        let cleanup = Cleanup::new(pid);
+        let withheld = "kill withheld: the case's output holds a custody notice";
+        assert!(
+            matches!(handle.ended(), Ok(Ended::Stopped(stop)) if *stop == withheld),
+            "{:?}",
+            handle.ended()
+        );
+        let boot = place.scratch.0.join("no-identity");
+        fs::write(&boot, "no identity\n").unwrap();
+        lane.marks.boot.clone_from(&boot);
+        lane.clocks.now = CLOSE_NS;
+        if mended {
+            let identity = boot.clone();
+            lane.clocks.before_read = Some(Box::new(move |now| {
+                if now > CLOSE_NS {
+                    fs::write(&identity, format!("{BOOT}\n")).unwrap();
+                }
+            }));
+        }
+        lane.close(&case, &mut entry, &handle, None, 5.0).unwrap();
+        let stated = |text: &str| Some(Value::String(Text::from(text)));
+        assert_eq!(entry.get("grace").cloned(), stated("alive after grace"));
+        let custody = device_custody(WITHHELD);
+        if mended {
+            let record = format!(
+                "{{\"boot\": \"{BOOT}\", \"case\": \"the::case\", \"custody\": \"{custody}\", \
+                 \"episode\": \"e1\", \"pgid\": null, \"profile\": \"host-pair\", \"release\": \
+                 \"the case's device functions are shown stopped or the host is contained\", \
+                 \"role\": \"owner\"}}\n"
+            );
+            assert_eq!(device_marker(&place, pid), Some(record));
+            assert_eq!(lane.held(), [(0, Text::from(custody.as_str()))]);
+        } else {
+            assert_eq!(device_marker(&place, pid), None);
+            let [(0, row)] = lane.held() else {
+                panic!("the lane holds one row of the marker: {:?}", lane.held());
+            };
+            let row = row.to_string();
+            assert!(row.starts_with(&format!(
+                "{custody}; its marker could not be written under "
+            )));
+            assert!(row.ends_with(", so take this host offline"), "{row}");
+        }
+        let unproven = format!("{UNPROVEN}no mappings file names its port");
+        assert_eq!(entry.get("device_stop").cloned(), stated(&unproven));
+        lane.end(&mut handle, &mut entry).unwrap();
+        drop(cleanup);
+        if mended {
+            let held = held_custody(&place.custody, Path::new("/proc"), &boot).unwrap();
+            let held: Vec<String> = held.iter().map(ToString::to_string).collect();
+            assert_eq!(held, [device_line(&place, pid, &custody)]);
+        }
+    }
+}
+
+/// The sentence of the device marker that the ending step lays where it contradicts a close
+/// that read clean, for an entry that names no mappings file.
+const CONTRADICTED: &str = "the stop of the case's device functions is unproven: the ready case exited 0 inside its grace behind SIGTERM with an empty group, and the ending step did not show its group gone; no mappings file names its port";
+
+/// A ready case exits 0 on SIGTERM inside its grace, and the close's census of the lane's
+/// built process table lists no member of its group, so the close reads clean: it asks no
+/// containment, writes no device marker and holds no row. The ending step then does not
+/// confirm it. In the row `held` a stopped member's record stands in the table by then, as a
+/// member handed on by a fork that both passes of the close's census missed, and the ending
+/// step holds the group. In the row `found` the leader left a member that the table never
+/// lists: the ending step reaps the leader, and its probe of the kernel finds the member and
+/// fails the step. In the row `clock` the group is gone and the ending step's one reading of
+/// the clock fails, so the step reaps the leader and returns the clock's error. On each road
+/// the ending step lays the device marker with its own cause and holds its row under group 0
+/// ahead of its return. Once the group has gone, the next reading of the custody directory
+/// drops the group's marker and still holds the host by the device marker.
+///
+/// The case rejects an ending step that lets the close's clean result stand: the group's
+/// marker is then the only one, and it goes with the group with nothing asked of the device.
+/// The row `found` rejects a marker that follows the hold alone, and the row `clock` one that
+/// follows a member the step saw.
+#[test]
+fn an_ending_step_that_does_not_confirm_a_clean_close_leaves_the_host_held_behind_the_group_s_end()
+{
+    let name = "an_ending_step_that_does_not_confirm_a_clean_close_leaves_the_host_held_behind_the_group_s_end";
+    if !isolated(name) {
+        return;
+    }
+    let mut left = Vec::new();
+    let mut asked = Vec::new();
+    for road in ["held", "found", "clock"] {
+        let place = Place::new("close-contradicted");
+        let token = Token::new(KEY);
+        mode(&token, if road == "found" { "survivor" } else { "clean" });
+        let mut entry = entry();
+        let mut manifest = entry.clone();
+        manifest.insert("deadline", Value::Float(120.0));
+        manifest.insert("closes_on_sigterm", Value::Bool(true));
+        manifest.insert("grace", Value::Float(5.0));
+        manifest.insert("restoration", Value::Null);
+        let case = Case::new(&manifest).unwrap();
+        let replying = Token::new(KEY);
+        let interrupt = Interrupt::new();
+        let clocks = Clock {
+            now: 1_000_000_000,
+            pauses: Vec::new(),
+            after_pause: None,
+            before_read: None,
+            token: &token,
+            interrupt: &interrupt,
+            stop: true,
+            synthetic: false,
+            replying: &replying,
+            after_request: std::cell::Cell::new(None),
+            fail_first_read: std::cell::Cell::new(false),
+        };
+        let ready = role("owner", r#"{"ready":"READY"}"#);
+        let table = place.proc.as_path();
+        let host = place.host(OsStr::new(""));
+        let mut lane = Lane::new_over(&host, table, ready, &interrupt, clocks).unwrap();
+        let start = Start {
+            argv: &args(),
+            environ: &vec![(KEY.into(), token.place().into())],
+            cwd: None,
+            stdout: place.stdout(),
+            stderr: place.stderr(),
+        };
+        let mut handle = lane.supervise(&case, &mut entry, &start).unwrap();
+        let pid = handle.pid();
+        let cleanup = Cleanup::new(pid);
+        assert!(matches!(handle.ended(), Ok(Ended::Stopped(_))), "{road}");
+        // The leader's exit is awaited inside the first pause of its grace.
+        lane.clocks.after_pause = Some(Box::new(move |_| {
+            until(|| matches!(held(pid), Ok(Held::Ended(_))));
+        }));
+        lane.close(&case, &mut entry, &handle, None, 5.0).unwrap();
+        lane.clocks.after_pause = None;
+        let stated = |text: &str| Some(Value::String(Text::from(text)));
+        assert_eq!(entry.get("grace").cloned(), stated("exited within grace"));
+        assert_eq!(entry.get("containment"), None, "{road}");
+        assert_eq!(
+            device_marker(&place, pid),
+            None,
+            "{road}: the close read clean"
+        );
+        assert!(lane.held().is_empty(), "{road}: {:?}", lane.held());
+        let member = match road {
+            "held" => {
+                let member = pid + 1;
+                fs::create_dir(table.join(member.to_string())).unwrap();
+                // The start time, the twentieth field behind the command, is above 0, as the
+                // next reading of the group's marker asks of each member it records.
+                let record = format!("{member} (case) T 1 {pid} {}4321 0", "0 ".repeat(16));
+                fs::write(table.join(member.to_string()).join("stat"), record).unwrap();
+                member
+            }
+            "found" => pid_at(token.place(), "member"),
+            _ => {
+                lane.clocks.fail_first_read.set(true);
+                0
+            }
+        };
+        let ended = lane.end(&mut handle, &mut entry);
+        let custody = device_custody(CONTRADICTED);
+        let mut rows = vec![(0, Text::from(custody.as_str()))];
+        if road == "held" {
+            ended.unwrap();
+            let stopped =
+                format!("held: process group {pid} stopped until an operator contains it");
+            rows.insert(0, (pid, Text::from(stopped)));
+            fs::remove_dir_all(table.join(member.to_string())).unwrap();
+        } else if road == "found" {
+            let Err(Error::Process(found)) = &ended else {
+                panic!("the probe behind the reap finds the member: {ended:?}");
+            };
+            let stands =
+                format!("a process stands in the case's group {pid} behind its leader's reap");
+            assert_eq!(found.to_string(), stands);
+            let member = i32::try_from(member).unwrap();
+            // SAFETY: `kill` takes two integers; `member` is the pid of the process the leader
+            // started, which this process reaps as its subreaper.
+            assert_eq!(unsafe { libc::kill(member, libc::SIGKILL) }, 0);
+            reap(member);
+        } else {
+            assert!(matches!(&ended, Err(Error::Clock(_))), "{ended:?}");
+            assert!(
+                crate::process::tests::released(&cleanup.record),
+                "the leader is reaped"
+            );
+        }
+        drop(cleanup);
+        let lines = held_custody(&place.custody, table, &place.boot).unwrap();
+        let lines: Vec<String> = lines.iter().map(ToString::to_string).collect();
+        left.push((road, lines, lane.held().to_vec(), place.markers()));
+        let line = device_line(&place, pid, &custody);
+        asked.push((
+            road,
+            vec![line],
+            rows,
+            vec![format!("device-e1-{pid}.json")],
+        ));
+    }
+    assert_eq!(left, asked);
 }

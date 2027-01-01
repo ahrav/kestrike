@@ -646,6 +646,43 @@ fn a_role_that_exits_4_stops_its_group_and_every_later_role() {
     replay(&ROLE_HELD);
 }
 
+/// The recorded sweep of a role that exits 4, with the exit of a role of the lane in the place
+/// of the stand-in's: a role whose stop proof was refused at its close and at its ending step,
+/// as `refused_proof` of the ending step's cases runs it. The sweep ends with the recorded
+/// exit, and each role of the profile behind the held one has its recorded `unrun` line.
+///
+/// The case rejects a role that ends such a case with exit 2: the sweep then starts the first
+/// role of the next profile on the host.
+#[test]
+fn a_role_whose_stop_proof_is_refused_keeps_every_later_role_of_the_sweep_unrun() {
+    let ended = super::super::ending::tests::refused_proof("sweep-proof-refused");
+    let mut row = rows(&ROLE_HELD).remove(0);
+    let Value::Object(members) = &mut row else {
+        panic!("a recorded row is an object");
+    };
+    let Some(Value::Object(roles)) = members.get_mut("roles") else {
+        panic!("the row holds its roles' plans");
+    };
+    let Some(Value::Object(plan)) = roles.get_mut("ena-pair/owner") else {
+        panic!("the row holds the held role's plan");
+    };
+    let exit = crate::json::Integer::from(u64::from(ended.code));
+    plan.insert("exit", Value::Integer(exit));
+    let place = Place::new();
+    place.lay(&row);
+    let (code, text) = place.swept(&row, &place.run(), place.heard(None));
+    let later = |text: &str| -> Vec<String> {
+        let behind = |line: &&str| line.starts_with("- host-pair-two-owners-sigkill/");
+        text.lines().filter(behind).map(str::to_owned).collect()
+    };
+    let (recorded_code, recorded) = pair(field(&row, "result"));
+    assert_eq!(recorded_code, 4);
+    assert_eq!(
+        (ended.code, i32::from(code.unwrap()), later(&text)),
+        (4, recorded_code, later(&recorded))
+    );
+}
+
 /// The second sweep takes the reservation the first one closed. The case runs in a test process
 /// of its own to isolate the reservation descriptor from a parallel test's child between its
 /// fork and its exec.
