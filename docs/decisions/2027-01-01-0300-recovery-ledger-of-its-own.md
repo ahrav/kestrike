@@ -21,17 +21,17 @@ before the 33 rows came, with one path more, 25 in all:
 change of it opens each credited row of the older ledger.
 
 At its first landing, with 33 rows, the new contract froze 195 paths, and with
-the rows that followed, 65 in all, it freezes 336. Fifteen of the 195 belonged
+the rows that followed, 66 in all, it freezes 341. Fifteen of the 195 belonged
 to no one row: the row judge with its launcher and its lane, the tool
 `reproduce-test` by which it runs a row's test again under the mutant, the
 readers of that test's outcome and of its text, the files of the toolchain with
 the manifest that names the test targets, and the contract's own policy and
-project file. They are 30 today: sixteen came, which are named below, and one of
-the fifteen, a file of the test selector, went into its directory. The other
-180, which are 306 today, come from the rows: the file of each row's statement
+project file. They are 31 today: seventeen came, which are named below, and one
+of the fifteen, a file of the test selector, went into its directory. The other
+180, which are 310 today, come from the rows: the file of each row's statement
 and of its mutant, which the ledger names, and the files that were found under
-the row's tests, which
-`verification/recovery-and-handoff/row-inputs.json` names:
+the row's tests, which `verification/recovery-and-handoff/row-inputs.json`
+names:
 
 - `tests`: the files of the tests and controls that the row's `judge` selects;
 - `helpers`: the files of test modules found under those tests: what gives them
@@ -42,32 +42,33 @@ the row's tests, which
   statement nor its mutant names;
 - `texts`: the traces, models, contracts and sources that a test reads as text.
 
-Sixteen entries that belong to no one row came later. Four are the roots of the
-targets that hold the rows' tests, `lib.rs`, `net_unit.rs`, `failover_unit.rs`
-and `storage_unit.rs` of `crates/kestrike/src/`: their macros choose the tests
-that a target keeps. Two route the attributed unit tests among these four
-targets, `mod.rs` of that directory and `crates/unit-test-attribute/src/lib.rs`.
-A change of one of the six can take a row's test away. The cases of the long-run
-worker are routed by `worker.rs` itself, which its rows name. A route outside
-the list, such as a `mod` line or a macro between one of these roots and a test,
-can take a test out of its target as well: then the lane's listing refuses the
-run, and not this list.
+Seventeen entries that belong to no one row came later. Four are the roots of
+the targets that hold the rows' tests, `lib.rs`, `net_unit.rs`,
+`failover_unit.rs` and `storage_unit.rs` of `crates/kestrike/src/`: their macros
+choose the tests that a target keeps. Two route the attributed unit tests among
+these four targets, `mod.rs` of that directory and
+`crates/unit-test-attribute/src/lib.rs`. A change of one of the six can take a
+row's test away. The cases of the long-run worker are routed by `worker.rs`
+itself, which its rows name. A route outside the list, such as a `mod` line or a
+macro between one of these roots and a test, can take a test out of its target
+as well: then the lane's listing refuses the run, and not this list.
 
-The other ten are of the judge, all under `crates/kestrike-tools/src/`. Two are
-directories. `selector/` judges a run of the lane `long-run`: it reads the run's
-text and the names of its cases, matches each witness and each member, and gives
-the verdict on a row's lines and on the run. `tools/lane_read/` reads from the
-inventory the target, the flag and the exact tests that the lane starts. They
-stand as directories because a list of their files fell short twice: each of two
-readings found more files by which the same output can get another verdict.
-`classes.rs`, `python.rs` and `text.rs` are what the selector reads a line by.
-`red_green/runner.rs` holds the ceiling that `reproduce-test` puts on the output
-of a rerun, and `red_green/evidence.rs` reads the two streams of a rerun in
-their order. `tools/lane_supervise/supervise.rs` tells a step's own exit from a
-time-out, and `process.rs` tells an exit from a signal.
-`tools/weaken_orderings/runner.rs` reads the settings of Cargo's configuration
-that would bound a Loom run. The reader of JSON is left out, as the inventory
-that it reads is.
+The other eleven are of the judge, all under `crates/kestrike-tools/src/`.
+`selector/` and `tools/lane_read/` are directories. The first judges a run of
+the lane `long-run`: it reads the run's text and the names of its cases, matches
+each witness and each member, and gives the verdict on a row's lines and on the
+run. The second reads from the inventory the target, the flag and the exact
+tests that the lane starts. They stand as directories because a list of their
+files fell short twice: each of two readings found more files by which the same
+output can get another verdict. `classes.rs`, `python.rs` and `text.rs` are what
+the selector reads a line by. `red_green/runner.rs` holds the ceiling that
+`reproduce-test` puts on the output of a rerun, and `red_green/evidence.rs`
+names its two streams in the order in which the judge searches them.
+`tools/lane_supervise/supervise.rs` tells a step's own exit from a time-out, and
+`process.rs` tells an exit from a signal. `tools/cargo_config/merged.rs` reads
+Cargo's merged configuration, and `tools/weaken_orderings/runner.rs` picks from
+it the settings that would bound a Loom run. The reader of JSON is left out, as
+the inventory that it reads is.
 
 A change that adds a row, or changes what a row's tests are built from, updates
 that table and computes the list again. The list changes only where the set
@@ -82,7 +83,7 @@ cd verification/recovery-and-handoff && jq -r -n --slurpfile l ledger.json --slu
 The list is this wide since width costs little. Of the last 470 landings on
 `main` ahead of the first landing, 135 touched one of the 53 paths that the
 statements, the mutants, the traces and the judge alone would give, and 200
-touched one of the 195. Of the same 470, 237 touched one of the 336.
+touched one of the 195. Of the same 470, 238 touched one of the 341.
 
 A row of either ledger states one of the six invariants of the entry of
 2026-12-15 in [Decisions](../DECISIONS.md) which opens "The agreed properties of
