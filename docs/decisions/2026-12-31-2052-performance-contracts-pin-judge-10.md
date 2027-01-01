@@ -23,11 +23,14 @@ version 10 for each:
   `the_check_builds_and_reads_its_inputs_in_a_copy_made_as_judge_10_makes_one`.
 - The retry budget. The entry of 2026-12-28 on the retry budget of 0 of
   `campaign-perf/` states what `attempts` does behind a task by the source of
-  the version-9 judge. The source of version 10 was not read for that.
+  the version-9 judge. Read in the source of version 10, the same holds: with
+  a retry budget of 0, an agent command that exits non-zero, leaves no result
+  file or runs out of time leaves its row stalled, and the row takes no new
+  task unless a person grants that task a lease by name in the run's record.
   `retries = 0` stands in both files, and the case
   `each_retry_budget_is_0_so_a_request_that_a_provider_s_stop_ended_is_not_sent_again`
   of the same file holds the value.
 
-This replaces the version that the entry of 2026-12-15 names for the copies.
-The entry of 2026-12-28 keeps its statement of version 9, and its limits hold
-as they stand.
+This replaces the version that those two entries name. What each states of
+the judge holds for version 10 as read above, and the limits of the entry of
+2026-12-28 hold as they stand.
