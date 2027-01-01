@@ -27,13 +27,14 @@
 //! up only `..` is exempt from the mode test: `..` resolves to the directory's parent, and moving the
 //! directory takes write access to that parent, which is judged. [`make_tree`] reads those statuses
 //! again before each directory it makes. A sticky directory passes, since only an entry's owner, the
-//! directory's owner and root can rename the entry there, so `/tmp` passes. Any user can make an entry in
-//! a sticky directory that its group or every user can write, and a mount over that entry shows the walk
-//! the mount's root in its place. So [`scratch`] refuses a directory that the path looks up in such a
-//! directory where the two read different mount ids or either reads none. Any user can make a link in
-//! such a directory and replace it later, so [`scratch`] also refuses a parent whose path passes through
-//! a link that a user other than the real user and root owns in a directory its group or every user can
-//! write. In a directory writable only by its owner, the directory owner's trust extends to links in that directory.
+//! directory's owner and root can rename the entry there, so `/tmp` passes. A sticky directory that its
+//! group or every user can write takes entries of other accounts than its owner's: of its group's
+//! members by the one bit, of every user by the other. A mount over such an entry shows the walk the
+//! mount's root in its place. So, for either bit, [`scratch`] refuses a directory that the path looks up
+//! in such a directory where the two read different mount ids or either reads none. Any user can make a
+//! link in such a directory and replace it later, so [`scratch`] also refuses a parent whose path passes
+//! through a link that a user other than the real user and root owns in a directory its group or every
+//! user can write. In a directory writable only by its owner, the directory owner's trust extends to links in that directory.
 //! The tool checks each entry's ownership using the UID that `stat` reports for the entry.
 //! On Linux, [`finish_walk`] opens each entry of the path once and reads its status, its mount id, its
 //! filesystem and a link's text through that descriptor. [`finish_walk`] holds each descriptor
