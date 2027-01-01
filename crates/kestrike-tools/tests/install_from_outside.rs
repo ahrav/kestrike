@@ -2,10 +2,14 @@
 //! `native/install.sh record` of `crates/spdk-sys` over stand-in installs and judge what the scripts
 //! print, write and exit with.
 //!
-//! A stand-in install holds the headers that `native/bindings.h` names, each empty but
-//! `rte_build_config.h`, which names the install's prefix on the line the installed header names it
-//! on. Every digest a case expects is one the digest script prints in its call without `--prefixes`,
-//! for headers whose bytes the case wrote, so no case states a digest of its own.
+//! Every fixture is made by the case. A stand-in install holds made headers, the ones that
+//! `native/bindings.h` names, each empty but `rte_build_config.h`, which names the install's prefix
+//! on the line the installed header names it on. For `record` it also holds two archives of one
+//! compiled object, its metadata, its build inputs, and a build record of the pinned source with
+//! what the copy's `measure` prints for the install. The install record is one the case writes in
+//! the generator's form, with no lineage. Every digest a case expects is one the digest script
+//! prints in its call without `--prefixes`, for headers whose bytes the case wrote, so no case
+//! states a digest of its own.
 //!
 //! `record` writes the install record it selects. The cases that start it therefore run a copy of
 //! the crate's `native` directory in a scratch tree, and no case writes a file of the checkout. The
@@ -510,12 +514,49 @@ impl<'a> Tree<'a> {
         write(&self.record_file(), &text);
         text
     }
+
+    /// Starts `record` over the install at `prefix` and holds that the script takes it: it ends at 0
+    /// and leaves the record as `stood`, the three lines the case wrote, with the install's lineage
+    /// behind them and no line more.
+    #[track_caller]
+    fn record_takes(&self, prefix: &Path, stood: &str) {
+        let ran = self.install_sh(&["record", shown(prefix)]);
+        assert!(
+            ran.status.success(),
+            "record refuses the install at {}: {}",
+            prefix.display(),
+            said(&ran)
+        );
+        assert_eq!(
+            fs::read_to_string(self.record_file()).expect("the record reads"),
+            format!("{stood}{}", lineage(prefix)),
+            "record leaves the record's three lines and the lineage of the install at {}",
+            prefix.display()
+        );
+    }
 }
 
-/// `record` takes an install at another prefix than the one its record was taken at, where the
-/// headers of the two differ in their prefix alone, and writes that install's lineage to the record.
-/// Where the digest is taken of the raw bytes, `record` refuses the second install and names both
-/// digests.
+/// The lineage of the install at `prefix`, which is two lines: the `Source` line and the `Patches`
+/// line of its build record, as that file holds them.
+fn lineage(prefix: &Path) -> String {
+    let build = fs::read_to_string(prefix.join("share/spdk-sys/build.txt"))
+        .expect("the install's build record reads");
+    let line = |name: &str| {
+        let mut held = build
+            .split_inclusive('\n')
+            .filter(|line| line.starts_with(name));
+        match (held.next(), held.next()) {
+            (Some(line), None) => line,
+            _ => panic!("the build record holds not one line of {name:?}: {build}"),
+        }
+    };
+    format!("{}{}", line("Source: "), line("Patches: "))
+}
+
+/// `record` takes the install its record was taken at, and it takes an install at another prefix
+/// where the headers of the two differ in their prefix alone. Behind each call the record holds its
+/// three lines as they stood and, behind them, the install's lineage and no line more. Where the
+/// digest is taken of the raw bytes, `record` refuses the second install and names both digests.
 #[test]
 fn record_takes_an_install_at_another_prefix_than_its_record_s() {
     let scratch = case_scratch();
@@ -524,26 +565,11 @@ fn record_takes_an_install_at_another_prefix_than_its_record_s() {
     let second = tree.install("second", 128);
     let recorded = digest(&first.join("include"), None);
 
-    tree.write_record(&first.join("include"), &recorded);
-    let own = tree.install_sh(&["record", shown(&first)]);
-    assert!(
-        own.status.success(),
-        "premise: record takes the install its record was taken at: {}",
-        said(&own)
-    );
+    let stood = tree.write_record(&first.join("include"), &recorded);
+    tree.record_takes(&first, &stood);
 
-    let taken = tree.write_record(&first.join("include"), &recorded);
-    let other = tree.install_sh(&["record", shown(&second)]);
-    assert!(
-        other.status.success(),
-        "record refuses the install at the second prefix: {}",
-        said(&other)
-    );
-    let record = fs::read_to_string(tree.record_file()).expect("the record reads");
-    assert!(
-        record.starts_with(&taken) && record.contains(&tree.source),
-        "record left {record:?} where {taken:?} stood"
-    );
+    let stood = tree.write_record(&first.join("include"), &recorded);
+    tree.record_takes(&second, &stood);
 }
 
 /// `record` refuses an install that differs from its record in one further define and names both
