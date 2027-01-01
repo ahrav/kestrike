@@ -2,6 +2,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
+use super::architecture::noted;
 use super::cases::Reads;
 use super::derive_tests::{Built, GITHUB, Made, cases, joined, run_of};
 use super::models::{model_digests, model_files};
@@ -652,5 +653,37 @@ fn each_manifest_entry_takes_one_provenance_line_of_the_four_tools() {
         shard_pins(&short, &Object::new())
             .expect("no entry reads no tool")
             .is_empty()
+    );
+}
+
+/// The manifest's entry of a shard whose tools are those of aarch64 says so, and the shard's line has
+/// that architecture's digests of the JDK and of Node.js. An entry of x86-64 holds no such member, so
+/// a join of such shards keeps the bytes of its manifest and of its lines.
+#[test]
+fn a_shard_s_line_has_the_digests_of_the_architecture_that_its_entry_names() {
+    let registry = match json::parse_unique(
+        "{\"java\": {\"version\": \"21\", \"install\": \"j\", \"aarch64\": {\"install\": \"k\"}}, \
+          \"node\": {\"version\": \"v24\", \"install\": \"n\", \"aarch64\": {\"install\": \"o\"}}, \
+          \"apalache\": {\"version\": \"0.62\", \"install\": \"a\"}, \
+          \"quint\": {\"version\": \"8\", \"install\": \"q\"}}",
+    ) {
+        Ok(Value::Object(registry)) => registry,
+        other => panic!("{other:?}"),
+    };
+    let mut manifest = Object::new();
+    for (name, architecture) in [("first", "x86_64"), ("second", "aarch64")] {
+        let mut entry = Object::new();
+        noted(&mut entry, architecture);
+        assert_eq!(entry.get("architecture").is_some(), name == "second");
+        manifest.insert(name, Value::Object(entry));
+    }
+    assert_eq!(
+        shard_pins(&registry, &manifest).expect("two lines"),
+        [
+            "- Quint shard 0: java 21 tree sha256 j; node v24 tree sha256 n; \
+             apalache 0.62 tree sha256 a; quint 8 tree sha256 q",
+            "- Quint shard 1: java 21 for aarch64 tree sha256 k; node v24 for aarch64 tree sha256 o; \
+             apalache 0.62 tree sha256 a; quint 8 tree sha256 q",
+        ]
     );
 }

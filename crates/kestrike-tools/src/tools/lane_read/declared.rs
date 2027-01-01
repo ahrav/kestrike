@@ -7,6 +7,7 @@ use std::ffi::OsStr;
 
 use crate::genmc::input::contains;
 use crate::json::{self, Value};
+use crate::judge_quint::variant;
 use crate::python::{sorted, str_3_9, truthy, type_name};
 use crate::text::Text;
 use crate::tools::json_field::document::{
@@ -188,34 +189,35 @@ pub fn verus(registry: &OsStr) -> Result<String, Stop> {
     printing(|out| print(out, &values, " "))
 }
 
-/// The URLs of the JDK and of the TLA+ tools jar that the registry at `registry` declares, on
+/// The URLs of the JDK for `architecture` and of the TLA+ tools jar that the registry declares, on
 /// one line.
 ///
 /// # Errors
 ///
-/// `tlc_urls` refuses a registry without one of the two.
-pub fn tlc_urls(registry: &OsStr) -> Result<String, Stop> {
+/// `tlc_urls` refuses a registry without one of the two, and an architecture with no archive.
+pub fn tlc_urls(registry: &OsStr, architecture: &str) -> Result<String, Stop> {
     let registry = load(registry)?;
     let values = [
-        members(&registry, &["java", "url"])?,
+        archive(&registry, "java", architecture, "url")?,
         members(&registry, &["jar", "url"])?,
     ];
     printing(|out| print(out, &values, " "))
 }
 
-/// The two lines `sha256sum --check` reads for the TLC archives: the JDK's declared SHA-256 and
+/// The two lines `sha256sum --check` reads for the TLC archives for `architecture`: the JDK's SHA-256 and
 /// `jdk.tar.gz`, then the jar's and `tla2tools.jar`.
 ///
 /// # Errors
 ///
 /// `tlc_digests` refuses a registry without the JDK's digest, and one without the jar's behind
-/// the JDK's line.
-pub fn tlc_digests(registry: &OsStr) -> Result<String, Stop> {
+/// the JDK's line, and an architecture with no archive.
+pub fn tlc_digests(registry: &OsStr, architecture: &str) -> Result<String, Stop> {
     let registry = load(registry)?;
     printing(|out| {
         for (tool, name) in [("java", "jdk.tar.gz"), ("jar", "tla2tools.jar")] {
             let name = Value::String(Text::from(name));
-            print(out, &[members(&registry, &[tool, "sha256"])?, &name], " ")?;
+            let digest = archive(&registry, tool, architecture, "sha256")?;
+            print(out, &[digest, &name], " ")?;
         }
         Ok(())
     })
@@ -226,17 +228,18 @@ fn opening(value: &Value, count: usize, what: &str) -> Result<Text, Stop> {
     Ok(Text::from_code_points(text.code_points().take(count)).expect("code points of a text"))
 }
 
-/// The name of the TLC tools' cache entry: the first 16 characters of the JDK's declared
-/// SHA-256, a hyphen and the first 16 of the jar's.
+/// The name of the TLC tools' cache entry for `architecture`: the first 16 characters of the JDK's
+/// declared SHA-256, a hyphen and the first 16 of the jar's.
 ///
 /// # Errors
 ///
-/// `tlc_prefix` refuses a registry without one of the two digests, and a digest that is no
+/// `tlc_prefix` refuses a registry without one of the two digests, an architecture with no archive
+/// and a digest that is no
 /// string.
-pub fn tlc_prefix(registry: &OsStr) -> Result<String, Stop> {
+pub fn tlc_prefix(registry: &OsStr, architecture: &str) -> Result<String, Stop> {
     let registry = load(registry)?;
     let java = opening(
-        members(&registry, &["java", "sha256"])?,
+        archive(&registry, "java", architecture, "sha256")?,
         16,
         "the JDK's digest",
     )?;
@@ -250,25 +253,40 @@ pub fn tlc_prefix(registry: &OsStr) -> Result<String, Stop> {
 
 const QUINT_TOOLS: [&str; 4] = ["java", "node", "apalache", "quint"];
 
-/// One line for each archive of the Quint tools, the JDK, Node.js, Apalache and Quint in that
-/// order: the archive's file name, its declared SHA-256 and its URL.
+/// `archive` is the member `name` of the archive that `registry` declares of `tool` for
+/// `architecture`.
+///
+/// # Errors
+///
+/// `archive` refuses a registry without that member, and an architecture with no archive.
+fn archive<'r>(
+    registry: &'r Value,
+    tool: &str,
+    architecture: &str,
+    name: &str,
+) -> Result<&'r Value, Stop> {
+    match variant(tool, architecture).map_err(|refused| Stop::refused(refused.to_string()))? {
+        Some(own) => members(registry, &[tool, own, name]),
+        None => members(registry, &[tool, name]),
+    }
+}
+
+/// One line for each archive of the Quint tools for `architecture`, the JDK, Node.js, Apalache and
+/// Quint in that order: the archive's file name, its declared SHA-256 and its URL.
 ///
 /// # Errors
 ///
 /// `quint_archives` refuses a registry without a tool's digest or URL, behind the lines of the
-/// tools ahead of it.
-pub fn quint_archives(registry: &OsStr) -> Result<String, Stop> {
+/// tools ahead of it, and an architecture with no archive.
+pub fn quint_archives(registry: &OsStr, architecture: &str) -> Result<String, Stop> {
     let registry = load(registry)?;
     let names = ["jdk.tar.gz", "node.tar.xz", "apalache.tgz", "quint.tgz"];
     printing(|out| {
         for (tool, name) in QUINT_TOOLS.into_iter().zip(names) {
             let name = Value::String(Text::from(name));
-            let digest = members(&registry, &[tool, "sha256"])?;
-            print(
-                out,
-                &[&name, digest, members(&registry, &[tool, "url"])?],
-                " ",
-            )?;
+            let digest = archive(&registry, tool, architecture, "sha256")?;
+            let url = archive(&registry, tool, architecture, "url")?;
+            print(out, &[&name, digest, url], " ")?;
         }
         Ok(())
     })
@@ -286,19 +304,19 @@ pub fn quint_apalache(registry: &OsStr) -> Result<String, Stop> {
     Ok(format!("apalache-dist-{}\n", utf8(version)?))
 }
 
-/// The name of the Quint tools' cache entry: the first 12 characters of each archive's declared
-/// SHA-256, in the order of [`quint_archives`], and of the declared digest of Quint's installed
-/// tree, joined by hyphens.
+/// The name of the Quint tools' cache entry: the first 12 characters of the declared SHA-256 of each
+/// archive for `architecture`, in the order of [`quint_archives`], and of the declared digest of
+/// Quint's installed tree, joined by hyphens.
 ///
 /// # Errors
 ///
-/// `quint_prefix` refuses a registry without one of the five digests, and a digest that is no
-/// string.
-pub fn quint_prefix(registry: &OsStr) -> Result<String, Stop> {
+/// `quint_prefix` refuses a registry without one of the five digests, a digest that is no
+/// string and an architecture with no archive.
+pub fn quint_prefix(registry: &OsStr, architecture: &str) -> Result<String, Stop> {
     let registry = load(registry)?;
     let mut parts = Vec::new();
     for tool in QUINT_TOOLS {
-        let digest = members(&registry, &[tool, "sha256"])?;
+        let digest = archive(&registry, tool, architecture, "sha256")?;
         parts.push(opening(digest, 12, "an archive's digest")?);
     }
     let install = members(&registry, &["quint", "install"])?;

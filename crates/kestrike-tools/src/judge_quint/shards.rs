@@ -9,7 +9,9 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::Path;
 
+use super::architecture::{noted, recorded, variant};
 use super::cases::{Reads, held, judge_cases, standing};
+use super::installation::architecture;
 use super::models::rebuilt;
 use super::readers::{read_below, read_json};
 use super::registry::{Pinned, RunnerCases, declared_cases, mark_blocked, shard_cases};
@@ -318,7 +320,7 @@ fn shards_judged(
             &mut held, select,
         );
         reads.absorb(&Path::new("shards").join(name), &held);
-        let (judged, logs) = judged?;
+        let (judged, logs, built_for) = judged?;
         if judged
             .iter()
             .any(|(name, _)| outcomes.get_text(name).is_some())
@@ -345,6 +347,7 @@ fn shards_judged(
         entry.insert("inputs", Value::Object(inputs));
         entry.insert("case_logs_sha256", Value::String(Text::from(logs)));
         entry.insert("cases", Value::Integer(Integer::from(count)));
+        noted(&mut entry, built_for);
         manifest.insert(name.as_str(), Value::Object(entry));
     }
     let judged: BTreeSet<&Text> = outcomes.iter().map(|(name, _)| name).collect();
@@ -362,8 +365,8 @@ fn shards_judged(
 }
 
 /// `shard` reads the identity record of the shard at `raw` and judges the cases `select` gives
-/// for `index`. It returns the outcomes by name and the log digest, using an empty string when
-/// `outcomes.logs()` returns `None`.
+/// for `index`. It returns the outcomes by name, the log digest, using an empty string when
+/// `outcomes.logs()` returns `None`, and the [`architecture`] of the shard's tools.
 #[allow(clippy::too_many_arguments)]
 fn shard(
     view: &impl RunnerView,
@@ -378,7 +381,7 @@ fn shard(
     directory: &Path,
     held: &mut Reads,
     select: Selection<'_>,
-) -> Result<(Object, String), Error> {
+) -> Result<(Object, String, &'static str), Error> {
     let below = Path::new("identity.json");
     let (record, digest) = read_json(raw, below)?;
     held.record(below, &digest);
@@ -397,7 +400,8 @@ fn shard(
         held,
     )?;
     let logs = outcomes.logs().unwrap_or_default().to_owned();
-    Ok((outcomes.bounds().clone(), logs))
+    let built_for = architecture(registry.0, &record)?;
+    Ok((outcomes.bounds().clone(), logs, built_for))
 }
 
 /// `shard_manifest` writes the manifest with sorted keys at an indent of two and a final line feed.
@@ -410,24 +414,30 @@ pub fn shard_manifest(manifest: &Object) -> String {
 /// `shard_pins` pairs `SHARDS` with manifest entries until either iterator ends. Each pair yields
 /// a line starting with `- Quint shard <n>: ` followed by `; `-separated tool entries in [`TOOLS`]
 /// order. Each entry contains the tool's name, the registry's `version`, `tree sha256` and the
-/// registry's `install`, each value as [`str_of`] writes it.
+/// registry's `install`, each value as [`str_of`] writes it. The `install` of a tool with a
+/// [`variant`] for the architecture that the manifest's entry names is that variant's, and the
+/// tool's name is followed by ` for ` and the architecture.
 ///
 /// # Errors
 ///
-/// `shard_pins` returns [`Error::Key`] for a tool or a member the registry lacks and
-/// [`Error::Type`] for a tool that is no object.
+/// `shard_pins` returns [`Error::Key`] for a tool or a member the registry lacks,
+/// [`Error::Type`] for a tool that is no object and the refusal of [`variant`].
 pub fn shard_pins(registry: &Object, manifest: &Object) -> Result<Vec<String>, Error> {
     let mut lines = Vec::new();
-    for (index, _) in SHARDS.iter().zip(manifest.iter()) {
+    for (index, (_, entry)) in SHARDS.iter().zip(manifest.iter()) {
         let mut parts = Vec::new();
         for tool in TOOLS {
             let declared = registry
                 .get(tool)
                 .ok_or_else(|| Error::Key(Text::from(tool).repr()))?;
+            let (host, place) = match variant(tool, recorded(entry))? {
+                Some(name) => (format!(" for {name}"), member(declared, name)?),
+                None => (String::new(), declared),
+            };
             parts.push(format!(
-                "{tool} {} tree sha256 {}",
+                "{tool} {}{host} tree sha256 {}",
                 str_of(member(declared, "version")?),
-                str_of(member(declared, "install")?)
+                str_of(member(place, "install")?)
             ));
         }
         lines.push(format!("- Quint shard {index}: {}", parts.join("; ")));

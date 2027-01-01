@@ -6,10 +6,18 @@ use super::run::index;
 use crate::genmc::refusal::{Error, tool_failure};
 use crate::install_digest::listed_whole;
 use crate::json::Value;
+use crate::judge_quint::declared_for;
 use crate::python::{equal, hexdigest, str_of};
 use crate::text::Text;
 
-pub fn installed(top: &Path, jdk: &Path, jar: &Path) -> Result<(), Error> {
+/// `installed` holds the jar at `jar` and the JDK tree at `jdk` to the digests that the registry below
+/// `top` declares, the JDK's for `architecture`.
+///
+/// # Errors
+///
+/// A tool failure that names the one of the two whose digest differs, the jar ahead of the tree, or
+/// an architecture with no archive; and the errors of the registry's read and of the digests.
+pub fn installed(top: &Path, architecture: &str, jdk: &Path, jar: &Path) -> Result<(), Error> {
     let registry = Value::Object(registry(top)?.0);
     let declared = |tool: &str, field: &str| {
         let tool = index(&registry, tool, "the registry")?;
@@ -27,7 +35,12 @@ pub fn installed(top: &Path, jdk: &Path, jar: &Path) -> Result<(), Error> {
     };
     let archive = declared("jar", "sha256")?;
     held("jar", jar, &hexdigest(&jar_bytes(jar)?), archive)?;
-    let install = declared("java", "install")?;
+    let java = index(&registry, "java", "the registry")?;
+    let install = index(
+        declared_for(java, "java", architecture)?,
+        "install",
+        "the registry's java",
+    )?;
     listed_whole(jdk).map_err(|error| tool_failure(error.to_string()))?;
     held("JDK tree", jdk, digested(jdk)?.sha256(), install)
 }

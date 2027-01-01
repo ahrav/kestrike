@@ -10,6 +10,7 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use super::architecture::{AARCH64, X86_64, declared_for, variant};
 use super::models::with_judge;
 use super::readers::{joined, read_json};
 use crate::genmc::refusal::{Error, contains, lookup, member, tool_failure};
@@ -25,22 +26,24 @@ pub const REGISTRY: &str = "verification/quint/expected.json";
 const NULL: &Value = &Value::Null;
 
 /// `trees` reads the registry below `top` once through [`read_json`] and takes its `node.install` and
-/// `quint.install` before digesting `node`; it digests `modules` only once the digest of `node` equals
+/// `quint.install` before digesting `node`, `node`'s from its [`variant`] for `architecture`; it
+/// digests `modules` only once the digest of `node` equals
 /// `node.install`. It digests each root in the form [`pure_bytes`] gives, empty and `.` components
 /// dropped. [`install_digest`] treats links below each root as leaves. `trees` compares declared
 /// values of any JSON type with [`equal`] and formats the declared value with [`str_of`] on a mismatch.
 ///
 /// # Errors
 ///
-/// A refusal of [`read_json`] passes unchanged. A registry whose `node` or `quint` is absent, holds no
+/// A refusal of [`read_json`] passes unchanged, and so does the one of [`variant`] for an architecture
+/// with no archive. A registry whose `node` or `quint` is absent, holds no
 /// `install` or is no object is the tool failure `<registry> declares no node or quint install digest:
 /// <error>`, `<registry>` the path [`joined`] spells. A digest other than the declared one is the tool
 /// failure `the staged node tree digests to <digest>, declared <value>`, with `node_modules` for the
 /// tree at `modules`. A failed walk or entry of [`install_digest`] is [`Error::Os`] of that failure's
 /// kind, holding the [`DigestError`] that names the path, and a name or a link target outside UTF-8 is
 /// [`Error::Value`].
-pub fn trees(top: &Path, node: &Path, modules: &Path) -> Result<(), Error> {
-    trees_by(top, node, modules, |root| {
+pub fn trees(top: &Path, architecture: &str, node: &Path, modules: &Path) -> Result<(), Error> {
+    trees_by(top, architecture, node, modules, |root| {
         install_digest(root).map(|found| found.sha256().to_owned())
     })
 }
@@ -48,13 +51,15 @@ pub fn trees(top: &Path, node: &Path, modules: &Path) -> Result<(), Error> {
 /// `trees_by` is [`trees`] with `digest` in place of the SHA-256 that [`install_digest`] gives a root.
 pub(super) fn trees_by(
     top: &Path,
+    architecture: &str,
     node: &Path,
     modules: &Path,
     mut digest: impl FnMut(&Path) -> Result<String, DigestError>,
 ) -> Result<(), Error> {
     let below = Path::new(REGISTRY);
     let registry = read_json(top, below)?.0;
-    let declared = |tool: &str| member(subscript(&registry, tool)?, "install");
+    variant("node", architecture)?;
+    let declared = |tool: &str| install_for(&registry, tool, architecture);
     let (first, second) = declared("node")
         .and_then(|first| Ok((first, declared("quint")?)))
         .map_err(|error| {
@@ -76,18 +81,18 @@ pub(super) fn trees_by(
     Ok(())
 }
 
-/// `installed` verifies each tool tree's SHA-256 digest against the tool's `install` entry in the
-/// registry below `top`, in the order of `tools`.
+/// `installed` verifies each tool tree's SHA-256 digest against the tool's `install` entry for
+/// `architecture` in the registry below `top`, in the order of `tools`.
 ///
 /// # Errors
 ///
 /// `installed` returns the tool failure `the <tool> tree <path> digests to <digest>, declared <value>`
-/// for the first tree whose digest differs. `installed` propagates registry lookup errors and tree
-/// digest errors.
-pub fn installed(top: &Path, tools: [(&str, &Path); 4]) -> Result<(), Error> {
+/// for the first tree whose digest differs. `installed` propagates registry lookup errors, tree
+/// digest errors and the refusal of [`variant`].
+pub fn installed(top: &Path, architecture: &str, tools: [(&str, &Path); 4]) -> Result<(), Error> {
     let registry = read_json(top, Path::new(REGISTRY))?.0;
     for (tool, root) in tools {
-        let declared = member(subscript(&registry, tool)?, "install")?;
+        let declared = install_for(&registry, tool, architecture)?;
         listed_whole(root).map_err(digest_error)?;
         let found = install_digest(root).map_err(digest_error)?;
         if !equal(&Value::String(Text::from(found.sha256())), declared) {
@@ -117,11 +122,35 @@ fn subscript<'v>(object: &'v Object, key: &str) -> Result<&'v Value, Error> {
         .ok_or_else(|| Error::Key(Text::from(key).repr()))
 }
 
+/// `install_for` is the install digest that `registry` declares for `tool` on `architecture`.
+fn install_for<'v>(
+    registry: &'v Object,
+    tool: &str,
+    architecture: &str,
+) -> Result<&'v Value, Error> {
+    let declared = subscript(registry, tool)?;
+    member(declared_for(declared, tool, architecture)?, "install")
+}
+
+/// `architecture` is the one whose declared JDK the identity `record` states: [`AARCH64`] where its
+/// JDK tree has the digest declared for that one, and else [`X86_64`], by whose digests
+/// [`check_identity`] then holds or refuses the record's trees. So both trees of a record have the
+/// digests of one architecture.
+pub(super) fn architecture(registry: &Object, record: &Object) -> Result<&'static str, Error> {
+    let found = recorded_install(subscript(record, "java")?)?;
+    Ok(match install_for(registry, "java", AARCH64) {
+        Ok(declared) if equal(found, declared) => AARCH64,
+        _ => X86_64,
+    })
+}
+
 /// `check_identity` stops at the first failed check. In order, it checks the java version, the JDK
 /// tree, the node version and tree, the Apalache tree, the quint version and tree, the Apalache version
 /// quint launches, and the record's `models` against `models`, the caller's listing of the bound
 /// files. Version lookups and the quint tree check use an empty object for a missing `java`, `node` or
-/// `quint`; the JDK, Node.js and Apalache tree checks subscript `record` directly. Tree checks treat an
+/// `quint`; the JDK, Node.js and Apalache tree checks subscript `record` directly. The digest of the
+/// JDK tree decides the [`architecture`] by whose digests the JDK and the Node.js tree are held.
+/// Tree checks treat an
 /// `install` that [`truthy`] holds false as a missing digest. The java check reads the registry ahead
 /// of the record; the later checks read the record first.
 ///
@@ -175,7 +204,7 @@ pub fn check_identity(
     }
     let tree = |key: &str, name: &str| {
         let found = recorded_install(subscript(record, key)?)?;
-        let declared = declared(key, "install")?;
+        let declared = install_for(registry, key, architecture(registry, record)?)?;
         if equal(found, declared) {
             return Ok(());
         }

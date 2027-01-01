@@ -493,8 +493,9 @@ without abandonment (`Releases`), and `unproven-stop` (`Drains`).
 Every case is in the `pr` tier, so `--tier pr` and `--tier scheduled` run the
 same cases. Each TLC obligation record names the `pr` module.
 `scripts/rust-lane.sh tlc pr|scheduled` runs a profile with the pinned Rust
-toolchain and the JDK and jar from `verification/tlc/expected.json`. Run the
-lane where the pinned x86-64 Linux JDK can execute.
+toolchain and the JDK and jar from `verification/tlc/expected.json`. The JDK is
+declared for x86-64 and for aarch64 Linux, and the lane takes the one of its
+host.
 The tool `judge-tlc` credits
 it when the installed JDK tree, the jar, the models and each case's generated
 configuration match that declaration and the run meets the

@@ -11,6 +11,7 @@
 //! `blocked-cases`, `outcomes` and `properties` write one document exclusively to standard output at
 //! exit 0.
 
+use std::env::consts::ARCH;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
@@ -218,12 +219,14 @@ pub fn run_declared(
         b"shard" => shard(top, declared, index()),
         b"trees" => trees(
             declared.registry,
+            ARCH,
             Path::new(given("--node")),
             Path::new(given("--modules")),
         )
         .map(|()| Done::Quiet),
         b"installed" => installed(
             declared.registry,
+            ARCH,
             [
                 ("java", Path::new(given("--jdk"))),
                 ("node", Path::new(given("--node"))),
@@ -416,6 +419,7 @@ fn recorded(
         apalache: given("--apalache"),
         quint: given("--quint"),
         evidence: given("--evidence"),
+        architecture: ARCH,
     };
     let (run_id, attempt, host) = (
         variable(environ, CI_RUN[0]),

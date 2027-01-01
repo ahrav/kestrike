@@ -201,3 +201,26 @@ fn on_the_host_a_jar_spelled_by_the_escapes_of_its_utf_8_bytes_is_another_jar() 
     assert_eq!(judged("\u{e9}"), Ok(true));
     assert_eq!(judged(r"\udcc3\udca9"), Ok(false));
 }
+
+/// The JDK tree of a record is the one that the registry declares for either architecture, and no third
+/// one; a registry that declares none for aarch64 takes the one of x86-64 alone.
+#[test]
+fn a_record_s_jdk_tree_is_the_one_declared_for_either_architecture() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let both = r#"{"java": {"version": "21", "install": "t", "aarch64": {"install": "u"}}, "jar": {"sha256": "s", "version": "2.19"}}"#;
+    let one = both.replace(r#", "aarch64": {"install": "u"}"#, "");
+    let judged = |registry: &str, tree: &str| {
+        let record = format!(
+            r#"{{"jar": {{"sha256": "s", "version": "2.19"}}, "java": {{"version": "openjdk \"21\"", "install": {{"sha256": "{tree}"}}}}, "models": {{}}}}"#
+        );
+        let judged = identity_rules(&value(&record), &value(registry), &top);
+        judged.err().map(|error| error.to_string())
+    };
+    let models = Some("the models changed since the identity was taken".to_owned());
+    let tree = Some("the JDK install tree differs from the declared sha256 t".to_owned());
+    assert_eq!(judged(both, "t"), models);
+    assert_eq!(judged(both, "u"), models);
+    assert_eq!(judged(both, "v"), tree);
+    assert_eq!(judged(&one, "t"), models);
+    assert_eq!(judged(&one, "u"), tree);
+}

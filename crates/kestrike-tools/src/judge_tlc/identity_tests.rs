@@ -210,9 +210,9 @@ fn installed_refuses_a_jdk_directory_it_cannot_list_and_a_jar_that_is_no_regular
     let fifo = Command::new("mkfifo").arg(at("fifo.jar")).status();
     assert!(fifo.expect("mkfifo starts").success(), "the fifo is made");
     let digest = |tree: &Path| install_digest(tree).expect("the tree digests");
+    let jdk = digest(&at("jdk")).sha256().to_owned();
     let declared = format!(
-        r#"{{"java": {{"install": "{}"}}, "jar": {{"sha256": "{}"}}}}"#,
-        digest(&at("jdk")).sha256(),
+        r#"{{"java": {{"install": "{jdk}", "aarch64": {{"install": "{jdk}"}}}}, "jar": {{"sha256": "{}"}}}}"#,
         hexdigest(b"a jar\n")
     );
     fs::write(at("verification/tlc/expected.json"), &declared).expect("the registry is written");

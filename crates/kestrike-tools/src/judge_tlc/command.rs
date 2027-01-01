@@ -8,6 +8,7 @@
 //! `identity` trusts the paths `--java` and `--jar` name and the directory `--evidence` names, which it
 //! makes and writes. `judge` trusts the directory `--evidence` names, which it reads and writes.
 
+use std::env::consts::ARCH;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Write};
 use std::os::fd::AsFd;
@@ -160,7 +161,8 @@ pub(crate) fn command(
     let profile = Text::from_os(option("--profile")).to_string();
     match option("command").as_bytes() {
         b"installed" => {
-            let done = installed(top, Path::new(option("--jdk")), Path::new(option("--jar")));
+            let (jdk, jar) = (Path::new(option("--jdk")), Path::new(option("--jar")));
+            let done = installed(top, ARCH, jdk, jar);
             done.map_or_else(|error| refused(err, 2, &error.to_string()), |()| 0)
         }
         b"identity" => {

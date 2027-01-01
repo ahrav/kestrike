@@ -3004,7 +3004,11 @@ when the step's test selection or the nightly pin changes.
   `quint/binder.qnt`, `quint/creation.qnt`, `quint/standbys.qnt`,
   `quint/loss.qnt` and the composed projections of
   `quint/joins.qnt` with the tools that `verification/quint/expected.json`
-  pins. The lane compares the cached JDK, Node.js, Apalache and `node_modules`
+  pins. That file and `verification/tlc/expected.json` declare the JDK for
+  x86-64 in its own members and for aarch64 in its member of that name, and the
+  first does the same for Node.js. The lanes `quint`, `long-run` and `tlc` take
+  the archives of their host's architecture, and fail ahead of any fetch on a
+  host of a third one, which the failure names. The lane compares the cached JDK, Node.js, Apalache and `node_modules`
   trees with their digests there ahead of its first start of one of them,
   installs the four anew where one differs, and compares them again behind
   the install. It first fails where the cache entry's name is not 12 lowercase

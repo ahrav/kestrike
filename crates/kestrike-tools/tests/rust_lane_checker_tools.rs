@@ -455,6 +455,11 @@ fn tlc_lane(
     }
     let install = planted.map_or_else(|| hexdigest(b""), |planted| planted.install.clone());
     tool_of(object, "java").insert("install", Value::String(install.into()));
+    // The JDK of both architectures is one here, so each case asks the same of a host of either.
+    let java_declared = tool_of(object, "java");
+    let mut own = java_declared.clone();
+    own.remove("aarch64");
+    java_declared.insert("aarch64", Value::Object(own));
     let entry = lane
         .path("home/.cache/kestrike-tlc")
         .join(prefixes.join("-"));

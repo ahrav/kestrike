@@ -3,6 +3,7 @@
 //! judgment, runs a shell command in place of `tla-check`, and records the limit and the start second
 //! of each command the lane starts through the tool `lane-supervise`.
 
+use std::env::consts::ARCH;
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -10,9 +11,10 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use kestrike_tools::classes::NONSPACE;
+use kestrike_tools::tools::lane_read::declared::tlc_prefix;
 use regex::Regex;
 
-use super::{checkout, lane_run, made, member, parsed, quoted, read_file, string, written};
+use super::{checkout, lane_run, made, quoted, read_file, written};
 use crate::pre_push_checks::push::{Run, top, which};
 use crate::restart::executable;
 use crate::rust_lane::Lane;
@@ -45,18 +47,9 @@ fn tlc_lane(identity: u32, run: &str, judgment: u32) -> Tlc {
 
 fn tlc_run(identity: u32, run: &str, judgment: u32) -> Tlc {
     let lane = Lane::new();
-    let declared = parsed(&checkout("verification/tlc/expected.json"));
-    let short = |tool: &str| {
-        string(member(member(&declared, tool), "sha256"))
-            .chars()
-            .take(16)
-            .collect::<String>()
-    };
-    let entry = lane.path(&format!(
-        "home/.cache/kestrike-tlc/{}-{}",
-        short("java"),
-        short("jar")
-    ));
+    let declaration = checkout("verification/tlc/expected.json");
+    let entry = tlc_prefix(declaration.as_os_str(), ARCH).expect("the cache entry's name");
+    let entry = lane.path(&format!("home/.cache/kestrike-tlc/{}", entry.trim_end()));
     made(&entry);
     written(&entry.join("tla2tools.jar"), "");
     let sleep = tool("sleep");

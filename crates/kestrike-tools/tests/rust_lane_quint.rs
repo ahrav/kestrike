@@ -23,9 +23,13 @@ const SCRIPT: &str = "scripts/rust-lane.sh";
 /// `quint_prefix` names this cache entry for [`DECLARATION`].
 const PREFIX: &str = "aaaaaaaaaaaa-bbbbbbbbbbbb-cccccccccccc-dddddddddddd-eeeeeeeeeeee";
 
+/// The JDK and Node.js have the same archive for both architectures, so each case asks the same of a host
+/// of either.
 const DECLARATION: &str = concat!(
-    "{\"java\": {\"sha256\": \"aaaaaaaaaaaa\", \"url\": \"https://example.invalid/jdk\"},\n",
-    " \"node\": {\"sha256\": \"bbbbbbbbbbbb\", \"url\": \"https://example.invalid/node\"},\n",
+    "{\"java\": {\"sha256\": \"aaaaaaaaaaaa\", \"url\": \"https://example.invalid/jdk\",\n",
+    "  \"aarch64\": {\"sha256\": \"aaaaaaaaaaaa\", \"url\": \"https://example.invalid/jdk\"}},\n",
+    " \"node\": {\"sha256\": \"bbbbbbbbbbbb\", \"url\": \"https://example.invalid/node\",\n",
+    "  \"aarch64\": {\"sha256\": \"bbbbbbbbbbbb\", \"url\": \"https://example.invalid/node\"}},\n",
     " \"apalache\": {\"sha256\": \"cccccccccccc\", \"url\": \"https://example.invalid/apalache\",\n",
     "  \"version\": \"0.0.0\"},\n",
     " \"quint\": {\"sha256\": \"dddddddddddd\", \"url\": \"https://example.invalid/quint\",\n",
@@ -35,7 +39,8 @@ const DECLARATION: &str = concat!(
 
 /// `tlc_prefix` names the cache entry `0000000000000000-1111111111111111` for this declaration.
 const TLC_DECLARATION: &str = concat!(
-    "{\"java\": {\"sha256\": \"0000000000000000\", \"url\": \"https://example.invalid/jdk\"},\n",
+    "{\"java\": {\"sha256\": \"0000000000000000\", \"url\": \"https://example.invalid/jdk\",\n",
+    "  \"aarch64\": {\"sha256\": \"0000000000000000\", \"url\": \"https://example.invalid/jdk\"}},\n",
     " \"jar\": {\"sha256\": \"1111111111111111\", \"url\": \"https://api.github.com/jar\"}}\n",
 );
 
@@ -697,10 +702,16 @@ fn cached(planted: Option<&str>, unpacked: &str) -> Kept {
         let sha256 = hexdigest(format!("{archive}\n").as_bytes());
         names.push(sha256[..12].to_owned());
         plant(&lane.path("trees").join(archive), program, tool == unpacked);
-        format!(
-            r#""{tool}": {{"sha256": "{sha256}", "url": "https://example.invalid/{archive}", "version": "0.0.0", "install": "{}"}}"#,
+        let own = format!(
+            r#""sha256": "{sha256}", "url": "https://example.invalid/{archive}", "install": "{}""#,
             manifest(program, false)
-        )
+        );
+        // The archives of both architectures are one, as in `DECLARATION`.
+        let other = match tool {
+            "java" | "node" => format!(r#", "aarch64": {{{own}}}"#),
+            _ => String::new(),
+        };
+        format!(r#""{tool}": {{{own}, "version": "0.0.0"{other}}}"#)
     });
     names.push(manifest(".bin/quint", false)[..12].to_owned());
     let entry = lane

@@ -1,5 +1,6 @@
 //! The judge evaluates a Quint evidence directory.
 
+mod architecture;
 mod cases;
 mod command;
 mod derive;
@@ -45,6 +46,7 @@ mod sources_tests;
 #[cfg(test)]
 mod view_tests;
 
+pub use architecture::{AARCH64, X86_64, declared_for, variant};
 pub use cases::{Outcomes, Reads, RunPaths, judge_cases, run_checks};
 pub use command::{Declared, run, run_declared};
 pub use derive::{Runner, derive, pins};

@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
 
+use std::env::consts::ARCH;
+
 use kestrike_tools::json::Value;
 use kestrike_tools::tools::lane_read::declared::{quint_apalache, quint_prefix};
 
@@ -249,7 +251,7 @@ impl<'a> Fixture<'a> {
 fn cached_quint(lane: &Lane, home: &Path) -> PathBuf {
     let declaration = top().join("verification/quint/expected.json");
     let read = |name: Result<String, _>| name.expect("the Quint declaration").trim_end().to_owned();
-    let key = read(quint_prefix(declaration.as_os_str()));
+    let key = read(quint_prefix(declaration.as_os_str(), ARCH));
     let apalache = read(quint_apalache(declaration.as_os_str()));
     let tree = home.join(".cache/kestrike-quint").join(key);
     let compared = shell_word(&tree.join("compared"));

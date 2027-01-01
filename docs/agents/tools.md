@@ -2260,7 +2260,8 @@ only where the runner reached every declared outcome; its library is
 models are the files of `tla/`, both under the top.
 
 - `installed` compares the jar's digest with the registry's `jar.sha256`, lists each directory of the tree at
-  `--jdk` and compares that tree's digest with `java.install`, and starts no program. It prints nothing at exit 0
+  `--jdk` and compares that tree's digest with `java.install`, or on an aarch64 host with `java.aarch64.install`,
+  and starts no program. It prints nothing at exit 0
   and ends at the first difference with the path, the digest it read and the declared one, or at a directory it
   cannot list. It refuses a `--jar` that is no regular file, a FIFO among them, and waits for no writer. The `tlc`
   lane runs it ahead of its first start of the cached Java or jar and behind an install.

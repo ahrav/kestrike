@@ -1,6 +1,12 @@
 use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::path::Path;
 
+use super::command::answer_for;
 use super::{USAGE, answer};
+use crate::json::{self, Value};
+use crate::judge_quint::X86_64;
+use crate::paths::tests::Scratch;
 use crate::tools::json_field::document::Stop;
 use crate::tools::json_field::replay_support::replay;
 
@@ -11,7 +17,7 @@ use crate::tools::json_field::replay_support::replay;
 fn each_recorded_read_gives_the_program_s_output_and_exit_code() {
     replay(include_str!("recorded.json"), |row| {
         let inventory = row.dir.join("scripts/test-inventory.json");
-        answer(&row.words(), inventory.as_os_str())
+        answer_for(&row.words(), inventory.as_os_str(), X86_64)
     });
 }
 
@@ -156,5 +162,73 @@ fn a_first_argument_that_is_no_utf_8_is_refused_with_the_usage() {
         args.extend(behind.iter().map(OsString::from));
         let refused = answer(&args, OsStr::new("absent.json"));
         assert_eq!(refused, Err(Stop::exit(2, USAGE)), "{behind:?}");
+    }
+}
+
+/// The four lines that the lane fetches by and the name of its cache entry are those of the host's
+/// architecture. The digests are the publishers' own. A third architecture, and one whose archive
+/// the registry leaves out, end ahead of a line and name no other one's archive.
+#[test]
+fn each_architecture_takes_its_own_archives_and_no_other_is_taken_in_their_place() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let declared = top.join("verification/quint/expected.json");
+    let asked = |word: &str, registry: &Path, architecture: &str| {
+        let args = [OsString::from(word), registry.into()];
+        answer_for(&args, OsStr::new("absent.json"), architecture)
+    };
+    let shared = "38202a8c4ebe-530a8d6bc255-141e051fd5ef\n";
+    let java = "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.12.1%2B1/OpenJDK21U-jdk";
+    let node = "https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux";
+    for (architecture, named, jdk, program) in [
+        (
+            "x86_64",
+            "ce79869e1307-e18f625c5909",
+            format!(
+                "jdk.tar.gz ce79869e1307ed8ee1e2baa86a412b1eb5b75d10a01006d788a6f968bcfaee94 {java}_x64_linux_hotspot_21.0.12.1_1.tar.gz"
+            ),
+            format!(
+                "node.tar.xz e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17 {node}-x64.tar.xz"
+            ),
+        ),
+        (
+            "aarch64",
+            "23e37e026f12-1d72b6c0f94b",
+            format!(
+                "jdk.tar.gz 23e37e026f12f3e706f18938ff611db3032d075b09d0879a25d06718c773e223 {java}_aarch64_linux_hotspot_21.0.12.1_1.tar.gz"
+            ),
+            format!(
+                "node.tar.xz 1d72b6c0f94bed300f455af7a57c373b1b899cf6768c51176b336a200db5de31 {node}-arm64.tar.xz"
+            ),
+        ),
+    ] {
+        let prefix = asked("quint-prefix", &declared, architecture);
+        assert_eq!(prefix, Ok(format!("{named}-{shared}")));
+        let archives = asked("quint-archives", &declared, architecture).expect("four archives");
+        let lines: Vec<&str> = archives.lines().collect();
+        assert_eq!(lines[..2], [jdk.as_str(), program.as_str()]);
+        assert_eq!(lines.len(), 4, "{archives}");
+        assert!(lines[2].starts_with("apalache.tgz 38202a8c4ebe"));
+        assert!(lines[3].starts_with("quint.tgz 530a8d6bc255"));
+    }
+    let scratch = Scratch::new("lane-read-architecture");
+    let text = fs::read_to_string(&declared).expect("the declaration");
+    let mut parsed = json::parse(&text).expect("the declaration's JSON");
+    let Value::Object(tools) = &mut parsed else {
+        panic!("the declaration is an object");
+    };
+    let Some(Value::Object(node)) = tools.get_mut("node") else {
+        panic!("the declaration names Node.js");
+    };
+    assert!(node.remove("aarch64").is_some());
+    let lacking = scratch.0.join("expected.json");
+    fs::write(&lacking, json::text(&parsed)).expect("a declaration");
+    for word in ["quint-prefix", "quint-archives"] {
+        let third =
+            "the pinned tools are declared for x86_64 and aarch64, and this host is riscv64";
+        let refused = asked(word, &declared, "riscv64");
+        assert_eq!(refused, Err(Stop::refused(third)), "{word}");
+        let refused = asked(word, &lacking, "aarch64").expect_err("no archive of Node.js");
+        assert!(format!("{refused:?}").contains("aarch64"), "{refused:?}");
+        assert!(asked(word, &lacking, "x86_64").is_ok(), "{word}");
     }
 }

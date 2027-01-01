@@ -11,6 +11,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use super::architecture::{AARCH64, X86_64};
 use super::identity::{Paths, Shard, identity, identity_within};
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
@@ -43,6 +44,7 @@ type Variables = [Option<&'static str>; 3];
 struct Made {
     scratch: Scratch,
     paths: [OsString; 5],
+    architecture: &'static str,
     shard: Option<(usize, Variables)>,
     environ: Environ,
     listing: fn() -> Result<Object, Error>,
@@ -78,6 +80,7 @@ fn made() -> Made {
         ]
         .map(|below| scratch.0.join(below).into_os_string()),
         shard: None,
+        architecture: X86_64,
         environ: vec![("PATH".into(), "/usr/bin:/bin".into())],
         listing: listed,
         scratch,
@@ -149,6 +152,7 @@ impl Made {
             apalache,
             quint,
             evidence,
+            architecture: self.architecture,
         };
         let (index, variables) = self.shard.unwrap_or_default();
         let [run_id, attempt, host] = variables.map(|value| value.map(Text::from));
@@ -310,6 +314,15 @@ fn the_identity_records_each_tool_s_path_version_and_tree_and_the_listing() {
     );
     assert_eq!(made.text("pins.txt"), pins);
     assert_eq!(made.ran(), "java node quint");
+    // A host of the other architecture is named behind the two tools that hold machine code.
+    let mut made = made;
+    made.architecture = AARCH64;
+    made.ended(None).expect("the identity is written");
+    assert_eq!(made.text("identity.json"), record);
+    let named = pins
+        .replace("- openjdk 21 at", "- openjdk 21 for aarch64 at")
+        .replace("- node v24 at", "- node v24 for aarch64 at");
+    assert_eq!(made.text("pins.txt"), named);
 }
 
 /// A shard's record names its run by the run's own variables, and a host run binds the registry too.

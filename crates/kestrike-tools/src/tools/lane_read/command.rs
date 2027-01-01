@@ -1,5 +1,6 @@
 //! The words of `lane-read` and the read each one starts.
 
+use std::env::consts::ARCH;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 
@@ -38,13 +39,27 @@ usage: lane-read loom-modules | miri-controls
        lane-read measured-rows ROWS SHA256
        lane-read exact-names TOP";
 
-/// The standard output of `lane-read` for `args`, with `inventory` as the inventory's path.
+/// `answer` is [`answer_for`] on this host's architecture.
 ///
 /// # Errors
 ///
 /// `answer` returns exit 2 with the usage for a word it does not serve or a word with another
 /// count of operands, and the read's own ending.
 pub fn answer(args: &[OsString], inventory: &OsStr) -> Result<String, Stop> {
+    answer_for(args, inventory, ARCH)
+}
+
+/// The standard output of `lane-read` for `args`, with `inventory` as the inventory's path and the
+/// archives of the TLC and the Quint tools for `architecture`.
+///
+/// # Errors
+///
+/// Those of [`answer`].
+pub(super) fn answer_for(
+    args: &[OsString],
+    inventory: &OsStr,
+    architecture: &str,
+) -> Result<String, Stop> {
     let word = args
         .first()
         .and_then(|word| word.to_str())
@@ -59,12 +74,12 @@ pub fn answer(args: &[OsString], inventory: &OsStr) -> Result<String, Stop> {
         ("loom-crate", [module]) => loom_crate(inventory, &Text::from_os(module)),
         ("fuzz-seconds", [lane]) => fuzz_seconds(inventory, &Text::from_os(lane)),
         ("verus", [file]) => verus(file),
-        ("tlc-urls", [file]) => tlc_urls(file),
-        ("tlc-digests", [file]) => tlc_digests(file),
-        ("tlc-prefix", [file]) => tlc_prefix(file),
-        ("quint-archives", [file]) => quint_archives(file),
+        ("tlc-urls", [file]) => tlc_urls(file, architecture),
+        ("tlc-digests", [file]) => tlc_digests(file, architecture),
+        ("tlc-prefix", [file]) => tlc_prefix(file, architecture),
+        ("quint-archives", [file]) => quint_archives(file, architecture),
         ("quint-apalache", [file]) => quint_apalache(file),
-        ("quint-prefix", [file]) => quint_prefix(file),
+        ("quint-prefix", [file]) => quint_prefix(file, architecture),
         ("build-record", [file]) => match library_record(file, ".rlib")? {
             Ok(record) => Ok(record),
             Err(count) => Err(Stop::exit(1, "").after(format!(

@@ -7,7 +7,8 @@ use std::io;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use super::installation::{self, REGISTRY, check_identity, trees, trees_by};
+use super::architecture::X86_64;
+use super::installation::{self, REGISTRY, architecture, check_identity, trees, trees_by};
 use super::models::{JUDGE, with_judge};
 use crate::genmc::case::tests::socket_at;
 use crate::genmc::refusal::{Code, Error};
@@ -364,7 +365,12 @@ fn staged() -> (Scratch, [String; 2]) {
 }
 
 fn staged_trees(scratch: &Path) -> Result<(), String> {
-    let ended = trees(scratch, &scratch.join("node"), &scratch.join("modules"));
+    let ended = trees(
+        scratch,
+        X86_64,
+        &scratch.join("node"),
+        &scratch.join("modules"),
+    );
     ended.map_err(|error| {
         let top = scratch.to_str().expect("a UTF-8 path");
         worded(&error).replace(top, "{top}")
@@ -476,6 +482,7 @@ fn a_tree_that_cannot_be_digested_is_an_error_that_names_its_entry() {
         fs::set_permissions(&entry, shut).expect("the mode is set");
         let ended = trees(
             &scratch.0,
+            X86_64,
             &scratch.0.join("node"),
             &scratch.0.join("modules"),
         );
@@ -510,6 +517,7 @@ fn trees_digests_the_node_tree_then_the_modules_tree_each_once_behind_both_decla
         let mut digested = Vec::new();
         let found = trees_by(
             scratch,
+            X86_64,
             &scratch.join("node/./"),
             &scratch.join("modules"),
             |root| {
@@ -919,7 +927,7 @@ fn installed_refuses_each_tool_tree_with_a_directory_it_cannot_list() {
             ("apalache", apalache),
             ("quint", quint),
         ];
-        installation::installed(&scratch.0, trees).map_err(|error| error.to_string())
+        installation::installed(&scratch.0, X86_64, trees).map_err(|error| error.to_string())
     };
     assert_eq!(checked(), Ok(()));
     for (tool, root) in tools.iter().zip(&roots) {
@@ -936,5 +944,111 @@ fn installed_refuses_each_tool_tree_with_a_directory_it_cannot_list() {
             "{tool}: {refused}"
         );
         fs::remove_dir_all(&closed).expect("the directory leaves");
+    }
+}
+
+/// [`DECLARED`] with a JDK and a Node.js for aarch64 beside those of x86-64.
+fn both() -> String {
+    let java = replaced(
+        DECLARED,
+        r#""install": "aa"}"#,
+        r#""install": "aa", "aarch64": {"install": "a6"}}"#,
+    );
+    replaced(
+        &java,
+        r#""install": "bb"}"#,
+        r#""install": "bb", "aarch64": {"install": "b6"}}"#,
+    )
+}
+
+/// A record passes with the two trees of one architecture, and no record passes with one tree of
+/// each, whichever of them is the other architecture's.
+#[test]
+fn a_record_has_the_jdk_and_the_node_js_of_one_architecture() {
+    let of = |java: &str, node: &str| {
+        let java = replaced(
+            RECORD,
+            r#""sha256": "aa""#,
+            &format!(r#""sha256": "{java}""#),
+        );
+        replaced(
+            &java,
+            r#""sha256": "bb""#,
+            &format!(r#""sha256": "{node}""#),
+        )
+    };
+    let node = |sum: &str| {
+        format!("refused: the Node.js install tree differs from the declared sha256 {sum}")
+    };
+    for (java, other, ended) in [
+        ("aa", "bb", Ok(())),
+        ("a6", "b6", Ok(())),
+        ("aa", "b6", Err(node("bb"))),
+        ("a6", "bb", Err(node("b6"))),
+        (
+            "ab",
+            "bb",
+            Err("refused: the JDK install tree differs from the declared sha256 aa".to_owned()),
+        ),
+    ] {
+        assert_eq!(checked(&both(), &of(java, other)), ended, "{java} {other}");
+    }
+    let unnamed = checked(DECLARED, &of("a6", "b6"));
+    assert!(unnamed.is_err(), "a registry with no archive for aarch64");
+    for (record, name) in [(of("aa", "bb"), "x86_64"), (of("a6", "b6"), "aarch64")] {
+        let named = architecture(&parsed(&both()), &parsed(&record));
+        assert_eq!(named.expect("an architecture"), name);
+    }
+}
+
+/// An installed tree and a staged one are held to the digest of the host's architecture: the tree of
+/// the other one is refused, and so is a host of a third, by its name.
+#[test]
+fn a_tree_is_held_to_the_digest_of_the_host_s_own_architecture() {
+    let scratch = Scratch::new("judge-quint-architecture");
+    let at = |name: &str| scratch.0.join(name);
+    let digest = |name: &str| {
+        fs::create_dir(at(name)).expect("the tree is made");
+        fs::write(at(name).join("tool"), name).expect("the tree's file is written");
+        let found = install_digest(&at(name)).expect("the tree digests");
+        found.sha256().to_owned()
+    };
+    let [java, node, java_arm, node_arm, apalache, quint] =
+        ["java", "node", "java-arm", "node-arm", "apalache", "quint"].map(digest);
+    registered(
+        &scratch.0,
+        &format!(
+            r#"{{"java": {{"install": "{java}", "aarch64": {{"install": "{java_arm}"}}}}, "node": {{"install": "{node}", "aarch64": {{"install": "{node_arm}"}}}}, "apalache": {{"install": "{apalache}"}}, "quint": {{"install": "{quint}"}}}}"#
+        ),
+    );
+    let held = |architecture: &str, java: &str, node: &str| {
+        let [java, node, apalache, quint] = [java, node, "apalache", "quint"].map(at);
+        let staged = trees(&scratch.0, architecture, &node, &quint);
+        let tools: [(&str, &Path); 4] = [
+            ("java", &java),
+            ("node", &node),
+            ("apalache", &apalache),
+            ("quint", &quint),
+        ];
+        let installed = installation::installed(&scratch.0, architecture, tools);
+        [staged, installed].map(|ended| ended.map_err(|error| error.to_string()))
+    };
+    assert_eq!(held("x86_64", "java", "node"), [Ok(()), Ok(())]);
+    assert_eq!(held("aarch64", "java-arm", "node-arm"), [Ok(()), Ok(())]);
+    for (architecture, java, node, declared) in [
+        ("x86_64", "java", "node-arm", &node),
+        ("aarch64", "java-arm", "node", &node_arm),
+    ] {
+        for ended in held(architecture, java, node) {
+            let refused = ended.expect_err("the other architecture's Node.js");
+            assert!(
+                refused.ends_with(&format!("declared {declared}")),
+                "{refused}"
+            );
+        }
+    }
+    let third = "the pinned tools are declared for x86_64 and aarch64, and this host is riscv64";
+    for ended in held("riscv64", "java", "node") {
+        assert_eq!(ended, Err(third.to_owned()));
     }
 }

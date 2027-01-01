@@ -40,6 +40,7 @@ use std::time::Duration;
 
 use regex::Regex;
 
+use super::architecture::X86_64;
 use super::installation::{REGISTRY, digest_error};
 use super::models::{JUDGE, with_judge};
 use super::readers::{read_below, write_output};
@@ -66,7 +67,8 @@ static TAG: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"DEFAULT_APALACHE_VERSION_TAG = '([^']+)'"));
 
 /// The texts of `--java`, `--node`, `--apalache`, `--quint` and `--evidence`, each as its caller
-/// gave it. The record holds `java`, `node` and `quint` as given and `apalache` resolved.
+/// gave it, and the host's `architecture`, which the pin lines of the JDK and of Node.js name where
+/// it is not [`X86_64`]. The record holds `java`, `node` and `quint` as given and `apalache` resolved.
 #[derive(Clone, Copy, Debug)]
 pub struct Paths<'a> {
     pub java: &'a OsStr,
@@ -74,6 +76,7 @@ pub struct Paths<'a> {
     pub apalache: &'a OsStr,
     pub quint: &'a OsStr,
     pub evidence: &'a OsStr,
+    pub architecture: &'a str,
 }
 
 /// A shard's index and the values of `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT` and `QUINT_HOST_RUN`,
@@ -290,10 +293,15 @@ impl Installation {
     /// `pin_lines` ends each `pins.txt` line with a line feed and formats each model digest as
     /// [`str_of`] writes its value.
     fn pin_lines(&self, paths: &Paths<'_>, models: &Object) -> Text {
+        let host = match paths.architecture {
+            X86_64 => Text::new(),
+            other => text!(" for ", other),
+        };
         let mut lines = vec![
             text!(
                 "- ",
                 self.java.version,
+                host,
                 " at ",
                 paths.java,
                 "; install sha256 ",
@@ -302,6 +310,7 @@ impl Installation {
             text!(
                 "- node ",
                 self.node.version,
+                host,
                 " at ",
                 paths.node,
                 "; install sha256 ",
