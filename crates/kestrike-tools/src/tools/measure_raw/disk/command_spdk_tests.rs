@@ -205,16 +205,19 @@ fn ran_within(
 }
 
 thread_local! {
-    /// The instant from which the command of the case on this thread last counted a run of fio
-    /// on this road, as it handed that instant to the fixture's clock.
-    static GRANTED: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    /// Two instants of the last run of fio on this road that the command of the case on this
+    /// thread counted: the instant it counted the run from, and the instant at which it asked
+    /// the fixture's clock for the run.
+    static GRANTED: std::cell::Cell<Option<(Instant, Instant)>> =
+        const { std::cell::Cell::new(None) };
 }
 
-/// The clock of `Cell::new`, which also notes in `GRANTED` the instant it is handed. On this
-/// road the command reads that instant as it grants fio its time, ahead of fio's start, and
-/// hands it to the clock behind the run, cut or not.
+/// The clock of `Cell::new`, which also notes in `GRANTED` the instant it is handed and the
+/// instant at which it is asked. On this road the command reads the first as it grants fio its
+/// time, ahead of fio's start, and asks the clock as it comes back from its wait for fio, cut
+/// or not, so the second stands at or behind the end of a bound that passed.
 fn clock_that_notes_the_grant(begun: Instant, asked: Duration) -> Duration {
-    GRANTED.set(Some(begun));
+    GRANTED.set(Some((begun, Instant::now())));
     asked.max(Duration::from_secs(1))
 }
 
@@ -223,12 +226,14 @@ fn clock_that_notes_the_grant(begun: Instant, asked: Duration) -> Duration {
 /// start, so a start that outlasts them cuts a run that no case asked to be cut. `taken` asks
 /// `made` for one more cell and runs the point once more, and no more than once, only on
 /// evidence that the run was not observed: the refusal is the command's sentence for that
-/// bound, whole, with one of its three ends of fio, the record ends 1 with it and holds no rung,
-/// and the line that fio's stand-in writes into `order` as it begins its run through SPDK was
-/// not found ahead of the bound's end, on the clock the command counted it from. Only that run
-/// writes the line, so a fio that the condition ran ahead of the point does not stand for it.
-/// A run that was cut though its stand-in had begun, any other refusal, and a second cut fail
-/// the case with what each attempt showed.
+/// bound, whole, with one of its three ends of fio, the command came back from its wait for
+/// fio at or behind the bound's end, and the line that fio's stand-in writes into `order` as it
+/// begins its run through SPDK was not found ahead of that end, both on the clock the command
+/// counted the bound from. Only that run writes the line, so a fio that the condition ran
+/// ahead of the point does not stand for it. The record of a run that is discarded ends 1 with
+/// the refusal and holds no rung. A run that was
+/// cut though its stand-in had begun or ahead of the bound's end, any other refusal, and a
+/// second cut fail the case with what each attempt showed.
 fn taken(said: &str, mut made: impl FnMut() -> (Cell, String)) -> Cell {
     let bound = "a run of fio reached its 42 s";
     // A fio that began behind the bound's end is ended by the command's SIGINT, as a process
@@ -242,7 +247,7 @@ fn taken(said: &str, mut made: impl FnMut() -> (Cell, String)) -> Cell {
         ),
         format!("{bound} ahead of fio's end"),
     ];
-    let mut cut: Option<String> = None;
+    let mut earlier: Option<String> = None;
     loop {
         let (mut cell, line) = made();
         cell.host.clock = clock_that_notes_the_grant;
@@ -250,23 +255,25 @@ fn taken(said: &str, mut made: impl FnMut() -> (Cell, String)) -> Cell {
         let began = || lines(&cell, "order").iter().any(|line| line == "fio spdk");
         let (ran, began) = found(began, || ran(&cell, Word::Point, "spdk", &line));
         let Err(refusal) = ran else { return cell };
-        let granted = GRANTED.get();
-        let end = granted.map(|granted| granted + Duration::from_secs(42));
-        let late = end.is_some_and(|end| began.is_none_or(|began| began >= end));
+        let noted = GRANTED.get();
+        let late = noted.is_some_and(|(granted, waited)| {
+            let end = granted + Duration::from_secs(42);
+            waited >= end && began.is_none_or(|began| began >= end)
+        });
         let shown = format!(
-            "{refusal:?}, with fio granted its time at {granted:?} and its line in `order` found \
-             at {began:?}"
+            "{refusal:?}, with fio granted its time and the command back from its wait for fio \
+             at {noted:?}, and its line in `order` found at {began:?}"
         );
         assert!(
-            ends.contains(&refusal) && late && cut.is_none(),
+            ends.contains(&refusal) && late && earlier.is_none(),
             "{said}: {shown}{}",
-            cut.map_or_else(String::new, |first| format!("; and ahead of it {first}"))
+            earlier.map_or_else(String::new, |first| format!("; and ahead of it {first}"))
         );
         let record = cell.record();
         assert_eq!(*of(&record, "exit"), Value::Integer(1), "{shown}");
         assert_eq!(*of(&record, "refusal"), text(&refusal));
         assert!(items(of(&record, "rungs")).is_empty(), "{shown}");
-        cut = Some(shown);
+        earlier = Some(shown);
     }
 }
 
