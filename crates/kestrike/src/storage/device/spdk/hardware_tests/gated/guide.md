@@ -3760,31 +3760,34 @@ the device can hold a damage that no record shows. A step that failed behind its
 the cycle with no result: wipe it to its end and begin again.
 
 A wipe takes the entries of the state directory in no known order, so one that did not end can take the attempt and
-leave all that a step asks for. Ahead of its write the step therefore also marks the cycle's ledger and its store, one
-line each in `cell-lifecycle.lock`, a file that a wipe keeps: `struck`, the entry's name, its inode and its birth in
-nanoseconds since the epoch. A step needs both entries, and while one stands no start and no fill makes it anew. A
+leave all that a step asks for. Ahead of its write the step therefore also marks the cycle's ledger and its store,
+one line each in `cell-lifecycle.lock`, a file that a wipe keeps: `struck`, the entry's name, its inode and its birth
+in nanoseconds since the epoch. A step needs both entries, and while one stands no start and no fill makes it anew. A
 step that finds the ledger or the store of a mark refuses: the strike stays spent until a wipe that ended whole took
 both, whatever a wipe that was cut took and whatever starts came behind it. The mark then binds no later cycle. The
 lock takes its file with any content, and a file that is no text or longer than one holds no mark.
 
 **The showing.** Behind its write the step reads the slot and the suffixes once more, and the root pair no second
 time. It ends with a record only where the target reads the damaged bytes, the cache's decode of that one read fails
-with the class `chunk`, and every other unit and block reads as before the write. The decode of a failed unit asks for
-a second look, and the step gives it the same bytes again: that a unit fails alike at two reads of the device is for
-the recovery behind the step to meet. Under `none` the step reads once, writes nothing and reads nothing again.
+with the class `chunk`, and every other unit and block reads as before the write. The decode of a failed unit asks
+for a second look, and the step gives it the same bytes again: that a unit fails alike at two reads of the device
+is for the recovery behind the step to meet. Under `none` the step reads the slot and the suffixes once and writes
+nothing, and no read shows a failed target. The hand-back behind either reads block 0 once more, through the kernel's
+node, to confirm whose device that node is. It decodes no root there.
 
 The step links the record whole under its name, behind the driver's proven stop and the device's hand-back. A step
 that was cut ahead of that leaves no record. One that was cut behind it, or whose line could not be written, leaves
 a whole record with no exit 0. No step leaves a part of one.
 
-It prints one line, `DAMAGE` and a JSON object of `word`, `target` (`{"unit": N}` or `{"lsn": N}`) and `class`, the
-last two null for `none`, and exits 0. It exits 2 with nothing written beside an active unit of the cycle, a held
-owner lock and a held lifecycle lock; for a pattern that the cycle's fill did not send or did not end; for a cycle
-with an event, a peer or an instant, a cycle of a takeover, a cycle whose last start left no accepted open of the
-gated owner, one that holds a record of the step, a control's among them, one that holds an attempt and one whose
-ledger or store a step marked; for a store that names another volume active than the cycle's device; and for a store or
-a state directory that it cannot take. It exits 1 with no record where the units do not list, where the attempt does not
-stand and where a step on the device failed. It exits 1 as well where the record or the line cannot be written.
+It prints one line, `DAMAGE` and a JSON object of `word`, `target` (`{"unit": N}` or `{"lsn": N}`) and `class`,
+the last two null for `none`, and exits 0. It exits 2 with nothing written beside an active unit of the cycle,
+a held owner lock and a held lifecycle lock; for a pattern that the cycle's fill did not send or did not end; for
+a cycle with an event, a peer or an instant, a cycle of a takeover, a cycle whose last start left no accepted open
+of the gated owner, one that holds a record of the step, a control's among them, one that holds an attempt and one
+whose ledger or store a step marked; for a store that names another volume active than the cycle's device; and for
+a store or a state directory that it cannot take. It exits 1 with no record where the units do not list, where the
+attempt does not stand and where a step on the device failed. It exits 1 as well where the record or the line cannot
+be written.
 
 "Nothing written" speaks of the device and of the step's two records. The host can hold other traces of a refused
 step: the file of the lifecycle lock or of the admission above, and behind the store's read the client's watermark,
@@ -3850,11 +3853,13 @@ states them for each start, with `bare`, whether the status is the one that a co
 | `check:damage-refill` | under every word: a key that the check filled again, and whose fill the owner acknowledged, answers no hit behind it. The standing check fills again behind a kill, where the last start opened cold |
 | `check:damage-session` | under every word: the last start opened under a session that is not above that of the tenure ahead of its own, which is the accepted open's ahead of the step and behind a journal word the refused start's |
 
-The entry of a warm start states open metadata and no refusal. Of its losses it states one failed unit of the class
-`Chunk` behind `checkpoint-unit` and none behind `none`, and no more: no unread unit, no damaged suffix, no suffix
-block left unread and no slot entry withheld for its session. The cache opens warm over none of these. An entry also
-fails where it states a count that its own load rules out: inserts of a suffix dropped behind damage beside no damaged
-suffix, for a refused load entries that it installed, and for a load of the stale-write refusal units that it restored.
+The entry of a warm start states open metadata and no refusal. Of its losses it states one failed unit of the
+class `Chunk` behind `checkpoint-unit` and none behind `none`, and no more: no unread unit, no damaged suffix, no
+suffix block left unread and no slot entry withheld for its session. The step makes none of these, so a start that
+states one fails this exercise, also where the cache can open warm beside it, as it can over a data unit that its
+device could not read. An entry also fails where it states a count that its own load rules out: inserts of a suffix
+dropped behind damage beside no damaged suffix, for a refused load entries that it installed, and for a load of the
+stale-write refusal units that it restored.
 
 **The refused start's account.** Behind a drop that the store committed, the refused start's status holds the phase
 `Starting` and no entry of the volume. The refusal, its cause and the drop stand in that start's open record, and
@@ -4003,10 +4008,11 @@ reading, the check's other branches, its later rules and its constants add the l
   on an entry of a status, `crates/kestrike/src/host/agent.rs`, for the digest of a start's record, `reading.rs`
   of the gated directory, and for the refusal of a cycle or a command with an instant or a takeover, `hold.rs`,
   `takeover/mod.rs`, `takeover/commands.rs` and `takeover/form.rs` of the gated directory.
-- For a constant that the judgment compares, which no coverage run names: the version of the root encoding that an open
-  record states, `crates/kestrike/src/storage/recovery/block.rs`; the device directory that a state path may not
-  overlap, `cell/device.rs`; the unit of a record's range, `cell/medium.rs`; and the bound of the root blocks in the
-  pattern's sizing, `crates/kestrike/src/storage/blocks.rs`.
+- For a constant that the judgment compares, which no coverage run names: the version of the root encoding that an
+  open record states, `crates/kestrike/src/storage/recovery/block.rs`; the device directory that a state path may not
+  overlap, `cell/device.rs`; the unit of a record's range, `cell/medium.rs`; and for the sizing of the pattern and of
+  the cell, the bound of the root blocks, `crates/kestrike/src/storage/blocks.rs`, and the length, the depth and the
+  count of the recovery's read windows, `crates/kestrike/src/storage/checkpoint.rs`.
 
 The step shows the damage and the check takes its record. The step's own files are `gated/damage.rs` and
 `cell/medium.rs`, over the bind of a gated start with its admission (`gated/commands.rs` and `gated/reading.rs`), the
