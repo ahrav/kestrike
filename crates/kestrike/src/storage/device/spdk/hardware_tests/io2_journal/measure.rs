@@ -4,7 +4,7 @@
 //! - REFUSED-AHEAD-OF-THE-BIND: what the case can refuse ahead of its bind it refuses there, by name: a limit below what the run needs by its own plan ([`budgeted`]), an input at a name it reserves in the state directory ([`reserved`]), and an entry at the staging name of one of the four files it publishes ([`staged_at`]), which it does not remove.
 //! - CONDITIONS-AHEAD-OF-THE-PRINT: a row is printed only where its stretch's own conditions hold ([`Measured::withheld`]), the run's end is clean, and the judge printed each line of the row's group ([`lines`]). A group that is withheld states one word of why in `RECORD`, and the other groups are printed all the same.
 //! - THE-JUDGE-BY-ROLES: the run writes a samples file a stretch, and none is the file of a run of all five phases, which the ordinary form of `measure-judge samples` holds a file to. The case sends the judge the form that names what a file holds ([`judge_words`]): the load rows for the first file, the steady rows with the tape's keys for the second, and the steady rows with each miss key raised by the first span's count of misses for the third. Each file is judged apart, by its own role and shift, so a stretch that is cut touches no other stretch's judge, and its file is published as the cut found it ([`published`]).
-//! - THE-RECORD-IS-THE-CELL'S: the record's members of the build, the inputs and the workload are the cell's own, as the io2 case's record states them; the case adds its exit, its cut, its count of lines, its verdict, its judge's refusal and the member `journal_run` ([`recorded`]), and leaves out the members that state what the cell's own five phases observed ([`UNOBSERVED`]). A seal that fails turns the record's groups ahead of the print ([`finished`]).
+//! - THE-RECORD-IS-THE-CELL'S: the record's members of the build, the inputs and the workload are the cell's own, as the io2 case's record states them; the case adds its exit, its cut, its count of lines, its verdict, its judge's refusal and the member `journal_run` ([`recorded`]), and leaves out the members that state what the cell's own five phases observed ([`UNOBSERVED`]). A seal that fails turns the record's groups inside the seal's one amendment, ahead of the print, and no write of the record follows the seal ([`sealed_turned`]).
 //!
 //! The case takes the cell's admission under the io2 case's guard of the state directory, with the checks its own items state. It does not pin the identity claim or its output names under the admission's lock, compare an input with the reserved entries by device and inode, ask a busy release again or repair a record whose lines were not delivered: the io2 case's items for those are private to that module. It holds the cell's lifecycle lock as the io2 case does, from ahead of its admission until its release or its hand-back has returned ([`cycle_held`]). The io2 case takes that lock at its guard by `AdmittedDir::alone` and frees it by `AdmittedDir::cycle_freed` (lines 979 and 992 of `io2/measure.rs`), and both are private to that module, so this case takes the lock by the cell's own `lifecycle`, the call that `alone` makes, and frees it by dropping what that call returned. So a start, fill, check or measure of the cell in this run's state directory ends as busy, and a stop waits up to its own limit, while the run can still release its binding.
 
@@ -20,7 +20,7 @@ use super::super::cell::inputs::{Base, Inputs, USAGE};
 use super::super::cell::measure::{
     Admitted, Checked, Concluded, MARK_PAUSE, Reads, Stopped, Untenured, admit, approved, begun,
     bind, checked, clock_us, concluded, inside, mark_written, marked, parted, queued, regular,
-    release, runnable, sealed, sealing_inputs, settled, staged, state_rule, tagged, timely,
+    release, runnable, sealed_by, sealing_inputs, settled, staged, state_rule, tagged, timely,
 };
 use super::super::cell::owner::Cut;
 use super::super::cell::phases::{Plan, Ran};
@@ -591,7 +591,61 @@ pub(super) fn unsealed(record: &mut Value) -> bool {
     true
 }
 
-/// Seals the run's record and prints its end as the cell's `finished_held` does, with the groups turned ahead of the print where the seal failed ([`unsealed`]): the cell's seal clears such a run's lines and leaves what the case stated of its groups, which would read as printed beside no line. The amended record that the seal published states the groups so as well, so the turned record is published in its place under the lock; where that write fails the amended one stands, which the case `judged` refuses. `hold` runs behind the print, as the cell's does.
+/// The bytes of one publication of the run's record as the seal hands them on: a record that states the seal's failure under `unsynced`, which is the cell's amended one, with its groups turned ([`unsealed`]), and every other publication's bytes as they are.
+fn turned(line: &[u8]) -> Vec<u8> {
+    let text = std::str::from_utf8(line).ok();
+    let record = text.and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let turned = record.and_then(|mut record| unsealed(&mut record).then_some(record));
+    match turned {
+        Some(record) => format!("{record}\n").into_bytes(),
+        None => line.to_vec(),
+    }
+}
+
+/// The cell's seal of the run's record ([`sealed_by`]) with the groups turned inside its one amendment. The cell's seal amends a record whose first publication failed to exit 1 with no measure and publishes the amended record in the first one's place, only where that first failure reads neither as another writer's entry at the record's name nor as a staging conflict; it leaves what the case stated of its groups, which would read as printed beside no line. So the amended publication carries the groups turned ([`turned`]), and the end that the run prints is turned the same way: where the amendment went through, the record at the name is the one the run prints. No write of the record follows the seal: where the seal kept another writer's entry at the name, or its amended publication failed, the file stays as the seal left it, and the run, which then reads exit 1 with no measure, prints no row. `stood`, `publish`, `retire` and `settle` are the seal's own, as [`sealed_by`] states them.
+pub(super) fn sealed_turned(
+    ended: Ended,
+    stood: Option<std::fs::File>,
+    mut publish: impl FnMut(&[u8]) -> (Option<std::fs::File>, std::io::Result<()>),
+    retire: impl FnOnce(&[std::fs::File]) -> bool,
+    settle: impl Fn(&str),
+) -> Ended {
+    let turning = |line: &[u8]| publish(&turned(line));
+    let mut ended = sealed_by(ended, stood, turning, retire, settle);
+    unsealed(&mut ended.record);
+    ended
+}
+
+/// [`sealed_turned`] over the state directory of `inputs`, as the cell's `sealed` seals a record there: the caller holds the directory's owner lock where `locked`, and with no lock the record reads exit 1 with `unsynced` and the seal reads and writes nothing in the directory. The cell's `sealed` keeps its retirement and its sync private to its module, so this module holds the two calls they make: the retirement hands each file of the seal to the cell's `state::unlinked` in turn, and the sync behind a replaced publication and behind a retirement that removed nothing is the cell's `state::sync_directory`, whose failure is said on the error stream.
+fn sealed(inputs: &Inputs, ended: Ended, locked: bool) -> Ended {
+    let (dir, name) = (&inputs.state, RECORD);
+    let stood = locked.then(|| state::named(dir, name)).flatten();
+    let publish = |line: &[u8]| match locked {
+        true => state::published(dir, name, line),
+        false => {
+            let unlocked = std::io::Error::new(std::io::ErrorKind::WouldBlock, "the owner lock");
+            (None, Err(unlocked))
+        }
+    };
+    let retire = |held: &[std::fs::File]| {
+        let nothing = |file: &&std::fs::File| match state::unlinked(dir, name, file) {
+            Ok(removed) => !removed,
+            Err(error) => state::replaced(&error),
+        };
+        !held.is_empty() && held.iter().filter(nothing).count() == held.len()
+    };
+    let settle = |behind: &str| {
+        if let Err(error) = state::sync_directory(dir) {
+            let kind = error.kind();
+            said::said(format_args!(
+                "measure: {name}: the state directory's sync behind {behind}: {kind:?}"
+            ));
+        }
+    };
+    sealed_turned(ended, stood, publish, retire, settle)
+}
+
+/// Seals the run's record and prints its end as the cell's `finished_held` does. The seal is the module's own over the cell's ([`sealed`]): where it fails, the groups are turned inside its one amendment and in the end that is printed, ahead of the print, so the run prints no line and a record whose groups read as withheld by the seal, and the record at the name states the same wherever the amendment went through. `hold` runs behind the print, as the cell's does.
 pub(super) fn finished(
     inputs: &Inputs,
     ended: Ended,
@@ -600,16 +654,7 @@ pub(super) fn finished(
     hold: impl FnOnce(),
 ) -> i32 {
     let _said = said::Deferred::begin();
-    let mut ended = sealed(inputs, ended, locked);
-    if unsealed(&mut ended.record) && locked {
-        let text = format!("{}\n", ended.record);
-        if let Err(error) = state::publish(&inputs.state, RECORD, text.as_bytes()) {
-            let kind = error.kind();
-            said::said(format_args!(
-                "measure: {RECORD}: the turned record: {kind:?}"
-            ));
-        }
-    }
+    let ended = sealed(inputs, ended, locked);
     let printed = (ended.measures.iter())
         .try_for_each(|measure| {
             let (tag, text) = measure.split_once(' ').unwrap_or((measure, ""));

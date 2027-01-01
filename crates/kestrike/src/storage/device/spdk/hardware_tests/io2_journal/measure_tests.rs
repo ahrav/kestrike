@@ -26,7 +26,7 @@ use super::judged::resulted;
 use super::measure::{
     CAPTURE, CAPTURE_SAMPLES, Filed, Group, JOURNAL, Judged, LOAD_SAMPLES, Needed, RATE, Stated,
     TARGETED, TIMES, budgeted, cycle_held, entered, filed, finished, judge_words, lines, published,
-    recorded, reserved, staged_at, stale, taken, tenure_concluded, unsealed, words,
+    recorded, reserved, sealed_turned, staged_at, stale, taken, tenure_concluded, unsealed, words,
 };
 use super::run::{Measured, Rows};
 use super::run_tests::{FIRST_US, Hooked, TAPE, clocked, held, plan, played};
@@ -733,6 +733,56 @@ fn a_seal_that_fails_turns_the_record_s_groups_ahead_of_the_print() {
     let mut sealed = stated(Some(&ran), &all()).record;
     let stood = sealed.clone();
     assert!(!unsealed(&mut sealed) && sealed == stood, "a sealed record");
+}
+
+/// The groups turn inside the seal's one amendment, and no write of the record follows the seal. The first publication of a whole run's record renames its file in and fails at the directory's sync, the amended publication goes through, and a third publication would fail ahead of its rename and leave the file as it stands. The seal publishes twice and no third time: the record at the name is the amended one with each group turned to withheld by the seal and no id, it is byte for byte the record that the run prints, and the checker reads it as cut. Where the amended publication fails as well, ahead of its rename, the file stays as the first publication left it, and the run prints no row. A seal that turned the groups in a write of its own behind the amendment would meet the third publication's failure and leave the cell's amended record at the name, which states five printed ids beside no measure: the run would print a record that the disk does not hold, and the checker would refuse the disk's.
+#[test]
+fn the_groups_turn_inside_the_seal_s_one_amendment_and_no_write_follows_it() {
+    let (ran, _) = played(&plan(), TAPE);
+    let sealed_over = |amended: bool| {
+        let (disk, calls) = (RefCell::new(Vec::new()), Cell::new(0));
+        let unsynced = || std::io::Error::other("the directory's sync");
+        let publish = |line: &[u8]| {
+            calls.set(calls.get() + 1);
+            let renamed = calls.get() == 1 || (calls.get() == 2 && amended);
+            if renamed {
+                *disk.borrow_mut() = line.to_vec();
+            }
+            let ended = match (calls.get(), renamed) {
+                (1, _) => Err(unsynced()),
+                (_, true) => Ok(()),
+                (_, false) => Err(std::io::ErrorKind::PermissionDenied.into()),
+            };
+            (None, ended)
+        };
+        let ended = stated(Some(&ran), &all());
+        let sealed = sealed_turned(ended, None, publish, |_| false, |_| ());
+        let on_disk = String::from_utf8(disk.into_inner()).expect("text");
+        (sealed, on_disk, calls.get())
+    };
+
+    let (sealed, on_disk, calls) = sealed_over(true);
+    assert_eq!(calls, 2, "the seal's two publications and no third");
+    assert_eq!((sealed.exit, sealed.measures.len()), (1, 0));
+    assert_eq!(on_disk, format!("{}\n", sealed.record), "as printed");
+    let record: Value = serde_json::from_str(&on_disk).expect("a record");
+    let turned = json!({"printed": false, "withheld": "seal", "targets": []});
+    for group in ["journal", "capture", "rate"] {
+        assert_eq!(record["journal_run"]["rows"][group], turned, "{group}");
+    }
+    assert_eq!(
+        (&record["exit"], &record["measures"], &record["unsynced"]),
+        (&json!(1), &json!(0), &json!("Other"))
+    );
+    let read = resulted(&on_disk, ("made-run-1", 1), KIND).expect("the disk's record");
+    assert_eq!(read["reason_code"], json!("judged:cut"));
+
+    let (sealed, on_disk, calls) = sealed_over(false);
+    assert_eq!(calls, 2, "no write behind a failed amendment");
+    assert_eq!((sealed.exit, sealed.measures.len()), (1, 0), "no row");
+    let whole = stated(Some(&ran), &all());
+    assert_eq!(on_disk, format!("{}\n", whole.record), "as it stood");
+    assert_eq!(sealed.record["journal_run"]["rows"]["rate"], turned);
 }
 
 /// The variables of the cell that the run refuses because its own tenure fixes what they choose, written out here and not taken from the case's list, so that a name dropped from that list is still asked of the case.
