@@ -4,10 +4,10 @@
   part in its peer's pacing turn as a PARKED answer does. Reason: the owner
   keeps one that a full ring refused and offers it again behind each send,
   so a backlog of them took every token ahead of the peer's ready frame.
-- Behind a prefix of replies alone, in a batch that held no answer, the next
-  poll stages requests first only for a frame of a peer with no INVALIDATED
-  of its own among the frames the send left. The other side, that another
-  peer's frame still leads, is held by
+- Behind a prefix of replies alone, in a batch that held no answer, a request
+  frame that the send left leads the next poll on its own account only where
+  its peer has no INVALIDATED among the frames the send left. The other side,
+  that another peer's frame still leads, is held by
   `kept_answers_and_another_peer_s_data_share_a_transport_that_takes_one_datagram_a_turn`.
 - That rule sets one fact for the whole poll, and an INVALIDATED has no turn
   of its own, as an answer has none: where another peer's frame leads, the

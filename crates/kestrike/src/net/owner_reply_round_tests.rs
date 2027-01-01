@@ -1578,13 +1578,14 @@ fn a_request_frame_the_send_leaves_behind_an_invalidated_it_left_too_does_not_le
     );
 }
 
-/// The rule behind a prefix of replies alone reads by peer. With a DATA of peer 0 ready beside the scene, the send that takes the ERROR alone leaves peer 1's INVALIDATED and both DATA, and peer 0's DATA leads the second poll, since the send left no INVALIDATED of peer 0. It rejects an owner for which an INVALIDATED of any peer among the frames left keeps replies first: its second poll sends peer 1's INVALIDATED.
+/// The rule behind a prefix of replies alone reads by peer. With a DATA of peer 0 ready beside the scene, the send that takes the ERROR alone leaves peer 1's INVALIDATED and both DATA, and peer 0's DATA leads the second poll, since the send left no INVALIDATED of peer 0. The INVALIDATED waits that one poll and leads the third. It rejects an owner for which an INVALIDATED of any peer among the frames left keeps replies first: its second poll sends peer 1's INVALIDATED.
 #[test]
 fn a_request_frame_of_a_peer_none_of_whose_invalidated_the_send_left_leads_the_next_poll() {
-    let (_, polls) = polls_behind_an_error_taken_alone(true);
+    let (asked, polls) = polls_behind_an_error_taken_alone(true);
     assert_eq!(
         polls[..2].concat(),
         [(Kind::Error, request(0, 8)), (Kind::Data, request(1, 8))],
         "the frames the first two polls send: peer 0's DATA leaves past peer 1's INVALIDATED that the first send left"
     );
+    assert_eq!(polls[2], [(Kind::Invalidated, asked)], "the third poll");
 }
