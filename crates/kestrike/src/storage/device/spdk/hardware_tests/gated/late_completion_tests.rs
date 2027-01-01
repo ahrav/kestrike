@@ -37,8 +37,8 @@ use super::late_completion::{
     Counts, Delayed, Form, Keeping, Kept, Late, Micros, Settled, Start, TIMEOUT, Timed, Waiting,
     digest, instant_us, quieting, settling, timeout,
 };
-use super::ops::{BACKSTOP_US, Counts as Counted, PLANT, Seen as Wired, refuted};
-use super::owner::{BOUNDS, Direct, Inside, SERVICING, Tenured};
+use super::ops::{BACKSTOP_US, Counts as Counted, Link, PLANT, Seen as Wired, refuted};
+use super::owner::{BOUNDS, Direct, Inside, SERVICING, Tenured, boot_ticks};
 use super::owner_tests::{Doubled, PATTERN, Run, copied, device, rig, shape, tenured_by, widened};
 use super::sizing;
 use crate::bind::authority_tests::owner_setup;
@@ -92,6 +92,9 @@ thread_local! {
     /// while an order book stands records the writes its device executes, and each of its services carries
     /// out an order that waits.
     static DAMAGING: RefCell<Option<Damaging>> = const { RefCell::new(None) };
+    /// The turn clock's first reading since a case's link last took it here, in nanoseconds. Each turn of a
+    /// [`tenure`]'s owner begins with a reading, and its wire runs on that one.
+    static TURN_NS: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
 /// What a case orders of the medium under an owner, and what came of the order.
@@ -257,6 +260,11 @@ where
             requested: Some(&requested),
             stops_at_open: false,
             patience_us: if ordinal == 1 { 200_000 } else { 10_000_000 },
+            ticks_ns: &|| {
+                let read = boot_ticks();
+                TURN_NS.set(TURN_NS.get().or(read));
+                read
+            },
             ..Run::of(ordinal)
         };
         let tenured = tenured_by(rig, inside, &cycle.setup, run);
@@ -4308,10 +4316,11 @@ fn largest_filled(exercise: &Exercise, acts: &Acts) -> (u64, u64) {
 #[test]
 fn under_a_terminal_delayed_by_300_ms_a_get_and_a_fill_are_answered_inside_the_wire_s_bounds() {
     // The wire's own wait of 5 s holds both acts. A wait of 1 s ends the get as the wire ends an act past its
-    // wait. The fill behind it ends in one of three ways, and runs differ in which: on the owner's answer that
+    // wait. The fill behind it ends in one of these ways, and runs differ in which: on the owner's answer that
     // the upload did not publish; acknowledged on the upload's publication, also in the turn that finds the wait
-    // passed, since a turn's replies settle an upload ahead of its deadline; or at that wait with the wire's
-    // error for an upload whose outcome it does not know.
+    // passed, since a turn's replies settle an upload ahead of its deadline; at that wait with the wire's error
+    // for an upload whose outcome it does not know; or, where a turn comes late, with that error for a fill that
+    // the wire cancels at the wait's backstop, or that the wait ends ahead of its admission or its first send.
     for wait_us in [None, Some(1_000_000)] {
         let given = late(TIMEOUT_US);
         let cycle = Cycle::new();
@@ -4328,9 +4337,22 @@ fn under_a_terminal_delayed_by_300_ms_a_get_and_a_fill_are_answered_inside_the_w
         };
         let delay = Delay::of(LATENCY);
         let log = Rc::new(RefCell::new(Vec::new()));
+        // How long the wire held the act that it ended last, by its own clock. It takes an act behind its turn,
+        // so the act's wait counts from the turn ahead of the first one that shows the act.
+        let held_us = Rc::new(Cell::new(0));
+        let (spent, mut begun, mut turned) = (Rc::clone(&held_us), None, 0);
+        let link: Link = Box::new(move |(act, end), _| {
+            let from = act.map(|_| *begun.get_or_insert(turned));
+            turned = TURN_NS.take().expect("a turn's reading") / 1_000;
+            if let Some(from) = from.filter(|_| end.is_some()) {
+                spent.set(turned - from);
+                begun = None;
+            }
+        });
         PLANT.with(|plant| {
             let mut plant = plant.borrow_mut();
             (plant.wait_us, plant.seen) = (wait_us, Some(Rc::clone(&log)));
+            plant.link = Some(link);
         });
         let start = Started {
             ordinal: 1,
@@ -4359,12 +4381,15 @@ fn under_a_terminal_delayed_by_300_ms_a_get_and_a_fill_are_answered_inside_the_w
                     });
                     (reply.map(|reply| reply.replied), begun.elapsed())
                 });
+                // The wire counts an act where it ends it, ahead of its reply, so this record holds the fill's
+                // count, and a count that comes later shows against it.
+                let settled = asked_of(dir, base, 1);
                 delay.raise(false);
                 let record = quiesced(dir, base);
                 kill.store(true, Ordering::Release);
-                (sent, (key, version), answers, (owed, record))
+                (sent, (key, version), answers, (owed, settled, record))
             });
-        let (owed, record) = record;
+        let (owed, settled, record) = record;
         assert_eq!(first.open, Opened::Cold, "{first:?}");
         assert_eq!(
             sent,
@@ -4392,10 +4417,10 @@ fn under_a_terminal_delayed_by_300_ms_a_get_and_a_fill_are_answered_inside_the_w
             "the fill is acknowledged exactly where its upload published: {put:?} {ended:?} {fill_span:?}"
         );
         assert_eq!(
-            record.acked,
-            rows + u64::from(published),
-            "the owner's count of acknowledged acts rises by one behind the pattern's exactly where the fill is \
-             acknowledged: {put:?}"
+            [settled.acked, record.acked],
+            [rows + u64::from(published); 2],
+            "the owner's count of acknowledged acts stands one above the pattern's exactly where the fill is \
+             acknowledged, at the fill's end and behind its last command: {put:?} {ended:?}"
         );
         let wait = Duration::from_micros(wait_us.unwrap_or(5_000_000) + BACKSTOP_US);
         match wait_us {
@@ -4423,43 +4448,49 @@ fn under_a_terminal_delayed_by_300_ms_a_get_and_a_fill_are_answered_inside_the_w
                 );
                 assert!(kept.writes >= 1 && kept.reads >= 1, "{kept:?}");
             }
-            Some(_) => {
+            Some(wait_us) => {
                 assert_eq!(
                     got,
                     Ok(Replied::Error),
                     "past the wire's wait a get is answered with an error"
                 );
-                // The wire counts its wait from its turn's reading of the clock, which can lie ahead of this
-                // case's own reading by a part of a turn, so an act that ended at the wait can read a little
-                // short of it here.
-                let waited = Duration::from_micros(wait_us.unwrap_or_default());
-                let at_wait = |span: Duration| span >= waited - waited / 10;
-                // A fill that is not acknowledged is answered in one of two ways that the wire's log tells
-                // apart. The owner answers that the upload did not publish. Or no reply settles the upload
-                // inside the wire's wait, and the wire answers with its error an outcome it does not know, or an
-                // upload it cancels where a turn comes later than the wait's backstop. A failed connection is
-                // neither.
+                // A fill that is not acknowledged is answered as the wire's log tells its end. The owner answers
+                // that the upload did not publish. Or the wire answers with its error: no earlier than the wait
+                // for an upload whose outcome it does not know and for a fill that a late turn finds not admitted
+                // or not sent, and no earlier than the wait's backstop for an upload it cancels, whose
+                // publication can stand ready to be read until then. A failed connection is none of these.
+                let held_us = held_us.get();
                 let unpublished = match (&put, ended) {
                     (Ok(Replied::Refused), Some(Wired::Uploaded(UploadOutcome::Failed(_)))) => true,
                     (
                         Ok(Replied::Error),
-                        Some(Wired::Uploaded(UploadOutcome::Unknown) | Wired::Cancelled(Op::Fill)),
-                    ) => at_wait(fill_span),
+                        Some(
+                            Wired::Uploaded(UploadOutcome::Unknown | UploadOutcome::NotStarted)
+                            | Wired::Late(Op::Fill),
+                        ),
+                    ) => held_us >= wait_us,
+                    (Ok(Replied::Error), Some(Wired::Cancelled(Op::Fill))) => {
+                        held_us >= wait_us + BACKSTOP_US
+                    }
                     _ => false,
                 };
                 assert!(
                     published || unpublished,
                     "the fill behind it with no publication is answered as refused, which is the owner's \
-                     answer that the upload did not publish, or with the wire's error at the end of its wait \
-                     for an upload whose outcome it does not know: {put:?} {ended:?} {fill_span:?}"
+                     answer that the upload did not publish, or with the wire's error, no earlier than the \
+                     wire may end it so: {put:?} {ended:?} {fill_span:?}, {held_us} us by the wire's clock"
                 );
                 let slack = wait + Duration::from_secs(2);
                 assert!(
                     get_span < slack && fill_span < slack,
                     "the answer comes at the wait's end: {get_span:?} {fill_span:?}"
                 );
+                // The wire counts its wait from its turn's reading of the clock, which can lie ahead of this
+                // case's own reading by a part of a turn, so a get that ended at the wait can read a little
+                // short of it here.
+                let waited = Duration::from_micros(wait_us);
                 assert!(
-                    at_wait(get_span),
+                    get_span >= waited - waited / 10,
                     "the get ends at the wire's wait and not ahead of it, less the tenth of the wait that this \
                      case's reading of the clock may lie behind the wire's: {get_span:?}"
                 );
