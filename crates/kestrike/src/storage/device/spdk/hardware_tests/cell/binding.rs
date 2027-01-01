@@ -2357,6 +2357,15 @@ pub(crate) fn composed(
     }
 }
 
+/// Judges the words of the owner that the run turns, at the input check and in the usage's place of `KESTRIKE_CELL_OWNER`: `owner_worded` of `cell/counted.rs`.
+///
+/// # Errors
+///
+/// That function's refusal of the owner's word or of a word beside it.
+pub(crate) fn owner_worded(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<(), String> {
+    super::counted::owner_worded(var)
+}
+
 /// [`granted`] with `start` as the constructor that decides on the rates.
 ///
 /// # Errors

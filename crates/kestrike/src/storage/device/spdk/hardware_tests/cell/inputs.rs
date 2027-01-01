@@ -380,6 +380,8 @@ Optional: KESTRIKE_CELL_OWNER, the owner that the run turns: product, its one wo
 included, is refused at the input check, and so is product in a build without the lab cfg
 and beside a workload of another kind than ebs, nvme and hdd. Unset, the command turns the cell's own owner, and every
 word of the table below is refused by its name. The kinds' prepare command holds the words to the same rules.
+The start form of the cell starts no owner of the product's: it refuses product in every build and reads no
+word of the table below.
 Under product the command starts the product's owner over the bound device by the product's plan and start, with
 its record store in memory and rings in memory in the network card's place. The first life opens fresh, lays the
 tape's load section and runs the phases that the words name. It stops, and a second life opens warm and sends hits.

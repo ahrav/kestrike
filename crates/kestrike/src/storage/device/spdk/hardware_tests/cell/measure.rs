@@ -3069,10 +3069,8 @@ pub(crate) fn checked_over(
     let cpus = cpus()?;
     startable(&cpus)?;
     let inputs = Inputs::read(var)?;
-    binding::head_form! {
-        if arena == Arena::Cell {
-            super::counted::owner_worded(var)?;
-        }
+    if arena == Arena::Cell {
+        binding::owner_worded(var)?;
     }
     let (mut compare, end, clock, fills) = match arena {
         Arena::Cell => (
