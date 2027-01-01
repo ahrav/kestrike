@@ -24,6 +24,9 @@
 //! - A publication whose clock read unavailable does not land, and breaks a rule of
 //!   the key model where it is acknowledged. An unanswered invalidation of that
 //!   kind covers nothing. An acknowledged one needs no sample and takes hold.
+//! - An interval of versions covers version 0 of its key as well, whatever numbers it
+//!   holds: no interval spares a publication of version 0. One of no version is no such
+//!   publication, and no interval covers it.
 //! - A capture row alone fails no history. So the pass of
 //!   `A1 B2w? 0<B T<0 B3? 1<B T<1`, in the [notation](super::retention_notation),
 //!   is of the second takeover's omission alone and says nothing in the first
@@ -247,10 +250,13 @@ impl State {
     }
 }
 
+/// Whether `cover` names `version`. A publication of no version is named by no
+/// interval, and one of version 0 by each.
 fn names(cover: Cover, version: Option<u64>) -> bool {
-    match cover {
-        Cover::All => true,
-        Cover::Range { lo, hi } => version.is_some_and(|version| lo <= version && version <= hi),
+    match (cover, version) {
+        (Cover::All, _) | (Cover::Range { .. }, Some(0)) => true,
+        (Cover::Range { .. }, None) => false,
+        (Cover::Range { lo, hi }, Some(version)) => (lo..=hi).contains(&version),
     }
 }
 

@@ -8,12 +8,15 @@ use super::Geometry;
 use super::action::ActionKind;
 use super::bounds::{SEARCH_BOUND, SearchBudget};
 use super::checker::{check, check_within};
+use super::coverage::Cover;
 use super::golden::{A, BODY, HIT, J, K, RECOVERED};
 use super::ids::{CutId, OpId, Ordinal, Tenure};
 use super::obligation::Obligation;
 use super::outcome::LoadCause;
 use super::preservation::{NEVER_SERVED, preserved};
-use super::retention_definition::{LIVE_ONLY, LOST, STALE, UNCAPTURED, definition};
+use super::retention_definition::{
+    COVERED_HIT, COVERED_RESTORE, LIVE_ONLY, LOST, REVOKED, STALE, UNCAPTURED, definition,
+};
 use super::retention_notation::{Act, Step, rows, steps, stored};
 use super::script::Script;
 use super::verdict::{Inconclusive, Verdict};
@@ -101,6 +104,42 @@ fn each_control_and_legal_neighbour_reads_as_the_definition_has_it() {
         assert_eq!(defined.map(|fault| fault.0), due, "{history}");
         assert_eq!(failure(&steps), Ok(defined), "{history}");
     }
+}
+
+/// What the check and the definition say of `history`, as one: the rule and the step at
+/// which the operation that breaks it opened.
+fn said(history: &str) -> Option<(&'static str, usize)> {
+    let steps = steps(history);
+    let defined = definition(&rows(&steps).expect(history), K);
+    let defined = defined.map(|fault| (fault.text, step_of(&steps, fault.op)));
+    let said = failure(&steps).map(|said| said.map(|(text, op)| (text, step_of(&steps, op))));
+    assert_eq!(said, Ok(defined), "{history}");
+    defined
+}
+
+/// The store judges version 0 by its key: each interval of the key excludes it. So an
+/// invalidation of version 7 takes version 0 out, with its restore, its hit and a fill
+/// that it meets, and leaves version 8. A publication of no version is no version 0.
+#[test]
+fn each_interval_of_a_key_covers_version_0_and_spares_another_version_outside_it() {
+    for (history, due) in [
+        ("A0 0<A x7 T<0 rA hA", Some((COVERED_RESTORE, 5))),
+        ("A0 0<A x7 uA T<0 hA", Some((COVERED_HIT, 6))),
+        ("A0 0<A x7 T<0 m", None),
+        ("x7 A0 hA", Some((COVERED_HIT, 3))),
+        // The publication has the number of its fill's operation.
+        ("fA x7 pA0", Some((REVOKED, 1))),
+        ("A8 0<A x7 T<0 rA hA", None),
+        ("A8 0<A x7 T<0 m", Some((LOST, 2))),
+        ("x7 A8 hA", None),
+        ("fA x7 pA8", None),
+    ] {
+        assert_eq!(said(history), due, "{history}");
+    }
+    let mut unversioned = rows(&steps("A8 0<A x7 T<0 rA hA")).expect("a script");
+    unversioned.iter_mut().for_each(|row| row.version = None);
+    assert!(definition(&unversioned, K).is_none());
+    assert!(!Cover::Range { lo: 7, hi: 7 }.contains(None));
 }
 
 /// A tenure that no cut started recovered nothing, so its hit restores no live-only

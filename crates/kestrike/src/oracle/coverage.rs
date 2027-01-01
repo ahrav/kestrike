@@ -1,8 +1,8 @@
 //! Permanent invalidation coverage of one key. Coverage records the version
 //! intervals and labels each linearized invalidation adds and only grows, so
 //! a covered version stays ineligible for every later lookup and recorded
-//! restore in every tenure. A version outside every interval and label
-//! stays eligible.
+//! restore in every tenure. A version other than 0 outside every interval and
+//! label stays eligible.
 
 use std::collections::HashSet;
 
@@ -15,7 +15,9 @@ use super::rules::{Rule, holds};
 /// version of the key. While [`Rule::AbsentCoverage`] holds, an interval
 /// also covers versions the key has not published yet, and `All` covers
 /// every publication of its key, versioned or not, at any later point. An
-/// interval covers versioned publications only.
+/// interval covers versioned publications only. Version 0 is judged by its
+/// key, as the store judges it: each interval of the key covers it, also one
+/// that does not contain the number 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Cover {
     Range { lo: u64, hi: u64 },
@@ -25,7 +27,7 @@ pub(crate) enum Cover {
 impl Cover {
     pub(crate) fn contains(self, version: Option<u64>) -> bool {
         match self {
-            Self::Range { lo, hi } => version.is_some_and(|v| lo <= v && v <= hi),
+            Self::Range { lo, hi } => version.is_some_and(|v| v == 0 || (lo <= v && v <= hi)),
             Self::All => true,
         }
     }
