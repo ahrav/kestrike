@@ -832,9 +832,7 @@ fn undecided(keeping: Keeping, changed: bool) -> Undecided {
 /// case's clock, and the owner's entry read at that time ahead of the turn, `None` where the owner built none.
 type Sample = (u64, Option<crate::failover::report::VolumeEntry>);
 
-/// What the fixture itself held of a span of [`sampled`], read from its store, its duties and its clock. One
-/// time is found through an entry: the turn of the named observation is the turn on which the owner's entry first
-/// names a checkpoint of the tenure's session, and the time taken is the case's clock on that turn.
+/// What the fixture itself held of a span of [`sampled`], read from its store, its duties and its clock.
 #[derive(Debug, Clone, Copy, Default)]
 struct Ground {
     /// The shard record of the fixture's store, read on the turn behind which the span's cause sets in: it names
@@ -842,8 +840,7 @@ struct Ground {
     record: Option<crate::failover::records::ShardRecord>,
     /// The time on the case's clock of the observation that the owner counts the checkpoint's age from, ahead of
     /// the span: the turn whose entry first named a checkpoint of the tenure's own, or a later turn that deferred a
-    /// start, which found that checkpoint current. An owner that named the checkpoint a turn late and aged it
-    /// from that turn would move this time with its ages.
+    /// start, which found that checkpoint current.
     named_at: Option<u64>,
     /// What the duties held at the span's first turn, ahead of the debt that [`Keeping::Owing`] raises: whether
     /// the capture's flag for a due publication stood, and the publication bit of the signal that the last suffix
@@ -1161,9 +1158,9 @@ fn an_unchanged_tenure_whose_due_roll_cannot_start_past_the_rows_number_fires_ch
 /// another slot or capture number of the right session fails there. The baseline reads what the duties held ahead
 /// of the debt: the capture's flag clear, and the bit that the last suffix step stored, or none. Each age is the
 /// entry's turn time less the time, on the case's clock, of the observation the owner counts from, so an age that
-/// stands a constant too high fails at the baseline. The first entry above the number is read from the ages and
-/// held to the first by those times. The owed entries are those read behind the turn on which the case raised the
-/// debt, and the entry that closes the window of `publication-stuck` is held to the count from that turn's time.
+/// stands a constant too high fails at the baseline.
+/// The owed entries are those read behind the turn on which the case raised the
+/// debt.
 #[test]
 fn a_tenure_that_owes_a_publication_while_its_views_fail_fires_checkpoint_stale_and_publication_stuck_once_each()
  {
