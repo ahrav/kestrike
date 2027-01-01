@@ -1176,7 +1176,8 @@ fn a_failed_slot_read_counts_as_unread_and_installs_nothing() {
 /// resident entry and the media unchanged, and a clean attach after it loads warm. The faulted attach retries no read,
 /// issues every other read of the clean attach, and reports the one unit or block unread, a faulted block alone
 /// missed and no suffix overlong: a hold by the volume's drop rule. The attach with no fault submits the suffix
-/// block's read, then one read per slot unit, so the sweep faults each of those reads once.
+/// block's read, then one read per slot unit, so the sweep faults each of those reads once under each of its two
+/// counts of maintenance buffers, one and four.
 #[test]
 fn a_failed_read_at_each_position_of_a_warm_attach_installs_nothing() {
     use super::super::super::device::DeviceStatus;
@@ -8868,7 +8869,7 @@ fn judged(walk: &Walk, written: &Written, shown: &Shown) -> Result<[usize; 4], S
         return Err(format!(
             "the attach's report and the medium's first hole as the test's reader decodes it do not show the row's \
              class: the report {:?}; the first hole {:?}; the reader's verdict, whether a rule of the final set \
-             decided its refusal and the entries of that set {:?}",
+             decided its refusal and the number of entries of that set {:?}",
             shown.warm, shown.hole, shown.read
         ));
     }
