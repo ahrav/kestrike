@@ -61,13 +61,23 @@ pub fn blocked(content: &str) -> Vec<(usize, &str, Option<Block>)> {
     walk(content).collect()
 }
 
-fn walk(content: &str) -> impl Iterator<Item = (usize, &str, Option<Block>)> {
+#[cfg(test)]
+thread_local! {
+    /// Per thread, `LINES_WALKED` counts the lines that [`walk`] gives.
+    pub(crate) static LINES_WALKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// `walk` gives the lines that [`blocked`] collects one at a time, and reads `content` no further
+/// than the line it gives.
+pub fn walk(content: &str) -> impl Iterator<Item = (usize, &str, Option<Block>)> {
     let mut fence: Option<&str> = None;
     let mut comment = false;
     LINE_END
         .split(content)
         .enumerate()
         .map(move |(number, line)| {
+            #[cfg(test)]
+            LINES_WALKED.with(|count| count.set(count.get() + 1));
             if comment {
                 comment = !line.contains("-->");
                 return (number, line, Some(Block::Comment));

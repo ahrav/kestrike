@@ -791,7 +791,11 @@ pub use record::{
 };
 pub use rerun::{ended, judged_record, rerun};
 pub use runbooks::{check_alarms, check_runbooks, entry_digest, monitors, unstaged};
-pub use scan::{Block, anchors, blocked, enclosed, heading, line_ends, lines, marks, visible};
+#[cfg(test)]
+pub(crate) use scan::LINES_WALKED;
+pub use scan::{
+    Block, anchors, blocked, enclosed, heading, line_ends, lines, marks, visible, walk,
+};
 pub use sections::{
     Source, cited_anchors, cited_sections, rested_digest, section_spans, sectioned, unresolved,
 };

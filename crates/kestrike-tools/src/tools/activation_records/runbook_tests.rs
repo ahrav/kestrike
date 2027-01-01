@@ -142,6 +142,19 @@ fn a_runbook_with_no_marked_step_or_two_or_a_header_of_another_step_gives_no_rea
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// The reader of the header row takes the lines of a text one at a time and none behind the line that
+/// ends the table: the fixture's title, its blank line, the table's nine lines and the blank line
+/// under them. A reader that collected the lines of the text would take each line below as well, and
+/// hold an entry for it.
+#[test]
+fn the_header_row_is_read_from_the_lines_through_the_table_s_end_alone() {
+    use crate::readiness::LINES_WALKED;
+    let text = format!("{FIXTURE}{}", "\n".repeat(1_000));
+    let ahead = LINES_WALKED.with(std::cell::Cell::get);
+    assert_eq!(header_revision(&text), Ok(4));
+    assert_eq!(LINES_WALKED.with(std::cell::Cell::get) - ahead, 12);
+}
+
 /// The page ends a table ahead of a row of more than 65,535 cells, and behind rows that leave more
 /// than 524,288 of its cells empty. A numbered row behind either end is an example and no revision,
 /// and one behind a table at the limit is a row of it.

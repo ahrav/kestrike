@@ -26,7 +26,7 @@ use std::fmt;
 use std::ops::Range;
 
 use super::form::{EFFECT_ITEM, Form, Line, REVISION};
-use crate::readiness::{EFFECT, blocked, header_cells, is_blank};
+use crate::readiness::{EFFECT, header_cells, is_blank, walk};
 
 /// The word an Effect item holds for the step that two persons decide.
 pub const MARK: &str = "TWO-PERSON-REQUIRED";
@@ -183,19 +183,23 @@ fn absent(row: &str) -> String {
 /// `header_revision` reads the row [`REVISION`] of the runbook `text` from its header table and
 /// holds no other line to a form. The table stands under a first line that opens with `# ` and one
 /// or more blank lines, and it is read as the page shows it, by [`header_cells`]: it ends where
-/// another block starts, a heading or a fence among them, and not at an empty line alone.
+/// another block starts, a heading or a fence among them, and not at an empty line alone. No line
+/// behind that end is read.
 ///
 /// # Errors
 ///
 /// `header_revision` returns one sentence for a text with no such table, for a table with no row
 /// `Revision` or with two, and for a content that is no number.
 pub(super) fn header_revision(text: &str) -> Result<u64, String> {
-    let lines = blocked(text);
-    let blank = |line: &&(_, &str, _)| is_blank(line.1);
-    let gap = lines[1..].iter().take_while(blank).count();
-    let titled = gap > 0 && lines[0].1.starts_with("# ");
-    let table = if titled { &lines[1 + gap..] } else { &[] };
-    match header_cells(table, REVISION)[..] {
+    let mut lines = walk(text);
+    let titled = lines.next().is_some_and(|line| line.1.starts_with("# "))
+        && lines.next().is_some_and(|line| is_blank(line.1));
+    let cells = if titled {
+        header_cells(lines.skip_while(|line| is_blank(line.1)), REVISION)
+    } else {
+        Vec::new()
+    };
+    match cells[..] {
         [content] => numbered(content),
         [] => Err(absent(REVISION)),
         _ => Err(format!("the header table holds two rows `{REVISION}`")),

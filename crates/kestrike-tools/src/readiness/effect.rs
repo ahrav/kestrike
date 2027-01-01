@@ -8,8 +8,8 @@ use regex::Regex;
 
 use super::citations::{BLOCK, COLUMNS, PADDING, cells};
 use super::{
-    Block, CLOSED, DESTINATION, RUNBOOKS, UNSHOWN, bare, blocked, decoded, inset, is_slug, lines,
-    unescape, unled, unlinked, unspanned, visible,
+    Block, CLOSED, DESTINATION, RUNBOOKS, UNSHOWN, bare, decoded, inset, is_slug, lines, unescape,
+    unled, unlinked, unspanned, visible, walk,
 };
 use crate::classes;
 use crate::hit_gate::Refusal;
@@ -230,59 +230,63 @@ pub fn is_blank(line: &str) -> bool {
 /// [`header_cells`] reads them. The table opens at the third line, where the first line starts with
 /// `# ` and the second is blank.
 pub fn stated_status(content: &str) -> Vec<&str> {
-    match &blocked(content)[..] {
-        [(_, title, _), (_, second, _), table @ ..]
-            if title.starts_with("# ") && is_blank(second) =>
-        {
-            header_cells(table, "Status")
-        }
-        _ => Vec::new(),
+    let mut lines = walk(content);
+    let titled = lines.next().is_some_and(|line| line.1.starts_with("# "))
+        && lines.next().is_some_and(|line| is_blank(line.1));
+    if titled {
+        header_cells(lines, "Status")
+    } else {
+        Vec::new()
     }
 }
 
 /// `header_cells` returns the second cell of each row whose first cell is `name`, in row order, of
-/// the header table that `lines`, lines as [`blocked`] gives them, open with. The page fills a row of
+/// the header table that `lines`, lines as [`walk`] gives them, open with. The page fills a row of
 /// one cell with an empty second one, so such a row gives the empty text. The table opens where
-/// `lines` holds at least three lines, the first line's cells are `Row` and `Content`, and the second
-/// line holds two delimiter cells: hyphens with an optional colon on either side. Neither of the two
-/// has an assigned block or matches `BLOCK`, as a line behind four blanks does. The table body ends
-/// before the first line that has an assigned block or matches `BLOCK`, that holds more than
-/// `COLUMNS` cells, or above which the rows leave more than `PADDING` of the table's cells empty.
-pub fn header_cells<'c>(lines: &[(usize, &'c str, Option<Block>)], name: &str) -> Vec<&'c str> {
+/// the first line's cells are `Row` and `Content`, and the second line holds two delimiter cells:
+/// hyphens with an optional colon on either side. Neither of the two has an assigned block or matches
+/// `BLOCK`, as a line behind four blanks does. The table body ends before the first line that has an
+/// assigned block or matches `BLOCK`, that holds more than `COLUMNS` cells, or above which the rows
+/// leave more than `PADDING` of the table's cells empty. `header_cells` takes no line of `lines`
+/// behind that one.
+pub fn header_cells<'c>(
+    lines: impl Iterator<Item = (usize, &'c str, Option<Block>)>,
+    name: &str,
+) -> Vec<&'c str> {
     let tagged = |line: &str| {
         let rest = line.trim_start_matches(' ');
         line.len() - rest.len() <= 3 && rest.starts_with('<')
     };
     let ends = |line: &str| BLOCK.is_match(line) && (!tagged(line) || HTML_OPENS.is_match(line));
-    let stands = |line: &(usize, &str, Option<Block>)| line.2.is_none() && !ends(line.1);
     let ruled = |cell: &str| {
         let cell = cell.strip_prefix(':').unwrap_or(cell);
         let cell = cell.strip_suffix(':').unwrap_or(cell);
         !cell.is_empty() && cell.bytes().all(|byte| byte == b'-')
     };
-    let opens = lines.len() > 2
-        && lines[..2].iter().all(stands)
-        && row_cells(lines[0].1) == HEADER_CELLS
-        && matches!(row_cells(lines[1].1)[..], [left, right] if ruled(left) && ruled(right));
+    let mut rows = lines
+        .take_while(|(_, line, block)| block.is_none() && !ends(line))
+        .map(|(_, line, _)| line);
+    let opens = rows
+        .next()
+        .is_some_and(|line| row_cells(line) == HEADER_CELLS)
+        && rows.next().is_some_and(
+            |line| matches!(row_cells(line)[..], [left, right] if ruled(left) && ruled(right)),
+        );
     if !opens {
         return Vec::new();
     }
     let mut padding = 0;
-    lines[2..]
-        .iter()
-        .take_while(|line| {
-            let width = cells(line.1);
-            let row = stands(line) && width <= COLUMNS && padding <= PADDING;
-            padding += HEADER_CELLS.len().saturating_sub(width);
-            row
-        })
-        .filter_map(|(_, line, _)| match row_cells(line)[..] {
-            [first, ref rest @ ..] if first == name => {
-                Some(rest.first().copied().unwrap_or_default())
-            }
-            _ => None,
-        })
-        .collect()
+    rows.take_while(|line| {
+        let width = cells(line);
+        let held = width <= COLUMNS && padding <= PADDING;
+        padding += HEADER_CELLS.len().saturating_sub(width);
+        held
+    })
+    .filter_map(|line| match row_cells(line)[..] {
+        [first, ref rest @ ..] if first == name => Some(rest.first().copied().unwrap_or_default()),
+        _ => None,
+    })
+    .collect()
 }
 
 /// `lines` holds the lines of `content` in order. `plainly` returns false when `content` holds a
