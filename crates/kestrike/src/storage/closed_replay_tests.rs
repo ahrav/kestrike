@@ -16,27 +16,32 @@
 //! | `evict(1)` | the parent's `remove(0)`, taken |
 //! | `close` | `Storage::close` |
 //! | `drain(1)` | `Storage::close_service` under an allowance of 1 step, of 2 and so on, until a call removes the mapping |
-//! | `service(1)` | the parent's `release(0)`: one certification of the slots, then `Storage::service` until the slot returns |
+//! | `service(1)` | the parent's `release(0)`: one certification of the slots, then `Storage::service` until the slot returns; behind it one call more |
 //! | `lose` | the log's unread blocks read, then the volume dropped with no quiesce |
 //! | `recover` | the parent's load, over the storage of a second tenure, which installs nothing |
 //!
 //! `fill`, `service` and `drain` are several calls where the model takes one step. A call of the drain that cannot pay for
 //! the removal at most moves the sweep's cursor. The one that pays has no allowance left for the slot service that
-//! `close_service` runs in a later stage, which would return the slot inside the drain: the driver refuses a drain that
-//! reached it. From the drain to the `service` the suffix driver holds the unit by an entry of its own, which no record of
-//! the log stands behind.
+//! `close_service` runs in a later stage, which would return the slot inside the drain: the driver refuses a drain of which
+//! any call reached it. From the drain to the `service` the suffix driver holds the unit by an entry of its own, which no
+//! record of the log stands behind.
+//!
+//! The read at the `lose` seals the open removal of the first run and acknowledges its block to the log in memory, and
+//! writes the block to no medium. So no volume is dropped here with a removal still open.
 //!
 //! # What is compared
 //!
-//! - While the tenure serves, the suffix model's variables as the suffix driver compares them over a volume, with the words
-//!   that wake the volume for the log, and its `live` set against the entries whose slots are resident.
+//! - While the tenure serves, those variables of the suffix model that the suffix driver compares over a volume, with the
+//!   words that wake the volume for the log, and its `live` set against the entries whose slots are resident and against
+//!   those that an occupied pair of the index names. The durable prefix and the certified end stand against the two bounds
+//!   that a service judges a return by as well: the prefix that the log published and the end that the volume adopted.
 //! - `closed` with `Storage::is_closed`.
 //! - `retired` with the retired slots: the entry's unit and id, and the block that the slot's own position word names, or
 //!   the model's -1 for the word `NO_RECORD`.
 //! - `returned` with what the `service` left: the unit and the id of each slot that it returned at a position which the
 //!   log's durable prefix does not cover, and the id of the fill whose record the medium holds on the extent then. While
 //!   the tenure serves, the allocator's free runs cover the extent of a returned entry and of no other.
-//! - `drained` with each entry whose slot the drain took out of the resident ones.
+//! - `drained` with each entry whose pair the drain took out of the index.
 //! - At the `lose` and the `recover`, what the parent compares there. The load is whole: no damage, nothing withheld and
 //!   every entry installable. Behind a loss no storage serves, so `closed` is held to false and `retired` to none, and
 //!   `returned` and `drained` stand as the tenure left them.
@@ -50,6 +55,7 @@
 //! certified end, and no such return is driven.
 
 use super::*;
+use crate::index::{Bucket, Identity, ShardIndex};
 use crate::storage::boundary_tests::free_runs;
 use crate::storage::recovery::NO_RECORD;
 use crate::storage::tables::{SlotIndex, SlotState};
@@ -68,16 +74,17 @@ const SUFFIX: &str = "suffixClosed::S::";
 const FIRST: u64 = 2;
 /// The calls of a `service`, on the one slot that the two runs fill.
 const RELEASE: super::Step = super::Step::Capture(capture::Step::Release(0));
-/// The largest allowance that a drain tries.
+/// The largest allowance that a drain tries, and that of the service behind a return.
 const ALLOWANCE: usize = 1024;
 
 /// How the replay drives the steps: as the table of the module doc says, or with the one departure of a control.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Driver {
     Faithful,
-    /// The calls of a `service` are made ahead of the `close` too, where no slot may return and the state stands.
+    /// The certification and the service procedure of a `service` run ahead of the `close` too, where no slot may return
+    /// and each compared observation stands.
     ServedOpen,
-    /// A `close` makes no call, and the trace gives the replay its `closed`.
+    /// A `close` makes no call, and the replay leaves `closed` uncompared while the tenure serves.
     Unclosed,
     /// The fill of another key writes the returned extent behind the return, ahead of the loss.
     Overwritten,
@@ -198,6 +205,7 @@ struct Held {
     /// The bind turn that its fill's bytes were made from, and the entry of the fill's reservation.
     turn: i64,
     entry: CaptureEntry,
+    allocation: AllocationId,
     /// The state of its slot, while the slot's word names the entry's incarnation.
     state: Option<SlotState>,
 }
@@ -214,6 +222,7 @@ fn held(tenure: &Tenure<'_, '_>, host: &Host) -> Vec<Held> {
             unit,
             turn,
             entry: entry.clone(),
+            allocation: own,
             state: state.map(|(state, _)| state),
         })
     });
@@ -248,6 +257,28 @@ fn resident(tenure: &Tenure<'_, '_>, host: &Host) -> BTreeSet<(u64, i64)> {
     held.filter(|own| own.state == Some(SlotState::Resident))
         .map(|own| (own.id, own.unit))
         .collect()
+}
+
+/// The id and the model unit of each named entry that an occupied pair of the index names, each shard read under its gate.
+/// A closed admission refuses a lookup, and this read asks none.
+fn mapped(tenure: &Tenure<'_, '_>, host: &Host) -> BTreeSet<(u64, i64)> {
+    let index = tenure.storage.index().expect("a live storage's index");
+    let mut pairs: Vec<Identity> = Vec::new();
+    for shard in 0..index.geometry.shards().len() {
+        let image = index.image.shard(ShardIndex(shard)).expect("a shard");
+        // SAFETY: `index` returned, so the storage is live and its index mapping is owned and initialized; the shared
+        // borrow of the storage keeps it so.
+        let (gate, tables) = unsafe { (image.gate(&index.mapping), image.tables(&index.mapping)) };
+        let gate = gate.try_lock().expect("a free shard gate");
+        pairs.extend(tables.buckets.iter().flat_map(Bucket::identities));
+        gate.release();
+    }
+    let named = |own: &Held| {
+        let mut pairs = pairs.iter();
+        pairs.any(|pair| *pair == Identity::new(pair.tag, own.allocation))
+    };
+    let held = held(tenure, host).into_iter().filter(named);
+    held.map(|own| (own.id, own.unit)).collect()
 }
 
 /// The id of the fill whose record the medium holds on the extent of model unit `unit`; 0, which names no fill, where it
@@ -338,19 +369,27 @@ impl Closing {
         }
     }
 
-    /// Ends the one mapping of the storage by the close's own sweep, in a call that runs no slot service.
+    /// Ends the one mapping of the storage by the close's own sweep, in calls of which none runs a slot service. Each entry
+    /// whose slot leaves the resident ones leaves the index too.
     fn drain(&mut self, (host, tenure): (&mut Host, &Tenure<'_, '_>)) -> Result<(), String> {
-        let mapped = resident(tenure, host);
-        let swept = (1..=ALLOWANCE).find_map(|steps| {
+        let before = (mapped(tenure, host), resident(tenure, host));
+        let mut removals = (1..=ALLOWANCE).map(|steps| {
             let swept = tenure.storage.close_service(&mut WorkBudget::new(steps));
-            (!matches!(swept, Ok(report) if report.removed == 0)).then_some(swept)
+            let swept = swept.map_err(|error| format!("drain {error:?}"))?;
+            let apart = swept.service_calls == 0;
+            apart
+                .then_some(swept.removed)
+                .ok_or_else(|| "the drain reached the slot service".to_owned())
         });
-        let swept = swept.ok_or("drain of no mapping")?;
-        let swept = swept.map_err(|error| format!("drain {error:?}"))?;
-        if (swept.removed, swept.service_calls) != (1, 0) {
-            return Err("the drain reached the slot service".into());
+        let removed = removals.find(|removed| *removed != Ok(0));
+        if removed.ok_or("drain of no mapping")?? != 1 {
+            return Err("the drain removed a second mapping".into());
         }
-        for (id, unit) in &mapped - &resident(tenure, host) {
+        let drained = &before.0 - &mapped(tenure, host);
+        if drained != &before.1 - &resident(tenure, host) {
+            return Err("the drain left the index pair of a retired slot".into());
+        }
+        for (id, unit) in drained {
             host.suffix.unrecorded(id, unit as u64);
             self.drained.insert(Drain { session: FIRST, id });
         }
@@ -358,6 +397,7 @@ impl Closing {
     }
 
     /// Returns the retired slot, and keeps what the medium held on its extent then where no durable record names the removal.
+    /// One service more returns nothing.
     fn service(
         &mut self,
         (host, tenure): (&mut Host, &mut Tenure<'_, '_>),
@@ -377,7 +417,10 @@ impl Closing {
                 });
             }
         }
-        Ok(())
+        let more = tenure.storage.service(&mut WorkBudget::new(ALLOWANCE));
+        let more = more.map_err(|error| format!("service {error:?}"))?;
+        let none = (more.serviced, more.partial, more.reclaimed_bytes) == (0, 0, 0);
+        none.then_some(()).ok_or_else(|| "a second return".into())
     }
 
     /// Compares the storage, its log, the media and the store's record with the model's state `st`, and names the first
@@ -390,9 +433,19 @@ impl Closing {
         tenure.woken(host)?;
         let agreed = tenure.observed(host, |suffix, world| suffix.agree(world, &st.suffix));
         agreed.map_err(|error| format!("suffix: {error}"))?;
+        let words = tenure.storage.pool().journal_words();
+        let bounds = [&words.prefix, &tenure.storage.returns.certain];
+        let bounds = bounds.map(|bound| bound.load(Ordering::Acquire));
+        if bounds != [st.suffix.durable, st.suffix.certified] {
+            return Err("suffix: the bounds of a return".into());
+        }
         let live = st.beside.live.iter().map(|m| (m.id, m.unit as i64));
-        if resident(tenure, host) != live.collect() {
+        let live: BTreeSet<(u64, i64)> = live.collect();
+        if resident(tenure, host) != live {
             return Err("suffix: live set".into());
+        }
+        if mapped(tenure, host) != live {
+            return Err("suffix: live set of the index".into());
         }
         let free = free_runs(tenure.storage);
         for own in held(tenure, host) {
@@ -403,19 +456,21 @@ impl Closing {
                 return Err("returned: free runs".into());
             }
         }
-        let closed = match self.driver {
-            Driver::Unclosed => st.own.closed,
-            _ => tenure.storage.is_closed(),
-        };
+        let compared = self.driver != Driver::Unclosed;
+        let closed = compared.then(|| tenure.storage.is_closed());
         self.stands((closed, retired(tenure, host)?), &st.own)
     }
 
     /// Compares the module's own six variables in the state `st` with `closed` and `retired`, which a serving storage gives,
-    /// with the two ghosts and with the initial values of the two that no step moves.
-    fn stands(&self, (closed, retired): (bool, BTreeSet<Retired>), st: &Own) -> Result<(), String> {
+    /// with the two ghosts and with the initial values of the two that no step moves. A `closed` of `None` is not compared.
+    fn stands(
+        &self,
+        (closed, retired): (Option<bool>, BTreeSet<Retired>),
+        st: &Own,
+    ) -> Result<(), String> {
         let unclaimed = (&*st.claim.kind, st.claim.unit) == ("none", 0);
         for (variable, agrees) in [
-            ("closed", st.closed == closed),
+            ("closed", closed.is_none_or(|closed| st.closed == closed)),
             ("retired", st.retired == retired),
             ("returned", st.returned == self.returned),
             ("drained", st.drained == self.drained),
@@ -490,7 +545,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<String>, String> {
         };
         agreed.map_err(at(i))?;
         if tenure.is_none() {
-            let stands = closing.stands((false, BTreeSet::new()), &after.own);
+            let stands = closing.stands((Some(false), BTreeSet::new()), &after.own);
             stands.map_err(at(i))?;
         }
         taken.push(name.to_owned());
@@ -538,18 +593,20 @@ fn committed_closed_traces_replay() {
     }
 }
 
-/// The close is what lets the slot return. The calls of the `service` made ahead of the close return no slot and leave the
-/// state as it stands, and a driver that leaves the close out gets no slot from them at the `service` itself.
+/// In the first run the close is what lets the slot return. The same certification and the same service procedure, ahead
+/// of the close, return no slot and leave each compared observation as it stands, and a driver that leaves the close out
+/// gets no slot from them at the `service` itself. In the second run the close is what lets the drain run.
 #[test]
 fn a_retired_slot_returns_behind_the_close_alone() {
     let served = replay(run(LOGGED).json, Driver::ServedOpen);
     assert_eq!(served.map(|acts| acts.len()), Ok(8));
-    let unclosed = replay(run(LOGGED).json, Driver::Unclosed);
-    assert_eq!(
-        unclosed.unwrap_err(),
-        "state 6: release returned no slot",
-        "a driver that leaves the close out"
-    );
+    for (witness, failure) in [
+        (LOGGED, "state 6: release returned no slot"),
+        (DRAINED, "state 5: drain Open"),
+    ] {
+        let unclosed = replay(run(witness).json, Driver::Unclosed).unwrap_err();
+        assert_eq!(unclosed, failure, "{witness} with the close left out");
+    }
 }
 
 /// The load reads the record's bytes on the returned extent: another key's record there, written behind the return, fails

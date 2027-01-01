@@ -6705,30 +6705,43 @@ through them over the world of
 [the replay of capture with suffix](#the-replay-of-capture-with-suffix). The
 table in the head of that file names the calls of each step. Beside the `fill`, two
 steps are several calls. A `service` is one certification of the readers' grace and then
-`Storage::service` until the slot returns. A `drain` is `Storage::close_service`
-under an allowance that grows by one step a call, until a call removes the
-mapping. The same call under a larger allowance goes on to the slot service and
-can return the slot inside the drain, so the driver refuses a drain that ran it.
+`Storage::service` until the slot returns; one call more returns nothing. A `drain`
+is `Storage::close_service` under an allowance that grows by one step a call, until a
+call removes the mapping. The same call under a larger allowance goes on to the slot
+service and can return the slot inside the drain, so the driver refuses a drain of
+which any call ran it.
 
-Beside the suffix model's variables, the replay compares the module's own six at
-every state:
+At each state the replay compares the observations that the record
+`suffix-closed-trace-correspondence` lists, of three kinds. While the tenure serves
+they are of the storage, its index, its log, the units on the medium and the stored
+record. At the loss they are of those units and that record alone, and at the
+recovery of these two and of what the load gives. The suffix model's `payload` is
+compared at none of them. The module's own six are compared at every state:
 
 | Variable | Compared with |
 |---|---|
 | `closed` | `Storage::is_closed` |
 | `retired` | the retired slots: the entry's unit and id, and the block that the slot's position word names, -1 for `NO_RECORD` |
 | `returned` | each slot that a `service` returned at a position outside the durable prefix, with the id of the fill whose record the medium held there then; the allocator's free runs cover the extents of these entries alone |
-| `drained` | each entry whose slot the drain took out of the resident ones |
+| `drained` | each entry whose occupied pair the drain took out of the index |
 | `claim`, `proof` | their initial values, which no step of the two runs moves |
 
 Behind the loss no storage serves, and the replay holds `closed` to false and
 `retired` to none.
 
-The return rests on the close. The calls of the `service` made ahead of the close
-return no slot and leave the state as it stands, and a driver that leaves the close
-out fails at state 6 with `release returned no slot`. State 4 of the first run is the
-one state at which a retired slot waits under an open admission. The certified end is
-0 there and the REMOVE's block is not durable, so neither bound lets the slot return.
+In `witnessClosedReleaseRecovered` the close lets the slot return. The same
+certification and the same service procedure, ahead of the close, return no slot and
+leave each compared observation as it stands, and a driver that leaves the close out
+fails at state 6 with `release returned no slot`. State 4 of that run is the one
+state at which a retired slot waits under an open admission. A service judges a
+return there by the prefix that the log published, 1, and by the certified end that
+the volume adopted, 0. The REMOVE stands in block 1, so neither lets the slot return.
+
+In `witnessDrainedReleaseRecovered` the close lets the drain run, and a driver that
+leaves it out fails at state 5 with `drain Open`. The drained slot waits for no
+record, and the rule `reusable` lets such a slot return once no right on it remains,
+whether admission is closed or not. No run takes that return under an open admission.
+
 Another key's record on the returned extent fails at state 8 on the record's bytes,
 and one edit of each of the six variables fails at the edited state.
 
