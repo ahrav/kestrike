@@ -9,6 +9,7 @@
 
 #![cfg(target_os = "linux")]
 
+use std::cell::Cell;
 use std::ffi::OsStr;
 use std::fmt::{self, Display};
 use std::fs::{self, DirBuilder, File};
@@ -732,7 +733,10 @@ fn a_stop_kills_no_process_an_inherited_copy_pid_names() {
 }
 
 /// `/proc/thread-self/children` lists the unreaped children of the test's own thread, a zombie
-/// among them, so an equal list behind the panic shows the guard's reap of the shell.
+/// among them, so an equal list behind the panic shows the guard's reap of the shell. The reason
+/// records when it is formatted: [`watched`] formats it at the poll that fails, past the limit
+/// from a reading ahead of the start, so a reason that reads a case's state shows that state as
+/// it stands at the failure.
 #[test]
 fn a_shell_past_its_limit_fails_with_its_reason_and_is_reaped() {
     let lane = Lane::new();
@@ -742,14 +746,15 @@ fn a_shell_past_its_limit_fails_with_its_reason_and_is_reaped() {
     let before = children();
     let mut command = lane.command(which("sleep"));
     command.arg("30").stdin(Stdio::null());
+    let limit = Duration::from_millis(200);
     let begun = Instant::now();
+    let formatted = Cell::new(None);
+    let reason = fmt::from_fn(|formatter| {
+        formatted.set(Some(begun.elapsed()));
+        formatter.write_str("the planted hang")
+    });
     let failed = panic::catch_unwind(AssertUnwindSafe(|| {
-        waited(
-            command,
-            Streams::Null,
-            Duration::from_millis(200),
-            "the planted hang",
-        )
+        watched(command, Streams::Null, limit, &reason, None)
     }));
     let Err(payload) = failed else {
         panic!("the shell past its limit fails the wait");
@@ -759,6 +764,11 @@ fn a_shell_past_its_limit_fails_with_its_reason_and_is_reaped() {
         .cloned()
         .unwrap_or_default();
     assert!(message.starts_with("the planted hang: "), "{message:?}");
+    assert!(
+        formatted.get().is_some_and(|at| at >= limit),
+        "the wait formats its reason at its failure: {:?}",
+        formatted.get()
+    );
     assert!(
         begun.elapsed() < Duration::from_secs(30),
         "the shell ran to its own end"
