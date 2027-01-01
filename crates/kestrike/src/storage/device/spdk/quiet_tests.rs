@@ -663,10 +663,11 @@ fn refuses_at_an_unread_shape(relisted: fn(&mut Vec<u8>), command: u16) {
     assert_eq!(left.log, ["config: open", "config: shape"]);
 }
 
-/// Step 2: a function that lists no PCI Express capability has not shown its function-level-reset bit, which stands in that capability alone. A `config` that reads all zeroes lists no capabilities, and a list whose last entry is a second power-management capability ends without one. A walk that took either for "no function-level reset" would go on to the device file's open, where the kernel resets the function.
+/// Step 2: a function that lists no PCI Express capability has not shown its function-level-reset bit, which stands in that capability alone. A `config` that reads all zeroes lists no capabilities. A status word whose list bit alone reads clear lists none either, over the fixture's list, which leads on to its PCI Express capability with the function-level-reset bit clear: a walk that did not read the status word's bit would follow that list and read "no function-level reset", where the all-zero image still ends it on a first pointer of zero. A list whose last entry is a second power-management capability ends without one. A walk that took any of the three for "no function-level reset" would go on to the device file's open, where the kernel resets the function.
 #[test]
 fn a_function_that_lists_no_pci_express_capability_is_refused_at_its_shape() {
     refuses_at_an_unread_shape(|config| config.fill(0), 0);
+    refuses_at_an_unread_shape(|config| config[0x06] &= !0x10, LEFT);
     refuses_at_an_unread_shape(|config| config[0x50] = 0x01, LEFT);
 }
 
@@ -680,6 +681,16 @@ fn a_config_that_reads_all_ones_is_refused_at_its_shape() {
 #[test]
 fn a_status_word_that_reads_all_ones_is_refused_at_its_shape_over_a_list_that_reads_on() {
     refuses_at_an_unread_shape(|config| config[0x06..0x08].fill(0xff), LEFT);
+}
+
+/// Step 2: a first pointer that reads all ones is no pointer, as in a `config` that reads all ones. The pointer alone reads all ones here, and the entry at `0xfc`, where the pointer would lead with its low two bits masked off, links on to the fixture's PCI Express capability with the function-level-reset bit clear: a walk that followed the pointer would read "no function-level reset" and go on to the device file's open, where the all-ones image still ends it on the id at `0xfc`.
+#[test]
+fn a_first_pointer_that_reads_all_ones_is_refused_at_its_shape_over_an_entry_that_links_on() {
+    let unpointed: fn(&mut Vec<u8>) = |config| {
+        config[0x34] = 0xff;
+        config[0xfc..0xfe].copy_from_slice(&[0x01, 0x50]);
+    };
+    refuses_at_an_unread_shape(unpointed, LEFT);
 }
 
 /// Step 2: a PCI Express capability at `0xfc` leaves its Device Capabilities no place below `0x100`, the end of the 256 bytes a capability list spans: the dword at `0x100` is no field of the capability. The list leads to such a capability here, and the image is lengthened with zeroes so that the dword at `0x100` reads, with its bit 28 clear, and Transactions Pending reads clear behind it: a walk that read Device Capabilities there would take it for "no function-level reset", and the proof would go on to the device file's open and lift the mark.
@@ -701,10 +712,14 @@ fn a_capability_list_that_loops_is_refused_at_its_shape() {
     refuses_at_an_unread_shape(looping, LEFT);
 }
 
-/// Step 2: the walk's two other ends short of the list's end. A first pointer into the header, and a first entry whose id reads all ones while its next pointer leads to the fixture's PCI Express capability, whose function-level-reset bit reads clear. A walk that took the pointer for the list's end, or that followed the entry's pointer, would read "no function-level reset" and go on to the device file's open.
+/// Step 2: the walk's two other ends short of the list's end. A first pointer into the header, where the entry it points at links on to the fixture's PCI Express capability, and a first entry whose id reads all ones while its next pointer leads to that capability, whose function-level-reset bit reads clear. A walk that followed the pointer into the header, or the entry's pointer, would read "no function-level reset" and go on to the device file's open.
 #[test]
 fn a_pointer_into_the_header_and_an_entry_that_reads_all_ones_are_refused_at_the_shape() {
-    refuses_at_an_unread_shape(|config| config[0x34] = 0x20, LEFT);
+    let into_the_header: fn(&mut Vec<u8>) = |config| {
+        config[0x34] = 0x20;
+        config[0x20..0x22].copy_from_slice(&[0x01, 0x50]);
+    };
+    refuses_at_an_unread_shape(into_the_header, LEFT);
     let unread: fn(&mut Vec<u8>) = |config| config[0x40..0x42].copy_from_slice(&[0xff, 0x50]);
     refuses_at_an_unread_shape(unread, LEFT);
 }
