@@ -33,9 +33,18 @@
 #
 #   C1  The include root opens with `/`. The compiler reads a relative root from its working directory,
 #       and the script names each header by the root's path.
-#   C2  A forced file is the word behind a word `-include`. A word that opens with `-include`,
-#       `--include`, `-imacros` or `--imacros` and is not the word `-include` spells a forced file in
-#       a form the script does not read, and is refused by the word.
+#   C2  Behind the include root the script takes a word in one of three forms, the forms of a pinned
+#       install's flags:
+#         `-I` and a path that opens with `/`, in one word;
+#         the word `-include` and the word behind it, the forced file, which is not empty and does
+#         not open with `-` or with `@`, since GCC reads a word that opens with `@` as a response
+#         file wherever it stands;
+#         a word that opens with `-m` and goes on, as `-mcpu=neoverse-v2`, `-march=native` and `-mrtm`.
+#       Every other word is refused by the word, ahead of the first start of the compiler. Such a
+#       word can name a target of the listing (`-MT`, `-MQ`), send the listing to a file (`-MF`,
+#       `-MD`), name a second source, or force a file past row C3, as `-Wp,`, `-Xpreprocessor`, a
+#       response file and `-imacros` do, and a list of the spellings to refuse misses the next one.
+#       An install whose metadata prints another word, a `-D` among them, is refused by that word.
 #   C3  GCC looks a forced file up in its working directory ahead of its search directories. Each name
 #       of the listing that is a forced file, or ends in a slash and a forced file, opens with the
 #       include root, as spelled or as resolved, and a slash. Another such name is a file that the
@@ -53,8 +62,11 @@
 #
 #   L1  It holds at most LISTING_BYTES_MAX bytes, a working value: the listing of a pinned install
 #       holds about 14,000. The read ends one byte past the bound.
-#   L2  It opens with the rule's one target, its colon and a space, `x: `. The script names its target
-#       behind the install's flags, and GCC writes a target of the flags ahead of it.
+#   L2  It opens with the rule's one target, its colon and a space, `x: `, and no word behind that
+#       target ends in a colon. The script names its target behind its caller's words, and GCC writes
+#       every target ahead of the rule's colon: a further target stands ahead of the script's, or,
+#       where the first is spelled `x:`, leaves the script's own as the word `x:` behind it. Row C2
+#       takes no word that names a target, and this row holds the listing itself to the one.
 #   L3  Each line but the last ends in a space and a backslash, GCC's continuation, and each line behind
 #       the first opens with a space. GCC writes a line feed that a name holds as it stands, so such a
 #       name falls on two lines and is refused here.
@@ -77,8 +89,8 @@
 set -euo pipefail
 export LC_ALL=C
 # A shell that inherits BASHOPTS can start with `nocasematch` on, and each match below would then be blind to
-# case: row D1 would take another driver's banner for GCC's and row C2 another word for `-include`. With the
-# option off, every match of this script reads the bytes it names.
+# case: row D1 would take another driver's banner for GCC's and row C2 the word `-MT` for one that opens
+# with `-m`. With the option off, every match of this script reads the bytes it names.
 shopt -u nocasematch
 # For a relative `cd` operand whose first component is neither `.` nor `..`, CDPATH can direct Bash to another
 # directory, and Bash prints that path before the digest.
@@ -125,12 +137,19 @@ physical=$(cd -P -- "$includedir" && pwd) \
 words=("$@") forced=
 for ((word = 0; word < ${#words[@]}; word++)); do
   case ${words[word]} in
+    -I/* | -m?*) ;;
     -include)
       word=$((word + 1))
-      forced+=${words[word]-}$'\n'
+      behind='no word'
+      ((word == ${#words[@]})) || behind="the word \`${words[word]}\`"
+      [[ ${words[word]-} == [!@-]* ]] || {
+        echo "header-digest.sh: the word -include takes its file from the word behind it, which is not empty and opens with neither \`-\` nor \`@\`, and stands ahead of $behind (row C2)" >&2
+        exit 1
+      }
+      forced+=${words[word]}$'\n'
       ;;
-    -include* | --include* | -imacros* | --imacros*)
-      echo "header-digest.sh: the flag ${words[word]} spells a forced file in a form the digest does not read; it reads the file behind the word \`-include\` alone (row C2)" >&2
+    *)
+      echo "header-digest.sh: the word ${words[word]} is in none of the three forms the digest takes of its caller's words (row C2): \`-I\` and a path that opens with \`/\`, \`-include\` and its file, \`-m\` and more" >&2
       exit 1
       ;;
   esac
@@ -159,7 +178,10 @@ relative=$(env -i "${kept[@]}" cc -Inative "$@" -M -MT x native/bindings.h | hea
     if ($0 ~ / \\$/) sub(/ \\$/, "")
     else if ($0 ~ /\\$/) { unread = $0; sub(/^.* /, "", unread); exit }
     else ended = 1
-    for (i = (NR == 1 ? 2 : 1); i <= NF; i++) if ($i != "") names[++count] = $i
+    for (i = (NR == 1 ? 2 : 1); i <= NF; i++) {
+      if ($i ~ /:$/) { refusal = "holds a word that ends in a colon behind its one target, as a second list of targets ends (row L2): " $i; exit }
+      if ($i != "") names[++count] = $i
+    }
   }
   END {
     if (unread != "") {
