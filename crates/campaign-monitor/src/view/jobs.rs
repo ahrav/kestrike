@@ -23,6 +23,9 @@ const OUTCOME_WIDTH: u16 = 31;
 /// The least the Profile column takes.
 const PROFILE_WIDTH: u16 = 12;
 
+/// Columns of `campaign/run`. A long campaign is cut, so that the run stays.
+const CAMPAIGN_RUN_WIDTH: u16 = 16;
+
 /// The columns one frame gives the Outcome and Profile cells.
 #[derive(Clone, Copy)]
 struct Room {
@@ -65,7 +68,7 @@ impl JobColumn {
             Self::State => Constraint::Length(8),
             Self::Outcome => Constraint::Length(OUTCOME_WIDTH),
             Self::Profile => Constraint::Min(PROFILE_WIDTH),
-            Self::CampaignRun => Constraint::Length(16),
+            Self::CampaignRun => Constraint::Length(CAMPAIGN_RUN_WIDTH),
             Self::Wall => Constraint::Length(7),
             Self::Attempts => Constraint::Length(5),
             Self::Id => Constraint::Length(12),
@@ -114,7 +117,11 @@ impl JobColumn {
                 Cell::from(clip(&outcome.label, room.outcome)).style(t.outcome(outcome))
             }
             Self::Profile => Cell::from(clip(&job.profile, room.profile)),
-            Self::CampaignRun => Cell::from(format!("{}/{}", job.campaign, run_text(job))),
+            Self::CampaignRun => {
+                let run = format!("/{}", run_text(job));
+                let room = usize::from(CAMPAIGN_RUN_WIDTH).saturating_sub(run.len());
+                Cell::from(clip(&job.campaign, room) + &run)
+            }
             Self::Wall => {
                 // An attempt that finished has a wall time or none that its
                 // two dates can tell; only an open one counts on.

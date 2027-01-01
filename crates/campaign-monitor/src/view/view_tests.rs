@@ -221,6 +221,44 @@ fn outcomes_that_do_not_fit_are_counted_in_a_more_row() {
     assert!(shown.contains("settled by outcome (10)"), "{shown}");
 }
 
+/// Two rules of one failure share the 32 columns that Overview leaves for a
+/// name at 69. Rejects two rows that read alike and say of no cut.
+#[test]
+fn the_overview_marks_cut_settled_outcome_names() {
+    let rules = [
+        "a required witness never fired",
+        "a required witness was never armed",
+    ];
+    let jobs = [rules[0], rules[0], rules[1]].into_iter().enumerate();
+    let jobs = jobs.map(|(n, rule)| {
+        let mut row = job(n, "cluster-broad", "unsuccessful");
+        row["attempts"][0]["sim"] = json!({"unsuccessful": rule});
+        row
+    });
+    let app = app(jobs.collect(), json!({}));
+    for (width, names) in [
+        (
+            120,
+            [
+                "2  unsuccessful: a required witness never fired ",
+                "1  unsuccessful: a required witness was never armed ",
+            ],
+        ),
+        (
+            69,
+            [
+                "2  unsuccessful: a required witnes…│",
+                "1  unsuccessful: a required witnes…│",
+            ],
+        ),
+    ] {
+        let shown = screen(&app, width, 32);
+        for name in names {
+            assert!(shown.contains(name), "{width} lacks {name:?}: {shown}");
+        }
+    }
+}
+
 #[test]
 fn the_selected_job_stays_visible_in_a_list_longer_than_the_screen() {
     let jobs = (0..500)
@@ -582,6 +620,68 @@ fn group_run_range_keeps_both_whole_endpoints() {
             let row = shown.lines().find(|line| line.contains(" get ")).unwrap();
             let cut = width < 80 && row.contains("… ");
             assert!(cut || row.contains(whole), "{width}, {whole}: {row}");
+        }
+    }
+}
+
+/// Two failures, and the workloads and jobs under them, that differ behind
+/// the width of their column. Rejects a cut without a mark, which shows both
+/// as one and the same, and a cut that takes the run of a job.
+#[test]
+fn a_name_cut_in_a_table_ends_in_a_mark() {
+    let cause = |plant: &str| format!("violation, violating Progress of the {plant} fence");
+    let group = |plant: &str| {
+        json!({"kind": "violation", "identity": plant, "cause": cause(plant), "runs": [0],
+               "findings": [], "profiles": ["cluster-broad", "cluster-late-leak"],
+               "unresolved": 1})
+    };
+    let long = "cluster-broad-under-a-slow-disk";
+    let mut row = job(0, long, "violation");
+    row["campaign"] = json!("nightly-of-december");
+    let mut other = job(1, long, "pass");
+    other["campaign"] = json!("nightly-of-november");
+    let groups = json!([group("upload"), group("rekey")]);
+    let mut app = app(vec![row, other], json!({"failure_groups": groups}));
+    app.filter = JobFilter::All;
+    let shown = app.shown();
+    app.feed(shown, Duration::ZERO);
+    for (tab, width, cut) in [
+        (
+            Tab::Findings,
+            80,
+            " violating Progress o… cluster-broad,clust… ",
+        ),
+        (
+            Tab::Signals,
+            80,
+            " violation, violating Progress of the upload fence in c…",
+        ),
+        (
+            Tab::Overview,
+            80,
+            " violation, violating Progress of the upload fence in clu…",
+        ),
+        (
+            Tab::Profiles,
+            80,
+            " nightly-of-dece… cluster-broad-under-a-slow-… ",
+        ),
+        (Tab::Jobs, 120, " nightly-of-de…/0 "),
+    ] {
+        app.tab = tab;
+        let shown = screen(&app, width, 24);
+        assert!(shown.contains(cut), "{tab:?} lacks {cut:?}: {shown}");
+    }
+    app.tab = Tab::Findings;
+    for width in MIN_WIDTH..=160 {
+        let shown = screen(&app, width, 24);
+        let table = above(&shown, " group · paths under");
+        let rows = table
+            .lines()
+            .filter(|line| line.contains("2/0") || line.contains("1/0"));
+        for row in rows {
+            let whole = row.contains("upload fence ") || row.contains("rekey fence ");
+            assert!(whole || row.contains('…'), "{width}: {row}");
         }
     }
 }

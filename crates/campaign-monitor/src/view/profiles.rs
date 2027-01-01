@@ -7,13 +7,15 @@ use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Block, Cell, Paragraph, Row, Table, TableState, Wrap};
 
 use super::layout;
-use super::panes::{SELECTED, SELECTED_WIDTH, bound, selection, table_rows, title, window_note};
+use super::panes::{
+    SELECTED, SELECTED_WIDTH, bound, columns, selection, table_rows, title, window_note,
+};
 use super::{LEGEND, VARIANT_WIDTH};
 use crate::model::{MatrixRow, glyph};
 use crate::signals::Severity;
 use crate::snapshot::Snapshot;
 use crate::state::{App, Derived, Tab};
-use crate::tui::text::prefix;
+use crate::tui::text::{clip, prefix};
 use crate::tui::theme::{Theme, marker};
 
 pub(super) const FAIL_WIDTH: u16 = 7;
@@ -112,6 +114,9 @@ pub(super) fn profiles(frame: &mut Frame, area: Rect, app: &App, d: &Derived, t:
         widths.push(Constraint::Length(runs_width));
     }
     let height = table_rows(table, depth);
+    let widths = columns(table, &widths, true);
+    let cut = |text: &str, column: usize| clip(text, usize::from(widths[column]));
+    let profile_column = usize::from(show_campaign);
     let (start, end) = app
         .view(Tab::Profiles)
         .place(app.selected(), matrix.rows.len(), height);
@@ -121,9 +126,10 @@ pub(super) fn profiles(frame: &mut Frame, area: Rect, app: &App, d: &Derived, t:
         .map(|(row, &failed)| {
             let mut cells = Vec::new();
             if show_campaign {
-                cells.push(Cell::from(row.campaign.clone()).style(t.muted));
+                cells.push(Cell::from(cut(&row.campaign, 0)).style(t.muted));
             }
-            cells.push(Cell::from(row.profile.clone()).style(if row.rank == 0 {
+            let profile = cut(&row.profile, profile_column);
+            cells.push(Cell::from(profile).style(if row.rank == 0 {
                 t.service
             } else if row.failing() {
                 t.heading
@@ -183,7 +189,7 @@ pub(super) fn profiles(frame: &mut Frame, area: Rect, app: &App, d: &Derived, t:
     let title = title(parts, table.width);
     let mut state = TableState::default().with_selected(Some(app.selected() - start));
     frame.render_stateful_widget(
-        Table::new(rows, widths)
+        Table::new(rows, Constraint::from_lengths(widths.iter().copied()))
             .style(t.text)
             .header(Row::new(header).height(depth).style(t.heading))
             .column_spacing(1)

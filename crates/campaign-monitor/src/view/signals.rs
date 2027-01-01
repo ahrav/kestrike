@@ -5,8 +5,9 @@ use ratatui::layout::{Constraint, Rect};
 use ratatui::text::{Line, Text};
 use ratatui::widgets::{Block, Cell, Paragraph, Row, Table, TableState, Wrap};
 
-use super::panes::{SELECTED, bound, fill, selection, table_rows, window_note};
+use super::panes::{SELECTED, bound, columns, fill, selection, table_rows, window_note};
 use crate::state::{App, Derived, Tab};
+use crate::tui::text::clip;
 use crate::tui::theme::Theme;
 
 pub(super) fn signal_table(
@@ -23,11 +24,17 @@ pub(super) fn signal_table(
         Some(row) => app.view(Tab::Signals).place(row, d.signals.len(), height),
         None => (0, d.signals.len().min(height)),
     };
+    let widths = [
+        Constraint::Length(9),
+        Constraint::Length(10),
+        Constraint::Min(20),
+    ];
+    let room = columns(area, &widths, selected.is_some());
     let rows = d.signals[start..end].iter().map(|signal| {
         Row::new(vec![
             Cell::from(signal.severity.name()).style(t.severity(signal.severity)),
             Cell::from(signal.domain.name()),
-            Cell::from(signal.title.clone()),
+            Cell::from(clip(&signal.title, usize::from(room[2]))),
         ])
     });
     let mut state = TableState::default().with_selected(selected.map(|row| row - start));
@@ -36,26 +43,19 @@ pub(super) fn signal_table(
         None => title.to_owned(),
     };
     frame.render_stateful_widget(
-        Table::new(
-            rows,
-            [
-                Constraint::Length(9),
-                Constraint::Length(10),
-                Constraint::Min(20),
-            ],
-        )
-        .header(Row::new(["severity", "domain", "signal"]).style(t.heading))
-        .row_highlight_style(selection(app, t))
-        .highlight_symbol(SELECTED)
-        .block(
-            Block::bordered()
-                .border_style(if selected.is_some() {
-                    t.border_focused
-                } else {
-                    t.border
-                })
-                .title(title),
-        ),
+        Table::new(rows, Constraint::from_lengths(room.iter().copied()))
+            .header(Row::new(["severity", "domain", "signal"]).style(t.heading))
+            .row_highlight_style(selection(app, t))
+            .highlight_symbol(SELECTED)
+            .block(
+                Block::bordered()
+                    .border_style(if selected.is_some() {
+                        t.border_focused
+                    } else {
+                        t.border
+                    })
+                    .title(title),
+            ),
         area,
         &mut state,
     );

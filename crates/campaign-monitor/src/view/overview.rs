@@ -7,13 +7,13 @@ use ratatui::text::Line;
 use ratatui::widgets::{Block, Cell, Paragraph, Row, Sparkline, Table, Wrap};
 
 use super::layout::OverviewAreas;
-use super::panes::{fits, si, table_rows, title};
+use super::panes::{columns, fits, si, table_rows, title};
 use super::signals::signal_table;
 use crate::outcome::{Domain, Outcome};
 use crate::signals::{Severity, bytes, duration};
 use crate::snapshot::JobState;
 use crate::state::{App, Derived};
-use crate::tui::text::{clip_left, fit, width};
+use crate::tui::text::{clip, clip_left, fit, width};
 use crate::tui::theme::{Theme, marker};
 
 pub(super) fn overview(
@@ -182,13 +182,15 @@ pub(super) fn overview(
             ),
         domains,
     );
+    let widths = [Constraint::Length(8), Constraint::Min(20)];
+    let room = columns(outcomes, &widths, false);
     let shown = fits(labels.len(), table_rows(outcomes, 0));
     let mut outcome_rows: Vec<Row> = labels[..shown]
         .iter()
         .map(|(label, count)| {
             Row::new(vec![
                 Cell::from(format!("{count:>7}")),
-                Cell::from(label.clone()),
+                Cell::from(clip(label, usize::from(room[1]))),
             ])
         })
         .collect();
@@ -206,7 +208,7 @@ pub(super) fn overview(
         );
     }
     frame.render_widget(
-        Table::new(outcome_rows, [Constraint::Length(8), Constraint::Min(20)])
+        Table::new(outcome_rows, Constraint::from_lengths(room))
             .style(t.text)
             .block(
                 Block::bordered()

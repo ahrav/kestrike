@@ -45,6 +45,7 @@ pub(super) fn findings(
         header.push("identity");
     }
     let room = columns(table, &widths, true);
+    let cut = |text: &str, column: usize| clip(text, usize::from(room[column]));
     let rows = groups[start..end]
         .iter()
         .zip(&d.group_summaries[start..end])
@@ -57,15 +58,13 @@ pub(super) fn findings(
                         .as_deref()
                         .or(group.cause.as_deref())
                         .map(|cause| {
-                            cause
-                                .strip_prefix(&format!("{}, ", group.kind))
-                                .unwrap_or(cause)
-                                .to_owned()
+                            let kind = format!("{}, ", group.kind);
+                            cut(cause.strip_prefix(&kind).unwrap_or(cause), 1)
                         })
                         .unwrap_or_default(),
                 ),
-                Cell::from(summary.profiles.clone()),
-                Cell::from(clip(&summary.runs, usize::from(room[3]))),
+                Cell::from(cut(&summary.profiles, 2)),
+                Cell::from(cut(&summary.runs, 3)),
                 Cell::from(format!("{}/{}", group.unresolved, group.findings.len())),
             ];
             if wide {
