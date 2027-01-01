@@ -1563,7 +1563,9 @@ What the read does not see:
     A release that holds ahead of the undo behind the port's own
     stop ends with status 1 and neither line
     where the client's own clear of the function reads back and the function then shows no request
-    pending, in two cases: a pool refuses its release with the teardown's deadline not passed, or the watchdog
+    pending, in two cases, and in each only where nothing else asked the client to contain: a pool refuses its
+    release and the clock, read at the refusal's return, the release's last checkpoint, is inside the teardown's
+    deadline, or the watchdog
     could not be armed, which leaves the release no deadline to pass. Where a pool refused and the deadline had
     passed by the refusal's return, the release's watchdog asks the client to
     contain: the client parks with its attempt at the first line and publishes no `end` record. A release whose

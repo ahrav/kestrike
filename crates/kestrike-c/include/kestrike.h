@@ -655,7 +655,11 @@ typedef struct kestrike_slot {
  * kernel's reset follows with every pause of its clear, of its 21
  * read-backs and between them. The driver's native calls, the kernel's
  * write of the reset and the caller's stop come on top, and the value
- * is set above them.
+ * is set above them. Behind a refused start, whose release resets the
+ * claimed network function, that reset stands under the same deadline:
+ * each of its two waits is a budget of pauses that sums to the reset
+ * timeout the device states, and the value is set above the sum of both
+ * budgets.
  */
 typedef struct kestrike_config {
 	uint32_t size;
@@ -1059,10 +1063,15 @@ uint32_t kestrike_version(void);
  * start ends at or behind the
  * environment's native initialization with no stop of a port proven, and the
  * network function is not shown stopped: its bus mastering off and, read
- * behind that, no request of its own pending. A start whose release was
- * held ahead of its look at the function, its teardown deadline passed
+ * behind that, no request of its own pending. A start that its
+ * registration refused, or whose environment a refused page hold left
+ * live and not ready, and whose release was
+ * held at the port's stop ahead of its look at the function, its teardown
+ * deadline passed
  * where the release asked for its watchdog, counts as not shown stopped
- * with nothing read and nothing written. For every other, where a port of the
+ * with nothing read and nothing written. A start that its port's attach
+ * refused is held so at the caller's stop, with nothing run, and, where
+ * its release returns, is looked at as every other is. For every other, where a port of the
  * start's environment holds the function, the library clears its bus
  * mastering through the function's command register, once, and reads the
  * clear back; where none does, it writes nothing and reads that register

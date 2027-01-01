@@ -186,10 +186,17 @@
 //!   either is not shown, as where no port
 //!   of its environment holds the function. Where the teardown's deadline
 //!   has passed by the return
-//!   of the release's ask for its watchdog, that stage is not admitted: the
-//!   stop is not called, the release is held there as expired, its
-//!   watchdog asks the supervisor, and a start whose bring-up returns
-//!   counts the function as in reach with nothing asked of it. At every
+//!   of the release's ask for its watchdog, the release's first stage is
+//!   not admitted and its watchdog asks the supervisor; which stage that
+//!   is follows the refusal. Behind a refused registration, and behind an
+//!   environment left live and not ready, it is the port's stop: the
+//!   stop is not called, the release is held there as expired, and a
+//!   start whose bring-up returns
+//!   counts the function as in reach with nothing asked of it. Behind a
+//!   refused port's attach the caller's stage attached, so it is the
+//!   caller's stop: the release is held there as expired with nothing run,
+//!   ahead of the port's stop stage, and a start whose bring-up returns
+//!   asks the function's stop itself, as at every other end. At every
 //!   other end the
 //!   start asks it where its bring-up
 //!   returns at or behind its call's entry into native initialization with

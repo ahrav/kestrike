@@ -357,7 +357,11 @@ read-back's wait has run out and the kernel's reset follows with every
 pause of its clear, of its 21 read-backs and between them. Its driver's
 native calls, the kernel's write of the reset and the caller's stop come on
 top, and the value is set above them: a `--teardown-ms` below such a sum
-can park a client whose stop was right and slow. A stop that reaches
+can park a client whose stop was right and slow. Behind a refused start,
+whose release resets the claimed network function, that reset stands under
+the same deadline: each of its two waits is a budget of pauses that sums to
+the reset timeout the device states, and the value is set above the sum of
+both budgets. A stop that reaches
 a start behind its signal guard and ahead of ready first waits out the rest
 of the bring-up. `--teardown-ms` and `--recovery-ms` each take 1000 to
 86400000,

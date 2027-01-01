@@ -28,7 +28,9 @@ range.
   the same way (`halted`): where the deadline has passed by the arm's
   return, that release is held at the stage as `Expired` and its stop is
   not called. So three ends of that stop stand apart: proven; attempted
-  and unproven, where the release is held at the stage as `Unproven`; and
+  and not proven, where the release is held at the stage as `Unproven`,
+  or as `Unported` for a start with no claim and no lease whose probe
+  left no port; and
   not admitted, where neither the stop of the allowed functions nor a
   claim's own stop is made and the function stands as the probe left it.
   The entry of 2026-12-27 under "The hosted client"
@@ -59,7 +61,11 @@ range.
   where the start made none, as behind a refused map, the undo is called
   and refuses with the watchdog's step as the registration's cause. The
   undo and the environment's finish have no gate of the coordinator ahead
-  of them: each is called and reads the deadline inside its own dispatch.
+  of them: each is entered whatever the clock reads, and its native call
+  is admitted only inside the deadline, by a read inside its own dispatch.
+  The finish refuses a registration that is still counted first, ahead of
+  that read, and the release then reads the deadline at that refusal's
+  return, outside the dispatch.
 - Every exit behind the arming that returns reads the deadline, at one
   place: `descend` asks for the watchdog, runs the stages and passes a
   refusal through `behind`, and `halted` does the same for its one stage. A
@@ -70,8 +76,9 @@ range.
   not yet published the expiry, nothing is asked. That held for the
   caller's detach before this change and holds for the stops now as well.
 - A watchdog whose thread cannot start leaves the release its road as it
-  was and gives it no deadline: nothing of that release expires, and no
-  watchdog asks for it. The release makes its stops with no watch and,
+  was and gives it no deadline: nothing of that release expires, and the
+  teardown's watchdog makes no request for it; the recovery's watch that a
+  hand-back arms can still ask. The release makes its stops with no watch and,
   where no earlier stage refused, is held with the arm's refusal as its
   cause and the stages that ran: at the registration's undo, or, where the
   start made no registration, at the environment's finish. A stage that
@@ -86,8 +93,8 @@ range.
   port and the teardown watchdog, and for a process that lives through
   both calls: a release in which the port's stop fails and the deadline
   passes then asks twice, as a recovery of the port in place can, whose
-  watch stands over the port's stop in the same way. A supervisor that
-  ends the process inside the first call, as the owner's can, is asked
+  watch stands over the port's stop in the same way. A supervisor whose
+  process exits before the second entry, as the owner's can, is asked
   once. A port that reaches the release already lost asked at its loss and
   asks no second time there: where that asking returned and the release
   ends with time left, the release adds no asking, and where its deadline
@@ -162,12 +169,14 @@ runbooks state above the unit's stop time, so the value stays as given.
   stands in its driver stands there on.
 - The watchdog's reach ends at the checkpoint of the environment's finish.
   What follows it stands under no watchdog: the drain of the environment's
-  log inside the finish, the view's drop and the arena's release. Neither
+  log inside the finish, the view's drop, the caller's hook ahead of the
+  arena's release, the start's own unpin of a range it pinned and the
+  arena's release, each also behind a finish that succeeded. Neither
   does a start that made no environment: no watched release stage runs
-  there, and what does run stands under no watch, which is the release of
-  the arena the start acquired, the caller's hook ahead of that release
-  where the environment's stage refused, and the start's own unpin of a
-  range it pinned. Neither does a port that drops in a body's unwind. What
+  there, and what does run stands under no watch, which is the caller's
+  hook where the environment's stage refused, the start's own unpin of a
+  range it pinned and the release of the arena the start acquired, whose
+  unmapping is attempted and not promised. Neither does a port that drops in a body's unwind. What
   a runtime does behind the bring-up's return stands outside the release.
 - An unwind out of a watched stage reads no deadline, as stated above.
 - A stop that a body makes of a port it took back itself stands ahead of
@@ -223,8 +232,10 @@ because the second form still said more than the code does.
   are conditional, and the watchdog's latch is told from its asking. The
   second form said the drop asks the driver's stop and the reset, and that
   the watchdog "has asked" by then.
-- The undo and the environment's finish are stated as called, each with
-  its read of the deadline inside its own dispatch.
+- The undo and the environment's finish are stated as entered, each with
+  the read of the deadline that admits its native call inside its own
+  dispatch; the finish's refusal of a registration that is still counted
+  comes ahead of that read.
 - A refused arm is stated as giving the release no deadline, and a stop
   that refuses first is named on the road of a start that made no
   registration as on the other.
@@ -234,4 +245,23 @@ because the second form still said more than the code does.
   and the recovery's watch of a hand-back is named as a further asker.
 - A start that made no environment is stated as running no watched
   release stage, with what it does run under no watch. The second form
-  said no release runs there, and the arena it acquired is released.
+  said no release runs there, and the release of the arena it acquired is
+  attempted.
+
+**Revised a third time on 2027-01-01, behind the read of that third form.**
+No line of code changed, and the sentences above are written anew where
+they promised more than the code makes:
+
+- A stop that was attempted and gave no proof holds the release as
+  `Unproven`, or as `Unported` for a start with no claim and no lease
+  whose probe left no port.
+- The undo and the environment's finish are entered whatever the clock
+  reads; the read of the deadline that admits their native calls stands
+  inside their own dispatch, and the finish refuses a registration that is
+  still counted ahead of that read.
+- A release whose watchdog cannot start gets no request of the teardown's
+  watchdog; the recovery's watch that a hand-back arms can still ask.
+- A supervisor whose process exits before the second entry is asked once.
+- The caller's hook and the start's unpin stand outside the watch behind a
+  finish that succeeded as well, and the arena's unmapping is attempted
+  and not promised.
