@@ -324,21 +324,23 @@ fn a_file_of_format_4_names_each_decision_by_itself_and_an_absent_field_names_no
     }
 }
 
+/// The format is checked ahead of the digits, so a decision of another form reads the same refusal.
 #[test]
 fn a_decision_below_format_4_is_refused_by_its_field_with_the_format_to_raise() {
     let scratch = Scratch::new("decisions-format");
     for format in [2, 3] {
-        for (field, digest) in DECISIONS {
+        for ((field, digest), cut) in DECISIONS.into_iter().flat_map(|row| [(row, 64), (row, 2)]) {
             let text = refused(&scratch, |d| {
                 d["format"] = json!(format);
-                d[field] = json!(digest);
+                d[field] = json!(digest[..cut]);
             });
             assert_eq!(
                 text,
                 format!(
                     "`{field}` in a file of format {format}: raise `format` to 4 once every loop of the zone runs a \
                      build that reads format 4"
-                )
+                ),
+                "{cut} digits"
             );
         }
     }

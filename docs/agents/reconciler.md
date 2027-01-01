@@ -6642,7 +6642,12 @@ reply of the `describe-table` read of
 which shows the table's identity (`Table.TableId`) and, from the
 operator's own host, that the store answers the `DescribeTable` a start
 opens the table with; and the read of the holds that the second
-block opens with. The escalation owner of
+block opens with. The first of the three loads the directory file that stands
+as well, so take that file's lock ahead of it, by part 1 of
+[the edit rules](../runbooks/failover/README.md#editing-the-directory-file)
+in a shell of its own, and release it behind the start alone: another edit
+between the two could write a format that the former build refuses
+([RB-rollback](../runbooks/failover/RB-rollback.md#what-the-code-does)). The escalation owner of
 [step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service),
 who rules whether the kept file goes back, approves the second block on
 those three, also where the table's read fails: while the store does not

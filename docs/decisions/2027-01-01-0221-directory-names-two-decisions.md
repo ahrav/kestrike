@@ -54,9 +54,11 @@ What a caller sees:
   another form is refused by its field's name alone, under the check `Value`. A
   number, `null` or another value that is no text is refused by the shape of
   the JSON, under the check `Syntax`: the line gives the value's line and column
-  and names no field. An error that names no field has no repair: step 3 of
-  RB-control-plane then keeps the unit stopped and escalates. No refusal prints
-  the value.
+  and names no field. An error that names no field has no repair by taking a
+  field out: step 3 of RB-control-plane keeps a stopped unit stopped and
+  escalates. A unit that still runs keeps the restore of that runbook, under
+  `--prior` with the copy of the content that its loop admitted. No refusal
+  prints the value.
 - The refusal of another format reads `format N, expected 2 to 4`. It read
   `expected 2 or 3`.
 - `Directory::repeats` compares both digests, so an edit of one takes a higher

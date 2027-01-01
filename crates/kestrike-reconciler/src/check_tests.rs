@@ -1063,6 +1063,12 @@ fn under_uncompared_a_candidate_keeps_each_shard_and_the_zone_s_two_values() {
                 d[field] = json!(digits);
             });
             let row = format!("{field} under format {format}: {digits}");
+            let fix = |edit: &dyn Fn(&mut Value)| {
+                fix(&|d| {
+                    d["format"] = json!(format);
+                    edit(d);
+                })
+            };
             fix(&|_| {}).expect("a repair takes the decision out that the error names");
             let beside = fix(&|d| leave(d, 2)).unwrap_err();
             assert_eq!(unkept(&beside), [Unkept::ShardLeft(shard(2))], "{row}");
