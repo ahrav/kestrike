@@ -1054,9 +1054,11 @@ mod program {
     /// behind the first one's the line reads 109 as well, and one port
     /// behind it 106, the number of the peers, by which the library
     /// refuses two peers whose source ports meet. The reload host reads 109
-    /// through both its loads. The number 109 stands ahead of every native
-    /// step, so no line here reaches the start's driver stage, which holds
-    /// the receive pool to both clients' fetch boxes.
+    /// through both its loads. The load holds both clients' fetch boxes to
+    /// the receive pool's count less the reserve ahead of that answer, and
+    /// the lines of two peers pass it: 6 slots of 32 boxes for each peer
+    /// are 384 boxes, and the pool of 1024 buffers leaves 424 beside its
+    /// reserve of 600. The number 109 stands ahead of every native step.
     /// A third peer, with a third identifier and without one, a peer named
     /// twice by one address and one port, and a second peer whose port is
     /// above a port's range, with a second identifier and without one, end

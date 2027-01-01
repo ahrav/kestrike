@@ -254,7 +254,7 @@ fn two_peers_at_one_address_are_refused_where_their_source_ports_overlap_at_load
     assert_eq!(ConfigError::Peers.field(), "dataplane.peers");
 }
 
-/// More peers than a peer index names are refused at load, by the wire's own charge. A peer index is 16 bits whose last value names no peer, so 65,535 peers are the most the wire takes. A slot that lists 65,536 endpoints, with a client and a peer at an address of its own for each, stands by the request driver's rule, and the load refuses it by the peers' field, as the wire's construction refuses those peers. One endpoint fewer passes that check and the wire's construction, and is refused behind it and behind each client's own checks for the fetch boxes: the 4 boxes of each of so many clients together pass the 32 data buffers of the receive pool.
+/// More peers than a peer index names are refused at load, by the wire's own charge. A peer index is 16 bits whose last value names no peer, so 65,535 peers are the most the wire takes. A slot that lists 65,536 endpoints, with a client and a peer at an address of its own for each, stands by the request driver's rule, and the load refuses it by the peers' field, as the wire's construction refuses those peers. One endpoint fewer passes that check and the wire's construction, and is refused behind it and behind each client's checks from its principal through the session policy's two values for the fetch boxes: the 4 boxes of each of so many clients together pass the 32 data buffers of the receive pool.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"

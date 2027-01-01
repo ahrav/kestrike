@@ -270,8 +270,11 @@ extern "C" {
  * 4096, or the clients' `fetch_boxes` together above the receive pool's
  * count less `reserve`. No number of this list answers a client's
  * `upload_retry_us` of zero: the load passes it, and a start that
- * reaches its driver's stage is refused there, with
- * KESTRIKE_START_STAGE_DRIVER
+ * reaches its driver's stage is refused there. That start returns
+ * KESTRIKE_START_STAGE_DRIVER where its release proved the port's stop,
+ * and KESTRIKE_START_CONTAINED where its release is contained, as where
+ * that stop is not proven: the process then stays alive, as the table
+ * "When the process may end" states
  */
 #define KESTRIKE_START_CONFIG_CLIENTS_FETCH_BOXES 126
 /*
