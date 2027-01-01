@@ -25,7 +25,7 @@ const INTERVAL: Duration = Duration::from_millis(100);
 pub(super) const MTU: &str = "ip link set dev if6 mtu 9001";
 /// The link listing that precedes every replay's commands; it names no device and writes none.
 const LISTING: &str = fake_links::LINKS;
-/// The read of the tool's version, the first run of every release of a record that holds an ENI.
+/// The read of the tool's version, the first run of every release that reaches the restore of an ENI.
 const VERSION: &str = fake_links::VERSION;
 
 /// What one release did, in plain values.

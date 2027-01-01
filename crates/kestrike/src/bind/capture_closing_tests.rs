@@ -11,10 +11,15 @@
 //! check is refused there with `InUse`, before any driver write, and the
 //! bind removes its record and releases its locks.
 //!
-//! Each history of a holder here is one of `entering_task_tests` or
-//! `entering_ring_tests`, played at one of a whole bind's two checks. The
-//! histories script the host's steps at the check's own reads, as those
-//! modules do. The early check reads no count of entered tasks, so the
+//! Each history of a holder that the host enters late, behind the rounds
+//! of a check, is one of `entering_task_tests` or `entering_ring_tests`,
+//! played at one of a whole bind's two checks. The case of a ring whose
+//! slot is a root alone has another history, which neither module
+//! scripts: a holder that the process table lists from the start takes a
+//! ring at the second capture's first count of entered tasks and closes
+//! it at that capture's second. The histories script the host's steps at
+//! the check's own reads, as those modules do. The early check reads no
+//! count of entered tasks, so the
 //! first read of the process table's `stat` is the second capture's, and a
 //! step there sees what the bind has done by then.
 //!
@@ -167,8 +172,12 @@ fn extending_the_first_ring_reading_does_not_renew_the_device_snapshot() {
 
 /// The count of entered tasks moves across each of the first sixteen
 /// windows of the bind's first closing reading, the first ring reading of
-/// the second capture, and stands from then on, as it does on a host that
-/// starts an unrelated task in each of those windows. The fixture's
+/// the second capture, and stands from then on. A host that starts an
+/// unrelated task in each of sixteen windows and none in the window
+/// behind them shows the binder those sixteen rises and one quiet window.
+/// A host's count need not stand beyond that window, since the walk
+/// itself can start worker threads: it is the fixture that leaves the
+/// last count in place for every later read. The fixture's
 /// process table gains no task. The count behind the seventeenth window
 /// equals the count ahead of it, which ends that reading, and the bind
 /// goes through at its first try. `proc/stat` gives the count by the order
