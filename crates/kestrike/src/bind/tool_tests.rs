@@ -21,7 +21,7 @@ use super::host::{Kernel, SysfsKernel};
 use super::lock_directory_tests::body;
 use super::tool::{self, Act, Bound, By, Found, LIMITS, Limits, Running, Stopped};
 use super::walk::{Directory, shares_leader_table};
-use crate::clients_closed_tests::{REACHED, reached, reached_outside, reaching};
+use crate::clients_closed_tests::{ONE_TREE, REACHED, reached, reached_outside, reaching};
 use crate::exact_child;
 use crate::oracle::guard_tests::{sources, test_source, tokens};
 use crate::seccomp_tests::reporting;
@@ -2608,6 +2608,9 @@ const INSTALLER: (&str, &str) = ("seccomp.rs", "install");
 #[test]
 fn the_crate_sources_outside_test_modules_name_the_syscall_wrapper_in_raw_and_the_installer_alone()
 {
+    // `scanned` holds this crate's whole `src` tree, a copy of sources that `ONE_TREE` of the
+    // closed-clients guard holds to one case's at a time.
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut scanned = Vec::new();
     sources(&root, &root, &mut scanned);

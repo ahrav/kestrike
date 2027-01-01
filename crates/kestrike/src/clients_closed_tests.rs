@@ -169,10 +169,12 @@
 //! that it plants in, holds [`ONE_TREE`] from its first statement to its
 //! end. So do the cases of `gates_closed_tests`, of
 //! `sequences_closed_tests` and of `sim::chaos_guard_tests` that hold such
-//! a copy. The lock bounds how many of those copies stand at once in the
-//! test process, whose peak resident memory the workspace lane holds to
-//! `LIBRARY_PEAK_MIB` of `scripts/rust-lane.sh`, to the copies of one case.
-//! A new case that holds such a copy takes the lock.
+//! a copy, and each case of the library's test target that holds a crate's
+//! whole `src` tree at once by a reader of its own. The lock bounds how
+//! many of those copies stand at once in the test process, whose peak
+//! resident memory the workspace lane holds to `LIBRARY_PEAK_MIB` of
+//! `scripts/rust-lane.sh`, to the copies of one case. A new case that holds
+//! such a copy takes the lock.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -233,11 +235,12 @@ pub(crate) const BENCHED: [&str; 2] = ["crates/kestrike", "crates/kestrike-aws"]
 pub(crate) type Files = BTreeMap<String, String>;
 
 /// Held from its first statement to its end by each case that holds a copy
-/// of the workspace's sources of its own. libtest runs the cases on threads
-/// of one process, so without the lock the copies of every such case in
-/// flight stand in that process at once. No helper takes the lock: a case
-/// that held it and called such a helper would wait on itself. A case that
-/// panics poisons the lock, and the next case takes it all the same.
+/// of the workspace's sources of its own, a crate's whole `src` tree among
+/// them. libtest runs the cases on threads of one process, so without the
+/// lock the copies of every such case in flight stand in that process at
+/// once. No helper takes the lock: a case that held it and called such a
+/// helper would wait on itself. A case that panics poisons the lock, and
+/// the next case takes it all the same.
 pub(crate) static ONE_TREE: Mutex<()> = Mutex::new(());
 
 /// Reads the root `Cargo.toml`, each `crates/*/Cargo.toml`, and every `.rs`

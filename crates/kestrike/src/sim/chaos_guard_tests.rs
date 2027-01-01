@@ -76,13 +76,14 @@
 //! it from such a file, and a source of a binary cannot. The scan of the
 //! built binaries searches each for the marks.
 //!
-//! The case that judges the attempts of the checkout holds `ONE_TREE` of
-//! the closed-clients guard from its first statement to its end:
-//! [`attempt_sources`] takes that guard's map, a copy of the workspace's
-//! sources of the case's own, and the lock bounds how many of those copies
-//! stand at once in the test process, whose peak resident memory the
-//! workspace lane holds to `LIBRARY_PEAK_MIB` of `scripts/rust-lane.sh`,
-//! to the copies of one case. A new case that holds such a copy takes it.
+//! Each case that reads this crate's sources whole holds `ONE_TREE` of the
+//! closed-clients guard from its first statement to its end:
+//! [`crate_sources`] gives it a copy of this crate's `src` tree of its own,
+//! and [`attempt_sources`] that guard's map beside it, and the lock bounds
+//! how many of those copies stand at once in the test process, whose peak
+//! resident memory the workspace lane holds to `LIBRARY_PEAK_MIB` of
+//! `scripts/rust-lane.sh`, to the copies of one case. A new case that holds
+//! such a copy takes it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -1509,6 +1510,7 @@ fn replaced_after(source: &str, after: &str, from: &str, to: &str) -> String {
 
 #[test]
 fn the_catalog_and_the_call_sites_agree() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     let found = violations(&crate_sources());
     assert!(found.is_empty(), "{found:#?}");
 }
@@ -1586,6 +1588,7 @@ fn only_the_measure_feature_joins_test_in_leaving_an_item_out() {
 /// alone. The whole-crate scan is `the_catalog_and_the_call_sites_agree`.
 #[test]
 fn each_fixture_fails_its_own_rule() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     const GATE: &str = "storage/gate.rs";
     const CAPTURE: &str = "storage/capture.rs";
     const GATE_CALL: &str = "crate::sim::chaos::chaos!(GateBusy)";

@@ -648,6 +648,11 @@ fn flat(source: &str) -> String {
 
 #[test]
 fn the_unregister_word_stands_in_one_driver_method_whose_token_the_soak_s_release_alone_makes() {
+    // `read` holds the whole `src` trees of two crates, a copy of sources that `ONE_TREE` of the
+    // closed-clients guard holds to one case's at a time.
+    let _one = crate::clients_closed_tests::ONE_TREE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let word = concat!("RESERVE_UNREGISTER", "_KEY");
     let call = concat!("reservation_register", "(");
     let token = concat!("Own", "Unregister(");
