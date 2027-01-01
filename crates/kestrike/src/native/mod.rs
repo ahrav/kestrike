@@ -60,7 +60,8 @@
 //!   prove the stop of a
 //!   function its environment was allowed asks nothing and returns, and
 //!   so does one held where a start whose caller claimed its network
-//!   function attached no port and that claim's stop was not shown. A
+//!   function attached no port and that claim's stop, or the function's
+//!   reset behind it, was not shown. A
 //!   process starts once.
 //! - [`run_client`] is the program `kestrike-client`: a start of a hosted
 //!   client through [`hosted::start`]'s own path over that composition,
@@ -142,6 +143,9 @@
 //!   functions, which writes a function only where the start is shown to
 //!   control it and reads it where not, and for a start whose caller
 //!   claimed its network function through the claim's own stop of that
+//!   function, behind which it resets the function through the port of
+//!   the start's environment that holds it and reads the reset back, or
+//!   is held there, as it is where no port of that environment holds the
 //!   function; the environment's finish reaches
 //!   no network function. For
 //!   a port that a refused attach left open, the driver's close, where the
@@ -149,8 +153,9 @@
 //!   exit, frees those queues. It is no verified clear of bus mastering,
 //!   and an orderly exit promises neither a reset nor a stop of the
 //!   device's writes. What ends
-//!   an ENA function's writes is a reset: its own, which a port's stop and
-//!   the release's stop of the allowed functions make, or the kernel's at
+//!   an ENA function's writes is a reset: its own, which a port's stop,
+//!   the release's stop of the allowed functions and, under a claim, the
+//!   release's reset behind the claim's stop make, or the kernel's at
 //!   VFIO's close of the device at the process's end. Process exit is not a
 //!   proof that DMA stopped: in no-IOMMU mode an exit can release that
 //!   backing before VFIO's close disables bus mastering, an orderly exit
@@ -162,9 +167,12 @@
 //!   function ahead of its bring-up and has the function's bus mastering
 //!   shown off with no request of its own pending, once where its bring-up
 //!   returns. Where its
-//!   registration or its port's attach refuses, the bring-up's release
-//!   asks that at its port's stop stage, ahead of everything it gives
-//!   back, and is held there where it is not shown. At every other end the
+//!   registration or its port's attach refuses, and where a refused page
+//!   hold left its environment live and not ready, the bring-up's release
+//!   asks that at its port's stop stage, and the function's reset read
+//!   back behind it, ahead of everything it gives
+//!   back, and is held there where either is not shown, as where no port
+//!   of its environment holds the function. At every other end the
 //!   start asks it where its bring-up
 //!   returns at or behind its call's entry into native initialization with
 //!   no stop of its port proven. Where its bring-up unwinds behind a stage
