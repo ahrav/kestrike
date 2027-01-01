@@ -30,7 +30,8 @@
 //! record of its removal: the entry is no member, whatever binding stands
 //! beside it, and in the activated tenure a restore of it from the activated
 //! cut fails, as does a hit, an expired lookup or an end by expiry of it in that
-//! tenure behind the activation,
+//! tenure behind the activation, but for a visibility end that can report what
+//! another row took out,
 //! unless that very tenure acknowledged a live publication or replacement of its
 //! key and label invoked ahead of that row's answer. An unanswered one stands
 //! behind the capture of its label, so it did not land and explains no hit. A
@@ -44,8 +45,8 @@
 //! an unknown exclusion. An entry that
 //! unknown outcomes alone remove stays inconclusive with no such row, with a
 //! binding that leaves an unknown removal of it standing, and with both
-//! rows, the binding behind such an invalidation, where neither that restore
-//! nor that hit stands. Whoever records an exclusion has read the page behind
+//! rows, the binding behind such an invalidation, where no row of the tenure shows
+//! that its load held the entry. Whoever records an exclusion has read the page behind
 //! the activated tenure's fence of it or the media of a tenure that is
 //! fenced. Whoever records a binding has read both: the page behind the fence
 //! of the first tenure activated behind the row, and the media of every
@@ -73,11 +74,11 @@
 //! conservative tenure-wide choice, and it bounds here as well a damage row
 //! that excuses by a `LoadRefused` row. A damage row stops excusing a member by
 //! the member's own unit once a read behind the row must have read that unit
-//! whole: a restore from the judged cut read the row unit, or a complete
-//! delivery read the payload unit, and each copy that can have supplied the
+//! whole: a restore from the judged cut read the row unit, where a capture names one, or a
+//! complete delivery read the payload unit, and each copy that can have supplied the
 //! delivery's answer stands there. That is the copy its tenure restored, unless
 //! the lookup comes before the restore, and the tenure's own copy, unless the
-//! lookup comes after it. The retention module states
+//! lookup comes after it or after an end of the entry there. The retention module states
 //! the rule. A damage row that names
 //! no unit states the loss of the whole volume, which a cut-naming
 //! activation contradicts, so it excuses nothing. The caller records damage
@@ -87,8 +88,9 @@
 //!
 //! A lookup counts as a lookup of the member's key when the lookup asks for
 //! that key, or acquires an entry of that key as a colliding candidate. Only
-//! live lookups count: a recovery-ledger lookup serves no member and sets no
-//! damage bound.
+//! live lookups count: a recovery-ledger lookup serves no member and bounds no damage of
+//! the member's own units. It bounds the damage that a `LoadRefused` row names, as each
+//! reply of the tenure does.
 //!
 //! An activation whose own tenure dropped its cut has an empty retained set
 //! (`retention`), so its account holds no member. The account's `dropped`
@@ -352,7 +354,10 @@ fn bound(
 /// hit, an expired lookup or an end by expiry of it, unless that very tenure
 /// acknowledged a live publication or replacement of its key and label invoked
 /// ahead of that row's answer. An eviction shows no hold here, since a load can
-/// record its refusal of the entry as one. `live`
+/// record its refusal of the entry as one. Nor does a visibility end that can report
+/// what another row took out: an acknowledged invalidation that covers the entry, or an
+/// eviction or another end of it in the tenure, requested ahead of the end's answer.
+/// An expiry and an expired lookup each find the entry, so they report nothing. `live`
 /// holds the history's live rows.
 fn revived<'r>(
     live: &[&'r Row],
@@ -370,6 +375,31 @@ fn revived<'r>(
                 && by.interval().0 < row.interval().1
         })
     };
+    // A cover of no named version takes out what was published ahead of it, and one of an
+    // interval each landing of its versions.
+    let covers = |by: &Row| {
+        live.iter().any(|of| {
+            matches!(of.kind, ActionKind::Publish | ActionKind::Replace)
+                && of.key() == entry.key()
+                && of.label == entry.label
+                && by.covers.map_or_else(
+                    || of.interval().0 < by.interval().1,
+                    |covers| covers.contains(of.version),
+                )
+        })
+    };
+    let reports = |row: &Row| {
+        live.iter().any(|by| {
+            let here = log.tag(by) == activation.tenure && by.label == entry.label;
+            let removes = match by.kind {
+                ActionKind::Invalidate => by.outcome == Some(Outcome::Acknowledged) && covers(by),
+                ActionKind::Evict => here && by.records_event(),
+                ActionKind::VisibilityEnded => here && by.records_event() && !by.ends_by_expiry(),
+                _ => false,
+            };
+            removes && by.key() == entry.key() && by.interval().0 < row.interval().1
+        })
+    };
     live.iter().copied().find(|row| {
         row.acquired_key() == entry.key()
             && row.label == entry.label
@@ -378,14 +408,17 @@ fn revived<'r>(
                 (ActionKind::Restore, _) => row.records_event() && row.cut == activation.cut,
                 (ActionKind::Lookup, Some(Outcome::Hit | Outcome::Expired)) => !published(row),
                 (ActionKind::Expire, _) => row.records_event() && !published(row),
-                _ => row.ends_by_expiry() && row.records_event() && !published(row),
+                _ => {
+                    row.ends_by_expiry() && row.records_event() && !published(row) && !reports(row)
+                }
             }
     })
 }
 
 /// Whether `lookup` is a live lookup tagged at or above `activation`'s
 /// tenure and answered after the activation. A recovery-ledger lookup is
-/// evidence about the recovery, so it serves no member and bounds no damage.
+/// evidence about the recovery, so it serves no member and bounds no damage of the member's
+/// own units.
 fn after_activation(lookup: &Row, log: &ActivationLog, activation: &Activation) -> bool {
     lookup.kind == ActionKind::Lookup
         && !lookup.evidence.is_recovery()

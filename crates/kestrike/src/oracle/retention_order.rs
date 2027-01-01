@@ -175,9 +175,10 @@ struct Word {
     /// The publications that landed in the orders that break no rule, and the count of
     /// members in the first of them.
     clean: Option<(u128, u32)>,
-    /// The members in every order that breaks no rule but by a loss, and those in some,
-    /// and whether each such order has a capture that holds nothing.
-    members: Option<(bool, Vec<u128>, Vec<u128>)>,
+    /// Of the orders that break no rule but by a loss, those whose captures say the least
+    /// against them ([`Word::keep`]): what they say, and the members in every one of them and
+    /// in some.
+    members: Option<(u8, Vec<u128>, Vec<u128>)>,
     /// The publications whose entry an order loses that breaks no other rule. A capture
     /// that stands ahead of every landing holds no publication's entry.
     lost: Vec<(u8, Fault)>,
@@ -190,11 +191,12 @@ struct Word {
 
 impl Word {
     /// Counts the members of `order`. A capture shows that its label landed, so an order
-    /// in which one that is `asked` holds nothing counts only where each order has such a
-    /// capture.
+    /// in which one holds nothing counts only where no order has less against it: 0 where
+    /// each capture holds an entry, 1 where one that is not `asked` holds none, and 2 where
+    /// one that is `asked` does.
     fn keep(&mut self, order: &Order, asked: u128) {
-        let hollow = order.hollow & asked != 0;
-        if self.members.as_ref().is_none_or(|of| of.0 && !hollow) {
+        let hollow = u8::from(order.hollow != 0) + u8::from(order.hollow & asked != 0);
+        if self.members.as_ref().is_none_or(|of| hollow < of.0) {
             self.members = Some((hollow, order.members.clone(), order.members.clone()));
         }
         let Some((_, always, ever)) = self.members.as_mut().filter(|of| of.0 == hollow) else {
@@ -608,15 +610,16 @@ impl<'r, 'l> Orders<'r, 'l> {
     }
 
     /// The losses of the tenure at `index`: each member that it neither restored nor
-    /// lost to damage nor covers.
+    /// lost to damage nor covers. A capture that a cover took out is owed no longer, so the
+    /// activation is not held to it where damage is asked.
     fn losses(&self, state: &Order, index: usize) -> impl Iterator<Item = (&Placed<'r>, Fault)> {
-        let held = state.members.get(index).copied().unwrap_or(0);
+        let claims = self.bounds[index].claims.iter();
+        let taken = claims.clone().filter(|of| self.taken(state, of));
+        let taken = taken.fold(0, |taken, of| taken | 1 << of.capture);
+        let owed = state.members.get(index).copied().unwrap_or(0) & !taken;
         let at = self.log.activations()[index].at.0;
-        let claims = self.bounds[index].claims.iter().filter(move |of| {
-            held & (1 << of.capture) != 0
-                && !of.claim.restored
-                && !self.taken(state, of)
-                && !self.excused(index, of, held)
+        let claims = claims.filter(move |of| {
+            owed & (1 << of.capture) != 0 && !of.claim.restored && !self.excused(index, of, owed)
         });
         claims.map(move |of| {
             let rule = if state.refused[of.label] == Some(true) {
@@ -943,7 +946,7 @@ impl<'r, 'l> Orders<'r, 'l> {
         let settled = picked.fold(0_u128, |picked, (op, _)| picked | 1 << op);
         self.spared = label.map(|label| Spared { label, settled });
         let word = self.word(&mut SearchBudget::per_key())?;
-        let members = word.members.iter().filter(|(hollow, ..)| !hollow);
+        let members = word.members.iter().filter(|(hollow, ..)| *hollow < 2);
         let claims = members.flat_map(|(_, always, ever)| self.members(always, ever));
         Ok(Ok(Kept {
             members: 0,

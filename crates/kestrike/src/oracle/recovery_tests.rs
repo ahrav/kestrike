@@ -1556,8 +1556,9 @@ enum UnitStep {
     /// hit is invoked behind the damage, answered and released with no delivery. The samples are the second hit's and
     /// the lookup's.
     ServedAcrossDamage(u32, [u64; 2]),
-    /// The current tenure's eviction of the entry.
+    /// The current tenure's eviction of the entry, and its visibility end by the end of a grace.
     Evicted,
+    VisiblyEnded,
     /// A miss of the entry's key that the recovery's own evidence records, with a later sample than any live row's.
     RecoveredMiss,
     /// The current tenure's hit of the entry with a complete delivery, inside its open restore of the entry from the
@@ -1891,6 +1892,17 @@ fn damage_is_retired_only_by_evidence_that_binds_the_damaged_unit() {
             lost(),
         ),
         (
+            "control: a restore that may have read the journal's record of a fill or a row unit, with damage on the row unit alone",
+            &[
+                Captured(cut, (7, 7)),
+                Captured(cut, (0, 1)),
+                Damaged(0),
+                Activated(cut),
+                Restored(cut),
+            ],
+            lost(),
+        ),
+        (
             "control: a restore from a row unit that the cut captured again behind the damage on the payload unit",
             &[
                 Captured(cut, (0, 1)),
@@ -1925,6 +1937,18 @@ fn damage_is_retired_only_by_evidence_that_binds_the_damaged_unit() {
                 Activated(cut),
                 Captured(second, (2, 3)),
                 Evicted,
+                ServedAcrossRestore(cut),
+            ],
+            lost(),
+        ),
+        (
+            "control: the same, with a visibility end in the eviction's place",
+            &[
+                Captured(cut, (0, 1)),
+                Damaged(1),
+                Activated(cut),
+                Captured(second, (2, 3)),
+                VisiblyEnded,
                 ServedAcrossRestore(cut),
             ],
             lost(),
@@ -2003,6 +2027,7 @@ fn damage_is_retired_only_by_evidence_that_binds_the_damaged_unit() {
                 }
                 RecoveredMiss => s.recovered_lookup(RECOVERED, K, MISSING, None),
                 Evicted => s.evict(K, A),
+                VisiblyEnded => s.ended(K, A, VisibilityCause::GraceEnd),
                 RefusedAgain => {
                     let attempt = s.begin_publish(K, A, BODY, None);
                     s.close(attempt, Some(REFUSED));
@@ -2178,8 +2203,9 @@ enum Step {
     InvalidatedByClient,
     /// The same, as recovery evidence and no live request.
     InvalidatedInEvidence,
-    /// An acknowledged invalidation of every version of the key.
+    /// An acknowledged invalidation of every version of the key, and one of one version.
     InvalidatedKnown,
+    InvalidatedKnownAt(u64),
     /// The invocation of an invalidation, the lost owner's or a client's, and
     /// its timeout, which ends its custody.
     Invoked,
@@ -2189,8 +2215,11 @@ enum Step {
     Published(Label),
     /// The same, with a deadline that had passed ahead of it.
     PublishedLapsed(Label),
-    /// An acknowledged publication of the entry's own label.
+    /// An acknowledged publication of the entry's own label, and the same left open until
+    /// its answer.
     Republished,
+    RepublishedAcross,
+    Answered,
     /// A timed-out publication of a label of the key, as recovery evidence
     /// and no live request.
     PublishedInEvidence(Label),
@@ -2222,7 +2251,8 @@ enum Step {
 /// either side of the invalidation takes the entry out of the members, and a
 /// restore of it fails, as does a hit of it or its expiry there, unless that very tenure acknowledged
 /// a live publication or replacement of its key and label that was invoked ahead
-/// of the row's answer. With no exclusion, a binding behind the
+/// of the row's answer. A visibility end shows no hold where an acknowledged invalidation that
+/// covers the entry or the load's refusal of it had taken it out. With no exclusion, a binding behind the
 /// invalidation makes it a member where retention holds it once the
 /// invalidations that the binding settles are left out. The judgment of an
 /// entry that some legal orders alone take out stays inconclusive with the fact
@@ -2252,7 +2282,7 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
     let (excluded, bound) = (DurableFact::RecoveryExclusion, DurableFact::Binding);
     // The members, the served and the excused, or the violated rule, or `None` for an unknown exclusion.
     type Expected = Result<(u32, u32, usize), Option<&'static str>>;
-    let cases: [(&[Step], Expected); 38] = [
+    let cases: [(&[Step], Expected); 41] = [
         (
             &[Invalidated, Excluded(A), Activated, Missed],
             Ok((0, 0, 0)),
@@ -2331,6 +2361,37 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
             Err(Some(revived)),
         ),
         (
+            &[
+                InvalidatedKnown,
+                Invalidated,
+                Excluded(A),
+                Activated,
+                VisiblyExpired,
+            ],
+            Ok((0, 0, 0)),
+        ),
+        (
+            &[
+                InvalidatedKnownAt(7),
+                Invalidated,
+                Excluded(A),
+                Activated,
+                VisiblyExpired,
+            ],
+            Err(Some(revived)),
+        ),
+        (
+            &[
+                Invalidated,
+                Excluded(A),
+                VolumeLost,
+                Activated,
+                Evicted,
+                VisiblyExpired,
+            ],
+            Ok((0, 0, 0)),
+        ),
+        (
             &[Invalidated, Excluded(A), Damaged, Activated, MissedExpired],
             Err(Some(revived)),
         ),
@@ -2377,8 +2438,9 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
                 Excluded(A),
                 VolumeLost,
                 Activated,
-                Republished,
+                RepublishedAcross,
                 MissedExpired,
+                Answered,
             ],
             Ok((0, 0, 0)),
         ),
@@ -2491,8 +2553,10 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
     for (steps, expected) in cases {
         // An interval invalidation needs the entry's version, and a later publication of the entry's label can
         // take hold only where the first one is unanswered.
-        let versioned = steps.iter().any(|step| matches!(step, InvalidatedAt(_)));
-        let retried = [Published(A), Republished]
+        let versioned = steps
+            .iter()
+            .any(|step| matches!(step, InvalidatedAt(_) | InvalidatedKnownAt(_)));
+        let retried = [Published(A), Republished, RepublishedAcross]
             .iter()
             .any(|step| steps.contains(step));
         let mut s = Script::new();
@@ -2515,6 +2579,7 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
             s.fact(RECOVERED, J, C, excluded);
         }
         let (mut invoked, mut shown, mut evidence) = (None, None, None);
+        let mut republished = None;
         for &step in steps {
             match step {
                 OtherBound => {}
@@ -2534,6 +2599,11 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
                 InvalidatedKnown => {
                     s.invalidate(K, ACK);
                 }
+                InvalidatedKnownAt(at) => {
+                    let mut open = s.begin_invalidate(K);
+                    open.set_covers(Cover::Range { lo: at, hi: at });
+                    s.close(open, Some(ACK));
+                }
                 Invalidated | InvalidatedAt(_) | InvalidatedByClient | InvalidatedInEvidence => {
                     s.by_client((step == InvalidatedByClient).then_some(ClientId(1)));
                     let mut open = s.begin_invalidate(K);
@@ -2552,6 +2622,11 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
                 }
                 Republished => {
                     let open = s.begin_publish(K, A, BODY, deadline);
+                    s.close(open, Some(ACK));
+                }
+                RepublishedAcross => republished = Some(s.begin_publish(K, A, BODY, deadline)),
+                Answered => {
+                    let open = republished.take().expect("an open one");
                     s.close(open, Some(ACK));
                 }
                 PublishedInEvidence(label) => {
@@ -2934,6 +3009,7 @@ fn a_binding_holds_a_settled_invalidation_from_its_own_entry_alone() {
         (&[first, second][..], false, true, false),
         (&[second][..], true, true, true),
         (&[Cover::All][..], true, true, false),
+        (&[Cover::All][..], true, false, false),
         (&[both][..], true, false, false),
     ] {
         let mut s = Script::new();
@@ -3057,7 +3133,7 @@ fn a_delivery_or_a_bound_that_nothing_places_leaves_the_damage_in_force() {
         let lookup = s.begin_lookup(K, ClockSample::Seconds(2));
         s.damaged(RECOVERED, Some(1));
         if recovered {
-            s.recovered_lookup(RECOVERED, K, MISSING, None);
+            s.recovered_lookup(RECOVERED, J, MISSING, None);
         } else {
             let between = s.begin_lookup(J, ClockSample::Seconds(1));
             s.end_lookup(between, MISSING, None);

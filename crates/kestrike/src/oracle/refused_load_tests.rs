@@ -5,7 +5,7 @@
 
 use super::checker::check;
 use super::golden::*;
-use super::ids::{ClockSample, CutId, OpId, Tenure};
+use super::ids::{ClockSample, CutId, Label, OpId, Tenure};
 use super::obligation::Obligation;
 use super::outcome::{NoInformation, Outcome};
 use super::preservation::{NEVER_SERVED, preserved};
@@ -218,12 +218,9 @@ fn a_refused_cut_loses_its_members_without_recorded_damage_on_a_block_its_unused
             let [first, _] = captured(s);
             activated(s, T1);
             let open = s.begin_lookup(K, ClockSample::Seconds(1));
-            let behind = s.begin_lookup(J, ClockSample::Seconds(2));
-            s.end_lookup(
-                behind,
-                Outcome::NoInformation(NoInformation::TimedOut),
-                None,
-            );
+            let mut behind = s.begin_publish(J, Label(21), BODY, None);
+            behind.set_clock(ClockSample::Seconds(2));
+            s.close(behind, Some(ACK));
             damaged(s);
             s.end_lookup(open, Outcome::NoInformation(NoInformation::Refused), None);
             refused(s);
@@ -342,14 +339,18 @@ fn journal_damage_behind_the_tenures_first_reply_leaves_a_refused_member_unserve
 
 /// One cut captures the entry twice, and the block that a later load of it names takes damage between the two. The
 /// earlier tenure's restore may have read the first capture's row unit, which that damage excuses, so it retires no
-/// damage of the second one's. With no damage of the block the first capture is lost.
+/// damage of the second one's. With the damage of the block ahead of both captures, or with none, the first capture is
+/// lost.
 #[test]
 fn a_restore_retires_no_damage_where_it_may_have_read_a_capture_that_a_refusal_excuses() {
-    for block in [true, false] {
+    for block in [Some(1), Some(0), None] {
         let mut s = Script::new();
         s.publish(K, A, BODY);
+        if block == Some(0) {
+            damaged(&mut s);
+        }
         s.captured(RECOVERED, (K, A), CUT, (ROW, 10));
-        if block {
+        if block == Some(1) {
             damaged(&mut s);
         }
         s.captured(RECOVERED, (K, A), CUT, (2, 12));
@@ -361,7 +362,7 @@ fn a_restore_retires_no_damage_where_it_may_have_read_a_capture_that_a_refusal_e
         activated(&mut s, T1_SECOND);
         s.load_refused(RECOVERED, (T1_SECOND, CUT), BLOCK);
         let judged = preserved(&s.finish());
-        if block {
+        if block == Some(1) {
             let accounts = judged.expect("each capture has an excuse");
             assert_eq!(accounts[1].excused, [(K, A)]);
         } else {

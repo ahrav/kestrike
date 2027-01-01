@@ -135,8 +135,9 @@
 //! where it may have read one whose captures all stay excused. Of two payload
 //! units a delivery retires nothing.
 //!
-//! No damage excuses a loss behind a lookup that the activated tenure answered, since that
-//! answer had already shown it. The lookup counts by its place and not by its answer: one
+//! No damage excuses a loss behind a lookup that the activated tenure replied to, since the
+//! tenure had replied without it. The lookup counts where its reply came ahead of the
+//! damage's record, and by its place: one
 //! whose answer came behind the damage stands ahead of it where an operation of its tenure
 //! between the two says so.
 //!
@@ -225,9 +226,9 @@ fn answered_by(log: &ActivationLog, activation: &Activation) -> impl Fn(&Row) ->
     }
 }
 
-/// Whether a lookup that `replied` accepts comes before `damage` in its tenure's order
-/// ([`precedes`]). The damage explains nothing of what that lookup answered, also where the
-/// answer came behind it.
+/// Whether a lookup that `replied` accepts was answered ahead of the record of `damage`, or
+/// comes before it in its tenure's order ([`precedes`]). The damage explains nothing of what
+/// that lookup answered, also where the answer came behind it.
 fn follows_a_reply(
     rows: &[&Row],
     log: &ActivationLog,
@@ -235,13 +236,16 @@ fn follows_a_reply(
     replied: &dyn Fn(&Row) -> bool,
 ) -> bool {
     let mut lookups = rows.iter().filter(|row| replied(row));
-    lookups.any(|lookup| precedes(rows, lookup, damage, log.tag(lookup), log))
+    lookups.any(|lookup| {
+        lookup.responded < damage.responded || precedes(rows, lookup, damage, log.tag(lookup), log)
+    })
 }
 
 /// Whether a damage row that `names` accepts was recorded after `captured`, at
 /// or below `activation`'s tenure, and behind no lookup that `replied` accepts
 /// ([`follows_a_reply`]). Retention passes each lookup that its tenure answered,
-/// and preservation those of the member's own key. `names` reads each such row
+/// and preservation those of the member's own key, or of any key where that one was never
+/// looked up. `names` reads each such row
 /// beside every one within the upper bounds, also those ahead of `captured`.
 pub(super) fn damaged_before(
     rows: &[&Row],
@@ -279,9 +283,9 @@ pub(super) fn damaged_before(
 ///   where each copy that can have supplied the answer stands on the unit.
 ///
 /// A capture that bears one number twice names its payload unit alone. It is that of
-/// a fill that the load replays from the journal, and no row names the unit of the
+/// a fill that the load replays from the journal, and the capture names no unit of the
 /// fill's record there. So a restore of it read the record, and a delivery alone reads
-/// the unit.
+/// the unit: no restore retires damage of it, whatever another capture bears.
 ///
 /// Captures on more than one row unit leave open which of them the restore
 /// read, so they are judged together, against `bounded`, the damage rows that
@@ -296,7 +300,8 @@ pub(super) fn damaged_before(
 /// its excuse, the entry is lost whichever the restore read. The captures that
 /// are asked are `held`, those that the judged order holds the activation to. One
 /// that an eviction ended ahead of the restore is among them, since that restore
-/// put the entry back, and one that an eviction ended behind it is not.
+/// put the entry back. One that an eviction ended behind it is not, nor one that a
+/// cover took out: nothing is owed for either, so neither says what the restore read.
 ///
 /// Two copies can have supplied an answer. The restored copy can have unless
 /// the lookup comes before each restore of the entry in its tenure; the
@@ -341,8 +346,9 @@ pub(super) fn damaged_before(
 /// it. In `A1 0<A T<0 (1m B2 qA )1`, in the
 /// [notation](super::retention_notation), the miss is open beside a publication that
 /// was answered ahead of the damage and that nothing took away. So it looked ahead
-/// of both and had shown the loss, and the damage excuses it. The definition excuses it
-/// as well. Nor does the restore that a hit needs place it. In
+/// of both and had shown the loss, and the damage excuses it. The same holds of a hit that
+/// has to stand ahead of an end of its entry, as in `A1 0<A T<0 B2 (1hB eB qA )1`. The
+/// definition excuses both as well. Nor does the restore that a hit needs place it. In
 /// `A1 0<A T<0 rA ngA (1hA uA rA )1 T<0`, with the whole entry delivered, the end took A
 /// out, so the hit stands behind the second restore and with it behind the damage. The
 /// lookup only overlaps the two, so its delivery retires nothing.
@@ -408,8 +414,9 @@ pub(super) fn damages(
             .then_some(named)
     };
     // The unit that `lookup`'s answer was read from, where each copy that can have supplied it stands on one: the
-    // tenure's own copy unless a restore comes before the lookup, and the restored copy unless the lookup comes before
-    // each restore. The restores of one tenure name one cut, so any of them says where the restored copy stands.
+    // tenure's own copy unless a restore or an end of the entry comes before the lookup, and the restored copy unless
+    // the lookup comes before each restore. The restores of one tenure name one cut, so any of them says where the
+    // restored copy stands.
     let answered_from = |lookup: &Row| {
         let in_tenure = |row: &Row| log.tag(row) == log.tag(lookup);
         let mut restores = rows.iter().filter(|row| restored(row) && in_tenure(row));
@@ -484,7 +491,11 @@ pub(super) fn damages(
                 && read().all(unexcused)
         })
     };
-    !((unit == row_unit && row_read()) || (unit == payload && payload_read(damage)))
+    !(if unit == payload {
+        payload_read(damage)
+    } else {
+        row_read()
+    })
 }
 
 /// The capture rows of `cut` before `activation`: one row for each recorded capture, so an entry the cut captured twice stands twice.
@@ -742,7 +753,8 @@ fn drops(rows: &[&Row], log: &ActivationLog) -> Vec<(Activation, Ordinal)> {
 }
 
 /// Each claim's membership in the orders of `entry`'s key in which no effect of unknown
-/// outcome that `settled` picks covers the entry. Such an effect may still have landed for
+/// outcome that `settled` picks newly covers the entry or lands ahead of it over its version.
+/// Such an effect may still have landed for
 /// another version of the key. A search of these orders that stops at its bound gives no
 /// claim.
 pub(super) fn sparing(
@@ -839,6 +851,7 @@ fn each_key(
     let bars = |effect: &Row, row: &Row, taken: bool| {
         let publishes = matches!(row.kind, ActionKind::Publish | ActionKind::Replace);
         publishes
+            && effect.sample().is_some()
             && effect.interval().1 < row.interval().0
             && expired(row.deadline, effect.clock)
             && {

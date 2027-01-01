@@ -8,6 +8,7 @@ use super::Geometry;
 use super::action::ActionKind;
 use super::bounds::{SEARCH_BOUND, SearchBudget};
 use super::checker::{check, check_within};
+use super::evidence::Evidence;
 use super::golden::{A, ACK, B, BODY, HIT, J, K, MISSING, RECOVERED};
 use super::ids::{ClockSample, CutId, OpId, Ordinal, Tenure};
 use super::obligation::Obligation;
@@ -204,6 +205,10 @@ fn the_account_reads_each_member_from_the_orders_of_its_key() {
         ("A1 0<A 1<B x1? bA T<0 m", unserved(2)),
         ("A1? 0<A A1 1<A x1? bA T<1 m", unknown(4)),
         ("A1 0<A 1<B x1? T<0 m", unknown(2)),
+        // A capture of B stands behind a landing of it in one order of the two that overlap,
+        // and that order keeps A by the binding. The other one leaves the capture with
+        // nothing to hold.
+        ("(1B1 1<B A2 )1 0<A x2? bA T<0 m", unserved(5)),
         // An acknowledged cover had taken A out, so no order keeps it, whatever the range that
         // B's end shows did. That one covers nothing new, and the binding stands beside it.
         // With the range alone A landed under it, which contradicts the binding, also where
@@ -517,13 +522,15 @@ fn a_start_with_no_recorded_tenure_follows_the_generation_ahead_of_it() {
     assert_eq!(said.rule.text(), LOST);
 }
 
-/// An invalidation samples no clock, so a second on its row explains no end behind it and
-/// makes no later lookup go back. The rows are those of a history with no such second.
+/// An invalidation samples no clock, so a second on its row explains no end behind it,
+/// makes no later lookup go back and keeps no attempt behind it from landing. The rows are
+/// those of a history with no such second.
 #[test]
 fn a_second_on_an_invalidation_is_no_sample() {
     for (history, due) in [
         ("A1<5 0<A x2 nxA T<0", Some(EARLY_END)),
         ("A1 0<A x2 hA@1 T<0 rA", None),
+        ("m@1 T x9?~ A2?<5 hA@1 0<A", None),
     ] {
         let mut rows = rows(&steps(history)).expect(history);
         let covers = rows
@@ -538,6 +545,83 @@ fn a_second_on_an_invalidation_is_no_sample() {
             verdict => panic!("{history}: {verdict:?}"),
         };
         assert_eq!(said, due, "{history}");
+    }
+}
+
+/// A lookup that was answered ahead of the record of a damage had answered without it, also
+/// where the damage's request went out ahead of that answer. So the damage explains no loss,
+/// of the entry's own unit or of a journal block that the load names.
+#[test]
+fn a_reply_ahead_of_the_record_of_a_damage_bounds_it_whenever_its_request_went_out() {
+    for history in ["A1 0<A T<0 m! J L0", "A1 0<A T<0 m! uA"] {
+        let recorded = rows(&steps(history)).expect(history);
+        let mut spanned = recorded.clone();
+        for row in &mut spanned {
+            for at in [&mut row.invoked, &mut row.responded, &mut row.custody_end] {
+                *at = at.map(|at| Ordinal(2 * at.0 + 1));
+            }
+        }
+        let miss = spanned.iter().find(|row| row.kind == ActionKind::Lookup);
+        let began = miss.expect("the lookup").interval().0;
+        let damage = spanned
+            .iter_mut()
+            .find(|row| row.kind == ActionKind::Damaged);
+        damage.expect("the damage").invoked = Some(Ordinal(began - 1));
+        for rows in [recorded, spanned] {
+            let defined = definition(&rows, K).map(|fault| fault.text);
+            assert_eq!(defined, Some(LOST), "{history}");
+            let Verdict::Violation(failed) = check(&stored(&rows)) else {
+                panic!("{history} passes");
+            };
+            assert_eq!(failed.rule.text(), LOST, "{history}");
+        }
+    }
+}
+
+/// A capture that bears one number twice is that of a fill in the journal, and the number is its
+/// payload unit's. So damage of that unit between two such captures excuses the first one,
+/// and no restore retires it. The second one is lost. With a row unit of its own in each, the
+/// restore read that unit whole behind the damage, and the first one is lost as well.
+#[test]
+fn damage_between_two_captures_of_a_fill_in_the_journal_excuses_the_first() {
+    let history = "A1 0<A uA 0<A T<0 rA T<0";
+    for (units, due) in [((7, 7), 4), ((7, 8), 2)] {
+        let steps = steps(history);
+        let mut rows = rows(&steps).expect(history);
+        for row in &mut rows {
+            row.captured_units = row.captured_units.map(|_| units);
+            row.damaged_unit = row.damaged_unit.map(|_| 7);
+        }
+        let defined = definition(&rows, K).map(|fault| (fault.text, step_of(&steps, fault.op)));
+        assert_eq!(defined, Some((LOST, due)), "{units:?}");
+        let Verdict::Violation(failed) = check(&stored(&rows)) else {
+            panic!("{units:?}: the second capture is owed");
+        };
+        let said = (failed.rule.text(), step_of(&steps, failed.op));
+        assert_eq!(said, (LOST, due), "{units:?}");
+    }
+}
+
+/// No check holds the second of a recovered lookup to those of the live rows, so it puts that
+/// lookup ahead of nothing. The same lookup of a live client looked ahead of second 2, and so
+/// ahead of the damage.
+#[test]
+fn a_recovered_lookup_is_placed_by_no_second() {
+    let history = "A1 0<A T<0 (1m@1 C3@2 qA )1";
+    for (recovered, due) in [(true, None), (false, Some(LOST))] {
+        let mut rows = rows(&steps(history)).expect(history);
+        let lookup = rows.iter_mut().find(|row| row.kind == ActionKind::Lookup);
+        if recovered {
+            lookup.expect("the miss").evidence = Evidence::Abstract(RECOVERED);
+        }
+        let defined = judged(&rows, &[K, J]).map(|fault| fault.text);
+        assert_eq!(defined, due, "{recovered}");
+        let said = match check(&stored(&rows)) {
+            Verdict::Pass(_) => None,
+            Verdict::Violation(said) => Some(said.rule.text()),
+            verdict => panic!("{recovered}: {verdict:?}"),
+        };
+        assert_eq!(said, due, "{recovered}");
     }
 }
 

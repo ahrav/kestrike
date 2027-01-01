@@ -52,7 +52,7 @@
 //! - Damage excuses an entry that is owed, up to the place of the activated tenure's
 //!   first lookup that got a reply, whatever the reply says. A lookup that timed out, was
 //!   cancelled or was dropped got none. Its place is ahead of its reply, and ahead of the
-//!   reply of a row of its tenure that read a later second.
+//!   end of a live row of its tenure that read a later second.
 //!
 //! A history passes where one order breaks no rule and where, for each landing
 //! without the witness under which an order loses an entry and breaks nothing
@@ -108,8 +108,8 @@
 //! [`judged`] sets a forbidden start beside the keys' orders, and [`memberships`] says
 //! which captures an activation has to restore.
 //!
-//! Outside this judge: a delivery, so it knows no damage that a whole read retires; a
-//! fact row, a close, a slot's release and rows of several clients.
+//! Outside this judge: a delivery, so it knows no damage that a read of a payload unit
+//! retires; a fact row, a close, a slot's release and rows of several clients.
 
 use super::action::ActionKind;
 use super::coverage::Cover;
@@ -273,9 +273,10 @@ struct State {
     assumed: usize,
     /// The covers of the spared entry's invalidations that landed.
     settled: Vec<Cover>,
-    /// Whether a capture stands ahead of every landing of its label. Where a binding is
-    /// asked, only a capture of its own entry counts.
-    hollow: bool,
+    /// What the captures that stand ahead of every landing of their label say against the
+    /// order: 0 where there is none, 1 where each is of another entry than the one that a
+    /// binding is asked of, and 2 where one is its own, or any where no binding is asked.
+    hollow: u8,
     /// The held captures whose entry their activation's retained set holds.
     members: Vec<usize>,
     faults: Vec<Fault>,
@@ -569,8 +570,8 @@ impl<'r> Judge<'r> {
 
     /// The instant by which a lookup that `counts` had taken place, if it got a reply,
     /// whatever that said. Such a lookup took place ahead of its own reply. "The seconds of one tenure
-    /// are read from one clock that does not go back", so it took place as well ahead of
-    /// the reply of a row that read a later second there.
+    /// are read from one clock that does not go back", so a live one took place as well ahead of
+    /// the end of a row that read a later second there. No second places a recovered one.
     fn first_look(&self, counts: &dyn Fn(&Row) -> bool) -> Option<u32> {
         let looks = self.rows.iter().filter(|row| {
             row.kind == ActionKind::Lookup
@@ -580,7 +581,8 @@ impl<'r> Judge<'r> {
         let passed = looks.flat_map(|look| {
             let by = self.tag(look);
             let later = self.units.iter().filter(move |unit| {
-                let seconds = look.sample().zip(unit.row.sample());
+                let read = look.sample().filter(|_| !look.evidence.is_recovery());
+                let seconds = read.zip(unit.row.sample());
                 unit.tenures == (by, by) && seconds.is_some_and(|(look, read)| look < read)
             });
             later.map(|unit| unit.to).chain([look.interval().1])
@@ -648,15 +650,17 @@ impl<'r> Judge<'r> {
     /// entry in its cut ahead of the restoring tenure's activation. For each of them,
     /// were it the one read, some capture on it that the activation is held to has to
     /// be left with nothing that excuses it: no damage of its row unit behind the
-    /// capture and behind the restore's start, and no damage of its payload unit
-    /// behind the capture. Only then does the restore retire the damage ahead of it on
+    /// capture and behind the restore's start, and no damage of its payload unit, nor of
+    /// the unit that a refusal names, behind the capture. Only then does the restore retire
+    /// the damage ahead of it on
     /// those row units. One unit whose captures all stay excused leaves a doubt, and a
     /// doubt retires nothing. No restore retires damage of a payload unit.
     ///
     /// A restore undoes an end ahead of it in the order, so the activation is held to
     /// each capture ahead of the restore again. An end of a later tenure stands behind
     /// the restore, also where the restore answered behind that end: the captures that
-    /// it took out answer for no unit. The restore has to name the activation's cut. One
+    /// it took out answer for no unit, and so does one that a cover took out. The restore
+    /// has to name the activation's cut. One
     /// of an earlier tenure counts only where it answered ahead of the activation, and
     /// one of the activated tenure counts whenever it answered.
     fn is_excused(
@@ -827,6 +831,11 @@ impl<'r> Judge<'r> {
         let first = self.first_look(&|row| self.tag(row) == state.tenure);
         let counts =
             |row: &Row| first.is_none_or(|first| row.responded.map_or(0, |at| at.0) < first);
+        let taken = |place: Option<usize>| {
+            place.is_some_and(|place| state.is_covered(&state.landings[place]))
+        };
+        let standing = owed.iter().copied().filter(|of| !taken(of.1));
+        let standing: Vec<_> = standing.collect();
         for &(number, place) in &owed {
             let held = &self.held[number];
             let landing = place.map(|place| &state.landings[place]);
@@ -835,8 +844,8 @@ impl<'r> Judge<'r> {
                 state.members.push(number);
             }
             if state.restored.contains(&held.label)
-                || landing.is_some_and(|landing| state.is_covered(landing))
-                || self.is_excused(number, &owed, &counts)
+                || taken
+                || self.is_excused(number, &standing, &counts)
             {
                 continue;
             }
@@ -910,7 +919,8 @@ impl<'r> Judge<'r> {
                 let is_held =
                     |&held: &usize| row.responded.map(|at| at.0) == Some(self.held[held].at);
                 let asked = (self.spared.as_ref()).is_none_or(|of| row.label == Some(of.0));
-                state.hollow |= stood.is_none() && asked;
+                let hollow = u8::from(stood.is_none()) + u8::from(stood.is_none() && asked);
+                state.hollow = state.hollow.max(hollow);
                 let captured = (0..self.held.len()).filter(is_held);
                 state.captured.extend(captured.map(|held| (held, stood)));
                 let at = row.responded.map_or(0, |at| at.0);
@@ -1126,9 +1136,9 @@ struct Tally {
     /// The fewest assumed holds of an order that keeps each rule of the key model. The
     /// orders that assume more count for nothing.
     fewest: Option<usize>,
-    /// Of the orders that break no rule but by a loss: whether each has a hollow capture,
-    /// and the members in every one of them and in some.
-    members: Option<(bool, Vec<usize>, Vec<usize>)>,
+    /// Of the orders that break no rule but by a loss, those with the least [`State::hollow`]:
+    /// that number, and the members in every one of them and in some.
+    members: Option<(u8, Vec<usize>, Vec<usize>)>,
     /// The landings of the orders that break no rule.
     borne: Vec<(Label, Option<usize>)>,
     /// The lost entries of the orders that lose entries and break no other rule.
@@ -1138,13 +1148,13 @@ struct Tally {
 impl Tally {
     /// Counts the members of `order`, which breaks no rule but by a loss. A capture shows
     /// that its label landed, so an order in which one stands ahead of every landing counts
-    /// only where each order has such a capture.
+    /// only where no order has fewer grounds against it ([`State::hollow`]).
     fn keep(&mut self, order: &State) {
-        if self.members.as_ref().is_none_or(|of| of.0 && !order.hollow) {
+        if self.members.as_ref().is_none_or(|of| order.hollow < of.0) {
             let members = order.members.clone();
             self.members = Some((order.hollow, members.clone(), members));
         }
-        let counts = |of: &&mut (bool, _, _)| of.0 == order.hollow;
+        let counts = |of: &&mut (u8, _, _)| of.0 == order.hollow;
         if let Some((_, always, ever)) = self.members.as_mut().filter(counts) {
             always.retain(|member| order.members.contains(member));
             ever.extend(&order.members);
@@ -1230,7 +1240,9 @@ pub(super) fn memberships(
     let mut tally = Tally::default();
     let mut placed = vec![None; judge.units.len()];
     judge.place(&mut placed, &State::default(), &mut tally);
-    let (_, always, ever) = tally.members.filter(|(hollow, ..)| !(binds && *hollow))?;
+    let (_, always, ever) = tally
+        .members
+        .filter(|(hollow, ..)| !(binds && *hollow == 2))?;
     let held = judge.held.iter().enumerate();
     let members = held.map(|(number, held)| Membership {
         by: held.by,

@@ -17,7 +17,8 @@ use super::checker::{check, check_keeping, in_order};
 use super::golden::{A, B, J, K};
 use super::history::History;
 use super::ids::{KeyId, Label, OpId, Tenure};
-use super::preservation::{NEVER_SERVED, preserved};
+use super::obligation::Obligation;
+use super::preservation::{NEVER_SERVED, Preserved, preserved};
 use super::retention::sparing;
 use super::retention_alphabet::{each, each_edit};
 use super::retention_definition::{
@@ -266,7 +267,7 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 6_928,
+        histories: 6_968,
         wrong_passes: 0,
         wrong_failures: 0,
         other_rule: 0,
@@ -620,6 +621,12 @@ const NAMED: &[Named] = &[
     // that one, and then it says nothing of the other.
     ("A1 0<A uA 0<A+ T<0 qA+ rA T<0", PASS, 0),
     ("A1 0<A 0<A+ T<0 qA+ rA uA T<0", PASS, 0),
+    // A capture that a cover took out is owed no longer, so it says nothing of the unit that
+    // the restore read. The first capture stands ahead of its label's landing, and no cover
+    // takes that one out. Without the cover both are owed, and the restore read one of them
+    // whole behind the damage.
+    ("0<A A1 0<A+ qA qA+ T<0 rA x1 T<0", PASS, 0),
+    ("0<A A1 0<A+ qA qA+ T<0 rA T<0", LOST, 1),
     // The restore undid the eviction, so the later activation is held to both captures.
     ("A1 0<A eA 0<A+ qA+ T<0 rA qA T<0", PASS, 0),
     ("A1 0<A eA 0<A+ qA+ T<0 rA T<0", LOST, 2),
@@ -895,35 +902,45 @@ fn tells(rows: &[Row], bound: Option<Label>) -> bool {
     });
     let judged = preserved(&stored(rows));
     if let Some(&(_, at)) = unserved {
-        let due = (NEVER_SERVED, captured(at).op);
-        return matches!(judged, Err(Verdict::Violation(said)) if (said.rule.text(), said.op) == due);
+        let due = (Obligation::Restart, NEVER_SERVED, captured(at).op);
+        let told = |said: &Violation| (said.obligation, said.rule.text(), said.op) == due;
+        return matches!(&judged, Err(Verdict::Violation(said)) if told(said));
     }
     if let Some(&(_, at)) = doubts.iter().min() {
         let op = captured(at).op;
         return judged == Err(Verdict::Inconclusive(Inconclusive::UnknownExclusion { op }));
     }
-    let Ok(accounts) = judged else {
-        return false;
-    };
     let given_up = given_up(rows);
     let starts = rows.iter().filter(|row| row.kind == ActionKind::Restart);
-    let starts: Vec<_> = (1..).zip(starts).filter(|of| of.1.cut.is_some()).collect();
-    accounts.len() == starts.len()
-        && accounts.iter().zip(starts).all(|(account, (by, start))| {
-            let mut entries: Vec<(KeyId, Label)> = Vec::new();
-            for entry in members.iter().filter(|of| of.0 == by).map(|of| named(of.1)) {
-                let entry = entry.expect("an entry");
-                if !entries.contains(&entry) {
-                    entries.push(entry);
-                }
+    let mut last = Tenure::INITIAL;
+    let mut due = Vec::new();
+    for (by, start) in (1..).zip(starts) {
+        let next = Tenure {
+            g: last.g + 1,
+            a: 0,
+        };
+        last = start.tenure.unwrap_or(next);
+        if start.cut.is_none() {
+            continue;
+        }
+        let mut excused: Vec<(KeyId, Label)> = Vec::new();
+        for entry in members.iter().filter(|of| of.0 == by).map(|of| named(of.1)) {
+            let entry = entry.expect("an entry");
+            if !excused.contains(&entry) {
+                excused.push(entry);
             }
-            let dropped = given_up.iter().find(|of| of.0 == by);
-            start.tenure.is_none_or(|tenure| tenure == account.tenure)
-                && account.members as usize == entries.len()
-                && account.excused == entries
-                && account.served == 0
-                && account.dropped as usize == dropped.map_or(0, |of| of.1)
-        })
+        }
+        let dropped = given_up.iter().find(|of| of.0 == by);
+        due.push(Preserved {
+            tenure: last,
+            members: excused.len() as u32,
+            served: 0,
+            served_bytes: 0,
+            excused,
+            dropped: dropped.map_or(0, |of| of.1 as u32),
+        });
+    }
+    judged == Ok(due)
 }
 
 fn sorted(claims: &[Member]) -> Vec<Membership> {
@@ -962,7 +979,7 @@ fn the_account_against_the_definition_over_every_history_of_four_operations() {
 fn the_account_against_the_definition_one_edit_away_from_each_named_history() {
     let mut accounts = Accounts::default();
     let mut met = HashSet::new();
-    for &(history, ..) in NAMED {
+    for &(history, ..) in NAMED.iter().chain(&ACKNOWLEDGED_BEHIND_ITS_CAPTURE) {
         each_edit(&steps(history), &mut |edited| {
             if let Some(rows) = rows(edited)
                 && met.insert(format!("{rows:?}"))
@@ -972,11 +989,11 @@ fn the_account_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Accounts {
-        histories: 2_209,
+        histories: 2_238,
         parted: 0,
-        bound: 560,
+        bound: 561,
         bound_parted: 0,
-        told: 5_555,
+        told: 5_632,
         told_parted: 0,
     };
     assert_eq!(accounts, registered);
