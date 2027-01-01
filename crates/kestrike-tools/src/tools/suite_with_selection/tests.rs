@@ -242,9 +242,8 @@ fn the_entry_s_open_for_appending_takes_no_entry_of_a_directory_that_is_no_procf
     let checked = open_at(None, &named(&stream), libc::O_PATH).expect("the look opens");
     let found = checked.metadata().expect("the look gives its status");
     let fifo = numbers.join(checked.as_raw_fd().to_string());
-    // SAFETY: `mkfifo` reads a NUL-terminated path, which outlives the call, and a mode.
-    let made = unsafe { libc::mkfifo(named(&fifo).as_ptr(), 0o600) };
-    assert_eq!(made, 0, "{}", io::Error::last_os_error());
+    let mode = rustix::fs::Mode::from_raw_mode(0o600);
+    rustix::fs::mkfifoat(rustix::fs::CWD, &fifo, mode).expect("the FIFO is made");
     let reader = File::options()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
@@ -463,13 +462,10 @@ fn the_entry_refuses_its_own_file_to_a_caller_in_a_namespace_that_maps_no_user()
 fn an_entry_with_no_copy_of_its_standard_error_keeps_its_line_ahead_of_its_try_and_drops_it_behind()
 {
     const ROLE: &str = "KESTRIKE_SUITE_ENTRY_LINE";
-    if crate::restart::started_again(ROLE).is_none() {
-        crate::restart::rerun(
-            Command::new(std::env::current_exe().expect("the test executable")),
-            module_path!(),
-            "an_entry_with_no_copy_of_its_standard_error_keeps_its_line_ahead_of_its_try_and_drops_it_behind",
-            ROLE,
-        );
+    if elsewhere(
+        "an_entry_with_no_copy_of_its_standard_error_keeps_its_line_ahead_of_its_try_and_drops_it_behind",
+        ROLE,
+    ) {
         return;
     }
     let scratch = Scratch::new("suite-entry-line");
@@ -543,13 +539,10 @@ fn with_a_setting_refused(signal: i32, start: impl FnOnce() -> u8 + Send) -> u8 
 #[test]
 fn a_run_that_cannot_catch_sigxfsz_ends_1_and_writes_no_line() {
     const ROLE: &str = "KESTRIKE_SUITE_UNCAUGHT_RUN";
-    if crate::restart::started_again(ROLE).is_none() {
-        crate::restart::rerun(
-            Command::new(std::env::current_exe().expect("the test executable")),
-            module_path!(),
-            "a_run_that_cannot_catch_sigxfsz_ends_1_and_writes_no_line",
-            ROLE,
-        );
+    if elsewhere(
+        "a_run_that_cannot_catch_sigxfsz_ends_1_and_writes_no_line",
+        ROLE,
+    ) {
         return;
     }
     let scratch = Scratch::new("suite-uncaught-run");
@@ -577,13 +570,10 @@ fn a_run_that_cannot_catch_sigxfsz_ends_1_and_writes_no_line() {
 #[test]
 fn an_entry_that_cannot_catch_sigxfsz_returns_its_status_and_writes_no_line() {
     const ROLE: &str = "KESTRIKE_SUITE_UNCAUGHT_ENTRY";
-    if crate::restart::started_again(ROLE).is_none() {
-        crate::restart::rerun(
-            Command::new(std::env::current_exe().expect("the test executable")),
-            module_path!(),
-            "an_entry_that_cannot_catch_sigxfsz_returns_its_status_and_writes_no_line",
-            ROLE,
-        );
+    if elsewhere(
+        "an_entry_that_cannot_catch_sigxfsz_returns_its_status_and_writes_no_line",
+        ROLE,
+    ) {
         return;
     }
     let scratch = Scratch::new("suite-uncaught-entry");
@@ -599,13 +589,10 @@ fn an_entry_that_cannot_catch_sigxfsz_returns_its_status_and_writes_no_line() {
 #[test]
 fn an_entry_that_cannot_ignore_sigpipe_returns_its_status_and_writes_no_line() {
     const ROLE: &str = "KESTRIKE_SUITE_UNIGNORED_ENTRY";
-    if crate::restart::started_again(ROLE).is_none() {
-        crate::restart::rerun(
-            Command::new(std::env::current_exe().expect("the test executable")),
-            module_path!(),
-            "an_entry_that_cannot_ignore_sigpipe_returns_its_status_and_writes_no_line",
-            ROLE,
-        );
+    if elsewhere(
+        "an_entry_that_cannot_ignore_sigpipe_returns_its_status_and_writes_no_line",
+        ROLE,
+    ) {
         return;
     }
     let (mut reader, writer) = io::pipe().expect("a pipe is made");
@@ -886,6 +873,27 @@ fn a_line_that_passes_the_bound_once_decoded_is_a_fault_ahead_of_its_copy() {
     assert_eq!(within.found(), ["Killed"]);
 }
 
+/// The bound holds at its edge, and the length of a line as it reads once decoded is counted ahead of
+/// the decoded copy. A line of 4,096 bytes that are each no UTF-8 text reads as 12,288 bytes. A bound of
+/// that length takes the line, and a bound of one byte less is the fault, for which the reader asks the
+/// allocator for less than the line's own length. A reader that makes the copy and then reads its length
+/// returns the same fault and asks for the copy's bytes.
+#[test]
+fn a_decoded_length_is_held_to_the_bound_at_its_edge_with_no_copy_made() {
+    let line = vec![0xff; 4096];
+    let held = |bound| {
+        let mut spooled = Spooled::within(bound);
+        spooled.take(&line).unwrap();
+        crate::heap::asked(|| spooled.close())
+    };
+    held(12_288)
+        .0
+        .expect("a decoded length equal to the bound is taken");
+    let (closed, asked) = held(12_287);
+    assert!(fault(closed).contains("more than 12287 bytes once"));
+    assert!(asked < line.len(), "the reader asked for {asked} bytes");
+}
+
 /// A section whose line passes the bound once it is decoded ends the tool's copy of the section with
 /// the fault, whose words name the bound that the reader of the markers has. The section is a file of
 /// four bytes that are each no UTF-8 text, 12 bytes as replacement characters, under a bound of 8. The
@@ -894,13 +902,10 @@ fn a_line_that_passes_the_bound_once_decoded_is_a_fault_ahead_of_its_copy() {
 #[test]
 fn a_section_with_a_line_that_passes_the_bound_once_decoded_is_the_fault() {
     const ROLE: &str = "KESTRIKE_SUITE_SECTION";
-    if crate::restart::started_again(ROLE).is_none() {
-        crate::restart::rerun(
-            Command::new(std::env::current_exe().expect("the test executable")),
-            module_path!(),
-            "a_section_with_a_line_that_passes_the_bound_once_decoded_is_the_fault",
-            ROLE,
-        );
+    if elsewhere(
+        "a_section_with_a_line_that_passes_the_bound_once_decoded_is_the_fault",
+        ROLE,
+    ) {
         return;
     }
     let scratch = Scratch::new("suite-section");
@@ -1062,10 +1067,13 @@ fn ended_child() -> Result<libc::pid_t, Option<i32>> {
     }
 }
 
-/// Starts this one case again in a process of its own under `role`, and returns whether this process
-/// is the one that starts it. The start is bounded, and a case that fails there fails here.
+/// Starts the case `name` of this file again in a process of its own under `role`, and returns whether
+/// this process is the one that starts it. The started process is admitted only where its arguments
+/// run that one case on one thread, so a case that changes a setting of its whole process changes none
+/// of another case's. The start is bounded, and a case that fails there fails here.
 fn elsewhere(name: &str, role: &str) -> bool {
-    if crate::restart::started_again(role).is_some() {
+    let test = crate::restart::case_id(module_path!(), name);
+    if crate::restart::started_alone(role, &test).is_some() {
         return false;
     }
     crate::restart::rerun(
