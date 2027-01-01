@@ -373,10 +373,13 @@ impl Plan {
     ///
     /// # Errors
     ///
-    /// The text names the shape's member or the count that no layout holds, a class that no request of a front can name, a
+    /// The text names the shape's member or the count that no layout holds, a class of the shape that the client starts no
+    /// flight over, a
     /// load of no request, resident counts that are not the shape's, the host's refusal of the shape at the rates of `asked`,
     /// a load that passes the flights that the client has places for over the shape's classes, whose fills the owner would
-    /// refuse for want of one, or the payload that the residents fill past the low mark.
+    /// refuse for want of one, or the payload that the residents fill past the low mark. A class that the host's storage does
+    /// not admit and a load past the client's flights are found behind the host's side, whose storage the form makes for its
+    /// answers and drops. Both stand ahead of the tenure's own storage, of its store and of its driver.
     pub(super) fn over(
         shape: &Shape,
         residents: &[u64],
@@ -391,7 +394,9 @@ impl Plan {
             ));
         }
         let charges = charges(shape)?;
-        // A front starts no flight while its objects name such a class, whichever one the request is of.
+        // A front whose objects are the shape's classes starts no flight while they name such a class, whichever one the
+        // request is of. A front takes its objects from its caller, so this holds the plan's own list: it is no check of a
+        // front that is given another one, which the client cuts where such a front plays.
         if let Some(class) = shape.classes.iter().find(|class| unfit(class)) {
             return Err(format!("classes: no front plays a tape over {class:?}"));
         }

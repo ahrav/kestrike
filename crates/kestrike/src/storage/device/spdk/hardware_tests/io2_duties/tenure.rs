@@ -319,9 +319,10 @@ pub(super) fn timed(limits: ReservationLimits) -> Result<(Bounds, Periods), Cut>
     Ok((bounds, periods))
 }
 
-/// What the journal log of `storage` stands open under, as far as the log itself gives it back: the nanoseconds that it
-/// gathers records before it seals a block, and then the blocks that it lets be not durable. The answer is `None` ahead of
-/// the log's opening, and where another thread holds the log at this reading.
+/// What the journal log of `storage` stands open under, as far as the log itself gives it back: the nanoseconds of the
+/// setting by which it seals an open block, and then the blocks that it lets be not durable. The first is no reading of how
+/// long a block gathered records: a call that asks it seals one sooner, and the log's pace can hold one longer. The answer
+/// is `None` ahead of the log's opening, and where another thread holds the log at this reading.
 pub(super) fn journal(storage: &Storage<TestPlatform>) -> Option<(u64, u64)> {
     let read = storage.with_suffix(|log| Some((log.flush_ns(), log.backlog(|| None)?.limit)));
     read.ok().flatten()
