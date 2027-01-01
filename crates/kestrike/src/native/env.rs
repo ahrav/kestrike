@@ -503,7 +503,7 @@ pub(super) fn stacked<'a>(room: &'a mut [u8], text: std::fmt::Arguments<'_>) -> 
     std::str::from_utf8(&room[..written]).unwrap_or_default()
 }
 
-/// Puts `text` at the end of `log` where the allocator grants the growth, and tells whether it did; a refused growth leaves `log` as it stands. The native log is copied behind the native initialization's bus probe, with a device in reach of memory, where an allocation that fails would end the process with no stop of that device asked: so a refusal loses text of the log and nothing else.
+/// Puts `text` at the end of `log` where the allocator grants the growth, and tells whether it did; a refused growth leaves `log` as it stands. The native log is copied behind the native initialization's bus probe, with a device in reach of memory, where an allocation that fails would end the process with no stop of that device asked: so a refusal loses text of the log and ends no process.
 pub(super) fn grown(log: &mut String, text: &str) -> bool {
     let granted = log.try_reserve(text.len()).is_ok();
     if granted {
@@ -802,7 +802,7 @@ impl Drop for Hold {
     }
 }
 
-/// `held` appends the buffered lines to `log`, followed by a count line if the buffer refused any lines. A start calls it behind its native initialization's bus probe, so a growth the allocator refuses loses lines and nothing else ([`grown`]): the lines taken ahead of the refusal stay, whole, and the buffer is emptied all the same.
+/// `held` appends the buffered lines to `log`, followed by a count line if the buffer refused any lines; the count stands on a line of its own whatever `log` ends with behind the lines. A start calls it behind its native initialization's bus probe, so a growth the allocator refuses loses lines and ends no process ([`grown`]), and the buffer is emptied all the same. Where the growth of the taken bytes is refused, the bytes taken ahead of the refusal stay up to their last line feed. They reach `log` where they are text, which moves them with no copy, or where the allocator grants their text with U+FFFD for each invalid sequence, and where it grants their place behind what `log` holds; a refusal of either loses those lines as well.
 fn held(log: &mut String) {
     let (mut lines, mut part, mut refused) = (Vec::new(), [0u8; 4096], 0u64);
     let mut whole = true;
@@ -827,13 +827,13 @@ fn held(log: &mut String) {
         let ended = lines.iter().rposition(|byte| *byte == b'\n');
         lines.truncate(ended.map_or(0, |ended| ended + 1));
     }
-    let taken = !lines.is_empty();
     // Lines that are text become the string with no copy.
     let lines = String::from_utf8(lines);
     let lines = lines.unwrap_or_else(|invalid| lossy(invalid.as_bytes()).unwrap_or_default());
     joined(log, lines);
     if refused > 0 {
-        let ended = if taken && !log.ends_with('\n') {
+        // THE COUNT'S OWN LINE: read behind the join, so a log that ends inside a line ends it here whether or not a held line was kept.
+        let ended = if !log.is_empty() && !log.ends_with('\n') {
             "\n"
         } else {
             ""
@@ -1081,7 +1081,8 @@ impl Environment {
     /// init returned: such a caller writes that log itself, where its own
     /// rule for its lines puts it. The log reaches `kept` behind the init's
     /// bus probe, so memory the allocator refuses there costs lines of
-    /// that log, up to all of them, and nothing else ([`grown`]).
+    /// that log, up to all of them, and the init's result returns as it
+    /// came ([`grown`]).
     ///
     /// # Errors
     ///
