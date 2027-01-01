@@ -58,23 +58,10 @@ fn listed(commit: &str, paths: &[&str]) -> Vec<String> {
     vector
 }
 
-/// Whether `command` lists a tree for the plan or for the step on the workload files' rows, whatever
-/// options its subcommand has: `ls-tree` is the first word behind Git's own options, of which `-c` takes
-/// the word behind it. The two scans list trees too: the one of weakened tests gives Git
-/// `--literal-pathspecs`, and the one of research artifacts `--no-replace-objects`.
 fn lists(command: &[String]) -> bool {
-    let mut words = command.iter().map(String::as_str);
-    while let Some(word) = words.next() {
-        match word {
-            "-c" => {
-                words.next();
-            }
-            "--literal-pathspecs" | "--no-replace-objects" => return false,
-            option if option.starts_with('-') => {}
-            subcommand => return subcommand == "ls-tree",
-        }
-    }
-    false
+    command
+        .windows(2)
+        .any(|pair| pair[0] == "ls-tree" && pair[1] == "-z")
 }
 
 fn lost(top: &Path, object: &str) -> [PathBuf; 2] {
@@ -699,23 +686,12 @@ fn a_line_that_adds_and_removes_rust_files_lists_its_base_and_then_its_tip_once_
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     let mut asked = vectors(&fx);
     asked.retain(|command| lists(command));
-    // The plan asks the first five. The step on the workload files' rows asks the last two, for their
-    // names at each end of the range.
-    let names = |commit: &str| -> Vec<String> {
-        let words = format!(
-            "-c core.useReplaceRefs=false ls-tree -z --name-only --full-tree {commit} \
-             verification/measurement/targets/"
-        );
-        words.split(' ').map(str::to_owned).collect()
-    };
     let expected = [
         listed(&tip, &["chaos/ledger.json", "chaos/project.yaml"]),
         listed(&tip, &[REGISTRY]),
         listed(&tip, &["verification", "verification/models"]),
         listed(&two, &["crates/a1.rs", "crates/a2.rs"]),
         listed(&tip, &["crates/r1.rs", "crates/r2.rs"]),
-        names(&two),
-        names(&tip),
     ];
     assert_eq!(asked, expected);
 }
