@@ -14,10 +14,14 @@ that the record cites.
 
 How: the `quint` that the runner puts ahead on a replay's `PATH` copies the
 staged, changed model over the trace writer's copy and then starts the
-selected Quint. The lane's judge passes the case at exit 101, with one failed
+selected Quint. It copies in that case's run alone, which the variable
+`KESTRIKE_CHANGED_MODEL` of the run's environment names, and only as the writer
+calls it; the program stays in the case's directory, and a later call of it
+writes nothing. The lane's judge passes the case at exit 101, with one failed
 test, one panic, and the declared words as the whole line under that panic.
 The log also names the model that ran: that `quint` reports the digest of each
-copy it lays, and the judge holds the named trace's to the staged model.
+copy it lays, and the judge holds the named trace's to the staged model. A
+replay of the committed model is refused where its log holds such a report.
 
 Refused: a second top for the writer through `KESTRIKE_REPLAY_TOOLS`. The
 writer then records the changed text's digest, so a changed comment fails

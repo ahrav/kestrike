@@ -169,6 +169,7 @@ struct Made {
     view: View,
     result: Object,
     pin: Option<Object>,
+    producer: &'static str,
     shard: bool,
 }
 
@@ -221,6 +222,7 @@ fn made(kind: &str) -> Made {
         view,
         result,
         pin: Some(object(r#"{"outcome": "ok safety", "distinct": 7}"#)),
+        producer: ROOT,
         shard: false,
     }
 }
@@ -254,7 +256,7 @@ impl Made {
             Path::new(&self.case.fields().name),
             Path::new(QUINT),
             self.pin.as_ref(),
-            Path::new(ROOT),
+            Path::new(self.producer),
             self.shard,
         )
     }
@@ -461,6 +463,37 @@ fn another_outcome_command_or_exit_status_is_a_mismatch() {
         made.set(&[("expected", r#""violation""#)]);
     });
     assert_eq!(first, Err(other));
+}
+
+/// The runner puts `bin` of the case's directory ahead on the `PATH` of a replay and of a case with a temporal property,
+/// so it starts neither where the directory's path holds a colon, and no run left such evidence. The path is the one that
+/// the producer recorded. A case of another kind runs under such a path. The refusal stands behind the one of a command
+/// that differs, and ahead of the exit status.
+#[test]
+fn a_replay_or_a_temporal_case_of_a_producer_s_directory_that_holds_a_colon_is_a_mismatch() {
+    let colon = "/build/a:b/quint/case";
+    let under = |kind: &str, edits: &[(&str, &str)]| {
+        changed(kind, |made| {
+            let port = stated(kind).0.replace("null", "none");
+            let command = format!(r#"["run", "{colon}", "{port}"]"#);
+            made.producer = colon;
+            made.set(&[("command", &command)]);
+            made.set(edits);
+        })
+    };
+    for kind in ["replay", "committed", "loop"] {
+        let refusal = format!(
+            "mismatch: {kind}: \"{colon}\": holds a colon, so its bin cannot be one entry of the case's PATH"
+        );
+        assert_eq!(under(kind, &[]), Err(refusal.clone()));
+        assert_eq!(under(kind, &[("returncode", "")]), Err(refusal));
+        let other = [("command", r#"["run", "/producer", "none"]"#)];
+        let ran = under(kind, &other).unwrap_err();
+        assert!(ran.starts_with(&format!("mismatch: {kind} ran ")), "{ran}");
+    }
+    for kind in ["typecheck", "simulation", "passing", "violation"] {
+        assert_eq!(under(kind, &[]), edited(kind, &[]), "{kind}");
+    }
 }
 
 #[test]

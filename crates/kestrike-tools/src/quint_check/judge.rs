@@ -154,10 +154,9 @@ patterns! {
     LENGTHS = r"\ATrace length statistics: max=(\d+), min=(\d+), average=([\d.]+)\z";
     WITNESSED = r"\A(\w+) was witnessed in (\d+) trace\(s\) out of (\d+) explored(?: \(\d+\.\d+%\))?\z";
     WITNESS = r"\A[^\s]+ was witnessed in";
-    RESULT = r"\Atest result: ok\. 1 passed;(?: 0 failed(?:; \d+ ignored(?:; \d+ measured(?:; \d+ filtered out(?:; finished in [\d.]+s)?)?)?)?;?)?\z";
-    FAILED = r"\Atest result: FAILED\. 0 passed; 1 failed; \d+ ignored; \d+ measured; \d+ filtered out; finished in [\d.]+s\z";
+    RESULT = r"\Atest result: ok\. 1 passed;(?: 0 failed(?:; \d+ ignored(?:; \d+ measured(?:; \d+ filtered out(?:; finished in [0-9]+\.[0-9]+s)?)?)?)?;?)?\z";
+    FAILED = r"\Atest result: FAILED\. 0 passed; 1 failed; \d+ ignored; \d+ measured; \d+ filtered out; finished in [0-9]+\.[0-9]+s\z";
     PANICKED = r"\Athread '(.+)' (?:\(\d+\) )?panicked at [^\s]+:\d+:\d+:\z";
-    CHANGED = r"\Aquint-check: Quint reads the changed model ([^\s]+) in (.+)\z";
     STARTED = r"\Atest ([^\s]+) \.\.\. ";
     SLOW = r"\Atest ([^\s]+) has been running for over \d+ seconds\z";
     RAN = r"\Arunning \d+ tests?(?: \(shuffle seed: \d+\))?\z";
@@ -731,6 +730,7 @@ fn lasso(lines: &[Line<'_>], trace: &Trace<'_>) -> Result<Value, Refused> {
 /// When `judge` reaches a declared lasso check, it returns [`Refused::Mismatch`] if the case passes or names an invariant. Otherwise, `judge` propagates a `lasso` error or returns `facts` with the value from `lasso` under `"lasso"`.
 /// `judge` propagates [`Refused::Key`] when the trace lacks a numbered state in the lasso prefix or loop.
 /// For a replay that passes every check of its verdict, `judge` returns [`Refused::Value`] with the sentence of the refusal that [`Dispatch::command`] gives for the case, ahead of the two checks of the log's test name below, and returns no facts.
+/// For a replay that replaces nothing in its model, `judge` returns [`Refused::Mismatch`] where `log` holds the opening of the report that Quint read a changed model.
 /// For the control of a regeneration that passes every other check, `judge` returns [`Refused::Mismatch`] when the one panic of `log` is of a thread other than the test of the case's command.
 /// For a replay that passes every other check, `judge` returns [`Refused::Mismatch`] when a line of `log` starts with `test <name> ... ` or is libtest's notice `test <name> has been running for over <n> seconds`, and `<name>` differs from the test of the case's command.
 /// For such a replay, `judge` returns [`Refused::Mismatch`] if `log` contains a libtest count line (`running <n> test` or `running <n> tests`, optionally followed by ` (shuffle seed: <seed>)`) but neither of the two test-name formats above occurs.
@@ -835,7 +835,11 @@ pub(super) fn verdict(
         }
         return Ok(Object::new());
     }
-    if let Some(steps) = steps.map_err(value)? {
+    let steps = steps.map_err(value)?;
+    if f.command == Command::Replay && differing(case).is_none() && log.contains(CHANGED) {
+        refuse! { Mismatch, f.name, "the log says that Quint read a changed model, and the case changes none" }
+    }
+    if let Some(steps) = steps {
         // The steps of a replay that declares a violation are given for the control of a regeneration alone.
         if f.expected == Expected::Violation {
             return differed(case, log, code);
@@ -878,6 +882,14 @@ fn only<'l>(
     whole.captures(report).filter(|_| one)
 }
 
+/// `resulted` holds where `texts` has one result of libtest and that text matches `whole`. A text counts by the opening
+/// alone, at whatever place, so a second result counts behind a test's start and where `whole` does not match it.
+fn resulted<'l>(whole: &Regex, texts: impl Iterator<Item = &'l str>) -> bool {
+    let mut found = texts.filter(|text| text.contains("test result:"));
+    let one = found.next().is_some_and(|result| whole.is_match(result));
+    one && found.next().is_none()
+}
+
 /// libtest on one test thread prints `test <name> ... ` at a test's start, and the test's first line follows on that line.
 fn printed(line: &str) -> &str {
     let started = STARTED.find(line);
@@ -901,7 +913,9 @@ fn reported<'l>(
     passed: bool,
 ) -> Option<regex::Captures<'l>> {
     let texts = || lines(log).map(|line| line.text);
-    only("test result:", &RESULT, texts())?;
+    if !resulted(&RESULT, texts()) {
+        return None;
+    }
     only(opener, report, texts().map(printed)).filter(|_| passed)
 }
 
@@ -928,6 +942,13 @@ const TEST_FAILED: u64 = 101;
 /// The member of a control's facts that holds the digest of the model that Quint read, by its log.
 const MODEL_READ: &str = "model_sha256";
 
+/// The opening of the line by which the runner's `quint` reports the changed model that it gives Quint. The model's
+/// digest, ` in ` and the name of the trace follow.
+pub(super) const CHANGED: &str = "quint-check: Quint reads the changed model ";
+
+/// What each panic's header holds, whatever its thread and its place.
+const PANIC: &str = " panicked at ";
+
 /// The verdict of a regeneration's control. Its log holds, line by line and in this order:
 ///
 /// - the report of the runner's `quint` that Quint reads the changed model for the trace that the case names;
@@ -935,31 +956,35 @@ const MODEL_READ: &str = "model_sha256";
 ///   next line, byte for byte;
 /// - libtest's one result in its whole form, one failed test and none passed.
 ///
-/// Each such report of the log, for whatever trace, gives the same digest, and the facts give it on. A writer that
-/// fails, as over a model that does not parse or whose invariant a trace breaks, a replay that disagrees at a state and
-/// another trace that differs each panic in other words. An ordinary replay that fails in the declared words reports no
-/// changed model.
-fn differed(case: &Case, log: &str, code: &Integer) -> Facts {
+/// A line counts as a panic or as a result by its opening, ahead of a look at its form. Each such report of the log, for
+/// whatever trace, gives the same digest, and the facts give it on. A writer that fails, as over a model that does not
+/// parse or whose invariant a trace breaks, a replay that disagrees at a state and another trace that differs each panic
+/// in other words. An ordinary replay that fails in the declared words reports no changed model.
+fn differed<'l>(case: &Case, log: &'l str, code: &Integer) -> Facts {
     let f = case.fields();
     let said = f.invariant.as_deref().unwrap_or_default();
-    let calm = |line: &&str| panicked(line).is_none();
-    let mut behind = log.lines().skip_while(calm).skip(1);
-    let alone = behind.next() == Some(said) && behind.clone().all(|line| calm(&line));
-    let failed = only("test result:", &FAILED, log.lines()).is_some()
-        && only("test result:", &FAILED, behind).is_some();
+    let calm = |line: &&str| !line.contains(PANIC);
+    let mut behind = log.lines().skip_while(calm);
+    let alone = behind.next().and_then(panicked).is_some()
+        && behind.next() == Some(said)
+        && behind.clone().all(|line| calm(&line));
+    let failed = resulted(&FAILED, log.lines()) && resulted(&FAILED, behind);
     if *code != Integer::from(TEST_FAILED) || !failed || !alone {
         refuse! { Mismatch, f.name, "expected the one failure '{said}' (exit {code})" }
     }
-    let report = |line| Some(CHANGED.captures(printed(line))?.extract().1);
-    let named = |[_, trace]: &[&str; 2]| differing(case) == Some(trace);
+    let report = |line: &'l str| {
+        let (_, said) = line.split_once(CHANGED)?;
+        Some(said.split_once(" in ").unwrap_or((said, "")))
+    };
+    let named = |(_, trace): &(&str, &str)| differing(case) == Some(trace);
     let mut ahead = log.lines().take_while(calm).filter_map(report);
-    let Some([ran, _]) = ahead.find(named) else {
+    let Some((ran, _)) = ahead.find(named) else {
         refuse! { Mismatch, f.name, "the log does not say ahead of '{said}' that Quint read the changed model for that trace" }
     };
-    if let Some([other, _]) = log
+    if let Some((other, _)) = log
         .lines()
         .filter_map(report)
-        .find(|[digest, _]| *digest != ran)
+        .find(|(digest, _)| *digest != ran)
     {
         let [ran, other] = [ran, other].map(quoted);
         refuse! { Mismatch, f.name, "the log says that Quint read the changed models {ran} and {other}" }
@@ -985,6 +1010,22 @@ pub fn ran_staged(case: &Case, facts: &Object, inputs: &Object) -> Result<(), St
         "{}: the log says that Quint read another model than the one staged for the case",
         f.name
     ))
+}
+
+/// `on_path` refuses the `directory` of a case whose run searches `bin` below it ahead of every other entry of its
+/// `PATH`, where the path of `directory` holds a colon: a search path splits at each colon and quotes none. The runner
+/// calls it ahead of the making of `bin`, and the judge of a stored run with the directory that the run's command names.
+///
+/// # Errors
+///
+/// The path in its `Debug` form, and the reason behind it.
+pub fn on_path(directory: &Path) -> Result<(), String> {
+    if directory.as_os_str().as_encoded_bytes().contains(&b':') {
+        return Err(format!(
+            "{directory:?}: holds a colon, so its bin cannot be one entry of the case's PATH"
+        ));
+    }
+    Ok(())
 }
 
 fn connected(name: &str, log: &str, passed: bool, session: &SessionModel) -> Facts {

@@ -102,7 +102,7 @@ pub(crate) use detect_route::{
 #[cfg(target_os = "linux")]
 pub(crate) use dispatch::read_model;
 pub use dispatch::{DISPATCH, Dispatch, Family, InputTexts, LoadedCases};
-pub use judge::{REPLAY_TRACES, Refused, SessionModel, judge, model_actions, ran_staged};
+pub use judge::{REPLAY_TRACES, Refused, SessionModel, judge, model_actions, on_path, ran_staged};
 pub(crate) use loss::{REPLAY_STYLE as LOSS_REPLAY_STYLE, replay_jobs as loss_replay_jobs};
 pub use projection::{Mutant, Mutants, Projection, projection_cases};
 pub use run_table::RUN_TABLE;

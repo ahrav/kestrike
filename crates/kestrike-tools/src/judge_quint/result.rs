@@ -18,7 +18,7 @@ use super::readers::{finite, read_below};
 use crate::genmc::refusal::{self, Code, Error, Refusal, listed, lookup, tool_failure, unordered};
 use crate::json::{Integer, Object, Value};
 use crate::python::{ascii_digits, equal, hexdigest, int, less, repr, sorted, str_of, truthy};
-use crate::quint_check::{Case, Command, Expected, ran_staged};
+use crate::quint_check::{Case, Command, Expected, on_path, ran_staged};
 use crate::text::{Text, newlines};
 
 /// `RunnerView` is the caller's interface to the Quint runner for one case. [`common_checks`] calls
@@ -139,7 +139,8 @@ fn mismatch(reason: String) -> Error {
 /// It returns the first of these, in order: a mismatch for a TLC case's port other than an integer
 /// from 1 through 65,535, or for a non-null port of another case, where a missing port counts as
 /// null; a mismatch where `expected` differs from the case's `ok` or `violation`, then where
-/// `command` differs from the view's `argv[1..]`; a mismatch for an exit status that is no integer,
+/// `command` differs from the view's `argv[1..]`; for a replay and for a case with a temporal property, whose runner puts
+/// `bin` of `producer` ahead on the `PATH`, the mismatch of [`on_path`]; a mismatch for an exit status that is no integer,
 /// or zero for a violation or nonzero for a pass; the tool failure `<name>: <text>` for the view's
 /// [`Error::Value`] at `inputs`, and a tool failure for `inputs` other than the SHA-256 of each text
 /// by its name; for a shard, a tool failure for a link at the case's directory, an input or
@@ -206,6 +207,9 @@ pub fn common_checks(
     let ran_argv = Value::Array(argv.into_iter().skip(1).map(Value::String).collect());
     if !equal(member("command"), &ran_argv) {
         return Err(ran());
+    }
+    if fields.command == Command::Replay || fields.temporal.is_some() {
+        on_path(producer).map_err(|reason| mismatch(format!("{name}: {reason}")))?;
     }
     let Value::Integer(returncode) = member("returncode") else {
         return Err(mismatch(format!(

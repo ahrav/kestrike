@@ -290,8 +290,9 @@ impl Dispatch {
 const DIFFERS: &str = ": the committed trace differs from the model's";
 
 /// The trace that `case` names where it is the control of a regeneration: a replay that declares one replacement in its
-/// model's text and, as the violated property, the words by which its test reports the first trace that differs from its
-/// committed file. `None` for every other case, one that carries or declares anything beside those among them. Its family
+/// model's text, of a text by another, and, as the violated property, the words by which its test reports the first trace
+/// that differs from its committed file. `None` for every other case, one that carries or declares anything beside those
+/// among them, and for a case of the name [`DETECT_WITNESS_REPLAY`], whose traces another family declares. Its family
 /// is `capture`, whose replay stages the model with the replacement made: the replay of another family may stage its
 /// model as it stands or under another name, as that of `join` does, and the runner then has no changed model to give.
 pub(super) fn differing(case: &Case) -> Option<&str> {
@@ -305,7 +306,8 @@ pub(super) fn differing(case: &Case) -> Option<&str> {
         ..CaseFields::new(f.name.as_str())
     };
     let named = f.invariant.as_deref()?.strip_suffix(DIFFERS)?;
-    (*f == plain && f.mutations.len() == 1).then_some(named)
+    let replaced = matches!(&f.mutations[..], [(old, new)] if old != new);
+    (*f == plain && replaced && f.name != DETECT_WITNESS_REPLAY).then_some(named)
 }
 
 /// Refuses a replay of committed traces that carries a setting, a mutation, a recipe or extra text, that declares a

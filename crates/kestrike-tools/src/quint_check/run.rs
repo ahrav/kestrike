@@ -10,7 +10,8 @@ use std::path::Path;
 use std::process::Child;
 use std::time::{Duration, Instant};
 
-use super::{Case, Command, End, Expected, LoadedCases, Refused};
+use super::judge::CHANGED;
+use super::{Case, Command, Declaration, End, Expected, LoadedCases, Refused, Trace};
 use crate::environ::{self, Environ};
 use crate::fixtures::close;
 use crate::json::{Integer, Object, Value};
@@ -289,23 +290,32 @@ pub(super) fn write_new(path: &Path, bytes: &[u8], executable: bool) -> Result<(
 /// The variable that gives the session replay's test its instance. The test in the `kestrike` crate reads the same name.
 const REPLAY_SPEC: &str = "KESTRIKE_Q1_REPLAY_SPEC";
 
+/// The variable that holds the path of the changed model in the run of a regeneration's control, and in no other run. The
+/// case's `quint` alone reads it.
+const CHANGED_MODEL: &str = "KESTRIKE_CHANGED_MODEL";
+
 /// A replay case's test starts Quint by the bare name `quint`, so `bin` under `directory` holds
-/// the shim of the selected binary and stands first on the case's `PATH`. A search path splits at
-/// each colon and quotes none: under a `directory` whose path holds one, `bin` would be no entry
-/// of `PATH`, and the search would miss the shim: it could start a `quint` of a piece of the split
-/// entry or of the inherited path, or find none. Such a `directory` is refused ahead of the
+/// the shim of the selected binary and stands first on the case's `PATH`. Under a `directory` that [`super::on_path`]
+/// refuses, `bin` would be no entry of `PATH`, and the search would miss the shim: it could start a `quint` of a piece
+/// of the split entry or of the inherited path, or find none. Such a `directory` is refused ahead of the
 /// making of `bin`.
 ///
 /// A control of a regeneration gives its changed model through the same shim. The trace writer copies the checkout's
-/// model beside each trace's instance and starts Quint there, and `changed` names that file: the shim puts the copy
-/// staged in `directory` over the writer's and then starts the selected binary. A trace so made names the digest of the
-/// checkout's model, which the writer read, while Quint ran the changed one, and that holds for the traces of this
-/// case's scratch directory alone. They differ from the committed traces in their states and not in their record. A
-/// copy that fails ends the shim at its status, and the writer with it. Behind the copy the shim reports what Quint will
-/// read, in the one line that the verdict of the control asks for: the SHA-256 of the file as it lies in the writer's
-/// directory, and that directory's name, which is the trace's. Without it the log of an ordinary replay that fails in the
-/// same words would read as the control's. The line goes to standard error: the writer leaves it to its child under every
-/// style, and so the test and Cargo do to the case's log, while two styles discard Quint's standard output.
+/// model beside each trace's instance and starts Quint there, and `changed` names that file and declares the traces: the
+/// shim puts the copy staged in `directory` over the writer's and then starts the selected binary. It does so only as the
+/// writer of this run calls it: with [`CHANGED_MODEL`] naming the copy in this very `directory`, the words
+/// `run case.qnt` ahead and a declared trace's name as its working directory's. At every other call, one that asks for the
+/// version or one of a later run that selects this shim as its Quint among them, it starts the selected binary and
+/// writes nothing.
+///
+/// A trace so made names the digest of the checkout's model, which the writer read, while Quint ran the changed one, and
+/// that holds for the traces of this case's scratch directory alone. They differ from the committed traces in their
+/// states and not in their record. A copy that fails ends the shim at its status, and the writer with it. Behind the
+/// copy the shim reports what Quint will read, in the one line that the verdict of the control asks for: the SHA-256 of
+/// the file as it lies in the writer's directory, and that directory's name, which is the trace's. Without it the log of
+/// an ordinary replay that fails in the same words would read as the control's. The line goes to standard error: the
+/// writer leaves it to its child under every style, and so the test and Cargo do to the case's log, while two styles
+/// discard Quint's standard output.
 ///
 /// The session replay's test takes its instance from [`REPLAY_SPEC`], set here to the `replay.qnt` staged in
 /// `directory` over any inherited value, so both of its batches read that file and the `session.qnt` staged beside it,
@@ -315,24 +325,37 @@ const REPLAY_SPEC: &str = "KESTRIKE_Q1_REPLAY_SPEC";
 fn replay_environment(
     quint: &OsStr,
     session: bool,
-    changed: Option<&str>,
+    changed: Option<(&str, &Declaration)>,
     directory: &Path,
     environ: &Environ,
 ) -> Result<Environ, String> {
     let mut script = shim(quint, session);
-    if let Some(model) = changed {
+    if let Some((model, declared)) = changed {
         let staged = shell::join([&Text::from_os(directory.join(model).as_os_str())]);
+        let names: Vec<&str> = declared.traces().iter().map(Trace::name).collect();
         let copy = text!(
-            "#!/bin/sh\ncp ",
+            "#!/bin/sh\nif [ \"$",
+            CHANGED_MODEL,
+            "\" = ",
+            &staged,
+            " ] && [ \"$1 $2\" = 'run case.qnt' ]; then\n  case ${PWD##*/} in ",
+            &*names.join("|"),
+            ")\n    cp ",
             &staged,
             " . && ran=$(sha256sum < ",
             model,
-            ") || exit\necho \"quint-check: Quint reads the changed model ${ran%% *} in ${PWD##*/}\" >&2\n"
+            ") || exit\n    echo \"",
+            CHANGED,
+            "${ran%% *} in ${PWD##*/}\" >&2 ;;\n  esac\nfi\n"
         );
         let copy = copy.to_os().expect("shell quoting preserves OS text");
         script = [copy, script].into_iter().collect();
     }
     let mut environ = first_on_path(directory, "quint", &script, environ)?;
+    environ::remove(&mut environ, CHANGED_MODEL);
+    if let Some((model, _)) = changed {
+        environ::set(&mut environ, CHANGED_MODEL, directory.join(model).into());
+    }
     environ::set(&mut environ, "CARGO_TERM_QUIET", "false".into());
     environ::remove(&mut environ, "TMPDIR");
     if session {
@@ -367,12 +390,7 @@ fn first_on_path(
     script: &OsStr,
     environ: &Environ,
 ) -> Result<Environ, String> {
-    if directory.as_os_str().as_encoded_bytes().contains(&b':') {
-        return Err(at(
-            directory,
-            "holds a colon, so its bin cannot be one entry of the case's PATH",
-        ));
-    }
+    super::on_path(directory)?;
     let bin = directory.join("bin");
     mkdir(&bin)?;
     write_new(&bin.join(name), script.as_encoded_bytes(), true)?;
@@ -541,7 +559,11 @@ impl<'a> Runner<'a> {
             .command(case, quint, &directory, port)
             .map_err(|e| e.0)?;
         let model = format!("{}.qnt", f.family);
-        let changed = super::traces::differing(case).map(|_| model.as_str());
+        let declared = match super::traces::differing(case) {
+            Some(_) => dispatch.replay_traces(case).map_err(|e| e.0)?,
+            None => None,
+        };
+        let changed = declared.as_ref().map(|declared| (model.as_str(), declared));
         let session = f.family == "session";
         let replay = (f.command == Command::Replay)
             .then(|| replay_environment(quint, session, changed, &directory, self.environ))
@@ -655,11 +677,16 @@ impl<'a> Runner<'a> {
         })?;
         let string = |text: &str| Value::String(Text::from(text));
         let mut digests = Object::new();
-        for (name, _) in &inputs {
+        for (name, text) in &inputs {
             let read = match model.take_if(|_| name == super::session::MODEL) {
                 Some(read) => read,
                 None => staged(name)?,
             };
+            // A record gives each file's digest as it stands behind the run. The control's log is held to the text staged.
+            if changed.is_some() && read.bytes() != text.as_bytes() {
+                let path = directory.join(name);
+                return Err(at(&path, "is not the text that the runner staged").into());
+            }
             digests.insert(name.as_str(), string(read.digest()));
         }
         super::ran_staged(case, &facts, &digests)?;

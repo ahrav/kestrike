@@ -4387,7 +4387,10 @@ list empties it, where the model keeps its two entries. The runner stages that
 copy in the case's directory. Each replay finds a `quint` of the runner's
 ahead on its `PATH`, and for the control that program puts the staged copy over
 the one that `capture_fixtures` made beside a trace, then starts the selected
-Quint. The changed line keeps `safety`, which the writer has Quint check, so
+Quint. It lays the copy only in the control's own run, at the call
+`run case.qnt` in the directory of a declared trace. Every other call, one of a
+later run among them, starts the selected Quint and writes nothing. The changed
+line keeps `safety`, which the writer has Quint check, so
 all four traces are made. Three equal their fixtures, and `overflow`
 differs in `side` of its last state, which the replay does not compare. The
 case passes where its test fails with the one panic
@@ -4396,7 +4399,9 @@ failure: a writer that fails, an earlier trace that differs and a replay that
 disagrees are each refused. Its log names the model that ran: the runner's
 `quint` prints the SHA-256 of each copy it lays beside a trace, and the case
 passes only where the one for `overflow` is the staged copy's and no line names
-another. The writer records the digest of the text it read,
+another. The runner also holds the staged copy, behind the test, to the text
+that it staged ahead of it. Every other replay is refused where its log holds
+such a line. The writer records the digest of the text it read,
 so under the control a trace in the test's scratch directory names the
 checkout's model and not the copy that Quint ran. The control shows that the
 test compares `overflow` with its file. That the same loop compares the other

@@ -86,8 +86,9 @@ fn the_control_changes_one_line_of_the_staged_model_and_declares_the_first_trace
     );
 }
 
-/// A replay that declares a violation is a control in one form alone. Each departure from that form, and a control that
-/// names a trace the family does not commit, gets no input text, no count of steps and no command.
+/// A replay that declares a violation is a control in one form alone. Each departure from that form, a replacement that
+/// changes nothing among them, a control that names a trace the family does not commit, and one of the name under which
+/// another family declares the traces, gets no input text, no count of steps and no command.
 #[test]
 fn a_control_of_another_form_or_of_an_undeclared_trace_is_refused() {
     let clean = changed().fields().clone();
@@ -102,8 +103,9 @@ fn a_control_of_another_form_or_of_an_undeclared_trace_is_refused() {
         refusal.to_string()
     };
     let altered = "capture-replay-mutant-side-list-emptied: a replay of committed traces applies no mutation, recipe or extra text";
-    let changes: [fn(&mut CaseFields); 7] = [
+    let changes: [fn(&mut CaseFields); 8] = [
         |f| f.mutations.push(("CAP = 2".into(), "CAP = 3".into())),
+        |f| f.mutations[0].1 = f.mutations[0].0.clone(),
         |f| f.recipe = vec!["start".into()],
         |f| f.extra = "  val more = true\n".into(),
         |f| f.trace = Some(Integer::from(11u64)),
@@ -122,6 +124,15 @@ fn a_control_of_another_form_or_of_an_undeclared_trace_is_refused() {
     assert_eq!(
         refused(named),
         "capture-replay-mutant-side-list-emptied: a regeneration's control names the trace cxT1, which its replay does not declare"
+    );
+    let reserved = |f: &mut CaseFields| {
+        f.name = "detect-witness-replay".into();
+        f.invariant =
+            Some("ExhaustedThenSilent: the committed trace differs from the model's".into());
+    };
+    assert_eq!(
+        refused(reserved),
+        "detect-witness-replay: a replay of committed traces applies no mutation, recipe or extra text"
     );
 }
 
@@ -189,10 +200,11 @@ fn failed(place: &str, said: &str) -> String {
 /// The control passes on the failure it declares and on no other end of its command: another trace that differs, a
 /// replay that disagrees at a state, a writer that failed, as over a model whose invariant a trace breaks, a run that
 /// passes, a build that fails, a second panic or one of another thread, a result ahead of the panic, and the declared
-/// words where no panic says them or with more on their line. An ordinary replay can fail in the very words, over a
-/// fixture that went stale: its log names no changed model and is refused, as is a log that names the model for other
-/// traces alone or names two models. A verdict that reads the exit status alone, looks for the words anywhere in the log
-/// or asks for no model passes one of them.
+/// words where no panic says them or with more on their line. A second panic counts where its place holds a space, and a
+/// second result where a test's start stands ahead of it on its line, and the time of the one result is digits, one
+/// point and digits. An ordinary replay can fail in the very words, over a fixture that went stale: its log names no
+/// changed model and is refused, as is a log that names the model for other traces alone or names two models. A verdict
+/// that reads the exit status alone, looks for the words anywhere in the log or asks for no model passes one of them.
 #[test]
 fn the_control_passes_on_its_declared_failure_alone() {
     use crate::json::{Object, Value};
@@ -247,6 +259,9 @@ fn the_control_passes_on_its_declared_failure_alone() {
         &format!("{DECLARED}\nthread 'other' (7) panicked at a.rs:1:1:\nlater"),
     );
     let printed = failed(replayed, "overflow: state 10: cursor") + DECLARED + "\n";
+    let spaced = "thread 'other' (7) panicked at my crate/src/lib.rs:1:1:\nlater\n";
+    let behind_a_start = format!("test {REPLAY_TEST} ... {RESULT}");
+    let timed = |time: &str| (declared.replace("3.39s", time), 101);
     let others = [
         (
             failed(
@@ -280,6 +295,15 @@ fn the_control_passes_on_its_declared_failure_alone() {
         (format!("{RESULT}{}", declared.replace(RESULT, "")), 101),
         (declared.replace("0 passed;", "1 passed;"), 101),
         (declared.replace("1 failed;", "1 failed; and more;"), 101),
+        (format!("{declared}{spaced}"), 101),
+        (format!("{spaced}{declared}"), 101),
+        (format!("{declared}{behind_a_start}"), 101),
+        (format!("{behind_a_start}{declared}"), 101),
+        timed("..s"),
+        timed("3.3.9s"),
+        timed("339s"),
+        timed("3.s"),
+        timed("\u{663}.39s"),
     ];
     for (at, (log, code)) in others.iter().enumerate() {
         let refusal = format!(
@@ -304,12 +328,17 @@ fn the_control_passes_on_its_declared_failure_alone() {
         "the log holds the panic of the thread 'a::test', and the case's test is {REPLAY_TEST}"
     );
     let earlier = [0, 1].map(|at| report(DIGESTS[at], "reuse"));
+    let cut = two.replace(DIGESTS[1], "ab");
     for (log, reason) in [
         (declared.replace("quint-check: ", ""), &unnamed),
         (declared.replace(&own, ""), &unnamed),
         (declared.replace(&own, "") + &own, &unnamed),
         (declared.replace(&earlier[0], &earlier[1]), &two),
         (declared.clone() + &report(DIGESTS[1], "overflow"), &two),
+        (
+            declared.clone() + "quint-check: Quint reads the changed model ab\n",
+            &cut,
+        ),
         (
             declared.replace(&format!("thread '{REPLAY_TEST}'"), "thread 'a::test'"),
             &foreign,
@@ -323,6 +352,46 @@ fn the_control_passes_on_its_declared_failure_alone() {
         "test storage::other ...",
     );
     assert!(matches!(judged(&other, 101), Err(Refused::Mismatch(_))));
+}
+
+/// The run of the changed model over a test that has lost its comparison: four traces, agreement and exit status 0,
+/// behind the report of the changed model. The ordinary replay refuses that log, as its control does, and passes on the
+/// same log with no report. Its one result is the log's one, whatever stands ahead of a second on its line.
+#[test]
+fn the_ordinary_replay_refuses_a_log_that_names_a_changed_model() {
+    use crate::json::Value;
+    use crate::quint_check::{Refused, SessionModel, judge};
+
+    let judged = |case: &Case, log: &str| {
+        let status = Value::Integer(Integer::from(0u64));
+        let judged = judge(&DISPATCH, case, log, &status, &SessionModel::no_session());
+        judged.map(|facts| crate::json::line(&Value::Object(facts)))
+    };
+    let ended = format!(
+        "core replay: traces=4 actions=43 agreement=all\ntest {REPLAY_TEST} ... ok\n\n\
+         test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 8474 filtered out; finished in 3.53s\n"
+    );
+    let facts = r#"{"traces": 4, "actions": 43}"#;
+    assert_eq!(judged(&replay(), &ended).as_deref(), Ok(facts));
+    let refused = |case: &Case, log: &str, reason: &str| {
+        let refusal = format!("{}: {reason}", case.fields().name);
+        assert_eq!(judged(case, log), Err(Refused::Mismatch(refusal)), "{log}");
+    };
+    let another = "the log says that Quint read a changed model, and the case changes none";
+    let reports = REPLAY_TRACES.map(|(trace, _)| report(DIGESTS[0], trace));
+    refused(&replay(), &(reports.concat() + &ended), another);
+    refused(&replay(), &(ended.clone() + &reports[0]), another);
+    refused(&replay(), &format!("[ok] {}{ended}", reports[2]), another);
+    refused(
+        &changed(),
+        &(reports.concat() + &ended),
+        &format!("expected the one failure '{DECLARED}' (exit 0)"),
+    );
+    let unshown = "core replay failed or reported no agreement";
+    for second in [format!("test {REPLAY_TEST} ... {RESULT}"), RESULT.into()] {
+        refused(&replay(), &(second + &ended), unshown);
+    }
+    refused(&replay(), &ended.replace("3.53s", "3.5.3s"), unshown);
 }
 
 /// The declaration names the four committed traces in the order of `REPLAY_TRACES`, each with its recipe, its
