@@ -249,6 +249,9 @@
 //! are none of these and no word either, so no step needs a value spelled exactly as one of its
 //! words. Such a value is refused the same way, by the name of the word that takes it, as
 //! `--page takes a value, not the word --node`: a word whose value was left out is named itself.
+//! A line that lacks words its step requires is refused once, by one sentence that names every
+//! such word in the usage line's order, as `--page and --node are required`, and ahead of a
+//! word the line holds outside its grammar.
 //!
 //! The receive ring's bound is the count of the `packet-receive` pool.
 //!

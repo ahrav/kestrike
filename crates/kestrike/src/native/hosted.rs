@@ -52,7 +52,9 @@
 //!   words. The reader refuses such a value by the name of the word that
 //!   takes it: a word whose value was left out is then named itself,
 //!   where the word behind it would else be read as its value and the
-//!   refusal would name a rightly given value.
+//!   refusal would name a rightly given value. A line that lacks words
+//!   its step requires is refused once, for every such word, in the
+//!   usage's order, and ahead of a word it holds outside its grammar.
 //! - COUNTS: a start reads the free hugepages of each page size ahead of
 //!   its first stage (first), with everything it acquired still held
 //!   (second: behind the start's return for a start that came up, with its
@@ -1000,6 +1002,17 @@ impl Words {
         self.options.iter().filter(named).map(|(_, value)| value)
     }
 
+    /// WORDS: refuses a line that lacks a word of `required`, once for every such word and in the order of `required`, which is the usage's.
+    fn complete(&self, required: &[&str]) -> Result<(), String> {
+        let lacked = |name: &&str| self.all(name).next().is_none();
+        let lacked: Vec<&str> = required.iter().copied().filter(lacked).collect();
+        match lacked.as_slice() {
+            [] => Ok(()),
+            [name] => Err(format!("{name} is required")),
+            [names @ .., last] => Err(format!("{} and {last} are required", names.join(", "))),
+        }
+    }
+
     /// The one value of `name`.
     fn one<'w>(&'w self, name: &'w str) -> Result<&'w OsString, String> {
         let mut values = self.all(name);
@@ -1078,9 +1091,11 @@ fn peer(word: &str) -> Option<(Ipv4Addr, u16)> {
 ///
 /// # Errors
 ///
-/// The first word that is no step, missing, repeated, unknown to its step,
-/// given a word of its step in its value's place
-/// or outside its grammar, as a sentence for the program's error stream.
+/// The line's refusal, as a sentence for the program's error stream: a
+/// first word that is no step; the first word that is unknown to its
+/// step, has no value or has a word of its step in its value's place;
+/// every required word the line lacks, in the usage's order; or the
+/// first word that is repeated or outside its grammar.
 pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, String> {
     let mut args = args.into_iter();
     let step = args.next().ok_or("the first word names the step")?;
@@ -1090,6 +1105,8 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
         if words.rest.is_some() {
             return Err(format!("{step} takes no words behind --"));
         }
+        // Every word of a start is required.
+        words.complete(&START_WORDS)?;
         let mappings = words.path("--mappings")?;
         if !crate::soak::names_mappings(&mappings) {
             return Err(
@@ -1145,7 +1162,10 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
         return Ok(Step::Start(kind, start));
     }
     if let Some(known) = words::Ask::known(step) {
-        let words = Words::read(args, &[&["--state"], known].concat())?;
+        // A request word requires `--state` and each word of its step.
+        let known = [&["--state"], known].concat();
+        let words = Words::read(args, &known)?;
+        words.complete(&known)?;
         // ONE LINE EACH WAY: the request's line is the step and its own words, as given.
         let own = words.options.iter().filter(|(name, _)| name != "--state");
         let own = own.map(|(name, value)| format!(" {name} {}", value.to_string_lossy()));
@@ -1169,6 +1189,8 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, St
         if words.rest.is_some() {
             return Err("check takes no words behind --".to_owned());
         }
+        // Every word of the check but `--arm`, its last, is required.
+        words.complete(&known[..known.len() - 1])?;
         let (state, seed) = (words.path("--state")?, words.parsed("--seed", number)?);
         let cycle = words.parsed("--cycle", number)?;
         // The check takes the threaded step's two counts by that step's own reader, so it checks no shape the step refuses.
