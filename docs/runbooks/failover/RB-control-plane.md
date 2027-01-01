@@ -1008,9 +1008,9 @@
   changed by nothing here, as that step's Retry or reconcile states: under a takeover's hold a second loop
   can be running on the zone. Where the file stands as a hold because it cannot be read, also record
   that step R1's disposition of the unit is
-  unknown, and never that none was recorded, with what was read and the unit's exit status, or for a unit that
-  runs, which has none to show, its `is-enabled` and `is-active` words as read and the time of that read, and
-  escalate to `{escalation_owner}`. This read stops no unit, and a unit that starts again by itself still does so.
+  unknown, and never that none was recorded, with what was read, the unit's `is-enabled` and `is-active` words,
+  the time of that read and its exit status where it has one to show, and escalate to `{escalation_owner}`.
+  This read stops no unit, and a unit that starts again by itself still does so.
   Ahead of each start that a responder issues in this step, with the locked read for that start still required, read whether
   another reconciler of `{zone_name}` runs. One reconciler runs in a zone at a time
   ([RB-activation](RB-activation.md) step 2), and nothing that is built refuses a second one: the state
@@ -1103,8 +1103,10 @@
     behind the `Started` line of its run, by the command with which the branch for exit 3 reads every run that the
     journal holds, with `Started|ClientWithdrawn` as its pattern, under `pipefail`. Where the read fails, issue no
     start and send `{escalation_owner}` its result with any kept label and its source. Where a read that succeeded
-    prints no `Started` line, or a `Log` line or a kept `log` label cannot be tied to a run and its start, issue no
-    start and escalate to `{escalation_owner}` with the line or the label and its source. Where the unit's journal, or a
+    prints no `Started` line, or a `Log` withdrawal in it has no `Started` line ahead of it, or a kept `log` label
+    has no `Log` withdrawal in it, or the three conditions are not read from a time that is shown to lie at or ahead
+    of the start of the label's run, issue no start and escalate to `{escalation_owner}` with the line or the label
+    and its source. Where the unit's journal, or a
     label that [RB-route-store](RB-route-store.md) kept, shows an earlier run that withdrew under `Log`, and either
     this start follows that kept label or no start since then is shown to have met the `Log` branch's three
     conditions, those conditions hold for this start too, over the whole time from the start of that run to this

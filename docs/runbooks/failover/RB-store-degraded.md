@@ -315,8 +315,9 @@
     `INVALIDARGUMENT`, `NOTIMPLEMENTED` and `NOPERMISSION` are the service manager's names for exits 2, 3 and
     4 and carry no cause; an exit 126 reads `status=126/n/a` there. By the last
     run's exit status and journal line (`journalctl -u kestrike-reconciler -n 50`):
-    - A stopped unit that a hold of [step R1](#step-r1-stop-the-reconciler-before-the-restore) holds stays stopped,
-      whatever its exit status reads. Read the unit's holds on its host under the unit's lock, by the rule
+    - A unit that a hold of [step R1](#step-r1-stop-the-reconciler-before-the-restore) holds takes this case,
+      whatever its exit status reads; a stopped one stays stopped. Read the unit's holds on its host under the
+      unit's lock, by the rule
       in that step's Action, which states when a hold stands, when it has ended and what a file that cannot
       be read shows: take the lock, read the file through the locked descriptor, read the unit's
       `systemctl is-enabled kestrike-reconciler` and `systemctl is-active kestrike-reconciler` words, and release
