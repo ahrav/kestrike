@@ -348,10 +348,10 @@ fn lineage_device(check: &restart::Check) -> bool {
 
 impl From<&takeover::Refused> for RecoveryRefusal {
     fn from(refused: &takeover::Refused) -> Self {
-        let next = if refused.restarts() {
-            RecoveryNext::Restart
-        } else {
-            RecoveryNext::Stop
+        let next = match refused.held() {
+            Some(_) => RecoveryNext::Hold,
+            None if refused.restarts() => RecoveryNext::Restart,
+            None => RecoveryNext::Stop,
         };
         let (check, store) = takeover_check(&refused.check);
         Self {

@@ -129,11 +129,41 @@ fn a_stale_takeover_stops() {
 }
 
 /// A replay and a refusal naming a recovery tenure read `Restart`, as `Takeover::next` returns the restart for them,
-/// and a refusal before the compare-and-swap reads `Stop`.
+/// and a refusal before the compare-and-swap reads `Stop`. A refusal of the last read's record over a successor
+/// rule reads by the rule, with the store class `successor`: `Hold` at the own tenure, as `Takeover::next` returns
+/// it, for each rule that no first read of a restart judges, the ancestry's, the checkpoint's, the page count's
+/// and the page cap's, and `Restart` for the two that the client's read refuses for every reader.
+///
+/// A mapping that reads every refusal with a recovery tenure as `Restart` fails the four rows of the hold.
 #[test]
 fn takeover_next_steps_follow_the_restart_rule() {
+    use crate::failover::records::SuccessorRule as Rule;
     let target = Target::of(&takeover_tests::shard_record());
     let path = takeover_tests::takeover(target, c_host());
+    let judged = [
+        (Rule::Ancestry, RecoveryNext::Hold),
+        (Rule::Checkpoint, RecoveryNext::Hold),
+        (Rule::Pages, RecoveryNext::Hold),
+        (Rule::PageCap, RecoveryNext::Hold),
+        (Rule::Namespace, RecoveryNext::Restart),
+        (Rule::Identity, RecoveryNext::Restart),
+    ];
+    for (rule, expected) in judged {
+        let refused = takeover::Refused {
+            check: takeover::Check::Records(StoreError::Successor(rule)),
+            recovery: Some(target),
+        };
+        let reported = reported_refusal(RecoveryKind::Takeover, RecoveryRefusal::from(&refused));
+        assert_eq!(
+            (reported.next, reported.store),
+            (Some(expected), Some(StoreClass::Successor)),
+            "{rule:?}"
+        );
+        let held = matches!(path.next(&refused), takeover::Next::Hold(own) if own == target);
+        assert_eq!(held, expected == RecoveryNext::Hold, "{rule:?}");
+        let restarts = matches!(path.next(&refused), takeover::Next::Restart(_));
+        assert_eq!(restarts, expected == RecoveryNext::Restart, "{rule:?}");
+    }
     let rows = [
         (takeover::Check::Restart, None, RecoveryNext::Restart),
         (

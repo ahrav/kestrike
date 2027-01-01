@@ -41,7 +41,8 @@
 //!
 //! `Takeover::nominated` builds the takeover sequence from a witness that this standby's detector minted by
 //! revalidating a published nomination. The witness must name this shard, and `now` must precede its expiry.
-//! [`Takeover::next`] names the one step after a refusal: this host's same-host restart or nothing.
+//! [`Takeover::next`] names the one step after a refusal: this host's same-host restart, a hold at the own tenure
+//! with no restart, or nothing.
 //! `Takeover::at_mark` builds the sequence for a target whose owner the takeover fence has marked.
 //!
 //! Invariants:
@@ -151,11 +152,20 @@
 //!   its reach, its label or its binding, refuses `Superseded`, and one that breaks any other rule, a lowered page
 //!   count among them, refuses `Records` of `StoreError::Successor`, each with the own tenure as the recovery
 //!   hint, no page fenced and no warm source. No writer of the product writes such a record over the committed
-//!   one, so the refusal shows a write from outside it. The comparison reaches one run: the same-host restart
-//!   that follows reads the replaced record as its first and has no other. A page count below a page that holds
-//!   an acknowledged invalidation is then refused where that restart sizes its coverage (PAGE-COUNT in
-//!   `storage::cache::coverage`), behind its bump and its self preempt, and a record of another reach at its
-//!   step 1 (`restart::Check::Reach`).
+//!   one, so the refusal shows a write from outside it. The comparison reaches one run: a same-host restart has
+//!   the replaced record as its first read and no other, and that read judges a record by itself alone. So a
+//!   refusal over a rule that no first read of a restart judges, the ancestry's, the checkpoint's, the page
+//!   count's and the page cap's (`first_read_judges`), names no restart: it holds at the own tenure
+//!   ([`Next::Hold`]) with no further read, write or device command, and the host ends the incarnation held, which
+//!   tells the store's owner by the store class `successor`. The hold ends the incarnation and no more. The
+//!   incarnation that the supervisor starts behind it reads this host as the record's owner and runs a restart,
+//!   which finds its own pair holding, bumps and completes on the record that was turned down: over a cut
+//!   ancestry its warm source replays no suffix. Nothing keeps the failed comparison for that restart. What it
+//!   does meet by the record alone: a page count below a page that holds an acknowledged invalidation is refused
+//!   where it sizes its coverage (PAGE-COUNT in `storage::cache::coverage`), behind its bump and its self
+//!   preempt, and a suffix beside no checkpoint at its step 1 (`restart::Check::SuffixOnly`). A refusal as
+//!   `Superseded` keeps the restart as its next step: of the members the tenure rule holds there, a restart's
+//!   step 1 judges the reach (`restart::Check::Reach`), and the label and the binding by nothing.
 //! - STANDBY-WRITERS: the reconciler's shard creation refuses a record naming a standby, and
 //!   [`Record::succeeds`](crate::failover::records::Record::succeeds) refuses a standby change in a replacement; the
 //!   reconciler's designation ([`Reconciler::designate`]) names the standby, and the flip, the takeover CAS and the
@@ -269,7 +279,8 @@ pub trait Device {
 pub enum Check {
     /// A record read failed: step 1, a volume reread after a Report, or a shard read of a tenure check. The final
     /// shard read also refuses so, with `StoreError::Successor`, a record that breaks a successor rule other than
-    /// the tenure's against the record the CAS committed (LAST-READ-JUDGED).
+    /// the tenure's against the record the CAS committed (LAST-READ-JUDGED); that refusal holds with no restart
+    /// where no first read of a restart judges the rule ([`Refused::held`]).
     Records(StoreError),
     /// Step 1: the record names another standby, `(g, owner, E)` or active volume than this takeover's, or holds
     /// `E = 0`, a generation whose fresh first acquisition has not run.
@@ -342,9 +353,24 @@ pub struct Refused {
 
 impl Refused {
     /// Whether the refusal leaves this standby only the same-host restart: it is [`Check::Restart`] or names a
-    /// recovery tenure. [`Takeover::next`] returns [`Next::Restart`] exactly then.
+    /// recovery tenure, and it is no hold ([`Refused::held`]). [`Takeover::next`] returns [`Next::Restart`] exactly
+    /// then.
     pub(crate) fn restarts(&self) -> bool {
-        self.recovery.is_some() || self.check == Check::Restart
+        (self.recovery.is_some() || self.check == Check::Restart) && self.held().is_none()
+    }
+
+    /// The own tenure at which the refusal holds, and `None` for a refusal that is no hold. The refusal holds where
+    /// the record of the final shard read broke, against the record the CAS committed, a successor rule that the
+    /// first read of a same-host restart does not judge ([`first_read_judges`]): that restart would read the
+    /// refused record as its first, find its own pair holding, bump and complete on it (LAST-READ-JUDGED).
+    /// [`Takeover::next`] returns [`Next::Hold`] exactly then.
+    pub(crate) fn held(&self) -> Option<Target> {
+        match self.check {
+            Check::Records(StoreError::Successor(rule)) if !first_read_judges(rule) => {
+                self.recovery
+            }
+            _ => None,
+        }
     }
 
     pub(crate) fn local_check(&self) -> Option<bool> {
@@ -383,8 +409,51 @@ pub enum Next<'a> {
     /// reconciler recorded after those peers were fixed, with an entry that binds no instance, refuses step 1 as
     /// `Check::Volume(Events)` with the flip.
     Restart(Restart<'a>),
+    /// End the incarnation held at this tenure, the takeover's own, and run no restart: the record of the final
+    /// shard read broke a successor rule that no first read of a restart judges ([`Refused::held`]). The hold
+    /// reads and writes nothing more and issues no device command. It reaches this incarnation alone: a restart
+    /// that a later incarnation starts has the refused record as its first read and no other (LAST-READ-JUDGED).
+    Hold(Target),
     /// End the attempt: the CAS committed nothing and the sequence issued no device command.
     Stop,
+}
+
+/// Whether the first read of a same-host restart judges `rule`, a successor rule that the takeover's final shard
+/// read broke against the record its CAS committed. A restart holds no earlier record, so its first read judges a
+/// record by itself alone (`Restart::records`, `Restart::judge`, `completable`) and by the client's read under it.
+///
+/// - `Namespace` and `Identity`: the client's read refuses a record of another store instance and bytes that are
+///   no record of the key, for the takeover's own final read as well, so neither reaches the rule.
+/// - `Ancestry`, `Checkpoint`, `Pages` and `PageCap`: no first read compares a suffix, a checkpoint, a cut, a page
+///   count or a page cap with an earlier record. What a restart judges of a checkpoint and of a cap by the record
+///   alone, a checkpoint the layout cannot hold and a cap below the empty page, the takeover's `completable`
+///   judges ahead of the rule. A suffix beside no checkpoint, which a restart's step 1 refuses, breaks the
+///   ancestry's rule with every other break of it and holds with them. A page count is read at no first step: the
+///   fence behind the restart's bump refuses a lowered one (PAGE-COUNT in `storage::cache::coverage`), and nothing
+///   refuses a raised one.
+/// - `Tenure` reads [`Check::Superseded`] and never reaches here. Every other rule is a volume record's or a
+///   coverage page's, which a shard record's comparison names none of.
+fn first_read_judges(rule: SuccessorRule) -> bool {
+    match rule {
+        SuccessorRule::Ancestry
+        | SuccessorRule::Checkpoint
+        | SuccessorRule::Pages
+        | SuccessorRule::PageCap => false,
+        SuccessorRule::Namespace
+        | SuccessorRule::Identity
+        | SuccessorRule::Tenure
+        | SuccessorRule::Shard
+        | SuccessorRule::Source
+        | SuccessorRule::Lineage
+        | SuccessorRule::Layout
+        | SuccessorRule::Events
+        | SuccessorRule::State
+        | SuccessorRule::Modification
+        | SuccessorRule::Fence
+        | SuccessorRule::Saturation
+        | SuccessorRule::Blocked
+        | SuccessorRule::Pairs => true,
+    }
 }
 
 impl<'a> Takeover<'a> {
@@ -423,10 +492,14 @@ impl<'a> Takeover<'a> {
         })
     }
 
-    /// The step after `refused`: [`Next::Restart`] of this standby's volume when the refusal is [`Check::Restart`] or
-    /// names a recovery tenure, and [`Next::Stop`] otherwise. A reread licenses no session: the restart mints one
+    /// The step after `refused`: [`Next::Hold`] at the own tenure when the refusal holds ([`Refused::held`]),
+    /// [`Next::Restart`] of this standby's volume when the refusal is [`Check::Restart`] or names a recovery tenure
+    /// otherwise, and [`Next::Stop`] for every other refusal. A reread licenses no session: the restart mints one
     /// only from its own acknowledged bump.
     pub fn next(&self, refused: &Refused) -> Next<'a> {
+        if let Some(own) = refused.held() {
+            return Next::Hold(own);
+        }
         if !refused.restarts() {
             return Next::Stop;
         }
