@@ -65,10 +65,15 @@ use crate::storage::warm_cycle;
 /// The variable that names the volume's serial.
 pub(super) const SERIAL: &str = "KESTRIKE_CELL_ADMITTED_SERIAL";
 
-/// What `RECORD` states of the limits of its own word, each under the name of what it limits.
-const LIMITS: [&str; 1] = [
+/// What `RECORD` states of the limits of its own word, each under the name of what it limits: what the command cannot
+/// establish by itself, so that a reader takes it from elsewhere.
+const LIMITS: [&str; 4] = [
     "delivery: this record is written ahead of its seal and of the delivery of the run's lines, and states what the run selected: the command's exit status alone states that the lines were written",
+    "commit: the id is the caller's word, and the command compares no source revision with it: executable_sha256 states the bytes that ran",
+    "workload: the run is held to the file that its caller named, whose digest workload_sha256 states, and to no sealed workload of the kind",
+    "mark: behind a tenure that was refused with its stop marked and that handed no lock back, the boot's mark is written through the state directory's name, which can lead to another directory than the admitted one by then",
 ];
+
 /// The cell's variables that this entry takes no value of: it runs its own shape, and it has no phases to step or to end
 /// early, and one compare and one clock.
 const UNTAKEN: [&str; 5] = [
@@ -656,6 +661,8 @@ fn measured(var: Var<'_>) -> i32 {
     };
     let ended = end.ended(behind, stated);
     let sealed_in = sealing_inputs(&inputs, sealing.as_ref());
+    // Where the stop is marked and the run holds no lock, neither the tenure's nor one taken again, the mark goes through
+    // the state directory's name, and nothing here holds that name to the admitted directory: `RECORD` states that limit.
     let hold = || {
         if unstopped {
             let boot = || Some(device.boot.clone());

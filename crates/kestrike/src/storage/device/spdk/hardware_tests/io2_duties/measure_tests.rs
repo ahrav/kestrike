@@ -745,3 +745,19 @@ fn the_record_states_a_row_as_selected_and_claims_no_delivery() {
         );
     }
 }
+
+/// `RECORD` states, each once and under its own name, what the command cannot establish by itself: the delivery of its
+/// lines, the source revision behind the commit that its caller stated, the sealed workload behind the file that its
+/// caller named, and the directory that a boot's mark reaches behind a marked refusal that handed no lock back.
+#[test]
+fn the_record_states_what_the_command_cannot_establish() {
+    let stand = Stand::new("baseline", &JUDGED, 0);
+    let ended = standing(&stand, whole);
+    let limits = ended.record["limits"].as_array().expect("the limits");
+    let names = limits.iter().map(|limit| {
+        let limit = limit.as_str().unwrap();
+        limit.split_once(": ").expect(limit).0
+    });
+    let names: Vec<&str> = names.collect();
+    assert_eq!(names, ["delivery", "commit", "workload", "mark"]);
+}
