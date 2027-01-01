@@ -2,7 +2,8 @@
 //! clock that a case steps by hand or that steps at each reading, and that a case can hold
 //! still, a store that answers a get
 //! with what a put published, and a script that ends a key's next submit otherwise. It logs
-//! each call of the seam, so a case reads the calls' order and their count. As a client that
+//! each call of the seam, so a case reads the calls' order and their count, and runs a case's
+//! hook at each answer that leaves the program waiting. As a client that
 //! started, it is its own handle, and its stop closes its admission and reports a release
 //! that ran whole.
 
@@ -110,6 +111,10 @@ pub(super) struct Table {
     /// The place of one snapshot among the snapshots, and the reading the clock is set to as
     /// that snapshot is taken.
     pub(super) set: Option<(u64, u64)>,
+    /// What a case runs at each answer that leaves the program waiting: a read of the peer
+    /// rows that shows no active session, and a take of a request that stays pending. It
+    /// runs inside the call, ahead of its answer, and reads nothing of the table.
+    pub(super) waits: Option<Box<dyn Fn()>>,
     pub(super) requests: Vec<Request>,
     pub(super) calls: Vec<Call>,
     loans: usize,
@@ -352,7 +357,12 @@ impl Hosted for Double {
             },
             (_, Step::End(ending), _) => ending,
             (_, Step::Pend(outcome), _) if late => (outcome, None, None, None),
-            (_, Step::Pend(_) | Step::Refuse(_), _) => return Taken::Pending,
+            (_, Step::Pend(_) | Step::Refuse(_), _) => {
+                if let Some(waits) = &table.waits {
+                    waits();
+                }
+                return Taken::Pending;
+            }
         };
         table.requests[at].taken = true;
         let object = stored(&table, key).filter(|_| ending.0 == Outcome::Complete);
@@ -367,6 +377,9 @@ impl Hosted for Double {
             _ => table.active.pop_front().flatten(),
         };
         table.calls.push(Call::Active(rows));
+        if let Some(waits) = table.waits.as_ref().filter(|_| rows != Some(true)) {
+            waits();
+        }
         rows
     }
 

@@ -103,7 +103,7 @@
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_drive/client.rs",
-   "sha256": "b2a7c4b3893f5d97277f69a3d857708e1d584bdd811ba290a7b14c05decbb968"
+   "sha256": "5855ad490adcdf57f3a310bb0020e4b7cda1c41c1cf4cf396e338ad7396c3f96"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_drive/closed.rs",
@@ -119,7 +119,7 @@
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_drive/driver.rs",
-   "sha256": "7377a02238b0044804aef3be3021a8419e3a0798e538136925ea9fd59d6a9914"
+   "sha256": "ed205e29d8961e68dd58a0ad1ac726cb407091c8cb26ab07bf7e6f68fcbe03fb"
   },
   {
    "path": "crates/kestrike-tools/src/tools/measure_drive/mod.rs",
@@ -243,7 +243,7 @@
   },
   {
    "path": "crates/kestrike/benches/end_to_end/adapter.rs",
-   "sha256": "6f3c28276b5bc906e7b51fb05d5f336ad5b35b16e85503a25668857e86b02b1c"
+   "sha256": "8d0bffb967d1a5944401eaed994c4c0bc1bccbba6753639590f8805e55b14dec"
   },
   {
    "path": "crates/kestrike/benches/end_to_end/hosted.rs",
@@ -255,15 +255,15 @@
   },
   {
    "path": "crates/kestrike/benches/end_to_end/mod.rs",
-   "sha256": "9f31b03b322c21cb1d2b7054f2cd4e6260e77a307bedd60948f62ea88abb8ab5"
+   "sha256": "2f87056c8e65347b17f8bc26c3b1eca5b09edf4441b3b1ab3d70553b9806bbac"
   },
   {
    "path": "crates/kestrike/benches/end_to_end/page.rs",
-   "sha256": "02a4e9eb01baa99c286fd91b61e4707dec1c9849710f01e31a92c9f0512efba9"
+   "sha256": "e043f6c7063a5fdb118da79f3b937819497c7a34d7459d337da961b36307f5e2"
   },
   {
    "path": "crates/kestrike/benches/end_to_end/program.rs",
-   "sha256": "3c5e8d92e210a869325013de8c92a5d658f8c55a6a6e1f81c4a0b61ea892e60f"
+   "sha256": "94223988befd281dd6423bb3748b0ec8792e93ce23edcd58a7a1d9eb9bab7c19"
   },
   {
    "path": "crates/kestrike/benches/end_to_end/settings.rs",

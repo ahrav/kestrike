@@ -14,6 +14,8 @@
 //!   here names the request driver, its transport or an engine's client. The volume's
 //!   statistics page is no call of a cache: the adapter asks it of a child of the program,
 //!   which runs the command the settings file names, and reads the seam's clock for the wait.
+//!   Neither is the stop request: the adapter and the program read it of the library's guard
+//!   of the process's stop signals, which the program holds around its client.
 //! - A CLIENT AND NO OWNER: the program starts one hosted client through the library's own
 //!   start, as a service does, and starts no owner and names no gate. Ahead of that start it
 //!   makes the two children of `page_command`, where the settings file names one, and it

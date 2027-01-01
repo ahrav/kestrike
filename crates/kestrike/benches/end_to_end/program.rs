@@ -4,11 +4,11 @@
 //! `--version` or `-V` among the words is answered ahead of both, through the library's
 //! `version::answer`, with that answer's status: no file is read and nothing is started.
 //!
-//! A run sets its core limit, reads its settings file, its plan and its tape, starts the two
-//! children of `page_command` where the settings file names one, sets the three signals of a
-//! refused write ignored, starts the hosted
-//! client, waits for the first active session, creates the samples file and drives the tape
-//! through the adapter.
+//! A run sets its core limit, reads its settings file, its plan and its tape, takes the
+//! library's guard of its stop signals, starts the two children of `page_command` where the
+//! settings file names one, sets the three signals of a refused write ignored, starts the
+//! hosted client, waits for the first active session, creates the samples file and drives the
+//! tape through the adapter.
 //! Behind the driver's return it prints one line for each measured phase the driver began,
 //! `statuses`, the phase's word and the phase's failed puts by wire status as a JSON object, in
 //! which `none` names the puts that failed with no status: a completion that read failed with
@@ -58,12 +58,13 @@
 //!   own path among them. The program writes them into the samples file as given.
 //!
 //! The exit status is 0 where the samples file closed, and under `load` also where the driver
-//! stopped at a read-back that was no hit; 1 for every other stop of the driver, for a line
-//! that is not written whole, for a stop of the client whose release a stage held, and for a
-//! run's sentence that the error stream does not take
-//! where the status would be 0; and 2 for a fault of the words, of the core limit, of an input,
-//! of a child that was not made, of the write signals where the system does not set them
-//! ignored, or of a start that was refused and not contained. Among the
+//! stopped at a read-back that was no hit; 1 for every other stop of the driver, for a signal
+//! that asked the program to stop, for a line that is not written whole, for a stop of the
+//! client whose release a stage held, and for a run's sentence that the error stream does not
+//! take where the status would be 0; and 2 for a fault of the words, of the core limit, of an
+//! input, of the guard of the stop signals, of a child that was not made, of a `SIGCHLD` under
+//! which a run with `page_command` makes no child, of the write signals where the system does
+//! not set them ignored, or of a start that was refused and not contained. Among the
 //! driver's stops at status 1 is a read-back of other bytes, also where a read-back of its
 //! turn was no hit: the driver gives the other bytes as that turn's stop, in whichever order
 //! the two were decided. Another is an open of the saturation's span that got no answer, under
@@ -71,13 +72,32 @@
 //! Behind such an open the driver flushes the samples file, and a flush that fails is the
 //! run's stop in that one's place, with its own sentence, which names the file's fault.
 //!
+//! A signal that asks the program to stop is `SIGTERM`, or `SIGINT` or `SIGHUP` where the
+//! program was not started with it ignored. The program reads it at three places, each at
+//! status 1, under `load` as well, and each with the signal's name behind its sentence:
+//!
+//! - Ahead of its children: `the run was asked to stop ahead of the client's start: `. No
+//!   child and no client is started.
+//! - In the wait for a session: `the run was asked to stop ahead of its first request: `.
+//!   No samples file is created and no request is submitted.
+//! - Ahead of a turn of the driver, in the driver's own sentence: `the run was asked to stop: `.
+//!   The driver takes no further turn and flushes the samples file, which holds the open
+//!   phase's opening line and the rows that had ended and neither last line, and the program
+//!   prints the `statuses` lines of the phases the driver began and no digest.
+//!
+//! Behind the second and the third the program stops the client it started, as behind every
+//! run. A signal behind the driver's return is not read and changes no status.
+//!
 //! A fault of the plan, of the tape, of the command or of the samples file is named by its
 //! setting and never by its path: a path is a value of the settings file, which holds the
 //! credential. Behind the setting stands one of two kinds of word. The system's own word
-//! stands for a file that is not read or not created and for a child that is not made. A
+//! stands for a file that is not read or not created, for a child that is not made and for
+//! a disposition of `SIGCHLD` that is not read. A
 //! word of the program or of its readers stands for the rest: the refusal of a plan or of a
 //! tape by its reader, `no regular file with an execute bit` for a command of another kind
-//! or mode, and the four reasons of an ask. The claim holds for the sentences and the lines
+//! or mode, `SIGCHLD is ignored or set with SA_NOCLDWAIT, so a child's end cannot be read`
+//! for a disposition under which the program makes no child, and the four reasons of an
+//! ask. The claim holds for the sentences and the lines
 //! that the program itself forms, and `page.rs` states the two places that hold the
 //! command's path all the same: a command's own lines, and the command lines of the children.
 //!
@@ -109,16 +129,32 @@
 //!   owner inside the span, and one that holds the command's standard output can write into
 //!   its answer. The program gives the command its two words and no way to an owner's host:
 //!   the run's order names a command that reaches it.
-//! - NO SIGNAL HANDLER: the program installs none, and the runtime installs none of its own. A
-//!   signal whose action ends the process ends it with no stop: the release does not run, the
-//!   port's stop is not proven and the host is left as a death by signal leaves it. No drop
-//!   of the children runs either: a shell that still waits ends at its input's end, and a
-//!   command that had begun runs on to its own end, so the launcher of a measured run ends
-//!   what such an end leaves. A thread
-//!   of the runtime that parks sets `SIGINT`, `SIGHUP` and `SIGQUIT` to ignore for the whole
-//!   process, and the program sets `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` to ignore for it ahead
-//!   of its client's start, as THE WRITE SIGNALS ARE IGNORED AHEAD OF THE CLIENT holds it, and
-//!   at no other place.
+//! - THREE SIGNALS ARE TAKEN, AND A TAKEN ONE IS READ AT A TURN: from ahead of its children
+//!   to the return of its client's stop the program holds the library's guard of the stop
+//!   signals, `StopRequest`. Under it `SIGTERM`, and each of `SIGINT` and `SIGHUP` that the
+//!   program was not started with ignored, sets a record and ends nothing. The program reads
+//!   the record once ahead of its children, at each pass of its wait for a session and,
+//!   through the driver's ask of its client, ahead of each turn, and nowhere else. So the
+//!   hosted client's start is not interrupted: a signal inside it is read at the wait's first
+//!   pass, behind a start that ran whole. No read stands inside an ask of `page_command`,
+//!   which holds the driver for up to its wait of 20 seconds, or inside a phase's bound,
+//!   which holds it for up to `port_wait_us`, as the fourth limit states. A signal behind the
+//!   driver's return is not read at all. Every other signal whose action ends the process
+//!   ends it with no stop, and so does one of the three ahead of the guard or behind its
+//!   return: the release does not run, the port's stop is not proven and the host is left as
+//!   a death by signal leaves it. No drop of the children runs either: a shell that still
+//!   waits ends at its input's end, and a command that had begun runs on to its own end, so
+//!   the launcher of a measured run ends what such an end leaves. A thread of the runtime
+//!   that parks sets `SIGINT`, `SIGHUP` and `SIGQUIT` to ignore for the whole process, over
+//!   the guard's handler too, and the program sets `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` to
+//!   ignore for it ahead of its client's start, as THE WRITE SIGNALS ARE IGNORED AHEAD OF THE
+//!   CLIENT holds it, and at no other place. The guard
+//!   is given back as the program's body returns, ahead of the park behind a contained start
+//!   and behind a stop that returned no release: a program parked there takes `SIGTERM` by
+//!   the action it was started with. Where the program's thread unwinds between its client's
+//!   start and its stop, the runtime's drop takes the stop's path under the guard, and where
+//!   that drop parks the thread, the guard stands: `SIGTERM` then sets the record, which
+//!   nothing reads, and ends no process.
 //! - THE THREE FILES ARE READ WHOLE: the settings file, the plan and the tape are each read
 //!   into memory to their end, with no check of the file's owner, mode or kind and no bound on
 //!   its size.
@@ -139,7 +175,19 @@
 //!   a run that returns or unwinds, and inside [`started`] where the write signals are not
 //!   set ignored or the start is refused or
 //!   unwinds, so they end ahead of the client's stop and of each park of the program. A
-//!   signal that ends the process is no such end, as the second limit above states.
+//!   signal whose action ends the process is no such end, as the second limit above states.
+//! - A CHILD'S END IS READ, OR NO CHILD IS MADE: with `page_command` set, [`started`] reads
+//!   the disposition of `SIGCHLD` ahead of its first child, through the library's
+//!   `bind::children_stay_waitable`. Where `SIGCHLD` is ignored or set with `SA_NOCLDWAIT`,
+//!   the system reaps each child by itself: a wait then answers that no child stands, which
+//!   an ask reads as an end with another status than 0, and the number of a child that the
+//!   system took back can name another process where a drop kills. So the run ends there at
+//!   status 2 with `page_command did not start: ` and the reason, with no child made and no
+//!   start of its client called; a disposition that is not read ends it the same way, with
+//!   the system's word. The guard of the stop signals stands ahead of this read, in [`run`],
+//!   so it covers each child from its start to its end. The read is one read: a disposition
+//!   that the process changes behind it is not seen, and an ask then reads as `page.rs`
+//!   states. A run with no `page_command` makes no child and no such read.
 //! - THE WRITE SIGNALS ARE IGNORED AHEAD OF THE CLIENT: in [`started`], behind its two
 //!   children and directly ahead of its call of the client's start, the program sets
 //!   `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` ignored for the process, through the library's
@@ -154,12 +202,22 @@
 //!   dispositions the program was started with. Where the system refuses the call, the run
 //!   ends at status 2 with the system's word, both children have ended and no client is
 //!   started.
+//! - A STOP SIGNAL REACHES THE CLIENT'S STOP: the program takes the guard of its stop
+//!   signals ahead of its children and of its client's start, and keeps it until that
+//!   client's stop has returned. A guard that is refused ends the run at status 2 with
+//!   nothing started. A signal the guard records ends the run at status 1 at the next of the
+//!   program's reads of the record, as the second limit states them, and the program then
+//!   stops the client it started in ordinary code, as behind every other end of a run: the
+//!   release runs, and the mark of the boot is the stop's to lift. A signal whose record no
+//!   read finds, behind the driver's return, leaves the run's status as it is.
 //! - ACTIVATION FIRST: the driver is called, and with it the first key of the tape is offered,
 //!   only behind a read of the handle's counters in which a peer row shows an active session
 //!   and behind which the clock still reads less than `start_wait_us` past the wait's begin.
 //!   Where no read does both, one that shows a session at or behind that bound among them, or
 //!   the client's start is refused and not contained, the run ends at status 2 with no samples
-//!   file created and no request submitted. A wait of zero admits no read.
+//!   file created and no request submitted. A wait of zero admits no read. A signal that asks
+//!   the program to stop ends the wait at its next pass, at status 1, with no samples file
+//!   created and no request submitted either.
 //! - A CONTAINED CLIENT KEEPS ITS PROCESS: behind a start that the runtime returns as contained
 //!   and behind a stop whose report holds no release, the device is not shown stopped and no
 //!   release is known to have run, so the program gives no exit status: [`behind`] decides it
@@ -193,6 +251,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use kestrike::failover::rollout::{Family, Versions};
+use kestrike::native::StopRequest;
 use kestrike::native::hosted::{Config, Handle, Runtime, StartError, StopReport, start};
 use kestrike::version::{self, Access, Format};
 use sha2::{Digest as _, Sha256};
@@ -383,8 +442,10 @@ pub(super) fn entered(
 
 /// Why a run has no client.
 pub(super) enum Unstarted {
-    /// A child of `page_command` was not made, and no client was started: the run's end, at
-    /// status 2, whose sentence names the setting and holds the system's word.
+    /// A child of `page_command` was not made, or none was attempted under a disposition of
+    /// `SIGCHLD` that lets no end of a child be read, and no client was started: the run's
+    /// end, at status 2, whose sentence names the setting and holds the reason, the system's
+    /// word where a call failed.
     Children(Ended),
     /// The write signals were not set ignored, and no client was started: the run's end, at
     /// status 2, whose sentence holds the system's word. Both children have ended.
@@ -393,6 +454,10 @@ pub(super) enum Unstarted {
     Client(StartError),
 }
 
+/// Why the program makes no child under a disposition of `SIGCHLD` that lets the system
+/// reap a child by itself.
+const REAPED: &str = "SIGCHLD is ignored or set with SA_NOCLDWAIT, so a child's end cannot be read";
+
 /// The program's starts in their order: the two children of `page_command`, where the
 /// settings name one, and only behind them the client, through `start`, so the program
 /// creates no process behind its client's start. A run with no `page_command` has no child.
@@ -400,11 +465,18 @@ pub(super) enum Unstarted {
 /// as the library's `native::ignore_write_signals` does, as THE WRITE SIGNALS ARE IGNORED
 /// AHEAD OF THE CLIENT holds it.
 ///
+/// A CHILD'S END IS READ, OR NO CHILD IS MADE: a run with `page_command` reads the
+/// disposition of `SIGCHLD` ahead of its first child, through the library's reader of it,
+/// and makes its children only where the system keeps an ended child until a wait reaps it.
+/// A run with no `page_command` makes no such read.
+///
 /// # Errors
 ///
-/// A child that was not made, ahead of any call of `ignore` and of `start`; the refusal of
-/// `ignore`, ahead of any call of `start`; and the refusal of `start`. Behind either refusal
-/// both children have ended: the return drops them.
+/// With `page_command`, ahead of any child and of any call of `ignore` and of `start`: a
+/// `SIGCHLD` that is ignored or set with `SA_NOCLDWAIT`, and a disposition that is not read,
+/// with the system's word. A child that was not made, ahead of any call of `ignore` and of
+/// `start`; the refusal of `ignore`, ahead of any call of `start`; and the refusal of
+/// `start`. Behind either refusal both children have ended: the return drops them.
 pub(super) fn started<R>(
     order: &Order,
     ignore: impl FnOnce() -> io::Result<()>,
@@ -412,11 +484,18 @@ pub(super) fn started<R>(
 ) -> Result<(R, Option<Children>), Unstarted> {
     let run = order.tape.plan().run();
     let command = order.settings.page_command.as_deref();
-    let children = command.map(|command| Children::start(command, run, page::WAIT_US));
-    let children = children.transpose().map_err(|error| {
-        let reason = format!("page_command did not start: {error}");
+    let unmade = |reason: &dyn Display| {
+        let reason = format!("page_command did not start: {reason}");
         Unstarted::Children((2, Some(reason)))
-    })?;
+    };
+    if command.is_some() {
+        let waitable = kestrike::bind::children_stay_waitable();
+        if !waitable.map_err(|error| unmade(&error))? {
+            return Err(unmade(&REAPED));
+        }
+    }
+    let children = command.map(|command| Children::start(command, run, page::WAIT_US));
+    let children = children.transpose().map_err(|error| unmade(&error))?;
     ignore().map_err(|error| {
         let reason = format!("the write signals: {error}");
         Unstarted::Signals((2, Some(reason)))
@@ -429,7 +508,9 @@ pub(super) fn started<R>(
 /// session as ACTIVATION FIRST holds it, creates the samples file, drives the tape through an
 /// adapter and prints the run's lines on `out`. The adapter asks `children`, where the run
 /// has them, for the volume's page at the two bounds of the saturation's span; they end with
-/// the adapter, as this call returns, at every end of it.
+/// the adapter, as this call returns, at every end of it. A STOP SIGNAL REACHES THE CLIENT'S
+/// STOP: a signal that asks the program to stop ends the wait at its next pass and the
+/// driver ahead of its next turn, each at status 1.
 pub(super) fn ran<H: Hosted>(
     hosted: H,
     order: &Order,
@@ -438,6 +519,12 @@ pub(super) fn ran<H: Hosted>(
 ) -> Ended {
     let (settings, began_us) = (&order.settings, hosted.now_us());
     loop {
+        // A STOP SIGNAL REACHES THE CLIENT'S STOP: the record is read at each pass, ahead of
+        // the rows, so a signal ends the wait whatever the rows show.
+        if let Some(signal) = StopRequest::asked() {
+            let asked = "the run was asked to stop ahead of its first request";
+            return (1, Some(format!("{asked}: {signal}")));
+        }
         let rows = hosted.active();
         // The clock is read behind the rows, so a reading inside the wait places the rows
         // inside it too. At the bound itself a read counts no more, whatever it shows.
@@ -494,8 +581,9 @@ pub(super) fn ran<H: Hosted>(
         },
         // Under `load` a read-back that was not served is the exercise's own end.
         Err(stop) if order.load && stop.unserved() => (0, Some(stop.to_string())),
-        // An open of the saturation's span that got no answer stopped the run ahead of the
-        // span, under `load` as well.
+        // Every other stop ends the run at status 1, under `load` as well: among them an open
+        // of the saturation's span that got no answer, which stopped the run ahead of the
+        // span, and a signal that asked the program to stop.
         Err(stop) => (1, Some(sentence(&stop, adapter.unopened()))),
     };
     match out.write_all(lines.as_bytes()).and_then(|()| out.flush()) {
@@ -617,21 +705,29 @@ impl Running for Runtime {
 
 /// The program behind its words `args`, from its first read of them to its client's stop.
 /// `--version` or `-V` among the words is answered through `answer` with the program's name,
-/// its build's revision and its formats, ahead of everything else: `bound` and `start` are
-/// not called, and no file is read. Every other list of words is a run: the entry as
-/// [`entered`] reads it under `bound`, the starts as [`started`] orders them around the
-/// library's `native::ignore_write_signals` and `start`,
-/// the run of the order over the client's handle with the children of `page_command`, which
-/// writes its lines on `out`, and the client's stop. Each sentence goes to `err`.
+/// its build's revision and its formats, ahead of everything else: `bound`, `signals` and
+/// `start` are not called, and no file is read. Every other list of words is a run: the entry
+/// as [`entered`] reads it under `bound`, the guard of the stop signals, which `signals`
+/// installs as the library's `StopRequest::install` does, the starts as [`started`] orders
+/// them around the library's `native::ignore_write_signals` and `start`, the run of the order
+/// over the client's handle with the children of `page_command`, which writes its lines on
+/// `out`, and the client's stop. Each sentence goes to `err`.
+///
+/// A STOP SIGNAL REACHES THE CLIENT'S STOP: the guard stands from ahead of the starts to
+/// this call's return, which is behind the client's stop wherever a client started. A guard
+/// that `signals` refuses ends the run at status 2 with the system's word, and a signal that
+/// the guard recorded by the read ahead of the starts ends it at status 1, each with no child
+/// and no client started.
 ///
 /// Returns what the program does next, and stays nowhere itself: the process's end at the
 /// answer's status or at the run's, or at 1 or above behind the sentence of a stop that held
 /// its release, which [`held_at`] gives, and the stay behind a start that was contained or a
 /// stop whose report holds no release, as [`behind`] decides it.
-pub(super) fn run<R: Running>(
+pub(super) fn run<R: Running, G>(
     args: &[OsString],
     answer: impl FnOnce(&str, Option<&str>, &[Format]) -> u8,
     bound: impl FnOnce() -> io::Result<bool>,
+    signals: impl FnOnce() -> io::Result<G>,
     start: impl FnOnce(Config) -> Result<R, StartError>,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -644,6 +740,18 @@ pub(super) fn run<R: Running>(
         Ok(order) => order,
         Err(ended) => return Behind::Ends(closed(ended, err)),
     };
+    // The guard of the stop signals is dropped as this call returns, behind the client's stop.
+    let _held = match signals() {
+        Ok(held) => held,
+        Err(error) => {
+            let refused = format!("the stop signals: {error}");
+            return Behind::Ends(closed((2, Some(refused)), err));
+        }
+    };
+    if let Some(signal) = StopRequest::asked() {
+        let asked = "the run was asked to stop ahead of the client's start";
+        return Behind::Ends(closed((1, Some(format!("{asked}: {signal}"))), err));
+    }
     let ignore = kestrike::native::ignore_write_signals;
     let (running, children) = match started(&order, ignore, start) {
         Ok(started) => started,
@@ -712,15 +820,23 @@ pub(super) fn streams() -> (Stream, Stream) {
 }
 
 /// The program: reads its words and hands them to [`run`] with the library's version answer,
-/// the library's bound of the core file, the hosted client's start and its two streams as
-/// [`streams`] makes them, and ends or stays as
-/// that call says, inside the one guard the module's text states.
+/// the library's bound of the core file, the library's guard of the stop signals, the hosted
+/// client's start and its two streams as [`streams`] makes them, and ends or stays as that
+/// call says, inside the one catch of an unwinding panic that the module's text states.
 pub(crate) fn main() -> ExitCode {
     let program = || {
         let args: Vec<OsString> = std::env::args_os().skip(1).collect();
         let (mut out, mut err) = streams();
-        let bound = kestrike::soak::core_bounded;
-        match run(&args, version::answer, bound, start, &mut out, &mut err) {
+        let (bound, signals) = (kestrike::soak::core_bounded, StopRequest::install);
+        match run(
+            &args,
+            version::answer,
+            bound,
+            signals,
+            start,
+            &mut out,
+            &mut err,
+        ) {
             Behind::Ends(status) => status,
             Behind::Stays(why) => stay(why, &mut err),
         }
