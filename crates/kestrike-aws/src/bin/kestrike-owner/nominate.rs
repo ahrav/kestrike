@@ -1,5 +1,6 @@
-//! The lab build's word `nominate`: the nomination of the standby on the host the word runs on, the second
-//! owner host of a lab pair, beside that host's supervised owner while it waits.
+//! The lab build's words `nominate` and `shard`: the nomination of the standby on the host the word runs
+//! on, the second owner host of a lab pair, beside that host's supervised owner while it waits, and one
+//! read of the shard's record on either owner host.
 //!
 //! The word is a thin caller. The order of the nomination's writes and its looks are the lab door's
 //! (`kestrike::host::lab::lab_nominate`), the store is the configuration's table, and the standby's record
@@ -16,7 +17,12 @@
 //!   designates the standby, writes the witness and, once that
 //!   witness expired, writes the takeover fence of that owner over the configured listing
 //!   (`Config::listing`), with its two settle times of 300 s waited whole. It ends at 0
-//!   once the supervisor's record of the state directory shows a child that serves, and prints that child.
+//!   once the supervisor's record of the state directory shows a child that serves, and prints that child
+//!   with the versions of its two reads of the shard's record (`STORE-ORDERS` of `host::nominate`).
+//!   With `--former-runs` the premise line holds [`RUNS`] and the limit line goes on with [`UNSHOWN`].
+//! - `shard --config FILE`: the open of the configuration's table and one read of the shard's record
+//!   through it (`lab_shard`), printed with the configuration's own host and the record's active
+//!   volume. It takes no lock and writes nothing.
 //!
 //! What the word keeps:
 //!
@@ -62,7 +68,9 @@
 //!   of its first write. Behind its attach record the nomination reads that incarnation again at each
 //!   look of its wait for the pair, and the shard's owner and active volume at each later read of the
 //!   target: a read that ends it there prints the same line behind what the nomination had written, the
-//!   attach record at the least and, behind a retry, as much as the end of the owner's attach entry.
+//!   attach record at the least, behind a retry as much as the end of the owner's attach entry, and at
+//!   the read once the child serves all that a nomination writes: that read ends the word at status 1
+//!   behind the mark, the takeover's commit and a serving child.
 //!   The line does not say which read printed it.
 //! - WAITS-HAVE-NO-BOUND: the word waits for the pair the standby's owner enrolls and for a child that
 //!   serves with no bound of its own, at looks a quarter of a second apart. Beside a host on which no
@@ -74,9 +82,9 @@
 //!   take lines that no stream took for written.
 //!
 //! The statuses are the three of the words `supervise` and `status`: 0 for a nomination that ran to a
-//! serving child, 1 for a word that ended short behind a configuration it accepted, the nomination's
-//! refusal among its causes, and 2 for a command line or a configuration that is refused, with no table
-//! opened and nothing written.
+//! serving child and for a `shard` that printed its line, 1 for a word that ended short behind a
+//! configuration it accepted, the nomination's refusal among its causes, and 2 for a command line or
+//! a configuration that is refused, with no table opened and nothing written.
 
 use std::cell::Cell;
 use std::ffi::OsString;
@@ -92,7 +100,7 @@ use kestrike::failover::poll::Holder;
 use kestrike::failover::reconcile::StandbyGate;
 use kestrike::failover::records::VolumeId;
 use kestrike::host::config::Config;
-use kestrike::host::lab::{lab_nominate, lab_unlocked_assignment};
+use kestrike::host::lab::{lab_nominate, lab_shard, lab_unlocked_assignment};
 use kestrike::host::{BuiltElsewhere, BuiltHere, LabQualification};
 use kestrike::storage::store::Store;
 
@@ -119,6 +127,22 @@ pub(crate) const PREMISE: &str = "both owner hosts held the volume's attachment 
     that write and that start's preempt the former owner's registration holds the device's reservation, \
     and the supervisor's backoff and one start lie in that time";
 
+/// The clause of [`PREMISE`] on the loss, which a run of `--former-runs` states as [`RUNS`].
+const LOST: &str = "the loss was a loss of the owner's processes, not of an instance";
+/// The premise's clause for a former owner whose processes were not ended and whose unit was not stopped.
+pub(crate) const RUNS: &str = "the caller states that nothing was done on the former owner's host ahead \
+    of this nomination: its processes were not ended and its unit was not stopped; whether that owner \
+    served or was cut off from its store at the nomination is stated by the exercise that ran it and by \
+    no line of this word";
+/// What a run behind such an owner does not show, beside [`LIMIT`]: the first clause is the caller's
+/// premise, which neither word shows and no rule of the client's check holds.
+pub(crate) const UNSHOWN: &str = "; behind a former owner that ran at the nomination the caller's premise \
+    is that no command of that owner came back refused by the device, and no line of this word shows it; \
+    what ordered the two owners was a poll on the former host \
+    and two clock waits on this host; the former owner's own stop of serving is no write of the store: a \
+    run has of it the status line of its withdrawal and its end line in its supervisor's record, at \
+    readings of that host's boot clock";
+
 /// The limit of a lab nomination's fence, in the words that every statement of it holds.
 pub(crate) const LIMIT: &str = "the fence's mark is a lab command's; no detach was asked of a control plane; \
     the former owner's instance kept its attachment; the listings behind the mark were stated and not read; \
@@ -137,6 +161,8 @@ pub(crate) const STARTED: &str = "in the standby's wait the mark that this comma
 /// limit and the statuses.
 const FORMS: &str = "\
 usage: kestrike-owner nominate --config FILE
+       kestrike-owner nominate --config FILE --former-runs
+       kestrike-owner shard --config FILE
 nominate runs on the standby's host of a lab pair, beside that host's supervised owner while it waits. It \
 reads the host's verified assignment from the state directory under no owner lock, by the checks and the \
 reads of the lock's own read, which is sound because the assignment's tag verifies under the host key \
@@ -165,19 +191,40 @@ least, and no option, configuration member or environment value shortens it. One
 former owner's mark standing follows a nomination that stopped: it waits no settle time and writes no \
 mark, and its cycle does not count. It takes no owner lock and reads nothing of the \
 shard's owner. It prints \
-`nominate volume=V incarnation=N serving_us=T witness=G.H.E`, with `witness=none` where it wrote no \
+`nominate volume=V incarnation=N serving_us=T witness=G.H.E ended=S1 owned=S2`, with `witness=none` \
+where it wrote no \
 witness, once the supervisor's record shows a child that serves, as start reads one: G, H and E are the \
-generation, the owner's host number and the attempt counter of the target the last witness named. It \
+generation, the owner's host number and the attempt counter of the target the last witness named. S1 \
+and S2 are versions of the shard's record at the word's two reads of it: S1 right behind the end of the \
+former owner's attach entry, of the round whose mark stood, which holds the record to that owner, and \
+S2 once this host's child serves, kept where the record names this host owner and `none` otherwise, \
+while a record that holds another active volume than this host's at that read ends the nomination by \
+the volume's line, and \
+a nomination that found the mark standing wrote no end and prints `ended=none`. Either reads `none` as \
+well where that read gave no value, by no answer, a timeout or the class's own error, which ends no \
+nomination; the \
+client's check of the store's order turns a `none` down. The end writes the volume's record and \
+then writes the shard's record back, and S1 is read behind both by the word's own order: a version \
+is one record's own counter, so S1 stands at or above the write-back's and says nothing of the \
+volume's record. The takeover's compare-and-swap is the one commit that changes the owner, and \
+the record at S2 names this host: so the end's write-back is the lower and the takeover's lies above S1 and \
+at or below S2, by the store's own counter and no clock. Both are versions of reads that stand at or \
+behind a write and no commit's own version, and the exact version of the takeover's write is held by \
+this host's owner process alone. It \
 waits for the pair and for the service with no bound of its own, and its caller's \
 deadline ends it. Behind its attach record it reads the incarnation again at each look of its wait \
 for the pair, and the shard's owner and active volume at each later read of the target: a read that ends \
 it there prints the line of the check ahead of the first write, or names the owner the record came to \
-hold, behind what the nomination had written, the attach record at the least and, behind a retry, as \
-much as the end of the owner's attach entry. The line does not say which read printed it: behind the \
+hold, behind what the nomination had written, the attach record at the least, behind a retry as \
+much as the end of the owner's attach entry, and at the read once this host's child serves all that \
+a nomination writes: that read ends the word at status 1 behind the mark, the takeover's commit and \
+a serving child. The line does not say which read printed it: behind the \
 volume's or the incarnation's line a cycle is untouched only where the volume's record holds no \
 attach entry of this host, and is discarded otherwise as behind a nominate that stops.
 A cycle counts only where the former owner's processes are ended and its unit is held stopped ahead of \
-nominate and through the cycle's release. One nominate runs at a time over a state directory: a \
+nominate and through the cycle's release, or, under --former-runs, where the client's case of that \
+form ends at 0 with `ok` true on its RESULT line and its FORMER line standing and neither case of \
+the owner's side, the owner's and the standby's, failed. One nominate runs at a time over a state directory: a \
 second replaces the watermark log of the first, which then ends on that log behind whatever it had \
 written. A nominate that stops behind the end of the owner's attach \
 entry, or whose write ends unknown, ends the cycle. A mark that committed behind an unknown answer \
@@ -187,6 +234,23 @@ discards the cycle and resets the store ahead of the next cycle's first start of
 owner. The store's records are copied nowhere, no zone loop and no run that reads a control plane's \
 listing opens a store that held such a mark, and the volume holds a lab's own data and is wiped ahead of \
 any use outside the lab.
+With --former-runs the premise line reads, in the place of its clause on the loss: ";
+
+/// The words of the word `shard`, ahead of the premise.
+const SHARD: &str = ".
+shard loads FILE as kill does, opens its table, makes one read of the shard's record through the store \
+and prints `shard version=S owner=H attempts=E host=H0 active=V`: the record's version at that read, the \
+owner it names, its attempt counter, the configuration's own host and the record's active volume. It \
+takes no owner lock, opens no file of \
+the store session's log, writes nothing and sends the table two requests, each a read: the open's, of \
+the table's description, and one read of the shard's record, each call under the configuration's \
+deadline of one request, so it runs beside a unit's child. It ends at status 0 with that line and at status 1 by name, \
+with no such line, over a record that is absent or does not decode, one that names another shard than \
+its key's or another store than the table read, and over a store that does not \
+answer. Run on the former owner's host right behind the line of that owner's withdrawal, it shows that \
+at a version below the takeover's write the record still named that host. It does not show the version \
+at which the former owner read the end of its entry, and the order of the withdrawal and this read \
+rests on its caller's own sequence on one host.
 The premise of every run that reaches the nomination, which the word writes to standard error ahead of \
 the nomination's first write: ";
 
@@ -203,23 +267,26 @@ const STATUSES: &str = ".
 The word writes the premise, the limit and what starts the takeover to standard error in one write and \
 flushes it, and ends at status 1 with no nomination started where that stream refuses either.
 statuses:
-  0  the nomination ran, and the supervisor's record shows a child that serves
+  0  nominate: the nomination ran, and the supervisor's record shows a child that serves; shard: the record's line was printed
   1  the word ended short behind a configuration it accepted
   2  the command line or the configuration is refused: no table was opened and nothing was written";
 
-/// The usage text: the form, what the word does, the premise, the limit, what starts the takeover and the
-/// statuses.
+/// The usage text: the forms, what the words do, the second premise's clause and what its run does not
+/// show, the premise, the limit, what starts the takeover and the statuses.
 pub(crate) fn usage() -> String {
-    format!("{FORMS}{PREMISE}{FENCE}{LIMIT}{START}{STARTED}{STATUSES}")
+    let limit = ". The limit line then goes on";
+    format!("{FORMS}{RUNS}{limit}{UNSHOWN}{SHARD}{PREMISE}{FENCE}{LIMIT}{START}{STARTED}{STATUSES}")
 }
 
 /// The word's report, one line: the volume, the incarnation of the child that serves and the tick of
-/// its service on the supervisor's record, and the `(g, owner, E)` of the target that the last witness
-/// named, `none` where the nomination wrote no witness.
+/// its service on the supervisor's record, the `(g, owner, E)` of the target that the last witness
+/// named, `none` where the nomination wrote no witness, and the versions of the nomination's two reads
+/// of the shard's record, behind the owner's end and at the service, each `none` where it has none.
 pub(crate) fn reported(
     volume: VolumeId,
     (incarnation, serving_us): (u64, u64),
     witness: Option<&Revalidated>,
+    versions: [Option<u64>; 2],
 ) -> String {
     let witness = witness.map_or_else(
         || "none".to_owned(),
@@ -230,8 +297,11 @@ pub(crate) fn reported(
         },
     );
     let volume = volume.as_str();
+    let [ended, owned] =
+        versions.map(|read| read.map_or("none".to_owned(), |read| read.to_string()));
     format!(
-        "nominate volume={volume} incarnation={incarnation} serving_us={serving_us} witness={witness}\n"
+        "nominate volume={volume} incarnation={incarnation} serving_us={serving_us} witness={witness} \
+         ended={ended} owned={owned}\n"
     )
 }
 
@@ -274,23 +344,62 @@ pub(crate) fn invoked(words: &[OsString]) -> Option<u8> {
 }
 
 impl<S: Store> Nominate<'_, S> {
-    /// The status of the word `words` name, or `None` where their first word is not `nominate`.
+    /// The status of the word `words` name, or `None` where their first word is neither `nominate` nor
+    /// `shard`.
     pub(crate) fn invoked(&mut self, words: &[OsString]) -> Option<u8> {
         let (word, rest) = words.split_first()?;
-        if word != "nominate" {
-            return None;
-        }
-        let file = match rest {
-            [flag, file] if flag == "--config" => Path::new(file),
+        let word = ["nominate", "shard"]
+            .into_iter()
+            .find(|named| word == named)?;
+        let (file, runs) = match rest {
+            [flag, file] if flag == "--config" => (Path::new(file), false),
+            [flag, file, former]
+                if flag == "--config" && former == "--former-runs" && word == "nominate" =>
+            {
+                (Path::new(file), true)
+            }
             _ => {
                 let _ = writeln!(self.err, "{}", usage());
                 return Some(REFUSED);
             }
         };
-        Some(match loaded("nominate", file, self.err) {
-            Ok(config) => self.nominate(&config),
+        Some(match loaded(word, file, self.err) {
+            Ok(config) if word == "shard" => self.shard(&config),
+            Ok(config) => self.nominate(&config, runs),
             Err(status) => status,
         })
+    }
+
+    /// The word `shard`: one read of the shard's record through the configuration's store, and its line.
+    fn shard(&mut self, config: &Config) -> u8 {
+        let read = (self.store)(config).and_then(|mut store| lab_shard(&mut store));
+        let (version, owner, attempts, active) = match read {
+            Ok(read) => read,
+            Err(failed) => {
+                said(self.err, format_args!("shard: {failed}"));
+                return FAILED;
+            }
+        };
+        let (owner, host, active) = (owner.get(), config.host.get(), active.as_str());
+        let line = format!(
+            "shard version={version} owner={owner} attempts={attempts} host={host} active={active}\n"
+        );
+        self.told("shard", &line)
+    }
+
+    /// Writes `report`, the one line of `word`, to standard output and flushes it (REPORTS-OR-NO-ZERO).
+    fn told(&mut self, word: &str, report: &str) -> u8 {
+        let written = self.out.write_all(report.as_bytes());
+        match written.and_then(|()| self.out.flush()) {
+            Ok(()) => DONE,
+            Err(error) => {
+                said(
+                    self.err,
+                    format_args!("{word}: standard output refused the report: {error}"),
+                );
+                FAILED
+            }
+        }
     }
 
     /// Prints `line` on the error stream as the word's last word to its operator and returns `status`.
@@ -299,8 +408,9 @@ impl<S: Store> Nominate<'_, S> {
         status
     }
 
-    /// The nomination of `config`'s own host (NO-LOCK-READ, OWN-HOST-ALONE), and its report.
-    fn nominate(&mut self, config: &Config) -> u8 {
+    /// The nomination of `config`'s own host (NO-LOCK-READ, OWN-HOST-ALONE), and its report. `runs` is
+    /// the caller's word of `--former-runs`.
+    fn nominate(&mut self, config: &Config, runs: bool) -> u8 {
         let assignment = match lab_unlocked_assignment(&config.state) {
             Ok(assignment) => assignment,
             Err(error) => return self.ended(FAILED, format_args!("the assignment: {error:?}")),
@@ -381,9 +491,13 @@ impl<S: Store> Nominate<'_, S> {
         let looks: (&mut dyn FnMut() -> _, &mut dyn FnMut() -> _) = (&mut wait, &mut serves);
         // PREMISE-AHEAD, LIMIT-AHEAD: the three lines stand ahead of the nomination's first write, in one
         // write that the stream took whole and flushed.
+        let (premise, unshown) = match runs {
+            true => (PREMISE.replacen(LOST, RUNS, 1), UNSHOWN),
+            false => (PREMISE.to_owned(), ""),
+        };
         let stated = format!(
-            "kestrike-owner: nominate: the premise of this run: {PREMISE}\nkestrike-owner: nominate: \
-             the limit of this run: {LIMIT}\nkestrike-owner: nominate: what starts the takeover of \
+            "kestrike-owner: nominate: the premise of this run: {premise}\nkestrike-owner: nominate: \
+             the limit of this run: {LIMIT}{unshown}\nkestrike-owner: nominate: what starts the takeover of \
              this run: {STARTED}\n"
         );
         let took = self.err.write_all(stated.as_bytes());
@@ -394,8 +508,8 @@ impl<S: Store> Nominate<'_, S> {
         let pair = (&listed as &dyn Fn(_) -> _, &mut plane);
         let signed = (&holder, assignment.fields().incarnation);
         let nominated = lab_nominate(&gate, state, store, signed, pair, &config.bounds, looks);
-        let witness = match nominated {
-            Ok(witness) => witness,
+        let (witness, versions) = match nominated {
+            Ok(nominated) => nominated,
             // The door's text names the word.
             Err(refused) => {
                 said(self.err, refused);
@@ -405,14 +519,12 @@ impl<S: Store> Nominate<'_, S> {
         let Some((incarnation, serving_us)) = served.get() else {
             return self.ended(FAILED, "the nomination ended with no child that serves");
         };
-        let report = reported(volume, (incarnation, serving_us), witness.as_ref());
-        let written = self.out.write_all(report.as_bytes());
-        match written.and_then(|()| self.out.flush()) {
-            Ok(()) => DONE,
-            Err(error) => {
-                let line = format_args!("standard output refused the report: {error}");
-                self.ended(FAILED, line)
-            }
-        }
+        let report = reported(
+            volume,
+            (incarnation, serving_us),
+            witness.as_ref(),
+            versions,
+        );
+        self.told("nominate", &report)
     }
 }

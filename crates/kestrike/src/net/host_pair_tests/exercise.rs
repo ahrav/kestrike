@@ -21,7 +21,8 @@
 //!     KESTRIKE_EXERCISE_KEYS=N KESTRIKE_EXERCISE_BYTES=N KESTRIKE_EXERCISE_GENERATION=N \
 //!     KESTRIKE_OPEN_LINE=FILE [KESTRIKE_CLIENT=N] \
 //!     [KESTRIKE_FORMER_OPEN_LINE=FILE KESTRIKE_FORMER_REGISTRANT=FILE KESTRIKE_REGISTRANT=FILE \
-//!      [KESTRIKE_FORMER_RECORD=FILE]] \
+//!      [KESTRIKE_FORMER_RECORD=FILE] [KESTRIKE_NOMINATED_LINE=FILE KESTRIKE_FORMER_SHARD_LINE=FILE \
+//!       KESTRIKE_FORMER_PEER=OWNER-ADDRESS]] \
 //!     <test executable> --ignored --exact net::host_pair_tests::exercise::check --nocapture
 //! ```
 //!
@@ -71,6 +72,18 @@
 //!   owner's supervisor record, `supervisor` of its state directory, as it was carried to the client. A
 //!   run that ended the former owner's processes ahead of the takeover gives none, and the check then
 //!   holds nothing of that owner's end.
+//! - `KESTRIKE_NOMINATED_LINE`, where set, states that the former owner ran at the nomination: it is the
+//!   carried copy of the standby's `nominate` line, and `KESTRIKE_FORMER_SHARD_LINE` that of the line
+//!   `shard` printed on the former owner's host. Under it the former owner's record is required, and
+//!   `KESTRIKE_FORMER_PEER`, the one of the two addresses of `KESTRIKE_PEER` that is the former
+//!   owner's, as the section on the takeover states for its third form. `KESTRIKE_NOMINATED_LINE`
+//!   with no `KESTRIKE_FORMER_OPEN_LINE`, and either of the other two with no
+//!   `KESTRIKE_NOMINATED_LINE`, is refused by its name ahead of the bring-up, and so are two equal
+//!   addresses of `KESTRIKE_PEER`. The former owner's open file and registrant file are copied to the
+//!   client ahead of the nomination, while the open file's newest line is the serving child's; its
+//!   record is copied behind the owner's case's two lines of that child's end and ahead of the case's
+//!   stop; the serving owner's files once the standby's child serves. An open file copied behind the
+//!   withdrawal can hold the line of the child that the supervisor started there.
 //!
 //! `fill` ends in one of three ways, each behind the close of its session and the stop of its port, with
 //! one closing line that says in words whether the port's DMA stop was proven; an end without that proof
@@ -211,10 +224,18 @@
 //! Where the former owner's record is given, the case writes one line more behind the `RESULT` line, in
 //! the same write: `WITHDRAWAL <label>`, the withdrawal label that the record's reader
 //! (`bind::supervise::read`) returns, in the report's spelling, or `none`. It is the label ahead of the
-//! record's newest end, whichever child that end is of: the reader gives no label by a child. The label decides nothing of `ok`: a former owner that stood down on
+//! record's newest end, whichever child that end is of: the reader gives no label by a child. Under the
+//! form of a former owner that ran it is the label of the run that `check:former-owner` judges, the
+//! newest run of the former open, by that run's own status. The label decides nothing of `ok`: a
+//! former owner that stood down on
 //! a Report or on a later shard record passes by the three clauses of `check:former-owner`. `Conflict`
 //! and `PreemptAborted` are the labels of a former owner whose command the device refused or aborted.
 //! The `RESULT` object keeps its six members.
+//!
+//! Every check that prints its `RESULT` line writes one line more in the same write, behind the
+//! `WITHDRAWAL` line where that one stands: `KEYS {"exact":N,"missed":N}`, the count of the keys that
+//! read with exact bytes and of those that read as a miss. Behind a check that passed the two add up
+//! to the keys of the load; a check that a rule ended ahead of its first read prints two zeros.
 //!
 //! The line is for the exercise's own reader, which takes the object behind the tag as JSON. It is no
 //! input of the cell's gated check: that reader (`resulted` of the gated hardware cases) refuses an
@@ -247,7 +268,8 @@
 //! `owner-standby-takeover` run parts 1 and 2, as the module's last section states. Neither has run on a
 //! host, and the words of part 1 have run under no service manager. Part 1 has a second, orderly form,
 //! in which the case and its word send no signal of their own, which the paragraph behind the three
-//! parts states.
+//! parts states, and the step a third form that stops
+//! nothing ahead of the nomination, which the paragraph behind that one states.
 //!
 //! 1. On the owner's host, as root, the hold and then the kill, with `<i>` the unit's instance as `start`
 //!    and `stop` take it from the configuration's file name:
@@ -310,6 +332,97 @@
 //! It carries no former record: that record's newest end is the stopped child's, with the label
 //! `stopped`, which `check:former-owner` does not take.
 //!
+//! A third form of the step stops nothing ahead of the nomination, in the two cases of the profile
+//! `owner-standby-takeover-unstopped`. The owner's case prints
+//! `owner serves and nothing was stopped: unit=U start volume=V incarnation=N serving_us=T` and sends no
+//! signal of its own and asks its unit nothing while the standby's case runs
+//! `nominate --config FILE --former-runs`
+//! beside it. The standby's case has one waiting point, behind its readiness line and ahead of its one
+//! `nominate`. Where `KESTRIKE_NOMINATE_MINUTE` names a minute of UTC in the form `2026-12-31T18:40Z`,
+//! the case prints `standby waits for its minute: seconds=S`, waits until that minute begins, reads
+//! the clock once more and, only where that reading stands inside the minute, prints
+//! `nominate called: second=T`, that reading, and runs `nominate`: in that wait its
+//! caller reads that the former owner's child still serves with no end, that both bindings stand and
+//! that the client's load writes. Where the word is unset or holds no character the case does not
+//! wait, and every line reads as with no such word. A value in another form is refused by the word's
+//! name ahead of every act. Where the minute's last second has passed at the waiting point or behind
+//! the wait, the minute begins more than 472 s behind the readiness line, or the wait ended ahead of
+//! the minute, the case runs no `nominate`: it prints `nominate skipped: the minute has passed`,
+//! `nominate skipped: the minute begins more than 472 s behind the readiness line` or
+//! `nominate skipped: the wait ended ahead of the minute`, stops its unit,
+//! releases its binding and fails by the line of a cycle that is not met, `observe: nominate: the cycle
+//! is not met: <that line>; the unit's stop was asked and ended at status 0`.
+//! The former owner reads the end of its attach entry at its next view of the records and
+//! withdraws. The owner's case reads its own supervisor's record: at the first look that shows the
+//! serving child withdrawn or ended it runs `kestrike-owner shard --config FILE` and prints its line
+//! behind `observe:`, and fails where that record names another owner than its host; it then holds that
+//! child's end, an exit under `rerun` or `deposed` with that child's own withdrawal label, and prints
+//! `observe: end volume=V incarnation=N label=L` and `observe: withdrawal=W`. At the end of its hold it
+//! looks for a child at work, holds behind that look that no later child of its host served, stops
+//! the unit with `stop-proven`, whose proof it prints, reads its record once more behind that proof,
+//! held against the child of its readiness line, and releases. In the poll for the withdrawal a
+//! record that does not read ends the case by name with the unit left as it stands, and one that
+//! does not show the child that served waits out the hold and ends as a child with no end inside it.
+//! Inside the look an unread record shows no child, and a look that finds none behind its 120 pauses
+//! ends at `stop skipped`, by no
+//! name of the record. Behind the look a record that does not read, and one that no longer shows
+//! that child, end the case by name with the unit left as it stands; behind the proof they end it
+//! ahead of its release, with the unit stopped and its binding standing. The look stands ahead of the stop
+//! because the word refuses a stop where the record's newest child does not run, as between two
+//! children of the supervisor: the case reads its record a quarter of a second apart, for 120 pauses
+//! at the most, until the newest child has no end and its process runs, and prints
+//! `observe: child at work ahead of the stop: volume=V incarnation=N pauses=P`, the count of the
+//! pauses it asked for and no measured time. Where none comes it
+//! runs no `stop-proven`, prints
+//! `stop skipped: no child of the unit ran with no end in 120 pauses of 250 ms: unit=U state=S, not asked to stop, and its binding stands`
+//! and fails: the cycle is not met, and the host is held until its next boot. That stop is the unit's
+//! own, the manager's `SIGTERM` as in the orderly form,
+//! and it ends the child the supervisor started behind the withdrawal, which
+//! parks or waits as a standby and, with no IOMMU, holds the mark of the boot until then.
+//! A cycle of this form counts where the case `check` ends at 0, its `RESULT` line's `ok` is true,
+//! its `FORMER` line stands and neither case of the owner's side, the owner's and the standby's,
+//! failed, under `KESTRIKE_NOMINATED_LINE`, the carried copy of the standby's
+//! `nominate` line, which states the form: a rule that failed gives `ok` false and by itself fails no
+//! case. The former owner's record is then required (`check:former-owner`: no record, one that does not
+//! read, an end of the former open's run under another label, that run with no withdrawal label of its
+//! own, a later child that served), and `check:store-order` holds that line and
+//! `KESTRIKE_FORMER_SHARD_LINE`, the carried copy of the former host's `shard` line, to this takeover
+//! and to the store's counter: each file holds one such line, the report names the volume and the
+//! incarnation of the serving owner's open, the former line's `active=` is the former open's volume,
+//! its `owner=` is its `host=` and the `H` of `witness=G.H.E`, and its `version=` and the report's
+//! `ended=` each stand below `owned=`, each a number above 0. `attempts=` is compared with nothing.
+//! The shard line is held to a volume, a host and a version, and to no child or cycle: the run's order
+//! gives each cycle files of its own.
+//! Between `version=` and `ended=` the rule holds no order: by the caller's premise both are reads
+//! between the end's write and the takeover's, one on each host, and the store orders neither against
+//! the other; the rule itself holds `version=` below `owned=` and nothing of what withdrew the child.
+//! Both are versions of reads and no commit's own. The former owner's stop of serving is no write of
+//! the store. That no command of that owner came back refused by the device is the caller's premise as
+//! well: the check takes every withdrawal label and turns none down.
+//! Under that input `check` reads its keys through the other owner alone and, behind its last read and
+//! ahead of its port's stop, sends the former owner one request: the opening of a session, whose
+//! answers are read for 5 s, and, where one opened, one GET of key 0 with a wait of 1 s. The client
+//! sends the HELLOs of its opening at the start of those 5 s; behind a CHALLENGE with no READY it
+//! repeats its CONFIRM and then sends a fresh HELLO, so a host that answers so is asked through all
+//! of them, and a silent one at their start alone. `check:former-served` fails a check that this owner answered with a hit, a miss, a mismatch or
+//! a part of an object that was handed out in its order; `check:former-unsent` fails one whose GET the
+//! client's own side refused, or whose opening took no CHALLENGE and gave the transport no frame
+//! that it took, as under a transport that blocks or fails each send, which asked that owner nothing; and
+//! `check:former-session` fails one that took a reply of a handshake, a session that opened or a
+//! CHALLENGE alone, one that the client's session table refused as stale among them, and whose GET had a refusal or no answer, since the owner takes a CONFIRM and
+//! sends each reply of a handshake only while it serves. Silence with no such reply passes; a refusal
+//! comes only behind a session that opened, and fails. Ahead of the request a result that passed
+//! stands as `check:former-unjudged`, which a request that unwinds leaves, and a check that failed
+//! keeps its own fact. The line
+//! `FORMER {...}`, behind the result's in the same write, keeps each end apart with the session's
+//! state, says in words where the owner answered a handshake and no request was served, and holds
+//! four facts of the asking: `sent`, whether the transport took the GET's frame; `session_asked_us`
+//! and `get_asked_us`, the microseconds from the first frame of the opening, and of the GET, that
+//! the transport took to the opening's end, and to the GET's, `null` where it took none; and
+//! `limits_us`, the limit of the opening and the wait of the GET as the client held them. No listener and the
+//! limit are one observation for this client, silence. A child of the former host that waits as a
+//! standby turns no session table, and one that parks holds a stopped port.
+//!
 //! The kill of part 1 ends processes that hold their devices' queues, as the kill of the owner side's
 //! second case does: the volume's controller and the host's card can go on writing into memory that was
 //! theirs. So the owner's host carries no other measured owner, no client of another run, no other job
@@ -343,7 +456,8 @@
 //! wrote started the takeover, or the run cannot tell from its records which of the two the wait took
 //! first; what the nomination did is the designation, the witness and the fence. A cycle counts only
 //! where the former owner's processes are ended and its unit is held stopped ahead of `nominate` and
-//! through the cycle's release, as part 1 does. No rule of `check` shows that: a counted cycle carries
+//! through the cycle's release, as part 1 does; a cycle of the third form counts as
+//! its paragraph states. No rule of `check` shows the first: a counted cycle of it carries
 //! no former record, since the record of an owner that was killed with its supervisor holds no end.
 //! Where a record is carried, `check:former-owner` holds an owner that stood down under its supervisor,
 //! and it shows nothing of a kill or of its time. A `nominate` that stops behind the end of the owner's attach entry,
@@ -382,7 +496,12 @@
 //!   stopped, and a witness with no mark starts one that is refused with no write and no device
 //!   command, so a run cannot tell from its records which of the two that wait took first; what the
 //!   nomination does is the designation, the witness and the fence.
-//! - The report line of `nominate`, `nominate volume=V incarnation=N serving_us=T witness=G.H.E`.
+//! - The report line of `nominate`,
+//!   `nominate volume=V incarnation=N serving_us=T witness=G.H.E ended=S1 owned=S2`.
+//! - Under the third form: the premise line of `nominate --former-runs`, which states in the place of
+//!   its clause on the loss that nothing was done on the former owner's host; the line
+//!   `shard version=S owner=H attempts=E host=H0 active=V` that the owner's case printed behind the
+//!   withdrawal; and the `FORMER` line of `check`, behind its `RESULT` line.
 //! - For each owner host that stands attached, its registrant file, `registrant` of its state directory:
 //!   the line its owner printed at its last accepted open,
 //!   `registrant volume=<id> incarnation=<n> local=<d> own=<d> holder=<d>`, with the digests of the pair
@@ -550,7 +669,8 @@
 //! Each outcome prints one line, `observe: restart: ...`, with the child's incarnation and its end.
 //! Where the cycle is not met the case asks the unit's stop once, through `stop`, sends no signal,
 //! reads the record once more behind the stop, prints `observe: restart: the cycle is not met: ...;
-//! the unit is stopped` and fails with that line; its marker of exclusive use stays, and the
+//! the unit's stop was asked and ended at status N`, or `ended with no status`, and fails with that
+//! line; its marker of exclusive use stays, and the
 //! hold-device runbook (`docs/runbooks/failover/RB-hold-device.md`) restores the host. What the case
 //! cannot hold: the supervisor's backoff behind a child that did not serve is 2 s here, so a start can
 //! begin ahead of the case's stop. The line then names it, `a start stands behind the start that was
@@ -635,7 +755,8 @@
 //!
 //! Two more ignored cases run the step `successor` of a takeover's cycle, one on each owner host, as
 //! root: the cases of the profile `owner-standby-takeover`, whose role `standby` starts once the role
-//! `owner` printed its readiness line. A third, the last of the list below, runs the owner's part in its
+//! `owner` printed its readiness line. A third, the list's bullet of the profile
+//! `owner-standby-takeover-orderly`, runs the owner's part in its
 //! orderly form. Each takes `KESTRIKE_OWNER_BINARY`, `KESTRIKE_OWNER_CONFIG`,
 //! `KESTRIKE_OWNER_BIND` and `KESTRIKE_OWNER_STATE` of its own host as the cases above do, and
 //! `KESTRIKE_OWNER_AHEAD_OF_BIND` where it is set, reads its
@@ -713,10 +834,13 @@
 //!   starts behind a proven stop. It holds the unit masked for the hold time as the kill form's case
 //!   does, releases the binding, and unmasks nothing. The standby's role of that profile runs the
 //!   standby's case above.
+//! - The two cases of the profile `owner-standby-takeover-unstopped` run the step's third form, as its
+//!   paragraph in the section on the takeover states: the owner's case holds for the hold time from its
+//!   readiness line, and the standby's case is the standby's case above with `nominate --former-runs`.
 //!
 //! The owner's hold is a time and no reading of the standby: it covers the standby's case where that
 //! case ends inside it. The kill is sent inside the case, outside the lane's kill custody, and what it
-//! leaves on the owner's host is what the section on the takeover states. None of the three cases has
+//! leaves on the owner's host is what the section on the takeover states. None of the five cases has
 //! run on a host.
 //!
 //! # Exclusive use and retained state ahead of a kill
@@ -1280,7 +1404,7 @@ fn read<'m, D: Datagrams<'m>>(
         }
         match client.get(key(n), 0, BODY_CAP as u32, pump.now_us(), wait_us) {
             Ok(id) => break fetch(client, id, pump),
-            Err(_) => pump.turn(client),
+            Err(_) => _ = pump.turn(client),
         }
     };
     match fetched.outcome {
@@ -1387,16 +1511,30 @@ struct Former {
     /// The former owner's carried supervisor record, empty for a file that did not read, and `None` where
     /// no input names one.
     record: Option<Vec<u8>>,
+    /// Under the form of a former owner that ran at the nomination, which `KESTRIKE_NOMINATED_LINE`
+    /// states: the carried files of the standby's `nominate` line and of the former host's `shard` line,
+    /// each `None` for a file that did not read. `None` where no input states the form.
+    ran: Option<[Option<Vec<u8>>; 2]>,
+    /// Under that form, the former owner's station, which `check` takes from `KESTRIKE_FORMER_PEER`.
+    peer: Option<(Ipv4Addr, u16)>,
 }
 
 impl Former {
-    /// The former owner's files as the environment names them: `None` where `KESTRIKE_FORMER_OPEN_LINE` is
-    /// unset, which is a check of no takeover.
-    fn stated() -> Option<Self> {
-        Self::read(&|name| {
-            let path = std::env::var_os(name)?;
-            Some(Self::carried(name, std::path::Path::new(&path)))
-        })
+    /// The former owner's files as the environment names them, beside `serving`, the bytes of the
+    /// serving owner's open file as `check` read them: `None` where `KESTRIKE_FORMER_OPEN_LINE` is
+    /// unset, which is a check of no takeover. Panics with the refusal of [`Former::read`], by the
+    /// input's name: `check` calls this ahead of its bring-up.
+    fn stated(serving: Option<&[u8]>) -> Option<Self> {
+        let read = Self::read(serving, &|name| Self::named(name, std::env::var_os(name)));
+        read.unwrap_or_else(|refused| panic!("{refused}; see the module docs"))
+    }
+
+    /// The carried file of the input `name`, whose word is `path` ([`Former::carried`]): `None` where
+    /// the word is unset or holds no character, as a role's environment file states a declared word
+    /// that names no file, and `Some(None)` for a file that did not read.
+    fn named(name: &str, path: Option<std::ffi::OsString>) -> Option<Option<Vec<u8>>> {
+        let path = path.filter(|path| !path.is_empty())?;
+        Some(Self::carried(name, std::path::Path::new(&path)))
     }
 
     /// The bytes of the carried file at `path` that the input `name` names, read as a regular file that
@@ -1414,21 +1552,52 @@ impl Former {
     /// The former owner's files as `file` gives them by an input's name: `None` for an input that is
     /// unset, and `Some(None)` for one whose file did not read. `None` where `file` gives no
     /// `KESTRIKE_FORMER_OPEN_LINE`. A former open file that is named and did not read is a takeover's
-    /// with no line, which fails its rule.
-    fn read(file: &dyn Fn(&str) -> Option<Option<Vec<u8>>>) -> Option<Self> {
-        let line = file("KESTRIKE_FORMER_OPEN_LINE")?;
-        let registrant =
-            |name| file(name).unwrap_or_else(|| panic!("set {name}; see the module docs"));
-        let serving = file("KESTRIKE_OPEN_LINE").flatten();
-        Some(Self {
-            opens: [&line, &serving].map(|file| file.as_deref().and_then(opened_as)),
+    /// with no line, which fails its rule. `serving` is the serving owner's open file as `check`'s one
+    /// read of it gave its bytes: `file` is asked for no file of that owner's open. `Err`, by the
+    /// input's name, for an input of a takeover that is set while the input it needs is not: the
+    /// former owner's record and registrant, the serving owner's registrant and
+    /// `KESTRIKE_NOMINATED_LINE` need `KESTRIKE_FORMER_OPEN_LINE`, and
+    /// `KESTRIKE_FORMER_SHARD_LINE` and `KESTRIKE_FORMER_PEER` each need `KESTRIKE_NOMINATED_LINE`.
+    /// `file` is asked of `KESTRIKE_FORMER_PEER`, a word and no file, only whether it is set.
+    fn read(
+        serving: Option<&[u8]>,
+        file: &dyn Fn(&str) -> Option<Option<Vec<u8>>>,
+    ) -> Result<Option<Self>, String> {
+        let inputs = [
+            "KESTRIKE_FORMER_OPEN_LINE",
+            "KESTRIKE_NOMINATED_LINE",
+            "KESTRIKE_FORMER_SHARD_LINE",
+            "KESTRIKE_FORMER_PEER",
+            "KESTRIKE_FORMER_RECORD",
+            "KESTRIKE_FORMER_REGISTRANT",
+            "KESTRIKE_REGISTRANT",
+        ];
+        let [line, nominated, shard, peer, record, former, serves] = inputs.map(file);
+        let set = [&line, &nominated, &shard, &peer, &record, &former, &serves];
+        let set = set.map(Option::is_some);
+        for (input, needed) in [(1, 0), (2, 1), (3, 1), (4, 0), (5, 0), (6, 0)] {
+            if set[input] && !set[needed] {
+                let (input, needed) = (inputs[input], inputs[needed]);
+                return Err(format!("{input} is set and {needed} is not"));
+            }
+        }
+        let Some(line) = line else {
+            return Ok(None);
+        };
+        let registrant = |name, file: Option<Option<Vec<u8>>>| {
+            file.unwrap_or_else(|| panic!("set {name}; see the module docs"))
+        };
+        Ok(Some(Self {
+            opens: [line.as_deref(), serving].map(|file| file.and_then(opened_as)),
             line: line.as_deref().and_then(OpenLine::of),
             registrants: [
-                registrant("KESTRIKE_FORMER_REGISTRANT"),
-                registrant("KESTRIKE_REGISTRANT"),
+                registrant("KESTRIKE_FORMER_REGISTRANT", former),
+                registrant("KESTRIKE_REGISTRANT", serves),
             ],
-            record: file("KESTRIKE_FORMER_RECORD").map(Option::unwrap_or_default),
-        })
+            record: record.map(Option::unwrap_or_default),
+            ran: nominated.map(|nominated| [nominated, shard.flatten()]),
+            peer: None,
+        }))
     }
 
     /// The fact of the first rule of a takeover's check that fails for the serving owner's open `opened`
@@ -1488,13 +1657,83 @@ impl Former {
     }
 
     /// The line `check` prints behind its result where it was given the former owner's record: the
-    /// withdrawal label that the record's reader returns for that owner, or `none`. `None` where no input
-    /// names a record.
+    /// withdrawal label that the record's reader returns for that owner, or `none`. Under the form of a
+    /// former owner that ran it is the label of the run that the rule judges ([`Former::own_label`]).
+    /// `None` where no input names a record.
     fn withdrawal(&self) -> Option<String> {
         let reading = crate::bind::supervise::read(self.record.as_deref()?);
-        let label = reading.withdrawal;
+        let label = match self.ran {
+            Some(_) => self.own_label(),
+            None => reading.withdrawal,
+        };
         Some(label.map_or_else(|| "none".to_owned(), |label| format!("{label:?}")))
     }
+
+    /// The withdrawal label of the newest run of the former open's volume and incarnation in the
+    /// former owner's record, as that run's own `Withdrawn` status carried it. `None` with no record,
+    /// no former open or no such run, and for a run with no label of its own: an earlier child's
+    /// label is none of this run's.
+    fn own_label(&self) -> Option<crate::failover::report::Withdrawal> {
+        let (was, record) = self.opens[0].as_ref().zip(self.record.as_deref())?;
+        let runs = crate::bind::supervise::runs(record);
+        (runs.iter().rfind(|run| is_child(run, (&was.0, was.1)))?).withdrawal
+    }
+
+    /// The fact of the first rule that fails under the form of a former owner that ran at the nomination,
+    /// behind the rules of [`Former::fact`]: the former owner's record is required, with a withdrawal
+    /// label of the judged run's own ([`Former::own_label`]), and the two carried lines show the store's
+    /// order of this takeover ([`store_ordered`]), which needs both opens. `None` where each holds, and
+    /// for a check of another form.
+    fn ran_fact(&self) -> Option<&'static str> {
+        let [nominated, shard] = self.ran.as_ref()?;
+        if self.own_label().is_none() {
+            return Some("former-owner");
+        }
+        let [Some(was), Some(is)] = &self.opens else {
+            return Some("store-order");
+        };
+        let lines = nominated.as_deref().zip(shard.as_deref());
+        let ordered =
+            lines.and_then(|(nominated, shard)| store_ordered(nominated, shard, [was, is]));
+        ordered.is_none().then_some("store-order")
+    }
+}
+
+/// Whether the store's counter orders the former owner ahead of the takeover's write, by two carried
+/// lines: `nominated`, the standby's report line `nominate ... witness=G.H.E ended=S1 owned=S2`, and
+/// `shard`, the line `shard version=S owner=O attempts=E host=H0 active=V` that the former host read
+/// behind its withdrawal, each alone on its line or behind `observe: `. The two lines are held to this
+/// takeover by `was` and `is`, the volume and the incarnation of the former owner's open and of the
+/// serving owner's: the nominate line names the serving open's volume and incarnation, and `V` is the
+/// former open's volume. `E` is compared with nothing. It holds where the former host's record
+/// named that host owner (`O` is `H0`), that host is the `H` of the witness, and `S` and `S1` each stand
+/// below `S2`: the takeover's write lies above `S1` and at or below `S2`, and at `S` the record still
+/// named the former host. `S` and `S1` are versions of reads on two hosts. That both stand between the
+/// end's write and the takeover's is the caller's premise, and the store orders neither read against
+/// the other: the rule holds no order between them. Each file holds one line of its tag,
+/// `nominate volume=` or `shard version=`, among its lines, and each number stands above 0. `None`
+/// where a file holds no such line or two, or a word is absent or is no such number, `ended=none`
+/// among them.
+fn store_ordered(nominated: &[u8], shard: &[u8], [was, is]: [&(String, u64); 2]) -> Option<()> {
+    fn words<'f>(file: &'f [u8], tag: &str) -> Option<impl Fn(&str) -> Option<&'f str>> {
+        let lines = std::str::from_utf8(file).ok()?.lines();
+        let mut tagged = lines.filter_map(|line| {
+            let line = line.strip_prefix("observe: ").unwrap_or(line);
+            line.starts_with(tag).then_some(line)
+        });
+        let line = tagged.next().filter(|_| tagged.next().is_none())?;
+        Some(move |key: &str| word_of(line, key))
+    }
+    let nominated = words(nominated, "nominate volume=")?;
+    let shard = words(shard, "shard version=")?;
+    let number = |word: Option<&str>| word?.parse::<u64>().ok().filter(|&n| n > 0);
+    let named = number(nominated("witness=")?.split('.').nth(1))?;
+    let (ended, owned) = (number(nominated("ended="))?, number(nominated("owned="))?);
+    let (owner, host) = (number(shard("owner="))?, number(shard("host="))?);
+    let version = number(shard("version="))?;
+    let child = (nominated("volume=")?, number(nominated("incarnation="))?) == (&*is.0, is.1);
+    let held = child && shard("active=")? == was.0;
+    (held && owner == host && host == named && version < owned && ended < owned).then_some(())
 }
 
 /// The volume and the incarnation of a line of an owner's, from its first two words behind its tag:
@@ -1592,7 +1831,8 @@ fn accepted(line: Option<&OpenLine>) -> Result<(Opened, (u64, u32)), Checked> {
 /// session, `None` where none is active, the former owner's files where the check is a takeover's, and the
 /// read of each of `keys` in order: `read` gives a key's read and the microseconds since the case's start
 /// at its end, and is asked for no key behind the first that fails a rule. The words of a read that ended
-/// otherwise go to `kept`, which the case writes behind its port's stop.
+/// otherwise go to `kept`, which the case writes behind its port's stop, and so does the line `KEYS`,
+/// behind the last key that was asked: the count of the keys that read exact and of those that missed.
 fn judged(
     (opened, tenure): (Opened, (u64, u32)),
     session: Option<(u64, u32)>,
@@ -1608,26 +1848,40 @@ fn judged(
         (Some(session), ..) if session != tenure => Some("open-line"),
         (_, Opened::Fresh, false) => Some("fresh-later-tenure"),
         (_, Opened::Warm | Opened::Cold, true) => Some("first-tenure-not-fresh"),
-        _ => former.and_then(|former| former.fact(opened, tenure)),
+        _ => former.and_then(|former| former.fact(opened, tenure).or_else(|| former.ran_fact())),
     };
     if let Some(fact) = fact {
         return Checked::failed(open, fact, None);
     }
-    let mut first_hit_us = None;
+    let (mut first_hit_us, mut exact, mut missed) = (None, 0_u32, 0_u32);
+    let mut fact = None;
     for n in keys {
-        let fact = match read(n) {
+        fact = match read(n) {
             (Read::Exact, at_us) => {
                 first_hit_us.get_or_insert(at_us);
+                exact += 1;
                 continue;
             }
-            (Read::Miss, _) if opened != Opened::Fresh => continue,
-            (Read::Miss, _) => "miss",
-            (Read::OtherBytes, _) => "bytes",
+            (Read::Miss, _) => {
+                missed += 1;
+                if opened != Opened::Fresh {
+                    continue;
+                }
+                Some("miss")
+            }
+            (Read::OtherBytes, _) => Some("bytes"),
             (Read::Other(ended), _) => {
                 kept.push(format!("check: key {n}: {ended}"));
-                "read"
+                Some("read")
             }
         };
+        break;
+    }
+    kept.push(format!(
+        "KEYS {}",
+        json!({"exact": exact, "missed": missed})
+    ));
+    if let Some(fact) = fact {
         return Checked::failed(open, fact, first_hit_us);
     }
     Checked {
@@ -1732,10 +1986,12 @@ fn carried(index: usize) -> (u32, [u8; crate::net::KEY_LEN]) {
 
 /// The open line of the carried open file at `path`, read as a regular file of [`OPEN_BYTES`] at the
 /// most, opened without a wait; `None` for a path that is no such file, a FIFO among them, for a longer
-/// file and for one that holds no line ([`OpenLine::of`]). `check` calls this ahead of its bring-up.
-fn open_line_at(path: &std::path::Path) -> Option<OpenLine> {
-    let bytes = crate::bind::Host::bytes_of(path, OPEN_BYTES)?;
-    OpenLine::of(&bytes)
+/// file and for one that holds no line ([`OpenLine::of`]). Beside the line, the bytes that were read:
+/// `check` calls this once, ahead of its bring-up, and a takeover's check takes the serving owner's
+/// open from these bytes.
+fn open_line_at(path: &std::path::Path) -> (Option<OpenLine>, Option<Vec<u8>>) {
+    let bytes = crate::bind::Host::bytes_of(path, OPEN_BYTES);
+    (bytes.as_deref().and_then(OpenLine::of), bytes)
 }
 
 /// A client of the lab owner with an active session, for the principal and the key `who` that the
@@ -1889,17 +2145,26 @@ fn check() {
     let who = carried(client_index());
     let file = std::env::var_os("KESTRIKE_OPEN_LINE")
         .expect("set KESTRIKE_OPEN_LINE; see the module docs");
-    let line = open_line_at(std::path::Path::new(&file));
+    let (line, open) = open_line_at(std::path::Path::new(&file));
     let (mappings, lock) = mappings();
     eprintln!("check: {load:?}");
-    let owners: Vec<_> = (peers().into_iter())
+    let mut owners: Vec<_> = (peers().into_iter())
         .map(|owner| (owner, OWNER_PORT))
         .collect();
     assert!(
         matches!(owners.len(), 1 | 2),
         "KESTRIKE_PEER names one owner, or the two owner hosts of a pair"
     );
-    let former = Former::stated();
+    let mut former = Former::stated(open.as_deref());
+    // Under the form of a former owner that ran, the keys are read through the other owner alone.
+    if let Some(former) = former.as_mut().filter(|former| former.ran.is_some()) {
+        let hop = |peer| stations(&mappings, CLIENT_PORT, &[peer]).map(|_| peer);
+        let hop = |peer| {
+            hop(peer).map_err(|_| "KESTRIKE_FORMER_PEER names no recorded next hop".to_owned())
+        };
+        let peer = former_peer(&word, &mut owners).and_then(hop);
+        former.peer = Some(peer.unwrap_or_else(|refused| panic!("{refused}; see the module docs")));
+    }
     let (mut kept, mut found, mut stopped) = (Vec::new(), None, None);
     // The handler stands across the runner as in `fill`; `check` reads no flag, so a `SIGTERM` ends
     // nothing and the one pass ends by its own bounds, behind the port's stop.
@@ -1918,12 +2183,25 @@ fn check() {
     // `RESULT` line are written now, whether or not the port's stop was proven, ahead of the case's
     // failure for a stop that was not. What the body found stands here ahead of the port's stop, so
     // the line is written behind a stop that unwound as well.
+    let mut taken = |tag: &str| {
+        let at = kept.iter().position(|line| line.starts_with(tag));
+        at.map(|at| kept.remove(at))
+    };
+    // A check that asked for no key read none: its line holds two zeros.
+    let keys = taken("KEYS ").unwrap_or_else(|| "KEYS {\"exact\":0,\"missed\":0}".to_owned());
+    let behind = [Some(keys), taken("FORMER ")];
     for line in &kept {
         eprintln!("{line}");
     }
     if let Some(found) = &found {
         let withdrawal = former.as_ref().and_then(Former::withdrawal);
-        printed(&mut std::io::stdout(), found, withdrawal.as_deref())
+        // One write holds the result's line, the withdrawal's, the keys' and the former owner's.
+        let mut lines = Vec::new();
+        printed(&mut lines, found, withdrawal.as_deref()).expect("a write to memory");
+        let behind = behind.iter().flatten();
+        lines.extend(behind.flat_map(|line| format!("\n{line}\n").into_bytes()));
+        let mut out = std::io::stdout();
+        (out.write_all(&lines).and_then(|()| out.flush()))
             .expect("standard output takes the RESULT line");
     }
     if let Err(unwound) = ran {
@@ -2045,7 +2323,15 @@ fn check_the_keys<'e>(
                             checked(open, former, &mut client, &mut pump, load, WAIT_US, kept);
                         let (report, burst) = client.close(pump.now_us());
                         kept.push(format!("close {report:?}"));
-                        let port = kept_ahead(result, found.clone(), || burst.into_port());
+                        // Under the form the former owner is still to be asked: no passing result
+                        // stands ahead of this hand-back either.
+                        let asks = former.is_some_and(|former| former.peer.is_some());
+                        let ahead = if asks {
+                            unjudged(&found)
+                        } else {
+                            found.clone()
+                        };
+                        let port = kept_ahead(result, ahead, || burst.into_port());
                         (Some(found), (None, Some(port)))
                     }
                     Err((mut burst, cause)) => {
@@ -2067,6 +2353,22 @@ fn check_the_keys<'e>(
             )
         }
     };
+    // Under the form of a former owner that ran: the one request to that owner alone, behind the last
+    // read and with the result kept, ahead of the port's stop.
+    let (found, port) = match former.and_then(|former| former.peer) {
+        Some(peer) => judged_behind(result, found, || {
+            let (local, station) = stations(mappings, CLIENT_PORT, &[peer])
+                .expect("the former owner's station, as the case read it ahead of the bring-up");
+            let burst = over(port, (local, &station), pools, registration);
+            let releases = Releases::new(4, &mut EngineBudget::new(1 << 24)).unwrap();
+            let (ended, spans, closed, burst) =
+                asked_alone(who, (view, &releases), burst, &mut pump, load);
+            kept.push(format!("close of the one request {closed:?}"));
+            kept.push(format!("FORMER {}", former_line(&ended, spans)));
+            ([ended.0, ended.2], burst.into_port())
+        }),
+        None => (found, port),
+    };
     kept_ahead(result, found, || {
         let mut port = port;
         let stopped = port.stop_once().map_err(|unproven| format!("{unproven:?}"));
@@ -2080,6 +2382,242 @@ fn check_the_keys<'e>(
 fn kept_ahead<T>(result: &mut Option<Checked>, found: Checked, stop: impl FnOnce() -> T) -> T {
     *result = Some(found);
     stop()
+}
+
+/// `found` as the one request to the former owner judges it ([`former_judged`]). Ahead of the request
+/// `result` holds [`unjudged`] of it, so a request that unwinds leaves no passing result with the
+/// former owner unasked; the judged result is its caller's to keep behind it.
+fn judged_behind<T>(
+    result: &mut Option<Checked>,
+    found: Checked,
+    request: impl FnOnce() -> ([&'static str; 2], T),
+) -> (Checked, T) {
+    let ([end, session], back) = kept_ahead(result, unjudged(&found), request);
+    (former_judged(end, session, found), back)
+}
+
+/// `found` as it stands while the former owner is still to be asked: the failure
+/// `check:former-unjudged` where it passed, and `found` with its own fact where it failed.
+fn unjudged(found: &Checked) -> Checked {
+    match found.ok {
+        true => Checked::failed(found.open, "former-unjudged", found.first_hit_us),
+        false => found.clone(),
+    }
+}
+
+/// The limit of the opening of the session that a check of the form with no stop asks of the former
+/// owner alone, in microseconds.
+const FORMER_OPEN_US: u64 = 5_000_000;
+/// The wait of the one GET that such a check sends the former owner, in microseconds.
+const FORMER_WAIT_US: u64 = 1_000_000;
+/// What the `FORMER` line says where the owner answered a handshake, with a session that opened or
+/// with a CHALLENGE alone, and the GET behind it had a refusal or no answer.
+const HANDSHAKE: &str = "the former host answered a handshake and served no request";
+
+/// What the one request measured beside its end: whether the transport took the GET's frame, and for
+/// how long the session and the GET were asked, each in microseconds from the first of its frames
+/// that the transport took to its end, the opening's or the GET's; `None` where it took none.
+type Spans = (bool, Option<u64>, Option<u64>);
+
+/// The object of the `FORMER` line, for the one request to the former owner alone: the GET's `end`
+/// (`hit`, `miss`, `mismatch`, `part`, `refused`, `silent` or `unsent`), the owner's `status` for a
+/// refusal, the session's state (`opened`; `challenged` where the owner sent a CHALLENGE and no READY
+/// followed; or `opening` or `failed` at the limit), [`HANDSHAKE`] where the owner answered a
+/// handshake and the GET had a refusal or no answer, and four facts of the asking: `sent`,
+/// `session_asked_us` and `get_asked_us` ([`Spans`]), and `limits_us`, the limit of the opening and
+/// the wait of the GET as the client held them. No listener and the limit are one
+/// observation for this client, silence: its transport has no connect that a host could refuse.
+fn former_line(
+    (end, status, session): &(&str, Option<String>, &str),
+    (sent, session_us, get_us): Spans,
+) -> String {
+    let answered =
+        matches!(*session, "opened" | "challenged") && matches!(*end, "refused" | "silent");
+    let handshake = answered.then_some(HANDSHAKE);
+    let line = json!({
+        "asked": "get", "end": end, "status": status, "session": session, "handshake": handshake,
+        "sent": sent, "session_asked_us": session_us, "get_asked_us": get_us,
+        "limits_us": [FORMER_OPEN_US, FORMER_WAIT_US],
+    });
+    line.to_string()
+}
+
+/// `found`, or the failure `check:former-served:<end>` where `found` passed and the former owner
+/// answered the one GET with a hit, a miss, a mismatch or a part of an object, the failure
+/// `check:former-unsent` where the client's own side refused the GET, or the opening took no
+/// CHALLENGE and gave the transport no frame that it took, which then
+/// asked that owner nothing, and the failure `check:former-session` where the owner answered a
+/// handshake, with a session that opened or with a CHALLENGE alone, and the GET had a refusal or no
+/// answer. The owner takes a CONFIRM, and sends each reply of a handshake, only under a serving
+/// token that admits a reply, which it holds in `Serving` alone: a reply of a handshake shows the
+/// former owner serving at that time. Silence with no such reply passes; a refusal comes only behind
+/// a session that opened, and fails. A check that failed another rule keeps that rule's fact.
+fn former_judged(end: &str, session: &str, found: Checked) -> Checked {
+    let fact = match (end, session) {
+        ("hit" | "miss" | "mismatch" | "part", _) => format!("former-served:{end}"),
+        ("unsent", _) => "former-unsent".to_owned(),
+        (_, "opened" | "challenged") => "former-session".to_owned(),
+        _ => return found,
+    };
+    match found.ok {
+        true => Checked::failed(found.open, &fact, found.first_hit_us),
+        false => found,
+    }
+}
+
+/// One GET of key 0 of `load` through `client`, whose session is the former owner's, with a wait of
+/// [`FORMER_WAIT_US`]: its end and, for a refusal, the owner's status. A GET that ended behind bytes
+/// that were handed out is a part, whoever ended it: the client hands out fragments in their order, so
+/// a later fragment above a missing first one is no part. An end with no byte handed out that the
+/// client's own clock or its session's end decided is silence, and a GET that the client's own side
+/// refused is `unsent`: it never left.
+fn asked<'m, D: Datagrams<'m>>(
+    client: &mut Client<'m, D>,
+    pump: &mut impl Pump<'m, D>,
+    load: &Load,
+) -> (&'static str, Option<String>) {
+    let now = pump.now_us();
+    let Ok(id) = client.get(key(0), 0, BODY_CAP as u32, now, FORMER_WAIT_US) else {
+        return ("unsent", None);
+    };
+    let fetched = fetch(client, id, pump);
+    let counts = client.fetch_report().outcomes;
+    let owner = counts.pressure + counts.failed > 0;
+    match fetched.outcome {
+        Outcome::Complete if fetched.bytes == object(0, load.generation, load.bytes) => {
+            ("hit", None)
+        }
+        Outcome::Complete => ("mismatch", None),
+        Outcome::Missing => ("miss", None),
+        Outcome::Incomplete(_) => ("part", None),
+        _ if counts.incomplete + counts.cancelled > 0 => ("part", None),
+        Outcome::Pressure(status) | Outcome::Failed(status) if owner => {
+            ("refused", Some(format!("{status:?}")))
+        }
+        _ => ("silent", None),
+    }
+}
+
+/// The one request that a check of the form with no stop sends the former owner alone, over `burst`, a
+/// burst of the case's port toward that owner: the opening of a session, whose answers are read for
+/// [`FORMER_OPEN_US`], and where one opened [`asked`] ([`opened_alone`]). The client sends the HELLOs
+/// of its opening at the start of that time; behind a CHALLENGE with no READY it repeats its CONFIRM
+/// and then sends a fresh HELLO, so an owner that answers so is asked through all of that time, and
+/// a CHALLENGE that comes behind the last HELLO still opens the session: the limit is of the answers
+/// read. Gives the request's end, the status and the session's state, what the request measured
+/// ([`Spans`]) and the report of the session's close, and the transport back behind that close.
+fn asked_alone<'m, D: Datagrams<'m>>(
+    who: (u32, [u8; crate::net::KEY_LEN]),
+    memory: (&'m PacketPool<'m>, &'m Releases),
+    burst: D,
+    pump: &mut impl Pump<'m, D>,
+    load: &Load,
+) -> (
+    (&'static str, Option<String>, &'static str),
+    Spans,
+    PollReport,
+    D,
+) {
+    let mut client = alone(who, memory, burst);
+    let (ended, spans) = opened_alone(&mut client, pump, load);
+    let (closed, burst) = client.close(pump.now_us());
+    (ended, spans, closed, burst)
+}
+
+/// The client of [`asked_alone`] over `burst`, with no session opened.
+fn alone<'m, D: Datagrams<'m>>(
+    (principal, key): (u32, [u8; crate::net::KEY_LEN]),
+    (view, releases): (&'m PacketPool<'m>, &'m Releases),
+    burst: D,
+) -> Client<'m, D> {
+    let memory = ClientMemory {
+        receive: view,
+        releases,
+        requests: RequestTable::new(SLOTS, 1, SLOTS),
+        sources: Box::default(),
+        routes: super::super::client_tests::routes(),
+    };
+    let mut config = client_config(0);
+    config.principal = principal;
+    let keys = [KeyEntry {
+        principal,
+        key: &key,
+    }];
+    let mut budget = EngineBudget::new(1 << 24);
+    let client = Client::initialize(config, memory, burst, &keys, EPOCH, &mut budget);
+    client.expect("the client that opened the check's session initializes again")
+}
+
+/// The opening and the GET of [`asked_alone`] through `client`. An opening that the session table
+/// turned down sent no HELLO, and ends `unsent`; so does one that took no CHALLENGE and whose polls
+/// report no frame that the transport took, as under a transport that blocks or fails each send. A
+/// CHALLENGE that the client took stands as its pending handshake until a READY activates it or a
+/// fresh HELLO clears it, so it is read behind each turn; one that the session table refused, as
+/// stale or as a mismatch, stands in the table's report, which is read behind the last turn. With
+/// either and no READY behind it the session's state is `challenged`.
+fn opened_alone<'m, D: Datagrams<'m>>(
+    client: &mut Client<'m, D>,
+    pump: &mut impl Pump<'m, D>,
+    load: &Load,
+) -> ((&'static str, Option<String>, &'static str), Spans) {
+    let opening = pump.now_us();
+    client.session(opening);
+    if client.state() == SessionState::Failed {
+        return (("unsent", None, "failed"), (false, None, None));
+    }
+    let (mut challenged, mut first) = (false, None);
+    while client.state() != SessionState::Active && pump.now_us() - opening <= FORMER_OPEN_US {
+        let now = pump.now_us();
+        if pump.turn(client).sent > 0 {
+            first.get_or_insert(now);
+        }
+        let owner = super::super::datagram::PeerId(0);
+        challenged |= client.sessions_mut().pending(owner).is_some();
+    }
+    let refused = client.session_report();
+    challenged |= refused.stale + refused.mismatched > 0;
+    let session_us = first.map(|first| pump.now_us() - first);
+    let state = match client.state() {
+        SessionState::Active => {
+            let admitted = pump.now_us();
+            let (end, status) = asked(client, pump, load);
+            let gets = client.fetch_report();
+            let sent = gets.first_sends.iter().sum::<u64>() > 0;
+            let asked_us = (pump.now_us() - admitted).saturating_sub(gets.first_send_us);
+            let spans = (sent, session_us, sent.then_some(asked_us));
+            return ((end, status, "opened"), spans);
+        }
+        _ if challenged => "challenged",
+        SessionState::Failed => "failed",
+        _ => "opening",
+    };
+    let asked = challenged || first.is_some();
+    let end = if asked { "silent" } else { "unsent" };
+    ((end, None, state), (false, session_us, None))
+}
+
+/// The former owner's station under the form of a former owner that ran: the one of `owners`, the two
+/// that `KESTRIKE_PEER` names, that `word` gives as `KESTRIKE_FORMER_PEER`. It is taken out of `owners`,
+/// so that the check reads its keys through the other owner alone. `Err` with the refusal's line, by the
+/// input's name, for a word that is unset or names none of two owners, and for two owners at one
+/// address, which are no pair of two owner hosts.
+fn former_peer(
+    word: &dyn Fn(&str) -> Option<String>,
+    owners: &mut Vec<(Ipv4Addr, u16)>,
+) -> Result<(Ipv4Addr, u16), String> {
+    if let [first, second] = owners[..]
+        && first.0 == second.0
+    {
+        let twice =
+            "KESTRIKE_PEER names one address twice, and the form asks the pair's two owners";
+        return Err(twice.to_owned());
+    }
+    let named = word("KESTRIKE_FORMER_PEER").and_then(|peer| peer.parse::<Ipv4Addr>().ok());
+    let at = named.and_then(|named| owners.iter().position(|owner| owner.0 == named));
+    let at = at.filter(|_| owners.len() == 2);
+    let refused = "KESTRIKE_FORMER_PEER names one of the two owners of KESTRIKE_PEER";
+    at.map(|at| owners.remove(at))
+        .ok_or_else(|| refused.to_owned())
 }
 
 /// Runs `body` over the module's simulated owner with the client at `peer` of its two peers, of which
@@ -2111,6 +2649,27 @@ fn simulated_over(
     objects: &[([u8; 32], usize, &[u8])],
     body: impl for<'m> FnOnce(Client<'m, LinkEnd<'m>>, &mut Simulated<'_, '_, '_, '_, '_>),
 ) {
+    simulated_link(peer, objects, |end, (pool, releases), sources, pump| {
+        let client = client(peer, pool, releases, sources, end, pump)
+            .map_err(|_| "no session")
+            .expect("the session opened");
+        body(client, pump);
+    });
+}
+
+/// Runs `body` over the module's simulated owner, whose volume holds `objects` ahead of its start, with
+/// the link toward it at `peer` of its two peers and no session open over it: the session is the
+/// body's to open.
+fn simulated_link(
+    peer: usize,
+    objects: &[([u8; 32], usize, &[u8])],
+    body: impl for<'m> FnOnce(
+        LinkEnd<'m>,
+        (&'m PacketPool<'m>, &'m Releases),
+        Box<[SourceSlot<'m>]>,
+        &mut Simulated<'_, '_, '_, '_, '_>,
+    ),
+) {
     let storage = heap_storage_with_metadata_on(SIM_PAYLOAD, BODY_CAP, PUT_METADATA);
     let buffers = arena_on(TestPlatform::heap(4096), 16, 8);
     let sourced = arena_on(TestPlatform::heap(4096), SOURCES, 1);
@@ -2136,10 +2695,7 @@ fn simulated_over(
         quiet: QuietDrains::default(),
         corpus: Corpus::new(),
     };
-    let client = client(peer, &client_pool, &releases, sources, end, &mut pump)
-        .map_err(|_| "no session")
-        .expect("the session opened");
-    body(client, &mut pump);
+    body(end, (&client_pool, &releases), sources, &mut pump);
 }
 
 /// The simulated wait a plain case gives a load behind its last PUT, far above the time its PUTs take.
@@ -2258,22 +2814,22 @@ fn the_open_file_is_read_as_a_bounded_regular_file_without_a_wait() {
     let file = dir.join("open");
     std::fs::write(&file, line_of("opened warm", (5, 4))).unwrap();
     let warm = OpenLine::Accepted(Opened::Warm, (5, 4));
-    assert_eq!(open_line_at(&file), Some(warm));
+    assert_eq!(open_line_at(&file).0, Some(warm));
     let mut refused = b"open volume=vol-0a incarnation=3 refused restart::Check::Held ".to_vec();
     refused.resize(4_096, b'x');
     refused.push(b'\n');
     std::fs::write(&file, &refused).unwrap();
     let held = OpenLine::Refused("restart::Check::Held".to_owned());
-    assert_eq!(open_line_at(&file), Some(held));
+    assert_eq!(open_line_at(&file).0, Some(held));
     refused.insert(4_096, b'x');
     assert_eq!(refused.len(), 4_098);
     std::fs::write(&file, &refused).unwrap();
-    assert_eq!(open_line_at(&file), None, "one byte past the bound");
+    assert_eq!(open_line_at(&file).0, None, "one byte past the bound");
     let fifo = dir.join("fifo");
     crate::bind::fixture::make_fifo(&fifo);
     let (told, heard) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = told.send(open_line_at(&fifo));
+        let _ = told.send(open_line_at(&fifo).0);
     });
     let read = heard.recv_timeout(Duration::from_secs(5));
     assert_eq!(read, Ok(None), "a FIFO with no writer");
@@ -3107,6 +3663,21 @@ fn check_gives_ok_for_the_two_admitted_opens_alone_and_names_the_rule_that_faile
         };
         assert_eq!((found, read), (expected, asked), "{open:?} {session:?}");
     }
+    // The line `KEYS` holds the count of the keys that read exact and of those that missed: behind a
+    // warm open with one miss among three keys the two add up to the load's keys, and behind a fresh
+    // open the miss that fails the check is counted and the key behind it is not read.
+    let keys = |open, session: (u64, u32)| {
+        let mut kept = Vec::new();
+        let read = |n| missed[usize::from(n)].clone();
+        judged((open, session), Some(session), None, &mut kept, 0..3, read);
+        kept
+    };
+    let counted = [keys(Opened::Warm, later), keys(Opened::Fresh, first)].concat();
+    let lines = [
+        r#"KEYS {"exact":2,"missed":1}"#,
+        r#"KEYS {"exact":1,"missed":1}"#,
+    ];
+    assert_eq!(counted, lines);
     let unread = Checked {
         ok: false,
         open: None,
@@ -3231,6 +3802,8 @@ fn former() -> Former {
         opens: [opened_in("vol-0a", 7), opened_in("vol-0a", 2)],
         registrants: [registrant_in("vol-0a", 'a', 7), registrant_of('b')],
         record: None,
+        ran: None,
+        peer: None,
     }
 }
 
@@ -3587,7 +4160,341 @@ fn a_takeover_s_check_holds_the_tenure_the_two_pairs_and_the_former_owner_s_end(
     assert_eq!((found.ok, &*found.reason_code), (false, "check:bytes"));
 }
 
-/// The former owner's files reach a takeover's `check` through one lookup of an input's name. With no
+/// A takeover's `check` under the form of a former owner that ran at the nomination, which
+/// `KESTRIKE_NOMINATED_LINE` states. The former owner's record is required: each row of `unread` fails at
+/// `check:former-owner`, where a check that took the form for the kill form's passes with no record and
+/// one that asked no label passes the bare withdrawal. The two carried lines are held to the store's
+/// order ([`store_ordered`]): each row of `unordered` fails at `check:store-order`, where a check that
+/// read the two words for their presence passes the rows of their order, and one that held the former
+/// line to no host the rows of its hosts. A check of the kill form, which states no such form, reads as
+/// before.
+#[test]
+fn a_check_of_a_former_owner_that_ran_holds_its_record_and_the_store_s_order_of_the_two_lines() {
+    let above = (Opened::Warm, (3, 6));
+    let found = |former: &Former| {
+        let found = judged(
+            above,
+            Some(above.1),
+            Some(former),
+            &mut vec![],
+            0..0,
+            |_| panic!(),
+        );
+        (found.ok, found.reason_code)
+    };
+    let head = "status volume=vol-0a incarnation=7 at_us=115 phase=Withdrawn";
+    let end =
+        |label: &str| format!("end volume=vol-0a incarnation=7 at_us=120 exit=3 label={label}\n");
+    let stood = format!("{head} withdrawal=RecordedHolder\n{}", end("rerun"));
+    let served = "start volume=vol-0a incarnation=8 at_us=130 pid=42 started=9 command=owner run\n\
+                  status volume=vol-0a incarnation=8 at_us=140 phase=Serving\n";
+    let (line, read) = (
+        "witness=3.1.4 ended=5 owned=7",
+        "version=5 owner=1 attempts=4 host=1",
+    );
+    let carried = |head: &str, words: &str| Some(format!("{head} {words}\n").into_bytes());
+    let child = "nominate volume=vol-0a incarnation=2 serving_us=9";
+    let ran = |record: Option<Vec<u8>>, line: Option<&str>, read: Option<&str>| Former {
+        record,
+        ran: Some([
+            line.and_then(|line| carried(child, line)),
+            read.and_then(|read| carried("observe: shard", &format!("{read} active=vol-0a"))),
+        ]),
+        ..former()
+    };
+    let passes = (true, above.0.words().to_owned());
+    assert_eq!(
+        found(&ran(record_of(&stood), Some(line), Some(read))),
+        passes
+    );
+    let unread = [
+        None,
+        Some(Vec::new()),
+        record_of(&format!(
+            "{head} withdrawal=RecordedHolder\n{}",
+            end("stopped")
+        )),
+        record_of(&format!("{head}\n{}", end("rerun"))),
+        record_of(&format!("{stood}{served}")),
+    ];
+    for (row, record) in unread.into_iter().enumerate() {
+        let failed = found(&ran(record, Some(line), Some(read)));
+        assert_eq!(failed, (false, "check:former-owner".to_owned()), "{row}");
+    }
+    let unordered = [
+        (None, Some(read)),
+        (Some("witness=3.1.4 owned=7"), Some(read)),
+        (Some("witness=3.1.4 ended=5"), Some(read)),
+        (Some("witness=3.1.4 ended=none owned=7"), Some(read)),
+        (Some("witness=3.1.4 ended=7 owned=7"), Some(read)),
+        (Some("witness=3.1.4 ended=8 owned=7"), Some(read)),
+        (Some(line), Some("version=5 owner=4 attempts=5 host=1")),
+        (Some(line), Some("version=5 owner=2 attempts=4 host=2")),
+        (Some(line), Some("version=7 owner=1 attempts=4 host=1")),
+        (Some(line), Some("version=five owner=1 attempts=4 host=1")),
+        (Some(line), None),
+    ];
+    for (line, read) in unordered {
+        let failed = found(&ran(record_of(&stood), line, read));
+        assert_eq!(
+            failed,
+            (false, "check:store-order".to_owned()),
+            "{line:?} {read:?}"
+        );
+    }
+    // The nominate line is of the serving open's child and the shard line of the former open's volume:
+    // a line of another volume or of another child, a shard line of another volume or of none, and a
+    // check with no serving open each fail.
+    let other = |head: &str, active: &str| Former {
+        ran: Some([
+            carried(head, line),
+            carried("observe: shard", &format!("{read}{active}")),
+        ]),
+        ..ran(record_of(&stood), None, None)
+    };
+    for (head, active) in [
+        (&*child.replace("0a", "0b"), " active=vol-0a"),
+        (&*child.replace("=2 ", "=3 "), " active=vol-0a"),
+        (child, " active=vol-0b"),
+        (child, ""),
+    ] {
+        let failed = (false, "check:store-order".to_owned());
+        assert_eq!(found(&other(head, active)), failed, "{head}{active}");
+    }
+    let unopened = Former {
+        opens: [opened_in("vol-0a", 7), None],
+        ..other(child, " active=vol-0a")
+    };
+    assert_eq!(unopened.ran_fact(), Some("store-order"));
+    // One report line a file, by its own tag, with each number above 0: the case's whole transcript
+    // passes, and a second report line behind one that holds, and a 0, each fail.
+    let texts = |nominated: String, shard: String| Former {
+        ran: Some([nominated, shard].map(|text| Some(text.into_bytes()))),
+        ..ran(record_of(&stood), None, None)
+    };
+    let good = format!("{child} {line}\n");
+    let held = format!("shard {read} active=vol-0a\n");
+    let whole = format!("nominate called: second=7\nobserve: {good}");
+    let refused = [
+        (format!("{good}{}", good.replace("=5", "=8")), held.clone()),
+        (good.clone(), format!("{held}{held}")),
+        (good.replace("ended=5", "ended=0"), held.clone()),
+        (good.clone(), held.replace("version=5", "version=0")),
+    ];
+    let refused = refused.map(|(nominated, shard)| found(&texts(nominated, shard)).1);
+    let fails = ["check:store-order"; 4].map(str::to_owned);
+    assert_eq!(
+        (found(&texts(whole, held)), refused),
+        (passes.clone(), fails)
+    );
+    // The label is the former open's run's own: behind an earlier child that withdrew under a label,
+    // a former child with no `Withdrawn` status fails, and the `WITHDRAWAL` line reads `none`.
+    let earlier = "start volume=vol-0a incarnation=6 at_us=50 pid=40 started=9 command=owner run\n\
+                   status volume=vol-0a incarnation=6 at_us=60 phase=Withdrawn withdrawal=Conflict\n\
+                   end volume=vol-0a incarnation=6 at_us=70 exit=5 label=deposed\n";
+    let own = record_of(&end("rerun")).expect("a record");
+    let borrowed = [earlier.as_bytes(), &own].concat();
+    let borrowed = ran(Some(borrowed), Some(line), Some(read));
+    // With no input of the form the line is the reader's: the label beside the record's newest end.
+    let killed = Former {
+        ran: None,
+        ..borrowed.clone()
+    };
+    let labels = [&borrowed, &killed].map(|former| former.withdrawal().unwrap_or_default());
+    assert_eq!(labels, ["none", "Conflict"]);
+    assert_eq!(found(&borrowed), (false, "check:former-owner".to_owned()));
+    assert_eq!(found(&former()), passes);
+}
+
+/// The one request to the former owner alone. Over the module's simulated owner `asked` reads key 0 as
+/// a hit where the owner holds the load's bytes, as a mismatch where it holds other bytes and as a miss
+/// where it holds none. The verdict fails a check that passed, with the end in its fact, for a hit, a
+/// miss, a mismatch and a part. A refusal and silence fail it under `check:former-session` behind a
+/// session that opened, and silence behind a CHALLENGE alone, since the owner sends each reply of a
+/// handshake only while it serves; silence with no such reply passes. A check that failed another
+/// rule keeps that rule's fact. A verdict that failed a hit alone
+/// passes the rows of the miss, the mismatch and the part, and one that passed an opened session
+/// passes the rows of the refusal and of the silence behind one. The line says in words what a reply
+/// of a handshake with no answer behind it shows, and nothing of it otherwise. `former_peer` takes the former owner
+/// out of the two owners, and refuses a word that is unset, one that names neither, and a check of one
+/// owner.
+#[test]
+fn the_one_request_to_the_former_owner_fails_a_check_that_this_owner_answered_and_no_other() {
+    let load = load_of(0, 1);
+    let bytes = object(0, load.generation, load.bytes);
+    let held = [
+        (Some(&bytes[..]), "hit"),
+        (Some(&bytes[..9]), "mismatch"),
+        (None, "miss"),
+    ];
+    for (stored, end) in held {
+        let objects: Vec<_> = stored.iter().map(|bytes| (key(0), 0, *bytes)).collect();
+        simulated_over(1, &objects, |mut client, pump| {
+            assert_eq!(asked(&mut client, pump, &load), (end, None));
+            drop(client.close(pump.now_us()));
+        });
+    }
+    // A part: the owner hands out the first fragment of an object of two and the link loses each later
+    // one, so the client's wait ends the GET behind bytes that were handed out.
+    let long = vec![7; 12_000];
+    simulated_over(1, &[(key(0), 0, &long[..])], |mut client, pump| {
+        use super::super::rules::{Chain, Effect, MANIFEST, Rule, Selector};
+        let later = Selector::Fragments {
+            first: 1,
+            last: u32::MAX,
+        };
+        let later = Selector::All(vec![Selector::Kind(super::super::frame::Kind::Data), later]);
+        let lost = Chain::new(vec![Rule::new(later, Effect::Drop)], &[], &MANIFEST);
+        pump.net.borrow_mut().set_rules(lost.expect("one rule"));
+        assert_eq!(asked(&mut client, pump, &load), ("part", None));
+        drop(client.close(pump.now_us()));
+    });
+    let passed = judged(
+        (Opened::Warm, (3, 6)),
+        Some((3, 6)),
+        None,
+        &mut vec![],
+        0..0,
+        |_| panic!(),
+    );
+    for end in ["hit", "miss", "mismatch", "part"] {
+        let failed = Checked::failed(passed.open, &format!("former-served:{end}"), None);
+        assert_eq!(former_judged(end, "opened", passed.clone()), failed);
+    }
+    // A GET that the client's own side refused was never sent: it is no silence, and fails the check.
+    simulated_over(1, &[], |mut client, pump| {
+        let now = pump.now_us();
+        while client
+            .get(key(0), 0, BODY_CAP as u32, now, FORMER_WAIT_US)
+            .is_ok()
+        {}
+        assert_eq!(asked(&mut client, pump, &load), ("unsent", None));
+        drop(client.close(pump.now_us()));
+    });
+    let unsent = Checked::failed(passed.open, "former-unsent", None);
+    assert_eq!(former_judged("unsent", "opened", passed.clone()), unsent);
+    let other = Checked::failed(passed.open, "miss", None);
+    assert_eq!(former_judged("hit", "opened", other.clone()), other);
+    let refused = Some("Contended".to_owned());
+    let ends = [
+        ("refused", refused, "opened"),
+        ("silent", None, "opened"),
+        ("silent", None, "challenged"),
+        ("silent", None, "failed"),
+    ];
+    for (at, ended) in ends.into_iter().enumerate() {
+        let opened = Checked::failed(passed.open, "former-session", None);
+        let judged = [opened, passed.clone()][usize::from(at == 3)].clone();
+        assert_eq!(former_judged(ended.0, ended.2, passed.clone()), judged);
+        let spans = (at == 0, (at < 3).then_some(7), (at == 0).then_some(3));
+        let line = serde_json::from_str::<Value>(&former_line(&ended, spans)).expect("an object");
+        let handshake = (at < 3).then_some(HANDSHAKE);
+        let (end, status, session) = ended;
+        let members = json!({
+            "asked": "get", "end": end, "status": status, "session": session, "handshake": handshake,
+            "sent": at == 0, "session_asked_us": spans.1, "get_asked_us": spans.2,
+            "limits_us": [5_000_000, 1_000_000],
+        });
+        assert_eq!(line, members);
+    }
+    // The line as it is printed where the transport took no frame: each span reads `null`.
+    let unasked = former_line(&("unsent", None, "opening"), (false, None, None));
+    let head = r#"{"asked":"get","end":"unsent","get_asked_us":null,"handshake":null,"#;
+    let tail = r#""sent":false,"session":"opening","session_asked_us":null,"status":null}"#;
+    assert_eq!(
+        unasked,
+        format!("{head}\"limits_us\":[5000000,1000000],{tail}")
+    );
+    let pair = [1, 2].map(|last| (Ipv4Addr::new(10, 0, 0, last), OWNER_PORT));
+    let word = |value: Option<&'static str>| {
+        move |name: &str| (name == "KESTRIKE_FORMER_PEER").then_some(value?.to_owned())
+    };
+    let mut two = pair.to_vec();
+    assert_eq!(former_peer(&word(Some("10.0.0.1")), &mut two), Ok(pair[0]));
+    assert_eq!(two, pair[1..]);
+    let rows = [
+        (None, &pair[..]),
+        (Some("10.0.0.9"), &pair[..]),
+        (Some("10.0.0.1"), &pair[..1]),
+    ];
+    for (value, owners) in rows {
+        assert!(
+            former_peer(&word(value), &mut owners.to_vec()).is_err(),
+            "{value:?}"
+        );
+    }
+    let twice = former_peer(&word(Some("10.0.0.1")), &mut vec![pair[0]; 2]);
+    let named = "KESTRIKE_PEER names one address twice, and the form asks the pair's two owners";
+    assert_eq!(twice, Err(named.to_owned()));
+}
+
+/// The opening of the one request, over the simulated owner's link with no session open. `asked_alone`
+/// opens a session of its own and reads key 0 as a hit behind it, and over a link that loses every
+/// datagram it ends silent with its session failed: a probe that opened no session, or sent no GET
+/// behind one, fails the first row, and one that took a link with no answer for an opened session
+/// the second. A CHALLENGE that comes behind the client's last HELLO still opens the session inside
+/// the limit, and the GET behind it is a hit: a probe that left its opening at the first `Failed`,
+/// which the client reads once its HELLOs are spent, takes that owner for a silent one. Over a link
+/// that loses each READY the client takes a CHALLENGE and no session opens: the state reads
+/// `challenged`, where a probe that read the client's state alone says `failed`, as for silence. And
+/// a client whose session table turns the opening down sends no HELLO: it ends `unsent`, where a
+/// probe that turned its pump first reads silence. Over a link that brings each CHALLENGE behind the
+/// next HELLO and loses the last, the session table refuses each as stale: the state reads
+/// `challenged`, where a probe of the pending handshake alone says `failed`. Under a transport that
+/// blocks each send, and under one that fails each, the owner is asked nothing: `unsent`, where a
+/// probe of the client's own count of its sends takes the failed ones for HELLOs that left. A span
+/// counts from the first frame that the transport took: the limit and one turn for a silent owner.
+#[test]
+fn the_one_request_opens_its_own_session_and_reads_answers_to_the_limit_of_its_opening() {
+    use super::super::frame::Kind;
+    use super::super::rules::{Chain, Effect, MANIFEST, Rule, Selector};
+    let load = load_of(0, 1);
+    let bytes = object(0, load.generation, load.bytes);
+    let key_of = |entry: KeyEntry<'_>| entry.key.try_into().expect("a key of the ring's length");
+    let who = (entries()[1].principal, key_of(entries()[1]));
+    let asked = |rules: Vec<Rule>, faults: Faults| {
+        let mut ended = None;
+        simulated_link(1, &[(key(0), 0, &bytes[..])], |end, memory, _, pump| {
+            let rules = Chain::new(rules, &[], &MANIFEST).expect("a chain within the manifest");
+            pump.net.borrow_mut().set_rules(rules);
+            pump.net.borrow_mut().set_faults(1, faults);
+            let (found, spans, ..) = asked_alone(who, memory, end, pump, &load);
+            ended = Some((found, spans));
+        });
+        ended.expect("the body ran")
+    };
+    let ended = |rules| asked(rules, Faults::default()).0;
+    assert_eq!(ended(vec![]), ("hit", None, "opened"));
+    let lost = Rule::new(Selector::Any, Effect::Drop);
+    let whole = (false, Some(FORMER_OPEN_US + TURN_US), None);
+    let silent = (("silent", None, "failed"), whole);
+    assert_eq!(asked(vec![lost], Faults::default()), silent);
+    let late = Rule::new(Selector::Kind(Kind::Challenge), Effect::Delay(300));
+    assert_eq!(ended(vec![late]), ("hit", None, "opened"));
+    let unready = Rule::new(Selector::Kind(Kind::Ready), Effect::Drop);
+    assert_eq!(ended(vec![unready]), ("silent", None, "challenged"));
+    let stale = Rule::new(Selector::Kind(Kind::Challenge), Effect::Delay(60));
+    let last = Rule::new(Selector::Kind(Kind::Challenge), Effect::Drop).window(4, u32::MAX);
+    assert_eq!(ended(vec![stale, last]), ("silent", None, "challenged"));
+    let mut faults = Faults::default();
+    for (blocks, fails, state) in [(100, 0, "opening"), (0, 100, "failed")] {
+        (faults.would_block, faults.error) = (blocks, fails);
+        let unsent = (("unsent", None, state), (false, None, None));
+        assert_eq!(asked(vec![], faults), unsent);
+    }
+    simulated_link(1, &[], |end, memory, _, pump| {
+        let mut client = alone(who, memory, end);
+        let owner = super::super::datagram::PeerId(0);
+        client.sessions_mut().set_counters(owner, 0, u64::MAX);
+        let unsent = ("unsent", None, "failed");
+        assert_eq!(opened_alone(&mut client, pump, &load).0, unsent);
+        drop(client.close(pump.now_us()));
+    });
+}
+
+/// The former owner's files reach a takeover's `check` through one lookup of an input's name, and the
+/// serving owner's open as the bytes of `check`'s one read of it: the lookups here hold no file of
+/// `KESTRIKE_OPEN_LINE`, so a reader that asked them for one reads no serving open. With no
 /// `KESTRIKE_FORMER_OPEN_LINE` the check is of no takeover. With that input named and its file unread,
 /// the check is a takeover's with no former line: it ends at `check:former-open-line` with no key read. A
 /// reader that took an unread former file for no takeover passes the check of a takeover whose files
@@ -3603,15 +4510,15 @@ fn a_takeover_s_check_holds_the_tenure_the_two_pairs_and_the_former_owner_s_end(
 fn an_unread_former_open_file_is_a_takeover_s_and_ends_at_its_rule_with_no_key_read() {
     let registrant = registrant_of('a');
     let unset = |_: &str| None;
-    assert_eq!(Former::read(&unset), None);
+    assert_eq!(Former::read(None, &unset), Ok(None));
     let serving = b"open volume=vol-0a incarnation=2 opened warm tenure=3.6\n".to_vec();
     let unread = |name: &str| match name {
         "KESTRIKE_FORMER_OPEN_LINE" => Some(None),
-        "KESTRIKE_OPEN_LINE" => Some(Some(serving.clone())),
         "KESTRIKE_FORMER_REGISTRANT" | "KESTRIKE_REGISTRANT" => Some(registrant.clone()),
         _ => None,
     };
-    let former = Former::read(&unread).expect("a takeover's files");
+    let took = |read: Result<Option<Former>, String>| read.unwrap().expect("a takeover's files");
+    let former = took(Former::read(Some(&serving), &unread));
     assert_eq!((&former.line, &former.record), (&None, &None));
     assert_eq!(former.opens, [None, opened_in("vol-0a", 2)]);
     for other in [
@@ -3645,17 +4552,16 @@ fn an_unread_former_open_file_is_a_takeover_s_and_ends_at_its_rule_with_no_key_r
     // the check passes over them.
     let was = b"open volume=vol-0a incarnation=7 opened warm tenure=3.4\n".to_vec();
     let named = |record: Option<Option<Vec<u8>>>| {
-        let (was, serving) = (was.clone(), serving.clone());
+        let was = was.clone();
         move |name: &str| match name {
             "KESTRIKE_FORMER_OPEN_LINE" => Some(Some(was.clone())),
-            "KESTRIKE_OPEN_LINE" => Some(Some(serving.clone())),
             "KESTRIKE_FORMER_REGISTRANT" => Some(registrant_in("vol-0a", 'a', 7)),
             "KESTRIKE_REGISTRANT" => Some(registrant_in("vol-0a", 'b', 2)),
             "KESTRIKE_FORMER_RECORD" => record.clone(),
             _ => None,
         }
     };
-    let carried = Former::read(&named(None)).expect("a takeover's files");
+    let carried = took(Former::read(Some(&serving), &named(None)));
     let placed = Former {
         line: Some(OpenLine::Accepted(Opened::Warm, (3, 4))),
         opens: [opened_in("vol-0a", 7), opened_in("vol-0a", 2)],
@@ -3664,8 +4570,18 @@ fn an_unread_former_open_file_is_a_takeover_s_and_ends_at_its_rule_with_no_key_r
             registrant_in("vol-0a", 'b', 2),
         ],
         record: None,
+        ran: None,
+        peer: None,
     };
     assert_eq!(carried, placed);
+    // The two lines of the form with no stop stand each in its own place, by its input's name.
+    let lines = |name: &str| match name {
+        "KESTRIKE_NOMINATED_LINE" => Some(Some(b"n".to_vec())),
+        "KESTRIKE_FORMER_SHARD_LINE" => Some(Some(b"s".to_vec())),
+        name => named(None)(name),
+    };
+    let ran = took(Former::read(Some(&serving), &lines)).ran;
+    assert_eq!(ran, Some([b"n", b"s"].map(|line| Some(line.to_vec()))));
     let reads = [(Read::Exact, 30), (Read::Exact, 70)];
     let judge = |former: &Former| {
         let found = judged(
@@ -3681,13 +4597,36 @@ fn an_unread_former_open_file_is_a_takeover_s_and_ends_at_its_rule_with_no_key_r
     assert_eq!(judge(&carried), (true, "opened warm".to_owned()));
     // The same lookup with the former owner's record named and unread: the record is a takeover's with no
     // bytes, which fails its rule.
-    let unrecorded = Former::read(&named(Some(None))).expect("a takeover's files");
+    let unrecorded = took(Former::read(Some(&serving), &named(Some(None))));
     let empty = Former {
         record: Some(Vec::new()),
         ..placed
     };
     assert_eq!(unrecorded, empty);
     assert_eq!(judge(&unrecorded), (false, "check:former-owner".to_owned()));
+    // Each input of a takeover that stands without the input it needs is refused by its name: a
+    // reader that passed one over would run a check with none of the form's rules, or of no takeover.
+    let base = |name: &str| name == "KESTRIKE_FORMER_OPEN_LINE" || name.ends_with("REGISTRANT");
+    let rows = [
+        ("KESTRIKE_NOMINATED_LINE", "KESTRIKE_FORMER_OPEN_LINE"),
+        ("KESTRIKE_FORMER_RECORD", "KESTRIKE_FORMER_OPEN_LINE"),
+        ("KESTRIKE_FORMER_REGISTRANT", "KESTRIKE_FORMER_OPEN_LINE"),
+        ("KESTRIKE_REGISTRANT", "KESTRIKE_FORMER_OPEN_LINE"),
+        ("KESTRIKE_FORMER_SHARD_LINE", "KESTRIKE_NOMINATED_LINE"),
+        ("KESTRIKE_FORMER_PEER", "KESTRIKE_NOMINATED_LINE"),
+    ];
+    let read = |(input, needs): (&str, &str)| {
+        let alone = |name: &str| {
+            let given = name == input || (needs != rows[0].1 && base(name));
+            given.then_some(None)
+        };
+        Former::read(None, &alone).err()
+    };
+    let refused = rows.map(|(input, needs)| Some(format!("{input} is set and {needs} is not")));
+    assert_eq!(rows.map(read), refused);
+    // A word with no character counts as unset, where a word that names no file is a file unread.
+    let word = |word: &str| Former::named("KESTRIKE_FORMER_OPEN_LINE", Some(word.into()));
+    assert_eq!([word(""), word("/none/open")], [None, Some(None)]);
 }
 
 /// The walk of `check` over the owners it is given: the second owner is tried behind a first that opens
@@ -3832,6 +4771,23 @@ fn what_check_found_stands_ahead_of_a_stop_that_unwinds() {
     });
     assert!(std::panic::catch_unwind(unwinds).is_err());
     assert_eq!(result, Some(found));
+    // Ahead of the one request to the former owner a check that passed stands as a failure, which a
+    // request that unwinds leaves, and one that failed keeps its rule; behind it the judged result.
+    let passed = Checked {
+        ok: true,
+        ..Checked::failed(Some("warm"), "", None)
+    };
+    let failed = Checked::failed(Some("warm"), "miss", Some(7));
+    for (found, ahead) in [(&passed, "check:former-unjudged"), (&failed, "check:miss")] {
+        let unwinds = std::panic::AssertUnwindSafe(|| {
+            judged_behind::<()>(&mut result, found.clone(), || panic!("the request"));
+        });
+        assert!(std::panic::catch_unwind(unwinds).is_err());
+        let kept = result.as_ref().map(|kept| (kept.ok, &*kept.reason_code));
+        assert_eq!(kept, Some((false, ahead)));
+    }
+    let judged = judged_behind(&mut result, passed.clone(), || (["silent", "failed"], 7));
+    assert_eq!(judged, (passed, 7));
 }
 
 /// The case whose child runs a load that no run ends.
@@ -4553,8 +5509,10 @@ fn stop_asked(status: Option<i32>) -> String {
     }
 }
 
-/// The line of an end where the cycle is not met behind the kill's marker, outside the follower's own:
-/// `phase` is `kill` or `restart`, `what` the reading that ended the cycle, and `stop` the status of
+/// The line of an end where the cycle is not met, outside the follower's own: `phase` is `kill` or
+/// `restart`, behind the kill's marker, or, from the standby's case of the form with no stop, which
+/// writes no kill marker, `nominate`;
+/// `what` is the reading that ended the cycle, and `stop` the status of
 /// the one stop that the case asked of its unit.
 fn unmet_line(phase: &str, what: &str, stop: Option<i32>) -> String {
     let asked = stop_asked(stop);
@@ -5365,6 +6323,67 @@ const HOLD_SECONDS: u64 = 2_400 + 300 + START_MARGIN_SECONDS;
 /// is no text among them ([`counted`]).
 fn hold_seconds(word: &dyn Fn(&str) -> Option<String>) -> Result<u64, String> {
     counted(word, "KESTRIKE_HOLD_SECONDS", HOLD_SECONDS)
+}
+
+/// The word that names the minute of the one nomination in the form with no stop.
+const NOMINATE_MINUTE: &str = "KESTRIKE_NOMINATE_MINUTE";
+
+/// The most seconds the standby's case of the form with no stop waits at its waiting point, from its
+/// readiness line to the first second of the minute that [`NOMINATE_MINUTE`] names: what its row's
+/// deadline leaves beside a wake of up to 59 s inside the minute, two rounds of the fence, the serve
+/// time and a reserve of 61 s.
+const NOMINATE_WAIT_SECONDS: u64 = 472;
+
+/// The first second of the minute that [`NOMINATE_MINUTE`] names, as `word` gives it; `None` where the
+/// word is unset or holds no character, under which the case has no waiting point.
+///
+/// # Errors
+///
+/// The refusal's line, by the word's name, for a value in any other form than the word's one.
+fn nominate_minute(word: &dyn Fn(&str) -> Option<String>) -> Result<Option<u64>, String> {
+    let Some(text) = word(NOMINATE_MINUTE).filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    let refused =
+        || format!("{NOMINATE_MINUTE}={text} is no minute of UTC in the form 2026-12-31T18:40Z");
+    minute_of(&text).map(Some).ok_or_else(refused)
+}
+
+/// The seconds the standby's case of the form with no stop waits at its waiting point, behind its
+/// readiness line and ahead of its one `nominate`, for `minute`, a minute's first second: the seconds
+/// from `now`, the second of UTC at the call, to that second, and 0 inside the minute.
+///
+/// # Errors
+///
+/// The line of a nomination that is skipped, for a cycle that is not met: the minute's last second has
+/// passed, or the minute begins more than [`NOMINATE_WAIT_SECONDS`] behind the readiness line.
+fn nominate_wait(minute: u64, now: u64) -> Result<u64, String> {
+    match minute.saturating_sub(now) {
+        _ if now > minute + 59 => Err("nominate skipped: the minute has passed".to_owned()),
+        ahead if ahead > NOMINATE_WAIT_SECONDS => Err(format!(
+            "nominate skipped: the minute begins more than {NOMINATE_WAIT_SECONDS} s behind the \
+             readiness line"
+        )),
+        ahead => Ok(ahead),
+    }
+}
+
+/// The waiting point of the standby's case of the form with no stop, for `minute`, a minute's first
+/// second: the wait to that second ([`nominate_wait`]) and, behind it, one more reading of the clock
+/// held to the minute by the same function, since a wait can end late. Gives the second read behind
+/// the wait, inside the minute, or the line of a nomination that is skipped, ahead of the wait or
+/// behind it.
+fn nominate_in(
+    minute: u64,
+    now: &mut dyn FnMut() -> u64,
+    pause: &mut dyn FnMut(u64),
+) -> Result<u64, String> {
+    pause(nominate_wait(minute, now())?);
+    let woke = now();
+    match nominate_wait(minute, woke)? {
+        0 => Ok(woke),
+        _ => Err("nominate skipped: the wait ended ahead of the minute".to_owned()),
+    }
 }
 
 /// The witness line of a takeover case's release, by the rule of the first owner-side cases: the bind
@@ -7290,16 +8309,22 @@ enum Side {
     /// The cycle's owner in the orderly form: it serves its time, its unit is stopped with the proof of
     /// an orderly end and held down, and behind its hold time it releases its volume.
     Stopped,
+    /// The cycle's owner in the form with no stop: it serves, nothing of its host is stopped ahead of
+    /// the nomination, it holds its own child's withdrawal and end, and behind its hold time its unit
+    /// is stopped in order and it releases its volume.
+    Runs,
+    /// The standby beside an owner that runs: as [`Side::Standby`], with the nomination's second premise.
+    Beside,
 }
 
 /// One owner host's part of the step `successor`, as the module's text states it for the cases of the
 /// profiles `owner-standby-takeover` and `owner-standby-takeover-orderly`.
 fn succeeded(side: Side) {
     // Ahead of every act on the host: the two times read as numbers, each refused by its word's name,
-    // and the owner's hold for the owner's side of both forms, the kill's and the orderly one's. The
-    // standby's side reads no hold.
+    // and the owner's hold for the owner's side of the three forms, the kill's, the orderly one's and
+    // the one with no stop. The standby's side reads no hold.
     let serve = Duration::from_secs(serve_seconds());
-    let hold = matches!(side, Side::Owner | Side::Stopped).then(|| {
+    let hold = matches!(side, Side::Owner | Side::Stopped | Side::Runs).then(|| {
         let hold = hold_seconds(&word);
         Duration::from_secs(hold.unwrap_or_else(|refused| panic!("{refused}; see the module docs")))
     });
@@ -7316,6 +8341,11 @@ fn succeeded(side: Side) {
     // The configuration loads, and its state directory is the stated one.
     one_directory(std::path::Path::new(&config), std::path::Path::new(&state))
         .unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
+    // The minute of the form with no stop: a value in another form is refused ahead of every act.
+    let nominate_at = matches!(side, Side::Beside).then(|| nominate_minute(&self::word));
+    let nominate_at =
+        nominate_at.and_then(|minute| minute.unwrap_or_else(|refused| panic!("{refused}")));
+    let mut not_nominated = None;
     let bind: Vec<&str> = bind.split(' ').collect();
     one_release(&bind).unwrap_or_else(|refused| panic!("{refused}; see the module docs"));
     let unit = unit_of(&config).unwrap_or_else(|| panic!("{config} names no unit"));
@@ -7342,7 +8372,7 @@ fn succeeded(side: Side) {
             looked_ahead(std::path::Path::new(&state));
             Some(volume_cleared(&bind))
         }
-        Side::Standby => {
+        Side::Standby | Side::Beside => {
             // The standby's own rows of its host at its start, by the reads of the owner's check.
             let read = sole(&binary, &config);
             let shown = read.as_ref().ok().map(|sole| &sole.shown);
@@ -7351,9 +8381,9 @@ fn succeeded(side: Side) {
             }
             None
         }
-        // The orderly form's owner is no kill form and no standby: it reads no volume ahead of its
-        // start and prints no row of a host.
-        Side::Stopped => None,
+        // The owner of the orderly form and of the form with no stop is no kill form and no standby:
+        // it reads no volume ahead of its start and prints no row of a host.
+        Side::Stopped | Side::Runs => None,
     };
     // The read of the volume can outlast the minute: the word is held to the clock once more ahead
     // of the start, and a minute that has passed ends the case with nothing bound.
@@ -7514,6 +8544,50 @@ fn succeeded(side: Side) {
             std::thread::sleep(hold.expect("the owner's hold, read ahead of the start"));
             serving
         }
+        Side::Runs => {
+            let serving = serving(&out).expect("start printed the child that serves");
+            let hold = hold.expect("the owner's hold, read ahead of the start");
+            let host = [
+                binary.as_str(),
+                config.as_str(),
+                unit.as_str(),
+                state.as_str(),
+            ];
+            stood_down_beside(host, serving, hold);
+            serving
+        }
+        Side::Beside => {
+            let waits = waiting(&out).expect("start printed a child that waits");
+            eprintln!("standby supervised and waiting: {waits}");
+            // The waiting point: with a minute given, the case waits for it ahead of its one nominate,
+            // and runs none where the minute has passed or lies beyond the limit.
+            not_nominated = nominate_at.and_then(|minute| {
+                let mut pause = |seconds: u64| {
+                    eprintln!("standby waits for its minute: seconds={seconds}");
+                    std::thread::sleep(Duration::from_secs(seconds));
+                };
+                let second = nominate_in(minute, &mut utc_second, &mut pause);
+                second
+                    .map(|second| eprintln!("nominate called: second={second}"))
+                    .err()
+            });
+            if let Some(skipped) = &not_nominated {
+                eprintln!("{skipped}");
+            } else {
+                let nominate = ["nominate", "--config", &config, "--former-runs"];
+                let (status, out) = ran(&binary, &nominate);
+                assert_eq!(status, Some(0), "nominate: {out}");
+                let nominated = opening_with(&out, "nominate");
+                eprintln!(
+                    "observe: {}",
+                    nominated.expect("nominate printed the child that serves")
+                );
+                std::thread::sleep(serve);
+            }
+            let (status, out) = ran(&binary, &["stop", "--config", &config]);
+            assert_eq!(status, Some(0), "stop: {out}");
+            waits
+        }
     };
     // The release names the volume of the role's start line, so the bind tool holds its record to it.
     let volume = (child.split(' ')).find_map(|word| word.strip_prefix("volume="));
@@ -7536,6 +8610,13 @@ fn succeeded(side: Side) {
         // stays to the host's boot behind a release that gave the devices back as well.
         exclusive_kept(&config, "owner-standby-takeover");
         starts_printed(&state);
+    }
+    // A nomination that was skipped ends the case behind its stop and its release as a cycle that is
+    // not met, in the line of every such end ([`unmet_line`]); the stop above ended at status 0.
+    if let Some(skipped) = not_nominated {
+        let line = unmet_line("nominate", &skipped, Some(0));
+        eprintln!("{line}");
+        panic!("{line}");
     }
 }
 
@@ -7730,6 +8811,429 @@ fn the_owner_of_a_takeover_serves_is_stopped_in_order_with_its_unit_held_and_rel
     succeeded(Side::Stopped);
 }
 
+/// Whether `run` is the child `(volume, incarnation)`.
+fn is_child(run: &crate::bind::supervise::Run, child: (&str, u64)) -> bool {
+    (run.start.volume.as_str(), run.start.incarnation.get()) == child
+}
+
+/// The words of the end and of the withdrawal label of `child`, a child of `record`, an owner host's
+/// supervisor record, once that child stood down beside a nomination; `Ok(None)` while it has no end.
+/// `Err` by name for an end that is no standing down: one by a signal, an exit under another label than
+/// `rerun` or `deposed`, and a child whose own `Withdrawn` status carried no label, or that has none.
+fn stood_down(record: &[u8], child: (&str, u64)) -> Result<Option<[String; 2]>, String> {
+    use crate::bind::supervise::{EndLabel, Waited, runs};
+    use crate::failover::report::Ended as Exit;
+    let own = runs(record).into_iter().find(|run| is_child(run, child));
+    let Some((end, withdrawal)) = own.and_then(|run| Some((run.end?, run.withdrawal))) else {
+        return Ok(None);
+    };
+    let label = match (end.waited, &end.label) {
+        (Waited::Exit(_), EndLabel::Known(Some(Exit::Rerun))) => "rerun",
+        (Waited::Exit(_), EndLabel::Known(Some(Exit::Deposed))) => "deposed",
+        (waited, label) => return Err(format!("the serving child ended {waited} under {label:?}")),
+    };
+    let withdrawal =
+        withdrawal.ok_or("the record gives the serving child's run no withdrawal label")?;
+    let end = format!(
+        "end volume={} incarnation={} label={label}",
+        child.0, child.1
+    );
+    Ok(Some([end, format!("withdrawal={withdrawal:?}")]))
+}
+
+/// The incarnation of the first child of `record` behind `child` that reached `Serving`, where one did.
+fn served_behind(record: &[u8], child: (&str, u64)) -> Option<u64> {
+    let runs = crate::bind::supervise::runs(record);
+    let mut later = runs.iter().skip_while(|run| !is_child(run, child)).skip(1);
+    let served = later.find(|run| run.serving_us.is_some());
+    served.map(|run| run.start.incarnation.get())
+}
+
+/// The most seconds the owner's side of the form with no stop looks for a child at work ahead of its
+/// one `stop-proven`: above the supervisor's backoff at its cap and the bound of a start.
+const STOP_LOOK_SECONDS: u64 = 30;
+
+/// The newest child of the supervisor's record where it has no end and `running` reads its process as
+/// one that runs, with the count of the pauses asked for ahead of that look: `record` gives the
+/// record's bytes at each look, one `pause` of a quarter of a second apart, for the pauses of
+/// [`STOP_LOOK_SECONDS`] at the most. The count is of pauses asked for: no clock is read, and it is no
+/// measured time. `stop-proven` refuses a stop where the record's newest child does not run, as
+/// between two children of the supervisor.
+///
+/// # Errors
+///
+/// The count of the pauses, where no look gave such a child.
+fn child_at_work(
+    record: &dyn Fn() -> Vec<u8>,
+    running: &dyn Fn(&crate::bind::supervise::Run) -> bool,
+    pause: &dyn Fn(Duration),
+) -> Result<(u64, String, u64), u64> {
+    let mut pauses = 0;
+    loop {
+        let newest = crate::bind::supervise::runs(&record()).pop();
+        if let Some(run) = newest.filter(|run| run.end.is_none() && running(run)) {
+            let volume = run.start.volume.as_str().to_owned();
+            return Ok((pauses, volume, run.start.incarnation.get()));
+        }
+        if pauses >= STOP_LOOK_SECONDS * 4 {
+            return Err(pauses);
+        }
+        pause(Duration::from_millis(250));
+        pauses += 1;
+    }
+}
+
+/// The hold of the owner's side on one read of its own record, `None` for a read that failed: the
+/// record reads and shows `child`, the one that served, and no child behind it reached `Serving`
+/// ([`served_behind`]). An unread record holds nothing, and neither does one with no start of that
+/// child, behind which `served_behind` finds no later one. What did not hold is named bare: its caller
+/// says what became of the unit.
+fn none_served(record: Option<Vec<u8>>, child: (&str, u64)) -> Result<(), String> {
+    let record = record.ok_or("the supervisor's record does not read")?;
+    if !(crate::bind::supervise::runs(&record).iter()).any(|run| is_child(run, child)) {
+        return Err("the supervisor's record does not show the child that served".to_owned());
+    }
+    let later = served_behind(&record, child).map(|later| {
+        format!("a later child of this host served behind the nomination: incarnation {later}")
+    });
+    later.map_or(Ok(()), Err)
+}
+
+/// The failure of the owner's side of the form with no stop over a record that does not read.
+const UNREAD: &str = "the supervisor's record does not read: the unit is left as it stands";
+
+/// The two reads of the owner's side ahead of its one `stop-proven`, in their order: the look for a
+/// child at work ([`child_at_work`]), in which a read that failed shows no child, and, on the record as
+/// it reads behind that look, the hold that no child behind `child`, the one that served, reached
+/// `Serving` ([`none_served`]). The error is what the hold refused, with the unit left as it stands,
+/// and `None` where no child was at work inside the bound.
+fn ahead_of_the_stop(
+    record: &dyn Fn() -> Option<Vec<u8>>,
+    running: &dyn Fn(&crate::bind::supervise::Run) -> bool,
+    pause: &dyn Fn(Duration),
+    child: (&str, u64),
+) -> Result<(u64, String, u64), Option<String>> {
+    let looked = || record().unwrap_or_default();
+    let found = child_at_work(&looked, running, pause).map_err(|_| None)?;
+    let held = none_served(record(), child).map(|()| found);
+    held.map_err(|held| Some(format!("{held}: the unit is left as it stands")))
+}
+
+/// Whether `line`, the line of the word `shard`, is of a record that names the word's own host owner: its
+/// `owner=` equals its `host=`, each present.
+fn names_its_host(line: &str) -> bool {
+    let named = |key: &str| word_of(line, key);
+    matches!(named("owner=").zip(named("host=")), Some((owner, host)) if owner == host)
+}
+
+/// Part 1 of the step `successor` in its form with no stop, on the owner's host, from the readiness line
+/// to the stop at the release, `hold` behind that line; `serving` is the line of the child that serves.
+///
+/// Nothing of the host is stopped or asked ahead of the nomination. The case reads its own supervisor's
+/// record a quarter of a second apart. At the first look that shows the serving child withdrawn or ended
+/// it runs `shard`, prints its line as read and fails where the record names another owner than this
+/// host; it then holds that child's end ([`stood_down`]) and prints its two lines. At the end of the
+/// hold it looks for a child at work and holds behind that look that no later child served
+/// ([`ahead_of_the_stop`]), stops the unit with the proof of an orderly end and holds the same on one
+/// read behind it ([`proven_beside`]). A record that does not read at a read ahead of the stop, and
+/// one that no longer shows the child that served, end the case with no stop asked; behind the proof
+/// they end it ahead of its release. Where no child runs with no end inside the look's bound, an
+/// unread record showing none, it runs no stop, prints the unit's state and fails with the unit
+/// left as it stands. That
+/// stop ends the child that the supervisor started behind the withdrawal, which parks or waits as a
+/// standby and, on a host with no IOMMU, holds the mark of the boot until then. The proof names that
+/// child, which `stop-proven` held as the record's newest with no end and a process that runs, and not
+/// the child that served.
+fn stood_down_beside([binary, config, unit, state]: [&str; 4], serving: &str, hold: Duration) {
+    use crate::bind::supervise::{RECORD_NAME, runs};
+    use crate::failover::report::Phase;
+    let named = |key: &str| word_of(serving, key);
+    let child = named("volume=").zip(named("incarnation=").and_then(|n| n.parse().ok()));
+    let child: (&str, u64) = child.expect("the start's line names its volume and its incarnation");
+    eprintln!("owner serves and nothing was stopped: unit={unit} {serving}");
+    let since = Instant::now();
+    let record = std::path::Path::new(state).join(RECORD_NAME);
+    // The record's bounded read, as a takeover's check reads a carried one: `None` where it fails.
+    let record = || crate::bind::Host::bytes_of(&record, RECORD_BYTES);
+    let mut read = false;
+    let stood = loop {
+        let lines = record().expect(UNREAD);
+        let gone = |run: &crate::bind::supervise::Run| {
+            is_child(run, child) && (run.end.is_some() || run.phase == Some(Phase::Withdrawn))
+        };
+        if !read && runs(&lines).iter().any(gone) {
+            let (status, out) = ran(binary, &["shard", "--config", config]);
+            assert_eq!(status, Some(0), "shard behind the withdrawal: {out}");
+            let line = opening_with(&out, "shard").expect("shard printed its line");
+            eprintln!("observe: {line}");
+            let own = names_its_host(line);
+            assert!(
+                own,
+                "the read behind the withdrawal names another owner than this host"
+            );
+            read = true;
+        }
+        match stood_down(&lines, child) {
+            Ok(Some(stood)) => break stood,
+            Ok(None) => {}
+            Err(refused) => panic!("{refused}"),
+        }
+        let inside = since.elapsed() < hold;
+        assert!(inside, "the serving child has no end inside the hold");
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    eprintln!("observe: {}\nobserve: {}", stood[0], stood[1]);
+    std::thread::sleep(hold.saturating_sub(since.elapsed()));
+    // The supervisor can stand between two children here, and the word refuses a stop there: the case
+    // looks for a child at work first, and behind the look holds that no later child served.
+    let pause = |span: Duration| std::thread::sleep(span);
+    match ahead_of_the_stop(&record, &crate::bind::supervise::running, &pause, child) {
+        Ok((pauses, volume, incarnation)) => eprintln!(
+            "observe: child at work ahead of the stop: volume={volume} incarnation={incarnation} \
+             pauses={pauses}"
+        ),
+        Err(Some(held)) => panic!("{held}"),
+        Err(None) => {
+            let show = ["show", "--property=ActiveState", "--value", unit];
+            let (_, state) = ran("systemctl", &show);
+            let (state, pauses) = (state.trim_end(), STOP_LOOK_SECONDS * 4);
+            let skipped = format!(
+                "stop skipped: no child of the unit ran with no end in {pauses} pauses of 250 ms: \
+                 unit={unit} state={state}, not asked to stop, and its binding stands"
+            );
+            eprintln!("{skipped}");
+            panic!("{skipped}: the cycle is not met, and the host is held until its next boot");
+        }
+    }
+    let mut stop = || ran(binary, &["stop-proven", "--config", config]);
+    let proof =
+        proven_beside(&mut stop, &record, child).unwrap_or_else(|failed| panic!("{failed}"));
+    eprintln!("observe: {proof}");
+}
+
+/// The one `stop-proven` of the owner's side of the form with no stop, which `stop` runs, and one
+/// read of the record behind its proof and ahead of the release, held against `child`, the child of
+/// the readiness line ([`none_served`]): a child that reached `Serving` between the look and the proof
+/// shows in this read alone. Behind the proof the unit is stopped, and what the read refuses says so.
+/// A stop with no proof holds the host until its next boot, as in the orderly forms.
+fn proven_beside(
+    stop: &mut dyn FnMut() -> (Option<i32>, String),
+    record: &dyn Fn() -> Option<Vec<u8>>,
+    child: (&str, u64),
+) -> Result<String, String> {
+    let (status, out) = stop();
+    let proof = opening_with(&out, "stop-proven").filter(|_| status == Some(0));
+    let proof = proof.ok_or_else(|| format!("stop-proven gave no proof: {out}"))?;
+    let stands = "the unit is stopped and its binding stands";
+    let held = none_served(record(), child);
+    held.map_err(|held| format!("behind the proof: {held}: {stands}"))?;
+    Ok(proof.to_owned())
+}
+
+/// The owner's side of the profile `owner-standby-takeover-unstopped` (the module's text states the
+/// inputs and the lines).
+#[test]
+#[ignore = "needs the owner host of a lab pair of two owner hosts: root, the supervisor's unit installed, the owner's volume and ENI unbound once scripts/bind-holders.sh showed no process holds the volume, and the KESTRIKE_OWNER_* values of the module's text"]
+fn the_owner_of_a_takeover_serves_stands_down_by_the_record_with_nothing_stopped_and_releases_its_volume()
+ {
+    succeeded(Side::Runs);
+}
+
+/// The standby's side of the profile `owner-standby-takeover-unstopped` (the module's text states the
+/// inputs and the lines).
+#[test]
+#[ignore = "needs the standby host of a lab pair of two owner hosts: root, the supervisor's unit installed, the standby's volume and ENI unbound once scripts/bind-holders.sh showed no process holds the volume, the KESTRIKE_OWNER_* values of the module's text, and the pair's owner serving with nothing of its host stopped"]
+fn the_standby_of_a_takeover_is_nominated_beside_an_owner_that_runs_serves_and_releases_its_volume()
+{
+    succeeded(Side::Beside);
+}
+
+/// Ahead of its one `stop-proven` the owner's side of the form with no stop looks for a child at work:
+/// the record's newest child with no end whose process runs. Found at once, the look takes no pause. In
+/// a gap between two children of the supervisor it looks on a quarter of a second at a time and names
+/// the child that started behind the gap: a case that called `stop-proven` there would meet the word's
+/// refusal with its unit at work. A newest child
+/// whose process does not run is no child at work, which a look that read the record alone would take.
+/// Where none comes, the look ends at its bound of [`STOP_LOOK_SECONDS`], behind 120 pauses. The hold
+/// that no later child served is read behind the look: a child that reached `Serving` inside the gap
+/// fails the case, which a hold read ahead of the look would pass.
+#[test]
+fn the_owner_that_runs_looks_for_a_child_at_work_ahead_of_its_stop_and_no_longer_than_its_bound() {
+    let served = "start volume=vol-0a incarnation=3 at_us=100 pid=41 started=9 command=owner run\n";
+    let ended = format!("{served}end volume=vol-0a incarnation=3 at_us=900 exit=3 label=rerun\n");
+    let next = format!(
+        "{ended}start volume=vol-0a incarnation=4 at_us=1900 pid=43 started=12 command=owner run\n"
+    );
+    let pauses = std::cell::Cell::new(0_u32);
+    let pause = |span: Duration| {
+        assert_eq!(span, Duration::from_millis(250));
+        pauses.set(pauses.get() + 1);
+    };
+    let runs = |_: &crate::bind::supervise::Run| true;
+    let at_once = child_at_work(&|| served.as_bytes().to_vec(), &runs, &pause);
+    let found = |looked, child| Ok((looked, "vol-0a".to_owned(), child));
+    assert_eq!((at_once, pauses.get()), (found(0, 3), 0));
+    // The gap: two looks show the ended child as the newest, the third the child behind it.
+    let gap = || match pauses.get() {
+        0 | 1 => ended.as_bytes().to_vec(),
+        _ => next.as_bytes().to_vec(),
+    };
+    assert_eq!(
+        (child_at_work(&gap, &runs, &pause), pauses.get()),
+        (found(2, 4), 2)
+    );
+    for (record, running) in [(&ended, true), (&next, false)] {
+        pauses.set(0);
+        let never = child_at_work(&|| record.as_bytes().to_vec(), &|_| running, &pause);
+        assert_eq!((never, pauses.get()), (Err(120), 120), "{record}");
+    }
+    // The hold stands behind the look: a child that reached service inside the gap fails it.
+    let served_in = format!("{next}status volume=vol-0a incarnation=4 at_us=2000 phase=Serving\n");
+    pauses.set(0);
+    let slipped = || match pauses.get() {
+        0 => ended.as_bytes().to_vec(),
+        _ => served_in.as_bytes().to_vec(),
+    };
+    let own = ("vol-0a", 3);
+    let later = "a later child of this host served behind the nomination: incarnation 4: the unit is \
+                 left as it stands";
+    assert_eq!(
+        ahead_of_the_stop(&|| Some(slipped()), &runs, &pause, own),
+        Err(Some(later.to_owned()))
+    );
+    let quiet = ahead_of_the_stop(&|| Some(next.as_bytes().to_vec()), &runs, &pause, own);
+    assert_eq!(quiet, Ok((0, "vol-0a".to_owned(), 4)));
+    let idle = ahead_of_the_stop(&|| Some(ended.as_bytes().to_vec()), &runs, &pause, own);
+    assert_eq!(idle, Err(None));
+    // The hold takes no unread record for a clean one: behind a look that found its child at once, a
+    // second read that fails, and one that no longer shows the child that served, each fail it. The
+    // double counts its reads, since such a look takes no pause.
+    let reads = std::cell::Cell::new(0);
+    let parks = next.as_bytes()[ended.len()..].to_vec();
+    for (second, named) in [(None, "does not read"), (Some(parks), "does not show")] {
+        reads.set(0);
+        let record = || {
+            reads.set(reads.get() + 1);
+            let first = reads.get() == 1;
+            first.then(|| next.as_bytes().to_vec()).or(second.clone())
+        };
+        let held = ahead_of_the_stop(&record, &runs, &pause, own).expect_err(named);
+        assert!(
+            held.as_ref().is_some_and(|held| held.contains(named)),
+            "{held:?}"
+        );
+    }
+}
+
+/// Behind its proof the owner's side reads its record once more, against the child of the readiness
+/// line: a child that reached `Serving` between the look and the proof fails the case there, ahead of
+/// the release, which a case with no read behind the proof passes. So do a record that does not read
+/// and one that no longer shows the child that served, which a read that took no record of the child
+/// for a clean one passes. Each names the unit as stopped with its binding standing. A stop that ended
+/// otherwise than at 0 gives no proof, and no read.
+#[test]
+fn the_owner_that_runs_holds_behind_its_proof_that_no_later_child_served() {
+    let waits = "start volume=vol-0a incarnation=3 at_us=100 pid=41 started=9 command=owner run\n\
+                 end volume=vol-0a incarnation=3 at_us=900 exit=3 label=rerun\n\
+                 start volume=vol-0a incarnation=4 at_us=1900 pid=43 started=12 command=owner run\n";
+    let serves = format!("{waits}status volume=vol-0a incarnation=4 at_us=2000 phase=Serving\n");
+    let other = waits.replace("incarnation=3", "incarnation=5");
+    let records = [Some(waits), Some(&*serves), None, Some(&*other)];
+    let stopped = std::cell::Cell::new(None::<usize>);
+    let proof = "stop-proven unit=u incarnation=4";
+    let reads = std::cell::Cell::new(0);
+    let record = || -> Option<Vec<u8>> {
+        reads.set(reads.get() + 1);
+        records[stopped.get()?].map(Into::into)
+    };
+    let ended = |status, behind: usize| {
+        stopped.set(None);
+        let mut stop = || {
+            stopped.set(Some(behind));
+            (Some(status), format!("{proof}\n"))
+        };
+        proven_beside(&mut stop, &record, ("vol-0a", 3))
+    };
+    assert_eq!(ended(0, 0), Ok(proof.to_owned()));
+    let facts = [
+        "a later child of this host served behind the nomination: incarnation 4",
+        "the supervisor's record does not read",
+        "the supervisor's record does not show the child that served",
+    ];
+    let stands = "the unit is stopped and its binding stands";
+    let refused = facts.map(|fact| Err(format!("behind the proof: {fact}: {stands}")));
+    assert_eq!([1, 2, 3].map(|behind| ended(0, behind)), refused);
+    let unproven = format!("stop-proven gave no proof: {proof}\n");
+    reads.set(0);
+    assert_eq!((ended(1, 0), reads.get()), (Err(unproven), 0));
+}
+
+/// The owner's side of the form with no stop holds its own child's end by the record alone:
+/// `stood_down` gives nothing while the child that served has no end, and its two lines for an exit
+/// under `rerun` or `deposed` behind a withdrawal that carries a label. Each row of `refused` fails by
+/// name: an end by a signal and an exit under `stopped`, which a reading that took any end passes; a
+/// withdrawal with no label, which one that asked none passes. The end and the label are the child's
+/// own: a later child that parked and ended leaves them as they stand, and a child with no
+/// `Withdrawn` status takes no label from an earlier child's, where a reading by the record's newest
+/// end refuses the first and passes the second. `served_behind` names a later child that
+/// served and none that parks, and `names_its_host` takes a `shard` line whose owner is its host alone.
+#[test]
+fn the_owner_that_runs_stood_down_only_by_an_exit_under_rerun_or_deposed_with_a_withdrawal_label() {
+    let own = ("vol-0a", 7);
+    let record = |behind: &str| record_of(behind).expect("a record");
+    let head = "status volume=vol-0a incarnation=7 at_us=115 phase=Withdrawn";
+    let end = |how: &str| format!("end volume=vol-0a incarnation=7 at_us=120 {how}\n");
+    let labeled = |how: &str| format!("{head} withdrawal=RecordedHolder\n{}", end(how));
+    assert_eq!(stood_down(&record(&format!("{head}\n")), own), Ok(None));
+    for (how, label) in [
+        ("exit=3 label=rerun", "rerun"),
+        ("exit=5 label=deposed", "deposed"),
+    ] {
+        let end = format!("end volume=vol-0a incarnation=7 label={label}");
+        let lines = [end, "withdrawal=RecordedHolder".to_owned()];
+        assert_eq!(
+            stood_down(&record(&labeled(how)), own),
+            Ok(Some(lines)),
+            "{how}"
+        );
+    }
+    let parks = "start volume=vol-0a incarnation=8 at_us=130 pid=42 started=9 command=owner run\n";
+    let stood = format!("{}{parks}", labeled("exit=3 label=rerun"));
+    let refused = [
+        (labeled("signal=9 label=none"), "signal=9"),
+        (labeled("exit=0 label=stopped"), "Stopped"),
+        (
+            format!("{head}\n{}", end("exit=3 label=rerun")),
+            "no withdrawal label",
+        ),
+    ];
+    for (behind, named) in refused {
+        let refused = stood_down(&record(&behind), own).expect_err(&behind);
+        assert!(refused.contains(named), "{refused}");
+    }
+    let later = format!("{stood}{}", end("exit=3 label=rerun").replace("=7", "=8"));
+    let earlier = "start volume=vol-0a incarnation=6 at_us=50 pid=40 started=9 command=owner run\n\
+                   status volume=vol-0a incarnation=6 at_us=60 phase=Withdrawn withdrawal=Conflict\n\
+                   end volume=vol-0a incarnation=6 at_us=70 exit=5 label=deposed\n";
+    let borrowed = [earlier.as_bytes(), &record(&end("exit=3 label=rerun"))].concat();
+    let kept = [
+        "end volume=vol-0a incarnation=7 label=rerun",
+        "withdrawal=RecordedHolder",
+    ];
+    assert_eq!(
+        stood_down(&record(&later), own),
+        Ok(Some(kept.map(str::to_owned)))
+    );
+    let unlabeled = "the record gives the serving child's run no withdrawal label";
+    assert_eq!(stood_down(&borrowed, own), Err(unlabeled.to_owned()));
+    assert_eq!(served_behind(&record(&stood), own), None);
+    let served = format!("{stood}status volume=vol-0a incarnation=8 at_us=140 phase=Serving\n");
+    assert_eq!(served_behind(&record(&served), own), Some(8));
+    assert!(names_its_host("shard version=9 owner=1 attempts=4 host=1"));
+    assert!(!names_its_host("shard version=9 owner=4 attempts=5 host=1"));
+    assert!(!names_its_host("shard version=9 attempts=4 host=1"));
+}
+
 /// The takeover's cases name their unit by the configuration file's stem alone, and the standby's case
 /// takes its readiness from a `start` line that names a child which waits: a line of a child that
 /// serves, as the owner's `start` prints, is no such line. The owner-side cases take theirs from a line
@@ -7787,6 +9291,14 @@ fn a_takeover_s_cases_name_the_unit_of_a_conf_file_and_read_a_waiting_child_by_i
 /// and bound, fails that comparison, and so does a later change of one term. The orderly standby's row
 /// is read from its own profile and held to the kill form's two numbers, which the hold rests on: a
 /// read that took the first line that names the standby's case would read the kill profile's row twice.
+/// The standby's row of the form with no stop holds the same two numbers, and its deadline holds the
+/// most that its case waits at its waiting point, [`NOMINATE_WAIT_SECONDS`], beside a wake of up to
+/// 59 s inside the minute, two rounds of the
+/// fence, each the witness's time and two settle times by the nomination's two constants, the serve
+/// time and 61 s of the orderly forms' reserve: a wait of 600 s leaves a second round no room. The
+/// owner's row of that form holds its hold, its look for a child at work of [`STOP_LOOK_SECONDS`], the
+/// unit's stop timeout and the reserve, and the look stands above the supervisor's backoff at its cap
+/// and the bound of a start, 18 s: a look of 10 s could end inside one wait of the supervisor.
 #[test]
 fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its_own_deadline() {
     let manifest = concat!(
@@ -7905,6 +9417,116 @@ fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its
         (600, 150, 2_820, 120)
     );
     assert_eq!(stopped, (serve + timeout + HOLD_SECONDS + reserve, owner.1));
+    // The form with no stop: the standby's wait at its waiting point, a late wake inside the minute,
+    // two rounds of the fence and the serve time end inside its row's deadline.
+    let beside = budget(
+        "owner-standby-takeover-unstopped",
+        "the_standby_of_a_takeover_is_nominated_beside_an_owner_that_runs_serves_and_releases_its_volume",
+    );
+    let settle = crate::failover::zone_loop::config::DETACH_SETTLE_US;
+    let round = (crate::bind::supervise::WITNESS_US + 2 * settle) / 1_000_000;
+    // A wake up to 59 s behind the minute's first second still nominates: the sum counts it, and the
+    // deadline leaves 61 s of the orderly forms' reserve behind it.
+    let left = beside.0 - (NOMINATE_WAIT_SECONDS + 59 + 2 * round + serve);
+    assert_eq!(
+        (beside, NOMINATE_WAIT_SECONDS, round, left),
+        (standby, 472, 604, 61)
+    );
+    // The owner's side of that form: its hold, its look for a child at work, the unit's stop timeout and
+    // the reserve end inside its row's deadline, and the look stands above the supervisor's longest wait.
+    let runs = budget(
+        "owner-standby-takeover-unstopped",
+        "the_owner_of_a_takeover_serves_stands_down_by_the_record_with_nothing_stopped_and_releases_its_volume",
+    );
+    assert!(HOLD_SECONDS + STOP_LOOK_SECONDS + timeout + reserve <= runs.0);
+    let restart_us = crate::host::supervise::BACKOFF_CAP_US + crate::bind::supervise::START_US;
+    assert_eq!(restart_us, 18_000_000);
+    assert!(STOP_LOOK_SECONDS * 1_000_000 > restart_us);
+}
+
+/// The standby's case of the form with no stop has no waiting point where no minute is given: the word
+/// unset and the word with no character each give none, so the case calls `nominate` right behind its
+/// readiness line and prints what it printed. A reading that took an empty word for a value in another
+/// form would refuse a lane's run that hands the declared word with no character.
+#[test]
+fn the_standby_beside_an_owner_that_runs_has_no_waiting_point_where_no_minute_is_given() {
+    assert_eq!(nominate_minute(&|_| None), Ok(None));
+    assert_eq!(nominate_minute(&|_| Some(String::new())), Ok(None));
+    let asked =
+        |name: &str| (name == "KESTRIKE_NOMINATE_MINUTE").then(|| "2026-12-31T18:40Z".to_owned());
+    assert_eq!(nominate_minute(&asked), Ok(Some(1_798_742_400)));
+}
+
+/// With a minute given, the case waits to the minute's first second and no longer: 472 s for a minute
+/// that begins 472 s behind the readiness line, and none inside the minute, its last second among
+/// them. The word reads its minute through the kill form's reader of a minute ([`minute_of`]), whose
+/// own case holds the calendar's seconds. A value in another form is refused by the
+/// word's name, and so are a day, a month, an hour and a minute that the calendar does not hold: a
+/// reading that took 29 February of a common year would wait for 1 March, and one that waited to the
+/// minute's last second would call `nominate` 59 s late.
+#[test]
+fn the_standby_beside_an_owner_that_runs_waits_to_the_first_second_of_the_minute_it_is_given() {
+    let minute = 1_798_742_400;
+    assert_eq!(nominate_wait(minute, minute - 472), Ok(472));
+    assert_eq!(nominate_wait(minute, minute - 1), Ok(1));
+    assert_eq!(nominate_wait(minute, minute), Ok(0));
+    assert_eq!(nominate_wait(minute, minute + 59), Ok(0));
+    for text in [
+        "18:40",
+        "2026-12-31T18:40:00Z",
+        "2026-12-31 18:40Z",
+        "2026-02-29T00:00Z",
+        "2026-04-31T00:00Z",
+        "2026-13-01T00:00Z",
+        "2026-00-10T00:00Z",
+        "2026-12-00T00:00Z",
+        "2026-12-31T24:00Z",
+        "2026-12-31T18:60Z",
+        "1969-12-31T23:59Z",
+    ] {
+        let refused = format!(
+            "KESTRIKE_NOMINATE_MINUTE={text} is no minute of UTC in the form 2026-12-31T18:40Z"
+        );
+        let asked = |name: &str| (name == "KESTRIKE_NOMINATE_MINUTE").then(|| text.to_owned());
+        assert_eq!(nominate_minute(&asked), Err(refused));
+    }
+}
+
+/// At its limit the case runs no `nominate`: a minute that begins more than [`NOMINATE_WAIT_SECONDS`]
+/// behind the readiness line, and one whose last second has passed, each give the line of a nomination
+/// that is skipped, under which the case stops its unit, releases its binding and fails as a cycle that
+/// is not met. A reading with no limit would hold the standby's host for a minute a day ahead, past
+/// its row's deadline, and one that nominated behind a minute that has passed would start a takeover
+/// that its caller no longer watches.
+#[test]
+fn the_standby_beside_an_owner_that_runs_skips_its_nomination_at_the_limit_of_its_wait() {
+    let minute = 1_798_742_400;
+    let beyond = "nominate skipped: the minute begins more than 472 s behind the readiness line";
+    assert_eq!(nominate_wait(minute, minute - 473), Err(beyond.to_owned()));
+    assert_eq!(nominate_wait(minute, 0), Err(beyond.to_owned()));
+    let passed = Err("nominate skipped: the minute has passed".to_owned());
+    assert_eq!(nominate_wait(minute, minute + 60), passed);
+    assert_eq!(nominate_wait(0, minute), passed);
+    // Behind its wait the case reads the clock once more: a wait that ended behind the minute's last
+    // second, or ahead of the minute, nominates nothing.
+    let woke = |second: u64| {
+        let (mut read, mut waited) = (0, 0);
+        let mut now = || {
+            read += 1;
+            [minute - 9, second][usize::from(read > 1)]
+        };
+        let ended = nominate_in(minute, &mut now, &mut |seconds| waited = seconds);
+        (ended, waited)
+    };
+    let skipped = |why: &str| Err(format!("nominate skipped: {why}"));
+    assert_eq!(woke(minute + 59), (Ok(minute + 59), 9));
+    assert_eq!(woke(minute + 60), (skipped("the minute has passed"), 9));
+    let early = skipped("the wait ended ahead of the minute");
+    assert_eq!(woke(minute - 1), (early, 9));
+    // The limit is held ahead of the pause: a first reading beyond it asks for no wait.
+    let mut waits = 0;
+    let ahead = nominate_in(minute, &mut || minute - 473, &mut |_| waits += 1);
+    assert_eq!((ahead, waits), (Err(beyond.to_owned()), 0));
 }
 
 /// Behind its mask a unit is held down only where it reads `masked` and `inactive` and the kernel shows

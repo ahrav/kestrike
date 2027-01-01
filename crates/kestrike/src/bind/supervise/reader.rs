@@ -42,7 +42,8 @@
 //! - RUNS-BY-ORDER: [`runs`] reads each `start` line as one child and gives it the `status` lines, the
 //!   `line` lines under [`CUSTODY`] and the `end` line that stand behind it, ahead of the next whole `start`
 //!   line, whether or not that line reads as a child, and name its volume and its incarnation. A child
-//!   takes no line behind its `end` line.
+//!   takes no line behind its `end` line. Its withdrawal label is that of its own last `status` line
+//!   of the phase `Withdrawn`: a `start` line carries no label on to the child it opens.
 //!   [`read`] takes a line behind a child's `end` line as it takes every line: a `status` or a `line`
 //!   only where it names the newest start, an `end` whatever it names. [`runs`] compares no
 //!   time and no two incarnations, as NEWEST-BY-ORDER states, so the child behind another in the list is
@@ -188,6 +189,9 @@ pub struct Run {
     /// behind its `start` line and ahead of its end. It stays set behind the child's `end` line, as the
     /// phase does, so a reader asks `end` for a child that still keeps its custody.
     pub custody: bool,
+    /// The withdrawal label of the child's own last `status` line of the phase `Withdrawn`: `None` for a
+    /// child with no such line, and where that line carried no label.
+    pub withdrawal: Option<Withdrawal>,
     /// The child's `end` line, and `None` while the record holds none behind its start.
     pub end: Option<Finished>,
 }
@@ -358,12 +362,15 @@ fn children(record: &[u8]) -> (Vec<Run>, bool) {
         };
         match kind {
             b"status" => {
-                if let Some((phase, _)) = phased(own) {
+                if let Some((phase, withdrawal)) = phased(own) {
                     run.first_status_us.get_or_insert(head.at_us);
                     run.last_status_us = Some(head.at_us);
                     run.phase = Some(phase);
                     if phase == Phase::Serving {
                         run.serving_us.get_or_insert(head.at_us);
+                    }
+                    if phase == Phase::Withdrawn {
+                        run.withdrawal = withdrawal;
                     }
                 }
             }
@@ -419,6 +426,7 @@ fn begun(head: &Head, own: &[u8]) -> Option<Run> {
         last_status_us: None,
         serving_us: None,
         custody: false,
+        withdrawal: None,
         end: None,
     })
 }

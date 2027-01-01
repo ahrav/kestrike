@@ -23,6 +23,10 @@
 //!   seed word, which asks them ahead of its reset's first removal. `lab_paged` asks whether the seed's
 //!   keys have coverage pages that the shard record's create admits, with no request and no lock, for the
 //!   seed word ahead of the lock.
+//! - [`lab_shard`]: one read of the record of the cell's one shard through the store its caller built,
+//!   with no client, no watermark and no lock: its version, the owner it names, its attempt counter and
+//!   its active volume, held to the shard of its key and to the store read,
+//!   for the word `shard`, which runs beside a unit's child and writes nothing.
 //! - [`lab_nominate`]: the nomination of a standby on a lab pair's second owner host, beside that host's
 //!   waiting owner: the reconciler's three standby writes through the reconciler's own functions, under the
 //!   standby gate its caller passes, over the store its caller built and hands in, the witness of the
@@ -93,7 +97,7 @@
 //!   The door re-exports neither the value an unproven stop returns nor its cause's type: a caller binds that
 //!   value by inference and reads its cause through `Display`.
 //!
-//! In the tree as it stands the door is the one path to the store session's five functions, the read of
+//! In the tree as it stands the door is the one path to the store session's six functions, the read of
 //! the assignment under no lock, the read of a state directory's supervisor record, the
 //! nomination, the stop guard, the lab clock and the withheld attach with its three types, whose
 //! modules are private to the crate. The closed-gates rule reads the items' names and this file's contents, so
@@ -186,6 +190,7 @@ pub use super::owner_store::lab_layout;
 pub use super::owner_store::lab_mapped;
 pub use super::owner_store::lab_paged;
 pub use super::owner_store::lab_seed;
+pub use super::owner_store::lab_shard;
 pub use super::owner_store::lab_store;
 pub use super::provision::lab_provision;
 pub use crate::bind::authority::lab_unlocked_assignment;

@@ -98,7 +98,7 @@ pub(crate) use self::lent::lent;
 use super::Datagrams;
 use super::adapters::{ID, fills_written};
 use super::auth::KeyEntry;
-use super::client::{Client, ClientConfig, ClientMemory, GetRefused, SessionState};
+use super::client::{Client, ClientConfig, ClientMemory, GetRefused, PollReport, SessionState};
 use super::ena_hardware_tests::{
     BATCH, CLIENT_PORT, IgnoredTerm, OWNER_PORT, PATIENCE, POOLS, SPDK, Unexpected, count_apart,
     mappings, now_us, peer, recovery_watch, reservations, served, served_alone,
@@ -836,7 +836,8 @@ fn client_index() -> usize {
 trait Pump<'m, D: Datagrams<'m>> {
     /// Microseconds since the run started.
     fn now_us(&self) -> u64;
-    fn turn(&mut self, client: &mut Client<'m, D>);
+    /// One turn of `client`, with what its poll did.
+    fn turn(&mut self, client: &mut Client<'m, D>) -> PollReport;
     /// Suspends client polling for `quiet_us` microseconds.
     fn idle(&mut self, quiet_us: u64);
     /// Records that record `n`'s GET delivered `bytes` whole.
@@ -868,8 +869,8 @@ impl<'m, D: Datagrams<'m>> Pump<'m, D> for Wall {
         Wall::now_us(self)
     }
 
-    fn turn(&mut self, client: &mut Client<'m, D>) {
-        client.poll(Wall::now_us(self));
+    fn turn(&mut self, client: &mut Client<'m, D>) -> PollReport {
+        client.poll(Wall::now_us(self))
     }
 
     fn idle(&mut self, quiet_us: u64) {
@@ -1371,7 +1372,7 @@ fn get_put<'m, D: Datagrams<'m>>(
             wait_us,
         ) {
             Ok(id) => return fetch(client, id, pump),
-            Err(_) => pump.turn(client),
+            Err(_) => _ = pump.turn(client),
         }
     }
 }
@@ -1817,11 +1818,10 @@ impl<'m> Pump<'m, LinkEnd<'m>> for Simulated<'_, '_, '_, '_, '_> {
         self.turn * TURN_US
     }
 
-    fn turn(&mut self, client: &mut Client<'m, LinkEnd<'m>>) {
-        let now = self.turn * TURN_US;
-        self.owner_turn(Actor::Client(0), || {
-            let _ = client.poll(now);
-        });
+    fn turn(&mut self, client: &mut Client<'m, LinkEnd<'m>>) -> PollReport {
+        let (now, mut report) = (self.turn * TURN_US, PollReport::default());
+        self.owner_turn(Actor::Client(0), || report = client.poll(now));
+        report
     }
 
     fn served(&mut self, n: usize, bytes: &[u8]) {

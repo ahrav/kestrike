@@ -6,7 +6,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use super::{Beside, Standby, Unnominated, nominate};
+use super::{Beside, Nominated, Standby, Unnominated, nominate};
 use crate::bind::supervise::WITNESS_US;
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{InstanceId, Peer};
@@ -233,10 +233,24 @@ fn nominated_failing<S: Store>(
     store: &Shared,
     over: S,
     traced: Option<&Recorder>,
-    mut at: impl FnMut(&'static str),
+    at: impl FnMut(&'static str),
     took: (u64, u64),
     fails: Option<(&'static str, usize)>,
 ) -> (Result<Option<Revalidated>, Unnominated>, Beheld) {
+    let (ended, beheld) = nominated_whole(store, over, traced, at, took, fails);
+    (ended.map(|nominated| nominated.witness), beheld)
+}
+
+/// [`nominated_failing`] with all that the nomination returns: its last witness and its two reads of the
+/// shard's record.
+fn nominated_whole<S: Store>(
+    store: &Shared,
+    over: S,
+    traced: Option<&Recorder>,
+    mut at: impl FnMut(&'static str),
+    took: (u64, u64),
+    fails: Option<(&'static str, usize)>,
+) -> (Result<Nominated, Unnominated>, Beheld) {
     let called = Cell::new(0_usize);
     let fail = |callback: &'static str| {
         let counted =
@@ -1037,10 +1051,12 @@ fn a_write_ahead_of_the_mark_that_ends_unknown_ends_the_nomination_with_its_step
     );
 }
 
-/// A store over `inner` whose next read gives no value where `fails` is set, which that read clears.
+/// A store over `inner` whose next read gives `gives`, no value or no record, where `fails` is set,
+/// which that read clears.
 struct FailsRead<'f, S> {
     inner: S,
     fails: &'f Cell<bool>,
+    gives: Result<Option<Item>, Unavailable>,
 }
 
 impl<S: Store> Store for FailsRead<'_, S> {
@@ -1054,7 +1070,7 @@ impl<S: Store> Store for FailsRead<'_, S> {
 
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         match self.fails.replace(false) {
-            true => Err(Unavailable),
+            true => self.gives.clone(),
             false => self.inner.read(key),
         }
     }
@@ -1146,6 +1162,7 @@ fn a_callback_or_a_read_that_fails_ends_the_nomination_with_its_end_and_no_furth
         let over = FailsRead {
             inner: traced.clone(),
             fails: &unread,
+            gives: Err(Unavailable),
         };
         let at = |point: &'static str| unread.set(fails.is_none() && point == "enrolled");
         let (ended, beheld) = nominated_failing(&store, over, Some(&traced), at, (0, 0), fails);
@@ -1428,6 +1445,7 @@ fn short<S: Store>(named: &Standby<'_>, over: S) -> Result<Option<Revalidated>, 
             serves: &mut || panic!("a nomination that ends short looks for no service"),
         },
     )
+    .map(|nominated| nominated.witness)
 }
 
 /// ENROLLS-AS-SIGNED. A standby whose assignment signs incarnation 1, as an owner's does and as every
@@ -1659,6 +1677,141 @@ fn a_write_back_that_lost_its_condition_is_retried_and_a_conflict_of_another_cau
     assert_eq!(*wrote.borrow(), [(volume, true), (record, true)]);
     assert!(volume_now(&store).attach_key(d_host()).is_some());
     assert_eq!(asked(&store) - before, 3, "one attempt");
+}
+
+/// STORE-ORDERS. A nomination returns the versions of its two reads of the shard's record, and the
+/// store's counter orders its end ahead of the takeover's write. The record stands at version 1 as the
+/// fixture creates it. The attach's write-back, the enrollment's and the designation commit versions 2
+/// to 4, and the write-back of the owner's end commits version 5: the read behind the end keeps 5, and
+/// the record at it names host A. The takeover's write, made here in the wait between the two looks for
+/// the service, commits version 6 and names host D: the read at the service keeps 6. A nomination that
+/// read the first version ahead of the end would keep 4, and one that kept the second read whatever
+/// owner it named would keep a version where no takeover's write stands: without that write the second
+/// read is not kept. A nomination over a standing mark writes no end and keeps no first read.
+#[test]
+fn a_nomination_keeps_the_shard_s_version_behind_its_end_and_the_one_that_names_the_standby_owner()
+{
+    use crate::failover::takeover::tests::{rewrite, taken};
+    use crate::storage::store::Version;
+    let store = served();
+    let waits = Cell::new(0_usize);
+    let take = |point: &'static str| {
+        waits.set(waits.get() + usize::from(point == "wait"));
+        if point == "wait" && waits.get() == 1 + 4 + 600 + 1 {
+            rewrite(&store, |record| taken(&record, d_host()));
+        }
+    };
+    let (ended, _) = nominated_whole(&store, store.clone(), None, take, (0, 0), None);
+    let read = ended.expect("the nomination ran");
+    assert_eq!(read.witness, Some(witness(ATTEMPTS)));
+    assert_eq!((read.ended, read.owned), (Version::new(5), Version::new(6)));
+    // The pair as the lab door hands it to the word's report, the read behind the end first.
+    assert_eq!(read.versions(), [Some(5), Some(6)]);
+    assert_eq!(shard_now(&store).owner, d_host());
+    let quiet = served();
+    let (first, _) = nominated_whole(&quiet, quiet.clone(), None, |_| {}, (0, 0), None);
+    let first = first.expect("the nomination ran");
+    assert_eq!((first.ended, first.owned), (Version::new(5), None));
+    let (again, _) = nominated_whole(&quiet, quiet.clone(), None, |_| {}, (0, 0), None);
+    let again = again.expect("the second nomination ran");
+    assert_eq!((again.ended, again.owned), (None, None));
+    // The read at the service holds the record to this host's volume, as each read of the target
+    // does, whoever the record names owner: a record of another active volume ends the nomination
+    // by name under this host and under the former owner, where a read that held the volume only
+    // beside this host's name gives the second no `owned=` and returns.
+    for named in [Some(d_host()), None] {
+        let moved = served();
+        let elsewhere = |record: &ShardRecord| ShardRecord {
+            active: crate::failover::records::VolumeId::new("vol-0c").expect("a volume"),
+            ..named.map_or(*record, |host| taken(record, host))
+        };
+        let ended = served_with(&moved, moved.clone(), &elsewhere);
+        assert!(
+            matches!(&ended, Err(Unnominated::Volume(active)) if active.as_str() == "vol-0c"),
+            "{named:?} {ended:?}"
+        );
+    }
+}
+
+/// A nomination over `over` with `write` made of the shard's record in the wait between the two looks
+/// for the service.
+fn served_with<S: Store>(
+    store: &Shared,
+    over: S,
+    write: &dyn Fn(&ShardRecord) -> ShardRecord,
+) -> Result<Nominated, Unnominated> {
+    let waits = Cell::new(0_usize);
+    let take = |point: &'static str| {
+        waits.set(waits.get() + usize::from(point == "wait"));
+        if point == "wait" && waits.get() == 1 + 4 + 600 + 1 {
+            crate::failover::takeover::tests::rewrite(store, |record| write(&record));
+        }
+    };
+    nominated_whole(store, over, None, take, (0, 0), None).0
+}
+
+/// STORE-ORDERS beside a read for the report that gives no value. Neither read ends a
+/// nomination: where the store gives no value to the read behind the end, and in a
+/// second run to the read at the service, the nomination returns with no version for that read, which
+/// the report prints as `none`. A nomination that ended on such a read ends short behind its fence.
+/// A read at the service that gives no record, or bytes that do not decode, and a read behind the end
+/// that gives no record are other failures: each ends the nomination by its own variant.
+#[test]
+fn a_read_for_the_report_that_the_store_does_not_answer_gives_no_version_and_ends_no_nomination() {
+    use crate::failover::takeover::tests::taken;
+    use crate::storage::store::Version;
+    let (lost, unread, fired) = (served(), Cell::new(false), Cell::new(false));
+    // The first read behind the write that ends the owner's entry is the read behind the end.
+    let ended = || unread.set(volume_now(&lost).ended(owner_host()) && !fired.replace(true));
+    let over = Behind {
+        inner: FailsRead {
+            inner: lost.clone(),
+            fails: &unread,
+            gives: Err(Unavailable),
+        },
+        wrote: &ended,
+    };
+    let first = served_with(&lost, over, &|record| taken(record, d_host()));
+    let first = first.expect("the nomination ran");
+    assert_eq!((first.ended, first.owned), (None, Version::new(6)));
+    // The first read behind the takeover's write is the read at the service.
+    let late = served();
+    let takes = |record: &ShardRecord| {
+        unread.set(true);
+        taken(record, d_host())
+    };
+    let over = |store: &Shared, gives| FailsRead {
+        inner: store.clone(),
+        fails: &unread,
+        gives,
+    };
+    let second = served_with(&late, over(&late, Err(Unavailable)), &takes);
+    let second = second.expect("the nomination ran");
+    assert_eq!((second.ended, second.owned), (Version::new(5), None));
+    // Every other failure of such a read ends the nomination by its own variant: a store that holds
+    // no record, which the client reads as a record below its mark, at the read at the service,
+    // where a seam that gave no version for each error returns a nomination, and at the read behind
+    // the end, where a form that took the read's `.ok()` goes on to the mark and ends there by the
+    // client's withdrawal; and bytes that do not decode.
+    let (gone, torn, cut, fired) = (served(), served(), served(), Cell::new(false));
+    let third = served_with(&gone, over(&gone, Ok(None)), &takes);
+    let (version, value) = (Version::new(6).expect("a version"), b"no record".to_vec());
+    let fourth = served_with(
+        &torn,
+        over(&torn, Ok(Some(Item { version, value }))),
+        &takes,
+    );
+    let wrote = &|| unread.set(volume_now(&cut).ended(owner_host()) && !fired.replace(true));
+    let inner = over(&cut, Ok(None));
+    let fifth = served_with(&cut, Behind { inner, wrote }, &|record| {
+        taken(record, d_host())
+    });
+    for ended in [third, fifth] {
+        let fell = matches!(ended, Err(Unnominated::Records(StoreError::Regression(_))));
+        assert!(fell, "{ended:?}");
+    }
+    let codec = matches!(fourth, Err(Unnominated::Records(StoreError::Codec(_))));
+    assert!(codec, "{fourth:?}");
 }
 
 /// The poll of the owner A over the records as they stand, as an owner that serves makes it: its Report

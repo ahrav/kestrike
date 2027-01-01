@@ -2,7 +2,7 @@
 //! checked against the watermark log of the locked state directory. The store is the one two owner hosts
 //! read; the module names no store class and builds none, so a library case reaches it over the store's test
 //! double and a lab build of the owner binary over the table it opened. The module compiles for tests and
-//! under the lab cfg alone, and the door's five functions, under the lab cfg alone, are the one way a binary
+//! under the lab cfg alone, and the door's six functions, under the lab cfg alone, are the one way a binary
 //! reaches it. It constructs no gate and opens no device.
 //!
 //! Invariants:
@@ -349,7 +349,8 @@ pub(crate) fn seeded<S: Store>(
 /// # Errors
 ///
 /// As the text its caller prints to its operator: a volume ID of the mapping that is no canonical name, a
-/// read the store did not answer, and a record that does not decode or names another volume.
+/// read that gave no value, by no answer, a timeout or the class's own error, and a record that does
+/// not decode or names another volume.
 pub(crate) fn recorded_layout<S: Store>(
     store: &mut S,
     nvme: &NvmeBinding,
@@ -501,6 +502,38 @@ pub fn lab_paged<S: Store>(store: &S, keys: u64) -> Result<(), String> {
 #[cfg(kestrike_lab)]
 pub fn lab_layout<S: Store>(store: &mut S, nvme: &NvmeBinding) -> Result<Option<Layout>, String> {
     recorded_layout(store, nvme)
+}
+
+/// The record of the cell's one shard as the store holds it at one read, for a lab build's word `shard`:
+/// its version, the owner it names, its attempt counter and its active volume. The call sends the store
+/// that one read, with no client, no watermark and no lock, and writes nothing.
+///
+/// # Errors
+///
+/// As the text its caller prints to its operator: a read that gave no value, by no answer, a timeout or
+/// the class's own error, a store that holds no
+/// such record, a record that does not decode, and one that names another shard than its key's or
+/// another store than the one read.
+#[cfg(kestrike_lab)]
+pub fn lab_shard<S: Store>(store: &mut S) -> Result<(u64, Host, u32, VolumeId), String> {
+    const READ: &str = "owner store: the shard's record";
+    let key = Key::Shard(shard());
+    let item = store.read(&key);
+    let item = item.map_err(|_| format!("{READ}: the store returned no value"))?;
+    let item = item.ok_or_else(|| format!("{READ}: the store holds none"))?;
+    let record = ShardRecord::decode(&item.value).map_err(|error| format!("{READ}: {error:?}"))?;
+    if !record.names(&key) {
+        return Err(format!("{READ}: it names another shard than its key's"));
+    }
+    if record.namespace != store.namespace() {
+        return Err(format!("{READ}: it names another store than this one"));
+    }
+    Ok((
+        item.version.get(),
+        record.owner,
+        record.attempts,
+        record.active,
+    ))
 }
 
 #[cfg(test)]
