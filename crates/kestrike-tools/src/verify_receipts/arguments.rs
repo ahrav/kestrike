@@ -59,16 +59,19 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     HEAD holds the root manifest, the lock file,\n\
     the census's declaration and the lane's declared inputs as regular files, and for a row\n\
     of every lane each file of the declaration that the admission reads for a checker job that\n\
-    a record of its catalog names or that its workflow credits by profiles. The admission\n\
-    reads a package's sources in the checkout, so an entry that Git does not track, an\n\
-    ignored one among them, under crates/NAME/src, or at that path's own name or a name above\n\
-    it, is exit 2. So is a link of HEAD whose target is absolute, passes above the top or\n\
-    names no regular file or directory of HEAD. An exact test is held to an ok outcome in the\n\
-    lane's receipt and under the judge's own target in the lane's run, the library's for lib; a\n\
-    target that HEAD's package does not hold, or whose test executable's name a second tested\n\
-    target of the package bears, or a tested target of another package of HEAD's workspace, or\n\
-    that scripts/test-inventory.json does not list for the package, or lists for another as\n\
-    well, is exit 2. A run of exact tests, stored or live, reads HEAD's targets from Cargo in a\n\
+    a record of its catalog names or that its workflow credits by profiles. A lane builds\n\
+    from a package's files in the checkout and the admission reads them there, so an entry that\n\
+    Git does not track, an ignored one among them, at or under crates/NAME/src,\n\
+    crates/NAME/tests, crates/NAME/Cargo.toml or crates/NAME/build.rs, or at a name above\n\
+    them, is exit 2. So is an entry there that is named .git, leads to a directory by a link, or\n\
+    is no file, directory or link. So is a link of HEAD whose target is absolute, passes above\n\
+    the top or names no regular file or directory of HEAD. An exact test is held to an ok\n\
+    outcome in the lane's receipt and under the judge's own target in the lane's run, the\n\
+    library's for lib; a target that HEAD's package does not hold, or whose test executable's\n\
+    name a second tested target of the package bears, or a tested target of another package of\n\
+    HEAD's workspace, or that scripts/test-inventory.json does not list for the package, or\n\
+    lists for another as well, is exit 2. A run of exact tests, stored or live, reads HEAD's\n\
+    targets from Cargo in a\n\
     scratch copy, so it needs a TMPDIR that the caller alone controls and cargo on the search\n\
     path. The mutant run takes a test by its package and target, the library as lib or an\n\
     integration test of the package, and no other kind of target. It reruns a record's test in\n\
