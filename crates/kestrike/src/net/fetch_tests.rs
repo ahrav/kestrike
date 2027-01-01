@@ -1991,12 +1991,18 @@ pub(super) fn deliver_at<'p>(
         offset,
         ..*hit
     };
-    let bytes = datagram(crc, frame, session.epoch, 1, [&body, &[]]);
-    let header = parse(crc, &bytes, false)
-        .expect("the helper encodes a canonical DATA frame")
-        .header();
+    let (header, bytes) = admitted_data(crc, session, frame, &body);
     let lease = lease_of(pool, &bytes);
     client.data(session, &header, lease, now_us);
+}
+
+/// The DATA frame `frame` as the session table admits it under `session`: the header decoded from the datagram's bytes, and those bytes, encoded under the session's epoch with `body` behind the header. A case that hands the core a DATA header beside a lease takes both from here, so the two are one frame's and the header carries its session's epoch.
+fn admitted_data(crc: Crc32c, session: Admitted, frame: Header, body: &[u8]) -> (Header, Vec<u8>) {
+    let bytes = datagram(crc, frame, session.epoch, 1, [body, &[]]);
+    let header = parse(crc, &bytes, false)
+        .expect("the cases encode canonical DATA frames")
+        .header();
+    (header, bytes)
 }
 
 /// The last frame `client` sends when polled at `now_us`: its GET, ACK or CANCEL.
@@ -3258,8 +3264,7 @@ fn a_bind_under_data_pressure_restarts_the_retry_timer() {
     held.retain_as_data()
         .expect("premise: the pool's one data box");
     let hit = hit_for(&get, 2 * 8192);
-    let bytes = datagram(crc, hit, 3, 1, [&[0u8; 8192], &[]]);
-    client.data(SESSION, &hit, lease_of(&pool, &bytes), 7 * retry + 1);
+    deliver_at(&mut client, &pool, crc, SESSION, &hit, 0, 7 * retry + 1);
     assert_eq!(
         (client.report().data_pressure, client.deadline()),
         (1, Some(8 * retry)),
@@ -3292,13 +3297,11 @@ fn a_wanted_handle_holds_only_under_the_state_it_was_answered_for() {
         .unwrap();
     let get = last_sent(&mut client, 0);
     let hit = hit_for(&get, 3 * 8192);
-    let fragment = |index: u32| Header {
-        kind: Kind::Data,
-        index,
-        offset: u64::from(index) * 8192,
-        ..hit
-    };
-    let bytes = |index: u32| datagram(crc, fragment(index), 3, 1, [&[index as u8; 8192], &[]]);
+    // Fragment `index` as the session admits it: its decoded header, and the datagram's bytes for its lease.
+    let admitted =
+        |index: u32| admitted_data(crc, SESSION, fragment_of(&hit, index), &[index as u8; 8192]);
+    let fragment = |index: u32| admitted(index).0;
+    let bytes = |index: u32| admitted(index).1;
 
     let wanted = client
         .core
@@ -3423,7 +3426,12 @@ fn a_wanted_handle_holds_nothing_its_request_no_longer_fits() {
 
     let mut ended = client(&releases, 2, 8, 16);
     let (id, get) = fetched(&mut ended);
-    let fragment = fragment_of(&hit_for(&get, 3 * 8192), 0);
+    let (fragment, bytes) = admitted_data(
+        crc,
+        SESSION,
+        fragment_of(&hit_for(&get, 3 * 8192), 0),
+        &[0; 8192],
+    );
     let wanted = ended
         .core
         .wants(&ended.requests, SESSION, &fragment)
@@ -3442,7 +3450,7 @@ fn a_wanted_handle_holds_nothing_its_request_no_longer_fits() {
         SESSION,
         &fragment,
         Some(wanted),
-        lease_of(&pool, &datagram(crc, fragment, 3, 1, [&[0; 8192], &[]])),
+        lease_of(&pool, &bytes),
         0,
     );
     assert_eq!(pool.report().free, 8, "a decided request holds nothing");
@@ -3460,12 +3468,17 @@ fn a_wanted_handle_holds_nothing_its_request_no_longer_fits() {
         .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
         .unwrap();
     let get = last_sent(&mut rebound, 0);
-    let other = fragment_of(
-        &Header {
-            allocation: 10,
-            ..hit_for(&get, 3 * 8192)
-        },
-        0,
+    let (other, bytes) = admitted_data(
+        crc,
+        SESSION,
+        fragment_of(
+            &Header {
+                allocation: 10,
+                ..hit_for(&get, 3 * 8192)
+            },
+            0,
+        ),
+        &[0; 8192],
     );
     let wanted = rebound
         .core
@@ -3486,7 +3499,7 @@ fn a_wanted_handle_holds_nothing_its_request_no_longer_fits() {
         SESSION,
         &other,
         Some(wanted),
-        lease_of(&pool, &datagram(crc, other, 3, 1, [&[0; 8192], &[]])),
+        lease_of(&pool, &bytes),
         0,
     );
     assert_eq!(
@@ -3510,22 +3523,29 @@ fn a_wanted_handle_reaches_only_the_request_its_frame_names() {
     let mut client = client(&releases, 2, 8, 16);
     let (first, first_get) = fetched(&mut client);
     let (second, second_get) = fetched(&mut client);
+    let (own, _) = admitted_data(
+        crc,
+        SESSION,
+        fragment_of(&hit_for(&first_get, 3 * 8192), 0),
+        &[0; 8192],
+    );
     let wanted = client
         .core
-        .wants(
-            &client.requests,
-            SESSION,
-            &fragment_of(&hit_for(&first_get, 3 * 8192), 0),
-        )
+        .wants(&client.requests, SESSION, &own)
         .expect("the first request's fragment 0 fits");
-    let foreign = fragment_of(&hit_for(&second_get, 3 * 8192), 0);
+    let (foreign, bytes) = admitted_data(
+        crc,
+        SESSION,
+        fragment_of(&hit_for(&second_get, 3 * 8192), 0),
+        &[0; 8192],
+    );
     let dropped = client.report().dropped;
     client.core.data(
         &mut client.requests,
         SESSION,
         &foreign,
         Some(wanted),
-        lease_of(&pool, &datagram(crc, foreign, 3, 1, [&[0; 8192], &[]])),
+        lease_of(&pool, &bytes),
         0,
     );
     assert_eq!(pool.report().free, 8, "the foreign frame is dropped");
@@ -5140,11 +5160,9 @@ fn due_agrees_with_what_poll_sends() {
                 let at = rng.below(live.len() as u64) as usize;
                 let (_, hit, next) = live[at];
                 if next < 6 {
-                    let header = Header {
-                        kind: Kind::Data,
-                        index: next,
-                        ..hit
-                    };
+                    // The header of the frame that the helper below delivers, as the session admits it.
+                    let (header, _) =
+                        admitted_data(crc, SESSION, fragment_of(&hit, next), &[next as u8; 8192]);
                     let wanted = client.wants(SESSION, &header);
                     let held_before = client.report().dropped + client.report().data_pressure;
                     deliver(&mut client, &pool, crc, SESSION, &hit, next);
