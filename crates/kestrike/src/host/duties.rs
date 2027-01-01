@@ -1449,11 +1449,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             .as_ref()
             .is_some_and(|read| Target::of(read.value()) == target);
         self.viewed_tenure = names;
-        let session = owner.tenure().get();
         let unfit = (self.layout.as_ref())
             .zip(shard.as_ref().filter(|_| names))
             .is_some_and(|(layout, read)| {
-                !(fits(read.value(), session, layout) && own_chain(owner, read.value()))
+                !(fits(read.value(), layout) && own_chain(owner, read.value()))
             });
         if let Some(roll) = self.rolling.as_mut() {
             // No bound roll starts from an unfit view: it stops the open, and a roll starts at `Opened` alone. So one
@@ -2370,13 +2369,13 @@ fn manifests(record: &ShardRecord) -> bool {
 
 /// Whether the record of a view behind the set's build passes what the open and its job ask of the record alone
 /// under `layout`, the one the set was built under: VIEW-MANIFEST (`manifests`), a named checkpoint whose slot and
-/// units the layout holds (`restart::layout_holds`), and the last suffix of the tenure of `session` within the delta
+/// units the layout holds (`restart::layout_holds`), and each suffix, a predecessor's included, within the delta
 /// region (`within_region`). A view that breaks it stops the open ahead of the duties' read, and no bound roll
 /// starts from it, so the tenure stops no fills over a record that its own open refuses.
-fn fits(record: &ShardRecord, session: u64, layout: &Layout) -> bool {
+fn fits(record: &ShardRecord, layout: &Layout) -> bool {
     manifests(record)
         && crate::failover::restart::layout_holds(record, layout)
-        && within_region(record, session, layout)
+        && within_region(record, layout)
 }
 
 /// LOAD-BEFORE-CHAIN over the record of a view behind the set's build: whether the tenure may run over its suffixes.

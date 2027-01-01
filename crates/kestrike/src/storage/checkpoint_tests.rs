@@ -4660,9 +4660,16 @@ fn the_spent_check_reads_the_cut_and_follows_the_tenure_check_and_the_certificat
         checkpoint: Some(named(loaded.slots, 0)),
         ..behind
     };
+    let region = crate::storage::recovery::delta::blocks(&loaded);
+    let long = suffix(SESSION, end - region - 1, end - 2, end);
+    let overlong = ShardRecord {
+        ancestry: Ancestry::new(&[long]).unwrap(),
+        ..behind
+    };
     for (record, layout, refusal) in [
         (behind, wider, WriteRefused::Layout),
         (past, loaded, WriteRefused::Manifest),
+        (overlong, loaded, WriteRefused::Manifest),
     ] {
         let opened = spent_open(record, (session, layout), &[(SESSION, end)]);
         assert_eq!(

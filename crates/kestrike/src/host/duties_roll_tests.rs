@@ -2671,11 +2671,11 @@ fn a_later_view_of_a_predecessors_suffix_stops_the_open_of_a_tenure_that_loaded_
     refused_behind_the_open("a predecessor's suffix", &behind);
 }
 
-/// A view behind the open is held to the layout that the set was built under, as the open's record is: the tenure's
-/// own last suffix ends within the delta region, and a named checkpoint lies in a slot of the layout with units that
-/// a slot holds. Each bound has a row at it, over which the due roll starts, and one past it, over which it does not
-/// and the open stops. A checkpoint of another name is judged foreign over a held read, so the rows that move it hold
-/// none.
+/// A view behind the open is held to the layout that the set was built under, as the open's record is: each suffix,
+/// the predecessor's that the attach loaded and the tenure's own, ends within the delta region from its start, and a
+/// named checkpoint lies in a slot of the layout with units that a slot holds. Each bound has a row at it, over which
+/// the due roll starts, and one past it, over which it does not and the open stops. A checkpoint of another name is
+/// judged foreign over a held read, so the rows that move it hold none.
 #[test]
 fn a_later_view_past_the_bounds_of_the_sets_layout_starts_no_roll_and_stops_the_open() {
     use super::Open::Opened;
@@ -2688,13 +2688,32 @@ fn a_later_view_past_the_bounds_of_the_sets_layout_starts_no_roll_and_stops_the_
         own.end = own.start + region + past;
         record.ancestry = Ancestry::new(&suffixes).unwrap();
     }
+    fn predecessor_past(record: &mut ShardRecord, session: u64, layout: &Layout, past: u64) {
+        let region = crate::storage::checkpoint::required_history(record, layout).1;
+        let [earlier, own] = *record.ancestry.as_slice() else {
+            panic!("premise: a predecessor's suffix and the tenure's own");
+        };
+        assert!(
+            earlier.session < session && own.session == session,
+            "premise"
+        );
+        let end = earlier.start + region + past;
+        let earlier = Suffix { end, ..earlier };
+        let own = Suffix {
+            start: end,
+            certified: end,
+            end: end + 1,
+            ..own
+        };
+        record.ancestry = Ancestry::new(&[earlier, own]).unwrap();
+    }
     fn named(record: &mut ShardRecord) -> &mut NamedCheckpoint {
         let named = record.checkpoint.as_mut().expect("premise: a checkpoint");
         // A later capture passes the client's mark of the checkpoint it adopted.
         named.capture += 1;
         named
     }
-    let rows: [(&str, Base, Move, bool); 8] = [
+    let rows: [(&str, Base, Move, bool); 11] = [
         ("the record as it stands", Base::Older, |_, _, _| {}, true),
         ("over no read", Base::Absent, |_, _, _| {}, true),
         (
@@ -2707,6 +2726,24 @@ fn a_later_view_past_the_bounds_of_the_sets_layout_starts_no_roll_and_stops_the_
             "an own suffix one block past the region",
             Base::Older,
             |record, session, layout| end_past(record, session, layout, 1),
+            false,
+        ),
+        (
+            "a predecessor's suffix of the whole region",
+            Base::Older,
+            |record, session, layout| predecessor_past(record, session, layout, 0),
+            true,
+        ),
+        (
+            "a predecessor's suffix one block past the region",
+            Base::Older,
+            |record, session, layout| predecessor_past(record, session, layout, 1),
+            false,
+        ),
+        (
+            "a predecessor's suffix one block past the region over no read",
+            Base::Absent,
+            |record, session, layout| predecessor_past(record, session, layout, 1),
             false,
         ),
         (
