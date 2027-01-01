@@ -3101,6 +3101,8 @@ impl<K: Kernel> Binder<K> {
         let recorded = original_override.unwrap_or("\n");
         written("override", override_file, recorded)?;
         let closed = self.expect("restore", bdf, original_driver, original_override);
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("restoreNamed");
         if !self.names(bdf, held) {
             return Err(BindError::Changed);
         }
