@@ -806,9 +806,13 @@ AsksHoldOneWrite == p.sent \subseteq {p.id}
 OneAskBehindSilence == p.ask # "third"
 \* A caller told that the record moved has no commit of its own on that basis.
 MovedByAnother == [][(p.pc \in Writes /\ p'.moved) => ~p.own]_vars
-\* An attempt goes past a write by the step that commits it on its basis.
-GoesOnByOwnWrite == [][(p.pc \in Writes \ {"drop"} /\ p'.pc = After(p.pc)) =>
-    p.current /\ r' = Write(p.pc, p.id)]_vars
+\* An attempt goes past a write by the step that commits it on its basis. A
+\* commit moves the record's version, which voids each late copy, so a read of
+\* an unchanged record is none. The reread behind an unanswered confirm stands
+\* at that confirm.
+StandsAt == IF p.pc = "recheck" THEN "confirm" ELSE p.pc
+GoesOnByOwnWrite == [][(StandsAt \in Writes \ {"drop"} /\ p'.pc = After(StandsAt)) =>
+    p.pc \in Writes /\ p.current /\ r' = Write(p.pc, p.id) /\ ~owed'.valid]_vars
 
 AdmissionPath == [][(~Live /\ Live') =>
     (p'.pc = "warm-live" /\ r.named = "verifies") \/

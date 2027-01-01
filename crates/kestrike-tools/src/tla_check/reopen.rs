@@ -155,18 +155,34 @@ pub(super) fn cases() -> Vec<Case> {
         ends: commits,
         ..case("reopen-names-under-hold", SAFETY, &[])
     });
-    for (name, property, old, new) in [
+    for (name, property, end, old, new) in [
         (
             "reopen-later-refusal-reads-moved",
             "MovedByAnother",
+            "StaleWrite",
             "RefusalIsFinal == p.sent = {}",
             "RefusalIsFinal == TRUE",
         ),
         (
             "reopen-goes-on-by-a-read-between-asks",
             "GoesOnByOwnWrite",
+            "StaleWrite",
             "GoesOnByRead == FALSE",
             "GoesOnByRead == TRUE",
+        ),
+        (
+            "reopen-confirms-with-no-commit",
+            "GoesOnByOwnWrite",
+            "AckWrite",
+            "    /\\ owed' = [owed EXCEPT !.valid = FALSE]\n    /\\ At(After(p.pc))",
+            "    /\\ owed' = IF p.pc = \"confirm\" THEN owed ELSE [owed EXCEPT !.valid = FALSE]\n    /\\ At(After(p.pc))",
+        ),
+        (
+            "reopen-goes-on-by-the-reread-of-a-confirm",
+            "GoesOnByOwnWrite",
+            "ReadConfirm",
+            "    /\\ p.pc = \"recheck\"\n    /\\ At(\"down\")",
+            "    /\\ p.pc = \"recheck\"\n    /\\ At(IF p.current THEN NeedRelease ELSE \"down\")",
         ),
     ] {
         all.push(Case {
@@ -174,7 +190,7 @@ pub(super) fn cases() -> Vec<Case> {
             extra: format!("PROPERTY {property}\n"),
             expected: format!("Error: Action property {property} is violated."),
             mutation: mutation(old, new),
-            ends: owned(&["StaleWrite"]),
+            ends: owned(&[end]),
             ..case(name, SAFETY, &[])
         });
     }
