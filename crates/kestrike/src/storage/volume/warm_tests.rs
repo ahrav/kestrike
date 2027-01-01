@@ -5537,7 +5537,8 @@ struct Counts {
 /// The values of a coverage page of [`PAGES`] before and after its saturation, built by the merge function under
 /// a cap of one entry from the entries that two invalidations at version 0 would write: that of `key(held)`, then
 /// that of `key(over)`, which would pass the cap. Asserts as premises that both keys lie on `page`, that the first
-/// value holds its one entry and reads unsaturated, and that the second reads saturated.
+/// value holds its one entry and reads unsaturated, and that the second reads saturated and holds none, since a fence
+/// refuses a page that reads saturated beside an entry.
 fn saturating((page, [held, over]): (u16, [u8; 2])) -> (CoveragePage, CoveragePage) {
     use super::super::super::cache::coverage::{
         Interval, Limits, decode_entries, merged, page_len, page_of,
@@ -5553,6 +5554,7 @@ fn saturating((page, [held, over]): (u16, [u8; 2])) -> (CoveragePage, CoveragePa
     let after = merged(&before, entry(over), limits).unwrap();
     assert_eq!(decode_entries(&before.entries), Some(vec![entry(held)]));
     assert_eq!((before.saturated, after.saturated), (false, true));
+    assert!(after.entries.is_empty(), "a saturated page holds no entry");
     (before, after)
 }
 
@@ -5932,15 +5934,15 @@ fn drawn(seed: u64) -> Drawn {
 /// exact published bytes, at the entry's drawn length and version, and omits and counts each one on them. For each
 /// of [`SEEDS`] the load ends open and the judge accepts what it showed for every captured key against the page
 /// values and the published bytes, which the case writes from the draw; the load installs the entries off the
-/// saturated pages, omits those on them, judges none expired and leaves free the units of each omitted entry, two
-/// for the grown object and one for every other. Asserts as premises that each page holds its keys of [`DRAWN`], that
-/// the captured keys and versions are the drawn ones, that the same capture loaded under empty coverage omits nothing
-/// and serves every drawn entry its bytes, so no entry is live-only or expired, which a load sets aside whatever its
-/// page, and that the seeds give each of five kinds of draw: two entries on a saturated page, two on an unsaturated
-/// page beside a saturated one, a later version off the saturated pages, both pages saturated, and an omitted entry of
-/// two units. Held to published bytes that differ in
-/// one byte of one drawn entry off the saturated pages, the first load fails by the judge's second rule. [`wide`]
-/// fixes its index hash keys, so a seed fixes the draw and the routing of its entries.
+/// saturated pages, omits those on them and judges none expired, and after the fixture signals first Publish the units
+/// of each omitted entry are free, two for the grown object and one for every other. Asserts as premises that each
+/// page holds its keys of [`DRAWN`], that the captured keys and versions are the drawn ones, that the same capture
+/// loaded under empty coverage omits nothing and serves every drawn entry its bytes, so no entry is live-only or
+/// expired, which a load sets aside whatever its page, and that the seeds give each of five kinds of draw: two entries
+/// on a saturated page, two on an unsaturated page beside a saturated one, a later version off the saturated pages,
+/// both pages saturated with an entry on each, and an omitted entry of two units. Held to published bytes that differ
+/// in one byte of the last drawn entry off the saturated pages, with an earlier one exact, the first load fails by the
+/// judge's second rule. [`wide`] fixes its index hash keys, so a seed fixes the draw and the routing of its entries.
 #[test]
 fn a_load_serves_each_drawn_entry_off_its_saturated_pages_its_bytes_and_omits_the_others() {
     use super::super::super::cache::coverage::page_of;
@@ -6011,11 +6013,13 @@ fn a_load_serves_each_drawn_entry_off_its_saturated_pages_its_bytes_and_omits_th
         kinds[2] |= keyed
             .clone()
             .any(|(n, version, _)| *version > 0 && served(n));
-        kinds[3] |= draw.saturated == [true; 2];
+        kinds[3] |= draw.saturated == [true; 2] && on[0] > 0 && on[1] > 0;
         kinds[4] |= freed == omitted + 1;
         if seed == SEEDS[0] {
-            let at = (keyed.clone()).position(|(n, ..)| served(n));
-            published[at.expect("premise: an entry off the saturated page")].1[0] ^= 1;
+            let hit = |(n, ..): &(u8, u64, usize)| served(n);
+            let (first, last) = (keyed.clone().position(hit), keyed.clone().rposition(hit));
+            assert!(first < last, "premise: an earlier hit stays exact");
+            published[last.unwrap()].1[0] ^= 1;
             assert_eq!(
                 judged(&shown, &pages, &published),
                 Err("a captured key that nothing excludes is missing or is served other bytes"),
