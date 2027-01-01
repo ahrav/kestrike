@@ -220,7 +220,7 @@ thread_local! {
     static ROOMY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// The owner's receive pool holds `config.batch.max(8) + 32 * config.put.puts` packets.
+/// The owner's receive pool holds `config.batch.max(8) + 32 * config.put.puts` packets and stands in the arena of the owner's volume, as the product's does, so a fill lists an upload's packets in its write commands. A pool of an arena of its own is foreign to the volume's command table, which takes no packet of it.
 pub(super) fn scene_roomy(config: OwnerConfig, put: &[u32], body: impl FnOnce(Scene<'_, '_>)) {
     scene_roomy_over(storage(8), config, put, body);
 }
@@ -1107,6 +1107,8 @@ struct Arenas {
     buffers: BufferArena<TestPlatform>,
     /// The packet arenas of the owner, client 0, client 1 and the spare, in that order.
     packets: [BufferArena<TestPlatform>; 4],
+    /// `buffers` holds the owner's receive pool, and no pool views the owner's packet arena.
+    lends: bool,
     /// Client 0's source arena. Its read-response pool, which the source slots take their buffers from, holds one buffer where client 0 holds no source slot.
     sourcing: BufferArena<TestPlatform>,
     /// The spare's source arena, sized as client 0's.
@@ -1135,22 +1137,23 @@ impl Arenas {
             read_buffers(config),
             staged.max(attach_floor(storage)).max(4),
         );
-        let owner = if ROOMY.get() {
-            config.batch.max(8) + 32 * config.put.puts
-        } else {
-            32
-        };
+        use crate::storage::volume_fixture::{BUFFER, arena_of, maintenance_len, specs_with};
+        let (lends, len) = (
+            ROOMY.get(),
+            attach.map_or(BUFFER, |shape| shape.buffer_bytes),
+        );
+        let mut pools = specs_with((read, len), (receive, len), maintenance_len(), 0);
+        if lends {
+            pools.push(crate::storage::PoolSpec {
+                kind: crate::storage::PoolKind::PacketReceive,
+                count: config.batch.max(8) + 32 * config.put.puts,
+                buffer_len: 16384,
+            });
+        }
         Self {
-            buffers: match attach {
-                None => crate::storage::volume_fixture::arena_with(read, receive),
-                Some(shape) => crate::storage::volume_fixture::pools_on(
-                    TestPlatform::heap(4096),
-                    (read, shape.buffer_bytes),
-                    (receive, shape.buffer_bytes),
-                    crate::storage::volume_fixture::maintenance_len(),
-                ),
-            },
-            packets: [owner, 32, 32, 32].map(|count| super::packet::test_arena(count, 16384)),
+            buffers: arena_of(TestPlatform::heap(4096), &pools),
+            packets: [32; 4].map(|count| super::packet::test_arena(count, 16384)),
+            lends,
             // A pool of no buffers is refused, so the read-response pool of the source arena of a client with no source slot holds one.
             sourcing: arena(sources.max(1)),
             spare_sourcing: arena(sources.max(1)),
@@ -1179,6 +1182,10 @@ impl<'m> Pools<'m> {
     /// The pools over `arenas` for a scene whose client 0 and its spare run under `first`.
     fn over(arenas: &'m Arenas, first: ClientConfig, batch: u32) -> Self {
         let [receive, clients @ ..] = arenas.packets.each_ref();
+        let receive = match arenas.lends {
+            true => &arenas.buffers,
+            false => receive,
+        };
         Self {
             arenas,
             receive: reserving(receive, batch.max(8)),

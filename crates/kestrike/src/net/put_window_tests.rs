@@ -12,7 +12,7 @@ use super::geometry::{FRAGMENT_LEN, FragmentGeometry};
 use super::owner::{DropReason, OwnerConfig, Step, TURN_STEPS};
 use super::owner_tests::{OWNER, PRINCIPALS, client_config, key, payload};
 use super::parked::FollowConfig;
-use super::put::{OFFERED_PIECES, PutConfig};
+use super::put::{OFFERED_PIECES, PutConfig, offered_pieces};
 use super::put_ahead_tests::{kinds, set_of};
 use super::put_tests::{
     Scene, error, fenced_coverage, lending_storage, prepare, request, scene_roomy_over, scene_with,
@@ -184,7 +184,7 @@ fn a_window_that_comes_with_its_begin_and_its_prepare_publishes_with_no_second_c
             let at = (PEER, request(1, 1), NAME);
             let sent = window(&mut scene, at, &object, (first, 3));
             send_whole(&mut scene, &sent);
-            OFFERED_PIECES.set(0);
+            OFFERED_PIECES.take();
             scene.polls(2);
             let replies = scene.replies(PEER);
             assert_eq!(
@@ -200,7 +200,7 @@ fn a_window_that_comes_with_its_begin_and_its_prepare_publishes_with_no_second_c
             assert_eq!((replies[1].index, replies[2].index), (2, 3));
             scene.turns(12);
             assert_eq!(kinds(&scene.replies(PEER)), [Kind::PutResult]);
-            assert_eq!(OFFERED_PIECES.get(), lent, "the pieces behind the first");
+            assert_eq!(offered_pieces(), lent, "the pieces behind the first");
             assert_eq!(counts(&scene), (0, 0, 0));
             assert_eq!(scene.fetch(NAME), object);
         });
