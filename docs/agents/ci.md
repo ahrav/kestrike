@@ -2070,8 +2070,9 @@ binding holds against no writer of the same user or of root, which can put
 another file at that name and can write the streams' files themselves. The
 entry takes an owner's id as the kernel reports it in its own user namespace:
 an owner that a user namespace or an ID-mapped mount shows as the entry's
-user passes as that user, as an owner with no mapping there does where that
-user is the kernel's overflow id. The runner word names the tools binary by its path,
+user passes as that user. An owner with no mapping there reads as the kernel's
+overflow id, so the entry refuses a caller whose user is that id, or of whom
+it cannot tell, ahead of its opens. The runner word names the tools binary by its path,
 so the binary stands there until the last test program of a run has started;
 a start that finds none fails, and its call ends above 0. The judged text of
 such a call so holds Cargo's lines and the
@@ -2161,7 +2162,8 @@ ends 1 with one line, having started no command, where the path of that
 parent does not resolve or resolves to another directory, by device and
 inode, than a lookup of its spelling finds, where a user other than its
 own and root owns that parent, where the parent's group or other users can
-write it without the sticky bit, where the path of its directory there, of
+write it without the sticky bit, where the tool's own user is the kernel's
+overflow id or the tool cannot tell, where the path of its directory there, of
 the tools binary or of the top level is no UTF-8 text, which the runner word
 cannot hold, and where the tool is started
 with SIGCHLD ignored. It keeps a stop signal ignored that it inherits ignored, so

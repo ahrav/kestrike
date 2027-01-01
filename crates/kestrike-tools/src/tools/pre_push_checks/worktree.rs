@@ -1891,7 +1891,9 @@ pub(super) fn mapping(overflow: &str, map: Option<&str>, owner: u32, user: u32) 
     }
 }
 
-fn overflow_id(text: &str) -> Option<u32> {
+/// `overflow_id` is the user or group id that `text`, a kernel file of an overflow id, holds: one id
+/// that a user can have and a line feed, and `None` for every other text.
+pub(crate) fn overflow_id(text: &str) -> Option<u32> {
     text.strip_suffix('\n')
         .and_then(number)
         .filter(|id| *id <= LARGEST)

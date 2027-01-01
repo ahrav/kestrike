@@ -136,7 +136,7 @@ pub(crate) use devices::tests::unread;
 #[cfg(target_os = "linux")]
 pub(crate) use devices::{Made, Stray, Worktree, strayed};
 #[cfg(target_os = "linux")]
-pub(crate) use worktree::{filesystem as held_on_procfs, scratch_refusal, statx};
+pub(crate) use worktree::{filesystem as held_on_procfs, overflow_id, scratch_refusal, statx};
 
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};

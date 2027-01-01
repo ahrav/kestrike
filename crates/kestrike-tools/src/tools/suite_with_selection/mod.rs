@@ -252,7 +252,10 @@
 //! started no command. It trusts the directories above the parent, and a link at the parent's own name
 //! is judged by the directory it names. It takes the owner's id as the kernel reports it in the tool's
 //! own user namespace, and it does not read how the parent's file system is mounted: an owner that a
-//! user namespace or an ID-mapped mount shows as the tool's user or as root passes as that user. The
+//! user namespace or an ID-mapped mount shows as the tool's user or as root passes as that user. A
+//! caller whose user is the kernel's overflow id reads every user with no mapping as itself, so the tool
+//! refuses it ahead of that judgment with one line and exit 1, having started no command and made no
+//! directory, and so it does where it cannot tell, as [`runner::caller_refusal`] states. The
 //! runner word holds the paths of the tools binary, of the top level and of the work directory as text:
 //! where one of them is no UTF-8 text, the tool ends 1 with one line ahead of the build step, having
 //! started no command, and removes the directory.
@@ -312,7 +315,7 @@
 //! root, which can put another file at that name and can write the streams' files themselves. The
 //! entry takes an owner's id as the kernel reports it in its own user namespace, as the tool does for
 //! the parent: an owner that a user namespace or an ID-mapped mount shows as the entry's user passes
-//! as that user, as an owner with no mapping there does where that user is the kernel's overflow id.
+//! as that user. It refuses a caller whose user is the kernel's overflow id, as the tool does.
 //!
 //! A caller that has stopped reading does not hold a stop back where the stream is a pipe. The tool
 //! writes a pipe through a second open of it that does not block, which it makes once for each of its
@@ -1551,8 +1554,9 @@ mod linux {
     }
 
     /// The refusal of the work directory's parent `parent`, or `None` where the tool may make its
-    /// directory there: the parent is a directory that [`refused`] passes for the tool's effective user.
-    fn parent_refusal(parent: &Path) -> Option<String> {
+    /// directory there: the parent is a directory that [`refused`] passes for `user`, the tool's effective
+    /// user.
+    fn parent_refusal(parent: &Path, user: u32) -> Option<String> {
         let shown = parent.display();
         let found = match fs::metadata(parent) {
             Ok(found) => found,
@@ -1567,8 +1571,6 @@ mod linux {
                 "the work directory's parent {shown} is no directory"
             ));
         }
-        // SAFETY: `geteuid` takes no argument, touches no memory of the caller and always succeeds.
-        let user = unsafe { libc::geteuid() };
         refused(found.uid(), found.mode(), user).map(|why| {
             format!("the work directory's parent {shown} {why}; name another directory in TMPDIR")
         })
@@ -1663,7 +1665,14 @@ mod linux {
         u8::try_from(code).unwrap_or(1)
     }
 
-    pub fn run_tool(top: &Path, arguments: &[OsString], tmpdir: Option<&OsStr>) -> u8 {
+    /// Runs the tool over the checkout at `top` with the arguments `arguments` and returns its exit code:
+    /// `tmpdir` is the value of `TMPDIR`, and `overflow` the file of the kernel's overflow user id.
+    pub fn run_tool(
+        top: &Path,
+        arguments: &[OsString],
+        tmpdir: Option<&OsStr>,
+        overflow: &Path,
+    ) -> u8 {
         // Under the signal's default action a write of a line past the file size limit would end the
         // tool by the signal, with no status, so a failed catch is a status with no line.
         if catch_file_size_signal().is_err() {
@@ -1679,6 +1688,12 @@ mod linux {
             say(&format!("{NAME}: {reason}\n"));
             return 1;
         }
+        // SAFETY: `geteuid` takes no argument, touches no memory of the caller and always succeeds.
+        let user = unsafe { libc::geteuid() };
+        if let Some(refusal) = runner::caller_refusal(user, overflow) {
+            say(&format!("{NAME}: {refusal}\n"));
+            return 1;
+        }
         let parent = match parent(tmpdir) {
             Ok(parent) => parent,
             Err(refusal) => {
@@ -1686,7 +1701,7 @@ mod linux {
                 return 1;
             }
         };
-        if let Some(refusal) = parent_refusal(&parent) {
+        if let Some(refusal) = parent_refusal(&parent, user) {
             say(&format!("{NAME}: {refusal}\n"));
             return 1;
         }
@@ -1753,7 +1768,12 @@ mod linux {
         {
             return runner::run(words);
         }
-        run_tool(top, args, std::env::var_os("TMPDIR").as_deref())
+        run_tool(
+            top,
+            args,
+            std::env::var_os("TMPDIR").as_deref(),
+            Path::new(runner::OVERFLOW),
+        )
     }
 }
 

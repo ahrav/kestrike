@@ -33,8 +33,10 @@
 //! at the directory's name, with such a file under FILE's last name, the entry appends to that file.
 //! The entry takes an owner's id as the kernel reports it in the entry's own user namespace, and it
 //! does not read how a file system is mounted: an owner that a user namespace or an ID-mapped mount
-//! shows as the entry's effective user passes as that user, as an owner with no mapping in that
-//! namespace does where the entry's user is the kernel's overflow id.
+//! shows as the entry's effective user passes as that user. An owner with no mapping in that
+//! namespace reads as the kernel's overflow id, so a caller that runs as that id could not tell its own
+//! file from another such user's: the entry refuses that caller ahead of its opens, and a caller of
+//! which it cannot tell it, as [`caller_refusal`] states.
 //!
 //! FILE takes the standard error of every test program of its stream, one program's behind another's.
 //! Where FILE holds a byte and its last bytes end no line, being none of the line breaks at which
@@ -92,11 +94,42 @@ use super::NAME;
 use crate::ownership::SHARED;
 use crate::process::{Environment, exec_last};
 use crate::stream::catch_file_size_signal;
+use crate::tools::pre_push_checks::overflow_id;
 use crate::verify_receipts::{DESCRIPTORS, on_procfs, open_at, open_followed, reopened};
 
 /// The tool's first word that marks the runner's entry. `cargo test` takes no such word, so no word
 /// that a caller gives the tool for Cargo reads as it.
 pub(super) const ENTRY: &str = "--test-program-runner";
+
+/// The kernel's file of its overflow user id, as which a process reads each user that its user
+/// namespace does not map.
+pub(super) const OVERFLOW: &str = "/proc/sys/kernel/overflowuid";
+
+/// Why the tool and its entry take no caller of the effective user `user`, or `None` where they take
+/// it, by the overflow id that the file `overflow` holds, which is [`OVERFLOW`] in a run. A caller
+/// that runs as that id reads every owner with no mapping as itself, so a comparison of an owner with
+/// the caller, as each owner check of the tool and of the entry makes one, passes another such user's
+/// file. Where the file cannot be read, or holds another text than one id and a line feed, it cannot
+/// be told whether the caller is that user, and the caller is refused as well.
+pub(super) fn caller_refusal(user: u32, overflow: &Path) -> Option<String> {
+    let shown = overflow.display();
+    let why = match std::fs::read_to_string(overflow) {
+        Ok(text) => match overflow_id(&text) {
+            Some(id) if id != user => return None,
+            Some(_) => {
+                return Some(format!(
+                    "the user id {user} is the kernel's overflow id, as which every user with no \
+                     mapping reads, so its files cannot be told from another user's"
+                ));
+            }
+            None => "holds no user id".to_owned(),
+        },
+        Err(error) => format!("cannot be read: {error}"),
+    };
+    Some(format!(
+        "it cannot be told whether the user id {user} is the kernel's overflow id: {shown} {why}"
+    ))
+}
 
 /// Opens `file` for appending, as the module states. It opens the directory of `file` with
 /// `O_DIRECTORY` and `O_NOFOLLOW`, so a link at the directory's name is refused as no directory, and
@@ -114,8 +147,14 @@ pub(super) const ENTRY: &str = "--test-program-runner";
 /// A spelling of `file` that ends in a separator, or in a separator and a dot, names a directory,
 /// and `appended` refuses it ahead of every open: the directory and the name it looks under are
 /// the spelling's without that end, and under them the look would hold a regular file that the
-/// spelling does not name.
+/// spelling does not name. It refuses a caller that [`caller_refusal`] names ahead of every open as
+/// well.
 pub(super) fn appended(file: &Path) -> io::Result<File> {
+    appended_by(file, Path::new(OVERFLOW))
+}
+
+/// [`appended`] with `overflow` as the file of the kernel's overflow user id.
+pub(super) fn appended_by(file: &Path, overflow: &Path) -> io::Result<File> {
     let named = |name: &OsStr| {
         CString::new(name.as_bytes()).map_err(|_| io::Error::other("its path holds a NUL byte"))
     };
@@ -133,6 +172,9 @@ pub(super) fn appended(file: &Path) -> io::Result<File> {
     };
     // SAFETY: `geteuid` takes no argument, touches no memory of the caller and always succeeds.
     let user = unsafe { libc::geteuid() };
+    if let Some(refusal) = caller_refusal(user, overflow) {
+        return Err(io::Error::other(refusal));
+    }
     let directory = open_at(None, &named(home)?, libc::O_PATH | libc::O_DIRECTORY)?;
     let held = directory.metadata()?;
     if held.uid() != user {
