@@ -2366,11 +2366,22 @@ pub(crate) fn owner_worded(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> 
     super::counted::owner_worded(var)
 }
 
-/// `Ok`, with no word read: the head form's composed check reads nothing of the owner that a run turns.
+/// Refuses a set `KESTRIKE_CELL_OWNER` at the composed measure's input check, in the usage's place of the variable and so ahead of the compare and whatever the end's word holds: the composed measure starts no owner of the product's. A word other than `product` is refused by the rule of the one word, and `product` because no composed run starts that owner. Unset, the words are judged as [`owner_worded`] judges them, which refuses each word that stands beside `product` alone.
+///
+/// # Errors
+///
+/// Each names its variable: an owner's value that is not UTF-8, a word other than `product`, `product`, and with the owner unset the refusal of [`owner_worded`].
 pub(crate) fn composed_owner(
-    _var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Result<(), String> {
-    Ok(())
+    use super::counted::{OWNER, PRODUCT};
+    use super::inputs::Reader;
+    let Some(word) = Reader(var).set(OWNER)? else {
+        return owner_worded(var);
+    };
+    Reader::held(OWNER, &word, "the one word is product", word == PRODUCT)?;
+    let unserved = "the composed measure starts no owner of the product's";
+    Err(Reader::refused(OWNER, &word, unserved))
 }
 
 /// [`granted`] with `start` as the constructor that decides on the rates.

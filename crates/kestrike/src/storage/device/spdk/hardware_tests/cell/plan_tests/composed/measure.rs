@@ -47,7 +47,8 @@ composed measure: a workload file that ends with a composition member, against a
 kind in five phases, or in three, each with or without a phase of fills.
 The command runs the phases, the bind, the release and the judge of the cell's measure command over a full
 volume. It reads the variables of the cell's measure command as that command's usage text states them,
-KESTRIKE_CELL_BODIES and KESTRIKE_CELL_ARRIVAL_US among them: under fragments each fill of each phase takes
+except KESTRIKE_CELL_OWNER, which it refuses wherever it is set because it starts no owner of the product's,
+and with KESTRIKE_CELL_BODIES and KESTRIKE_CELL_ARRIVAL_US among them: under fragments each fill of each phase takes
 its body in fragments, a replace and a fill of a phase of fills among them, the owner's turn checks them and
 hands them to the storage as that text states, and RECORD states bodies and fragments as that command's RECORD
 does, each phase of fills under its own name. A fill that starts again is offered again with the same body and

@@ -109,7 +109,7 @@ fn the_input_check_takes_a_composed_file_and_a_step_gate_and_refuses_a_plain_fil
     );
 }
 
-/// A start form whose composed check calls no reader of the owner takes `product`, and one that reads the owner behind the compare refuses an empty compare first. The head form's composed check reads nothing of the owner, so there the case ends behind the unset pass.
+/// A start form whose composed check calls no reader of the owner takes `product`, and one that reads the owner behind the compare refuses an empty compare first. The head form's composed check refuses a set owner in words of its own, which the case below holds, so there this case ends behind the unset pass.
 #[test]
 fn the_start_form_s_composed_check_admits_an_unset_owner_and_refuses_a_set_one_ahead_of_the_compare()
  {
@@ -128,6 +128,48 @@ fn the_start_form_s_composed_check_admits_an_unset_owner_and_refuses_a_set_one_a
         refusal(&whole, &[("OWNER", ""), ("COMPARE", "")]),
         "KESTRIKE_CELL_OWNER: : the one word is product"
     );
+}
+
+super::cell::binding::head_form! {
+/// The head form's composed check refuses each set owner, and with the owner unset a word that stands beside `product` alone, whether the end's word is unset or set; an unset owner with no such word passes beside a set end. A head form whose check reads nothing of the owner takes every row beside `ENDS=saturation`, where no reader of the end asks for the owner, and answers `product` with the refusal of a word of the product's run; one that reads the owner behind the compare and the end refuses the empty compare first. The start form refuses a set owner in its own words, which the case above holds, and reads no word of the product's table, so the start tree compiles no line of this case.
+#[test]
+fn the_head_form_s_composed_check_refuses_a_set_owner_and_a_word_beside_product_whatever_the_end_holds()
+ {
+    type Changes<'c> = &'c [(&'c str, &'c str)];
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let answer = |changes: Changes<'_>| {
+        let changed = given(&whole, changes);
+        on_low_cpus(|| checked(&|name| changed.get(name).cloned().map(Into::into))).map(drop)
+    };
+    let owner = |word: &str, rule: &str| Err(format!("KESTRIKE_CELL_OWNER: {word}: {rule}"));
+    let one = "the one word is product";
+    let unserved = "the composed measure starts no owner of the product's";
+    let beside = "KESTRIKE_CELL_STORE_MS: a word beside KESTRIKE_CELL_OWNER=product alone";
+    let (class, end) = (("CLASS", "characterization"), ("ENDS", "saturation"));
+    let rows: [(Changes<'_>, Result<(), String>); 10] = [
+        (&[("OWNER", "cell")], owner("cell", one)),
+        (&[("OWNER", "")], owner("", one)),
+        (&[("OWNER", "product")], owner("product", unserved)),
+        (&[class, end, ("OWNER", "cell")], owner("cell", one)),
+        (&[class, end, ("OWNER", "")], owner("", one)),
+        (
+            &[class, end, ("OWNER", "product")],
+            owner("product", unserved),
+        ),
+        (
+            &[("OWNER", "product"), ("COMPARE", ""), ("ENDS", "")],
+            owner("product", unserved),
+        ),
+        (&[("STORE_MS", "20")], Err(beside.to_owned())),
+        (&[class, end, ("STORE_MS", "20")], Err(beside.to_owned())),
+        (&[class, end], Ok(())),
+    ];
+    let answered = rows
+        .each_ref()
+        .map(|(changes, _)| (*changes, answer(changes)));
+    assert_eq!(answered, rows);
+}
 }
 
 #[test]
