@@ -2664,12 +2664,17 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     let pressed = AttachShape::pressed_share(DeviceKind::Nvme, None) / 1_000_000;
     page.states(&format!(
-        "Once the owner has published a checkpoint, a pass begins with half of the journal's region left, {} blocks \
-         of a region of 262,147. A start with no checkpoint owes its first pass at once. On `nvme` a pass goes at up to \
+        "Once an owner on `nvme` or `ebs` has published a checkpoint and while changes go on, the journal's room asks the \
+         next pass when half of the region is left, {} blocks of a region of 262,147, where no pass runs. A steady load of \
+         uploads starts its passes so. A pass with another trigger begins with more room or with less: the capture \
+         ceiling of {} seconds asks one over more than a quarter of the region, a pass that lets in more than the half \
+         can be due earlier, and a roll or a restart asks one when it comes ([How a tenure ends](#how-a-tenure-ends)). A \
+         start with no checkpoint owes its first pass at once. On `nvme` a pass goes at up to \
          {pressed} MB a second while the journal presses, writes and read-backs together. On a local drive an owner alone took \
          uploads of 1,000 bytes as fast as it could, each of which evicted one object, over 15.1 million slots: each \
          pass ended while the region had room, and no upload was sent again.",
-        grouped(262_147 / 2)
+        grouped(262_147 / 2),
+        super::super::CAPTURE_CEILING_NS / 1_000_000_000
     ));
     let laid_full =
         configured(128 * GIB, 15_092_920, 1_000, 16 * GIB).expect("the sizing configures");

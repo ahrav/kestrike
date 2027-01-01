@@ -247,10 +247,16 @@ the processor's caches. Tables in pages of 2 MiB shorten it, and by more over
 tens of millions of objects than under a million. The start's line
 `bytes in 2 MiB pages:` says whether an owner has them.
 
-A checkpoint pass takes longer the more slots the owner holds. Once the
-owner has published a checkpoint, a pass begins with half of the journal's region
-left, 131,073 blocks of a region of 262,147. A start with no checkpoint owes its first
-pass at once. On `nvme` a pass goes at up to 533 MB a second while the journal
+A checkpoint pass takes longer the more slots the owner holds. Once an owner on
+`nvme` or `ebs` has published a checkpoint and while changes go on, the journal's
+room asks the next pass when half of the region is left, 131,073 blocks of a
+region of 262,147, where no pass runs. A steady load of uploads starts its passes
+so. A pass with another trigger begins with more room or with less: the capture
+ceiling of 60 seconds asks one over more than a quarter of the region, a pass that
+lets in more than the half can be due earlier, and a roll or a restart asks one
+when it comes ([How a tenure ends](#how-a-tenure-ends)). A start with no
+checkpoint owes its first pass at once. On `nvme` a pass goes at up to 533 MB a
+second while the journal
 presses, writes and read-backs together. On a local drive an owner alone took
 uploads of 1,000 bytes as fast as it could, each of which evicted one object, over
 15.1 million slots: each pass ended while the region had room, and no upload was sent again.
@@ -2516,8 +2522,8 @@ the region that a new volume took by one block a command and over the rule's:
 | 12,000,000 | 65,539 | a part of them |
 | 12,000,000 | 262,147 | none |
 
-A pass begins with half of the region left and is pressed later in a longer
-one, so it takes longer there.
+A pass that the journal's room asks begins with half of the region left and is
+pressed later in a longer one, so it takes longer there.
 
 On a rotating disk the longer region carries more fills over the same objects, and
 the gain grows with their count. The simulated case
