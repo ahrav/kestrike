@@ -6051,8 +6051,8 @@ fn standby_ready(
 
 /// Whether `digest`'s build can write `record` back in its stored version: the build's write range holds that version,
 /// or the version is the account's and the build's read range holds it. The second arm rests on one rule: each build
-/// that reads [`ACCOUNT_VERSION`] writes an account back as it read it (NO-NEW-ACCOUNT in `storage::store::client`),
-/// and the first build that reads the version keeps the rule. A digest `release` leaves unlisted uses the inclusive
+/// that reads [`ACCOUNT_VERSION`] writes an account back as it read it, also one that declares writes up to 7 and
+/// introduces no account. A digest `release` leaves unlisted uses the inclusive
 /// write range `SHARD_VERSION..=SINGLE_REACH_VERSION` alone.
 fn writes(release: Option<&Release>, digest: Option<[u8; 32]>, record: &ShardRecord) -> bool {
     let listed = release.zip(digest.as_ref());
