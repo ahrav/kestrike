@@ -165,7 +165,7 @@ impl Queue {
     /// out, where one stands, as an entry of its own: [`written`] calls it
     /// where no line follows. The count stands as dropped until the queue
     /// takes it. The caller holds the stream's lock.
-    fn count(&self) {
+    pub(super) fn count(&self) {
         let mut lines = &self.lines;
         let dropped = self.dropped.load(Ordering::Acquire);
         if dropped == 0 {
