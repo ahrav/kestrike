@@ -261,12 +261,15 @@ enum Event {
     /// An acknowledged INVALIDATE of every label of an object, before the host loss or in a successor's tenure. Under
     /// [`NO_OBJECT`] it is a tenure's acknowledgment alone, whatever its key.
     Invalidate { n: u8, tenure: Option<Tenure> },
-    /// An acknowledged INVALIDATE of an object over the wire's `interval`, before the host loss or in a successor's
-    /// tenure, with the object's `label` at `version`. The product judges version 0 by its key, so there the event
-    /// writes the rows of [`Event::Invalidate`]. At another version its row covers the interval, and the label's
-    /// publication takes the version ([`World::record_event`]). An INVALIDATE removes an entry up to the interval's
-    /// high end, so where the interval lies above the version an eviction row of the label follows, `durable` when the
-    /// removal's record reached the media. An interval below the version leaves the entry in place.
+    /// An acknowledged INVALIDATE of an object over `interval`, before the host loss or in a successor's tenure, with
+    /// the object's `label` at `version`. A scripted history states the interval; a live one records the interval
+    /// that the acknowledging tenure's coverage holds, which can be wider than the wire's ([`held_row`]). The product
+    /// judges version 0 by its key, so there the event writes the rows of [`Event::Invalidate`]. At another version
+    /// its row covers the interval, and the publication of each label of the key carries the version that its own
+    /// fill recorded, which `version` must equal ([`World::record_event`]). An INVALIDATE removes an entry up to the
+    /// interval's high end, so where the interval lies above the version an eviction row of the label follows,
+    /// `durable` when the removal's record reached the media. An interval below the version leaves the entry in
+    /// place.
     InvalidateInterval {
         n: u8,
         label: Label,
@@ -2097,7 +2100,7 @@ impl World {
                         let found = match answer {
                             Answer::Hit(found, _) | Answer::Unreadable(found) => Some(found),
                             Answer::Cut(found, bytes) | Answer::Failed(found, bytes) => {
-                                Some(found).filter(|_| !bytes.is_empty())
+                                (!bytes.is_empty()).then_some(found)
                             }
                             _ => None,
                         };

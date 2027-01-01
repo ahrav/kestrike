@@ -29,7 +29,14 @@
 //! ([`Event::InvalidateInterval`]). C publishes object 9 at version 20, seals the fill's record with a capture pass and
 //! acknowledges an INVALIDATE of [20, 20] or of [21, 21], or it acknowledges one of [5, 5] of object 1, which stands at
 //! version 0. The arms differ in the interval and in what C does behind it, and each is judged by the oracle, by the
-//! counts of D's load and by what D serves.
+//! counts of D's load and by what D serves. Further arms hold the row to the interval that C's coverage holds where
+//! that is wider than the wire's: a fifth interval of the key, which joins the others into their hull, and two
+//! INVALIDATEs that one page write acknowledges. The row states the removal durable only where the history reads
+//! the removal's record from the media ([`removal_on_media`]).
+//!
+//! A crash with an INVALIDATE held. One more history ([`crashed_behind_a_held_invalidate`]) ends C with an INVALIDATE
+//! of its own fill held and unacknowledged, and runs the crash's join ([`World::join_durable`]) over C's journaled
+//! fills: the journal still replays the fill unless the media hold its removal.
 //!
 //! The saturated page. A second history ([`saturating`]) puts INVALIDATEs of keys that no object has on the coverage
 //! page of object 1. Past the page's cap the acknowledging write stores the page saturated, and the next warm load
