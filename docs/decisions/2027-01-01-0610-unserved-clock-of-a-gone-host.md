@@ -8,16 +8,20 @@ reads down, or its status checks have read impaired for at least
 `impaired_dwell_us` while both the report's silence and the loop's answered
 time exceed the silent window. On each survey behind the
 warm-up that reads the directory, the census and the shard's own record, the
-clock of such a host's shard runs, whatever the host's last report says. The
-warm-up here is the plan's hold, `holds.warm_up` of `status.json`. One of
-its causes is a store table that no survey has tied to the zone's directory:
-the table can be another fleet's, and the host listed under the owner's
-number another host than the owner. Where that cause alone holds the
+clock of such a host's shard runs, whatever the host's last report says,
+while the last survey that could tell read the store table as this zone's.
+The warm-up here is the plan's hold, `holds.warm_up` of `status.json`. One
+of its causes is a store table that no survey has tied to the zone's
+directory: the table can be another fleet's, and the host listed under the
+owner's number another host than the owner. Where that cause alone holds the
 warm-up, and behind the warm-up where the last survey that could tell read
 the table as another fleet's, a survey whose read of the owner's report was
 answered still counts for the shard, and one whose read failed or was
 refused counts nothing. An answer that no report stands is an answer: the
-clock then counts for an owner of whom no report was ever seen.
+clock then counts for an owner of whom no report was ever seen. A survey on
+which the census, or a record that it asks for a shard, stays unanswered
+cannot tell, and the reading ahead of it stands. Where that was this zone's,
+the clock of another fleet's shard runs until a survey can tell.
 
 Before this, a last report that the loop refused stopped the clock for as
 long as nobody replaced it. A host whose instance has ended writes no later
