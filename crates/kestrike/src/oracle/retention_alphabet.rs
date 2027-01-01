@@ -2,6 +2,7 @@
 //! away from a given one, for the comparison of the retention check with its
 //! definition.
 
+use super::ids::ClockSample;
 use super::retention_notation::{Act, Op, Said, Step, VisibilityEnd};
 
 /// What the operations ahead of the next one leave for it to name.
@@ -30,6 +31,7 @@ const fn plain(act: Act, label: usize) -> Op {
         unplaced: false,
         tenure: None,
         cut: 0,
+        second_units: false,
     }
 }
 
@@ -46,6 +48,9 @@ impl Ahead {
     /// tenure's next seconds are 11, 15 and 19.
     fn next(&self, visit: &mut impl FnMut(Self)) {
         let base = 10 * self.lapsed;
+        let mut miss = plain(Act::Miss, 0);
+        miss.clock = Some(ClockSample::Seconds(base + 1));
+        visit(self.with(miss));
         for label in 0..2 {
             if label == 1 && !self.published[0] {
                 break;
@@ -90,7 +95,7 @@ impl Ahead {
             visit(self.with(plain(Act::Evict, label)));
             for act in [Act::Expire, Act::Lapsed] {
                 let mut op = plain(act, label);
-                op.clock = Some(base + 9);
+                op.clock = Some(ClockSample::Seconds(base + 9));
                 let mut next = self.with(op);
                 next.lapsed += 1;
                 visit(next);
@@ -102,7 +107,7 @@ impl Ahead {
             };
             for &act in uses {
                 let mut op = plain(act, label);
-                op.clock = Some(base + 1);
+                op.clock = Some(ClockSample::Seconds(base + 1));
                 visit(self.with(op));
             }
         }
@@ -156,6 +161,19 @@ impl Ahead {
 /// across another, and with each one that has an interval open across the step
 /// behind it. A publication, an invalidation, an end, a lookup, a restore, a
 /// damage row and the activation count, and a capture does not.
+///
+/// The alphabet leaves out these shapes, which named histories hold:
+///
+/// - a cover ahead of every publication, and one of a later version or of several;
+/// - a collision ahead of the takeover, damage ahead of the cut, and a restore of a
+///   label that the cut lacks;
+/// - a second takeover, a second cut, and a second capture of a label;
+/// - a capture that timed out, a lookup that got no reply or a refusal, a request
+///   that was refused, and a clock that read unavailable;
+/// - a fill apart from its publication, a request with no recorded target, and a row
+///   that a tenure records behind a later activation;
+/// - two operations open at once, and one open across more than one step;
+/// - a label of the other key, and a label's second pair of units.
 pub(super) fn each(operations: usize, visit: &mut impl FnMut(&[Step])) {
     Ahead::default().extend(operations, visit);
 }
@@ -176,15 +194,19 @@ fn each_open(steps: &[Step], visit: &mut impl FnMut(&[Step])) {
 }
 
 /// Visits each history that is one edit away from `steps`: one operation left
-/// out, one doubled, one step past its neighbour, one outcome or one witness
-/// turned. A capture moves and is neither left out nor doubled. An edit that
-/// leaves an activation ahead of every capture of its cut is passed over.
+/// out, one doubled, one step past its neighbour, one witness turned or one
+/// outcome of a publication, an invalidation or a miss. A capture moves and is
+/// neither left out nor doubled. An edit that leaves an activation ahead of every
+/// capture of its cut is passed over. One edit can change nothing, and two can
+/// give one history.
 pub(super) fn each_edit(steps: &[Step], visit: &mut impl FnMut(&[Step])) {
     let visit = &mut |edited: &[Step]| {
         let recorded = edited.iter().enumerate().all(|(at, step)| {
             let Step::Whole(op) = step else { return true };
             let captures = |ahead: &Step| {
-                matches!(ahead, Step::Whole(other) if other.act == Act::Capture && other.cut == op.cut)
+                matches!(ahead, Step::Whole(other) if other.act == Act::Capture
+                    && other.said == Said::Acknowledged
+                    && other.cut == op.cut)
             };
             op.act != Act::Activate || edited[..at].iter().any(captures)
         });
@@ -223,7 +245,7 @@ pub(super) fn each_edit(steps: &[Step], visit: &mut impl FnMut(&[Step])) {
             let witness = !op.witness;
             turned.push(Op { witness, ..op });
         }
-        if publishes || matches!(op.act, Act::Cover | Act::CoverPresent) {
+        if publishes || matches!(op.act, Act::Cover | Act::CoverPresent | Act::Miss) {
             let said = match op.said {
                 Said::TimedOut => Said::Acknowledged,
                 Said::Acknowledged | Said::Refused => Said::TimedOut,

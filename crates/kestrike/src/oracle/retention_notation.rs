@@ -9,24 +9,36 @@
 //! | `x3`, `x3-5`, `x*` | an invalidation of version 3, of 3 to 5, of no named version |
 //! | `eA`, `dA` | an eviction and an expiry of A |
 //! | `neA`, `nxA`, `ngA`, `ncA` | A's visibility end by eviction, by expiry, by the end of a grace, by a collision's collateral |
-//! | `hA`, `oA`, `m` | a lookup that hits A, one that finds A past its deadline, one that misses, each with its release |
+//! | `hA`, `oA`, `m` | a lookup that hits A, one that finds A past its deadline, one that misses |
 //! | `jA` | a lookup of the other key that acquires A as its colliding candidate |
 //! | `0<A` | cut 0 captures A |
 //! | `T<0` | the next tenure activates from cut 0 |
 //! | `rA` | the tenure restores A from its cut |
 //! | `uA`, `qA` | damage of A's payload unit, of its row unit |
 //!
-//! Behind an operation stand its marks: `w` the script's provider witness, `?`
-//! an outcome that timed out, `!` one that the cache refused, `@5` a clock
-//! sample of second 5, `<9` a deadline at second 9, `~` a target tenure that the
-//! request did not record. Ahead of it, `0'` says that
-//! tenure 0 recorded it behind a later activation. `(1x3?` opens an operation
-//! that `)1` closes, or the history's end. A and B are the labels of the judged
-//! key, C is one of the other key.
+//! Behind an operation stand its marks:
+//!
+//! | Mark | Of | It says |
+//! |---|---|---|
+//! | `w` | a publication | the script's provider witness |
+//! | `?` | a publication, an invalidation, `m`, a capture | the outcome timed out, so a capture is none and `m` is a lookup with no reply |
+//! | `!` | a publication, an invalidation, `m` | the cache refused it: the lookup's reply is that it was contended |
+//! | `@5` | a publication, a lookup, `dA` | a clock sample of second 5; a lookup or `dA` with no such mark samples second 1 |
+//! | `@-` | a publication, an invalidation | the clock read unavailable |
+//! | `<9` | a publication | a deadline at second 9 |
+//! | `~` | a publication, an invalidation | the request did not record its target tenure |
+//! | `+` | a capture, a damage | A's second pair of units in place of its first |
+//!
+//! On another operation a mark would stand in no row, so [`rows`] refuses it. Ahead of
+//! an operation but an activation, `0'` says that tenure 0 recorded it behind a
+//! later activation. `(1x3?` opens an operation that `)1` closes, or the history's
+//! end. A hit, `hA` or `jA`, has the row of its release behind it, and no other
+//! operation has one. A and B are the labels of the judged key, C is one of the
+//! other key.
 
 use super::action::ActionKind;
 use super::coverage::Cover;
-use super::golden::{A, ACK, B, BODY, C, J, K, MISSING, RECOVERED, REFUSED};
+use super::golden::{A, ACK, B, BODY, C, CONTENDED, J, K, MISSING, RECOVERED, REFUSED};
 use super::history::History;
 use super::ids::{ClockSample, CutId, KeyId, Label, OpId, Tenure};
 use super::outcome::{NoInformation, Outcome, VisibilityCause};
@@ -82,8 +94,9 @@ pub(super) enum Said {
 }
 
 /// One operation. `label` is 0 for A, 1 for B and 2 for C, `versions` a
-/// publication's version twice or an invalidation's interval, and `cut` the
-/// cut that a capture or an activation names.
+/// publication's version twice or an invalidation's interval, `cut` the cut that a
+/// capture or an activation names, and `second_units` says that a capture or a
+/// damage names the second of the label's two pairs of units.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct Op {
     pub(super) act: Act,
@@ -91,11 +104,37 @@ pub(super) struct Op {
     pub(super) versions: (u64, u64),
     pub(super) said: Said,
     pub(super) witness: bool,
-    pub(super) clock: Option<u64>,
+    pub(super) clock: Option<ClockSample>,
     pub(super) deadline: Option<u64>,
     pub(super) unplaced: bool,
     pub(super) tenure: Option<u64>,
     pub(super) cut: u64,
+    pub(super) second_units: bool,
+}
+
+impl Op {
+    /// Whether each mark belongs to the operation, so that it stands in a row.
+    fn is_marked_rightly(&self) -> bool {
+        let publishes = matches!(self.act, Act::Publish | Act::Settle);
+        let effect = publishes || matches!(self.act, Act::Cover | Act::CoverPresent);
+        let looks_up = matches!(self.act, Act::Hit | Act::Lapsed | Act::Miss | Act::Collide);
+        let on_units = matches!(self.act, Act::Capture | Act::PayloadDamage | Act::RowDamage);
+        let said = match self.said {
+            Said::Acknowledged => true,
+            Said::TimedOut => effect || matches!(self.act, Act::Miss | Act::Capture),
+            Said::Refused => effect || self.act == Act::Miss,
+        };
+        let clock = match self.clock {
+            None => true,
+            Some(ClockSample::Seconds(_)) => publishes || looks_up || self.act == Act::Expire,
+            Some(ClockSample::Unavailable) => effect,
+        };
+        said && clock
+            && (publishes || !(self.witness || self.deadline.is_some()))
+            && (effect || !self.unplaced)
+            && (on_units || !self.second_units)
+            && (self.act != Act::Activate || self.tenure.is_none())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -159,6 +198,7 @@ fn head(rest: &mut Rest<'_>) -> Op {
         unplaced: false,
         tenure: None,
         cut: 0,
+        second_units: false,
     };
     if let Some(number) = rest.number() {
         if rest.take('<') {
@@ -235,11 +275,17 @@ fn step(text: &str) -> Step {
             op.said = Said::Refused;
         } else if rest.take('~') {
             op.unplaced = true;
+        } else if rest.take('+') {
+            op.second_units = true;
         } else if rest.take('@') {
-            op.clock = rest.number();
+            op.clock = Some(if rest.take('-') {
+                ClockSample::Unavailable
+            } else {
+                ClockSample::Seconds(rest.number().expect("a sample names its second"))
+            });
         } else {
             assert!(rest.take('<'), "no mark at {:?} of {text}", rest.0);
-            op.deadline = rest.number();
+            op.deadline = Some(rest.number().expect("a deadline names its second"));
         }
     }
     name.map_or(Step::Whole(op), |name| Step::Open(name, op))
@@ -303,13 +349,16 @@ fn shown(op: &Op) -> String {
         Said::Refused => "!",
     };
     let unplaced = if op.unplaced { "~" } else { "" };
-    let clock = op
-        .clock
-        .map_or(String::new(), |second| format!("@{second}"));
+    let units = if op.second_units { "+" } else { "" };
+    let clock = match op.clock {
+        None => String::new(),
+        Some(ClockSample::Seconds(second)) => format!("@{second}"),
+        Some(ClockSample::Unavailable) => "@-".to_string(),
+    };
     let deadline = op
         .deadline
         .map_or(String::new(), |second| format!("<{second}"));
-    format!("{tenure}{head}{witness}{said}{unplaced}{clock}{deadline}")
+    format!("{tenure}{head}{units}{witness}{said}{unplaced}{clock}{deadline}")
 }
 
 const TIMED_OUT: Outcome = Outcome::NoInformation(NoInformation::TimedOut);
@@ -318,9 +367,9 @@ const fn tenure(g: u64) -> Tenure {
     Tenure { g, a: 0 }
 }
 
-/// The row unit and the payload unit of a label.
-const fn units(label: usize) -> (u32, u32) {
-    let first = 2 * label as u32;
+/// The row unit and the payload unit that `op` names: each label has two pairs.
+const fn units(op: Op) -> (u32, u32) {
+    let first = 4 * op.label as u32 + if op.second_units { 2 } else { 0 };
     (first, first + 1)
 }
 
@@ -332,6 +381,8 @@ struct Recording {
     cuts: Vec<CutId>,
     /// The cut of each restore, which the script's own opening leaves out.
     restores: Vec<(OpId, CutId)>,
+    /// The captures that timed out, whose outcome the script's own row leaves out.
+    uncaptured: Vec<OpId>,
 }
 
 impl Recording {
@@ -342,15 +393,18 @@ impl Recording {
         match op.act {
             Act::Fill => self.fills[op.label] = Some(s.fill(key, label, BODY)),
             Act::Capture => {
-                s.captured(RECOVERED, (key, label), CutId(op.cut), units(op.label));
+                let id = s.captured(RECOVERED, (key, label), CutId(op.cut), units(op));
+                if op.said == Said::TimedOut {
+                    self.uncaptured.push(id);
+                }
             }
             Act::Activate => {
                 self.cuts.push(CutId(op.cut));
                 let next = tenure(self.cuts.len() as u64);
                 s.activate(RECOVERED, Some(next), Some(CutId(op.cut)));
             }
-            Act::RowDamage => s.damaged(RECOVERED, Some(units(op.label).0)),
-            Act::PayloadDamage => s.damaged(RECOVERED, Some(units(op.label).1)),
+            Act::RowDamage => s.damaged(RECOVERED, Some(units(op).0)),
+            Act::PayloadDamage => s.damaged(RECOVERED, Some(units(op).1)),
             _ => return false,
         }
         true
@@ -361,7 +415,7 @@ impl Recording {
     fn open(&mut self, op: Op) -> Option<Open> {
         let (key, label, _) = LABELS[op.label];
         let s = &mut self.script;
-        let second = op.clock.unwrap_or(1);
+        let clock = op.clock.unwrap_or(ClockSample::Seconds(1));
         if op.witness {
             s.untrusted_next(key);
         }
@@ -373,14 +427,19 @@ impl Recording {
             }
             Act::Cover | Act::CoverPresent => s.begin_invalidate(K),
             Act::Evict => s.begin_evict(key, label),
-            Act::Expire => s.begin_expire(key, label, second),
+            Act::Expire => {
+                let ClockSample::Seconds(second) = clock else {
+                    return None;
+                };
+                s.begin_expire(key, label, second)
+            }
             Act::Ended(end) => {
                 let cause = ENDS.iter().find(|known| known.0 == end)?.2;
                 s.begin_ended(key, label, cause)
             }
-            Act::Hit | Act::Lapsed => s.begin_lookup(key, ClockSample::Seconds(second)),
-            Act::Miss => s.begin_lookup(K, ClockSample::Seconds(second)),
-            Act::Collide => s.begin_lookup(J, ClockSample::Seconds(second)),
+            Act::Hit | Act::Lapsed => s.begin_lookup(key, clock),
+            Act::Miss => s.begin_lookup(K, clock),
+            Act::Collide => s.begin_lookup(J, clock),
             Act::Restore => {
                 let at = op.tenure.unwrap_or(self.cuts.len() as u64);
                 let cut = *self.cuts.get(usize::try_from(at).ok()?.checked_sub(1)?)?;
@@ -393,9 +452,6 @@ impl Recording {
         match op.act {
             Act::Publish | Act::Settle => {
                 open.set_version(op.versions.0);
-                if let Some(second) = op.clock {
-                    open.set_clock(ClockSample::Seconds(second));
-                }
                 if let Some(second) = op.deadline {
                     open.set_deadline(second);
                 }
@@ -406,6 +462,9 @@ impl Recording {
             }
             Act::Collide => open.set_candidate(key),
             _ => {}
+        }
+        if let Some(clock) = op.clock {
+            open.set_clock(clock);
         }
         if op.unplaced {
             open.set_target(Place::AtLeast(Tenure::INITIAL));
@@ -427,7 +486,11 @@ impl Recording {
             }
             Act::Hit | Act::Collide => (Outcome::Hit, Some(label)),
             Act::Lapsed => (Outcome::Expired, Some(label)),
-            Act::Miss => (MISSING, None),
+            Act::Miss => match op.said {
+                Said::Acknowledged => (MISSING, None),
+                Said::TimedOut => (TIMED_OUT, None),
+                Said::Refused => (CONTENDED, None),
+            },
             _ => {
                 s.close(open, None);
                 return;
@@ -454,19 +517,21 @@ impl Recording {
 }
 
 /// The rows of `steps` in recorded order, with every operation that they leave
-/// open closed at their end. `None` where they are no script: a step closes an
-/// operation that is not open or opens a name twice, a publication has no fill,
-/// or a tenure that no cut started restores.
+/// open closed at their end. `None` where they are no script: a mark does not
+/// belong to its operation, a step closes an operation that is not open or opens a
+/// name twice, a publication has no fill, or a tenure that no cut started restores.
 pub(super) fn rows(steps: &[Step]) -> Option<Vec<Row>> {
     let mut recording = Recording {
         script: Script::new(),
         fills: [None; 3],
         cuts: Vec::new(),
         restores: Vec::new(),
+        uncaptured: Vec::new(),
     };
     let mut held: Vec<(u8, Op, Open)> = Vec::new();
     for step in steps {
         let tagged = match step {
+            Step::Whole(op) | Step::Open(_, op) if !op.is_marked_rightly() => return None,
             Step::Whole(op) | Step::Open(_, op) => op.tenure.map(tenure),
             Step::Shut(_) => None,
         };
@@ -494,6 +559,9 @@ pub(super) fn rows(steps: &[Step]) -> Option<Vec<Row>> {
     for row in &mut rows {
         let cut = recording.restores.iter().find(|&&(id, _)| id == row.op);
         row.cut = row.cut.or(cut.map(|&(_, cut)| cut));
+        if recording.uncaptured.contains(&row.op) {
+            row.outcome = Some(TIMED_OUT);
+        }
     }
     Some(rows)
 }
