@@ -13,8 +13,8 @@ use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::ceiling::CEILINGS;
 use super::measure::{
-    CAPTURE, CAPTURE_SAMPLES, Group, JOURNAL, Judged, RATE, Stated, TARGETED, TIMES, id, lines,
-    recorded, reserved, stale, tenure_concluded, words,
+    CAPTURE, CAPTURE_SAMPLES, Group, JOURNAL, Judged, RATE, Stated, TARGETED, TIMES, UNREAD, id,
+    lines, recorded, reserved, stale, tenure_concluded, words,
 };
 use super::run::{Measured, Rows};
 use super::run_tests::{FIRST_US, Hooked, TAPE, clocked, held, plan, played};
@@ -316,7 +316,7 @@ fn an_end_that_is_not_clean_and_a_judge_that_refuses_withhold_what_they_touch() 
     assert_eq!(run["rows"]["rate"]["withheld"], json!("unrun"));
 }
 
-/// The words that the run refuses are refused by their variables' names ahead of the cell's input check, and so ahead of every read of the state directory and every act on a device. A step gate is refused in the io2 case's words, ahead of a targets file, which is refused as a file this run gives no meaning, ahead of an admitted serial of another form than the kind's: a value with a space, with an `=`, of no character or of 21. A serial of the kind's form is handed on, and no serial is none. Through every one of those reads nothing but the three variables is asked for. The entry reads the words ahead of the input check, ahead of the name it reserves in the state directory, of the kind's admission, of the guard of the state directory, of the cell's admission and of the bind, in that order of its text. An entry that read its inputs first would have opened the step gate's descriptors and the workload ahead of the refusal.
+/// The words that the run refuses are refused by their variables' names ahead of the cell's input check, and so ahead of every read of the state directory and every act on a device. A step gate is refused in the io2 case's words, ahead of a targets file, which is refused as a file this run gives no meaning, ahead of each of the eight variables of the cell that choose what this run's own tenure fixes, which is refused where it is set, whatever its value, ahead of an admitted serial of another form than the kind's: a value with a space, with an `=`, of no character or of 21. A serial of the kind's form is handed on, and no serial is none. Through every one of those reads nothing but the eleven variables is asked for. The entry reads the words ahead of the input check, ahead of the name it reserves in the state directory, of the kind's admission, of the guard of the state directory, of the cell's admission and of the bind, in that order of its text. An entry that read its inputs first would have opened the step gate's descriptors and the workload ahead of the refusal.
 #[test]
 fn the_words_the_run_refuses_are_refused_ahead_of_the_input_check() {
     let asked = RefCell::new(Vec::new());
@@ -348,10 +348,23 @@ fn the_words_the_run_refuses_are_refused_ahead_of_the_input_check() {
         let refused = over(&[(serial, other)]).expect_err(other);
         assert!(refused.contains("ADMITTED_SERIAL"), "{other:?}: {refused}");
     }
+    for name in UNREAD {
+        let variable = format!("KESTRIKE_CELL_{name}");
+        for value in ["whole", "scripted", "plan", ""] {
+            let refused = over(&[(variable.as_str(), value), (serial, "a b")]).expect_err(name);
+            let opens = format!("{variable}: this entry gives the variable no meaning");
+            assert!(refused.starts_with(&opens), "{value:?}: {refused}");
+        }
+    }
     let mut names = asked.into_inner();
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names, [serial, step, targets], "the variables read");
+    let mut read: Vec<String> = (UNREAD.iter())
+        .map(|name| format!("KESTRIKE_CELL_{name}"))
+        .chain([serial, step, targets].map(str::to_owned))
+        .collect();
+    read.sort_unstable();
+    assert_eq!(names, read, "the variables read");
 
     let source = include_str!("measure.rs");
     let entry = source.split("\nfn measured(").nth(1).expect("the entry");

@@ -1,6 +1,6 @@
 //! The ignored case `measure` of the journal tenure: one run on a bound Multi-Attach io2 volume, with the rows of its load and of its two spans and a `RECORD` that states what each row stands on. The run is `run::measured` over the bound volume's stand: a zeroing of the plan's prefix, the cold open with its log, the closed-loop load, the span "journal" with no pass in flight, the span "journal-capture" under one paced pass, the pass's end and the shut.
 //!
-//! - WORDS-AHEAD-OF-THE-DEVICE: the case reads the io2 case's variables by that case's readers, and refuses by their names, ahead of the cell's input check and so ahead of every read of the state directory and of the device, a step gate, a targets file and an admitted serial of another form ([`words`]). No row of this run is a target of the kind yet, so a targets file has no meaning here.
+//! - WORDS-AHEAD-OF-THE-DEVICE: the case reads the io2 case's variables by that case's readers, and refuses by their names, ahead of the cell's input check and so ahead of every read of the state directory and of the device, a step gate, a targets file, each variable of the cell that its run gives no meaning and an admitted serial of another form ([`words`]). No row of this run is a target of the kind yet, so a targets file has no meaning here.
 //! - CONDITIONS-AHEAD-OF-THE-PRINT: a row is printed only where its stretch's own conditions hold ([`Measured::withheld`]), the run's end is clean, and the judge printed each line of the row's group ([`lines`]). A group that is withheld states one word of why in `RECORD`, and the other groups are printed all the same.
 //! - THE-RECORD-IS-THE-CELL'S: the record's members of the build, the inputs and the workload are the cell's own, as the io2 case's record states them; the case adds its exit, its cut, its count of lines and the member `journal_run` ([`recorded`]).
 //!
@@ -61,13 +61,31 @@ pub(super) const CAPTURE_SAMPLES: &str = "cell-samples-capture";
 /// The refusal of a run that names a targets file.
 pub(super) const TARGETED: &str = "KESTRIKE_CELL_TARGETS: this entry reads no targets file: no row of its run is a target of the kind";
 
-/// The words that the run refuses ahead of the cell's input check, each by its variable's name, and the serial that the run's caller admitted for the volume: a step gate, which the io2 case refuses in the same words ([`stepped`]), a targets file ([`TARGETED`]), and an admitted serial of another form than the kind's, by the kind's own read of it. Nothing but the three variables is read, so a run that is refused here has read no state directory and no device.
+/// The variables of the cell's input check that this run gives no meaning, each named behind `KESTRIKE_CELL_`: they choose the cell's owner, the compare and the form of a body, the phase a run ends behind, the clock and the journal of the cell's tenures and the requests the cell holds in flight. The run's tenure is the module's own: it turns its own owner on its own clock with its log open, draws and compares whole bodies, holds the shape's concurrency in flight and ends behind its second span.
+pub(super) const UNREAD: [&str; 8] = [
+    "OWNER",
+    "COMPARE",
+    "ENDS",
+    "CLOCK",
+    "FILLS_IN_FLIGHT",
+    "GETS_IN_FLIGHT",
+    "JOURNAL",
+    "BODIES",
+];
+
+/// The words that the run refuses ahead of the cell's input check, each by its variable's name, and the serial that the run's caller admitted for the volume: a step gate, which the io2 case refuses in the same words ([`stepped`]), a targets file ([`TARGETED`]), each variable of [`UNREAD`] that is set, whatever its value, and an admitted serial of another form than the kind's, by the kind's own read of it. Nothing but those eleven variables is read, so a run that is refused here has read no state directory and no device.
 pub(super) fn words(var: &dyn Fn(&str) -> Option<OsString>) -> Result<Option<String>, String> {
     if let Some(refusal) = stepped(var) {
         return Err(refusal.to_owned());
     }
     if var("KESTRIKE_CELL_TARGETS").is_some() {
         return Err(TARGETED.to_owned());
+    }
+    let unread = |name: &&&str| var(&format!("KESTRIKE_CELL_{name}")).is_some();
+    if let Some(name) = UNREAD.iter().find(unread) {
+        return Err(format!(
+            "KESTRIKE_CELL_{name}: this entry gives the variable no meaning: its tenure is the module's own"
+        ));
     }
     tenure_form::serial_named(var)
 }
@@ -309,8 +327,12 @@ in a tenure whose suffix log is open, on one Multi-Attach io2 volume, which it b
 with that text's variables and KESTRIKE_CELL_ADMITTED_SERIAL as the io2 entry reads it, and under every class
 of that text but characterization. It refuses by name, ahead of the input check, the state directory and the
 device: KESTRIKE_CELL_STEP, since it takes no step gate; KESTRIKE_CELL_TARGETS, since no row of its run is a
-target of the kind; and an admitted serial of another form than 1 to 20 printable ASCII characters with no
-space and no =. An input at or below cell-samples-capture in the state directory is refused as well.
+target of the kind; KESTRIKE_CELL_OWNER, KESTRIKE_CELL_COMPARE, KESTRIKE_CELL_ENDS, KESTRIKE_CELL_CLOCK,
+KESTRIKE_CELL_FILLS_IN_FLIGHT, KESTRIKE_CELL_GETS_IN_FLIGHT, KESTRIKE_CELL_JOURNAL and KESTRIKE_CELL_BODIES
+where one is set, whatever its value, since the run's tenure is this module's own: it turns its own owner on
+its own clock with its log open, draws and compares whole bodies, holds the shape's concurrency in flight and
+ends behind its second span; and an admitted serial of another form than 1 to 20 printable ASCII characters
+with no space and no =. An input at or below cell-samples-capture in the state directory is refused as well.
 One run is one tenure: a zeroing of the prefix of the tenure's plan, a cold open, the opening of the suffix
 log behind a first capture pass and Publish over a store of the run's own, a closed-loop load of the tape's
 load rows, the span journal, which plays the tape's steady rows at their intended times with no pass in
