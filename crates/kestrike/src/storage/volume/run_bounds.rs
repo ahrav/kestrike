@@ -76,7 +76,7 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             queue_pairs: queue.map_or(1, |queue| queue.pairs),
             table_depth: self.tokens.len() as u32,
             read_ops: reads.read_ops,
-            read_commands: storage.read_commands,
+            read_commands: self.read_commands,
             read_ahead: reads.read_ahead,
             metadata_commands: storage.metadata_commands,
             write_commands: self.write_commands,

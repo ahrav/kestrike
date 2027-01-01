@@ -36,7 +36,7 @@ use super::warm_sim::{
 };
 use super::{
     AttachError, ChainMember, ChainShort, Counted, MemberCount, NextStart, PlanMember, PlanShort,
-    RecordShort, ServingClock, StartRefusal, TickConfig, Volume,
+    RecordShort, RunBounds, ServingClock, StartRefusal, TickConfig, Volume,
 };
 use crate::bind::DeviceKind;
 use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord};
@@ -370,7 +370,7 @@ fn attached_over<D: Disk>(
     disk: D,
     authority: ServingAuthority,
     next: &NextStart<'_>,
-) -> Result<(), StartRefusal> {
+) -> Result<RunBounds, StartRefusal> {
     // The start attaches as the serving bring-up does: with the counts of the shape its gate returns.
     let (counts, tick) = match next.shaped {
         true => {
@@ -407,7 +407,8 @@ fn attached_over<D: Disk>(
         return Err(UNFIT);
     }
     let charged = budget.charge(shares);
-    charged.map_err(|short| StartRefusal::Attach(AttachError::Envelope(short)))
+    let charged = charged.map_err(|short| StartRefusal::Attach(AttachError::Envelope(short)));
+    charged.map(|()| volume.run_bounds())
 }
 
 const UNFIT: StartRefusal = StartRefusal::Load(MetadataOutcome::Unloadable(LoadRefusal::Memory));
@@ -422,6 +423,15 @@ fn started_on(
     written: &Written,
     disk: SimDisk,
 ) -> Result<(), StartRefusal> {
+    bounds_on(composition, written, disk).map(drop)
+}
+
+/// The bounds that the volume of a start reports, where the start attaches.
+fn bounds_on(
+    composition: &Composition,
+    written: &Written,
+    disk: SimDisk,
+) -> Result<RunBounds, StartRefusal> {
     let next = composition.start();
     let config = next.storage.validate().map_err(StartRefusal::Config)?;
     let index = next.index.expect("an indexed composition");
@@ -1535,6 +1545,28 @@ fn a_start_on_a_smaller_queue_attaches_with_that_queue_s_counts_and_is_admitted(
             (lower, 192, TICK, departs),
         ],
     );
+}
+
+/// A volume reports the read commands that it runs under. The start of the case above asks 128 read commands
+/// under a table of 192: the metadata command, 63 writes and the 128 reads. On a driver that keeps 192
+/// commands its volume reports that table and those read commands. On one that keeps 64 the attach leaves the
+/// reads 48 slots beside the metadata command and 15 writes, and the volume reports a table of 64 and 48 read
+/// commands. A report of the 128 that the start's storage holds would state more read commands than its table
+/// holds commands.
+#[test]
+fn run_bounds_reports_the_read_commands_kept_by_the_driver() {
+    let written = written();
+    for (metadata, writes, reads) in [(1, 63, 128), (1, 15, 48)] {
+        let queue = metadata + writes + reads;
+        let next = shaped_next(RATED, (128, 192), queue, TICK, BUDGET);
+        let disk = wide_of(DeviceKind::Ebs, &written, queue);
+        let bounds = bounds_on(&next, &written, disk).expect("the start attaches");
+        assert_eq!(bounds.table_depth, queue, "the table on a queue of {queue}");
+        assert_eq!(
+            bounds.read_commands, reads,
+            "the read commands on a queue of {queue}"
+        );
+    }
 }
 
 #[test]
