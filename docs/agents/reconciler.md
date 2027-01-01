@@ -6441,7 +6441,7 @@ and start, beside the new host's own lock. Under those locks:
    two state directories, each the `state` of the configuration file that
    its host's unit names in `--config`, as `jq -r .state -- <that file>`
    prints it, and each set as one shell-quoted word. On the new host
-   `sync -- "$new/watermark" && sync -- "$new" && sha256sum -- "$new/watermark"`
+   `sync -- "$new/watermark" && sync -f -- "$new" && sha256sum -- "$new/watermark"`
    exits 0 and prints the digest that
    `sha256sum -- "$former/watermark"` prints on the
    former host. The digest reads the bytes alone, so the two `stat` reads
