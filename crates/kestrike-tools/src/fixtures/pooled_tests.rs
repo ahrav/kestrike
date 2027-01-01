@@ -811,16 +811,40 @@ const MEMBER: &str = "KESTRIKE_POOL_MEMBER";
 
 /// `grouped` is the text of a stand-in whose shell starts one member of its process group and
 /// then runs `rest`. The member carries `token` in [`MEMBER`], ignores SIGTERM, writes its own
-/// stat record to the marker `member` of the job's directory behind that, and becomes
-/// `sleep 60`. Its standard streams are the null device, so a member that outlives its case
-/// holds none of the case's pipes.
+/// stat record to the marker `member` of the job's directory behind that, and then reads the
+/// gate [`GATE`] beside the stand-in's file until the gate's writer closes. No clock ends the
+/// member: it lives until the writer that [`gated`] holds is dropped, so a member that has ended
+/// while its case looks was ended by a signal. Its standard streams are the null device, so a
+/// member that outlives its case holds none of the case's pipes.
 #[cfg(target_os = "linux")]
 fn grouped(token: &str, rest: &str) -> String {
     format!(
         "#!/bin/sh\n{MEMBER}={token} /bin/sh -c 'trap \"\" TERM; read -r s < /proc/$$/stat; \
-         printf \"%s\\n\" \"$s\" > member.tmp && mv member.tmp member; exec sleep 60' \
-         </dev/null >/dev/null 2>&1 &\n{rest}\n"
+         printf \"%s\\n\" \"$s\" > member.tmp && mv member.tmp member; \
+         read -r s < \"${{0%/*}}/{GATE}\"' \"$0\" </dev/null >/dev/null 2>&1 &\n{rest}\n"
     )
+}
+
+/// The name of a stand-in's gate, a FIFO in the directory of the stand-in's file.
+#[cfg(target_os = "linux")]
+const GATE: &str = "gate";
+
+/// `gated` makes the gate beside `quint`, opens it for reading and writing, which waits for no
+/// other end of a FIFO, and writes the stand-in of [`grouped`] at `quint`. The returned file is
+/// the gate's one writer. The member's read of the gate ends when that file is dropped: at the
+/// end of the case that holds it, a panic included, and at the end of the case's process. A case
+/// holds the file until it has looked at its member.
+#[cfg(target_os = "linux")]
+fn gated(quint: &Path, token: &str, rest: &str) -> fs::File {
+    let gate = quint.with_file_name(GATE);
+    crate::control_text::roots_tests::fifo(&gate);
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&gate)
+        .expect("the gate opens");
+    super::super::tests::script(quint, &grouped(token, rest));
+    held
 }
 
 /// The wait for the marker of a member. It spans the start of the member by the stand-in's shell
@@ -934,7 +958,9 @@ fn a_member_pin_refuses_a_process_without_the_token_and_leaves_it_running() {
 
 /// The stand-in's shell and its member make up the job's process group at the limit. The member
 /// ignores SIGTERM, so it ends by the group's SIGKILL. The case pins the member while the job
-/// runs and reads its end through that pin, well ahead of the end of the member's `sleep`.
+/// runs and reads its end through that pin. The member waits at its gate, which the case holds
+/// until it has looked, so a stop that ends the leader alone leaves the member running at the
+/// look and fails the case.
 ///
 /// A job's limit counts from the return of its start, and the member publishes its marker behind
 /// that return, through a start of its own, which beside other cases can outlast the limit. So
@@ -951,7 +977,7 @@ fn the_limit_stops_the_process_group_of_a_pooled_job() {
     let scratch = Scratch::new("pool-limit-group");
     let quint = scratch.0.join("quint");
     let token = format!("limit-{}", std::process::id());
-    super::super::tests::script(&quint, &grouped(&token, "wait"));
+    let _gate = gated(&quint, &token, "wait");
     let limit = Duration::from_secs(2);
     let mut child = leader(&quint, &scratch.0);
     let pinned = member(&scratch.0.join("member"), &token);
@@ -981,27 +1007,56 @@ fn the_limit_stops_the_process_group_of_a_pooled_job() {
     );
 }
 
-/// The pool gives a job's limit to the wait behind the job's start: a stand-in that sleeps an
-/// hour is stopped two seconds behind the return of its start, with the limit as the cause.
-/// The cut's clock runs three hundred times slower than the host's, so the start has ten minutes
-/// on it where the run has its two seconds: a start through `fork` beside other cases can take
-/// longer than the limit, and the case holds the run to the limit and the start to none.
+/// The pool gives a job's limit to the wait behind the job's start, whatever the start took: a
+/// stand-in that sleeps an hour is stopped no sooner than two seconds behind the return of its
+/// start, with the limit as the cause.
+///
+/// The case holds the start on the start's own thread, ahead of the fork, until the host's clock
+/// stands more than the limit behind the case's first reading, and then releases it. The cut's
+/// clock, which the pool reads while the start is out, runs three hundred times slower than the
+/// host's, so the held start stays inside the limit on it: the case holds the run to the limit
+/// and the start to none. The start returns no sooner than its release, so the case reads the
+/// stop against the reading it took ahead of that release. A job that is stopped sooner than the
+/// limit behind it had less than its limit, as where the limit counts from the job's entry or
+/// the stop follows the start at once, whatever cause the stop reports.
+///
+/// The case's own bound stands behind the release as well. Once [`STARTED`] has passed there,
+/// which spans the return of the released start beside other cases, the limit and the stop, the
+/// case's record returns a signal. The pool then stops a job that a lost limit left running, and
+/// the case fails on the stop's sentence.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_job_that_runs_past_its_limit_is_stopped_whatever_its_start_took() {
     use super::super::quint::{Cause, Failure};
+    use std::sync::mpsc;
+    use std::time::Instant;
 
     let scratch = Scratch::new("pool-limit-run");
     let quint = scratch.0.join("quint");
     super::super::tests::script(&quint, "#!/bin/sh\nexec sleep 3600\n");
     let directory = scratch.0.clone();
+    let (release, held) = mpsc::channel::<()>();
     let set = move |command: &mut std::process::Command| {
+        let _ = held.recv();
         command.current_dir(&directory).stdout(Stdio::null());
     };
     let limit = Duration::from_secs(2);
-    let origin = std::time::Instant::now();
-    let clock = || origin + origin.elapsed() / 300;
-    let outcome = super::limited_with(quint.as_os_str(), set, limit, &|| None, &clock);
+    let origin = Instant::now();
+    let released = std::cell::Cell::new(None::<Instant>);
+    let clock = || {
+        let now = Instant::now();
+        if released.get().is_none() && now.duration_since(origin) > limit {
+            released.set(Some(now));
+            release.send(()).expect("the start's thread waits");
+        }
+        origin + origin.elapsed() / 300
+    };
+    let recorded = || {
+        let late = released.get().is_some_and(|at| at.elapsed() >= STARTED);
+        late.then_some(libc::SIGTERM)
+    };
+    let outcome = super::limited_with(quint.as_os_str(), set, limit, &recorded, &clock);
+    let stopped = Instant::now();
     let failure = outcome.expect_err("the job ran past its limit");
     assert_eq!(
         failure.to_string(),
@@ -1011,13 +1066,21 @@ fn a_job_that_runs_past_its_limit_is_stopped_whatever_its_start_took() {
         panic!("{failure:?}");
     };
     assert_eq!(cause, Cause::Limit(limit));
+    let released = released
+        .get()
+        .expect("the pool read the cut's clock while the start was out");
+    let ran = stopped.duration_since(released);
+    assert!(
+        ran >= limit,
+        "the job was stopped {ran:?} behind the release of its start, inside its limit"
+    );
 }
 
 /// The role is a writer of two traces whose jobs have a limit. Its first job's stand-in starts
-/// a member that ignores SIGTERM and waits. A thread of the role pins that member and then
-/// sends the role SIGTERM. The writer records the signal, stops the job's process group, so the
-/// member ends by the group's SIGKILL well ahead of the end of its `sleep`, claims no second
-/// job, publishes no trace and returns 128 plus SIGTERM.
+/// a member that ignores SIGTERM and waits at its gate. A thread of the role pins that member
+/// and then sends the role SIGTERM. The writer records the signal, stops the job's process
+/// group, so the member ends by the group's SIGKILL, claims no second job, publishes no trace
+/// and returns 128 plus SIGTERM.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_signal_to_a_writer_with_a_limit_stops_its_job_and_ends_the_writer_with_the_signal_code() {
@@ -1038,7 +1101,7 @@ fn a_signal_to_a_writer_with_a_limit_stops_its_job_and_ends_the_writer_with_the_
     fs::write(directory.join("quint/standbys.qnt"), "module standbys {}\n").unwrap();
     let quint = directory.join("stand-in");
     let token = format!("signal-{}", std::process::id());
-    super::super::tests::script(&quint, &grouped(&token, "wait"));
+    let _gate = gated(&quint, &token, "wait");
     let out = directory.join("out");
     let marker = out.join("first/member");
     let pool = Pooled {
@@ -1109,7 +1172,7 @@ fn a_signal_recorded_as_the_leader_ends_stops_the_group_the_leader_left() {
     let quint = scratch.0.join("quint");
     let token = format!("led-{}", std::process::id());
     let rest = "while [ ! -e go ]; do sleep 0.01; done\nexit 0";
-    super::super::tests::script(&quint, &grouped(&token, rest));
+    let _gate = gated(&quint, &token, rest);
     let mut child = leader(&quint, &scratch.0);
     let pinned = member(&scratch.0.join("member"), &token);
     let (pid, go) = (child.id(), scratch.0.join("go"));
@@ -1184,7 +1247,7 @@ fn a_refused_stop_ends_the_leader_and_its_group_by_the_leaders_id() {
         let scratch = Scratch::new("pool-refused-stop");
         let quint = scratch.0.join("quint");
         let token = format!("refused-{row}-{}", std::process::id());
-        super::super::tests::script(&quint, &grouped(&token, "wait"));
+        let _gate = gated(&quint, &token, "wait");
         let mut child = leader(&quint, &scratch.0);
         let held = crate::process_support::Pinned::child(&child);
         let pinned = member(&scratch.0.join("member"), &token);
@@ -1246,7 +1309,7 @@ fn a_refused_stop_ends_the_group_of_a_leader_that_has_ended() {
     let quint = scratch.0.join("quint");
     let token = format!("refused-ended-{}", std::process::id());
     let rest = "while [ ! -e go ]; do sleep 0.01; done\nexit 0";
-    super::super::tests::script(&quint, &grouped(&token, rest));
+    let _gate = gated(&quint, &token, rest);
     let mut child = leader(&quint, &scratch.0);
     let held = crate::process_support::Pinned::child(&child);
     let pinned = member(&scratch.0.join("member"), &token);
@@ -1311,7 +1374,7 @@ fn a_refused_stop_behind_a_failed_read_of_the_leader_sends_no_signal() {
     let scratch = Scratch::new("pool-refused-unread");
     let quint = scratch.0.join("quint");
     let token = format!("refused-unread-{}", std::process::id());
-    super::super::tests::script(&quint, &grouped(&token, "wait"));
+    let _gate = gated(&quint, &token, "wait");
     let mut child = leader(&quint, &scratch.0);
     let held = Pinned::child(&child);
     let pinned = member(&scratch.0.join("member"), &token);
@@ -1362,7 +1425,7 @@ fn a_stop_whose_descriptor_cannot_be_read_ends_the_group_of_a_leader_that_has_en
     let quint = scratch.0.join("quint");
     let token = format!("unread-ended-{}", std::process::id());
     let rest = "while [ ! -e go ]; do sleep 0.01; done\nexit 0";
-    super::super::tests::script(&quint, &grouped(&token, rest));
+    let _gate = gated(&quint, &token, rest);
     let mut child = leader(&quint, &scratch.0);
     let held = crate::process_support::Pinned::child(&child);
     let pinned = member(&scratch.0.join("member"), &token);
@@ -1425,7 +1488,7 @@ fn a_failed_read_of_a_running_leader_stops_its_group() {
     let scratch = Scratch::new("pool-unread-leader");
     let quint = scratch.0.join("quint");
     let token = format!("unread-leader-{}", std::process::id());
-    super::super::tests::script(&quint, &grouped(&token, "wait"));
+    let _gate = gated(&quint, &token, "wait");
     let mut child = leader(&quint, &scratch.0);
     let held = crate::process_support::Pinned::child(&child);
     let pinned = member(&scratch.0.join("member"), &token);
@@ -1475,7 +1538,7 @@ fn a_read_of_the_leader_that_a_signal_interrupts_is_taken_again_under_the_job_s_
     let scratch = Scratch::new("pool-interrupted-read");
     let quint = scratch.0.join("quint");
     let token = format!("interrupted-read-{}", std::process::id());
-    super::super::tests::script(&quint, &grouped(&token, "wait"));
+    let _gate = gated(&quint, &token, "wait");
     let mut child = leader(&quint, &scratch.0);
     let pinned = member(&scratch.0.join("member"), &token);
     let mut reads = 0;
@@ -1609,7 +1672,7 @@ fn a_started_leader_that_reaches_no_worker_is_stopped_with_its_group() {
         let scratch = Scratch::new("pool-handed");
         let quint = scratch.0.join("quint");
         let token = format!("handed-{row}-{}", std::process::id());
-        super::super::tests::script(&quint, &grouped(&token, "wait"));
+        let _gate = gated(&quint, &token, "wait");
         let child = leader(&quint, &scratch.0);
         let pinned = member(&scratch.0.join("member"), &token);
         let own = process::pidfd(child.id()).expect("the leader's descriptor opens");
