@@ -3,6 +3,7 @@
 
 use std::sync::LazyLock;
 
+use crate::environ::Environ;
 use crate::json::{Object, Text, Value};
 use crate::python::equal;
 
@@ -193,6 +194,25 @@ pub fn shapes_as_variable(name: &str) -> bool {
             key.strip_prefix(upper(table).as_str())
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('_'))
         })
+}
+
+/// Whether `environ` holds no variable that [`shapes_as_variable`] names, apart from those of
+/// `assigned`, which the caller sets itself.
+///
+/// # Errors
+///
+/// A sentence that names the variables, each once and in the order of their bytes.
+pub(crate) fn unshaped_variables(environ: &Environ, assigned: &[&str]) -> Result<(), String> {
+    let names = environ.iter().filter_map(|(name, _)| name.to_str());
+    let shapes = |name: &&str| shapes_as_variable(name) && !assigned.contains(name);
+    let mut set: Vec<&str> = names.filter(shapes).collect();
+    set.sort_unstable();
+    set.dedup();
+    if set.is_empty() {
+        return Ok(());
+    }
+    let set = set.join(", ");
+    Err(format!("the environment sets {set}, which shapes a build"))
 }
 
 #[cfg(test)]

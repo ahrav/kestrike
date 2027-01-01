@@ -185,14 +185,12 @@ fn the_tool_and_the_readme_s_commands_start_the_same_programs() {
         .root
         .join(format!("tool/target/{TARGET}/release/clockbound"));
     assert_eq!(
-        (tool.code, tool.stdout, tool.stderr),
-        (
-            Some(1),
-            format!("built {built} {}\n", executable.display()),
-            format!("table {AUDITED_SHA256}\n{NO_ENTRY}")
-        ),
+        (tool.code, tool.stdout),
+        (Some(1), format!("built {built} {}\n", executable.display())),
         "the stand-in's executable has another digest than the table's"
     );
+    let refused = format!("table {AUDITED_SHA256}\n{NO_ENTRY}");
+    assert!(tool.stderr.starts_with(&refused), "{}", tool.stderr);
 
     let typed = case.named(&typed.log, "typed", &top().join(PATCH));
     let tool = case.named(&tool.log, "tool", &case.root.join("tool/patch"));
@@ -375,6 +373,79 @@ fn another_tree_a_failed_step_another_patch_a_taken_name_and_a_name_with_a_blank
         fs::read_to_string(case.root.join("taken")).expect("the entry reads"),
         "kept"
     );
+}
+
+#[test]
+fn a_request_for_help_prints_the_usage_and_another_word_behind_a_dash_exits_2_and_neither_starts_a_step()
+ {
+    let case = Case::new();
+    let usage = "usage: clock-daemon-build DIR\n";
+    let named = format!("clock-daemon-build: {usage}");
+    for (word, code, stdout, stderr) in [
+        ("-h", 0, usage, ""),
+        ("--help", 0, usage, ""),
+        ("--version", 2, "", named.as_str()),
+        ("-", 2, "", named.as_str()),
+    ] {
+        let ran = case.tool(&top(), word, "help.log", &[]);
+        assert_eq!(
+            (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
+            (Some(code), stdout, stderr),
+            "{word}"
+        );
+        assert_eq!(ran.log, "", "{word}");
+        assert!(!case.root.join(word).exists(), "{word}");
+    }
+}
+
+/// Cargo takes settings from its caller's variables and from each configuration file above its
+/// directory, and either can change the executable. The variables that the tool sets itself pass.
+#[test]
+fn a_variable_that_shapes_the_build_is_refused_by_name_and_a_refused_digest_names_each_configuration_above()
+ {
+    let case = Case::new();
+    let set = [
+        ("RUSTFLAGS", "-C debuginfo=2"),
+        ("CARGO_PROFILE_RELEASE_LTO", "fat"),
+        ("CARGO_ENCODED_RUSTFLAGS", ""),
+    ];
+    let shaped = case.tool(&top(), "shaped", "shaped.log", &set);
+    assert_eq!(
+        (shaped.code, shaped.stdout.as_str(), shaped.stderr.as_str()),
+        (
+            Some(2),
+            "",
+            "clock-daemon-build: the environment sets CARGO_ENCODED_RUSTFLAGS, CARGO_PROFILE_RELEASE_LTO, which shapes a build\n"
+        )
+    );
+    assert_eq!(shaped.log, "");
+    assert!(!case.root.join("shaped").exists());
+
+    let files = ["outer/.cargo/config", ".cargo/config.toml"].map(|name| case.root.join(name));
+    for file in &files {
+        fs::create_dir_all(file.parent().expect("a directory")).expect("the directory is made");
+        fs::write(file, "[profile.release]\nlto = \"fat\"\n").expect("the file is written");
+    }
+    let own = [
+        ("CARGO_HOME", "/elsewhere"),
+        ("CARGO_INCREMENTAL", "1"),
+        ("CARGO_TARGET_DIR", "/elsewhere"),
+        ("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER", "ld"),
+        ("RUSTFLAGS", "-C debuginfo=2"),
+    ];
+    let built = case.tool(&top(), "outer/tool", "own.log", &own);
+    assert_eq!(built.code, Some(1), "{}", built.stderr);
+    assert_eq!(
+        programs(&built.log),
+        ["git", "git", "git", "git", "git", "cargo"]
+    );
+    let named = format!(
+        "table {AUDITED_SHA256}\n{NO_ENTRY}clock-daemon-build: these Cargo configuration files above the directory can \
+         change the executable: {}, {}",
+        files[0].display(),
+        files[1].display()
+    );
+    assert!(built.stderr.starts_with(&named), "{}", built.stderr);
 }
 
 #[test]

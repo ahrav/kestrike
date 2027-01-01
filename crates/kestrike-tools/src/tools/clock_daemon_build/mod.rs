@@ -10,6 +10,7 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 use crate::environ::{self, Environ};
+use crate::genmc::configuration::unshaped_variables;
 use crate::git::REPOSITORY_VARIABLES;
 use crate::process::{self, INTERRUPT};
 use crate::tools::json_field::document::{Stop, finish};
@@ -104,27 +105,61 @@ fn ran(
     }
 }
 
-pub fn verdict(built: &str, executable: &Path) -> Result<String, Stop> {
+/// The Cargo configuration files above `dir`, the nearest first. A build in `dir` reads them,
+/// whatever `CARGO_HOME` names.
+fn configurations(dir: &Path) -> Vec<PathBuf> {
+    let above = dir.ancestors().skip(1);
+    let files =
+        above.flat_map(|dir| ["config.toml", "config"].map(|name| dir.join(".cargo").join(name)));
+    files.filter(|file| file.exists()).collect()
+}
+
+/// The two lines of the built and the audited digest. `configurations` are the files that
+/// [`configurations`] names.
+///
+/// # Errors
+///
+/// Exit 1 where the two digests differ, with a line that names each of `configurations`.
+pub fn verdict(built: &str, executable: &Path, configurations: &[PathBuf]) -> Result<String, Stop> {
     let built_line = format!("built {built} {}\n", executable.display());
     let table = format!("table {AUDITED_SHA256}\n");
     if built == AUDITED_SHA256 {
         return Ok(built_line + &table);
     }
+    let files: Vec<String> = (configurations.iter())
+        .map(|file| file.display().to_string())
+        .collect();
+    let read = match files.is_empty() {
+        true => String::new(),
+        false => format!(
+            "{NAME}: these Cargo configuration files above the directory can change the executable: {}\n",
+            files.join(", ")
+        ),
+    };
     Err(Stop {
         code: 1,
         stdout: built_line,
         stderr: format!(
-            "{table}{NAME}: the executable's SHA-256 is no entry of the table: do not install it\n"
+            "{table}{NAME}: the executable's SHA-256 is no entry of the table: do not install it\n{read}"
         ),
         named: false,
     })
 }
 
 pub fn build(top: &Path, args: &[OsString], environ: &Environ) -> Result<String, Stop> {
+    let usage = || Stop::exit(2, &format!("{NAME}: {USAGE}"));
     let [dir] = args else {
-        return Err(Stop::exit(2, &format!("{NAME}: {USAGE}")));
+        return Err(usage());
     };
-    process::refuse_ignored_sigchld().map_err(|said| Stop::exit(2, &format!("{NAME}: {said}")))?;
+    if dir == "-h" || dir == "--help" {
+        return Ok(format!("{USAGE}\n"));
+    }
+    if dir.as_encoded_bytes().starts_with(b"-") {
+        return Err(usage());
+    }
+    let refused = |said: String| Stop::exit(2, &format!("{NAME}: {said}"));
+    process::refuse_ignored_sigchld().map_err(refused)?;
+    unshaped_variables(environ, &settings("").map(|(name, _)| name)).map_err(refused)?;
     let home = environ::get(environ, "HOME")
         .filter(|home| !home.is_empty())
         .ok_or_else(|| Stop::exit(2, &format!("{NAME}: HOME is not set")))?;
@@ -179,7 +214,27 @@ pub fn build(top: &Path, args: &[OsString], environ: &Environ) -> Result<String,
     git(&[OsStr::new("apply"), copy.as_os_str()], &source)?;
 
     let executable = built_under(text, home, &source, environ)?;
-    verdict(&hex(&whole(&executable, EXECUTABLE_BYTES)?), &executable)
+    let digest = hex(&whole(&executable, EXECUTABLE_BYTES)?);
+    verdict(&digest, &executable, &configurations(&here))
+}
+
+/// The variables that the build sets for Cargo over its caller's, for the directory `here`.
+fn settings(here: &str) -> [(&'static str, String); 5] {
+    [
+        ("CARGO_HOME", format!("{here}/cargo")),
+        ("CARGO_INCREMENTAL", "0".to_owned()),
+        ("CARGO_TARGET_DIR", format!("{here}/target")),
+        (
+            "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER",
+            "rust-lld".to_owned(),
+        ),
+        (
+            "RUSTFLAGS",
+            format!(
+                "--remap-path-prefix={here}/src=/clock-bound --remap-path-prefix={here}/cargo=/cargo -C target-feature=+crt-static -C relocation-model=static"
+            ),
+        ),
+    ]
 }
 
 fn built_under(
@@ -197,21 +252,7 @@ fn built_under(
     let path = environ::get(&cargo, "PATH").cloned().unwrap_or_default();
     let path = joined(&[home, OsStr::new("/.cargo/bin:"), &path]);
     environ::set(&mut cargo, "PATH", path);
-    for (name, value) in [
-        ("CARGO_HOME", format!("{here}/cargo")),
-        ("CARGO_INCREMENTAL", "0".to_owned()),
-        ("CARGO_TARGET_DIR", format!("{here}/target")),
-        (
-            "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER",
-            "rust-lld".to_owned(),
-        ),
-        (
-            "RUSTFLAGS",
-            format!(
-                "--remap-path-prefix={here}/src=/clock-bound --remap-path-prefix={here}/cargo=/cargo -C target-feature=+crt-static -C relocation-model=static"
-            ),
-        ),
-    ] {
+    for (name, value) in settings(here) {
         environ::set(&mut cargo, name, OsString::from(value));
     }
     let args = words(&[

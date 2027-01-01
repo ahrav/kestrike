@@ -54,7 +54,10 @@ pub struct Fault {
     pub kind: io::ErrorKind,
     /// The time from the start of the call to the fault: from the start of
     /// `Client::send`, or, for a page of a paged read, from the start of
-    /// that page's request.
+    /// that page's request. The calls of `Client::send_all` start with the
+    /// group, and a fault of the wire reads the time at which the whole
+    /// group had ended, also where that call was lost at once. A fault
+    /// ahead of the wire, as at the credentials, reads its own.
     pub elapsed: Duration,
 }
 

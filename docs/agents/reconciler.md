@@ -5372,9 +5372,12 @@ read every shard can print a `store:` line.
   complete reply, the line ends with the first such call, as
   `; the first call that ended before a complete reply: Fault { action: "GetItem", stage: <stage>, step: <step>, kind: <kind>, elapsed: <time> }`,
   whose `stage`, `step` and `kind` read as at a start
-  ([Name service and network path](#name-service-and-network-path)); a
-  reply that carries an error code is a complete reply and adds no such
-  words. Each call the service loses fails a store read of the same tick,
+  ([Name service and network path](#name-service-and-network-path)). Its
+  `elapsed` counts from the start of the group of reads that the call went
+  out with: a read lost at its connect or behind it reads the time at which
+  the whole group had ended, also where it was lost at once. A reply that
+  carries an error code is a complete reply and adds no such words. Each
+  call the service loses fails a store read of the same tick,
   so a lost call is named on that line and on no other.
   The tick's duration gives one bound: a tick shorter than one second rules
   out that a counted read ran to its deadline. A longer tick shows neither a

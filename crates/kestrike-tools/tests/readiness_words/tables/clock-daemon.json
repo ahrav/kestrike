@@ -201,6 +201,8 @@
    "region": [{"section": "## The build"}],
    "in": [
     "`bash scripts/tool.sh clock-daemon-build <dir>`",
+    "Choose a `<dir>` with no `.cargo/config.toml` and no `.cargo/config` in a directory above it that sets a profile",
+    "it refuses, by name, each variable of the environment that shapes a build and that the recipe below does not set.",
     "It exits 0 where the two are equal.",
     "writes the `table` line to standard error and exits 1",
     "that executable is not the audited one, and it is not installed",

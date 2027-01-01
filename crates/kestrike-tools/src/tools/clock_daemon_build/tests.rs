@@ -12,13 +12,13 @@ fn the_table_s_digest_passes_with_both_lines_and_another_digest_is_refused_with_
     assert_eq!(AUDITED_SHA256, table);
     let built = |built: &str| format!("built {built} {EXECUTABLE}\n");
     assert_eq!(
-        verdict(table, Path::new(EXECUTABLE)),
+        verdict(table, Path::new(EXECUTABLE), &[]),
         Ok(format!("{}table {table}\n", built(table)))
     );
 
     let other = "1bfd26ab3d8e509336e78ceca26ac4d777a1183c36f4a05573a983e81795af4c";
     assert_eq!(
-        verdict(other, Path::new(EXECUTABLE)),
+        verdict(other, Path::new(EXECUTABLE), &[]),
         Err(Stop {
             code: 1,
             stdout: built(other),
