@@ -4,10 +4,10 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::Path;
 
-use kestrike_tools::ownership::foreign_toolchain_paths_for;
+use kestrike_tools::ownership::{SHARED, foreign_toolchain_paths_for};
 use kestrike_tools::red_green::run::resolved_by;
 
 use super::support::{
@@ -79,6 +79,15 @@ fn rejects_with(fx: &Fixture, name: &str, call: &Call, line: &str) {
     assert_eq!(rejected(fx, name, call), line, "{name}");
 }
 
+/// `root_reported` reads the root directory's owner and mode by the tool's rule for a directory of a
+/// lineage: `/` is reported for the judging user ID `uid` where neither root nor that user owns it, or
+/// where its mode holds a bit of [`SHARED`]. The rule has no exemption for the sticky bit: a group or
+/// other write bit reports a sticky directory too.
+fn root_reported(uid: u32) -> bool {
+    let status = fs::metadata("/").expect("the root directory's status reads");
+    ![0, uid].contains(&status.uid()) || status.mode() & SHARED != 0
+}
+
 /// Each rejected input ends the run with exit 2 before any worktree or build: an unknown revision; a
 /// carried path the head holds as no regular file; a head that changes only carried paths, a swap of a
 /// directory and a file at a carried path included; an empty, blank or test-ID `--expect`; a watchdog
@@ -86,7 +95,10 @@ fn rejects_with(fx: &Fixture, name: &str, call: &Call, line: &str) {
 /// links loop; an invoking directory outside a checkout; each set Git variable that points the legs at
 /// another repository; a receipt directory that the announcement cannot name; an option with no value;
 /// a temporary directory or build directory below one another user can write; a build directory another
-/// user owns; and a default base with no merge base.
+/// user owns; and a default base with no merge base. The row of the build directory another user owns
+/// judges by another user ID with `/` as its temporary directory: it expects the refusal of the build
+/// directory where the root directory's status passes `/` for that user ID, and the refusal of `/` by
+/// name where it does not.
 #[test]
 fn rejected_input_starts_no_worktree_and_no_build() {
     let mut fx = Fixture::new();
@@ -357,9 +369,20 @@ fn rejected_input_starts_no_worktree_and_no_build() {
         &[&reason],
     );
     // Root's directories pass whatever user ID judges them, so this row needs a test user other than
-    // root.
+    // root. Its temporary directory is `/`, which every user ID trusts where root owns it and neither
+    // its group nor other users can write it: the run then reaches the build directory, which the
+    // other user ID does not own. Where the root directory's status reports `/` for that user ID, as
+    // where the test's user owns it, `/` stands in every lineage and only its owner trusts it, so no
+    // user ID reaches the refusal of the test's own build directory: the run ends at the temporary
+    // directory, and the row expects the refusal of `/` by name.
     if me() != 0 {
-        let reason = format!("can write {}, {}, ", owned.display(), root.display());
+        let reason = if root_reported(me() + 1) {
+            "red-green rejected: another user owns or can write /, and so can configure Cargo or \
+             rustup in the leg worktrees;"
+                .to_owned()
+        } else {
+            format!("can write {}, {}, ", owned.display(), root.display())
+        };
         case(
             "build-directory-owned",
             &|c| {
@@ -738,8 +761,10 @@ fn found(tmp: &Path, uid: u32) -> Vec<String> {
 }
 
 /// A `.cargo` above the temporary directory that another user owns is reported, and so is the
-/// temporary directory itself, which root alone would not have been; `/` stays trusted. A run whose
-/// checks judge by another user ID is rejected by that entry before the runner is copied anywhere.
+/// temporary directory itself, which root alone would not have been. `/` stays trusted where root or
+/// the judging user owns it and neither its group nor other users can write it, and is reported
+/// otherwise: the case reads which from the root directory's own status. A run whose checks judge by
+/// another user ID is rejected by that entry before the runner is copied anywhere.
 #[test]
 fn toolchain_configuration_another_user_owns_or_can_add_above_the_temporary_directory_is_rejected()
 {
@@ -754,7 +779,11 @@ fn toolchain_configuration_another_user_owns_or_can_add_above_the_temporary_dire
         reported.contains(&fx.tmp.to_string_lossy().into_owned()),
         me() != 0
     );
-    assert!(!reported.contains(&"/".to_owned()));
+    assert_eq!(
+        reported.contains(&"/".to_owned()),
+        root_reported(other),
+        "{reported:?}"
+    );
     let uid = other.to_string();
     let made = fx.state.join("made.txt");
     let done = fx.red_green(&Call {

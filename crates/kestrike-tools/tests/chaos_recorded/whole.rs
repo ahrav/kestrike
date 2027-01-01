@@ -21,7 +21,15 @@
 //! `chaos-run-scenario` through the launcher with a new group of a delegated cgroup as its root.
 //! `systemd-run --user --scope -p Delegate=yes` gives the delegated cgroup. On a host whose
 //! service manager gives no delegated cgroup this case fails with the reason the scope did not
-//! open. With only `sh` on `PATH`, a control case checks for exit code 101 and that reason.
+//! open. With only `sh` on `PATH`, a control case checks for exit code 101 and that reason. In a
+//! user namespace whose map holds one line that maps one user ID, everything root owns reads as
+//! another account's and the user's service manager is not reached: there a scope that does not
+//! open is no failure. The case reads `/proc/self/uid_map` ahead of the scope, prints one line
+//! that opens with `skipped:`, names that map and gives the reason, and replays no row. A
+//! directory of root's above the scratch root reads there as another account's too, and the
+//! scratch root is then refused ahead of the scope: the case takes that refusal as the reason. A
+//! scope that opens in such a namespace is replayed whole. The control case holds a second start
+//! in such a namespace to that line.
 //! `the_harness_gives_each_recorded_whole_run_in_a_process_of_its_own` runs
 //! `chaos_harness::run::run_under` in a process of its own, a second start of this test
 //! executable, with `Root::open_directory` on a scratch directory that holds an empty
@@ -79,7 +87,7 @@ use crate::restart::{
     Start as Token, bounded, own_proc, started_again, waitable, without_token_under,
     without_token_with,
 };
-use crate::scratch_support::{executable_on, scratch_root};
+use crate::scratch_support::{executable_on, judgment, scratch_root};
 
 const FILE: &str = "neutral_whole_recorded.json";
 
@@ -1094,16 +1102,49 @@ fn replayed(arm: &Arm<'_>) {
     assert_eq!((ran, sent), (rows, 10));
 }
 
+/// `one_user` is the one line of `/proc/self/uid_map`, its three fields a space apart, where the
+/// test process stands in a user namespace whose map holds one line that maps one user ID. It is
+/// `None` under every other map and where the file does not read.
+fn one_user() -> Option<String> {
+    let map = fs::read_to_string("/proc/self/uid_map").ok()?;
+    let fields: Vec<&str> = map.split_whitespace().collect();
+    (fields.len() == 3 && fields[2] == "1").then(|| fields.join(" "))
+}
+
 #[test]
 fn the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup() {
-    let scope = Scope::open()
-        .unwrap_or_else(|why| panic!("the host gives no delegated cgroup, so no row ran: {why}"));
-    replayed(&Arm::Tool(&scope));
+    let alone = one_user();
+    // `Scope::open` takes the scratch root, which panics where its lineage is refused. In a
+    // namespace of one user ID that refusal is a reason no scope opened, so the case reads it as a
+    // value first.
+    let opened = match &alone {
+        Some(_) => judgment(Path::new(env!("CARGO_TARGET_TMPDIR"))).and_then(|_| Scope::open()),
+        None => Scope::open(),
+    };
+    match (opened, alone) {
+        (Ok(scope), _) => replayed(&Arm::Tool(&scope)),
+        (Err(why), Some(map)) => eprintln!(
+            "skipped: the test process stands in a user namespace whose map holds one user ID \
+             alone ({map}), and no delegated cgroup opened there, so no row ran: {why}"
+        ),
+        (Err(why), None) => {
+            panic!("the host gives no delegated cgroup, so no row ran: {why}")
+        }
+    }
 }
 
 const DELEGATED: &str = "chaos_recorded::whole::\
                          the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup";
 
+/// A second start of the delegated case with only `sh` on its search path opens no scope. Outside
+/// a user namespace that maps one user ID alone it ends at exit code 101 with the reason. In such
+/// a namespace it prints the line of a case that is not run, with the map's line, and passes. The
+/// case holds a second start in the test process's own namespace to the arm that its map names.
+/// From outside such a namespace it also holds a second start that `unshare` puts into a namespace
+/// of the test's user alone to the printed line, on a host that starts one for that user. The
+/// reason behind that line is the host's: where a directory of root's stands above the scratch
+/// root, it reads in that namespace as another account's and the scratch root is refused ahead of
+/// the scope.
 #[test]
 fn the_delegated_case_fails_on_a_search_path_that_holds_no_systemd_run() {
     let search = std::env::var_os("PATH").expect("the test process has a search path");
@@ -1112,16 +1153,81 @@ fn the_delegated_case_fails_on_a_search_path_that_holds_no_systemd_run() {
     std::os::unix::fs::symlink(executable_on("sh", &search), folder.join("sh"))
         .expect("the link to the shell is made");
     let path = folder.to_str().expect("a scratch path is UTF-8");
+    let alone = one_user();
     let ran = without_token_with(DELEGATED, &[], &[("PATH", path)]);
+    // SAFETY: `getuid` and `getgid` take no argument and touch no memory.
+    let (user, group) = unsafe { (libc::getuid(), libc::getgid()) };
+    let mapped = [
+        "-U".to_owned(),
+        format!("--map-user={user}"),
+        format!("--map-group={group}"),
+    ];
+    let apart = alone.is_none().then(|| {
+        let probe = Command::new("unshare")
+            .args(&mapped)
+            .arg("true")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output();
+        match probe {
+            Ok(probe) if probe.status.success() => {
+                let unshare = executable_on("unshare", &search);
+                let mut options = vec![format!("PATH={path}")];
+                options.push(unshare.to_str().expect("a UTF-8 path").to_owned());
+                options.extend(mapped.iter().cloned());
+                let options: Vec<&str> = options.iter().map(String::as_str).collect();
+                Some(without_token_under(DELEGATED, &[], &options))
+            }
+            Ok(probe) => {
+                eprintln!(
+                    "skipped: this host starts no user namespace for the test's user: {}",
+                    String::from_utf8_lossy(&probe.stderr).trim()
+                );
+                None
+            }
+            Err(error) => {
+                eprintln!("skipped: unshare does not start: {error}");
+                None
+            }
+        }
+    });
     fs::remove_dir_all(&folder).expect("the scratch directory is removed");
+    let not_run = |said: &str, code: Option<i32>, map: &str, reason: &str| {
+        assert_eq!(code, Some(0), "{said}");
+        let line = format!(
+            "skipped: the test process stands in a user namespace whose map holds one user ID \
+             alone ({map}), and no delegated cgroup opened there, so no row ran: {reason}"
+        );
+        assert!(said.contains(&line), "{said}");
+        assert!(
+            said.contains("test result: ok. 1 passed; 0 failed"),
+            "{said}"
+        );
+    };
     let said = &ran.shown;
-    assert_eq!(ran.output.status.code(), Some(101), "{said}");
-    let reason = "the host gives no delegated cgroup, so no row ran: systemd-run does not start: ";
-    assert!(said.contains(reason), "{said}");
-    assert!(
-        said.contains("test result: FAILED. 0 passed; 1 failed"),
-        "{said}"
-    );
+    match &alone {
+        Some(map) => not_run(
+            said,
+            ran.output.status.code(),
+            map,
+            "systemd-run does not start: ",
+        ),
+        None => {
+            assert_eq!(ran.output.status.code(), Some(101), "{said}");
+            let reason =
+                "the host gives no delegated cgroup, so no row ran: systemd-run does not start: ";
+            assert!(said.contains(reason), "{said}");
+            assert!(
+                said.contains("test result: FAILED. 0 passed; 1 failed"),
+                "{said}"
+            );
+        }
+    }
+    if let Some(ran) = apart.flatten() {
+        let map = format!("{user} {user} 1");
+        not_run(&ran.shown, ran.output.status.code(), &map, "");
+    }
 }
 
 #[test]

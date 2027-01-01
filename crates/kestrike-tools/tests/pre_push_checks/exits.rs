@@ -431,7 +431,12 @@ fn left_in_tmp(fx: &Fixture) -> std::path::PathBuf {
     fx.temp.join("left-in-tmp")
 }
 
-fn host_tmp_takes_a_worktree() -> Result<(), String> {
+/// `host_tmp_takes_a_worktree` is `Ok` where this helper reads that the tool takes the host's `/tmp`
+/// as its scratch directory for the test's user: the test runs under the initial id map, no FUSE or
+/// ID-mapped mount stands on the way, and [`takes_a_worktree`] passes `/tmp`. An `Err` says why a
+/// case cannot count on that `/tmp`; the tool judges more than this helper reads and may still take
+/// it.
+pub(super) fn host_tmp_takes_a_worktree() -> Result<(), String> {
     let initial = fs::read_to_string("/proc/self/uid_map")
         .is_ok_and(|map| map.split_whitespace().eq(["0", "0", "4294967295"]));
     if cfg!(target_os = "linux") && !initial {
@@ -445,6 +450,17 @@ fn host_tmp_takes_a_worktree() -> Result<(), String> {
         }
     }
     takes_a_worktree(Path::new("/tmp"))
+}
+
+/// `host_tmp_is_another_account_s` holds where the owner of the host's `/tmp` reads as neither id 0
+/// nor the test's user. Under every id map the tool refuses such a scratch directory by its owner, so
+/// a case holds the tool to that refusal.
+pub(super) fn host_tmp_is_another_account_s() -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    // SAFETY: `getuid` takes no argument and touches no memory.
+    let me = unsafe { libc::getuid() };
+    fs::metadata("/tmp").is_ok_and(|found| ![0, me].contains(&found.uid()))
 }
 
 /// `takes_a_worktree` is `Ok` where the walk of the tool passes `tmp` for the test's user by the

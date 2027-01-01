@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 
@@ -239,9 +239,33 @@ fn the_judges_start_with_the_tools_own_environment() {
     );
 }
 
+/// `host_tmp_takes_a_scratch_tree` reads the owner and the mode of the host's resolved `/tmp` by the
+/// replay's rule for a scratch parent: the effective user or root owns it, and its group and other
+/// users cannot write it unless it is sticky. The `Err` is the reason the replay gives for a parent it
+/// refuses.
+fn host_tmp_takes_a_scratch_tree() -> Result<(), &'static str> {
+    let tmp = fs::canonicalize("/tmp").expect("/tmp resolves");
+    let status = fs::metadata(tmp).expect("the status of /tmp reads");
+    // SAFETY: `geteuid` takes no argument and cannot fail.
+    let user = unsafe { libc::geteuid() };
+    if ![user, 0].contains(&status.uid()) {
+        Err("it belongs to another account than the effective user and root")
+    } else if status.mode() & 0o022 != 0 && status.mode() & 0o1000 == 0 {
+        Err("group or others can write it and it has no sticky bit")
+    } else {
+        Ok(())
+    }
+}
+
+/// With `TMPDIR` unset or empty the replay makes its scratch tree under `/tmp`, so the case needs a
+/// host whose `/tmp` the replay takes. Where `host_tmp_takes_a_scratch_tree` reads that it refuses
+/// that `/tmp`, each round holds the replay to the refusal, with exit 1, its reason on standard error
+/// and no judge started, prints the reason behind `skipped:`, and asserts nothing of a scratch tree. A
+/// replay that takes a `/tmp` it has to refuse, or refuses one it has to take, fails the case.
 #[test]
 fn an_unset_or_empty_tmpdir_puts_the_scratch_tree_under_tmp() {
     let tree = Tree::new(COPY);
+    let taken = host_tmp_takes_a_scratch_tree();
     for set in [false, true] {
         let mut command = tree.command();
         command.env("UNDER", fs::canonicalize("/tmp").expect("/tmp resolves"));
@@ -251,6 +275,19 @@ fn an_unset_or_empty_tmpdir_puts_the_scratch_tree_under_tmp() {
             command.env_remove("TMPDIR");
         }
         let run = finished(started(&mut command));
+        if let Err(reason) = taken {
+            let refusal = format!(
+                "chaos-receipt-replay: the scratch tree cannot be made under /tmp: {reason}\n"
+            );
+            assert_eq!(
+                (run.code, run.stdout.as_str(), run.stderr.as_str()),
+                (Some(1), "", refusal.as_str()),
+                "{set}"
+            );
+            assert!(!tree.marked(".where").exists(), "{set}: no judge starts");
+            eprintln!("skipped: the host's /tmp is not used: {reason}");
+            continue;
+        }
         assert_eq!(
             (run.code, run.stderr.as_str()),
             (Some(0), ""),

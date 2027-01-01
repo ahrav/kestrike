@@ -404,7 +404,49 @@ Pull requests and pushes to `main` run, in dependency order:
    `chaos_recorded::whole::the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup`
    starts the built harness through a copy of the launcher with stand-ins for
    `rustup`, Cargo and rustc. It fails with `systemd-run`'s reason where no
-   delegated scope opens. A real launcher build needs `rustup` and the workflow's
+   delegated scope opens, with one exception: in a user namespace whose map
+   holds one line that maps one user ID, everything root owns reads as
+   another account's and the user's service manager is not reached. The
+   case reads `/proc/self/uid_map` ahead of the scope. Where the map is
+   such a one and no scope opens, the case prints one line and replays no
+   row: the line opens
+   `skipped: the test process stands in a user namespace whose map holds one user ID alone`
+   and gives the map's line in parentheses and the reason. A scope that
+   opens in such a namespace is replayed whole. So a run of this target
+   inside such a namespace shows nothing about the recorded whole runs
+   under a delegated cgroup: the lane in which the case has to run to its
+   end is the `workspace` job's suite, on a runner that stands outside
+   such a namespace and has a user service manager. The case
+   `chaos_recorded::whole::the_delegated_case_fails_on_a_search_path_that_holds_no_systemd_run`
+   holds both arms: the failure outside such a namespace, and the printed
+   line in one, which it makes with `unshare` where the host starts a user
+   namespace for its user.
+   Four further cases of the target read a fact of their host ahead of
+   their assertions. The case
+   `chaos_receipt_replay::runs::an_unset_or_empty_tmpdir_puts_the_scratch_tree_under_tmp`
+   needs a `/tmp` that `chaos-receipt-replay` takes as a scratch parent:
+   the effective user or root owns the resolved directory, and its group
+   and other users cannot write it unless it is sticky. On another `/tmp`
+   it holds the tool to its refusal and prints
+   `skipped: the host's /tmp is not used:` with the tool's reason. The case
+   `pre_push_checks::row_place::a_push_that_selects_the_row_with_tmpdir_unset_runs_it_under_the_checkout`
+   needs a `/tmp` that `pre-push-checks` takes as its scratch directory,
+   which the tool judges at its start. Where the helper of
+   `pre_push_checks::exits::an_empty_or_unset_tmpdir_puts_the_worktree_under_tmp`
+   cannot count on that `/tmp` and the tool refuses it, the case prints the
+   same words with the tool's own line. A tool that refuses a `/tmp` the
+   helper passes fails it, and so does a tool that takes a `/tmp` whose
+   owner reads as neither root nor the test's user. The cases
+   `red_green::rejected::rejected_input_starts_no_worktree_and_no_build` and
+   `red_green::rejected::toolchain_configuration_another_user_owns_or_can_add_above_the_temporary_directory_is_rejected`
+   read the owner and the mode of `/` and print no line: both run whole on
+   either kind of host. Where root owns `/` and neither its group nor other
+   users can write it, a run judged by another user ID passes `/`: the row
+   `build-directory-owned` of the first expects the refusal of its build
+   directory, and the second expects that `/` is not reported. Where
+   the test's user owns `/`, only that user trusts it, so the row expects
+   the refusal of `/` by name and the second case expects `/` reported.
+   A real launcher build needs `rustup` and the workflow's
    pinned toolchain. The Linux pre-push judges row runs the library cases
    (`--lib -- chaos_`); this delegated-scope case runs in `--test tools`.
    A host of `cargo test -p kestrike-tools --lib` needs Linux 5.11 for the

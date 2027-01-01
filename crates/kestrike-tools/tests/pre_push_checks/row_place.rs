@@ -6,7 +6,7 @@ use super::chaos_checks::{
     CONTRACT_CHECK, CONTROLS, HOST_STOP_CASES, HOST_STOP_RUN, JUDGES_RUN, PROJECT, VALIDATOR_ROOT,
     contract_command,
 };
-use super::exits::WHERE;
+use super::exits::{WHERE, host_tmp_is_another_account_s, host_tmp_takes_a_worktree};
 use super::push::{
     Fixture, HOLDS_LOCK, ROW_LOCK, SELECTED, STUB, VALIDATOR, VERUS_PACKAGE, directory, executable,
 };
@@ -269,10 +269,19 @@ fn above(directory: &Path, entry: &Path) -> bool {
     })
 }
 
+/// The tool judges its scratch directory at its start, ahead of the read of which rows a push selects,
+/// so with `TMPDIR` unset or empty the row's run under the checkout needs a host whose `/tmp` the tool
+/// takes. Where the owner of `/tmp` reads as another account's, the tool has to refuse it, and a tool
+/// that takes it fails the case. Where `host_tmp_takes_a_worktree` cannot count on that `/tmp` and the
+/// tool refuses it as its scratch directory, with exit 2 and its own line, the round prints that line
+/// behind `skipped:` and asserts nothing of the row. A tool that refuses a `/tmp` the helper passes,
+/// and a run that fails in any other way, fail the case.
 #[test]
 fn a_push_that_selects_the_row_with_tmpdir_unset_runs_it_under_the_checkout() {
     let mut fx = Fixture::new();
     let (held, head) = row(&fx);
+    let taken = host_tmp_takes_a_worktree();
+    let another_s = host_tmp_is_another_account_s();
     for value in [None, Some("")] {
         fx.clear();
         match value {
@@ -280,6 +289,24 @@ fn a_push_that_selects_the_row_with_tmpdir_unset_runs_it_under_the_checkout() {
             None => fx.unset("TMPDIR"),
         }
         let run = fx.push(&[(&head, &held)]);
+        let refused = run.code == Some(2)
+            && run
+                .stderr
+                .starts_with("pre-push: the scratch directory /tmp ");
+        assert!(
+            refused || !another_s,
+            "{value:?}: the tool has to refuse a /tmp of another account with exit 2 and its \
+             line on the scratch directory: {:?} {}",
+            run.code,
+            run.stderr
+        );
+        if taken.is_err() && refused {
+            eprintln!(
+                "skipped: the host's /tmp is not used: {}",
+                run.stderr.trim_end()
+            );
+            continue;
+        }
         assert_eq!(run.code, Some(0), "{value:?}: {}", run.stderr);
         assert_eq!(fx.ran(), [HOST_STOP_RUN], "{value:?}");
         let dirs = fx.cargo_dirs();
