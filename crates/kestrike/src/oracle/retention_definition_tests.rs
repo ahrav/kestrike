@@ -7,19 +7,27 @@
 //! of the retained sets, so on some histories that both fail it names another row,
 //! and the count of those is registered. A change of either judge that moves a count
 //! shows here. One that names a third row on a history of that count may move none.
+//!
+//! The account of [preservation](super::preservation) reads from the same orders which
+//! captures are members. It is held to the definition too, over the same histories where
+//! the check passes them: as the rows stand, and as a binding of each entry has them.
 
 use super::action::ActionKind;
-use super::checker::check;
-use super::golden::{J, K};
+use super::checker::{check, check_keeping, in_order};
+use super::golden::{A, B, J, K};
 use super::history::History;
 use super::ids::Tenure;
+use super::retention::sparing;
 use super::retention_alphabet::{each, each_edit};
 use super::retention_definition::{
     COLD_START, COVERED_END, COVERED_HIT, COVERED_RESTORE, EARLY_END, Fault, LIVE_ONLY, LOST,
-    NO_ORDER, REMOVED_HIT, REVIVED, REVOKED, STALE, UNCAPTURED, UNRECORDED_CUT, UNSAMPLED, judged,
+    Membership, NO_ORDER, REMOVED_HIT, REVIVED, REVOKED, STALE, UNCAPTURED, UNRECORDED_CUT,
+    UNSAMPLED, judged, memberships,
 };
 use super::retention_notation::{Step, line, rows, steps, stored};
+use super::retention_order::Member;
 use super::row::Row;
+use super::tenure::ActivationLog;
 use super::verdict::{Verdict, Violation};
 use std::collections::HashSet;
 use std::panic::catch_unwind;
@@ -677,3 +685,99 @@ const NAMED: &[Named] = &[
     ("A1 0<A J T<0 L0 T<0", LOST, 2),
     ("A1 0<A J T<0 L0 T<0 L0", PASS, 0),
 ];
+
+/// How many memberships the account and the definition part on, over the histories that
+/// the check passes: as the rows stand, and with the binding of each entry that settles
+/// the key's unanswered invalidations.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Accounts {
+    histories: usize,
+    parted: usize,
+    bound: usize,
+    bound_parted: usize,
+}
+
+impl Accounts {
+    fn take(&mut self, rows: &[Row]) {
+        let (Verdict::Pass(_), Some(joined)) = check_keeping(&stored(rows)) else {
+            return;
+        };
+        self.histories += 1;
+        let claims: Vec<Member> = joined.claims().copied().collect();
+        let due = [K, J].map(|key| memberships(rows, key, None).unwrap_or_default());
+        self.parted += usize::from(sorted(&claims) != sorted_due(due.concat()));
+        let all = in_order(rows.iter());
+        let log = ActivationLog::of(&all).expect("a history that passes");
+        let unanswered: Vec<&Row> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Invalidate && row.pending_effect())
+            .collect();
+        let captured = |label| {
+            let of = |row: &&&Row| row.kind == ActionKind::Captured && row.label == Some(label);
+            all.iter().find(of).copied()
+        };
+        for entry in [A, B].into_iter().filter_map(captured) {
+            if unanswered.is_empty() {
+                continue;
+            }
+            self.bound += 1;
+            let settled = |row: &Row| unanswered.iter().any(|of| of.op == row.op);
+            let said = sparing(&all, &log, entry, &settled);
+            let label = entry.label.expect("a captured entry names its label");
+            let ops = unanswered.iter().map(|row| row.op).collect();
+            let due = memberships(rows, K, Some((label, ops))).unwrap_or_default();
+            self.bound_parted += usize::from(sorted(&said) != sorted_due(due));
+        }
+    }
+}
+
+fn sorted(claims: &[Member]) -> Vec<Membership> {
+    let of = |of: &Member| Membership {
+        by: of.activation,
+        at: of.capture.map_or(0, |at| at.0),
+        always: of.always,
+        ever: of.ever,
+    };
+    sorted_due(claims.iter().map(of).collect())
+}
+
+fn sorted_due(mut due: Vec<Membership>) -> Vec<Membership> {
+    due.sort_unstable();
+    due
+}
+
+#[test]
+fn the_account_against_the_definition_over_every_history_of_four_operations() {
+    let mut accounts = Accounts::default();
+    each(4, &mut |steps| {
+        accounts.take(&rows(steps).expect("a script"));
+    });
+    let registered = Accounts {
+        histories: 43_572,
+        parted: 0,
+        bound: 8_920,
+        bound_parted: 0,
+    };
+    assert_eq!(accounts, registered);
+}
+
+#[test]
+fn the_account_against_the_definition_one_edit_away_from_each_named_history() {
+    let mut accounts = Accounts::default();
+    let mut met = HashSet::new();
+    for &(history, ..) in NAMED {
+        each_edit(&steps(history), &mut |edited| {
+            if let Some(rows) = rows(edited)
+                && met.insert(format!("{rows:?}"))
+            {
+                accounts.take(&rows);
+            }
+        });
+    }
+    let registered = Accounts {
+        histories: 1_840,
+        parted: 0,
+        bound: 491,
+        bound_parted: 0,
+    };
+    assert_eq!(accounts, registered);
+}

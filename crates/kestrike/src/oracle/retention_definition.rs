@@ -104,7 +104,8 @@
 //!   activation, behind the member's capture and ahead of each refusal row, while the
 //!   tenure made no use of the cut.
 //!
-//! [`judged`] sets a forbidden start beside the keys' orders.
+//! [`judged`] sets a forbidden start beside the keys' orders, and [`memberships`] says
+//! which captures an activation has to restore.
 //!
 //! Outside this judge: a delivery, so it knows no damage that a whole read retires; a
 //! fact row, a close, a slot's release and rows of several clients.
@@ -268,6 +269,12 @@ struct State {
     /// The ends and the expired lookups of a dropped cut's label in a later tenure that no
     /// row gave it. Each shows that the tenure held the label all the same.
     assumed: usize,
+    /// The covers of the spared entry's invalidations that landed.
+    settled: Vec<Cover>,
+    /// Whether a capture stands ahead of every landing of its label.
+    hollow: bool,
+    /// The held captures whose entry their activation's retained set holds.
+    members: Vec<usize>,
     faults: Vec<Fault>,
 }
 
@@ -320,6 +327,8 @@ struct Judge<'r> {
     rows: &'r [Row],
     started: Vec<Started>,
     given_up: Vec<GivenUp>,
+    /// An entry with the unanswered invalidations that a fact row says did not cover it.
+    spared: Option<(Label, Vec<OpId>)>,
     units: Vec<Unit<'r>>,
     held: Vec<Held>,
 }
@@ -357,6 +366,7 @@ impl<'r> Judge<'r> {
             rows,
             started,
             given_up: Vec::new(),
+            spared: None,
             units: Vec::new(),
             held: Vec::new(),
         };
@@ -794,6 +804,10 @@ impl<'r> Judge<'r> {
         for &(number, place) in &owed {
             let held = &self.held[number];
             let landing = place.map(|place| &state.landings[place]);
+            let taken = landing.is_some_and(|landing| state.is_covered(landing));
+            if state.restored.contains(&held.label) || !taken {
+                state.members.push(number);
+            }
             if state.restored.contains(&held.label)
                 || landing.is_some_and(|landing| state.is_covered(landing))
                 || self.is_excused(number, &owed)
@@ -836,6 +850,12 @@ impl<'r> Judge<'r> {
                     revoked.push(row.covers.unwrap_or(Cover::All));
                 }
                 if unanswered(row) {
+                    if self.spares(row) {
+                        if self.is_spared_covered(&covered) && !self.is_spared_covered(&state) {
+                            return vec![state];
+                        }
+                        covered.settled.extend(row.covers);
+                    }
                     return vec![state, covered];
                 }
                 return vec![covered];
@@ -863,6 +883,7 @@ impl<'r> Judge<'r> {
                     (state.landings.iter()).position(|landing| row.label == Some(landing.label));
                 let is_held =
                     |&held: &usize| row.responded.map(|at| at.0) == Some(self.held[held].at);
+                state.hollow |= stood.is_none();
                 let captured = (0..self.held.len()).filter(is_held);
                 state.captured.extend(captured.map(|held| (held, stood)));
                 let at = row.responded.map_or(0, |at| at.0);
@@ -903,6 +924,10 @@ impl<'r> Judge<'r> {
         if !answered && (!lands || refusal.is_some()) {
             return vec![state];
         }
+        let of_it = self.spared.as_ref().is_some_and(|of| of.0 == label);
+        if of_it && state.settled.iter().any(|&cover| names(cover, row.version)) {
+            return if answered { Vec::new() } else { vec![state] };
+        }
         let mut landed = state.clone();
         landed.landings.push(Landing {
             label,
@@ -922,6 +947,16 @@ impl<'r> Judge<'r> {
         } else {
             vec![state, landed]
         }
+    }
+
+    /// Whether the invalidation of `row` is one that the entry was spared from.
+    fn spares(&self, row: &Row) -> bool {
+        (self.spared.as_ref()).is_some_and(|(_, settled)| settled.contains(&row.op))
+    }
+
+    fn is_spared_covered(&self, state: &State) -> bool {
+        let landing = self.spared.as_ref().and_then(|of| state.landing(of.0));
+        landing.is_some_and(|landing| state.is_covered(landing))
     }
 
     /// Whether the state's tenure started from a cut and `landing` took hold
@@ -1063,6 +1098,9 @@ struct Tally {
     /// The fewest assumed holds of an order that keeps each rule of the key model. The
     /// orders that assume more count for nothing.
     fewest: Option<usize>,
+    /// Of the orders that break no rule but by a loss: whether each has a hollow capture,
+    /// and the members in every one of them and in some.
+    members: Option<(bool, Vec<usize>, Vec<usize>)>,
     /// The landings of the orders that break no rule.
     borne: Vec<(Label, Option<usize>)>,
     /// The lost entries of the orders that lose entries and break no other rule.
@@ -1070,6 +1108,21 @@ struct Tally {
 }
 
 impl Tally {
+    /// Counts the members of `order`, which breaks no rule but by a loss. A capture shows
+    /// that its label landed, so an order in which one stands ahead of every landing counts
+    /// only where each order has such a capture.
+    fn keep(&mut self, order: &State) {
+        if self.members.as_ref().is_none_or(|of| of.0 && !order.hollow) {
+            let members = order.members.clone();
+            self.members = Some((order.hollow, members.clone(), members));
+        }
+        let counts = |of: &&mut (bool, _, _)| of.0 == order.hollow;
+        if let Some((_, always, ever)) = self.members.as_mut().filter(counts) {
+            always.retain(|member| order.members.contains(member));
+            ever.extend(&order.members);
+        }
+    }
+
     fn count(&mut self, order: State) {
         let at = |fault: &Fault| fault.at;
         let first = order.faults.iter().copied().min_by_key(at);
@@ -1088,6 +1141,9 @@ impl Tally {
             };
         }
         self.legal = self.legal.into_iter().chain(first).max_by_key(at);
+        if order.faults.iter().all(|fault| fault.lost.is_some()) {
+            self.keep(&order);
+        }
         if order.faults.is_empty() {
             self.passes = true;
             let landings = order.landings.iter();
@@ -1118,6 +1174,43 @@ impl Tally {
             .filter(stands)
             .min_by_key(|doubt| doubt.at)
     }
+}
+
+/// Whether the capture that answered at `at` is a member of the retained set of activation
+/// `by`: in each order that breaks no rule but by a loss, and in some.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Membership {
+    pub(super) by: usize,
+    pub(super) at: u32,
+    pub(super) always: bool,
+    pub(super) ever: bool,
+}
+
+/// The membership of each capture of `key`, over the orders in which none of the
+/// invalidations of `spared` covers the entry of its label. Each of those may still have
+/// landed for another version. `None` where no order is left, and with `spared` also where
+/// each one left has a capture ahead of every landing of its label: a binding speaks of an
+/// entry that landed.
+pub(super) fn memberships(
+    rows: &[Row],
+    key: KeyId,
+    spared: Option<(Label, Vec<OpId>)>,
+) -> Option<Vec<Membership>> {
+    let mut judge = Judge::of(rows, key);
+    let binds = spared.is_some();
+    judge.spared = spared;
+    let mut tally = Tally::default();
+    let mut placed = vec![None; judge.units.len()];
+    judge.place(&mut placed, &State::default(), &mut tally);
+    let (_, always, ever) = tally.members.filter(|(hollow, ..)| !(binds && *hollow))?;
+    let held = judge.held.iter().enumerate();
+    let members = held.map(|(number, held)| Membership {
+        by: held.by,
+        at: held.at,
+        always: always.contains(&number),
+        ever: ever.contains(&number),
+    });
+    Some(members.collect())
 }
 
 /// The first of the failures that stand in the history: that of an activation that it
