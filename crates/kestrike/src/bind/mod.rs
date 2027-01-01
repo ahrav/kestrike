@@ -685,6 +685,7 @@ pub use record_reads::{Asked, Sysfs, bounded, record_reads};
 #[cfg(test)]
 pub(crate) use replay_control::ahead_of;
 pub use starts::{LEAST_RAN, Lost, PERIOD, Series, Span, WINDOWS, pause, series};
+pub use tool::children_stay_waitable;
 pub(crate) use tool::{Word, idle, raw};
 pub use wc::{
     KernelFault, MANIFEST_BYTES, ManifestStep, ModuleLine, VFIO_MODULES, WcError, WcManifest,

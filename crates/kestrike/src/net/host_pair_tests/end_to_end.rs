@@ -106,7 +106,7 @@
 //!   closing line, the count of its closing lines where they are not one line that ends its
 //!   output, or what its closing line states.
 //! - NO SIGNAL TO THE PROGRAM: the program holds a device, parks for good behind a contained
-//!   start or stop, and is ended by a signal with no stop of its port. Where it outlives its
+//!   start or stop, and a signal that ends it runs no stop of its port. Where it outlives its
 //!   share, its transcript is not whole or the relay refuses a line of it, the case sends it
 //!   no signal and makes one look at its status, which does not wait. A program that the look
 //!   finds ended fails the case with its process number, the cause and that status: the look
