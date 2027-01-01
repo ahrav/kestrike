@@ -12,9 +12,11 @@ A `path` value is that of a `path` attribute: `#[path = "..."]` itself, or an
 attribute that a `cfg_attr` applies behind its predicate, in a nested
 `cfg_attr` too. The walk takes them from `installed_paths` of
 `crates/kestrike-tools/src/orderings/sources.rs`, which reads the attribute's
-tokens. A configuration key named `path` in a predicate, and a `path` among
-the data of another attribute, redirect no module, so they give neither a
-fault nor a file, where the walk took each such text for a value.
+tokens; an attribute that can supply no `path` is not read, so its text is
+held to no lexical rule of that reader. A configuration key named `path`
+in a predicate, and a `path` among the data of another attribute, redirect
+no module, so they give neither a fault nor a file, where the walk took
+each such text for a value.
 
 A `path` attribute whose value is no plain string literal, as one with a
 suffix, ends the walk at its item with a fault of the same class that names

@@ -353,6 +353,42 @@ mod marked;
     );
 }
 
+/// An edition of the compiler takes two adjacent `#` in a macro's tokens, where the catalog's reader
+/// refuses the text. An attribute that can supply no module's file is not held to that reader, so its
+/// module keeps its default file. One that can is, and its refusal names the file and the item.
+#[test]
+fn an_attribute_that_supplies_no_path_is_not_held_to_the_catalog_s_tokens() {
+    let root = r#"
+#[doc = stringify!(##)]
+mod documented;
+#[doc = stringify!(## path)]
+mod worded;
+#[cfg_attr(unix, doc = stringify!(##))]
+mod gated;
+#[cfg_attr(unix, doc = stringify!(##), path = "other.rs")]
+mod applied;
+"#;
+    let files = [
+        "documented.rs",
+        "worded.rs",
+        "gated.rs",
+        "applied.rs",
+        "other.rs",
+    ];
+    let refused = "an attribute of `mod applied`: a `#` stands directly before `#` or `\"`";
+    ends(
+        "walk-other-attribute",
+        root,
+        &files,
+        &[
+            (&["documented"], Ok(&["documented.rs"])),
+            (&["worded"], Ok(&["worded.rs"])),
+            (&["gated"], Ok(&["gated.rs"])),
+            (&["applied"], Err(refused)),
+        ],
+    );
+}
+
 /// The values that the compiler reads as they are written stay read: a cooked one with no
 /// backslash, and a raw one, in which a backslash is a character of the name. A refusal of every
 /// value with a backslash, or of every cooked value, fails here.

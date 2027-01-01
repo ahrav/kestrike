@@ -70,6 +70,11 @@ static CFG_WHOLE: LazyLock<Regex> =
 
 static TEST_LINE: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?m)^[ \t]*#\[test\][ \t]*$"));
 
+/// An attribute, in masked code, that can supply a module's file: its first word is `path`, or is
+/// `cfg_attr` with the word `path` behind it.
+static PATH_HOLDS: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"(?s)\A#\[\W*(?:r#)?(?:path\b|cfg_attr\b.*\bpath\b)"));
+
 /// One file as the walk reads it: its source and the items of its masked code.
 pub struct Read {
     source: Source,
@@ -530,7 +535,8 @@ fn item_conditions(read: &Read, item: &Item) -> Vec<String> {
 /// only in the builds that meet its condition. A value is the text between the quotes of a
 /// string. The attributes are those of [`installed_paths`], so a `path` that the predicate of a
 /// `cfg_attr` compares, or that another attribute takes as data, gives no value and no fault. An
-/// attribute whose `#` stands apart
+/// attribute that `PATH_HOLDS` does not match is not read, so it gives no fault whatever its tokens
+/// are. An attribute whose `#` stands apart
 /// from its `[` is not read: its item keeps the default place.
 ///
 /// # Errors
@@ -540,12 +546,13 @@ fn item_conditions(read: &Read, item: &Item) -> Vec<String> {
 /// this walk decodes none, so the value names another file than the one the compiler builds. The
 /// fault names the item's file, the item and the value as written. A `path` attribute with a value
 /// of another form, as a string literal with a suffix, is an `Unreadable` fault that names the file
-/// and the item, and so is an attribute whose text gives no tokens.
+/// and the item, and so is an attribute that `PATH_HOLDS` matches and whose text gives no tokens.
 fn path_values(read: &Read, item: &Item) -> Result<(Vec<String>, bool), Fault> {
     let lines = item.attributes();
     let named = &read.masked()[item.name()];
     let (mut values, mut plain) = (Vec::new(), false);
-    for attribute in ATTRIBUTES.find_iter(&read.masked()[lines.clone()]) {
+    let attributes = ATTRIBUTES.find_iter(&read.masked()[lines.clone()]);
+    for attribute in attributes.filter(|found| PATH_HOLDS.is_match(found.as_str())) {
         let text = lines.start + attribute.start()..lines.start + attribute.end();
         let installed = installed_paths(&read.code()[text]).map_err(|refusal| {
             let reason = refusal.reason().to_string();
