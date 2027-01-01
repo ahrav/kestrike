@@ -5895,10 +5895,12 @@ pub(super) fn takes_over(
 }
 
 /// One production wait of the host of `identity` over `store` and `registry` on the seconds of a case. It publishes
-/// to the cell of `link`, takes the nominations its inbox holds, and reads its clock from `now`, which `second`
+/// to the cell of `link`, takes its nominations from the inbox there, and reads its clock from `now`, which `second`
 /// moves. `second` runs once in each view period, ahead of the period's role read, and answers whether the wait
 /// stops there. The fencer's connect, behind a takeover's acknowledged compare-and-swap, returns the attach error
-/// `refused` where one is given. Beside what the wait left come the nominations that the inbox handed it, in order.
+/// `refused` where one is given. Beside what the wait left come the nominations that its own calls of
+/// [`Signals::nominations`] returned, in order: one that the wait never asks for stays in the inbox and is not
+/// among them.
 pub(super) fn waits_on(
     (store, registry): (&Shared, &Control),
     identity: super::recover_tests::Identity,
@@ -5906,20 +5908,24 @@ pub(super) fn waits_on(
     (link, now): (&super::Link, &Cell<u64>),
     second: &mut dyn FnMut() -> bool,
 ) -> (Took, Vec<Revalidated>) {
+    let handed = RefCell::new(Vec::new());
+    let nominations = |_| {
+        let witness = link.inbox.nomination();
+        handed.borrow_mut().extend(witness);
+        witness
+    };
     let run = Standby {
         refused,
         link: Some(link),
+        sends: Some(&nominations),
         ..standby(identity.host, (identity.local)(), registry, now)
     };
-    let mut handed = Vec::new();
     let mut script = |_, stop: &AtomicBool| {
         stop.store(second(), Ordering::Release);
-        let witness = link.inbox.nomination();
-        handed.extend(witness);
-        witness
+        None
     };
     let took = stood(store, &run, &mut script, &no_persist).took();
-    (took, handed)
+    (took, handed.take())
 }
 
 #[path = "standby_listing_tests.rs"]

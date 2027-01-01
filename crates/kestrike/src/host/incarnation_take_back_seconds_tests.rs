@@ -163,7 +163,7 @@ struct Seconds {
     reports: Vec<(u64, Vec<u8>)>,
     /// Each nomination an agent sent its process, with its second.
     nominated: Vec<(u64, Host)>,
-    /// The nominations that the inbox of the last wait's process handed that wait.
+    /// The nominations that the last wait took from the inbox of its process, each as its own call returned it.
     handed: Vec<Revalidated>,
     /// The second on which the last fence was laid.
     fenced: Option<u64>,
