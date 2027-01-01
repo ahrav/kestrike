@@ -1756,8 +1756,10 @@ fails its full gate. The driver does it and waits for nobody.
 
    If a check still refuses the revert, or the failed command fails on the
    reverted tip, publish nothing. Keep the hold and repair the fault in a
-   reviewed change. Where a check refused the revert because a file moves
-   only forward, add that file to the list under
+   reviewed change. Here and in step 5, the full pass of that repair is the
+   recorded resolution for the failed batch and for each tip on top of it
+   that failed on the same fault. Where a check refused the revert because a
+   file moves only forward, add that file to the list under
    [Publishing first](#publishing-first).
 7. Resume ordinary pushes once the revert is on `main`. Stop the full gates
    still running on tips between the faulty merge and the revert, since each
