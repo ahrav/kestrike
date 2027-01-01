@@ -1,13 +1,19 @@
+use std::num::NonZeroU16;
+
 use super::PeerId;
 use super::held::HeldPairs;
 use super::owner::INVALIDATIONS;
 use super::serve::Asker;
 use crate::storage::CacheVersion;
-use crate::storage::page_coverage::{Entry, Interval};
+use crate::storage::page_coverage::{Entry, Interval, Placed, keys_on};
 use crate::storage::seeded::SplitMix64;
 
 const PEERS: u16 = 70;
 const PAGES: u64 = 6;
+/// The page count of the shard whose pages 0, 300, and so on to 1,500 the case holds its entries on.
+const COUNT: NonZeroU16 = NonZeroU16::new(1501).unwrap();
+/// The keys the case draws for one page.
+const KEYS: u64 = 24;
 
 #[derive(Clone, Copy)]
 struct Held {
@@ -57,10 +63,15 @@ impl Model {
     }
 }
 
-fn entry(page: u16, n: u64) -> Entry {
-    let mut key = [0; 32];
-    key[0] = page as u8;
-    key[1] = n as u8;
+/// [`KEYS`] keys on each of the case's pages, in page order: a held entry carries the page of its key, so the
+/// case draws keys of the pages it names.
+fn keys() -> Vec<Vec<[u8; 32]>> {
+    let on = |page: u64| keys_on(page as u16 * 300, COUNT).take(KEYS as usize);
+    (0..PAGES).map(|page| on(page).collect()).collect()
+}
+
+fn entry(keys: &[Vec<[u8; 32]>], page: u16, n: u64) -> Entry {
+    let key = keys[usize::from(page / 300)][n as usize];
     let high = CacheVersion(3 + n % 3);
     (key, Interval::new(CacheVersion(3), high).unwrap())
 }
@@ -77,6 +88,7 @@ fn distinct(entries: impl Iterator<Item = Entry>) -> Vec<Entry> {
 
 #[test]
 fn the_index_by_page_ends_the_pairs_that_a_walk_of_every_pair_ends() {
+    let keys = keys();
     for seed in 0..64 {
         let mut rng = SplitMix64::new(seed);
         let mut below = |n: u64| rng.next_u64() % n;
@@ -87,7 +99,7 @@ fn the_index_by_page_ends_the_pairs_that_a_walk_of_every_pair_ends() {
                 0..=8 if model.len() < INVALIDATIONS => {
                     let mut held = Held {
                         page,
-                        entry: entry(page, below(24)),
+                        entry: entry(&keys, page, below(KEYS)),
                         asker: Asker {
                             peer: PeerId(below(u64::from(PEERS)) as u16),
                             epoch: 1,
@@ -96,11 +108,13 @@ fn the_index_by_page_ends_the_pairs_that_a_walk_of_every_pair_ends() {
                         },
                         removed: below(3) != 0,
                     };
-                    let twin = pairs.find(page, |pair| pair.entry == held.entry);
+                    let twin = pairs.find(page, |pair| pair.placed.entry() == held.entry);
                     let equal = |other: &Held| other.page == page && other.entry == held.entry;
                     let first = model.on_pages.iter().find(|other| equal(other));
                     assert_eq!(twin.is_some(), first.is_some());
-                    pairs.hold(page, held.entry, Some(held.asker), twin, held.removed);
+                    let placed = Placed::new(held.entry, COUNT);
+                    assert_eq!(placed.page(), page, "the key was drawn for the page");
+                    pairs.hold(&placed, Some(held.asker), twin, held.removed);
                     held.removed = first.map_or(held.removed, |first| first.removed);
                     model.on_pages.push(held);
                 }
@@ -113,7 +127,7 @@ fn the_index_by_page_ends_the_pairs_that_a_walk_of_every_pair_ends() {
                         let on = model.removed().filter(|held| held.page == next);
                         let carried = distinct(on.map(|held| held.entry));
                         let (entries, count) = pairs.carry(next);
-                        assert_eq!(entries, carried, "each entry once");
+                        assert_eq!(entries.entries(), carried, "each entry once");
                         pairs.fly(next, count);
                         model.flights.push((next, carried));
                     }
@@ -147,7 +161,7 @@ fn the_index_by_page_ends_the_pairs_that_a_walk_of_every_pair_ends() {
                             break;
                         };
                         let asker = pair.asker.expect("each pair has an asker");
-                        let entry = pair.entry;
+                        let entry = pair.placed.entry();
                         let at = (model.ended.iter())
                             .position(|held| held.asker.request == asker.request)
                             .expect("a committed write covers the pair");

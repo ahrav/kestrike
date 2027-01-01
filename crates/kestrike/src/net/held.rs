@@ -4,7 +4,7 @@ use std::ops::Range;
 use super::PeerId;
 use super::owner::INVALIDATIONS;
 use super::serve::Asker;
-use crate::storage::page_coverage::Entry;
+use crate::storage::page_coverage::{Carried, Entry, Placed};
 
 const NONE: u16 = u16::MAX;
 
@@ -13,7 +13,8 @@ const REPEATED_KEYS: usize = 64;
 const _: () = assert!(INVALIDATIONS <= NONE as usize);
 
 pub(super) struct Pair {
-    pub(super) entry: Entry,
+    /// The held entry with its key's page, from its hold on.
+    pub(super) placed: Placed,
     pub(super) asker: Option<Asker>,
     pub(super) repeats: bool,
     next: u16,
@@ -69,7 +70,7 @@ pub(super) struct HeldPairs {
     unremoved: usize,
     /// `(page, count)` of each page write in flight, which carries the first `count` pairs of its page.
     flights: Vec<(u16, u16)>,
-    carried: Vec<Entry>,
+    carried: Carried,
     keys: Vec<(u64, u16)>,
     ended: VecDeque<u16>,
     kept: Box<[Chain]>,
@@ -86,7 +87,7 @@ impl HeldPairs {
             on_pages: Vec::with_capacity(INVALIDATIONS),
             unremoved: 0,
             flights: Vec::with_capacity(INVALIDATIONS),
-            carried: Vec::with_capacity(INVALIDATIONS),
+            carried: Carried::with_capacity(INVALIDATIONS),
             keys: Vec::with_capacity(INVALIDATIONS),
             ended: VecDeque::with_capacity(INVALIDATIONS),
             kept: vec![Chain::EMPTY; peers].into_boxed_slice(),
@@ -148,15 +149,16 @@ impl HeldPairs {
         &mut self.pairs[usize::from(self.on_pages[at].1)]
     }
 
+    /// Holds `placed` on the page it names, behind the pairs held there.
     pub(super) fn hold(
         &mut self,
-        page: u16,
-        entry: Entry,
+        placed: &Placed,
         asker: Option<Asker>,
         twin: Option<usize>,
         removed: bool,
     ) {
-        let place = self.place(entry, asker, twin.is_some());
+        let page = placed.page();
+        let place = self.place(*placed, asker, twin.is_some());
         let removed = twin.map_or(removed, |twin| twin < self.writable().len());
         let run = match removed {
             true => self.run(page),
@@ -180,7 +182,7 @@ impl HeldPairs {
         let pair = |&(_, place): &(u16, u16)| &self.pairs[usize::from(place)];
         let (first, behind) = self.on_pages[self.writable().len() + at..].split_first()?;
         let repeats = behind.iter().take_while(|on| pair(on).repeats).count();
-        Some((pair(first).entry, 1 + repeats))
+        Some((pair(first).placed.entry(), 1 + repeats))
     }
 
     /// `end_unremoved` moves the group of `count` unremoved pairs at `at` to the writable prefix when `removed` is
@@ -198,9 +200,9 @@ impl HeldPairs {
         self.unremoved -= count;
     }
 
-    fn place(&mut self, entry: Entry, asker: Option<Asker>, repeats: bool) -> u16 {
+    fn place(&mut self, placed: Placed, asker: Option<Asker>, repeats: bool) -> u16 {
         let pair = Pair {
-            entry,
+            placed,
             asker,
             repeats,
             next: NONE,
@@ -240,7 +242,9 @@ impl HeldPairs {
             return run;
         }
         let pair = |at: usize| &self.pairs[usize::from(self.on_pages[at].1)];
-        let key = |at: usize| u64::from_le_bytes(*pair(at).entry.0.first_chunk().expect("8 bytes"));
+        let key = |at: usize| {
+            u64::from_le_bytes(*pair(at).placed.entry().0.first_chunk().expect("8 bytes"))
+        };
         self.keys.clear();
         (self.keys).extend(
             (run.clone())
@@ -263,12 +267,16 @@ impl HeldPairs {
         run.start..usize::from(end)
     }
 
-    pub(super) fn carry(&mut self, page: u16) -> (&[Entry], usize) {
+    /// The entries the write of `page` carries, and the count of the page's held pairs that write covers. Each
+    /// entry goes in with the page it was placed on at its hold, so the write asks no page.
+    pub(super) fn carry(&mut self, page: u16) -> (&Carried, usize) {
         let run = self.write_of(page);
         let count = run.len();
         let pairs = (self.on_pages[run].iter()).map(|&(_, place)| &self.pairs[usize::from(place)]);
         self.carried.clear();
-        (self.carried).extend(pairs.filter(|pair| !pair.repeats).map(|pair| pair.entry));
+        for pair in pairs.filter(|pair| !pair.repeats) {
+            self.carried.push(&pair.placed);
+        }
         (&self.carried, count)
     }
 
@@ -321,8 +329,8 @@ impl HeldPairs {
         self.kept_len += 1;
     }
 
-    pub(super) fn keep_repeat(&mut self, asker: Asker, entry: Entry) {
-        let place = self.place(entry, Some(asker), true);
+    pub(super) fn keep_repeat(&mut self, asker: Asker, placed: &Placed) {
+        let place = self.place(*placed, Some(asker), true);
         self.keep(place, asker.peer);
     }
 
@@ -341,7 +349,7 @@ impl HeldPairs {
                     super::owner_drain_tests::ROWS_ENDED.with(|rows| rows.set(rows.get() + 1));
                     let pair = &self.pairs[usize::from(chain.first)];
                     let asker = pair.asker.expect("a kept pair has its asker");
-                    if !takes(asker, pair.entry) {
+                    if !takes(asker, pair.placed.entry()) {
                         break;
                     }
                     let place = chain.pop(&self.pairs).expect("read above");
@@ -393,7 +401,8 @@ impl HeldPairs {
             let mut place = chain.first;
             while place != NONE {
                 let pair = &self.pairs[usize::from(place)];
-                kept.push((pair.asker.expect("a kept pair has its asker"), pair.entry));
+                let asker = pair.asker.expect("a kept pair has its asker");
+                kept.push((asker, pair.placed.entry()));
                 place = pair.next;
             }
         }
