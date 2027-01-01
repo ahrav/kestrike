@@ -12307,6 +12307,14 @@
         {
           "test": "failover::report::alarm_tests::census::a_tenure_row_judged_as_one_that_fires_at_each_start_is_refused",
           "violation": "fires 1 times over a hold that returns; its shape gives 2"
+        },
+        {
+          "test": "failover::report::alarm_tests::census::a_window_of_no_whole_number_of_steps_is_refused",
+          "violation": "a window of no whole number of steps"
+        },
+        {
+          "test": "failover::report::alarm_tests::census::an_operator_with_no_series_is_refused",
+          "violation": "the census composes no series for unknown"
         }
       ],
       "reference": "the counts of each shape as the case states them, written apart from the evaluator's judgment and over each row's fields as the case itself reads them from the catalog, over failover/report/alarms.json and the fixtures of failover/report/alarm_tests/controls.rs; a pass shows the answer of the reference evaluator, which is compiled for tests only, over composed series of one writer whose steps stand one apart on the receive clock, the steps of a silence with no record, and shows nothing of an external evaluator; the count laid on an accepted view passes no check of the writer or the reader; no series holds a late or repeated record, a second boot of the writer, an omitted entry or zone part, a record that a guard sets aside, a count at the level a row reads as saturated, a clear stretch behind a firing that is shorter than the again count of an unedited row, rises that reach a row's number only together, or an ended exit of another operation in one tenure; that a row under a window of one report fires at each return of its condition behind a clear stretch as long as its again count, or a row once a tenure, is what the catalog defines, and a pass shows neither the instant of each firing, nor the answer of a positive row of again 0 whose count rises while its condition holds, nor that the number of its firings suits an operator"
