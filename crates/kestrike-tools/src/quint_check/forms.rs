@@ -28,6 +28,22 @@ fn witnesses_keep_order_and_duplicates_and_require_a_word_suffix() {
     );
 }
 
+/// `source` with each character of its comments but the line feeds as a blank.
+pub(crate) fn quint_code(source: &str) -> String {
+    static LEXEME: LazyLock<Regex> =
+        LazyLock::new(|| classes::compiled(r#"(?s)"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?(?:\*/|\z)"#));
+    LEXEME
+        .replace_all(source, |token: &regex::Captures<'_>| {
+            let token = &token[0];
+            if token.starts_with('"') {
+                return token.to_owned();
+            }
+            let blank = |c: char| if c == '\n' { c } else { ' ' };
+            token.chars().map(blank).collect()
+        })
+        .into_owned()
+}
+
 pub fn opening_end(model: &[u8]) -> usize {
     const CLOSE: &[u8] = b"\n}\n";
     let close = model.windows(CLOSE.len()).position(|at| at == CLOSE);

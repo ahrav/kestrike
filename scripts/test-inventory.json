@@ -4656,6 +4656,7 @@
             "host::duties::capture_tests::wait_tests::an_unchanged_tenure_held_by_a_requested_restart_past_the_rows_number_fires_no_checkpoint_stale",
             "host::duties::capture_tests::wait_tests::an_unchanged_tenure_whose_due_roll_cannot_start_past_the_rows_number_fires_checkpoint_stale_once",
             "host::duties::capture_tests::wait_tests::a_changed_tenure_whose_views_fail_past_the_rows_number_fires_checkpoint_stale_once",
+            "host::duties::capture_tests::wait_tests::a_tenure_that_owes_a_publication_while_its_views_fail_fires_checkpoint_stale_and_publication_stuck_once_each",
             "host::duties::capture_tests::wait_tests::a_pass_that_began_paced_goes_on_pressed_once_the_log_s_blocks_left_are_within_what_a_pass_lets_in",
             "host::duties::capture_tests::one_present_pair_keeps_the_clock_s_refusal_wherever_the_replay_leaves_it",
             "host::duties::capture_tests::the_duty_submits_each_of_its_four_opens_unrefused_under_the_attached_pair",
@@ -4813,6 +4814,20 @@
             "host::duties::status_tests::a_restart_s_status_names_its_own_tenure_and_counts_from_zero",
             "host::duties::status_tests::a_status_of_a_filling_tenure_counts_each_payload_write_that_ended",
             "host::duties::status_tests::a_write_the_device_ends_with_an_error_counts_once_in_write_errors_and_fires_write_failed_once",
+            "host::duties::status_tests::a_read_and_a_write_the_device_never_answers_count_in_the_first_status_thirty_seconds_on",
+            "host::duties::status_tests::a_device_that_answers_every_command_counts_none_unanswered_across_thirty_seconds",
+            "host::duties::status_tests::duties_with_no_link_read_no_count_of_unanswered_commands",
+            "host::duties::status_tests::a_command_submitted_thirty_seconds_behind_its_turn_s_sample_is_dated_by_a_later_turn_s",
+            "host::duties::status_tests::a_command_seen_ahead_of_a_turn_with_no_pick_is_dated_behind_the_pick_that_shows_it_sent",
+            "host::duties::status_tests::a_turn_that_ends_behind_a_recovery_of_the_transport_counts_no_command_whose_answer_waits",
+            "failover::report::alarm_tests::the_row_of_unanswered_commands_fires_on_the_first_rise_of_a_run_whatever_the_tenure_and_on_each_saturated_report",
+            "host::duties::unanswered_tests::a_command_counts_once_on_the_turn_thirty_seconds_behind_the_turn_that_dated_it",
+            "host::duties::unanswered_tests::a_command_answered_ahead_of_thirty_seconds_never_counts",
+            "host::duties::unanswered_tests::a_slot_that_a_new_command_took_starts_its_age_again",
+            "host::duties::unanswered_tests::an_aged_sighting_counts_on_no_turn_whose_pick_was_no_proof",
+            "host::duties::unanswered_tests::a_command_still_held_counts_on_the_first_proven_turn_behind_its_thirtieth_second",
+            "host::duties::unanswered_tests::each_held_command_counts_by_itself",
+            "host::duties::write_fault_tests::each_tenure_of_165_s_whose_last_status_counts_unanswered_commands_fires_command_unanswered_once",
             "host::duties::status_tests::an_owner_with_no_capture_policy_at_a_chain_at_its_cap_fires_chain_at_cap_and_owner_stalled",
             "host::duties::status_tests::rolling_duties_with_no_capture_policy_start_no_roll_at_their_bound_and_hold_their_standby_s_restart",
             "host::duties::status_tests::store_window_tests::a_denied_owner_s_held_invalidate_ends_its_tenure_with_no_row_fired",
@@ -6215,6 +6230,7 @@
             "storage::capture_replay_tests",
             "storage::coverage_replay_tests",
             "storage::displaced_replay_tests",
+            "storage::join_replay_tests",
             "storage::keyops_replay_tests",
             "storage::prefix_replay_tests",
             "storage::suffix_replay_tests"
@@ -6398,6 +6414,7 @@
             "net::driver_tests::an_invalidate_is_acknowledged_only_by_the_invalidated_that_names_its_request",
             "net::driver_tests::an_invalidate_the_owner_cannot_record_gets_no_answer_and_ends_at_its_deadline",
             "net::driver_tests::an_invalidate_the_owner_holds_for_the_log_s_open_expires_at_its_deadline_and_its_resend_is_acknowledged_behind_the_open",
+            "net::driver_tests::an_invalidate_whose_client_spent_its_request_numbers_ends_owner_unavailable_once",
             "net::driver_tests::an_unsettled_sent_put_ends_as_possibly_published_and_begins_once",
             "net::driver_tests::crowd::thirty_two_clients_behind_one_power_cut_ask_twice_each_and_the_last_is_answered_31_rounds_behind_the_first",
             "net::driver_tests::every_operation_under_every_ending_writes_one_terminal_by_its_deadline",
@@ -6447,7 +6464,10 @@
             "net::driver_tests::owners::an_idle_client_opens_no_session_with_the_faulted_endpoint_of_a_slot_of_one",
             "net::driver_tests::owners::an_invalidate_behind_one_pending_at_the_former_owner_goes_to_the_endpoint_that_holds_the_route",
             "net::driver_tests::owners::an_invalidate_that_waits_at_a_later_endpoint_is_not_moved_to_the_earlier_one_that_took_its_slot",
+            "net::driver_tests::owners::an_invalidate_whose_first_endpoint_spent_its_request_numbers_is_sent_by_the_next",
             "net::driver_tests::owners::both_owners_hold_a_session_and_each_keys_requests_reach_its_slots_owner",
+            "net::driver_tests::owners::each_invalidate_behind_one_refused_for_spent_request_numbers_is_offered_to_the_next_endpoint",
+            "net::driver_tests::owners::each_invalidate_refused_for_spent_request_numbers_ends_owner_unavailable_past_a_deposed_second_endpoint",
             "net::driver_tests::owners::negative_control_a_build_that_sums_no_boxes_takes_clients_whose_boxes_together_pass_the_cap",
             "net::driver_tests::owners::negative_control_a_hub_that_keeps_an_unpolled_clients_leases_holds_one_behind_its_turn",
             "net::driver_tests::owners::negative_control_a_key_function_of_a_changed_byte_order_leaves_the_stored_vector",
@@ -9878,6 +9898,7 @@
             "storage::store_crash_tests::marklog_replay::a_marklog_that_loses_a_returned_raise_fails_at_the_restart",
             "storage::store_crash_tests::marklog_replay::a_marklog_trace_short_of_its_steps_is_refused",
             "storage::store_crash_tests::marklog_replay::a_perturbed_marklog_trace_fails_at_the_changed_state",
+            "storage::store_crash_tests::marklog_replay::a_slot_of_another_shard_fails_the_reading_of_the_file",
             "storage::store_crash_tests::marklog_replay::committed_marklog_traces_replay",
             "storage::store_crash_tests::parked_bump_across_restart_fails_its_condition",
             "storage::store_crash_tests::restart_enforces_the_recorded_watermark",
@@ -14891,6 +14912,18 @@
           "witnesses": [
             "^deeper-suffix: depth=4 children=3 faults=12 advances=16: [1-9][0-9]* nodes credited, [1-9][0-9]* leaves walked alike, [0-9]+ unexplored, deepest leaf 4, 0 problems$",
             "^deeper-suffix: depth=7 children=2 faults=12 advances=16: [1-9][0-9]* nodes credited, [1-9][0-9]* leaves walked alike, [0-9]+ unexplored, deepest leaf 7, 0 problems$"
+          ]
+        },
+        {
+          "id": "grace-other-seeds",
+          "kind": "campaign",
+          "tests": [
+            "grace::traces_of_sixteen_other_seeds_replay_against_the_grace_words"
+          ],
+          "bound": "^grace-seeds: 0x16a00,0x26a00,0x36a00,0x46a00,0x56a00,0x66a00,0x76a00,0x86a00,0x96a00,0xa6a00,0xb6a00,0xc6a00,0xd6a00,0xe6a00,0xf6a00,0x106a00: 16 traces replayed, 256 steps$",
+          "witnesses": [
+            "^grace-seeds: [1-9][0-9]* pairs of action and outcome reached: .+$",
+            "^grace-seeds: control: seed 0x36a00 under UnpinDropped: words at [1-9][0-9]*: .+$"
           ]
         }
       ]

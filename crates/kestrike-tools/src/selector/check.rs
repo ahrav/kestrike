@@ -10,7 +10,7 @@
 //! rules hold, which test targets of the kernel package keep a unit test.
 
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write};
@@ -22,11 +22,12 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::panic::resume_unwind;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::thread;
 
 use regex::Regex;
+use sha2::{Digest, Sha256};
 
 use super::command::{
     STREAM_FAILED, TOOL, UNKNOWN_DAY, answered, day_of, load_documents, local_day, written,
@@ -2224,6 +2225,46 @@ fn other_unit_test(path: &Path, text: &str, lines: &[Line]) -> Result<Option<Tex
     })
 }
 
+/// `PerSource` holds what one step reads from the tokens of a source, for each source that the process gives the
+/// step, so a process that checks one tree many times reads each source's tokens once. The step's result follows
+/// from the source's text and its path below the sources, which are the key: the text by its SHA-256. The count of
+/// distinct sources that the process reads bounds the size.
+struct PerSource<T>(LazyLock<Mutex<Results<T>>>);
+
+type Results<T> = HashMap<([u8; 32], PathBuf), Arc<OnceLock<Option<T>>>>;
+
+impl<T: Clone> PerSource<T> {
+    const fn new() -> Self {
+        Self(LazyLock::new(Mutex::default))
+    }
+
+    /// `of` returns the result of `read` for the source `text` at `file`. The first caller for a source runs `read`,
+    /// and a caller that asks for the same source meanwhile waits for it. A fault is not kept: it names the file by
+    /// the caller's own path.
+    fn of(&self, text: &str, file: &Path, read: impl Fn() -> Result<T, Error>) -> Result<T, Error> {
+        let key = (Sha256::digest(text.as_bytes()).into(), file.to_path_buf());
+        let mut held = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let result = Arc::clone(held.entry(key).or_default());
+        drop(held);
+        match result.get_or_init(|| read().ok()) {
+            Some(found) => Ok(found.clone()),
+            None => read(),
+        }
+    }
+}
+
+/// What [`unread_modules`] finds in each source, [`other_unit_test`]'s refusal left out.
+static UNREAD: PerSource<Vec<&'static str>> = PerSource::new();
+
+/// What [`ended`] finds in each source.
+static ENDED: PerSource<Ended> = PerSource::new();
+
+/// What [`path_names`] gives for each source.
+static MOUNTED: PerSource<Vec<String>> = PerSource::new();
+
+/// What [`items`] gives for each source, without the wraps and with them.
+static ITEMS: [PerSource<Arc<Items>>; 2] = [PerSource::new(), PerSource::new()];
+
 /// `unread_modules` returns a problem for each source of the cache crate that declares a module where the check
 /// reads none: by a token that [`stray`] finds, by a `path` that [`crosses`] the border of `net`, or through a
 /// `unit_test!` or a root macro of another form ([`other_unit_test`], [`other_root_macro`]). As [`unwalked`]
@@ -2241,19 +2282,27 @@ fn unread_modules(loaded: &Loaded) -> Result<Vec<Text>, Error> {
                 if !DECLARING.is_match(&text) {
                     continue;
                 }
-                let tokens = tokens_of(&path, &text)?;
-                let lines = lines(&tokens, &text, None, true);
-                let file = path.strip_prefix(&source).unwrap_or(&path);
-                let file = file.to_string_lossy();
-                let border = crosses(&source, &file, &lines)?.then_some(BORDER);
-                let root = ROOTS.split(' ').find(|root| *root == file);
-                let root = root.and_then(|_| other_root_macro(&tokens, &text));
+                let below = path.strip_prefix(&source).unwrap_or(&path);
+                let file = below.to_string_lossy();
+                let words = UNREAD.of(&text, below, || {
+                    let tokens = tokens_of(&path, &text)?;
+                    let lines = lines(&tokens, &text, None, true);
+                    let border = crosses(&source, &file, &lines)?.then_some(BORDER);
+                    let root = ROOTS.split(' ').find(|root| *root == file);
+                    let root = root.and_then(|_| other_root_macro(&tokens, &text));
+                    let others = border.into_iter().chain(root);
+                    Ok(stray(&tokens, &text, &lines)
+                        .into_iter()
+                        .chain(others)
+                        .collect())
+                })?;
+                let words = words.into_iter();
+                found.extend(words.map(|words| text!(SOURCE, "/", file.as_ref(), words)));
                 if file == "mod.rs" {
+                    let tokens = tokens_of(&path, &text)?;
+                    let lines = lines(&tokens, &text, None, true);
                     found.extend(other_unit_test(&path, &text, &lines)?);
                 }
-                let others = border.into_iter().chain(root);
-                let words = stray(&tokens, &text, &lines).into_iter().chain(others);
-                found.extend(words.map(|words| text!(SOURCE, "/", file.as_ref(), words)));
             }
         }
     }
@@ -2386,6 +2435,7 @@ fn calls_outside(all: &[Entry], text: &str, body: usize) -> bool {
         })
 }
 
+#[derive(Clone)]
 struct Ended {
     every: bool,
     names: Vec<&'static str>,
@@ -2513,11 +2563,21 @@ fn ended(source: &Path, path: &Path) -> Result<Ended, Error> {
     } else {
         text
     };
-    let Ok(tokens) = tokens_of(path, &text) else {
-        return Ok(every);
+    let below = path.strip_prefix(source).unwrap_or(path);
+    ENDED.of(&text, below, || Ok(ended_in(source, path, &text)))
+}
+
+/// [`ended`] of `text`, which stands at `path` and ends each line in `\n`. It reads no file.
+fn ended_in(source: &Path, path: &Path, text: &str) -> Ended {
+    let every = Ended {
+        every: true,
+        names: Vec::new(),
+    };
+    let Ok(tokens) = tokens_of(path, text) else {
+        return every;
     };
     let all = tokens.entries();
-    let is = |at: usize, expected: &str| unraw(word(&text, &all[at])) == expected;
+    let is = |at: usize, expected: &str| unraw(word(text, &all[at])) == expected;
     let shown = path
         .strip_prefix(source)
         .map(|below| Path::new(SOURCE).join(below));
@@ -2528,36 +2588,36 @@ fn ended(source: &Path, path: &Path) -> Result<Ended, Error> {
     };
     let below = path.strip_prefix(source).ok().and_then(Path::parent);
     let base = below.map(Path::to_string_lossy).unwrap_or_default();
-    if !loads_walked(&tokens, &text, &base) {
-        return Ok(every);
+    if !loads_walked(&tokens, text, &base) {
+        return every;
     }
     let mut names = Vec::new();
     for at in 0..all.len() {
         if is(at, "macro_rules") {
-            let Some((named, body)) = definition(all, at, &text) else {
-                return Ok(every);
+            let Some((named, body)) = definition(all, at, text) else {
+                return every;
             };
-            let held = holder(all, at, &text);
+            let held = holder(all, at, text);
             if held == Holder::Arguments || BODY_CALLS.iter().any(|call| is(named, call)) {
-                return Ok(every);
+                return every;
             }
             for (name, files) in ITEM_MACROS {
                 let unquiet = !cites(files)
                     || held == Holder::Body
-                    || holds_mod(all, &text, body)
-                    || calls_outside(all, &text, body);
+                    || holds_mod(all, text, body)
+                    || calls_outside(all, text, body);
                 if is(named, name) && unquiet {
                     names.push(name);
                 }
             }
-        } else if word(&text, &all[at]) == "as" {
+        } else if word(text, &all[at]) == "as" {
             let next = all
                 .get(at + 1)
                 .filter(|next| next.group() == all[at].group());
-            match next.map(|next| (next.kind(), word(&text, next))) {
+            match next.map(|next| (next.kind(), word(text, next))) {
                 Some((Token::Ident { .. }, _)) => {
                     if BODY_CALLS.iter().any(|call| is(at + 1, call)) {
-                        return Ok(every);
+                        return every;
                     }
                     let renamed = ITEM_MACROS.iter().map(|(name, _)| *name);
                     names.extend(renamed.filter(|name| is(at + 1, name)));
@@ -2565,14 +2625,14 @@ fn ended(source: &Path, path: &Path) -> Result<Ended, Error> {
                 Some((Token::Group { .. }, _)) => {}
                 Some((_, sign))
                     if sign.starts_with(['*', '&', '<', '!']) || sign.starts_with("::") => {}
-                _ => return Ok(every),
+                _ => return every,
             }
         }
     }
-    Ok(Ended {
+    Ended {
         every: false,
         names,
-    })
+    }
 }
 
 const READERS: usize = 16;
@@ -3057,7 +3117,7 @@ const FAILOVER_LIBRARY: [(&str, &str); 7] = [
     ("tenure_replay_tests.rs", "failover::tenure_replay_tests::"),
 ];
 
-const STORAGE_LIBRARY: [(&str, &str); 41] = [
+const STORAGE_LIBRARY: [(&str, &str); 42] = [
     ("barrier_tests.rs", "storage::barrier_tests::"),
     ("capture_replay_tests.rs", "storage::capture_replay_tests::"),
     ("churn_tests.rs", "storage::churn_tests::"),
@@ -3092,6 +3152,7 @@ const STORAGE_LIBRARY: [(&str, &str); 41] = [
     ("gate.rs", "storage::gate::tests::"),
     ("grace_model.rs", "storage::grace_model::"),
     ("init.rs", "storage::init::tests::"),
+    ("join_replay_tests.rs", "storage::join_replay_tests::"),
     ("keyops_replay_tests.rs", "storage::keyops_replay_tests::"),
     ("lease.rs", "storage::lease::tests::"),
     ("litmus_tests.rs", "storage::litmus_tests::"),
@@ -3443,7 +3504,7 @@ struct Items {
 #[derive(Default)]
 struct Parents {
     wraps: bool,
-    files: BTreeMap<PathBuf, Items>,
+    files: BTreeMap<PathBuf, Arc<Items>>,
 }
 
 impl Parents {
@@ -3486,24 +3547,31 @@ fn cached<'a>(directory: &Path, file: &Path, parents: &'a mut Parents) -> Result
         std::collections::btree_map::Entry::Occupied(held) => held.into_mut(),
         std::collections::btree_map::Entry::Vacant(place) => {
             let text = rust_source(place.key())?;
-            let tokens = tokens_of(place.key(), &text)?;
-            let lines = lines(&tokens, &text, None, wraps);
-            plain_names(place.key(), &text, &lines)?;
-            let top = siblings(&tokens, None);
-            let inner: Vec<Vec<(usize, &Entry)>> = inner_groups(&text, &top)
-                .into_iter()
-                .map(|group| siblings(&tokens, Some(group)))
-                .collect();
-            place.insert(Items {
-                inner_gate: inner_gate(&tokens, &text, &top),
-                inner_path: inner
-                    .iter()
-                    .any(|attribute| !path_values(&tokens, &text, attribute).is_empty()),
-                call: unlisted_call(&tokens, &text, &top, wraps),
-                listed: listed_calls(&tokens, &text, &top),
-                lines,
-            })
+            let read = || items(place.key(), &text, wraps).map(Arc::new);
+            let items = ITEMS[usize::from(wraps)].of(&text, file, read)?;
+            place.insert(items)
         }
+    })
+}
+
+/// The [`Items`] of `text`, which stands at `path`. It reads no file.
+fn items(path: &Path, text: &str, wraps: bool) -> Result<Items, Error> {
+    let tokens = tokens_of(path, text)?;
+    let lines = lines(&tokens, text, None, wraps);
+    plain_names(path, text, &lines)?;
+    let top = siblings(&tokens, None);
+    let inner: Vec<Vec<(usize, &Entry)>> = inner_groups(text, &top)
+        .into_iter()
+        .map(|group| siblings(&tokens, Some(group)))
+        .collect();
+    Ok(Items {
+        inner_gate: inner_gate(&tokens, text, &top),
+        inner_path: inner
+            .iter()
+            .any(|attribute| !path_values(&tokens, text, attribute).is_empty()),
+        call: unlisted_call(&tokens, text, &top, wraps),
+        listed: listed_calls(&tokens, text, &top),
+        lines,
     })
 }
 
@@ -4115,7 +4183,7 @@ impl Loaded<'_> {
                 {
                     // A `#[path]` whose value ends otherwise mounts no file that [`unwalked`] passes.
                     if ["path", ".rs\""].iter().all(|word| text.contains(word)) {
-                        mounted.extend(mounted_names(&path, &text));
+                        mounted.extend(mounted_names(&path, &text)?);
                     }
                     if text.contains(WRAPPER) {
                         let file = path.strip_prefix(&source).unwrap_or(&path);
@@ -4731,10 +4799,16 @@ fn read_line(directory: &Path, line: &Line) -> Result<bool, Error> {
 /// `mounted_names` gives the last component of each value that a `path` attribute among the tokens of `text`
 /// installs, as [`path_values`] reads it. A text in which [`may_load`] finds nothing to read gives none, and
 /// neither does one that does not lex.
-fn mounted_names(path: &Path, text: &str) -> Vec<String> {
+fn mounted_names(path: &Path, text: &str) -> Result<Vec<String>, Error> {
     if !may_load(text) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
+    // The names follow from the text alone, so no path stands in the key.
+    MOUNTED.of(text, Path::new(""), || Ok(path_names(path, text)))
+}
+
+/// [`mounted_names`] of a text that it reads.
+fn path_names(path: &Path, text: &str) -> Vec<String> {
     let Ok(tokens) = tokens_of(path, text) else {
         return Vec::new();
     };
@@ -4805,7 +4879,7 @@ fn net_library(loaded: &Loaded) -> Result<Result<NetLibrary, Text>, Error> {
     let (mut parents, mut chains) = (Parents::of(loaded)?, BTreeMap::new());
     let mut unreached = Vec::new();
     let last = |path: &str| path.rsplit('/').next().unwrap_or_default().to_owned();
-    let mut paths = mounted_names(&root, &text);
+    let mut paths = mounted_names(&root, &text)?;
     let mut files = vec!["mod.rs".to_owned()];
     let tree = Tree {
         directory: &directory,
@@ -4817,7 +4891,7 @@ fn net_library(loaded: &Loaded) -> Result<Result<NetLibrary, Text>, Error> {
     let Census { mut own, unread } = own_unit_tests(&directory, |file| {
         let path = directory.join(file);
         if let Ok(text) = read(&path) {
-            paths.extend(mounted_names(&path, &text));
+            paths.extend(mounted_names(&path, &text)?);
         }
         files.push(file.to_owned());
         if !may_keep(&path) {
@@ -5425,55 +5499,89 @@ static PLACED_TEST: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 
-/// `DOC_WORD` matches a word `--doc` or `--` in the code of a lane script's line, at the line's
-/// start or behind a blank, and ahead of a blank.
-static DOC_WORD: LazyLock<Regex> = LazyLock::new(|| compiled(r"(?:^|[ \t])--(?:doc)?[ \t]"));
-
-/// `DOC_NAME` matches the code ahead of a path where it ends in the head of rustdoc's name of a
-/// documentation case: a file's path that ends in an identifier's character and `.rs`, then ` - `.
+/// `DOC_NAME` matches the text of a one-word line ahead of a path where the line can be an entry of
+/// a list of documentation cases: the list's name and `=(` where the line opens the list, one
+/// opening quote, and the head of rustdoc's name of such a case, which is a file's path that ends
+/// in an identifier's character and `.rs`, then ` - `.
 static DOC_NAME: LazyLock<Regex> = LazyLock::new(|| {
     let word = continuing();
-    compiled(&format!(r"[{word}]\.rs - $"))
+    compiled(&format!(
+        r#"^(?:[0-9A-Za-z_]+=\()?(?:'[^']*|"[^"]*)[{word}]\.rs - $"#
+    ))
 });
 
+/// `DOC_COUNT` matches the text behind the path of such an entry: a colon, a count in digits, the
+/// closing quote, and the list's `)` where the line closes the list.
+static DOC_COUNT: LazyLock<Regex> = LazyLock::new(|| compiled(r#"^:[0-9]+['"]\)?$"#));
+
 /// `documented` is true where `path`, a path of [`PLACED_TEST`] in `code`, the code of a lane
-/// script's line, names a documentation case, which rustdoc builds from the library's sources and
-/// no test executable holds. It is true at two places and at no other. One is a filter of a Cargo
-/// command that runs such cases alone: the first word of [`DOC_WORD`] ahead of the path is `--doc`
-/// outside quotes, and plain words alone stand between it and the path, each character a blank,
-/// a letter, a digit or one of `_:-.=/+,@`. The word stands in a `test` command written plainly:
-/// ahead of it stand plain words and double-quoted expansions alone, each character plain or one
-/// of `"${}[]`, and the last run of plain characters holds the word `test`. This place holds what
-/// the line's words say and no more: it knows no option of a command that takes the next word as
-/// its value and follows no expansion, so the path of a line whose wrapper or expansion consumes
-/// the word `--doc` is not read. The other is an entry of the lane's list of such
-/// cases: inside quotes, [`DOC_NAME`] ahead of the path and a colon, a count in digits and the
-/// closing quote behind it. Both places err toward reading the path: a line that is refused
-/// wrongly is seen by its author, and one that passes wrongly by nobody. Neither place holds on a
-/// line whose code holds the text `--lib`, since a command that names the library's target runs
-/// no documentation case alone, whatever stands between the word and the path.
-fn documented(code: &str, path: &regex::Match<'_>) -> bool {
+/// script's line that [`shell_words`] splits into `words`, names a documentation case, which
+/// rustdoc builds from the library's sources and none of the package's unit and integration test
+/// targets holds. It holds the whole line to one of two forms, takes each word by its bytes in the
+/// code, its quotes among them, and is false on every other line, where [`script_names`] judges
+/// the path as any other.
+/// - The lane's step of a Cargo command that runs such cases alone, with the path behind `--doc`.
+///   Its words are, in this order: `step`, a name, `deadline` and a limit; the command's word,
+///   which is `cargo`, `cargo` with a toolchain word of the form `"+$NIGHTLY"` behind it, or an
+///   array of the form `"${lab_rustdoc[@]}"`; `test`; any plain words; `--doc`, ahead of which no
+///   word of the line is `--` or `--doc`; and words to the line's end, the path in one of them.
+///   Each word but the array and the toolchain word is plain: every character of it is a letter, a
+///   digit or one of `_:-.=/+,@`. The form does not ask which option takes the path, as
+///   `--target-dir` behind `--doc` takes a directory: where `--doc` is Cargo's own option, Cargo
+///   hands no word of the command to the package's unit and integration test targets, so no name
+///   that a lane runs there is left unread; the third limit below shows how an array can put
+///   `--doc` after `--` instead.
+/// - A literal entry of a list: one quoted text that [`DOC_NAME`] and [`DOC_COUNT`] match around
+///   the path. It stands on its line alone, or with the list's name and `=(` glued ahead of it,
+///   `)` glued behind it, or both. Any name of a list is taken. The word holds no character that
+///   [`shell_words`] marks but those parentheses, so a bare `$` in double quotes, which expands
+///   nothing, takes the form from it as an expansion does.
+///
+/// A line with the text `--lib` in its code has neither form: Cargo runs no command that takes
+/// `--doc` beside that option. Both forms err toward reading the path: the author of a line that
+/// is refused wrongly sees it, and nobody sees one that passes wrongly. The function judges a line
+/// by its text alone, so three limits stand:
+/// - It sees nothing that passes between two lines through a variable, an array or a function:
+///   neither what another line puts into one that this line uses, nor what a later line takes from
+///   this one, as by `$_` behind a step or by a cut of an entry's text.
+/// - A command continued over two physical lines is two lines to it, and so is a list, a quote or
+///   a here-document that an earlier line opens: a line inside one is judged as if it stood alone.
+/// - Behind an array that holds a `--` behind its `cargo test` the word `--doc` is no option of
+///   Cargo's. The path of
+///   `step extra deadline 1m "${build[@]}" test --skip --doc host::exit_tests::` is left unread
+///   there too, where Bash hands it to the test executable.
+fn documented(code: &str, words: &[Word], path: &regex::Match<'_>) -> bool {
     if code.contains("--lib") {
         return false;
     }
-    let (ahead, behind) = (&code[..path.start()], &code[path.end()..]);
-    let plain = |character: char| character.is_alphanumeric() || " \t_:-.=/+,@".contains(character);
-    let filter = DOC_WORD.find(ahead).is_some_and(|word| {
-        let command = &ahead[..word.start()];
-        let plainly = |character: char| plain(character) || "\"${}[]".contains(character);
-        let run = command.rsplit(|character: char| !plain(character)).next();
-        word.as_str().trim() == "--doc"
-            && run.is_some_and(|run| run.split([' ', '\t']).any(|part| part == "test"))
-            && command.chars().all(plainly)
-            && shell_scan(command).1.is_none()
-            && ahead[word.end()..].chars().all(plain)
-    });
-    let counted = |quote: char| {
-        let count = behind.strip_prefix(':').unwrap_or_default();
-        let closing = count.trim_start_matches(|digit: char| digit.is_ascii_digit());
-        closing.len() < count.len() && closing.starts_with(quote)
+    if let [entry] = words {
+        return DOC_NAME.is_match(&code[entry.range.start..path.start()])
+            && DOC_COUNT.is_match(&code[path.end()..entry.range.end])
+            && entry.shell.trim_matches(['(', ')']).is_empty();
+    }
+    let written: Vec<&str> = (words.iter().map(|word| &code[word.range.clone()])).collect();
+    let Some(doc) = (written.iter()).position(|word| matches!(*word, "--" | "--doc")) else {
+        return false;
     };
-    filter || (DOC_NAME.is_match(ahead) && shell_scan(ahead).1.is_some_and(counted))
+    let (["step", name, "deadline", limit, command @ ..], ["--doc", filters @ ..]) =
+        written.split_at(doc)
+    else {
+        return false;
+    };
+    let named = |word: &str, opening: &str, closing: &str| {
+        let name = (word.strip_prefix(opening)).and_then(|name| name.strip_suffix(closing));
+        let letter = |character: char| character.is_ascii_alphanumeric() || character == '_';
+        name.is_some_and(|name| !name.is_empty() && name.chars().all(letter))
+    };
+    let options = match command {
+        ["cargo", "test", options @ ..] => options,
+        ["cargo", toolchain, "test", options @ ..] if named(toolchain, "\"+$", "\"") => options,
+        [array, "test", options @ ..] if named(array, "\"${", "[@]}\"") => options,
+        _ => return false,
+    };
+    let plain = |character: char| character.is_alphanumeric() || "_:-.=/+,@".contains(character);
+    let mut plainly = [name, limit].into_iter().chain(options).chain(filters);
+    words[doc].range.end <= path.start() && plainly.all(|word| word.chars().all(plain))
 }
 
 /// `TEST_PATHS` lists the attribute paths that make a `fn` of the cache crate a test: the crate's
@@ -5611,21 +5719,26 @@ fn kept_test(top: &Path, file: &str, prefix: &str, name: &str) -> Result<bool, E
 /// no comment. A backslash outside single quotes takes the character behind it as text. Where
 /// the forms part, the reader keeps the rest of the line as code: Bash takes a `#` directly
 /// behind the `)` of a subshell as a comment and one behind the `)` of a substitution as text, and
-/// the reader keeps both. It judges each line alone: it follows no quote that an earlier line
-/// opened, no here-document and no backslash escape inside the quotes of `$'`.
+/// the reader keeps both. Once a line has shown the reader one of these forms, no `#` starts a
+/// comment for it to the line's end, so a path of a real comment there is read as well: the text
+/// `=~`, whose pattern can hold a `|` ahead of a `#` as text; a `$(` or a backquote inside double
+/// quotes, whose command can hold quotes of its own; and a quote that opens as `$'`, inside which
+/// a backslash can escape the closing quote. The reader judges each line alone: it follows no
+/// quote that an earlier line opened and no here-document.
 fn shell_code(line: &str) -> &str {
-    &line[..shell_scan(line).0]
-}
-
-/// `shell_scan` returns the length of [`shell_code`] of `line` and the quote that stands open there.
-fn shell_scan(line: &str) -> (usize, Option<char>) {
     let (mut quote, mut escaped, mut word_start) = (None, false, true);
-    let (mut dollar, mut expansions) = (false, 0_usize);
+    let (mut dollar, mut expansions, mut unfollowed) = (false, 0_usize, false);
     for (at, character) in line.char_indices() {
         if escaped {
             (escaped, word_start, dollar) = (false, false, false);
             continue;
         }
+        unfollowed |= match (quote, character) {
+            (None, '~') => line[..at].ends_with('='),
+            (None, '\'') | (Some('"'), '(') => dollar,
+            (Some('"'), '`') => true,
+            _ => false,
+        };
         match (quote, character) {
             (Some(open), _) if character == open => quote = None,
             (Some('\''), _) => {}
@@ -5633,7 +5746,7 @@ fn shell_scan(line: &str) -> (usize, Option<char>) {
             (_, '{') if dollar || expansions > 0 => expansions += 1,
             (_, '}') if expansions > 0 => expansions -= 1,
             (None, '\'' | '"') => quote = Some(character),
-            (None, '#') if word_start && expansions == 0 => return (at, None),
+            (None, '#') if word_start && expansions == 0 && !unfollowed => return &line[..at],
             _ => {}
         }
         dollar = character == '$' && quote != Some('\'');
@@ -5641,7 +5754,7 @@ fn shell_scan(line: &str) -> (usize, Option<char>) {
             && !escaped
             && matches!(character, ' ' | '\t' | ';' | '&' | '|' | '<' | '>');
     }
-    (line.len(), quote)
+    line
 }
 
 /// `Word` is one word of a shell line's code as [`shell_words`] splits it.
@@ -5663,8 +5776,8 @@ struct Word {
 }
 
 /// `shell_words` splits `code`, the code of one line of a shell script, at each blank that stands
-/// outside quotes and behind no backslash. It ends a word where [`shell_scan`] reads the same
-/// quotes and backslashes, and judges the line alone.
+/// outside quotes and behind no backslash. It follows quotes and backslashes as [`shell_code`]
+/// does, and judges the line alone.
 fn shell_words(code: &str) -> Vec<Word> {
     let mut words = Vec::new();
     let mut open: Option<Word> = None;
@@ -5971,6 +6084,7 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
                 (option, Some(value.to_owned()))
             });
         match option {
+            "--" if value.is_some() => return None,
             "--" => {
                 names = at + 1;
                 break;
@@ -6074,10 +6188,13 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
 /// `script_names` returns each path that [`PLACED_TEST`] captures in the lane script, outside the
 /// comment of each line by [`shell_code`], and in the string literals of the keyops driver, with
 /// what the reader takes of the path's command. Of
-/// the lane script it returns no path that [`documented`] holds to a documentation case: a filter
-/// behind the word `--doc`, and the path of a counted entry of the lane's list of such cases. The
-/// reader follows no expansion, so a path that a later line cuts out of an entry's text is not
-/// read. It reads the lane script through [`read`] and ends a line at a line feed. In a script
+/// the lane script it returns no path that [`documented`] holds to a documentation case: a path
+/// behind `--doc` on a line of the lane's `step` form, and the path of a literal entry of a list.
+/// That function judges each line by its text alone, so three limits stand: what passes between two
+/// lines through a variable, an array or a function, a command, a list, a quote or a here-document
+/// that goes on over two physical lines, and a path behind an array that holds a `--` behind its
+/// `cargo test`. The reader reads the lane script through [`read`] and ends a line at a line feed.
+/// In a script
 /// whose every line feed has a carriage return directly ahead of it, as a checkout that converts
 /// line endings writes it, that carriage return is part of the line's end, and the line's
 /// readers get the line without it. There the reader parts from Bash, which keeps that carriage
@@ -6111,7 +6228,7 @@ fn script_names(top: &Path) -> Result<Vec<ScriptName>, Error> {
         let paths: Vec<regex::Match<'_>> = PLACED_TEST
             .captures_iter(code)
             .filter_map(|found| found.get(1))
-            .filter(|path| !documented(code, path))
+            .filter(|path| !documented(code, &words, path))
             .collect();
         let command = paths.first().and_then(|_| cargo_test(&words));
         for path in paths {

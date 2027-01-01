@@ -110,7 +110,10 @@ const CASES: [Case; 32] = [
     ),
     case("origin/ordinary-submit", || origin(Outside::Submit)),
     case("origin/admin-poll", || origin(Outside::AdminPoll)),
-    case("origin/failed-poll", || origin(Outside::FailedPoll)),
+    case("origin/failed-poll", || {
+        origin(Outside::FailedPoll);
+        origin(Outside::FailedReap);
+    }),
     case("origin/failed-health", || {
         origin(Outside::Health { failed: true })
     }),
@@ -351,16 +354,17 @@ impl Rig {
         let mut out: Vec<Completion> = Vec::with_capacity(room);
         self.disk
             .pick_completions(&mut CompletionSink::new(&mut out, room));
-        let delivered = out
-            .iter()
-            .map(|completion| {
-                let DeviceStatus::Nvme(status) = completion.status else {
-                    panic!("{completion:?}")
-                };
-                (completion.token.raw() as usize, status)
-            })
-            .collect();
-        (delivered, calls().len())
+        (delivered(&out), calls().len())
+    }
+
+    /// `reap` runs one reaping pick with capacity for `room` terminals and returns the pick's reported count
+    /// alongside the delivered submissions and statuses.
+    fn reap(&mut self, room: usize) -> (usize, Vec<(usize, u16)>) {
+        let mut out: Vec<Completion> = Vec::with_capacity(room);
+        let taken = self
+            .disk
+            .pick_arrived(&mut CompletionSink::new(&mut out, room));
+        (taken, delivered(&out))
     }
 
     fn assert_gone(&mut self) {
@@ -386,6 +390,18 @@ impl Rig {
         assert!(self.disk.detach(&Unregistered::scripted()).is_ok());
         witness
     }
+}
+
+/// `delivered` returns the submission and the NVMe status of each completion in `out`, in order.
+fn delivered(out: &[Completion]) -> Vec<(usize, u16)> {
+    out.iter()
+        .map(|completion| {
+            let DeviceStatus::Nvme(status) = completion.status else {
+                panic!("{completion:?}")
+            };
+            (completion.token.raw() as usize, status)
+        })
+        .collect()
 }
 
 fn arguments_byte_range() {
@@ -1004,6 +1020,8 @@ enum Outside {
     Submit,
     AdminPoll,
     FailedPoll,
+    /// The reaping poll invokes the completion callback before returning a negative `rc`.
+    FailedReap,
     /// A successful completion poll after which the controller's failure flag reads `failed`.
     Health {
         failed: bool,
@@ -1018,6 +1036,8 @@ enum Outside {
 /// A proven stop quiesces both, and B's one callback runs inside the
 /// free. The log-page submit origin is the statistics regression in
 /// `disk_tests`, which the same origin log records.
+/// Under `Outside::FailedReap`, the reap poll invokes the completion
+/// callback before returning a negative `rc`.
 fn origin(outside: Outside) {
     let mut rig = Rig::new("origin", limits(4), 2 * LEN as usize);
     let (a, b) = (rig.read(0), rig.read(1));
@@ -1045,6 +1065,20 @@ fn origin(outside: Outside) {
             assert!(rig.pick(4).0.is_empty());
             Call::Poll
         }
+        Outside::FailedReap => {
+            script(|s| {
+                s.finished.push_back(1);
+                s.poll.push_back((-libc::EIO, true));
+            });
+            let reaped = rig.reap(4);
+            let word = rig.disk.loss_word().is_some_and(|word| word.is_lost());
+            assert_eq!(
+                (reaped, rig.disk.lost(), word),
+                ((0, vec![]), true, true),
+                "{outside:?}: (the failed reaping pick's count and what it handed over, the driver's loss, its loss word)"
+            );
+            Call::Reap
+        }
         Outside::Health { failed } => {
             script(|s| {
                 s.finished.push_back(1);
@@ -1063,7 +1097,7 @@ fn origin(outside: Outside) {
     assert_eq!(ran[0].inside, inside, "{outside:?}");
     match outside {
         Outside::Submit | Outside::AdminPoll => {}
-        Outside::FailedPoll => assert_eq!(
+        Outside::FailedPoll | Outside::FailedReap => assert_eq!(
             answer(ran[0].call),
             Answer::Rc(-libc::EIO),
             "premise: the poll that ran A's callback answered a negative result"
@@ -1098,6 +1132,13 @@ fn origin(outside: Outside) {
         rig.pick(4).0.is_empty(),
         "{outside:?}: a gone driver delivers neither A nor B through a later poll"
     );
+    if let Outside::FailedReap = outside {
+        assert_eq!(
+            rig.reap(4),
+            (0, vec![]),
+            "{outside:?}: a later reaping pick of the gone driver counts 0 and delivers neither A nor B"
+        );
+    }
     assert_eq!(
         calls().len(),
         logged,
@@ -1112,7 +1153,20 @@ fn origin(outside: Outside) {
         origins_of(b).is_empty(),
         "{outside:?}: B stays with the device through the later pick"
     );
-    rig.assert_gone();
+    match outside {
+        Outside::FailedPoll | Outside::FailedReap => {
+            let memory = rig.memory(0, LEN);
+            assert_eq!(
+                rig.submit_at(false, 0, memory).unwrap_err(),
+                SubmitRefusal {
+                    reason: RefusalReason::DeviceGone,
+                    code: Some(libc::EIO)
+                },
+                "{outside:?}: the driver is gone with the failed poll's error code"
+            );
+        }
+        _ => rig.assert_gone(),
+    }
     rig.stop();
     let freed = origins_of(b);
     assert_eq!(freed.len(), 1, "{outside:?}");

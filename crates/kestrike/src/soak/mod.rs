@@ -1479,8 +1479,8 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// and submits what the volume's turn submits, as any poll does. Where no live read's deadline has come at the
     /// poll's reading and `whole` is false, the judgment has nothing to mark and the call ends behind the poll.
     /// Otherwise the soak takes what the device hands over ([`take`](Self::take)) before it judges, and no take
-    /// releases a submission: a take's pick reaps the device's completions and leaves each command the driver
-    /// holds written and not yet released as it stands, one the poll wrote among them. On a device of kind
+    /// releases a submission that waits: a take's pick reaps the device's completions and leaves each command the
+    /// driver holds written and not yet released as it stands, one the poll wrote among them. On a device of kind
     /// `nvme` the poll can also leave a read that the shipped driver accepted and keeps, written to no queue of
     /// the device: a take's pick whose output has room tries to write that read to its queue pair
     /// (`SpdkDisk::submit_held`) and rings no submission doorbell for it, so no take releases it either. The
@@ -1492,20 +1492,27 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     /// and the bound. A take is idle where its pick took no entry from the device's queue, of a command or of
     /// none, it applied no terminal, and it left no completion it took waiting. The takes number at most the
     /// command slots the table holds occupied behind the poll, attached and abandoned alike, and one. That bound
-    /// counts terminals and no entries of the device's queue. The second read that a take can write is released by
-    /// no take, so no slot yields a second terminal within the takes: where each take ends a command, as many
-    /// takes as the table held commands end them all,
-    /// and the one further take leaves room for a single take that ends no command. A take spends one of the
-    /// bound however many entries its pick takes, and a take whose pick takes only entries that end no command
-    /// spends one and ends none: a completion that matches no command, a part of a read or a write that the driver itself split, whose end pushes nothing until the
-    /// command's last part, and a completion that the driver's layer answers by writing its command again,
-    /// which the shipped driver's connect rules out with a transport retry count of 0. Two such takes can end
-    /// the taking at its bound while a command's completion stands posted, and a device of kind
-    /// `hdd` whose reads or writes the driver splits is a sound device that can bring the taking there.
+    /// counts terminals and no entries of the device's queue. On a driver that defers what it accepts, as the
+    /// shipped SPDK driver does, the second read that a take can write is released by no take, so no slot yields
+    /// a second terminal within the takes: where each take ends a command, as many takes as the table held
+    /// commands end them all, and the one further take leaves room for a single take that ends no command. A
+    /// driver that hands a command to its device at the submit can end that second read within the takes. Its
+    /// terminal is one the bound did not count: the bound is taken behind the poll, and the terminal settles no
+    /// read, since the read that failed left the ledger with its failure in the take that wrote the second read.
+    /// A take that applies that terminal and no other spends one of the bound and ends none of the commands the
+    /// bound counted, and the one further take leaves room for it as for a take that ends no command. Where the
+    /// ledger is empty by then, the taking has ended and that terminal waits for the next whole poll. A take
+    /// spends one of the bound however many entries its pick takes, and a take whose pick takes only entries
+    /// that end no command spends one and ends none: a completion that matches no command, a part of a read or a
+    /// write that the driver itself split, whose end pushes nothing until the command's last part, and a
+    /// completion that the driver's layer answers by writing its command again, which the shipped driver's
+    /// connect rules out with a transport retry count of 0. Two takes that end none of the counted commands can
+    /// end the taking at its bound while a command's completion stands posted, and a device of kind `hdd` whose
+    /// reads or writes the driver splits is a sound device that can bring the taking there.
     ///
     /// The judgment reads the clock behind the last take. A read that stands with no verdict and is due at that
     /// reading ends Stalled, one that crossed its deadline while the soak took among them, one whose next command
-    /// waits for a grant or for a command slot, one whose command the poll wrote, which no take released, and
+    /// waits for a grant or for a command slot, one whose command the poll wrote and the driver deferred, and
     /// one whose completion stood posted where the taking ended at its bound; at the close a read that is not
     /// due is cancelled there with its bytes unchecked, which records no failure. The
     /// soak holds no time of a completion's arrival: a completion the device hands over while the soak takes is
@@ -1555,12 +1562,20 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
-    /// One take of what the device hands over, with no submission released: the volume applies the terminals one
-    /// reaping pick gives and verifies what arrived ([`Volume::take_arrived`]), a chunk's bytes join their read,
-    /// and an outcome settles its read as at a poll. The take gives no read its next command, advances no fill and
-    /// runs no maintenance, and the grant a chunk's read is due joins `ungranted` in place of being given. It can
-    /// write one kind of command: the second read of a read that failed its check or, on the kinds `nvme` and
-    /// `hdd`, that the device failed or cut short. No take releases it: it waits, written, for the next whole poll.
+    /// One take of what the device hands over, with no waiting submission released: the volume applies the
+    /// terminals one reaping pick gives and verifies what arrived ([`Volume::take_arrived`]), a chunk's bytes
+    /// join their read, and an outcome settles its read as at a poll. The take gives no read its next command,
+    /// advances no fill and runs no maintenance, and the grant a chunk's read is due joins `ungranted` in place
+    /// of being given. It can write one kind of command: the second read of a read that failed its check or, on
+    /// the kinds `nvme` and `hdd`, that the device failed or cut short. On a driver that defers what it accepts,
+    /// no take releases that read. The shipped SPDK driver is one: on the kinds `ebs` and `hdd` its submit
+    /// writes the read to its queue pair, whose submission doorbell the pair's next ordinary poll rings, and on
+    /// kind `nvme` it keeps the read, written to no queue, until a pick with room or a `ring` writes it to its
+    /// pair (`SpdkDisk::issue`, `SpdkDisk::submit_held`). A take's pick is the reaping pick, which rings no
+    /// submission doorbell, and a take advances no fill, whose write a `ring` can follow, so the read stays
+    /// accepted and not released through the takes, until a later whole poll. A driver that hands a command to
+    /// its device at the submit sends that read within the take, and a later take of the same collection can
+    /// apply its terminal ([`collect_ready`](Self::collect_ready)).
     /// `now` is the soak's last reading of its clock. Returns whether the take was busy, the reverse of
     /// idle: its pick took a completion from the device, it applied a terminal, or it left a completion it took
     /// waiting for its verification or its outcome.

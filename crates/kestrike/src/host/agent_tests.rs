@@ -154,9 +154,9 @@ pub(super) fn held_credit() -> bool {
     HELD_CREDIT.with(Cell::get)
 }
 
-pub(super) fn refused_alone(counts: [u64; 3]) -> [u64; 3] {
+pub(super) fn refused_alone(counts: [u64; 4]) -> [u64; 4] {
     match REFUSED_ALONE.with(Cell::get) {
-        true => [counts[0], 0, 0],
+        true => [counts[0], 0, 0, 0],
         false => counts,
     }
 }
@@ -7560,8 +7560,9 @@ fn a_seal_lays_the_given_attempt_count_into_a_said_count_of_its_own_shard_and_vo
     }
 }
 
-/// [`Agent::takes`] answers for a status as the receipt and the seal then do with it. `receive` and the seal
-/// own the rules, and `takes` reads them a second time: this table holds the two readings together. Each
+/// [`Agent::takes`] answers for a status as the receipt and the seal then do with it. `receive` and `takes`
+/// read the order and replay rules from one function, and `takes` asks of the entry what the seal asks:
+/// this table holds its answer to what the agent then does. Each
 /// row asks `takes` of one agent, gives that agent the status in a turn whose seal is due, and reads what
 /// the agent did: whether the status took its volume's row at that turn, whether the sealed report carries
 /// the status's own entry under its phase and label, and the report's count of refused entries. Each row's
@@ -7577,8 +7578,8 @@ fn a_seal_lays_the_given_attempt_count_into_a_said_count_of_its_own_shard_and_vo
 /// incarnation, and a second one of that, are taken and carry nothing; and the final status of a hold on a
 /// collided load, which takes no row and is latched, is sealed from its latch: for that last row alone
 /// `takes` answers true where the status stands as its volume's latch and the report carries its entry. A
-/// `receive` whose rule changed and left `takes` behind, or a `takes` that read a rule otherwise, fails the
-/// row on that rule's side.
+/// `takes` that answered by another rule than the receipt's or the seal's fails the row on that rule's
+/// side.
 #[test]
 fn takes_answers_for_each_status_as_the_receipt_and_the_seal_then_do() {
     let sample = |nth: u32, run: u32, epoch: u32, (io, completions): (u64, u64)| {
@@ -7762,6 +7763,48 @@ fn takes_answers_for_each_status_as_the_receipt_and_the_seal_then_do() {
         let kept = took || (turn == 15 && agent.latched.contains(&status));
         assert_eq!(said, kept && carried, "{name}");
     }
+}
+
+/// [`Agent::takes`] answers as the receipt does where INCARNATION-ORDER is read otherwise. The trace gives an
+/// agent a status of one incarnation of a volume, asks `takes` of a status of the incarnation below it whose
+/// entry is its own and encodes, and gives the agent that status in a turn whose seal is due. With no control
+/// armed the receipt drops the status, the report carries no entry of it and `takes` answers false. Under the
+/// control that takes a status of an incarnation below its volume's newest, the receipt takes the volume's row
+/// for it, the report carries its entry and `takes` answers true. The case rejects a `takes` that holds the
+/// order rule apart from the receipt's, in lines that do not read the control: it answers false under the
+/// control. A copy of the rule that reads the control as well passes the case.
+#[test]
+fn takes_answers_as_the_receipt_does_under_the_control_that_takes_an_older_incarnation_s_status() {
+    let sample = |run: u32, epoch: u32| {
+        let serving = reporting_status(1);
+        let tenure = ShardGeneration::new(3).zip(ActivatedEpoch::new(epoch));
+        let entry = VolumeEntry {
+            tenure,
+            ..serving.entry.expect("the serving entry")
+        };
+        Status {
+            incarnation: incarnation(run),
+            tenure,
+            entry: Some(entry),
+            ..serving
+        }
+    };
+    let (newest, late) = (sample(6, 2), sample(5, 4));
+    // What `takes` says of the late status ahead of its turn, whether that turn's receipt took the volume's
+    // row for it, and whether the turn's report carries its entry.
+    let trace = || {
+        let mut agent = agent();
+        sealed_entries(&mut agent, 0, &[newest], None);
+        let said = agent.takes(&late);
+        let entries = sealed_entries(&mut agent, REPORT_US, &[late], None);
+        let took = agent.statuses.iter().any(|kept| kept.status == late);
+        let own = Agent::own_entry(&late).map(|own| Agent::stamped(&late, own));
+        (said, took, own.is_some_and(|own| entries.contains(&own)))
+    };
+    assert_eq!(trace(), (false, false, false), "no control armed");
+    let controlled = planted("unordered", trace);
+    assert!(fired(), "the plant changed no decision");
+    assert_eq!(controlled, (true, true, true), "the control armed");
 }
 
 /// A `Held` status with no tenure seals an entry that carries one only in a closed shape. The held load's final

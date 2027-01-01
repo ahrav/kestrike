@@ -1,4 +1,5 @@
 //! The cases read the capped driver's forwards over the simulated disk: the single-reach statement on the driver, the latched loss, the loss word and the drain word on the driver and through a command table over it, the latched loss at a joined checkpoint run's success in the cell's clean stop, and a write list at the cap and past it.
+//! Over the scripted SPDK driver, the drain-word case checks poll dispatch and the reaping poll's entry count.
 
 use super::super::cap::Capped;
 use super::super::ops::{Op, Outcome};
@@ -9,11 +10,13 @@ use super::super::sim::Sim;
 use super::super::state;
 use super::{RecordStep, Scripted};
 use crate::storage::device::sim::Captured;
+use crate::storage::device::spdk::disk::SpdkDisk;
+use crate::storage::device::spdk::disk_tests::{self, Call, SCRIPT, calls, limits};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::volume_fixture::{arena, attached, config_for};
 use crate::storage::{
     Classification, CommandTable, CommandToken, CompletionSink, DeviceRange, Disk, EngineBudget,
-    IO_UNIT, LossWord, Operation, PollReport, PoolKind, RefusalReason, gate_fixture,
+    IO_UNIT, LossWord, Operation, PollReport, PoolKind, RefusalReason, Terminal, gate_fixture,
 };
 
 const UNIT: u64 = IO_UNIT as u64;
@@ -125,6 +128,78 @@ fn the_capped_driver_and_its_table_read_the_drain_word_of_the_inner_driver_s_lat
     out.clear();
     let empty = table.poll(&mut out);
     assert_eq!(empty, report(0, true), "an empty pick of an idle device");
+
+    // The scripted layer retries the older of two finished reads inside the first poll, so that poll takes two
+    // entries and ends one read.
+    SCRIPT.take();
+    let mut disk = SpdkDisk::<disk_tests::Scripted>::scripted("scripted:capped-picks", limits(8));
+    let probe = arena.acquire(PoolKind::ReadResponse).unwrap();
+    disk.mark_verified(probe.range(IO_UNIT as u32).unwrap());
+    drop(probe);
+    let cap = disk.geometry().capacity - IO_UNIT as u64;
+    let capped = Capped::new(disk, cap).map_err(|(error, _)| error).unwrap();
+    let mut table = CommandTable::new(capped, &arena, 4, &mut EngineBudget::new(usize::MAX))
+        .map_err(|(error, _)| error)
+        .unwrap();
+    let [older, newer] = [0, 1].map(|block| {
+        let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+        let device = DeviceRange::new(block * IO_UNIT as u64, IO_UNIT as u32).unwrap();
+        let accepted = table.submit_read(buffer, device);
+        accepted.expect("premise: the table accepts the read")
+    });
+    SCRIPT.with_borrow_mut(|script| script.retries.push_back(1));
+    let before = calls().len();
+    let polls = || -> Vec<Call> {
+        let made = calls();
+        let since = made[before..].iter().copied();
+        since
+            .filter(|call| matches!(call, Call::Poll | Call::Reap))
+            .collect()
+    };
+    fn handed(out: &mut Vec<Terminal<'_>>) -> Vec<CommandToken> {
+        out.drain(..).map(|ended| ended.token()).collect()
+    }
+    let report = |delivered| PollReport {
+        delivered,
+        stale: 0,
+        limit: 4,
+        drained: true,
+    };
+    let mut out = Vec::with_capacity(4);
+    let (reaped, taken) = table.poll_arrived(&mut out);
+    assert_eq!(
+        (polls(), taken, reaped, handed(&mut out)),
+        (vec![Call::Reap], 2, report(1), vec![newer]),
+        "the table's reaping poll: (the driver's polls, the entries its pick took, the report, the reads handed over)"
+    );
+    let (reaped, taken) = table.poll_arrived(&mut out);
+    assert_eq!(
+        (polls(), taken, reaped, handed(&mut out)),
+        (vec![Call::Reap; 2], 0, report(0), vec![]),
+        "a second reaping poll, with the retried read written and unrung"
+    );
+    let rung = table.poll(&mut out);
+    assert_eq!(
+        (polls(), rung, handed(&mut out)),
+        (vec![Call::Reap, Call::Reap, Call::Poll], report(0), vec![]),
+        "the table's ordinary poll reaches the driver's ordinary poll, which rings the retried read"
+    );
+    let last = table.poll(&mut out);
+    assert_eq!(
+        (polls(), last, handed(&mut out)),
+        (
+            vec![Call::Reap, Call::Reap, Call::Poll, Call::Poll],
+            report(1),
+            vec![older]
+        ),
+        "the next ordinary poll hands over the read the first one rang"
+    );
+    let rings = SCRIPT.with_borrow(|script| script.rings.clone());
+    assert_eq!(
+        rings,
+        [1, 0],
+        "the retried reads each ordinary poll's ring released"
+    );
 }
 
 #[test]

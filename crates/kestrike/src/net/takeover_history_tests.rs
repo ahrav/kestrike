@@ -54,6 +54,7 @@ mod alarm_histories;
 #[cfg(test)]
 test_module! { mod cleared_start; }
 mod closed_end;
+mod cut_owner;
 pub(crate) mod cycles;
 mod deposed_commands;
 mod failed_tail;
@@ -65,6 +66,7 @@ mod hold_order;
 mod live_only;
 #[cfg(test)]
 test_module! { mod pair_histories; }
+mod join_replay;
 mod preserve_replay;
 #[cfg(test)]
 test_module! { mod purge_above; }
@@ -922,6 +924,16 @@ impl World {
         later: impl Fn(u8) -> Option<(Label, u32)>,
     ) -> Self {
         fence_page_zero(&records);
+        Self::over_fenced(a, records, with_b, later)
+    }
+
+    /// [`over`](Self::over) with the coverage pages as they stand in `records`, whose page 0 the caller fenced for A.
+    fn over_fenced(
+        a: TenureA,
+        records: Shared,
+        with_b: bool,
+        later: impl Fn(u8) -> Option<(Label, u32)>,
+    ) -> Self {
         let reservation = a_holds_c_registered();
         if with_b {
             let b = crate::failover::fresh::tests::registrant(b_pair(), 3, false);
