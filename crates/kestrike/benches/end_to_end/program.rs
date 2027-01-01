@@ -159,7 +159,14 @@
 //!   that parks sets `SIGINT`, `SIGHUP` and `SIGQUIT` to ignore for the whole process, over
 //!   the guard's handler too, and the program sets `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` to
 //!   ignore for it once, between its children's start and its client's start, and at no
-//!   other place: its children keep the dispositions it was started with, and every write
+//!   other place. The call newly changes `SIGXFSZ` and `SIGTTOU`: it finds `SIGPIPE`
+//!   ignored, as the Rust runtime sets it ahead of [`main`], whatever action the program was
+//!   started with. The program's children are made ahead of the call, so each starts with
+//!   `SIGXFSZ` and `SIGTTOU` as the program was started with. `std::process::Command`, which
+//!   makes them, gives each `SIGPIPE` at its default action. A stop signal that the guard
+//!   took reaches a child at its default action, since an `exec` keeps no handler, `SIGTERM`
+//!   also where the program was started with it ignored; a `SIGINT` or a `SIGHUP` that the
+//!   guard left ignored stays ignored in a child. Every write
 //!   behind its client's start stands behind that call, the report of a run whose client's
 //!   stop reported no release or unwound and its sentence of a containment among them. The
 //!   run's report is
@@ -224,8 +231,13 @@
 //! - NO WRITE ENDS A PROGRAM THAT HOLDS A CLIENT: between the start of its children and its
 //!   call of the client's start, in [`started`], the program sets `SIGXFSZ`, `SIGPIPE` and
 //!   `SIGTTOU` ignored for the process, through the library's `native::ignore_write_signals`,
-//!   which [`main`] hands in. The children are made ahead of the call, so each starts with
-//!   the dispositions the program was started with. A call that is refused ends the run at
+//!   which [`main`] hands in. The call finds `SIGPIPE` ignored, as the Rust runtime sets it
+//!   ahead of [`main`], and newly changes the other two. The children are made ahead of the
+//!   call, so each starts with `SIGXFSZ` and `SIGTTOU` as the program was started with.
+//!   `std::process::Command`, which makes them, gives each `SIGPIPE` at its default action,
+//!   and a stop signal that the guard took reaches a child at its default action, since an
+//!   `exec` keeps no handler, while one that the guard left ignored stays ignored. A call
+//!   that is refused ends the run at
 //!   status 2 with `the write signals: ` and the system's word, behind the end of both
 //!   children and with no start of its client called. From its client's start on, a write
 //!   that starts at or past the limit of a file's size, or into a pipe whose reader has
@@ -500,8 +512,12 @@ const REAPED: &str = "SIGCHLD is ignored or set with SA_NOCLDWAIT, so a child's 
 /// NO WRITE ENDS A PROGRAM THAT HOLDS A CLIENT: between the children and the client stands
 /// the call of `writes`, which sets the three signals of a refused write ignored for the
 /// process as the library's `native::ignore_write_signals` does. The children are made
-/// ahead of it and keep the dispositions the program was started with, and the client
-/// starts only behind its return.
+/// ahead of it, so each starts with `SIGXFSZ` and `SIGTTOU` as the program was started
+/// with. `std::process::Command`, which makes them, gives each `SIGPIPE` at its default
+/// action, and a stop signal that the program's guard took reaches a child at its default
+/// action, since an `exec` keeps no handler, while one that the guard left ignored stays
+/// ignored. The client
+/// starts only behind the call's return.
 ///
 /// A CHILD'S END IS READ, OR NO CHILD IS MADE: a run with `page_command` reads the
 /// disposition of `SIGCHLD` ahead of its first child, through the library's reader of it,
@@ -534,8 +550,10 @@ pub(super) fn started<R>(
     }
     let children = command.map(|command| Children::start(command, run, page::WAIT_US));
     let children = children.transpose().map_err(|error| unmade(&error))?;
-    // NO WRITE ENDS A PROGRAM THAT HOLDS A CLIENT: behind the children, which keep the
-    // dispositions the program was started with, and ahead of the first custody.
+    // NO WRITE ENDS A PROGRAM THAT HOLDS A CLIENT: behind the children and ahead of the
+    // first custody. So a child starts with `SIGXFSZ` and `SIGTTOU` as the program was
+    // started with. `SIGPIPE`, and each stop signal that the guard took, it starts with at
+    // the default action: `Command` sets the first so, and an `exec` keeps no handler.
     if let Err(error) = writes() {
         let refused = format!("the write signals: {error}");
         return Err(Unstarted::Signals((2, Some(refused))));
