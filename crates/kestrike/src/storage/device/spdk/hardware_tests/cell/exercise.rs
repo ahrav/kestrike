@@ -72,6 +72,8 @@ the open's session and the keys whose last ledger line is a fill and whose read 
 no longer shows what the start lost. Where an entry stands at the judged start's name as check's requests
 begin, whatever it holds, check fills no key, and where its rules hold it exits 1 with no RESULT, tells the
 entry's path and leaves an earlier report as it stands; a rule that fails is printed as at a first check.
+Behind its connection and ahead of its first read, check reads the last start again: where another start stands,
+it reads and fills no key and exits 1 with no RESULT.
 check publishes its report cell-check.<ordinal> ahead of RESULT: the run, the cycle, the judged ordinal, the
 arm that judged it (event or control), the RESULT object and the count of filled keys that missed behind a
 start with no clean stop on record; a check whose report cannot be published exits 1 and prints no RESULT.
@@ -691,8 +693,8 @@ pattern's; a check with no event, of a cut or of a replace finds its accepted op
 ledger's last
 line's; the control arm of a check of a return or of a successor finds its accepted open under such a session;
 a check of a cut or of a replace finds a pattern line under its accepted open's session; a ledger append fails;
-the record cell-missed.<ordinal> cannot be written, or stood ahead of check's first request where check's rules
-hold or a key is left to fill; or
+another start stands behind check's connection; the record cell-missed.<ordinal> cannot be written, or stood
+ahead of check's first request where check's rules hold or a key is left to fill; or
 standard output refuses RESULT or CLOCK. A ledger whose rows the reader refuses is a refused input; a row under
 a session below the session of the row before it, or under a session no tenure activated, is such a row.
 fill and check read the pattern record and the last start's end record ahead of the ledger, so each exit behind

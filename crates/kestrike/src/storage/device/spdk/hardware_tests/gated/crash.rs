@@ -67,8 +67,10 @@
 //! - REPAIR-RECORDED: ahead of its first refill, under the ledger's lock, the standing check lodges
 //!   `cell-missed.<ordinal>` with the filled keys that it missed, and no command of a cycle removes it. Where
 //!   that entry stands as the requests of a later `check` of the start begin, whatever it holds, the standing
-//!   check refills no key and exits 1 in the place of a verdict that holds. So no `check` passes a start over a
-//!   miss that an earlier one repaired, whichever end the earlier one took.
+//!   check refills no key and exits 1 in the place of a verdict that holds. Behind its connection that check
+//!   reads the last start again and exits 1 over another one, so the record names the start whose owner takes
+//!   the refill. So no `check` passes a start over a miss that an earlier one repaired, whichever end the
+//!   earlier one took.
 //! - NO-RESULT: where the judged start stands behind no interrupted start and was given no instant, `check`
 //!   reads the reuse record of every start of the cycle up to it whose open was accepted and, where the listing
 //!   of those records and
@@ -2089,13 +2091,7 @@ pub(super) fn reusing_with<C: Call>(
     // The last start is read again ahead of the dial and behind it: a later start that stands at one of the two
     // reads ends the pass ahead of its first request; neither read tells a start that opens behind the second
     // one.
-    let another = || match last_start(dir) {
-        Ok(stands) if stands == last => Ok(()),
-        Ok(_) => Err(format!(
-            "another start than start {last} opened behind the read of its records"
-        )),
-        Err(error) => Err(format!("the state directory: {:?}", error.kind())),
-    };
+    let another = || commands::unsucceeded(dir, last);
     let dialed = match sends {
         true => another()
             .and_then(|()| connect(exercise, &pattern, &opening))

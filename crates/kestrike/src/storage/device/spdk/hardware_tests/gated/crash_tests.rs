@@ -2642,34 +2642,40 @@ fn check_of_a_loss(
     (exit, String::from_utf8(out).unwrap())
 }
 
+/// `listening` waits for the owner's socket: an owner listens behind its check of the entry at the open record's
+/// name, so a case restates that record behind it alone.
+fn listening(dir: &Path) {
+    let begun = Reading::now();
+    while !dir.join(SOCKET).exists() && begun.elapsed() < SPAN {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// `restated` publishes the record of `kind` and `ordinal` again with `members` in the place of its own.
+fn restated(dir: &Path, (kind, ordinal): (&str, u64), members: &[(&str, Value)]) {
+    let name = record_name(kind, ordinal);
+    let text = state::read(dir, &name).unwrap().expect("the record");
+    let mut record: Value = serde_json::from_str(text.trim_end()).unwrap();
+    for (member, value) in members {
+        record[*member] = value.clone();
+    }
+    state::publish(dir, &name, format!("{record}\n").as_bytes()).unwrap();
+}
+
 /// `recorded_cold` puts the open of the serving start 2 on record as a cold one whose store named no checkpoint,
 /// the open behind which the standing check refills each filled key that missed. It returns the first filled key,
 /// a fill that start 1 owes.
 fn recorded_cold(exercise: &Exercise) -> u64 {
     use super::super::cell::rules::OPENED_COLD;
     let dir = exercise.base.state.as_path();
-    // The owner listens behind its check of the entry at the open record's name.
-    let begun = Reading::now();
-    while !dir.join(SOCKET).exists() && begun.elapsed() < SPAN {
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    let rewritten = |kind: &str, members: &[(&str, Value)]| {
-        let name = record_name(kind, 2);
-        let text = state::read(dir, &name).unwrap();
-        let text = text.expect("a record of start 2");
-        let mut record: Value = serde_json::from_str(text.trim_end()).unwrap();
-        for (member, value) in members {
-            record[*member] = value.clone();
-        }
-        state::publish(dir, &name, format!("{record}\n").as_bytes()).unwrap();
-    };
+    listening(dir);
     let cold = [
         ("open", "cold".into()),
         ("reason_code", OPENED_COLD.into()),
         ("warm_reads_peak", Value::Null),
     ];
-    rewritten("open", &cold);
-    rewritten("gated", &[("checkpoint_named", false.into())]);
+    restated(dir, ("open", 2), &cold);
+    restated(dir, ("gated", 2), &[("checkpoint_named", false.into())]);
     let held = Book::open(dir, &exercise.header()).unwrap();
     filled(&held.expect("the cycle's ledger").0)[0].0
 }
@@ -2956,6 +2962,105 @@ fn a_check_that_cannot_record_its_missed_keys_refills_none_and_the_next_one_read
         (0, &json!("check:missed-fill")),
         "{}",
         again.1
+    );
+}
+
+/// A connection of a check to start 2, which serves under a session of its own, as the records and the check of
+/// the case name it: under `session`, the one of start 1. `served` answers that own session ahead of the dial.
+fn check_under_one_session(
+    exercise: &Exercise,
+    (loss, session): (&Loss, u64),
+    at_fill: &dyn Fn(),
+    served: impl FnOnce() -> u64,
+) -> (i32, String) {
+    let seen = Seen {
+        boot: None,
+        host_time: false,
+    };
+    let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+        let mut serving = opening.clone();
+        serving.session = Some(served());
+        let call = commands::remote(exercise, acts, &serving)?;
+        Ok(Lost {
+            call: Under { call, session },
+            loss,
+            at_fill,
+            behind: &|_, _| Ok(()),
+        })
+    };
+    let (held, seams) = (exercise.clone(), (commands::answering, connect));
+    let (caller, mut out) = ((own_euid(), None), Vec::new());
+    let exit = checking(held, caller, &seen, seams, &mut clock_us, &mut out);
+    (exit, String::from_utf8(out).unwrap())
+}
+
+/// A turnover between a check's lookup of the end and its dial. The check selected start 1, which then stops
+/// clean. Start 2 opens warm under the same session and lost a fill that it owes, and its owner takes the dial.
+/// The check sends no fill, leaves no record and exits 1, and start 2's own check then reads the loss. The case
+/// refuses a check that refills a key of another start than the one its record names.
+#[test]
+fn a_check_whose_start_gives_way_ahead_of_its_dial_refills_no_key_and_the_next_start_s_check_reads_the_loss()
+ {
+    use std::sync::mpsc::channel;
+    let given = &Given::default();
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (loss, fills) = (Loss::of([]), AtomicU64::new(0));
+    let (loss, fills) = (&loss, &fills);
+    let at_fill = || {
+        fills.fetch_add(1, Ordering::AcqRel);
+    };
+    let ((dialing, dials), (opened, serves)) = (channel(), channel());
+    let (early, left, sent, later) = std::thread::scope(|threads| {
+        let (first, (early, session), _) =
+            tenure(&cycle, (&mut rig, &mut doubled), (1, given), move |_| {
+                assert_eq!(fill(exercise, given), (0, String::new()), "the fill");
+                let held = Book::open(dir, &exercise.header()).unwrap();
+                let rows = held.expect("the cycle's ledger").0;
+                loss.0.lock().unwrap().insert(filled(&rows)[0].0);
+                let session = rows.lines[0].session;
+                let served = move || {
+                    dialing.send(()).unwrap();
+                    serves.recv_timeout(SPAN).expect("start 2 serves")
+                };
+                let early = threads.spawn(move || {
+                    check_under_one_session(exercise, (loss, session), &at_fill, served)
+                });
+                dials.recv_timeout(SPAN).expect("the check's dial");
+                (early, session)
+            });
+        assert_eq!(first.stopped, Stopped::Clean, "{first:?}");
+        cycle.ended(1);
+        let second = shape().arena(TestPlatform::heap(4096));
+        let mut rig = rebooted(&rig, &second);
+        let (second, checks, _) = tenure(&cycle, (&mut rig, &mut doubled), (2, given), |_| {
+            listening(dir);
+            let served = second_session(dir);
+            restated(dir, ("open", 2), &[("session", session.into())]);
+            opened.send(served).unwrap();
+            let early = early.join().unwrap();
+            let left = [1, 2].map(|ordinal| dir.join(record_name("missed", ordinal)).exists());
+            let sent = fills.load(Ordering::Acquire);
+            let later = check_under_one_session(exercise, (loss, session), &at_fill, || served);
+            (early, left, sent, later)
+        });
+        assert_eq!(second.open, Opened::Warm, "{second:?}");
+        checks
+    });
+    let result = tagged(&later.1, "RESULT").map(|result| result["reason_code"].clone());
+    assert_eq!(
+        (early, left, sent),
+        ((1, String::new()), [false, false], 0),
+        "the check that selected start 1; start 2's own check then read {result:?}"
+    );
+    assert_eq!(
+        (later.0, result),
+        (0, Some(json!("check:3"))),
+        "start 2's own check reads the fill that start 2 lost: {}",
+        later.1
     );
 }
 

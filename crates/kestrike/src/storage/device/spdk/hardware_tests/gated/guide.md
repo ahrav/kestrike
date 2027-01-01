@@ -2102,7 +2102,9 @@ What a verdict of `check` rests on, beside the rules above:
   requests, whatever it holds, that check refills no key, and where the cell's rules hold it exits 1 with no
   `RESULT` and no report of its own and tells the entry's path; the report that an earlier check left stays.
   A rule of the cell that fails there is judged as at a first check. The entry binds the start of its name
-  alone: a later start of the cycle gets its own verdict. A check that cannot write the record refills no
+  alone: a later start of the cycle gets its own verdict. So behind its connection and ahead of its first
+  read the check reads the last start again, as a `reuse` does, and where another start stands it reads and
+  refills no key, leaves no entry and exits 1. A check that cannot write the record refills no
   key and exits 1, so the next one reads the same misses.
 - **Where the count shows no miss.** The count rests on the rules that place the ledger's rows: two starts
   under one session, a row under a session that no accepted open names, an interrupted start at an instant

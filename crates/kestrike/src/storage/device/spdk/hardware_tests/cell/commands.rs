@@ -3182,6 +3182,19 @@ pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Op
     }
 }
 
+/// `unsucceeded` is an error where the last start of `dir` is another than `last`, which the caller selected
+/// ahead of its dial. An owner listens behind the record of its own start, so a connection made ahead of an
+/// answer of `Ok` is to start `last`.
+pub(crate) fn unsucceeded(dir: &Path, last: u64) -> Result<(), String> {
+    match last_start(dir) {
+        Ok(stands) if stands == last => Ok(()),
+        Ok(_) => Err(format!(
+            "another start than start {last} opened behind the read of its records"
+        )),
+        Err(error) => Err(format!("the state directory: {:?}", error.kind())),
+    }
+}
+
 /// `answering` dials `dir/owner.sock` once without blocking. A nonblocking Unix socket connect can report
 /// `WouldBlock` when the listener's accept queue is full, so that result counts as a listening owner.
 pub(crate) fn answering(dir: &Path) -> Result<bool, String> {
@@ -3865,6 +3878,10 @@ pub(crate) fn check_report(
 /// no refill, and a verdict that holds exits 1 with no `RESULT` and no publication, so an earlier report of the
 /// start stays. A verdict that fails is printed and published as at a first check.
 ///
+/// Behind its connection and ahead of its first request for a key, `checked` reads the last start again
+/// ([`unsucceeded`]): where another start stands it exits 1 with no `RESULT` and leaves no record, so no refill
+/// reaches an owner whose start the record would not name.
+///
 /// The check holds the ledger's lock from its read of the ledger to its return, so its own publication runs
 /// under that lock. A caller that publishes a report behind the check's return hands a [`Seam::keeping`] and
 /// takes the lock over with the ledger, so that its publication runs under the same hold.
@@ -3965,6 +3982,9 @@ pub(crate) fn checked<'p, C: Call>(
         event: exercise.event,
         peer: peered,
         start_us,
+    };
+    let connect = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
+        connect(exercise, pattern, opening).and_then(|call| unsucceeded(dir, last).map(|()| call))
     };
     let call = match opening.open {
         Opened::Refused => match listening(&exercise.base.state) {
