@@ -904,44 +904,94 @@ fn a_page_fence_that_names_no_tenure_refuses_at_the_client_and_leaves_its_mark()
     }
 }
 
+/// A watermark file of `format` that holds `pages` of [`shard`], each a page, its version and its fence, in 64 slots.
+/// The bytes are laid here from the file's description, by no code of the log. The header and each slot hold 64
+/// bytes in format 2 and 128 in format 3. The header is the magic, the format, the count of slots and zeros to byte
+/// 32, the SHA-256 of those 32 bytes, and zeros. A slot is the kind 1 of a page, the shard, the page, the version and
+/// the fence, or the one byte of a free slot, with zeros to its last 12 bytes: the leading ones of the SHA-256 of the
+/// slot's index and the bytes ahead of them.
+fn log_of_pages(format: u16, pages: &[(u16, u64, u64)]) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    let width = match format {
+        2 => 64,
+        _ => 128,
+    };
+    let mut file = [&b"WMRK"[..], &format.to_be_bytes(), &[0, 0, 0, 64]].concat();
+    file.resize(32, 0);
+    file.extend(Sha256::digest(&file));
+    file.resize(width, 0);
+    for index in 0..64_u32 {
+        let mut slot = match pages.get(index as usize) {
+            Some((page, version, fence)) => [
+                &[1, 0, 0, 0, 7][..],
+                &page.to_be_bytes(),
+                &version.to_be_bytes(),
+                &fence.to_be_bytes(),
+            ]
+            .concat(),
+            None => vec![0xFF],
+        };
+        slot.resize(width - 12, 0);
+        let digest = Sha256::digest([&index.to_be_bytes()[..], &slot].concat());
+        file.extend(&slot);
+        file.extend(&digest[..12]);
+    }
+    file
+}
+
 /// PAGE-FENCE holds for the marks a client raises and not for one that its log already holds. A build whose decoder
-/// took every fence could raise a mark to one that breaks the rule. On such a log the damaged page at the marked
-/// version is a regression and no codec refusal, and so is a page that repairs it at a fence below the mark, at each
-/// open; here the mark stands at the last generation, above every session. On a log with no such mark the same two
-/// reads refuse the codec and read the repair.
+/// took every fence could raise a mark to one that breaks the rule, here the last generation, above every session.
+/// The log's file, in either format such a build wrote, still loads at each open with every mark it holds. The damaged
+/// page at the marked version is then a regression of that page and no codec refusal, and so is a page that repairs it
+/// at a fence below the mark; and the mark of the page beside it refuses a lower version and admits its own. On a file
+/// with no mark of the damaged page the same reads refuse the codec and read the repair, and the other mark stands.
 #[test]
 fn a_logged_mark_of_a_refused_fence_loads_and_refuses_the_page_that_repairs_the_damaged_one() {
-    use crate::storage::store::Tracked;
-    let key = Key::Page(shard(), 0);
+    use crate::storage::store::FileLog;
+    use std::os::unix::fs::OpenOptionsExt;
+    let (key, beside) = (Key::Page(shard(), 0), Key::Page(shard(), 1));
     let page = |fence| CoveragePage {
         fence,
         ..CoveragePage::default()
     };
-    let (damaged, tenure) = (page(session_of(u32::MAX, 2)), session_of(3, 2));
-    let regressed = Err(StoreError::Regression(Regression::Value(key)));
+    let (damaged, tenure) = (session_of(u32::MAX, 2), session_of(3, 2));
+    let regressed = |key| Err(StoreError::Regression(Regression::Value(key)));
     let undecoded = Err(StoreError::Codec(CodecError::Field));
-    for (row, marked, unchanged, repaired) in [
-        ("a log of an earlier build", true, regressed, regressed),
-        ("a log with no such mark", false, undecoded, Ok(tenure)),
-    ] {
-        let (store, mut log) = (Shared::new(), MemLog::default());
-        let read = |log: &MemLog| {
-            let mut host = Client::open(store.clone(), log.clone()).unwrap();
+    let directory = fresh_directory("marks-of-an-earlier-build");
+    for (format, marked) in [(2, true), (3, true), (2, false), (3, false)] {
+        let row = format!("format {format}, marked {marked}");
+        let (pages, unchanged, repaired) = match marked {
+            true => (
+                &[(0, 2, damaged), (1, 2, tenure)][..],
+                regressed(key),
+                regressed(key),
+            ),
+            false => (&[(1, 2, tenure)][..], undecoded, Ok(tenure)),
+        };
+        let path = directory.join(format!("{format}-{marked}"));
+        let mut file = std::fs::OpenOptions::new();
+        let file = file.write(true).create_new(true).mode(0o600).open(&path);
+        std::io::Write::write_all(&mut file.unwrap(), &log_of_pages(format, pages)).unwrap();
+        let store = Shared::new();
+        let mut seed = client(&store);
+        for key in [key, beside] {
+            seed.create(key, page(0)).unwrap();
+        }
+        let read = |key| {
+            let log = FileLog::new(path.clone()).unwrap();
+            let mut host = Client::open(store.clone(), log).expect(&row);
             let read = host.read::<CoveragePage>(key);
             read.map(|read| read.value().fence)
         };
-        let mut host = Client::open(store.clone(), log.clone()).unwrap();
-        host.create(key, page(0)).unwrap();
-        plant_page(&store, key, &damaged);
-        if marked {
-            let (version, mut mark) = (Version::new(2).unwrap(), log.held());
-            assert_eq!(damaged.observe(key, version, &mut mark), Ok(true), "{row}");
-            log.record(&mark).unwrap();
-        }
-        assert_eq!(read(&log), unchanged, "{row}: the damaged page");
+        plant_page(&store, key, &page(damaged));
+        assert_eq!(read(key), unchanged, "{row}: the damaged page");
+        assert_eq!(read(beside), regressed(beside), "{row}: a lower version");
         plant_page(&store, key, &page(tenure));
-        assert_eq!(read(&log), repaired, "{row}: the repaired page");
+        assert_eq!(read(key), repaired, "{row}: the repaired page");
+        plant_page(&store, beside, &page(tenure));
+        assert_eq!(read(beside), Ok(tenure), "{row}: the marked version");
     }
+    std::fs::remove_dir_all(&directory).unwrap();
 }
 
 /// The sibling without the held mark: a client that never observed the record reads the same undecodable first
