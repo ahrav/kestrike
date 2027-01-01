@@ -700,6 +700,17 @@ fn a_waiting_stand_in_takes_an_early_sigint_once_behind_its_mark_and_no_inherite
     assert!(written(&cell.at("ready")).is_some());
 }
 
+/// The binder's hold for a point whose limit is `limit` s: fio's own bound on this road is 42 s
+/// from ahead of its start, and the command's limit is the cause of a cut only where less than
+/// that is left as fio is granted its time. So above 40 s the binder holds each bind until
+/// 40 s or less are left of the limit, counted from the binder's own entry.
+fn held(cell: &Cell, limit: u64) {
+    if let Some(hold) = limit.checked_sub(40).filter(|hold| *hold > 0) {
+        let hold = format!("[ \"$1\" = --release ] || sleep {hold}\n");
+        cell.write("binder-behavior", &hold);
+    }
+}
+
 /// `limited` runs the point of `line`, whose limit is `limit` s, and returns its refusal and
 /// the time the command took, read as it returned. It reads the attempt's record ahead of any
 /// discard: the record ends 1 with the refusal.
@@ -767,6 +778,7 @@ fn the_limit_ends_fio_by_one_sigint_and_the_drive_goes_back() {
         let _reaped = Reaped;
         let cell = seated("measure-raw-obeys");
         waiting(&cell, OBEYING);
+        held(&cell, limit);
         let line = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
         let (refusal, took) = limited(&cell, &line, PATIENT);
         if written(&cell.at("ready")).is_none() {
@@ -796,6 +808,7 @@ fn an_fio_that_overstays_is_left_running_on_its_bound_drive() {
         let _reaped = Reaped;
         let cell = seated("measure-raw-overstays");
         waiting(&cell, DEAF);
+        held(&cell, limit);
         let line = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
         let (refusal, took) = limited(&cell, &line, BRIEF);
         let overstayed = format!(
@@ -1083,7 +1096,10 @@ fn an_fio_whose_exit_does_not_show_the_drive_stopped_leaves_it_bound() {
         let cell = seated("measure-raw-unstopped");
         match behavior {
             Ok(behavior) => cell.write("spdk-behavior", behavior),
-            Err(waits) => waiting(&cell, waits),
+            Err(waits) => {
+                waiting(&cell, waits);
+                held(&cell, limit);
+            }
         }
         let asked = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
         let (refusal, took) = limited(&cell, &asked, PATIENT);
@@ -1150,7 +1166,10 @@ fn an_fio_that_a_signal_ends_leaves_its_drive_bound() {
         let cell = seated("measure-raw-killed");
         match behavior {
             Ok(behavior) => cell.write("spdk-behavior", behavior),
-            Err(waits) => waiting(&cell, waits),
+            Err(waits) => {
+                waiting(&cell, waits);
+                held(&cell, limit);
+            }
         }
         let line = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
         let (refusal, took) = limited(&cell, &line, PATIENT);
