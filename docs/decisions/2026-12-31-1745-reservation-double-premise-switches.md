@@ -18,15 +18,17 @@ With both off the double passes each medium command in every state of its
 table and lets each queued command complete in its own order, as it did.
 
 A rule ends a command at the device, so its two words hold for each input
-that the device takes, but for the one that the first bullet names last:
+that the device takes, but for a later part whose name is held, which the
+first bullet states last:
 
 - A command that the device runs in parts ends in every part that the device
   holds waiting without a fault when the rule acts, and completes once on
   final delivery. The count of a rule counts those parts. A part that executed
   ahead of an abort keeps the bytes it moved. Where the device refused a later
   part, the command completes with `Unsent` in the place of the rule's status.
-  One input is not modeled: where a case posted a completion of no command
-  under the name that a later part takes, the submit of that part fails the
+  One kind of input is not modeled: where the name that a later part takes
+  is still held, as by a completion that a case posted for no command, the
+  submit of that part fails the
   device's assertion, the parts ahead of it stay queued, and no record of the
   double names them. Behind a caught failure of that kind the exclusion misses
   them. An abort reaches them only by the table's note of the device, which an
