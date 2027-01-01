@@ -14,9 +14,9 @@ use std::process::Command;
 use shipped::{crate_dir, output};
 
 /// Each case owns its probe and any files to which it applies a stored patch.
-struct Scratch(PathBuf);
+struct CaseDir(PathBuf);
 
-impl Scratch {
+impl CaseDir {
     fn new() -> Self {
         Self(shipped::own_dir("c-abi"))
     }
@@ -40,7 +40,7 @@ impl Scratch {
     }
 }
 
-impl Drop for Scratch {
+impl Drop for CaseDir {
     fn drop(&mut self) {
         fs::remove_dir_all(&self.0).expect("remove the case's files");
     }
@@ -62,7 +62,7 @@ mod records {
             .expect("read the checkout's AArch64 layout")
     }
 
-    fn compiled_rows(own: &Scratch, include: &Path) -> String {
+    fn compiled_rows(own: &CaseDir, include: &Path) -> String {
         let binary = own.0.join("records");
         output(
             Command::new("cc")
@@ -97,7 +97,7 @@ mod records {
     /// the run.
     #[test]
     fn c_records_match_the_committed_rows() {
-        let rows = compiled_rows(&Scratch::new(), &crate_dir().join("include"));
+        let rows = compiled_rows(&CaseDir::new(), &crate_dir().join("include"));
         if COMMITTED_HERE {
             assert_eq!(
                 compare(&committed_rows(), &rows),
@@ -132,7 +132,7 @@ mod records {
     /// unequal pair of the two builds' rows is a pair of rows that open with
     /// `member`, the words ahead of a row's offset.
     fn check_plant(patch: &str, member: &str, wanted: &str, changed: &str) {
-        let own = Scratch::new();
+        let own = CaseDir::new();
         let header = own.plant("include/kestrike.h", patch);
         let rows = compiled_rows(&own, header.parent().unwrap());
         if COMMITTED_HERE {

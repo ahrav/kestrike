@@ -62,7 +62,7 @@ fn a_lost_definition_is_reported_as_missing() {
 
 #[test]
 fn one_more_export_is_an_extra_definition() {
-    let own = Scratch::new();
+    let own = CaseDir::new();
     own.plant("src/lib.rs", "one-export-more.patch");
     let original = crate_dir();
     let copy = own.0.join("crates/kestrike-c");
