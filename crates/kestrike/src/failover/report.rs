@@ -938,11 +938,18 @@ pub struct VolumeEntry {
     pub roll_due: Option<bool>,
     /// A planned same-host restart runs; bit 2.
     pub roll_active: Option<bool>,
-    /// The tenure owes a checkpoint publication that no Publish has settled: its suffix asks for one, its suffix
-    /// reservation was refused and its log stays closed until one commits, it opened cold, over a record that
-    /// names no checkpoint, and owes its first, its warm load holds its fills until one names another slot, its
-    /// warm load left units out, which stay held while the tenure takes fills until one settles, or the capture
-    /// start's reading of the log ahead found one due from the log's pace; bit 3.
+    /// The tenure owes a checkpoint publication, as its capture holds one due or as its last suffix step sampled
+    /// it. `Some(true)` while the capture's flag stands, which a settled Publish alone clears, together with the
+    /// sampled bit. A tenure with a capture policy raises the flag at a suffix step whose sample asks for one; at
+    /// the settle of an open whose suffix reservation was refused for the record's chain, behind which its log
+    /// stays closed until one commits; at its open where it opened cold, over a record that names no checkpoint;
+    /// at a capture start between two passes that finds its volume replacing a lost unit, holding its fills until
+    /// one names another slot, or holding units that its warm load left out while it takes fills, since that mark
+    /// alone bars no fill; and at that start's reading of the log ahead where it finds one due and the tenure's
+    /// set of checkpoint slots is on the owner's thread and holds a free slot beside the one a pass would take.
+    /// That reading can find one due with no growth of the log's head, for a tenure that has published nothing
+    /// over a log that does not turn. With the flag clear, the publication bit of the last suffix step's sample,
+    /// and `None` where no step sampled one; bit 3.
     pub publication_due: Option<bool>,
     pub times: RecoveryTimes,
     /// The warm load's retention account, `None` until the load commits or ends `Unloadable`, `Collided` or
