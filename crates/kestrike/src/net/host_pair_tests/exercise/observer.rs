@@ -1947,7 +1947,10 @@ fn a_principal_with_no_put_grant_is_turned_down_with_its_status_word() {
 /// of its own would take, a port of 0, a pair of addresses, an IPv6 station, a name and no text. A
 /// start reads the observer's own word ahead of the owner's and binds nothing where either is refused.
 /// Two words of one station are refused by both names, and a port with no seven ports above it by
-/// its word's name: an owner answers from eight ports in a row.
+/// its word's name: an owner answers from eight ports in a row. Two stations of one port go on to
+/// the bind, which a port that a socket of the case holds at the observer's loopback address turns
+/// down with the kernel's word for a port in use: the case rests on no address that this host
+/// lacks and on no port that it may not bind.
 #[test]
 fn each_station_word_is_one_address_and_port_or_is_refused_by_its_name() {
     let word = |value: Option<&'static str>| move |_: &str| value.map(str::to_owned);
@@ -1974,12 +1977,18 @@ fn each_station_word_is_one_address_and_port_or_is_refused_by_its_name() {
     let high = "KESTRIKE_PEER=10.0.0.5:65529 has no 7 ports above its port".to_owned();
     assert_eq!(read(Some("10.0.0.5:65529")), Err(high));
     assert!(read(Some("10.0.0.5:65528")).is_ok());
-    // One port at two addresses is two stations: the start goes on to its bind, which an address that
-    // is not this host's turns down.
-    let last = |name: &str| 1 + u8::from(name == "KESTRIKE_PEER");
-    let bind = started(&|name| Some(format!("192.0.2.{}:9", last(name)))).err();
-    let bind = bind.filter(|bind| bind.starts_with("KESTRIKE_OBSERVER=192.0.2.1:9: the bind of "));
-    assert!(bind.is_some(), "the bind's turn-down");
+    // One port at two addresses is two stations: the start goes on to its bind, which the port turns
+    // down, since a socket of this case holds it at the observer's address.
+    let held = row(1).remove(0);
+    let own = at(&held);
+    let peer = SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 2), own.port());
+    let stations = |name: &str| match name {
+        "KESTRIKE_PEER" => Some(peer.to_string()),
+        _ => Some(own.to_string()),
+    };
+    let in_use = std::io::Error::from_raw_os_error(libc::EADDRINUSE);
+    let refused = format!("KESTRIKE_OBSERVER={own}: the bind of {own}: {in_use}");
+    assert_eq!(started(&stations).err(), Some(refused));
 }
 
 /// The text behind `ahead` in `line`, up to the next `;`.
@@ -1994,11 +2003,12 @@ fn behind<'l>(line: &'l str, ahead: &str) -> &'l str {
 /// passes. Its two times are dates of UTC in microseconds; a line in whole seconds has another form.
 /// The time of the last confirmed PUT stands at or behind the end of the pump's turn in which that
 /// PUT returned, which the fixture keeps, and at or ahead of the clock at the load's next reading;
-/// the time of the PUT that was not confirmed stands behind that reading. A writer that stamped
-/// ahead of its turn, one that kept its first confirmed PUT's time, and one that read the end ahead
-/// of the PUT that fails each break that order. The conversion is held to four instants worked with
-/// the calendar by hand: the epoch's first, the two sides of a leap day, a last second of a year,
-/// and the microseconds beside each.
+/// the time of the PUT that was not confirmed stands behind that reading, and at or behind the end
+/// of the pump's last turn, in which that PUT ended, as the fixture keeps it behind the writer's
+/// return. A writer that stamped ahead of its turn, one that kept its first confirmed PUT's time,
+/// and one that read the end ahead of the last turn of the PUT that fails each break that order.
+/// The conversion is held to four instants worked with the calendar by hand: the epoch's first,
+/// the two sides of a leap day, a last second of a year, and the microseconds beside each.
 #[test]
 fn the_writer_ends_at_its_first_unpublished_put_with_both_times_in_microseconds() {
     let at = |seconds, micros: u32| {
@@ -2056,18 +2066,25 @@ fn the_writer_ends_at_its_first_unpublished_put_with_both_times_in_microseconds(
         let order = [turned.as_str(), published, read.as_str()];
         assert!(order.is_sorted(), "the published PUT's time: {order:?}");
         assert!(read.as_str() < ended, "the end's time: {read} and {ended}");
+        // The end's time is read behind the load, so behind the pump's last turn, in which the PUT
+        // that was not confirmed ended.
+        let turned = utc_micros(held.turned.get().expect("the pump's last turn"));
+        assert!(turned.as_str() <= ended, "{turned} and {ended}");
     });
 }
 
 /// A check behind a fill, at the one owner, under three sets of carried lines. Under the line of the
 /// owner's own tenure it reads both keys exact, gives the parent's result and the passing word, and
-/// with no line named from ahead of a kill it writes no `TENURE` line. Under a line that is turned
-/// down it asks for no session and sends no datagram: a check that opened one would send. Under the
-/// two files that the words name, the serving owner's line at a later tenure and the line from
-/// ahead of a kill, it fails `check:open-line`, and its bytes hold each tenure in its own member:
-/// one that read the two files in each other's places, or that gave the carried tenure as the one
-/// that answered, would write other bytes. Its last line there ends in the failing word, which a
-/// status that did not follow the result's `ok` would not.
+/// with no line named from ahead of a kill it writes no `TENURE` line. Under the same line and a
+/// load whose second key was never filled it fails `check:miss` behind a first hit: it read the
+/// first key exact and then the second, where a check that read no key, or the first alone, would
+/// give `ok`. Under a line that is turned down it asks for no session and sends no datagram: a
+/// check that opened one would send. Under the two files that the words name, the serving owner's
+/// line at a later tenure and the line from ahead of a kill, it fails `check:open-line`, and its
+/// bytes hold each tenure in its own member: one that read the two files in each other's places,
+/// or that gave the carried tenure as the one that answered, would write other bytes. Its last
+/// line there ends in the failing word, which a status that did not follow the result's `ok` would
+/// not.
 #[test]
 fn the_check_gives_the_parent_s_result_and_each_tenure_in_its_own_member() {
     let dir = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "observer-check", 0o700);
@@ -2096,13 +2113,18 @@ fn the_check_gives_the_parent_s_result_and_each_tenure_in_its_own_member() {
         r#"{"ahead":null,"answered":null,"carried":null}"#,
     );
     let each = r#"{"ahead":"1.0","answered":"1.2","carried":"1.4"}"#;
+    // Each row: the carried lines, the first key of the check's two, the tenure of the session that
+    // answered, the result's reason with whether it is `ok` and holds a first hit, and the bytes
+    // with a `TENURE` line.
     let rows = [
-        (&own, Some((1, 2)), "opened fresh", None),
-        (&refused, None, "fenced", Some(unread)),
+        (&own, 0, Some((1, 2)), ("opened fresh", true, true), None),
+        (&own, 1, Some((1, 2)), ("check:miss", false, true), None),
+        (&refused, 0, None, ("fenced", false, false), Some(unread)),
         (
             &later,
+            0,
             Some((1, 2)),
-            "check:open-line",
+            ("check:open-line", false, false),
             Some(bytes("warm", "check:open-line", each)),
         ),
     ];
@@ -2117,17 +2139,16 @@ fn the_check_gives_the_parent_s_result_and_each_tenure_in_its_own_member() {
             let filled = filled(who, memory, transport, pump, waits, never(), &mut |_| ());
             assert!(filled.passed, "{}", filled.ended);
             let mut last = Some(filled);
-            for (lines, session, reason, told) in rows {
+            for (lines, first, session, (reason, ok, hit), told) in rows {
                 let socket = last.take().expect("the run ahead").transport;
                 let sent = socket.counts.sent;
                 let line = lines[0].as_ref().and_then(Option::as_ref);
+                let load = Load { first, ..load };
                 let (memory, load) = ((view, releases, Box::default()), (&load, SIM_WAIT_US));
                 let found = checked_over(who, memory, socket, pump, load, line, &mut |_| ());
                 let (run, found, answered) = found;
-                assert_eq!(
-                    (found.ok, found.reason_code.as_str()),
-                    (told.is_none(), reason)
-                );
+                let read = (found.ok, found.first_hit_us.is_some());
+                assert_eq!((found.reason_code.as_str(), read), (reason, (ok, hit)));
                 assert_eq!(answered, session, "the tenure of the session that answered");
                 let left = run.transport.counts.sent > sent;
                 assert_eq!(left, session.is_some(), "a datagram left: {reason}");
@@ -2499,20 +2520,28 @@ fn a_reader_s_time_ends_the_opening_in_flight() {
 }
 
 /// The owners' side sends one datagram more behind the reading ahead of the first GET and then none:
-/// the GET takes its first fragment, and its client ends it at its wait. The reader prints its line,
-/// with the key, the tenure and the client's outcome, and counts the GET under `no_answer`, where
-/// one that told a printed GET by its client's count alone would print none. A GET that took bytes
-/// and ended behind its last resend (`Incomplete(OwnerUnavailable)`) is held by no case: the
-/// client's resends do not run out inside this wait.
+/// the GET takes its first fragment, and its client ends it at its wait, which is the whole of the
+/// reader's 20,000. The reader prints its line, with the key, the tenure and the client's outcome,
+/// where one that told a printed GET by its client's count alone would print none. It counts the
+/// GET under `no_answer` and ends at its time, inside two steps behind that GET's deadline, with
+/// that one count in its closing record, which the case holds whole: a reader that skipped the
+/// count and went on would end later, or with another record. A GET that took bytes and ended
+/// behind its last resend (`Incomplete(OwnerUnavailable)`) is held by no case: the client's
+/// resends do not run out inside this wait.
 #[test]
 fn a_get_that_took_bytes_prints_its_line_where_its_client_ended_it() {
-    let (told, _) = clocked((60_000, 20_000), |reading, _, held| {
+    let (told, lasted) = clocked((20_000, 20_000), |reading, _, held| {
         if reading == 1 {
             held.cap.set(Some(held.sent.get() + 1));
         }
     });
     assert_eq!(told[0], "read: key 0 at 1.2: Incomplete(TimedOut)");
-    assert!(told[1].contains(r#""tenures":[],"no_answer":1,"#));
+    let ended = concat!(
+        r#"READER ENDED {"pid":77,"tenures":[],"no_answer":1,"no_session":0,"#,
+        r#""other_bytes":null,"wait_us":20000,"ended":"time"}"#
+    );
+    assert_eq!(told[1], ended);
+    assert!((20_000..20_000 + 2 * STEP_US).contains(&lasted), "{lasted}");
 }
 
 /// The wall clock steps half a second back between the later tenure's two answers. The reader judges
