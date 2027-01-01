@@ -2616,24 +2616,34 @@ fn the_withdrawal_filters_name_their_causes() {
 
 /// Of `store-regression`, `store-instance-change` and `withdrawn-regression` one pages an entry withdrawn for a store
 /// regression, once, whatever its watermark reads: the row of the client's alarm where the client raised one, and
-/// `withdrawn-regression` where it raised none or none was read. A row on another signal can fire beside it: an entry
-/// that keeps a deferred registrant's label fires `registrant-foreign` as well.
+/// `withdrawn-regression` where it raised none or none was read. Two withdrawn tenures of one shard and volume in two
+/// reports of one host, one behind the other, are one run and page once. A row on another signal can fire beside it: an
+/// entry that keeps a deferred registrant's label fires `registrant-foreign` as well.
 #[test]
 fn a_regression_withdrawal_pages_once_under_each_watermark() {
     use crate::failover::report::{VolumeEntry, WATERMARKS, Watermark, Withdrawal};
+    use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
     for &watermark in WATERMARKS {
         let row = match watermark {
             Watermark::Unavailable | Watermark::Clear => "withdrawn-regression",
             Watermark::Regression | Watermark::Log | Watermark::Checkpoint => "store-regression",
             Watermark::Namespace => "store-instance-change",
         };
-        let (firing, _) = report_rows_firing(VolumeEntry {
+        let withdrawn = |epoch: u32| VolumeEntry {
+            tenure: Some((
+                ShardGeneration::new(1).unwrap(),
+                ActivatedEpoch::new(epoch).unwrap(),
+            )),
             serving: Some(crate::failover::serving::State::Withdrawn),
             withdrawal: Some(Withdrawal::Regression),
             watermark,
             ..controls::owner()
-        });
+        };
+        let (firing, _) = report_rows_firing(withdrawn(2));
         assert_eq!(firing, [(row.to_owned(), 1)], "{watermark:?}");
+        let tenures = [report(withdrawn(2)), report(withdrawn(4))];
+        let firing = report_rows_fired(&catalog(), &tenures);
+        assert_eq!(firing, [(row.to_owned(), 1)], "{watermark:?}, two tenures");
     }
     let (registrants, _) = controls::registrant_deferred();
     let (mut firing, _) = report_rows_firing(VolumeEntry {
