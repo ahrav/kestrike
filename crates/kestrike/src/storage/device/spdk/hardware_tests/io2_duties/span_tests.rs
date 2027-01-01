@@ -6,7 +6,7 @@ use super::super::cell::ops::{Op, Request};
 use super::super::cell::owner::Cut;
 use super::super::cell::timed::Row;
 use super::super::io2::tenure::Counted;
-use super::gaps::Idle;
+use super::fill_tests::{JUDGED as FILL_JUDGED, filled};
 use super::passes::{Flight, Passes, Requests};
 use super::record::{Built, TEST_BUILD, record};
 use super::rows::HIT;
@@ -136,26 +136,22 @@ fn a_hit_span_stands_by_its_witness_and_states_its_bound_where_the_premise_held(
     }
 }
 
-/// A span of fills stands by the time that it counted of its gaps, and its line and `RECORD` state that bound. A turn of
-/// 101 ms breaks no premise of it, since the count takes in what a long turn adds. With a microsecond more of gaps than 5
-/// percent of the span it prints no row. A watch that saw no record view counted none, so its
-/// span states no bound and prints no row.
+/// The fill row stands by the gaps that its span counted and by nothing else, under its own id and over the judge's line of
+/// a fill. Its line and `RECORD` state that bound. A turn of 101 ms breaks no premise of it, since the count takes in what a
+/// long turn adds. A microsecond more of gaps than 5 percent of the span prints no row.
+///
+/// A flight that holds no count of gaps prints none either, whatever else it holds: the one of a watch that saw no record
+/// view, and the one of a hit span, whose witness showed 98.75 percent over three Publishes. A count of gaps beside such a
+/// witness is no reading of a fill span, which asks no witness.
 #[test]
-fn a_span_of_fills_stands_by_the_gaps_that_it_counted() {
-    let judged = [JUDGED.to_owned()];
-    let counted = |total_us| Spanned {
-        flight: Ok(Flight {
-            longest_us: 101_000,
-            shown: None,
-            idle: Some(Idle {
-                total_us,
-                gaps: 3,
-                longest_us: 150_000,
-                adopted: 2,
-            }),
-            ..spanned().flight.unwrap()
-        }),
-        ..spanned()
+fn the_fill_row_stands_by_the_gaps_that_its_span_counted_and_by_no_witness() {
+    let judged = [FILL_JUDGED.to_owned()];
+    let counted = |total_us| {
+        let mut fill = filled();
+        let flight = fill.span.flight.as_mut().unwrap();
+        (flight.longest_us, flight.late_us) = (101_000, 96_000);
+        flight.idle.as_mut().unwrap().total_us = total_us;
+        fill
     };
     let members = [
         "premise",
@@ -178,33 +174,43 @@ fn a_span_of_fills_stands_by_the_gaps_that_it_counted() {
             json!([null, 7_599_999, 94.99, 3, null, 400_001, 150_000]),
         ),
     ] {
-        let span = counted(idle_us);
-        let lines = span.lines("io2", &judged);
-        assert_eq!(lines.as_ref().err(), word.as_ref(), "{span:?}");
-        if let Ok([_, beside]) = lines {
+        let fill = counted(idle_us);
+        let lines = fill.lines("io2", &judged);
+        assert_eq!(lines.as_ref().err(), word.as_ref(), "{fill:?}");
+        if let Ok([row, beside, _]) = lines {
+            let own = r#"{"target": "io2.fill-latency-p99-duties-capture", "#;
+            assert!(row.contains(own) && beside.contains(own), "{row} {beside}");
             let told = r#""in_flight_percent": 95.00, "seen_percent": null, "gaps_kept": null, "#;
             assert!(beside.contains(told), "{beside}");
         }
-        let flight = &span.json("io2", None, None)["flight"];
+        let flight = &fill.json("io2", None, None)["flight"];
         assert_eq!(json!(members.map(|member| &flight[member])), stated);
     }
     let mut passes = Passes::default();
     let read = |passes: &mut Passes, at_us, named| {
         passes.read(at_us, Some(named), Some((0, 0)));
     };
-    read(&mut passes, 5_000, 1);
-    read(&mut passes, 10_000, 2);
+    (1..=2).for_each(|named| read(&mut passes, u64::from(named) * 5_000, named));
     passes.open(Requests::Fills).unwrap();
-    read(&mut passes, 15_000, 2);
+    (3..=5).for_each(|named| read(&mut passes, u64::from(named) * 5_000, named));
     passes.close();
-    read(&mut passes, 20_000, 3);
-    let unseen = Spanned {
-        flight: passes.flight(),
-        ..spanned()
+    read(&mut passes, 30_000, 6);
+    let (unseen, hits) = (passes.flight().unwrap(), spanned().flight.unwrap());
+    assert_eq!((unseen.adopted, unseen.idle), (3, None));
+    let hits = Flight { adopted: 3, ..hits };
+    let both = Flight {
+        idle: filled().span.flight.unwrap().idle,
+        ..hits
     };
-    assert_eq!(unseen.lines("io2", &judged), Err("witness"));
-    let flight = &unseen.json("io2", None, None)["flight"];
-    assert_eq!(flight["in_flight_percent"], json!(null));
+    for flight in [unseen, hits, both] {
+        let mut fill = filled();
+        fill.span.flight = Ok(flight);
+        assert_eq!(fill.lines("io2", &judged), Err("passes"), "{fill:?}");
+        let stated = fill.json("io2", None, Some(&Ok(judged.to_vec())));
+        let told = ["printed", "withheld", "why", "relayed"].map(|member| &stated[member]);
+        let why = "the flight is no measure of the span's own gaps";
+        assert_eq!(json!(told), json!([false, "passes", why, null]));
+    }
 }
 
 /// Each end that keeps the row back prints no line, though the judge printed one, and `RECORD` states its word and keeps

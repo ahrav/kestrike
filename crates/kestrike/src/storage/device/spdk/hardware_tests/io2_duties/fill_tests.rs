@@ -1,5 +1,6 @@
 //! The fill span over the simulated rig, and the lines and the member of `RECORD` that it leaves.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -7,7 +8,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::super::cell::ops::{Op, Request};
-use super::super::cell::owner::{CellRig, Shape};
+use super::super::cell::owner::{CellRig, Cut, Shape};
 use super::super::cell::sim::Sim;
 use super::super::cell::tape::Header;
 use super::super::cell::timed::Row;
@@ -233,6 +234,84 @@ fn a_fill_row_that_the_gate_holds_back_states_no_judge_line_and_no_movement_betw
         (log["gate"], log["moved"]) = (gate.into(), moved);
         log["closing"][end] = reads;
         assert_eq!(stated["log"], log, "{gate}");
+    }
+}
+
+/// The words that hold the fill row back are its own, each of them is reached, and there is no other. The gate of the log
+/// answers in six words over each pair of samples of a small log: an unread one, and every session, start, open bit and
+/// order of the four ends up to block 2. A span that never opened brings the seventh, `unopened`. `RECORD` states one of
+/// the seven, or `passed`.
+///
+/// The row's own word is then one of nine, over each of those answers beside each kind of flight, load, count and cut.
+/// `witness` is none of them: it is the hit row's.
+#[test]
+fn the_fill_row_is_held_back_in_its_own_words_and_in_no_other() {
+    let small = |nth: u64| {
+        let mut read = sample((nth % 3, nth / 3 % 3, nth / 9 % 3, nth / 27 % 3));
+        (read.recorded.session, read.recorded.start) = (SESSION + nth / 81 % 2, nth / 162 % 2);
+        read.open = nth / 324 == 0;
+        Some(read)
+    };
+    let samples: Vec<Option<Sample>> = std::iter::once(None).chain((0..648).map(small)).collect();
+    let mut answers = BTreeMap::new();
+    for &opening in &samples {
+        for &closing in &samples {
+            let answer = gate(SESSION, (opening, closing)).map_or_else(|word| word, |_| "passed");
+            answers.entry(answer).or_insert((opening, closing));
+        }
+    }
+    let words = |said: &BTreeMap<&str, _>| said.keys().copied().collect::<Vec<_>>().join(" ");
+    assert_eq!(
+        words(&answers),
+        "another back closed crossed idle passed unread"
+    );
+    type Change = fn(&mut Filled);
+    let changes: [Change; 10] = [
+        |_| (),
+        |fill| fill.span.cut = Some(Cut::new("cut")),
+        |fill| fill.span.load = None,
+        |fill| fill.span.counts.failed = 1,
+        |fill| fill.span.flight = Err("no bound".to_owned()),
+        |fill| fill.span.flight = spanned().flight,
+        |fill| fill.span.flight.as_mut().unwrap().idle = None,
+        |fill| fill.span.flight.as_mut().unwrap().length_us = 1,
+        |fill| fill.span.flight.as_mut().unwrap().adopted = 1,
+        |fill| fill.loaded = 1,
+    ];
+    let (mut gates, mut rows) = (BTreeMap::new(), BTreeMap::new());
+    for (opening, closing) in answers.values() {
+        for (nth, change) in changes.iter().enumerate() {
+            for opened_us in [None, Some(77)] {
+                let mut fill = Filled {
+                    opening: answered(*opening),
+                    closing: answered(*closing),
+                    opened_us,
+                    ..filled()
+                };
+                change(&mut fill);
+                let stated = fill.json("io2", None, Some(&Ok(vec![])));
+                let word = |value: &Value| value.as_str().map(str::to_owned);
+                gates.insert(word(&stated["log"]["gate"]).unwrap(), nth);
+                rows.insert(word(&stated["withheld"]).unwrap(), nth);
+            }
+        }
+    }
+    let said = |said: &BTreeMap<String, usize>| said.keys().cloned().collect::<Vec<_>>().join(" ");
+    assert_eq!(
+        said(&gates),
+        "another back closed crossed idle passed unopened unread"
+    );
+    assert_eq!(
+        said(&rows),
+        "adopted cut judge load loaded log passes requests share"
+    );
+}
+
+/// A sample that read `sample` at its first try, or that no try read.
+fn answered(sample: Option<Sample>) -> Sampling {
+    Sampling {
+        held: 0,
+        ended: Some(sample.ok_or(CaptureError::Unavailable)),
     }
 }
 

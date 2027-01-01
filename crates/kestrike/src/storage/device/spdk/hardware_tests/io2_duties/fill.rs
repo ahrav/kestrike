@@ -20,6 +20,8 @@
 //!   span's own. So a span that never opened states no flight, no report ahead of its opening and no movement of the log.
 //!   Three things are carried over from ahead of the span and named so: the load, the duties' counts of the whole tenure,
 //!   and the capture that the report named last.
+//! - ROW-ASKS: the row stands by the evidence that its conditions name and by no other. Where a reading of it is missing, or
+//!   contradicts another, the row is held back.
 
 use serde_json::{Value, json};
 
@@ -34,7 +36,7 @@ use super::client::Objects;
 use super::front::Front;
 use super::hit::unplayed;
 use super::log::{Moved, Sample, Sampling, TURNS, compared, gate};
-use super::passes::{Passes, Requests};
+use super::passes::{Flight, Passes, Requests};
 use super::rows::{FILL, id};
 use super::span::{Load, PHASE, Spanned};
 use super::tenure::{Turn, VIEW_US};
@@ -325,22 +327,28 @@ impl Filled {
         self.opened_us.map(|_| moved).ok_or("unopened")
     }
 
+    /// The flight where it measures the gaps of a span of fills. Such a span asks no witness, so a flight that holds one's
+    /// answers is another span's.
+    fn measured(&self) -> Option<&Flight> {
+        let flight = self.span.flight.as_ref().ok();
+        flight.filter(|flight| flight.idle.is_some() && flight.shown.is_none())
+    }
+
     /// The word of why the span prints no line whatever the judge says: a word of [`Spanned::withheld`], or one of the fill
     /// row's own. They are `log`, the gate or a span that never opened; `loaded`, a loaded key that missed; and `adopted`,
-    /// fewer than [`ADOPTED`] Publishes inside the span. The gate stands ahead of the reads of the passes, since a sample
-    /// that no turn read opens no span that they could bound.
+    /// fewer than [`ADOPTED`] Publishes inside the span. `passes` holds here for a flight that measured no gaps as well. The
+    /// gate stands ahead of the reads of the passes, since a sample that no turn read opens no span that they could bound.
     pub(super) fn withheld(&self) -> Option<&'static str> {
-        let adopted = self.span.flight.as_ref().map(|flight| flight.adopted);
-        match self.span.withheld() {
-            word @ Some("cut" | "load") => word,
+        let (word, flight) = (self.span.withheld(), self.measured());
+        match (word, flight) {
+            (Some("cut" | "load"), _) => word,
             _ if self.opened_us.is_none() => Some("log"),
-            word @ Some("requests") => word,
+            (Some("requests"), _) => word,
             _ if self.worked().is_err() => Some("log"),
-            Some(word) => Some(word),
-            None if self.loaded > 0 => Some("loaded"),
-            None => adopted
-                .is_ok_and(|adopted| adopted < ADOPTED)
-                .then_some("adopted"),
+            (_, None) => Some("passes"),
+            (Some(_), _) => word,
+            _ if self.loaded > 0 => Some("loaded"),
+            (None, Some(flight)) => (flight.adopted < ADOPTED).then_some("adopted"),
         }
     }
 
@@ -380,7 +388,7 @@ impl Filled {
         let mut span = self.span.json(kind, samples_sha256, judged);
         let given = judged.and_then(|judged| judged.as_ref().ok());
         let printed = self.lines(kind, given.map_or(&[], Vec::as_slice));
-        let worked = self.worked();
+        let (worked, flight) = (self.worked(), self.span.flight.as_ref());
         span["printed"] = printed.is_ok().into();
         span["judge_measure"] = printed.is_ok().then_some(self.span.row).into();
         span["relayed"] = (printed.as_ref().ok())
@@ -391,6 +399,9 @@ impl Filled {
             Err("log") => span["why"] = worked.err().into(),
             Err("loaded") => span["why"] = "a loaded key missed".into(),
             Err("adopted") => span["why"] = "fewer than two Publishes were adopted".into(),
+            Err("passes") if flight.is_ok() => {
+                span["why"] = "the flight is no measure of the span's own gaps".into();
+            }
             _ => {}
         }
         let differences = compared(self.session, self.sampled());
