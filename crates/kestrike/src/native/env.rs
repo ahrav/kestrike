@@ -833,7 +833,7 @@ fn held(log: &mut String) {
     }
 }
 
-/// `Held` delegates to `S`. After `S::init` returns, `Held::init` prepends the buffered lines to its returned log, where the allocator grants the two one string; where it refuses, the returned log is `S::init`'s own, whole.
+/// `Held` delegates to `S`. After `S::init` returns a log that shows something, `Held::init` prepends the buffered lines to it, where the allocator grants the two one string; where it refuses, the returned log is `S::init`'s own, whole. A log that shows nothing, an empty one or the line of a lost one ([`LOST`]), is returned as it is, and the buffered lines stay for the take behind the hold.
 struct Held<S>(S);
 
 impl<S: EnvSteps> EnvSteps for Held<S> {
@@ -860,9 +860,13 @@ impl<S: EnvSteps> EnvSteps for Held<S> {
     unsafe fn init(&mut self, opts: &sys::spdk_env_opts) -> (i32, String) {
         // SAFETY: `Held::init`'s caller meets the contract of `S::init`.
         let (rc, captured) = unsafe { self.0.init(opts) };
+        // A CAPTURE THAT SHOWS NOTHING GOES BACK ALONE: an empty capture and the line of a lost one tell their reader ([`probed`]) that the init's log shows nothing, and held text ahead of either would read as a log that shows no call of a driver. The held lines stay in the buffer and reach the kept log with the lines the hold takes later.
+        if captured.is_empty() || captured == LOST {
+            return (rc, captured);
+        }
         let mut log = String::new();
         held(&mut log);
-        // The init's own log stands alone where no line was held, and where the growth is refused: its reader ([`probed`]) looks for the bus's calls in it.
+        // The init's own log stands alone where no line was held, and where the growth is refused: its reader looks for the bus's calls in it.
         match !log.is_empty() && grown(&mut log, &captured) {
             true => (rc, log),
             false => (rc, captured),
@@ -1084,7 +1088,7 @@ impl Environment {
             .inspect_err(|_| super::log::written())
     }
 
-    /// `initialize_held` reserves the process latch and holds native logs through initialization with [`Native`]. `kept` receives, in order, the lines buffered at `Native::init` return, the log returned by `Native::init`, and the lines buffered during the remainder of initialization, less the lines that a refused allocation lost ([`held`]).
+    /// `initialize_held` reserves the process latch and holds native logs through initialization with [`Native`]. `kept` receives, in order, the lines buffered at `Native::init` return, the log returned by `Native::init`, and the lines buffered during the remainder of initialization, less the lines that a refused allocation lost ([`held`]). Where that log shows nothing, being empty or the line of a lost one, it stands first and every buffered line follows it ([`Held`]).
     ///
     /// # Errors
     ///

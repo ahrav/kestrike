@@ -897,22 +897,15 @@ pub(crate) unsafe fn held_start(
     unsafe { Environment::held_with(&config(&[]), files, script, reservation, kept) }.map(drop)
 }
 
-/// The report the scripted initialization of [`captured_start`] writes: the bus's call of a driver for the first device the start is allowed, and a last line that ends with no line feed.
-#[cfg(all(debug_assertions, not(loom)))]
-const REPORT: &CStr = c"PCI_BUS: Probe PCI driver: net_ena (1d0f:ec20) device: 0000:1f:00.0 (socket 0)\nEAL: a last line with no line feed";
-
-/// The line a start of [`captured_start`] under a hold of the native log has held where its initialization begins.
-#[cfg(all(debug_assertions, not(loom)))]
-const AHEAD: &CStr = c"EAL: ahead of the init\n";
-
-/// A start over scripted steps that is allowed two devices and keeps its native log in `kept`: under a hold of the native log where `hold` says so, as [`Environment::initialize_held`] runs it, with [`AHEAD`] held ahead of the initialization, and else as a start that keeps its log with no hold runs it. The scripted initialization writes [`REPORT`] to DPDK's log stream under the capture, as the native one writes its report, calls `at_return` as its last act there, and returns `rc`. Behind that return the steps allocate nothing of their own: their list has room for the two steps behind an initialization that returned 0.
+/// A start over scripted steps that is allowed two devices and keeps its native log in `kept`. With `held`, the start runs under a hold of the native log, as [`Environment::initialize_held`] runs it, and the hold has buffered that text where the initialization begins; without, it runs as a start that keeps its log with no hold. The scripted initialization writes `report` to DPDK's log stream under the capture, as the native one writes its report, calls `at_return` as its last act there, and returns `rc`. Behind that return the steps allocate nothing of their own: their list has room for the two steps behind an initialization that returned 0.
 ///
 /// # Safety
 ///
 /// The caller must meet the contract of `Hold::begin`.
 #[cfg(all(debug_assertions, not(loom)))]
 pub(crate) unsafe fn captured_start(
-    hold: bool,
+    held: Option<&'static CStr>,
+    report: &'static CStr,
     rc: i32,
     kept: &mut String,
     at_return: impl FnOnce() + 'static,
@@ -920,13 +913,15 @@ pub(crate) unsafe fn captured_start(
     let mut script = Script::healthy(CORE);
     script.steps.reserve(8);
     script.hook = Some(Box::new(move |step| {
-        if hold && step == Step::PreInit {
-            logged(AHEAD);
+        if let (Some(held), Step::PreInit) = (held, step) {
+            logged(held);
+            // SAFETY: DPDK's log stream is open. The flush hands the hold a text that ends with no line feed.
+            unsafe { libc::fflush(sys::rte_log_get_stream().cast()) };
         }
     }));
     script.returns = Some(Box::new(move || {
         super::capture(|| {
-            logged(REPORT);
+            logged(report);
             at_return();
             rc
         })
@@ -934,7 +929,7 @@ pub(crate) unsafe fn captured_start(
     let latch = Arc::clone(&script.latch);
     let reservation = Reservation::of(&latch).expect("a fresh latch reserves");
     let config = config(&ALLOWED);
-    if hold {
+    if held.is_some() {
         // SAFETY: `captured_start`'s caller meets the contract of `Hold::begin`.
         let started = unsafe { Environment::held_with(&config, None, script, reservation, kept) };
         return started.map(drop);

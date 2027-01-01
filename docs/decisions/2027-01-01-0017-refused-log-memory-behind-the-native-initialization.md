@@ -38,8 +38,13 @@ What a refusal costs, place by place:
 - Under a hold, the held lines stand ahead of the initialization's log
   where the allocator grants the two one string, and are dropped where
   it does not: the initialization's own log is the one a reader looks
-  for the bus's calls in. A refused growth while the held lines are
-  taken keeps the whole lines taken ahead of it.
+  for the bus's calls in. A log that shows nothing, an empty capture
+  or the line of a lost one, goes back alone and the held lines follow
+  it in the kept log: held text ahead of it, with a line feed or with
+  none, would read as a log that shows no call of a driver, and a
+  probed start would be classed as one that failed ahead of the bus.
+  A refused growth while the held lines are taken keeps the whole
+  lines taken ahead of it.
 - `KeptLog::keep` drops an unfinished last line where the growth for
   its line feed is refused, so each line of a kept log still ends with
   its line feed.
@@ -73,12 +78,17 @@ a start whose function is in reach.
 
 Rejected:
 
-- An empty log for a refused copy. Under a hold the held lines would
-  then stand as the whole log, and a reader would take them for the
-  log of a failure ahead of the bus: the initialization's result would
-  change with the refusal. A flag beside the log would carry the same
-  word through the steps' signature and every double of them; the line
-  carries it in the log itself and tells the log's reader.
+- An empty log for a refused copy. It would read as probed as well,
+  since a capture that shows nothing goes back alone, but it tells the
+  log's reader nothing: an empty log is also what a library that wrote
+  no line leaves. The line says that a log was written and lost. A
+  flag beside the log would carry the same word through the steps'
+  signature and every double of them.
+- Held text joined ahead of a capture that shows nothing, with the
+  line of a lost log behind a line feed of its own. The feed is one
+  more growth to be refused, and the empty capture of a stream that
+  failed would still stand behind held text as a log with no call in
+  it.
 - A copy of a failed initialization's log for its keeper. The start
   that fails under short memory is the one whose log an operator
   reads, and a move needs no memory.
