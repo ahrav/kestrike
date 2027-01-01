@@ -20,7 +20,8 @@
 //!   connected. It sends each datagram whole, in one send, to the owner's address at the owner's base
 //!   port. It takes as the owner's answer a datagram from the owner's address whose source port is
 //!   that base port or one of the [`FLOWS`] - 1 above it, the ports an owner answers from. Every other
-//!   datagram is counted under its source and handed to no slot.
+//!   datagram is handed to no slot and counted, under its source for the first sixteen sources and
+//!   in one sum for every further one.
 //! - NO-FRAGMENTS: the socket's path-MTU mode forbids IP fragments. A datagram above the path's MTU
 //!   fails its send, which is counted, and never leaves in pieces: an owner turns every fragment down.
 //! - STATES-WHAT-IT-SAW: a line states what was sent and what came back, with whence. No line holds a
@@ -45,16 +46,24 @@
 //!
 //! - `KESTRIKE_OBSERVER` is the observer's own data address and base port, the ones the owner's
 //!   configuration names for this client, and `KESTRIKE_PEER` the serving owner's data address and base
-//!   port. Each is one IPv4 address and a port above 0, as `10.0.0.5:9000`: a word that is unset, a
-//!   bare address and a pair of addresses are refused by the word's name, ahead of the bind. The
+//!   port. Each is one IPv4 address and a port above 0 with seven ports above it, as `10.0.0.5:9000`:
+//!   a word that is unset, a bare address and a pair of addresses are refused by the word's name,
+//!   ahead of the bind, and so are two words of one station. The observer hears one station:
+//!   `KESTRIKE_PEER` is read once, every datagram goes to it, and an answer is taken from its address
+//!   and its eight ports alone. An owner or a standby at another address or base port is not heard,
+//!   so a check behind a takeover needs the standby's station, and a standby that takes the owner's
+//!   address reads as a restart. Two entry points cannot hold the observer's station at once: the
+//!   second is turned down at its bind. The
 //!   parent's entry points, the hosted client's, read `KESTRIKE_PEER` as an address alone.
 //!   `KESTRIKE_MAPPINGS` is not read.
 //! - The key file, the client's index, the words of the load and the open file are the parent's, read
 //!   by its readers: `fill` and `write` read the load as the parent's `fill` does, and `check` and
 //!   `read` as its `check` does.
 //! - `KESTRIKE_READER_SECONDS` is the reader's longest time in seconds, and
-//!   `KESTRIKE_READER_WAIT_US` the longest wait of one GET in microseconds, at most 30,000,000. Each
-//!   is refused by its name where it is unset or no whole number from 1: neither has a default.
+//!   `KESTRIKE_READER_WAIT_US` the longest wait of one GET in microseconds, from 1,000 to 30,000,000.
+//!   Each is refused by its name where it is unset or no whole number of its range: neither has a
+//!   default. The seconds count from the reader's first reading of the clock behind its first
+//!   session's opening, and a GET and an opening wait no longer than what is left of them.
 //! - `KESTRIKE_OPEN_LINE_AHEAD`, where set, is the carried copy of the owner's open file as it stood
 //!   ahead of a kill. `check` then prints `TENURE {...}` behind its `RESULT` line, in the same write:
 //!   `ahead`, that file's tenure, `carried`, the tenure of `KESTRIKE_OPEN_LINE`, and `answered`, the
@@ -104,7 +113,13 @@
 //! there alone. It ends failed at `other-bytes`, a complete read that is not the key's object; at
 //! `earlier-tenure-again`, an answer of a tenure below the last that answered; and at `time`, once
 //! its longest time has passed. No signal ends it: it runs under the parent's handler and reads no
-//! flag.
+//! flag. `every-key` and its `status=pass` hold no exact read: a miss is an answer at every tenure,
+//! and a run reads `exact` and `missed` of each tenure itself. A GET that ends otherwise than
+//! complete, missing or at its client's own wait prints `read: key N at G.E: OUTCOME` to standard
+//! error in one write, as an owner's turn-down under pressure does; a GET that drew no answer, which
+//! its client ends at its wait (`Failed(TimedOut)`) or behind its last resend
+//! (`Failed(OwnerUnavailable)`), prints none. Both count under `no_answer`. The end
+//! `earlier-tenure-again` prints `read: key N at G.E: an earlier tenure behind a later one`.
 //!
 //! Each entry point's last line says what ended, that the socket is closed, and the socket's counts:
 //! datagrams sent, full datagrams sent whole, answers taken and those by source port, datagrams from
@@ -123,10 +138,13 @@
 //! the kernel drops for want of receive room is counted nowhere. An observer's address of `0.0.0.0`
 //! binds every address of the host. A datagram above a narrower hop than the kernel knows of counts
 //! as sent whole and is lost on the path. A reader whose first session does not open writes neither
-//! of its two lines. The engine's client keeps one high-water of the tenure for a shard
-//! (`ShardRoutes` of `crates/kestrike/src/net/client/route.rs`) and routes no session at a tenure
-//! below it, so over an owner the end `earlier-tenure-again` is not expected, and a session at a
-//! tenure that the route turns down is counted under `no_session`.
+//! of its two lines. A start that is turned down and a body that unwinds print no line with
+//! `status=`, and at a failed end the panic's text stands behind the last line: a run reads the line
+//! that holds `status=`. Every plain case that binds the transport, all but two, needs a receive
+//! room of 134,400 bytes from the kernel. The engine's client keeps one high-water of the tenure
+//! for a shard (`ShardRoutes` of `crates/kestrike/src/net/client/route.rs`) and routes no session
+//! at a tenure below it, so over an owner the end `earlier-tenure-again` is not expected, and a
+//! session at a tenure that the route turns down is counted under `no_session`.
 //!
 //! What a run of the supervised owner's exercise through the observer does not show: "The remote
 //! observer used the engine client over kernel UDP; the supervised lab owner served over its native
@@ -305,8 +323,7 @@ struct Observer {
 
 impl Observer {
     /// The bytes of receive room that a socket asks of the kernel: a window of whole fragments for
-    /// each request slot of the client's session caps, every datagram an owner can have on its way to
-    /// this client at once.
+    /// each request slot of the client's session caps.
     fn asked_room() -> usize {
         let caps = client_config(0).caps;
         caps.slots as usize * caps.window as usize * MAX_DATAGRAM
@@ -455,6 +472,10 @@ impl<'a> Datagrams<'a> for Observer {
                 taken => Ok(taken),
             };
             if datagram.peer != self.owner.1 {
+                Counts::count(
+                    &mut self.counts.send_faults,
+                    (ErrorKind::InvalidInput, None),
+                );
                 return stopped(DatagramError::Failed { code: None });
             }
             self.whole.clear();
@@ -485,12 +506,16 @@ impl<'a> Datagrams<'a> for Observer {
 /// # Errors
 ///
 /// The refusal's line, by the word's name: a word that is unset, and a value that is no one address
-/// and port above 0, a bare address among them.
+/// and port above 0, a bare address among them, or whose port has no [`FLOWS`] - 1 ports above it.
 fn station(word: &dyn Fn(&str) -> Option<String>, name: &str) -> Result<SocketAddrV4, String> {
     let text = word(name).ok_or_else(|| format!("{name} is not set"))?;
     let station = text.parse::<SocketAddrV4>().ok();
-    (station.filter(|station| station.port() != 0))
-        .ok_or_else(|| format!("{name}={text} is no IPv4 address and port, as 10.0.0.5:9000"))
+    let station = (station.filter(|station| station.port() != 0))
+        .ok_or_else(|| format!("{name}={text} is no IPv4 address and port, as 10.0.0.5:9000"))?;
+    let above = station.port().checked_add(FLOWS as u16 - 1);
+    above
+        .map(|_| station)
+        .ok_or_else(|| format!("{name}={text} has no {} ports above its port", FLOWS - 1))
 }
 
 /// The transport of an entry point: bound to the station of `KESTRIKE_OBSERVER`, toward the owner at
@@ -498,11 +523,16 @@ fn station(word: &dyn Fn(&str) -> Option<String>, name: &str) -> Result<SocketAd
 ///
 /// # Errors
 ///
-/// The refusal's line, by a word's name ([`station`]) or with the own station for a socket that was
-/// refused. No datagram has left.
+/// The refusal's line, by a word's name ([`station`]), by both names for two words of one station,
+/// or with the own station for a socket that was refused. No datagram has left.
 fn started(word: &dyn Fn(&str) -> Option<String>) -> Result<Observer, String> {
     let own = station(word, "KESTRIKE_OBSERVER")?;
     let owner = station(word, "KESTRIKE_PEER")?;
+    if own == owner {
+        return Err(format!(
+            "KESTRIKE_OBSERVER and KESTRIKE_PEER both name {own}"
+        ));
+    }
     Observer::bound(own, owner).map_err(|refused| format!("KESTRIKE_OBSERVER={own}: {refused}"))
 }
 
@@ -524,6 +554,14 @@ impl<'m, P: Pump<'m, Observer>> Pump<'m, Observer> for Watched<'_, P> {
 
     fn idle(&mut self, quiet_us: u64) {
         self.pump.idle(quiet_us);
+    }
+
+    fn served(&mut self, n: usize, bytes: &[u8]) {
+        self.pump.served(n, bytes);
+    }
+
+    fn cut(&mut self) {
+        self.pump.cut();
     }
 }
 
@@ -934,24 +972,27 @@ impl Seen {
     }
 }
 
-/// The reader's two bounds, each a whole number above 0 that its word holds: its longest time in
-/// microseconds, from the seconds of `KESTRIKE_READER_SECONDS`, and the longest wait of one GET, the
-/// microseconds of `KESTRIKE_READER_WAIT_US`, at most [`WAIT_US`].
+/// The reader's two bounds, each a whole number that its word holds: its longest time in
+/// microseconds, from the seconds of `KESTRIKE_READER_SECONDS`, 1 or more, and the longest wait of
+/// one GET, the microseconds of `KESTRIKE_READER_WAIT_US`, from 1,000 to [`WAIT_US`].
 ///
 /// # Errors
 ///
 /// The refusal's line, by the word's name, for a word that is unset or is no such number.
 fn bounds(word: &dyn Fn(&str) -> Option<String>) -> Result<(u64, u64), String> {
-    let number = |name: &str, most: u64| {
+    let number = |name: &str, (least, most): (u64, u64)| {
         let text = word(name).ok_or_else(|| format!("{name} is not set"))?;
         let number = text
             .parse()
             .ok()
-            .filter(|number| (1..=most).contains(number));
-        number.ok_or_else(|| format!("{name}={text} is no whole number from 1 to {most}"))
+            .filter(|number| (least..=most).contains(number));
+        number.ok_or_else(|| format!("{name}={text} is no whole number from {least} to {most}"))
     };
-    let life_us = number("KESTRIKE_READER_SECONDS", u64::from(u32::MAX))? * 1_000_000;
-    Ok((life_us, number("KESTRIKE_READER_WAIT_US", WAIT_US)?))
+    let life_us = number("KESTRIKE_READER_SECONDS", (1, u64::from(u32::MAX)))? * 1_000_000;
+    Ok((
+        life_us,
+        number("KESTRIKE_READER_WAIT_US", (1_000, WAIT_US))?,
+    ))
 }
 
 /// One reading of this host's clocks: the wall clock, read between two readings of the boot clock
@@ -980,11 +1021,14 @@ fn clocks() -> Pair {
 /// client's own `get` and the standing `fetch`, and no PUT. `now` is read right ahead of each GET's
 /// first send and right behind its answer. Behind a GET that ended with no answer, and where the
 /// client holds no session or routes none, it asks the client for a new session, which counts as not
-/// opened where it is not active inside `wait_us`, and goes on with the next key. `tell` gets the
-/// `READER BEGAN` line at the first answer and the `READER ENDED` line at the end, which is one of
-/// four: `every-key` ([`Seen::took`]), the one that passes; `other-bytes`, at a complete read that is
-/// not the key's object; `earlier-tenure-again`; and `time`, once the boot clock of `now` is
-/// `life_us` past its first reading.
+/// opened where it is not active inside `wait_us`, and goes on with the next key. A GET and an
+/// opening wait no longer than what is left of `life_us`, which counts on the boot clock of `now`
+/// from its first reading, behind the first session's opening. `say` gets one line for each GET
+/// that ended otherwise than complete, missing or by its client's own wait, and one for the answer
+/// of an earlier tenure. `tell` gets the `READER BEGAN` line at the first answer and the
+/// `READER ENDED` line at the end, which is one of four: `every-key` ([`Seen::took`]), the one that
+/// passes; `other-bytes`, at a complete read that is not the key's object; `earlier-tenure-again`;
+/// and `time`, once none of `life_us` is left.
 fn read_over<'m>(
     (who, pid): (Who, u32),
     (view, releases, _): Memory<'m>,
@@ -1009,14 +1053,15 @@ fn read_over<'m>(
     let (mut seen, mut serves, mut turn, begun) = (Seen::default(), true, 0, now().1);
     let end = loop {
         let ahead = now();
-        if ahead.1.saturating_sub(begun) >= life_us {
+        let left = life_us.saturating_sub(ahead.1.saturating_sub(begun));
+        if left == 0 {
             break "time";
         }
-        let n = (load.first + turn % load.keys) as u8;
+        let (n, wait) = ((load.first + turn) as u8, wait_us.min(left));
         let session = client.observe().active.filter(|_| serves);
         let got = session.ok_or(GetRefused::NoSession).and_then(|active| {
             let tenure = (active.tenure.generation.get(), active.tenure.epoch.get());
-            let got = client.get(key(n), 0, BODY_CAP as u32, pump.now_us(), wait_us);
+            let got = client.get(key(n), 0, BODY_CAP as u32, pump.now_us(), wait);
             got.map(|id| (tenure, id))
         });
         let (tenure, id) = match got {
@@ -1026,7 +1071,7 @@ fn read_over<'m>(
                 seen.no_session += u64::from(refused == GetRefused::Unrouted);
                 let from = pump.now_us();
                 client.session(from);
-                while client.state() == SessionState::Opening && pump.now_us() - from < wait_us {
+                while client.state() == SessionState::Opening && pump.now_us() - from < wait {
                     pump.turn(&mut client);
                 }
                 client.abandon_opening();
@@ -1039,9 +1084,10 @@ fn read_over<'m>(
                 continue;
             }
         };
+        let waited = client.fetch_report().outcomes.timed_out;
         let fetched = fetch(&mut client, id, pump);
-        let behind = now();
-        turn += 1;
+        let (behind, at) = (now(), format!("{}.{}", tenure.0, tenure.1));
+        turn = (turn + 1) % load.keys;
         let exact = match fetched.outcome {
             Outcome::Complete if fetched.bytes == object(n, load.generation, load.bytes) => true,
             Outcome::Complete => {
@@ -1049,7 +1095,11 @@ fn read_over<'m>(
                 break "other-bytes";
             }
             Outcome::Missing => false,
-            _ => {
+            outcome => {
+                // A GET that its client ended, at its wait or behind its last resend, drew no answer.
+                if client.fetch_report().outcomes.timed_out == waited {
+                    say(format!("read: key {n} at {at}: {outcome:?}"));
+                }
                 (seen.no_answer, serves) = (seen.no_answer + 1, false);
                 continue;
             }
@@ -1061,12 +1111,17 @@ fn read_over<'m>(
             behind,
         };
         if seen.tenures.is_empty() {
-            let ((g, a), first) = (tenure, answer.told());
+            let first = answer.told();
             tell(format!(
-                r#"READER BEGAN {{"pid":{pid},"tenure":"{g}.{a}","first":{first}}}"#
+                r#"READER BEGAN {{"pid":{pid},"tenure":"{at}","first":{first}}}"#
             ));
         }
         if let Some(end) = seen.took(tenure, answer, load.keys) {
+            if end == "earlier-tenure-again" {
+                say(format!(
+                    "read: key {n} at {at}: an earlier tenure behind a later one"
+                ));
+            }
             break end;
         }
     };
@@ -1084,12 +1139,16 @@ fn read_over<'m>(
     }
 }
 
-/// Writes the last line of `run` to standard error in one write and fails the case where the run
-/// did not pass.
+/// Writes `line` to standard error in one write.
+fn said(line: String) {
+    let wrote = std::io::stderr().write_all(format!("{line}\n").as_bytes());
+    wrote.expect("standard error takes the line");
+}
+
+/// Writes the last line of `run` in one write and fails the case where the run did not pass.
 fn ended(run: Run) {
     let (line, passed) = run.closed();
-    let wrote = std::io::stderr().write_all(format!("{line}\n").as_bytes());
-    wrote.expect("standard error takes the last line");
+    said(line);
     assert!(passed, "the run did not pass: its last line stands above");
 }
 
@@ -1189,7 +1248,7 @@ fn read() {
     };
     let ran = under_the_handler(|| {
         over_heap(|memory| {
-            let say = &mut |line| eprintln!("{line}");
+            let say = &mut said;
             let (bounds, pump) = ((&load, life_us, wait_us), &mut Wall::new());
             read_over(who, memory, transport, pump, bounds, &clocks, (say, tell))
         })
@@ -1300,8 +1359,8 @@ impl<'a> Datagrams<'a> for Eight {
 /// other, so that no case's outcome rests on how soon the loopback hands a datagram over: a turn that
 /// finds one on its way is the same instant once more. Under a deaf owner the turn draws the
 /// datagrams of the base port and drops them, so that the port holds none when an owner hears again,
-/// and holds no clock; a datagram that never comes holds it for `1 << 20` turns and no longer. Each
-/// turn's end leaves this host's clock in [`Held`].
+/// and holds no clock; a datagram that has not come behind `1 << 20` turns fails the case with the
+/// four counts. Each turn's end leaves this host's clock and the pump's own in [`Held`].
 struct Looped<'o, 's, 'a, 'r> {
     owners: &'o mut [Owner<'s, 'a, 'r, TestPlatform, SimDisk, Eight>],
     controls: &'o [SimControl],
@@ -1330,12 +1389,15 @@ impl<'m> Pump<'m, Observer> for Looped<'_, '_, '_, '_> {
             self.owners[serves].poll(now);
         }
         let socket = client.transport();
-        let met = (socket.counts.sent, socket.rx_drawn()) == (held.drawn.get(), held.sent.get());
-        self.stood = if met { 0 } else { self.stood.saturating_add(1) };
-        if met || self.deaf.get() || self.stood >= 1 << 20 {
-            self.turn += 1;
-        }
+        let there = (socket.counts.sent, held.drawn.get());
+        let back = (held.sent.get(), socket.rx_drawn());
+        let met = there.0 == there.1 && back.0 == back.1;
+        self.stood = u32::from(!met && !self.deaf.get()) * (self.stood + 1);
+        let lost = "a datagram did not come: sent and drawn, to the owners and back";
+        assert!(self.stood < 1 << 20, "{lost}: {there:?} {back:?}");
+        self.turn += u64::from(self.stood == 0);
         held.turned.set(Some(SystemTime::now()));
+        held.at.set(self.turn * STEP_US);
     }
 
     fn idle(&mut self, quiet_us: u64) {
@@ -1344,14 +1406,15 @@ impl<'m> Pump<'m, Observer> for Looped<'_, '_, '_, '_> {
 }
 
 /// What a case shares with the made owners' sides and with its pump: the sockets of the owners'
-/// eight ports, whether the second owner serves in the place of the first, this host's clock at the
-/// end of the pump's last turn, and the sides' counts of datagrams drawn, of datagrams sent, and of
-/// datagrams drawn at [`FULL`] bytes, each as one datagram.
+/// eight ports, whether the second owner serves in the place of the first, this host's clock and the
+/// pump's at the end of the pump's last turn, and the sides' counts of datagrams drawn, of datagrams
+/// sent, and of datagrams drawn at [`FULL`] bytes, each as one datagram.
 #[derive(Default)]
 struct Held {
     ports: Vec<UdpSocket>,
     later: Cell<bool>,
     turned: Cell<Option<SystemTime>>,
+    at: Cell<u64>,
     drawn: Cell<u64>,
     sent: Cell<u64>,
     full: Cell<u64>,
@@ -1360,7 +1423,8 @@ struct Held {
 /// Runs `body` against two made owners on the loopback, as the client at `peer` of each owner's two
 /// peers, of which the second alone holds the PUT grant. Each owner is the engine's, over a heap
 /// volume of its own, and the second's tenure is two above the first's in the run of the thread's
-/// sessions, which the fixture holds: 1.2 and 1.4 in a thread's first call. The first owner serves
+/// sessions, which the fixture holds: 1.2 and 1.4 in a thread's first call. The second's volume
+/// holds key 9 with one byte of metadata, which a GET that takes none ends at. The first owner serves
 /// until [`Held`] says the second does, and their sides send from the same eight source ports
 /// ([`Eight`]). The body gets that peer's principal and key, a client's memory, the observer's
 /// transport, the pump that turns the client and the owner that serves, and what it shares with both
@@ -1383,7 +1447,11 @@ fn made<T>(
     });
     let (mut owners, mut controls) = (Vec::new(), Vec::new());
     for ((storage, buffers), receive) in storages.iter().zip(&buffers).zip(&receives) {
-        let Device { volume, control } = Device::new(storage, buffers);
+        let mut device = Device::new(storage, buffers);
+        if !owners.is_empty() {
+            publish(storage, &mut device, &key(9), 1, &object(9, 7, 64));
+        }
+        let Device { volume, control } = device;
         let cache = storage.issue_cache().unwrap();
         let registration = cache.register().unwrap();
         let bundle = Bundle {
@@ -1435,13 +1503,28 @@ fn made<T>(
 /// port with its answers, and each other source. An answer of 20,000 bytes, longer than a lease, is
 /// handed in as cut short and counted so: a transport that read each answer as whole would count
 /// none. A datagram of 65,536 bytes, which no UDP send takes, fails its send by the kernel's error,
-/// which the counts keep by its number, and counts as no datagram sent.
+/// which the counts keep by its number, and counts as no datagram sent; so does one for another peer
+/// than the owner, which no send is tried for. The socket reports the path-MTU mode that forbids
+/// fragments, which a transport that never set it would not.
 #[test]
 fn an_answer_is_taken_from_the_owner_s_eight_ports_and_every_other_source_is_counted() {
     let (owners, near) = (row(FLOWS as u16 + 1), row(1).remove(0));
     let (own, base) = (at(&near), at(&owners[0]));
     let other = UdpSocket::bind((Ipv4Addr::new(127, 0, 0, 2), base.port())).unwrap();
     let mut transport = Observer::over(near, base, PEER).unwrap();
+    let (mut mode, mut len): (libc::c_int, _) = (0, size_of::<libc::c_int>() as libc::socklen_t);
+    let (fd, room) = (transport.socket.as_raw_fd(), (&raw mut mode).cast());
+    // SAFETY: the socket is open, and the call writes at most `len` bytes at `mode`, a `c_int`.
+    let read = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::IPPROTO_IP,
+            libc::IP_MTU_DISCOVER,
+            room,
+            &raw mut len,
+        )
+    };
+    assert_eq!((read, mode), (0, libc::IP_PMTUDISC_DO), "the path-MTU mode");
     let seventh = FLOWS as usize - 1;
     let sent: [(&UdpSocket, &[u8]); 4] = [
         (&owners[0], b"base"),
@@ -1510,9 +1593,20 @@ fn an_answer_is_taken_from_the_owner_s_eight_ports_and_every_other_source_is_cou
         transport.send(&[refused]),
         Err(DatagramError::Failed { code })
     );
+    let (other, unsent) = (PeerId(1), Err(DatagramError::Failed { code: None }));
+    assert_eq!(
+        transport.send(&[Outgoing {
+            peer: other,
+            ..refused
+        }]),
+        unsent
+    );
     let faults = transport.counts.send_faults.iter();
     let faults: Vec<_> = faults.map(|((_, code), count)| (*code, *count)).collect();
-    assert_eq!((faults, transport.counts.sent), (vec![(code, 1)], 0));
+    assert_eq!(
+        (faults, transport.counts.sent),
+        (vec![(code, 1), (None, 1)], 0)
+    );
 }
 
 /// The stop request of a case that asks for none, with the signal's name the closing words would use.
@@ -1647,6 +1741,8 @@ fn a_principal_with_no_put_grant_is_turned_down_with_its_status_word() {
 /// name, and so is each value of another form: a bare address, which a reader that filled in a port
 /// of its own would take, a port of 0, a pair of addresses, an IPv6 station, a name and no text. A
 /// start reads the observer's own word ahead of the owner's and binds nothing where either is refused.
+/// Two words of one station are refused by both names, and a port with no seven ports above it by
+/// its word's name: an owner answers from eight ports in a row.
 #[test]
 fn each_station_word_is_one_address_and_port_or_is_refused_by_its_name() {
     let word = |value: Option<&'static str>| move |_: &str| value.map(str::to_owned);
@@ -1665,6 +1761,14 @@ fn each_station_word_is_one_address_and_port_or_is_refused_by_its_name() {
     let unset = |name: &str| Some(format!("{name} is not set"));
     assert_eq!(refusal("KESTRIKE_PEER"), unset("KESTRIKE_OBSERVER"));
     assert_eq!(refusal("KESTRIKE_OBSERVER"), unset("KESTRIKE_PEER"));
+    let both = "KESTRIKE_OBSERVER and KESTRIKE_PEER both name 127.0.0.1:9".to_owned();
+    assert_eq!(
+        started(&|_| Some("127.0.0.1:9".to_owned())).err(),
+        Some(both)
+    );
+    let high = "KESTRIKE_PEER=10.0.0.5:65529 has no 7 ports above its port".to_owned();
+    assert_eq!(read(Some("10.0.0.5:65529")), Err(high));
+    assert!(read(Some("10.0.0.5:65528")).is_ok());
 }
 
 /// The text behind `ahead` in `line`, up to the next `;`.
@@ -1840,46 +1944,54 @@ fn the_check_gives_the_parent_s_result_and_each_tenure_in_its_own_member() {
 /// A reader's case against the made owners, by the index of the reading of its clocks at which each
 /// thing happens, where a thing at [`NEVER`] does not: the reading at which the owner that serves
 /// goes deaf, and the one at which an owner hears again; whether that owner is the second, of the
-/// later tenure, and then whether it holds the keys; the generation the reader holds its reads to,
-/// where the fill wrote 7; and the reading from which the wall clock stands half a second earlier.
-type Scene = ((u64, u64), Option<bool>, u64, u64);
+/// later tenure, and then the generation its keys 0 and 1 were filled at, if they were; the first
+/// key, the count of keys and the generation that the reader holds its reads to, where the first
+/// owner holds the keys 0 and 1 at 7; and the reading from which the wall clock stands half a
+/// second earlier.
+type Scene = ((u64, u64), Option<Option<u64>>, (u32, u32, u64), u64);
 const NEVER: u64 = u64::MAX;
 
-/// Runs the reader's body as process 77 over the keys 0 and 1 under `scene`, with a longest time of
-/// 40,000 microseconds and a wait of 50,000 for one GET. The reading `i` of its clocks gives the wall
-/// clock `9_000_000 + i` and the boot clock `1_000 * i`. Gives the lines told, the last line, and the
-/// made owners' count of datagrams drawn as it stood at each reading.
-fn reader(((silent, heard), later, generation, back): Scene) -> (Vec<String>, String, Vec<u64>) {
+/// Runs the reader's body as process 77 under `scene`, with a longest time of a second and a wait of
+/// 50,000 microseconds for one GET. The reading `i` of its clocks gives the wall clock
+/// `9_000_000 + i` and the boot clock `1_000 * i`, and a second more behind the reading 40, so that
+/// the reader's time ends there and cuts no wait short ahead of it. Gives each line the body said or
+/// told, in their order, the last line, and the made owners' count of datagrams drawn as it stood at
+/// each reading.
+fn reader(((silent, heard), later, read, back): Scene) -> (Vec<String>, String, Vec<u64>) {
     let deaf = Cell::new(false);
     made(1, &deaf, |who, memory, socket, pump, held| {
         let (load, (view, releases, sources)) = (load_of(0, 2), memory);
         let (waits, quiet) = ((&load, (SIM_WAIT_US, 0)), &mut |_| ());
         held.later.set(true);
         let socket = match later {
-            Some(true) => {
-                over_heap(|spare| filled(who, spare, socket, pump, waits, never(), quiet).transport)
-            }
+            Some(Some(generation)) => over_heap(|spare| {
+                let later = (&Load { generation, ..load }, waits.1);
+                filled(who, spare, socket, pump, later, never(), quiet).transport
+            }),
             _ => socket,
         };
         held.later.set(false);
         let memory = (view, releases, sources);
         let fill = filled(who, memory, socket, pump, waits, never(), quiet);
         assert!(fill.passed, "{}", fill.ended);
-        let (readings, drawn, mut told) = (Cell::new(0), RefCell::new(Vec::new()), Vec::new());
+        let (readings, drawn) = (Cell::new(0), RefCell::new(Vec::new()));
+        let told = RefCell::new(Vec::<String>::new());
         let now = || {
             let reading = readings.replace(readings.get() + 1);
             deaf.set((silent..heard).contains(&reading));
             held.later.set(later.is_some() && reading >= heard);
             drawn.borrow_mut().push(held.drawn.get());
             let back = if reading >= back { 500_000 } else { 0 };
-            (9_000_000 + reading - back, 1_000 * reading)
+            let ended = if reading > 40 { 1_000_000 } else { 0 };
+            (9_000_000 + reading - back, 1_000 * reading + ended)
         };
-        let read = (&Load { generation, ..load }, 40_000, 50_000);
+        let (generation, load) = (read.2, load_of(read.0, read.1));
+        let read = (&Load { generation, ..load }, 1_000_000, 50_000);
         let memory = (view, releases, Box::default());
-        let lines: (&mut dyn FnMut(String), &mut dyn FnMut(String)) =
-            (&mut |_| (), &mut |line| told.push(line));
+        let keep = |line: String| told.borrow_mut().push(line);
+        let lines: (&mut dyn FnMut(String), &mut dyn FnMut(String)) = (&mut &keep, &mut &keep);
         let run = read_over((who, 77), memory, fill.transport, pump, read, &now, lines);
-        (told, run.closed().0, drawn.into_inner())
+        (told.into_inner(), run.closed().0, drawn.into_inner())
     })
 }
 
@@ -1913,8 +2025,8 @@ fn first_two() -> String {
 /// Holds a reader under `scene` to its lines: `READER BEGAN` with the first tenure's first answer
 /// where a tenure answered, and `READER ENDED` with the objects `tenures`, the counts `none` of GETs
 /// that ended with no answer and of sessions that did not open, `other`, and the end `ended`, under
-/// which the last line passes for `every-key` alone. Gives the lines told and the made owners'
-/// counts of datagrams drawn.
+/// which the last line passes for `every-key` alone. Gives each line of the body and the made
+/// owners' counts of datagrams drawn.
 fn held_to(
     scene: Scene,
     tenures: &[String],
@@ -1922,19 +2034,26 @@ fn held_to(
     (other, ended): (&str, &str),
 ) -> (Vec<String>, Vec<u64>) {
     let (told, last, drawn) = reader(scene);
-    let first = answer(0, "exact", 1, 0);
-    let began = format!("READER BEGAN {{\"pid\":77,\"tenure\":\"1.2\",\"first\":{first}}}");
-    let mut lines = vec![format!(
+    let first = tenures
+        .first()
+        .and_then(|first| first.split("\"first\":").nth(1));
+    let first = first.and_then(|first| first.split(",\"last\"").next());
+    let began = first
+        .map(|first| format!("READER BEGAN {{\"pid\":77,\"tenure\":\"1.2\",\"first\":{first}}}"));
+    let ended_line = format!(
         "READER ENDED {{\"pid\":77,\"tenures\":[{}],\"no_answer\":{},\"no_session\":{},\
          \"other_bytes\":{other},\"wait_us\":50000,\"ended\":\"{ended}\"}}",
         tenures.join(","),
         none.0,
         none.1
-    )];
-    if !tenures.is_empty() {
-        lines.insert(0, began);
-    }
-    assert_eq!(told, lines);
+    );
+    let lines: Vec<_> = began.into_iter().chain([ended_line]).collect();
+    let readers: Vec<_> = (told
+        .iter()
+        .filter(|line| line.starts_with("READER "))
+        .cloned())
+    .collect();
+    assert_eq!(readers, lines);
     let opens = format!("read: ended {ended}; the session is closed; the socket is closed; ");
     let status = ["; status=fail", "; status=pass"][usize::from(ended == "every-key")];
     assert!(last.starts_with(&opens) && last.ends_with(status), "{last}");
@@ -1952,7 +2071,7 @@ fn held_to(
 fn a_reader_ends_by_itself_once_a_later_tenure_answered_every_key() {
     let later = [answer(1, "exact", 11, 0), answer(0, "exact", 13, 0)];
     let tenures = [first_two(), tenure("1.4", later, (2, 0))];
-    let scene = ((5, 10), Some(true), 7, NEVER);
+    let scene = ((5, 10), Some(Some(7)), (0, 2, 7), NEVER);
     let (told, drawn) = held_to(scene, &tenures, (1, 3), ("null", "every-key"));
     assert!(drawn[0] == drawn[1] && drawn[1] < drawn[2], "{drawn:?}");
     let began = concat!(
@@ -1973,7 +2092,7 @@ fn a_reader_ends_by_itself_once_a_later_tenure_answered_every_key() {
         r#""answered":{"wall_us":9000014,"boot_us":14000}},"exact":2,"missed":0}],"#,
         r#""no_answer":1,"no_session":3,"other_bytes":null,"wait_us":50000,"ended":"every-key"}"#
     );
-    assert_eq!(told, [began, ended]);
+    assert_eq!(told[..2], [began, ended]);
 }
 
 /// The owner is heard again at its own tenure. The reader goes on at that tenure, fifteen GETs more,
@@ -1983,12 +2102,8 @@ fn a_reader_ends_by_itself_once_a_later_tenure_answered_every_key() {
 fn an_owner_that_answers_again_at_its_tenure_does_not_end_a_reader() {
     let ends = [answer(0, "exact", 1, 0), answer(1, "exact", 39, 0)];
     let tenures = [tenure("1.2", ends, (17, 0))];
-    held_to(
-        ((5, 10), None, 7, NEVER),
-        &tenures,
-        (1, 3),
-        ("null", "time"),
-    );
+    let scene = ((5, 10), None, (0, 2, 7), NEVER);
+    held_to(scene, &tenures, (1, 3), ("null", "time"));
 }
 
 /// The later tenure holds no key. Its misses are answers: the reader counts both and ends by itself,
@@ -1997,7 +2112,7 @@ fn an_owner_that_answers_again_at_its_tenure_does_not_end_a_reader() {
 fn a_miss_of_the_later_tenure_is_an_answer_and_is_counted_as_one() {
     let later = [answer(1, "miss", 11, 0), answer(0, "miss", 13, 0)];
     let tenures = [first_two(), tenure("1.4", later, (0, 2))];
-    let scene = ((5, 10), Some(false), 7, NEVER);
+    let scene = ((5, 10), Some(None), (0, 2, 7), NEVER);
     held_to(scene, &tenures, (1, 3), ("null", "every-key"));
 }
 
@@ -2007,10 +2122,20 @@ fn a_miss_of_the_later_tenure_is_an_answer_and_is_counted_as_one() {
 #[test]
 fn an_answer_of_other_bytes_ends_a_reader_with_its_key_and_its_tenure() {
     let ends = ("{\"key\":0,\"tenure\":\"1.2\"}", "other-bytes");
-    held_to(((NEVER, NEVER), None, 8, NEVER), &[], (0, 0), ends);
+    held_to(((NEVER, NEVER), None, (0, 2, 8), NEVER), &[], (0, 0), ends);
 }
 
-/// The owner stays away. The GET in flight ends with no answer, each of the 33 readings up to the
+/// The later owner alone holds the keys at another generation. The reader ends at its first read
+/// there, behind `READER BEGAN`, with that tenure: one that held the bytes at its first tenure alone
+/// would end `every-key`.
+#[test]
+fn other_bytes_at_the_later_tenure_end_a_reader_with_that_tenure() {
+    let ends = ("{\"key\":1,\"tenure\":\"1.4\"}", "other-bytes");
+    let scene = ((5, 10), Some(Some(8)), (0, 2, 7), NEVER);
+    held_to(scene, &[first_two()], (1, 3), ends);
+}
+
+/// The owner stays away. The GET in flight ends with no answer, each of the 34 readings up to the
 /// longest time asks for one session that does not open, and the reader ends failed at that time: a
 /// reader with no bound would not end, and one that sent a GET with no session would count more GETs.
 /// The two bounds are read by their names, and a word that is unset or no number of its range is
@@ -2019,8 +2144,8 @@ fn an_answer_of_other_bytes_ends_a_reader_with_its_key_and_its_tenure() {
 /// which a count of seconds or of nanoseconds is not, and whose boot clock does not go back.
 #[test]
 fn a_reader_ends_at_its_longest_time_where_the_owner_stays_away() {
-    let scene = ((5, NEVER), None, 7, NEVER);
-    held_to(scene, &[first_two()], (1, 33), ("null", "time"));
+    let scene = ((5, NEVER), None, (0, 2, 7), NEVER);
+    held_to(scene, &[first_two()], (1, 34), ("null", "time"));
     let words = |seconds: Option<&'static str>, wait: &'static str| {
         bounds(&move |name: &str| match name {
             "KESTRIKE_READER_SECONDS" => seconds.map(str::to_owned),
@@ -2030,8 +2155,8 @@ fn a_reader_ends_at_its_longest_time_where_the_owner_stays_away() {
     assert_eq!(words(Some("2"), "50000"), Ok((2_000_000, 50_000)));
     let unset = "KESTRIKE_READER_SECONDS is not set".to_owned();
     assert_eq!(words(None, "50000"), Err(unset));
-    for wait in ["0", "30000001", "a second", ""] {
-        let range = "is no whole number from 1 to 30000000";
+    for wait in ["999", "30000001", "a second", ""] {
+        let range = "is no whole number from 1000 to 30000000";
         let refused = format!("KESTRIKE_READER_WAIT_US={wait} {range}");
         assert_eq!(words(Some("2"), wait), Err(refused));
     }
@@ -2067,6 +2192,65 @@ fn an_answer_of_an_earlier_tenure_behind_a_later_one_ends_a_reader() {
     );
     let ended = seen.told(77, 50_000, "earlier-tenure-again");
     assert!(ended.contains(&taken), "{ended}");
+    // A higher generation at a lower epoch is later; a key once more ends nothing; and a third
+    // tenure starts its keys anew.
+    assert_eq!(seen.took((2, 0), one, 2), None);
+    assert_eq!(seen.took((2, 0), one, 2), None);
+    assert_eq!(seen.took((2, 1), Answer { key: 1, ..one }, 2), None);
+    assert_eq!(seen.took((2, 1), one, 2), Some("every-key"));
+}
+
+/// The second owner holds key 9 with metadata, which the reader's GET takes none of. The first
+/// owner misses the key, goes deaf at the reading 3, and the second hears from the reading 6: each
+/// of its twelve GETs ends as too large and prints its line with the key and the tenure, where the
+/// GET that the deaf owner left with no answer prints none. A reader that printed no line would
+/// show an owner that turns each GET down as one that is away.
+#[test]
+fn a_get_that_the_owner_turns_down_prints_its_line() {
+    let miss = answer(9, "miss", 1, 0);
+    let tenures = [tenure("1.2", [miss.clone(), miss], (0, 1))];
+    let scene = ((3, 6), Some(None), (9, 1, 7), NEVER);
+    let (told, _) = held_to(scene, &tenures, (13, 1), ("null", "time"));
+    let single = told.iter().filter(|line| line.starts_with("read: "));
+    let turned = vec!["read: key 9 at 1.4: Failed(TooLarge)"; 12];
+    assert_eq!(single.collect::<Vec<_>>(), turned);
+}
+
+/// A reader of 30,000 microseconds whose owner goes deaf at its first reading, on the pump's clock.
+/// Its one GET waits what is left of the reader's time and no longer, so the reader ends `time`
+/// inside the 50,000 of a GET's wait and tells its end: one that gave each GET its whole wait would
+/// end 50,000 behind its start.
+#[test]
+fn a_reader_s_time_ends_the_get_in_flight() {
+    let deaf = Cell::new(false);
+    made(1, &deaf, |who, memory, socket, pump, held| {
+        let (began, mut told, (view, releases, _)) = (Cell::new(None), Vec::new(), memory);
+        let now = || {
+            deaf.set(true);
+            began.set(began.get().or(Some(held.at.get())));
+            (0, held.at.get())
+        };
+        let (memory, read) = (
+            (view, releases, Box::default()),
+            (&load_of(0, 2), 30_000, 50_000),
+        );
+        let lines: (&mut dyn FnMut(String), &mut dyn FnMut(String)) =
+            (&mut |_| (), &mut |line| told.push(line));
+        drop(read_over(
+            (who, 77),
+            memory,
+            socket,
+            pump,
+            read,
+            &now,
+            lines,
+        ));
+        let lasted = held.at.get() - began.get().expect("a first reading");
+        assert!((30_000..50_000).contains(&lasted), "{lasted}");
+        let ended = "READER ENDED {\"pid\":77,\"tenures\":[],\"no_answer\":1,\"no_session\":0,\
+                     \"other_bytes\":null,\"wait_us\":50000,\"ended\":\"time\"}";
+        assert_eq!(told, [ended]);
+    });
 }
 
 /// The wall clock steps half a second back between the later tenure's two answers. The reader judges
@@ -2078,6 +2262,6 @@ fn a_step_of_the_wall_clock_stands_in_the_pairs_as_read() {
     let later = [answer(1, "miss", 11, 0), answer(0, "miss", 13, 500_000)];
     assert!(later[1].contains("\"asked\":{\"wall_us\":8500013,\"boot_us\":13000}"));
     let tenures = [first_two(), tenure("1.4", later, (0, 2))];
-    let scene = ((5, 10), Some(false), 7, 13);
+    let scene = ((5, 10), Some(None), (0, 2, 7), 13);
     held_to(scene, &tenures, (1, 3), ("null", "every-key"));
 }

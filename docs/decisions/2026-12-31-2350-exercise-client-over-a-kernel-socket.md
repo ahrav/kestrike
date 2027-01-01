@@ -17,8 +17,9 @@ that port from its eight source ports, so a client on a kernel socket
 reads that service with no device of the client host bound. The socket
 is bound to that address and port and is never connected. It takes an
 answer from the owner's address at the owner's base port or one of the
-seven above it, counts every other datagram under its source, and
-forbids IP fragments.
+seven above it, counts every other datagram, under its source for the
+first sixteen sources and in one sum for the rest, and forbids IP
+fragments.
 
 **What stays one.** The second transport brings no second form of the
 session, of the key rules or of a check. Its cases are the engine's
@@ -26,9 +27,10 @@ client, the loader of the carried key file and the exercise's own load
 and check, over another implementation of the datagram seam.
 
 **What a run through it does not show, and the first still does.** A
-run through the socket shows the owner's side: its native receive and
-transmit path, its storage and its service behind a restart. It shows
-nothing of the hosted client: not the client's transport over a bound
+run through the socket reads what an owner answered to a client on a
+kernel socket. That the owner served over its native path, and that a
+restart happened, rest on the run's setup and its other witnesses. It
+shows nothing of the hosted client: not the client's transport over a bound
 interface, its bring-up, the card's receive path on the client host
 and its port's proven stop of DMA, and not a hosted client that
 reconnects behind an owner's restart. The cases of
