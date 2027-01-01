@@ -157,6 +157,8 @@ struct Seconds {
     refused: Vec<u64>,
     /// The start of A behind its take-back that served: its second and its end.
     served: Option<(u64, Ends)>,
+    /// The start of A that found the record naming another host: its second, and the view periods that it waited.
+    displaced: Option<(u64, u32)>,
     /// The reports that A's agent sealed, each with its second.
     reports: Vec<(u64, Vec<u8>)>,
     /// Each nomination an agent sent its process, with its second.
@@ -211,6 +213,7 @@ impl Seconds {
             next: None,
             refused: Vec::new(),
             served: None,
+            displaced: None,
             reports: Vec::new(),
             nominated: Vec::new(),
             handed: Vec::new(),
@@ -334,8 +337,15 @@ impl Seconds {
             // No other writer runs between the two reads of the item, so a write of any value there is this start's.
             let item = || (self.world.store.0.borrow().current(&Key::Shard(shard()))).cloned();
             let successor = item();
-            let (ends, statuses) = comes_up(&self.world, Begins::under(due.ended));
+            let periods = Rc::new(Cell::new(0));
+            let waited = Rc::clone(&periods);
+            let begins = Begins {
+                parking: Box::new(move || waited.set(waited.get() + 1)),
+                ..Begins::under(due.ended)
+            };
+            let (ends, statuses) = comes_up(&self.world, begins);
             let behind = item();
+            self.displaced = Some((at, periods.get()));
             self.feed.run(&statuses, due.run, (at, at), at);
             let left = ((ends.exit, ends.unnamed), ends.to, ends.issued, behind);
             let waits = ((Exit::Stopped, true), from, Vec::new(), successor);
@@ -641,6 +651,8 @@ struct Left {
     third: (Taken, u64),
     /// The start of A that served: its second and its end.
     served: Option<(u64, Ends)>,
+    /// The start of A behind B's takeover: its second, and the view periods that it waited.
+    displaced: Option<(u64, u32)>,
     /// The starts of A that met the attach error.
     refused: Vec<u64>,
     /// The reports that A's agent sealed behind the take-back, each with its second.
@@ -663,6 +675,7 @@ fn taken_back_on_seconds(laid: Laid) -> Left {
         fenced: run.fenced.unwrap_or(END),
         third,
         served: run.served,
+        displaced: run.displaced,
         refused: run.refused,
         reports: run.reports,
     }
@@ -731,6 +744,8 @@ fn nominated(read: &[Second]) -> Option<u64> {
 /// - The fence's own second: B's takeover completes in that second's role read. It registers B's pair and preempts
 ///   A's.
 /// - One second on: the record names B alone, one attempt up, and A's host owns nothing that could turn its bit.
+/// - 87, two seconds behind that takeover: A's next start. It finds B named and waits, to the harness's stop on its
+///   second view period.
 #[test]
 fn a_host_that_first_reads_its_take_back_behind_the_next_bump_loses_the_shard_to_its_named_standby()
 {
@@ -757,6 +772,8 @@ fn a_host_that_first_reads_its_take_back_behind_the_next_bump_loses_the_shard_to
     let record = changes(&left.read, |second| second.record);
     let moved = [(17, beside), (fenced + 1, (b_host(), None, 9))];
     assert_eq!(record, moved, "the shard record");
+    let waited = Some((87, 2));
+    assert_eq!(left.displaced, waited, "A's start behind its successor");
 }
 
 /// A's agent reads its take-back between the write and the bump, one attempt above the nomination it sent, and marks

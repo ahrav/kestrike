@@ -376,6 +376,8 @@ struct Begins {
     connecting: Box<dyn FnMut()>,
     /// Runs at each reading of the turn clock.
     reading: Reading<'static>,
+    /// Runs at each view period of a wait, behind the take of the status cell there.
+    parking: Box<dyn FnMut()>,
 }
 
 impl Begins {
@@ -386,6 +388,7 @@ impl Begins {
             refused: None,
             connecting: Box::new(|| {}),
             reading: Box::new(|_, _, _| {}),
+            parking: Box::new(|| {}),
         }
     }
 }
@@ -397,8 +400,11 @@ fn comes_up(world: &World, begins: Begins) -> (Ends, Vec<Status>) {
     let (link, taken) = (Link::default(), RefCell::new(Vec::new()));
     let take = || taken.borrow_mut().extend(link.status.take());
     let (from, logged) = (road(&world.store), commands(&world.registry).len());
-    let mut reading = begins.reading;
-    let mut park = take;
+    let (mut reading, mut parking) = (begins.reading, begins.parking);
+    let mut park = || {
+        take();
+        parking();
+    };
     let drive = Drive {
         holder: match world.standby {
             true => c_holder(),
