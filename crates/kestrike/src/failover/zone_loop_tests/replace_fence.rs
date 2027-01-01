@@ -2811,23 +2811,24 @@ fn the_first_listing_waits_a_settle_time_behind_an_attach_request_of_a_displaced
     while cell.now_us < first.at + SETTLE_US / 2 {
         turn(&mut cell);
     }
-    // The request is sent on the actuation one tick ahead of the next survey, which stamps its return: the send and
-    // the return stand at two clock readings, and the settle counts from the return.
-    let sent = cell.now_us;
+    // The request is sent on the actuation two ticks ahead of the next survey, which stamps its return: the send and
+    // the return stand two ticks apart, and the settle counts from the return.
     let requests = cell.zone.requests.iter_mut();
     let mut entries = requests.filter(|((volume, _), _)| *volume == lost.active);
     let (_, requested) = entries
         .next()
         .expect("the loop keeps an attach request of a displaced entry");
-    (requested.last_us, requested.returned_us) = (sent - TICK_US, None);
+    (requested.last_us, requested.returned_us) = (cell.now_us - TICK_US, None);
+    cell.now_us += TICK_US;
+    let returned = cell.now_us;
     let at = keeping(&mut cell);
-    assert!(at >= sent + SETTLE_US, "{at} {sent}");
-    assert!(at < sent + SETTLE_US + TICK_US, "{at} {sent}");
+    assert!(at >= returned + SETTLE_US, "{at} {returned}");
+    assert!(at < returned + SETTLE_US + TICK_US, "{at} {returned}");
     let turns = turns_to_flip(&mut cell, &lost);
     let flip_at = turns.last().unwrap().at;
     assert!(
-        flip_at >= sent + TICK_US + 2 * SETTLE_US,
-        "{flip_at} {sent}"
+        flip_at >= returned + TICK_US + 2 * SETTLE_US,
+        "{flip_at} {returned}"
     );
     generation_once(&cell, &lost);
     cell.clean();
@@ -2859,7 +2860,10 @@ fn the_first_listing_waits_a_settle_time_behind_a_detach_whose_gone_entry_a_full
             requested = Some(sent.at);
         }
     }
-    let first_return = requested.unwrap() + TICK_US;
+    // The first survey behind the observed detach runs two ticks behind the request, and the loop stamps that
+    // survey's time as the request's return.
+    let first_return = requested.unwrap() + 2 * TICK_US;
+    cell.now_us = first_return;
     for attached in listed(&cell, lost.active) {
         cell.fixture.world.detach(lost.active, attached);
     }
@@ -2869,23 +2873,25 @@ fn the_first_listing_waits_a_settle_time_behind_a_detach_whose_gone_entry_a_full
     assert!(held.latest(host(shed)).is_none(), "{:?}", held.events);
     assert_eq!(held.events.len(), MAX_EVENTS);
     named(&mut cell);
-    assert!(
-        cell.now_us <= first_return + SETTLE_US / 2,
-        "{} {first_return}",
-        cell.now_us
-    );
     let made = cell.now_us;
     let from = cell.fixture.world.events().len();
-    while cell.now_us < made + SETTLE_US / 2 {
-        turn(&mut cell);
-    }
+    // Two turns establish the fence's floor: the first makes the fence, and the second's survey raises the fence's
+    // origin to one tick behind itself.
+    turn(&mut cell);
+    turn(&mut cell);
     let floor = cell.zone.fence_origin(shard(1)).expect("the fence stands");
     assert_eq!(floor, made + 2 * TICK_US, "the fence's floor");
-    // The record no longer binds the detached instance, and the loop still holds its detach. The request moves to
-    // two ticks ahead of the next survey, which stamps its return past the fence's floor, so that return alone
-    // decides the origin and the first listing waits a settle time behind it.
+    // The record no longer binds the detached instance, and the loop still holds its detach, under the return that
+    // the first survey behind it stamped. The request then moves to two ticks ahead of the next survey, which
+    // stamps its return past the fence's floor, so that return alone decides the origin and the first listing waits
+    // a settle time behind it.
     let stored = cell.zone.detached.get_mut(&(lost.active, relisted));
     let stored = stored.expect("the loop holds the detach of the shed entry");
+    assert_eq!(
+        stored.returned_us,
+        Some(first_return),
+        "the detach's return"
+    );
     (stored.at_us, stored.returned_us) = (cell.now_us - TICK_US, None);
     cell.now_us += TICK_US;
     let returned = cell.now_us;
