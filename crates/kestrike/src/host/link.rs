@@ -906,11 +906,11 @@ impl StatusCell {
     /// waits in the second. A call that loads two false flags returns without a lock, and a slot's flag clears on
     /// the take that empties the slot.
     ///
-    /// The agent's caller takes twice in a turn and stops at the first `None`. The final status that waits at the
-    /// first take reaches the agent in that turn, behind the first slot's status, where it is still pending at the
-    /// second take, no publication into the first slot came between the two, and neither take is refused a slot or
-    /// misses a flag. Otherwise it waits for a later take, as it does for a caller that takes once, unless another
-    /// call takes it, a later final status replaces it or a successor's publication supersedes it first.
+    /// The agent's caller takes twice in a turn and stops at the first `None`. Where both slots wait at the first
+    /// take, the final status reaches the agent in that turn, behind the first slot's status, if it is still pending
+    /// at the second take, no publication into the first slot came between the two, and neither take is refused a
+    /// slot or misses a flag. Otherwise it may wait for a later take, as it may for a caller that takes once, unless
+    /// another call takes it, a later final status replaces it or a successor's publication supersedes it first.
     ///
     /// The take tries the second slot where its flag reads true, and holds it to the end, ahead of its look at the
     /// first. A take that looked at the first slot ahead of that hold could find it empty, and then give the final

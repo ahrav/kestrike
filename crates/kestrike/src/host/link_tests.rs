@@ -828,8 +828,8 @@ fn a_successor_s_status_is_accepted_at_each_place_of_a_take_of_a_lone_final_stat
     }
 }
 
-/// A take that a publication into the first slot refuses gives nothing, and the next take gives what waits: the
-/// published status, and no final status, which the publication itself drops here.
+/// A take that a publication into the first slot refuses gives nothing, and a take behind that publication gives
+/// what waits: the published status, and no final status, which the publication itself drops here.
 #[test]
 fn a_take_refused_by_a_publication_leaves_its_status_to_the_next_take() {
     let [_, last] = starting_and_final(7);

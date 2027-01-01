@@ -68,8 +68,8 @@ slot's lock where that slot's flag reads true, and loads `superseded` where it
 holds the second slot and was refused no first one. A
 publication into the first slot loads the second slot's flag, and beside a
 waiting final status it raises `superseded` and tries the second lock. A take
-beside a publication into the first slot can return nothing, and the next take
-gives what waits.
+beside a publication into the first slot can return nothing, and a later take can
+give what waits.
 
 A take and a publication that nothing orders can stand in either order. A take can
 then give a final status that the publication superseded, or give it ahead of a

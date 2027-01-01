@@ -27,7 +27,8 @@ function of the file bears the name, and where the function or its call is not
 found in what a shipped build compiles. Any attribute on the statement is
 refused, `#[cfg(unix)]` among them: a `cfg_attr`, or several conditions
 together, can leave the call out of every test build, and no row needs one. It
-does not read an inner attribute or a `cfg` on a declaration that loads the file.
+does not read an inner attribute or a `cfg` on a declaration that loads the file,
+and of a statement other than the call it sees a direct `cfg` and no `cfg_attr`.
 It judges no other function: it prints the count of such ranges in each file that
 holds one. The
 crate holds many of them, most of them items and bindings, and a rule for all

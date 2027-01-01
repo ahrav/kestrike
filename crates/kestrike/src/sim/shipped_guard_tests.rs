@@ -15,8 +15,12 @@
 //! `chaos_guard_tests::compiled` gives, and prints for each that holds one
 //! the count of ranges that every test build leaves out. It does not read an
 //! inner attribute, `#![cfg(..)]`, or a `cfg` on a declaration that loads the
-//! file from another. The guard matches tokens: it resolves no name, and a
-//! call's text in a macro's input, `stringify!` for one, counts as the call.
+//! file from another. Of a statement other than the call it reads a direct
+//! `cfg` alone, so it does not see one that a `cfg_attr` takes out:
+//! `let serving = false;` of `Duties::withdraw_for_transfer` is held against
+//! a direct `cfg` and no more. The guard matches tokens: it resolves no name,
+//! and a call's text in a macro's input, `stringify!` for one, counts as the
+//! call.
 
 use std::path::Path;
 
@@ -60,9 +64,9 @@ const CALLS: [Call; 4] = [
 ];
 
 /// Whether token `at` stands in the own block of the function whose `fn` stands at `start`, in a statement that
-/// bears no attribute, with no `cfg` or `cfg_attr` ahead of the function or of a block around it. An item or a
-/// statement begins behind its block's brace, behind a `;`, and behind a closed block that a name or an attribute
-/// follows; a brace of a pattern or of an expression has another token behind it.
+/// bears no attribute, with no `cfg` or `cfg_attr` ahead of the function or of a block around it, nor on a parameter
+/// of the function. An item or a statement begins behind its block's brace, behind a `;`, and behind a closed block
+/// that a name or an attribute follows; a brace of a pattern or of an expression has another token behind it.
 fn stands_bare(tokens: &[&str], start: usize, at: usize) -> bool {
     let opens = |next: &str| {
         next.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '#'))

@@ -127,7 +127,7 @@
 //!   [`StatusCell::take`](super::link::StatusCell::take), so the bit turns when it turns for a hold that hands over
 //!   no final status. A take that the final status's publication keeps out of that slot gives the status that waits
 //!   in the first slot, and it returns nothing where none waits there or where another call holds the first slot,
-//!   and the caller's next take gives what waits. While that latch stands, a fresh row of its
+//!   and a later take can give what waits. While that latch stands, a fresh row of its
 //!   volume seals no entry, so the latched entry is the volume's one entry in each report, with the two
 //!   exceptions above: the report's codec refuses a second
 //!   entry of one volume, and the writer would seal no report that held both.
@@ -1149,8 +1149,8 @@ impl Agent {
     fn seal(&mut self, now: u64, inputs: &Inputs<'_>, healthy: bool, out: &mut Outputs) {
         // The passes take candidates for the roles the last sync lists, then for every other role, one that no sync
         // ever listed among them: before the first accepted sync each role is in the second pass. A stale start
-        // that began short stands between the two, behind the listed pass's latches but for a collided load's latch
-        // that no row seals, which follows the second pass. The latch of a
+        // that began short stands between the two, behind the listed pass's latches but for a collided or a
+        // metadata-failed load's latch that no row seals, which follows the second pass. The latch of a
         // hold on a collided or metadata-failed load stands at its volume's fresh row if that row is no final held
         // status and would itself seal, and follows both passes where no such row stands, even for a listed role.
         // Every other latch stands behind its pass's rows, whether its volume's row is fresh or stale. Below the cap
