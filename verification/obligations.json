@@ -19536,7 +19536,9 @@
         "storage::volume::authority_tests::each_lapse_verification_arm_verifies_from_a_pending_pair",
         "storage::volume::authority_tests::a_sighting_of_a_pending_pair_after_the_absence_report_voids_it",
         "host::duties::lapse_tests::a_store_slower_than_a_window_delays_the_lapse_s_flip_by_its_latency_alone",
-        "host::duties::lapse_tests::a_checked_takeover_that_holds_before_its_preempt_ends_the_old_owner_deposed_with_no_flip"
+        "host::duties::lapse_tests::a_checked_takeover_that_holds_before_its_preempt_ends_the_old_owner_deposed_with_no_flip",
+        "host::duties::view_tests::a_lapsed_pair_retires_on_no_report_past_its_window_at_a_send_behind_a_port_s_recovery",
+        "host::duties::view_tests::a_lapse_is_verified_on_no_report_past_its_window_at_a_send_behind_a_port_s_recovery"
       ],
       "controls": [
         {
