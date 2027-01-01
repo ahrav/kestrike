@@ -7,12 +7,13 @@ use std::time::Duration;
 
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use ratatui::crossterm::event::KeyCode;
 use serde_json::{Value, json};
 
 use super::*;
 use crate::poll::Fetch;
 use crate::state::JobFilter;
-use crate::state::tests::{Monitor, parsed};
+use crate::state::tests::{Monitor, key, parsed};
 use crate::tui::theme::{ColorDepth, Glyphs};
 use ratatui::style::Modifier;
 
@@ -690,6 +691,43 @@ fn help_at_the_minimum_size_scrolls_to_its_last_row() {
     let bottom = screen(&app, MIN_WIDTH, MIN_HEIGHT);
     assert!(bottom.contains("queued"), "{bottom}");
     assert!(bottom.contains("? or esc closes"), "{bottom}");
+}
+
+#[test]
+fn help_grows_to_its_wrapped_rows_while_the_screen_has_room() {
+    let mut app = app(Vec::new(), json!({}));
+    app.help = true;
+    let shown = screen(&app, MIN_WIDTH, 50);
+    assert!(
+        shown.contains("· queued") && !shown.contains("help · rows"),
+        "help hides rows with room below it:\n{shown}"
+    );
+}
+
+/// A mistyped `g` command answers "? lists the keys", so help on Overview
+/// lists the `g` keys that act there and leaves out `gg`, which needs rows.
+#[test]
+fn help_on_overview_lists_the_keys_that_act_after_g() {
+    let mut app = app(Vec::new(), json!({}));
+    let mut type_keys = |text: &str| {
+        for c in text.chars() {
+            key(&mut app, KeyCode::Char(c).into());
+        }
+        (app.tab, screen(&app, 120, 60))
+    };
+    let (_, mistyped) = type_keys("gx");
+    assert!(mistyped.contains("? lists the keys"), "{mistyped}");
+    let (tab, help) = type_keys("?");
+    assert_eq!(tab, Tab::Overview);
+    assert_eq!(type_keys("?gt").0, Tab::Signals);
+    assert_eq!(type_keys("gT").0, Tab::Overview);
+    for listed in ["After g", "gt ", "gT "] {
+        assert!(
+            help.contains(listed),
+            "help on Overview lacks {listed:?}:\n{help}"
+        );
+    }
+    assert!(!help.contains("gg "), "{help}");
 }
 
 #[test]
