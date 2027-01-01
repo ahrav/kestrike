@@ -239,7 +239,7 @@ fn a_put_without_a_source_slot_is_supplied_within_the_lesser_retry_interval_of_i
     });
 }
 
-/// A put's wait for a source slot counts once, at the first supply the engine refuses for want of a slot, and a supply the engine refuses ahead of the owner's grant counts nothing, which the fixture holds at the turn of that refusal. With every source slot under a device reference the put's fifth fragment has been refused a slot, and the count reads one. Each of 40 further turns has the engine refuse that fragment again, and the count stays at one: it tells neither how many turns a put waited nor how long.
+/// A put's wait for a source slot counts once, at the first supply the engine refuses for want of a slot, and a supply the engine refuses ahead of the owner's grant counts nothing, which the fixture holds at the turn of that refusal. With every source slot under a device reference the put's fifth fragment has been refused a slot, and the count reads one. Each of 40 further turns has the engine refuse that fragment again, and the count stays at one: it tells neither how many turns a put waited nor how long. The word of the refusals reads true behind the supply that counted the wait and false behind the 40 turns, which rejects a wait that moves its count and leaves the word unset.
 #[test]
 fn a_put_that_waits_for_a_source_slot_counts_once_through_forty_turns_that_wait() {
     // The fixture's premise on the turn ahead of the grant asks a client interval inside the engine's own upload timer.
@@ -257,6 +257,10 @@ fn a_put_that_waits_for_a_source_slot_counts_once_through_forty_turns_that_wait(
             once,
             "the put, once, at the first supply that found no source slot"
         );
+        assert!(
+            scene.driver.refusals_changed(),
+            "the word of the refusals, behind the supply that counted the wait"
+        );
         for _ in 0..40 {
             scene.round();
         }
@@ -265,6 +269,10 @@ fn a_put_that_waits_for_a_source_slot_counts_once_through_forty_turns_that_wait(
             turned_down(scene),
             once,
             "40 turns that each refused the fragment a slot add nothing"
+        );
+        assert!(
+            !scene.driver.refusals_changed(),
+            "the word of the refusals, behind 40 turns that counted nothing"
         );
     });
 }

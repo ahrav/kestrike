@@ -32,6 +32,9 @@ pub use crate::net::driver::rekey_slot::Rekeyed;
 pub use crate::net::driver::table::Ticket;
 pub use crate::net::driver::{Outcome, PeerRow, Refusal};
 
+/// The members of the driver's counters that a turn's report takes only where the driver's word said that the turn could have moved one: the puts and the invalidates an engine refused at admission, and the puts' waits for a source slot.
+pub(crate) type TurnedDown = (PutRefusals, InvalidateRefusals, u64);
+
 /// What a runtime and its handles share: the completion table under its lock, and what the polling thread's finished turns left, under a lock of their own that no section of the table's takes: the engine's counters and each endpoint's row as the last turn left them, the count of those turns, the client port's counts as its last read gave them, the port's recoveries and its link as the last look found them, and the count of the reports the table refused. Beside the two locks stands the note a call of the counters leaves for the polling thread, which no lock guards.
 pub(crate) struct Shell {
     pub(crate) lock: Shared<Monotonic>,
@@ -79,7 +82,7 @@ struct Turns {
     looked: Option<(Recoveries, Link)>,
     /// One row for each endpoint, in endpoint order, as the last finished turn left them: written with the counters of the last turn that could have changed one, and kept by every turn since; no row until a turn has recorded them. NO ROW IS ALLOCATED BEHIND THE START: the capacity is the count of endpoints the shell was made for, and a report writes within it.
     peers: Vec<PeerRow>,
-    /// The engine's counters as the last finished turn left them, recorded ahead of that turn's terminals; absent until one has recorded them.
+    /// The engine's counters as the last finished turn left them, recorded ahead of that turn's terminals; absent until one has recorded them. Its three members of [`TurnedDown`] are written by the last turn that could have moved one and kept by every turn since.
     engine: Option<driver::Counters>,
     /// The driver's row of the runtime's first endpoint as the last finished turn of the serving loop left it: whether its last activating READY named the slot's declared shard, the slot's fault where it named another, and the client's session, whose count of activating READYs moves only where the client took one. Absent until a turn of the serving loop has finished: a turn of the planted start's wait writes none.
     #[cfg(test)]
@@ -180,20 +183,58 @@ impl Shell {
         }
     }
 
-    /// Records a polling turn's report: the driver's counters as the turn left them, `rows`, the driver's row of each endpoint in endpoint order where the turn could have changed one and `None` where the driver's word said that none changed, one turn more in the count of the finished turns, and `refused`, a count of reports that the table refused, added to the count of the turns before it. The polling side calls it once a turn, ahead of the turn's publication of its terminals, so no caller holds a completion of a turn whose counters it cannot read yet, and passes here the starts the table would not take back.
+    /// Records a polling turn's report: the driver's counters as the turn left them, of which it takes every member but the three of [`TurnedDown`]; `turned_down`, those three where the driver's word said that the turn could have moved one and `None` where it said that none moved; `rows`, the driver's row of each endpoint in endpoint order where the turn could have changed one and `None` where the driver's word said that none changed, one turn more in the count of the finished turns, and `refused`, a count of reports that the table refused, added to the count of the turns before it. The polling side calls it once a turn, ahead of the turn's publication of its terminals, so no caller holds a completion of a turn whose counters it cannot read yet, and passes here the starts the table would not take back.
     ///
-    /// Rows that are given replace the rows of the turn before whole, under the one take of the lock that writes the counters, and a report with none keeps the rows it holds, which the driver's word says are the turn's. So each read finds what one finished turn left. The same take of the lock adds the turn to the count, so a snapshot holds the counters and the count of one report. NO ROW IS ALLOCATED BEHIND THE START: the write stays within the storage the shell was made with, and a row past the count of endpoints the shell was made for is dropped. A driver gives one row for each of its endpoints, which are the configuration's clients, so no report of a runtime holds such a row.
+    /// Rows that are given replace the rows of the turn before whole, under the one take of the lock that writes the counters, and a report with none keeps the rows it holds, which the driver's word says are the turn's. The three counts of `turned_down` stand by the same rule: given, they replace the three the report holds, under the same take of the lock; a report with none keeps the three it holds, which the driver's word says are the turn's, and a first report with none holds each as zero, which a driver that has counted nothing holds. So each read finds what one finished turn left. The same take of the lock adds the turn to the count, so a snapshot holds the counters and the count of one report. NO ROW IS ALLOCATED BEHIND THE START: the write stays within the storage the shell was made with, and a row past the count of endpoints the shell was made for is dropped. A driver gives one row for each of its endpoints, which are the configuration's clients, so no report of a runtime holds such a row.
     ///
     /// THE REPORT STANDS INLINE IN THE TURN: the counters are some hundreds of bytes that the turn sums in registers. Inline, the turn stores them once, under the lock; out of line it stores them to its stack and this function copies them again, which an idle turn pays in every pass. With the rows' trait object among its parameters the compiler left this function out of line at the turn's call, so the attribute forces it.
     #[inline(always)]
     pub(crate) fn report(
         &self,
         counters: driver::Counters,
+        turned_down: Option<TurnedDown>,
         rows: Option<&mut dyn Iterator<Item = PeerRow>>,
         refused: usize,
     ) {
         let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
-        turns.engine = Some(counters);
+        match (&mut turns.engine, turned_down) {
+            // A TURN THAT MOVED NONE OF THE THREE WRITES NONE: the pattern names every member of the driver's counters, so a member that joins them is entered here, among the turn's or among the three.
+            (Some(held), None) => {
+                let driver::Counters {
+                    fetch,
+                    refusals,
+                    entries_in_use,
+                    late_results,
+                    failed_polls,
+                    last_failure,
+                    strangers,
+                    received,
+                    stale,
+                    put_refusals: _,
+                    invalidate_refusals: _,
+                    put_source_waits: _,
+                } = counters;
+                held.fetch = fetch;
+                held.refusals = refusals;
+                held.entries_in_use = entries_in_use;
+                held.late_results = late_results;
+                held.failed_polls = failed_polls;
+                held.last_failure = last_failure;
+                held.strangers = strangers;
+                held.received = received;
+                held.stale = stale;
+            }
+            (held, turned_down) => {
+                let (put_refusals, invalidate_refusals, put_source_waits) =
+                    turned_down.unwrap_or_default();
+                *held = Some(driver::Counters {
+                    put_refusals,
+                    invalidate_refusals,
+                    put_source_waits,
+                    ..counters
+                });
+            }
+        }
         if let Some(rows) = rows {
             let reserved = turns.peers.capacity();
             turns.peers.clear();

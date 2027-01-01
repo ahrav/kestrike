@@ -24,8 +24,8 @@ use crate::native::bringup::{ReleaseReport, ReleaseStage};
 use crate::native::mock::{self, Counted, MockPort};
 use crate::native::{Link, RecoveryWatch};
 use crate::net::FRAGMENT_LEN;
-use crate::net::driver::Outcome;
 use crate::net::driver::table::Table;
+use crate::net::driver::{InvalidateRefusals, Outcome};
 
 /// The four members behind the port's seven, in the contract's order: the failed polls, the last failure, the port's recoveries begun and the ones that left its link up.
 type Four = (Option<u64>, Option<Option<i32>>, Option<u64>, Option<u64>);
@@ -752,4 +752,72 @@ fn the_cpu_time_read_is_of_the_polling_thread_s_own_clock_while_that_thread_runs
     end.send(()).expect("the polling thread waits");
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
     assert_eq!(handle.poll_cpu_us(), None, "behind the stop");
+}
+
+/// The invalidates an engine refused and the count of finished turns as the snapshot behind each turn of `reads` holds them, each beside its turn, over the mock port with no owner. An invalidate is submitted behind the first turn, so the second turn starts it and offers it to an engine with no session, and no later turn counts anything.
+fn refused_invalidate_read_behind(reads: &[u32]) -> Vec<(u32, Option<InvalidateRefusals>, u64)> {
+    let mut read = Vec::new();
+    let last = *reads.last().expect("a turn to read behind");
+    over_mock_port(
+        SIX,
+        |_| {},
+        |_, handle, turn| {
+            if turn == 1 {
+                let submitted = handle.invalidate(KEY, 5, 5, 0, handle.now_us() + 60_000_000);
+                // The ticket is let go: no case here reads the terminal, and the body ends with the invalidate pending.
+                let _ = submitted.expect("the table takes the invalidate");
+            }
+            if reads.contains(&turn) {
+                let counters = handle.counters();
+                read.push((turn, counters.invalidate_refusals, counters.poll_turns));
+            }
+            turn < last
+        },
+    );
+    read
+}
+
+/// A COUNT THAT A TURN MOVES STANDS IN THAT TURN'S REPORT, and each report behind it keeps it. The invalidate is submitted behind the first turn, so the snapshot behind that turn holds the count of invalidates refused for no session at zero. The second turn starts the invalidate and offers it, the engine refuses it, the driver counts it and its word reads true: the snapshot behind the second turn holds one. The third turn and the three behind it count nothing, under a false word, and hand their reports none of the three counts: the snapshots behind the third turn and the sixth hold one, each beside its own count of turns.
+///
+/// The case rejects a polling turn that asks the driver's word ahead of the driver's turn, whose report carries a count one turn late and reads zero behind the second turn; one that hands its report none of the three, which reads zero behind every turn; and a shell that clears what a turn did not carry, which reads zero behind the third.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_refused_invalidate_stands_in_the_report_of_the_turn_that_counted_it_and_in_each_behind_it() {
+    let once = InvalidateRefusals {
+        no_session: 1,
+        ..InvalidateRefusals::default()
+    };
+    assert_eq!(
+        refused_invalidate_read_behind(&[1, 2, 3, 6]),
+        [
+            (1, Some(InvalidateRefusals::default()), 1),
+            (2, Some(once), 2),
+            (3, Some(once), 3),
+            (6, Some(once), 6)
+        ],
+        "the turn read behind, the invalidates an engine refused and the count of turns"
+    );
+}
+
+/// A COUNT OF A TURN WHOSE REPORT NOBODY READ STANDS AT THE NEXT READ: the run of the case above with one call of the counters, behind the sixth turn. No turn of the run found a note of a reader, the second turn counted the invalidate and four turns that counted nothing followed it, and the snapshot holds one.
+///
+/// The case rejects a carry that waits for a reader: a polling turn that takes the driver's word and hands its report the three counts only where a call of the counters left a note loses the count of the second turn, and the snapshot reads zero.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_refused_invalidate_that_no_call_read_in_its_turn_stands_at_the_first_read_four_turns_later() {
+    let once = InvalidateRefusals {
+        no_session: 1,
+        ..InvalidateRefusals::default()
+    };
+    assert_eq!(
+        refused_invalidate_read_behind(&[6]),
+        [(6, Some(once), 6)],
+        "the turn read behind, the invalidates an engine refused and the count of turns"
+    );
 }

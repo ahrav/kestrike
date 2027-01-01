@@ -655,7 +655,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         {
             operation.supply_ahead(
                 &mut self.clients[operation.endpoint()],
-                &mut self.turned_down.source_waits,
+                &mut self.turned_down,
             );
         }
         let mut walk = Walk::default();
@@ -683,7 +683,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                 &mut self.clients[endpoint],
                 turn,
                 &mut self.gets,
-                &mut self.turned_down.source_waits,
+                &mut self.turned_down,
             );
             self.late_results += u64::from(dropped);
             let unheard = operation.unheard(turn);
@@ -889,7 +889,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                     &mut self.clients[endpoint],
                     turn,
                     &mut self.gets,
-                    &mut self.turned_down.source_waits,
+                    &mut self.turned_down,
                 );
                 // `settle` can end a resting get or put; selecting its entry lets a later step retire its request.
                 if !operation.pending() {
@@ -1058,6 +1058,17 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
     /// THE ROWS' WORD: whether a row of [`peers`](Self::peers) could differ from what it gave when this was last asked; true at the first asking. The call takes the word, so a caller that asks behind each turn reads whether that turn could have changed a row, and one that asks more seldom reads true where any call between could have. A false word says that every row is as it was; a true one says only that a call ran that can write a row's member.
     pub fn peers_changed(&mut self) -> bool {
         self.router.take_rows_changed()
+    }
+
+    /// THE REFUSALS' WORD: whether `refusals`, `put_refusals`, `invalidate_refusals` or `put_source_waits` of [`counters`](Self::counters) could differ from what they were when this was last asked, and from zero at the first asking. The call takes the word, so a caller that asks behind each turn reads whether that turn could have moved one of the four, and one that asks more seldom reads true where any turn between could have. A false word says that each of the four is as it was; a true one says that the driver counted an operation an engine turned down.
+    pub fn refusals_changed(&mut self) -> bool {
+        std::mem::take(&mut self.turned_down.changed)
+    }
+
+    /// The three members of [`counters`](Self::counters) that a put or an invalidate an engine turned down moves: `put_refusals`, `invalidate_refusals` and `put_source_waits`, in that order. A caller that holds a copy of them reads them here behind a true [`refusals_changed`](Self::refusals_changed), and reads nothing of them behind a false one.
+    pub fn turned_down(&self) -> (PutRefusals, InvalidateRefusals, u64) {
+        let counted = &self.turned_down;
+        (counted.puts, counted.invalidates, counted.source_waits)
     }
 
     /// The records the turns' deferral tests read so far.

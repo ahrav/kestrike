@@ -2190,7 +2190,7 @@ fn reporting(rows: Vec<PeerRow>) -> impl FnMut(&Shell, &mut Vec<Work>, u64) + Se
                 stale: 0,
                 ..quiet()
             };
-            shell.report(counters, Some(&mut rows.clone().into_iter()), 0);
+            shell.report(counters, None, Some(&mut rows.clone().into_iter()), 0);
         }
     }
 }

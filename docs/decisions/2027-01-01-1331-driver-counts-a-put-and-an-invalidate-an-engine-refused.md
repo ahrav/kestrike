@@ -92,10 +92,24 @@ session's send sequence spent, which counts for request pressure and ends
 the session, and its next offer finds no session. No member counts a put
 or an invalidate by its outcome.
 
+## How the counts reach the snapshot
+
+The polling turn hands its report the three members only where the
+driver's word, `Driver::refusals_changed`, says that the turn counted an
+operation, and a report that is handed none keeps the three it holds, as
+a report keeps the endpoints' rows. The one function that adds to a
+count sets the word, so no count moves under a false word, and the three
+are written under the one take of the lock that writes the turn's other
+counters. A reader finds the values it would find if every turn wrote
+them. Weighed against it: the three among the counters that every turn
+writes, which is less code and makes the turn's report longer by eight
+counts in every turn; the turn was measured slower with it.
+
 ## Not shown
 
-The driver's cases run on a scripted clock over the simulated link, and
-the snapshot's case runs at the handle's shell with no polling thread.
+The driver's cases run on a scripted clock over the simulated link. The
+snapshot's cases run at the handle's shell with no polling thread, and
+two run the polling body on the case's thread over the mock port.
 No case ran on a device. `Prefix` is counted as `Slots` is, and no case
 drives it: the driver supplies a put's fragments in order, and by the
 engine's rule the fragment it supplies is the one that the last free slot

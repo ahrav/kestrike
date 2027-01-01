@@ -261,7 +261,7 @@ fn an_invalidate_the_transport_refused_lifts_the_stops_for_the_engine_s_room_and
     });
 }
 
-/// An invalidate that the transport refuses counts once for request pressure, and one that the pass holds back behind it is refused by no engine and counts nothing. The link toward the owner is full, and two invalidates are submitted. Each of three turns offers the first, whose frame the transport refuses, and holds the second back. The driver counts the first invalidate once. The owner then receives, and the next turn sends both: the link filled under the request fields 1 to 64, each refused offer spent one field, so the two leave under 68 and 69, which shows the three calls that the engine refused. A count of refused offers reads three, and one that counted the invalidate held back reads two.
+/// An invalidate that the transport refuses counts once for request pressure, and one that the pass holds back behind it is refused by no engine and counts nothing. The link toward the owner is full, and two invalidates are submitted. Each of three turns offers the first, whose frame the transport refuses, and holds the second back. The driver counts the first invalidate once. The owner then receives, and the next turn sends both: the link filled under the request fields 1 to 64, each refused offer spent one field, so the two leave under 68 and 69, which shows the three calls that the engine refused. A count of refused offers reads three, and one that counted the invalidate held back reads two. The word of the refusals reads true behind the three turns and false behind the turn that sent both, which rejects an invalidate that moves its count and leaves the word unset.
 #[test]
 fn an_invalidate_the_transport_refuses_in_three_turns_counts_once_and_the_one_held_back_counts_nothing()
  {
@@ -291,6 +291,10 @@ fn an_invalidate_the_transport_refuses_in_three_turns_counts_once_and_the_one_he
             once,
             "the refused invalidate, once behind three refused offers"
         );
+        assert!(
+            scene.driver.refusals_changed(),
+            "the word of the refusals, behind the turns that counted the invalidate"
+        );
         the_owner_receives(&mut scene);
         scene.round();
         let frames = standing(&scene);
@@ -303,6 +307,10 @@ fn an_invalidate_the_transport_refuses_in_three_turns_counts_once_and_the_one_he
             turned_down(&scene),
             once,
             "the invalidate held back was refused by no engine"
+        );
+        assert!(
+            !scene.driver.refusals_changed(),
+            "the word of the refusals, behind the turn that sent both"
         );
         finish(&mut scene, filling.into_iter().chain([refused, behind]));
     });

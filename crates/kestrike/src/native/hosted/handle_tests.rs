@@ -579,7 +579,7 @@ fn the_counters_join_the_table_s_with_the_engine_s_last_report() {
         invalidate_refusals: InvalidateRefusals::default(),
         put_source_waits: 0,
     };
-    shell.report(engine, None, 0);
+    shell.report(engine, None, None, 0);
     assert_eq!(shell.refused_reports(), 0);
     late_result(&shell, &handle);
     let counters = handle.counters();
@@ -610,7 +610,7 @@ fn the_snapshot_carries_each_count_of_a_put_and_an_invalidate_turned_down_absent
         )
     };
     assert_eq!(three(&handle), (None, None, None), "no turn has finished");
-    shell.report(quiet(), None, 0);
+    shell.report(quiet(), None, None, 0);
     let zero = handle.counters();
     assert_eq!(
         three(&handle),
@@ -638,7 +638,7 @@ fn the_snapshot_carries_each_count_of_a_put_and_an_invalidate_turned_down_absent
         put_source_waits: 31,
         ..quiet()
     };
-    shell.report(counted, None, 0);
+    shell.report(counted, Some((puts, invalidates, 31)), None, 0);
     let carried = Counters {
         put_refusals: Some(puts),
         invalidate_refusals: Some(invalidates),
@@ -658,6 +658,71 @@ fn the_snapshot_carries_each_count_of_a_put_and_an_invalidate_turned_down_absent
         three(&handle),
         (Some(puts), Some(invalidates), Some(31)),
         "behind a stop each member reads as last written"
+    );
+}
+
+/// A TURN THAT MOVED NO COUNT LEAVES THE REPORT'S THREE AS THEY WERE: a report that is handed none of the three counts of what an engine turned down keeps those it holds and takes the turn's other counters. The first report carries a put's and an invalidate's refusals and a wait. The second is handed none, beside counters of nine strangers whose own three read zero: the snapshot holds the nine strangers and the count of two turns beside the first report's three. A third report carries other counts, which replace the three. A shell whose first report is handed none holds each of the three as zero, present.
+///
+/// The case rejects a shell that clears what a turn did not carry, and one that takes the three from the counters it is handed beside no word: each reads zero behind the second report.
+#[test]
+fn a_report_that_is_handed_none_of_the_three_counts_turned_down_keeps_those_it_holds() {
+    let shell = shell(1);
+    let handle = shell.handle();
+    let three = |handle: &Handle| {
+        let counters = handle.counters();
+        (
+            counters.put_refusals,
+            counters.invalidate_refusals,
+            counters.put_source_waits,
+        )
+    };
+    let puts = PutRefusals {
+        request_pressure: 2,
+        ..PutRefusals::default()
+    };
+    let invalidates = InvalidateRefusals {
+        unrouted: 3,
+        ..InvalidateRefusals::default()
+    };
+    shell.report(quiet(), Some((puts, invalidates, 5)), None, 0);
+    let carried = (Some(puts), Some(invalidates), Some(5));
+    assert_eq!(three(&handle), carried, "the report that carried them");
+    let idle = driver::Counters {
+        strangers: 9,
+        ..quiet()
+    };
+    shell.report(idle, None, None, 0);
+    let kept = handle.counters();
+    assert_eq!(
+        three(&handle),
+        carried,
+        "a report that was handed none keeps the three"
+    );
+    assert_eq!(
+        (kept.strangers, kept.poll_turns),
+        (9, 2),
+        "and takes the turn's other counters and its turn"
+    );
+    let more = PutRefusals {
+        request_pressure: 3,
+        ..puts
+    };
+    shell.report(quiet(), Some((more, invalidates, 6)), None, 0);
+    assert_eq!(
+        three(&handle),
+        (Some(more), Some(invalidates), Some(6)),
+        "a report that carries the three replaces them"
+    );
+    let fresh = self::shell(1);
+    fresh.report(idle, None, None, 0);
+    assert_eq!(
+        three(&fresh.handle()),
+        (
+            Some(PutRefusals::default()),
+            Some(InvalidateRefusals::default()),
+            Some(0)
+        ),
+        "a first report that was handed none holds each as zero"
     );
 }
 
@@ -702,7 +767,7 @@ fn the_late_count_saturates_where_the_table_s_and_the_driver_s_sum_would_pass_th
         invalidate_refusals: InvalidateRefusals::default(),
         put_source_waits: 0,
     };
-    shell.report(largest, None, 0);
+    shell.report(largest, None, None, 0);
     assert_eq!(
         handle.counters().late_results,
         u64::MAX,
@@ -820,7 +885,7 @@ fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
         invalidate_refusals: InvalidateRefusals::default(),
         put_source_waits: 0,
     };
-    shell.report(finished(4), None, 0);
+    shell.report(finished(4), None, None, 0);
     let first = handle.counters();
     assert_eq!((first.entries_in_use, first.busy), (0, 0));
     assert_eq!(first.refusals, Some(finished(4).refusals));
@@ -850,7 +915,7 @@ fn a_last_finished_turn_snapshot_stays_the_same_until_another_turn_finishes() {
         second.poll_turns, 1,
         "no turn finished between the two reads"
     );
-    shell.report(finished(9), None, 0);
+    shell.report(finished(9), None, None, 0);
     let third = handle.counters();
     assert_eq!(third.refusals, Some(finished(9).refusals));
     assert_eq!(third.strangers, 12, "the last turn's count, no sum");
@@ -922,7 +987,12 @@ fn a_read_of_the_rows_copies_the_last_report_s_rows_in_endpoint_order_or_none() 
     let mut read = [stood; 4];
     assert_eq!(handle.peers(&mut read), 0, "no turn has finished");
     assert_eq!(read, [stood; 4]);
-    shell.report(quiet(), Some(&mut [row(1), row(2), row(3)].into_iter()), 0);
+    shell.report(
+        quiet(),
+        None,
+        Some(&mut [row(1), row(2), row(3)].into_iter()),
+        0,
+    );
     assert_eq!(handle.peers(&mut read[..3]), 3);
     assert_eq!(read, [row(1), row(2), row(3), stood]);
     let mut longer = [stood; 4];
@@ -936,7 +1006,12 @@ fn a_read_of_the_rows_copies_the_last_report_s_rows_in_endpoint_order_or_none() 
     );
     assert_eq!(short, [stood; 2]);
     assert_eq!(handle.peers(&mut []), 3);
-    shell.report(quiet(), Some(&mut [row(4), row(5), row(6)].into_iter()), 0);
+    shell.report(
+        quiet(),
+        None,
+        Some(&mut [row(4), row(5), row(6)].into_iter()),
+        0,
+    );
     assert_eq!(handle.peers(&mut read[..3]), 3);
     assert_eq!(read, [row(4), row(5), row(6), stood]);
     assert!(!shell.take_note(), "a read of the rows left a note");
@@ -959,8 +1034,8 @@ fn a_report_and_a_read_of_the_rows_allocate_nothing() {
         "the counter counts this thread's allocations"
     );
     let before = crate::instrument::allocations();
-    shell.report(quiet(), Some(&mut rows.into_iter()), 0);
-    shell.report(quiet(), Some(&mut rows.into_iter()), 0);
+    shell.report(quiet(), None, Some(&mut rows.into_iter()), 0);
+    shell.report(quiet(), None, Some(&mut rows.into_iter()), 0);
     let count = handle.peers(&mut read);
     assert_eq!(
         crate::instrument::allocations(),
@@ -982,8 +1057,8 @@ fn a_report_with_no_rows_keeps_the_rows_it_holds_and_takes_the_counters() {
         ..quiet()
     };
     let rows = [row(1), row(2), row(3)];
-    shell.report(beside(7), Some(&mut rows.into_iter()), 0);
-    shell.report(beside(12), None, 0);
+    shell.report(beside(7), None, Some(&mut rows.into_iter()), 0);
+    shell.report(beside(12), None, None, 0);
     let mut read = [row(90); 3];
     assert_eq!((handle.peers(&mut read), read), (3, rows));
     assert_eq!(handle.counters().strangers, 12);
@@ -1035,7 +1110,7 @@ fn each_of_the_four_behind_the_port_s_seven_is_absent_until_the_write_that_carri
         invalidate_refusals: InvalidateRefusals::default(),
         put_source_waits: 0,
     };
-    shell.report(finished, None, 0);
+    shell.report(finished, None, None, 0);
     let failed = (Some(3), Some(Some(libc::ESTALE)));
     assert_eq!(four(), (failed, (None, None)), "a turn's report");
     let read = PortRead {
@@ -1072,7 +1147,7 @@ fn each_of_the_four_behind_the_port_s_seven_is_absent_until_the_write_that_carri
         last_failure: Some(Some(0)),
         ..finished
     };
-    shell.report(zero, None, 0);
+    shell.report(zero, None, None, 0);
     assert_eq!(
         four(),
         ((Some(4), Some(Some(0))), (Some(2), Some(1))),
@@ -1097,7 +1172,7 @@ fn the_link_a_look_wrote_reads_down_or_lost_through_later_turns() {
             )
         };
         assert_eq!(read(), (None, None, Link::Up), "no look has written");
-        shell.report(quiet(), None, 0);
+        shell.report(quiet(), None, None, 0);
         assert_eq!(read(), (None, None, Link::Up), "a turn's report");
         let failed = Recoveries {
             begun: 1,
@@ -1105,9 +1180,9 @@ fn the_link_a_look_wrote_reads_down_or_lost_through_later_turns() {
         };
         shell.port(None, failed, left);
         assert_eq!(read(), (Some(1), Some(0), left), "the look's write");
-        shell.report(quiet(), None, 0);
+        shell.report(quiet(), None, None, 0);
         shell.refused(1);
-        shell.report(quiet(), None, 0);
+        shell.report(quiet(), None, None, 0);
         assert_eq!(read(), (Some(1), Some(0), left), "behind two later turns");
     }
 }
@@ -1360,7 +1435,7 @@ fn timed_turn(shell: &Shell, us: u64) {
 
 /// A report of a turn that changed no counter and no row.
 fn reported(shell: &Shell) {
-    shell.report(quiet(), None, 0);
+    shell.report(quiet(), None, None, 0);
 }
 
 /// ONE SNAPSHOT STATES THE COUNT AND THE LONGEST TURN FOR ONE RANGE, over made turns. A snapshot opens a span at its own count; turns of 3, 9 and 4 microseconds are counted and return, and a plain snapshot states three turns more and a longest turn of 9. A second opening snapshot states that span's 9 and opens another; turns of 5 and 2 follow, and a snapshot states 5. A runtime that kept the longest turn of its life states 9 there, one that kept its last turn states 4 and then 2, and one whose plain snapshot emptied the maximum states no turn at the second of two snapshots that the case takes at one place.
