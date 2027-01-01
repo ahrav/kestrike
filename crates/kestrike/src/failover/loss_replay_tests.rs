@@ -47,11 +47,23 @@ use crate::failover::records::{
 use crate::failover::retire::Target;
 use crate::failover::sim::{host, layout};
 use crate::net::ownership::{Shard, ShardGeneration};
+use crate::replay_trace;
 use crate::storage::store::sim::{Arm, AsReconciler, MemLog, NAMESPACE, Shared};
 use crate::storage::store::{Client, Key, Outcome, Refusal, Store, StoreError, Write};
 use crate::storage::store_tests::record;
 
 const MODEL: &[u8] = include_bytes!("../../../../quint/loss.qnt");
+/// The model's `step`, whose six choices the replay drives.
+const STEP: &str = "  action step = any {starts, requests, calls, health, hosts, hands}";
+/// The lines under each action that `step` names, behind the action's name.
+const WRAPPED: [(&str, &str); 6] = [
+    ("starts", "    begin(p, op, shard)"),
+    ("requests", "    any {request(p), unknown(p), crash(p)}"),
+    ("calls", "    call(p, result, reply)"),
+    ("health", "    any {lose(v), impair(v), recover(v)}"),
+    ("hosts", "    hostLoss(h)"),
+    ("hands", "    typed(op, shard, vol)"),
+];
 const ST: &str = "lossCase::loss::st";
 macro_rules! fixtures {
     ($($name:literal),* $(,)?) => {
@@ -1493,18 +1505,12 @@ fn committed_loss_traces_replay_and_reach_every_step_choice() {
         "the seeded traces reach a step the directed traces do not"
     );
     let model = std::str::from_utf8(MODEL).unwrap();
-    for choice in [
-        "    begin(p, op, shard)\n",
-        "    any {request(p), unknown(p), crash(p)}\n",
-        "    call(p, result, reply)\n",
-        "    any {lose(v), impair(v), recover(v)}\n",
-        "    hostLoss(h)\n",
-        "    typed(op, shard, vol)\n",
-        "  action step = any {starts, requests, calls, health, hosts, hands}\n",
-    ] {
-        assert!(
-            model.contains(choice),
-            "the model's step chooses among other actions than the replay drives: {choice}"
+    assert_eq!(replay_trace::step_line(model, STEP), Ok(()));
+    for wrapped in WRAPPED {
+        assert_eq!(
+            replay_trace::wrapped_choice(model, wrapped),
+            Ok(()),
+            "{wrapped:?}"
         );
     }
     let acts: BTreeSet<(&str, &str)> = reached
@@ -1859,6 +1865,20 @@ fn generated_loss_traces_replay() {
         "core replay: traces={} actions={actions} agreement=all",
         FIXTURES.len()
     );
+}
+
+/// A text of the model whose `step` holds one more choice is refused, also beside the committed declaration in a
+/// comment.
+#[test]
+fn negative_control_a_loss_model_whose_step_holds_one_more_choice_is_refused() {
+    replay_trace::refuses_a_grown_step(MODEL, STEP);
+}
+
+/// A text of the model that keeps the lines under an action of `step` in a comment or in another action alone, or
+/// holds them twice, is refused.
+#[test]
+fn negative_control_a_loss_model_whose_wrapped_choice_is_a_comment_is_refused() {
+    replay_trace::refuses_a_changed_wrapper(MODEL, &WRAPPED);
 }
 
 #[test]

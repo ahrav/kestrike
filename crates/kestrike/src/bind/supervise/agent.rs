@@ -54,8 +54,8 @@
 //!   status's sake: an entry stands in it only where a seal was due while the agent held the entry's status
 //!   fresh and unreplaced, held it latched, kept it as the final status of an incarnation that ended held
 //!   ahead of a tenure (`Agent::held_short` of `host::agent`), or
-//!   kept it as a tenure's last status one of whose counts of refused capture starts, failed reads and
-//!   failed writes stands above what a sealed report carried for that tenure. The agent keeps such a final
+//!   kept it as a tenure's last status one of whose counts that `Agent::kept_counts` of `host::agent` names
+//!   stands above what a sealed report carried for that tenure. The agent keeps such a final
 //!   status apart from its volume's row, through a successor's `Starting` status that names no tenure,
 //!   until a sealed report carried its entry, whether or not that report was installed, until a later
 //!   final status of that kind or a tenure's kept last status of the volume replaces it, until a later
@@ -209,7 +209,7 @@ fn wall_us() -> u64 {
 
 /// The recovery attempts of the supervised volume as the writer's boot counts them (ATTEMPTS-SINCE-BOOT),
 /// kept apart from the statuses that said them.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Attempts {
     /// The newest incarnation whose status carried a count, with the highest count it carried.
     newest: Option<(Incarnation, u32)>,
@@ -254,7 +254,7 @@ impl Attempts {
 /// The supervisor's host agent with its report writer (ONE-AGENT).
 pub(super) struct Sealer {
     agent: Agent,
-    attempts: Attempts,
+    attempts: Vec<Attempts>,
     /// The time the agent's last turn named for its next work, and `None` ahead of its first turn and where
     /// that turn named none (DUE-TURN).
     due_us: Option<u64>,
@@ -262,7 +262,7 @@ pub(super) struct Sealer {
     failed: bool,
     /// The supervised volume with the running child's incarnation, from the shell's first refusal of a frame
     /// of that child for its link version until a turn of the agent took it.
-    unread: Option<(VolumeId, Incarnation)>,
+    unread: Vec<(VolumeId, Incarnation)>,
 }
 
 #[cfg(test)]
@@ -307,10 +307,10 @@ impl Sealer {
         match built {
             Ok(agent) => Ok(Self {
                 agent,
-                attempts: Attempts::default(),
+                attempts: Vec::new(),
                 due_us: None,
                 failed: false,
-                unread: None,
+                unread: Vec::new(),
             }),
             Err(Unbuilt::TimeNamespace(_)) => Err(Refused::TimeNamespace),
             Err(Unbuilt::Watch(_)) => Err(Refused::Watch),
@@ -321,7 +321,7 @@ impl Sealer {
     /// version. The next call of [`Sealer::turn`] gives the agent the notice (`Inputs::unread` of
     /// `host::agent`), whatever else that call finds.
     pub(super) fn unread(&mut self, volume: VolumeId, incarnation: Incarnation) {
-        self.unread = Some((volume, incarnation));
+        self.unread.push((volume, incarnation));
     }
 
     /// One turn of the shell for its agent at `now_us`, a reading of the boot clock: the two takes of `cell`
@@ -338,30 +338,43 @@ impl Sealer {
     /// install that succeeded (LATEST-INSTALLED).
     pub(super) fn turn(
         &mut self,
-        cell: &StatusCell,
+        cells: &[(VolumeId, &StatusCell)],
         record: &mut Record,
         now_us: u64,
     ) -> Result<(), Unsealed> {
-        let first = cell.take();
-        let idle = first.is_none() && self.unread.is_none();
+        self.attempts.resize(cells.len(), Attempts::default());
+        let twice = |(_, cell): &(VolumeId, &StatusCell)| {
+            let first = cell.take();
+            [first, first.and_then(|_| cell.take())]
+        };
+        let takes: Vec<[Option<Status>; 2]> = cells.iter().map(twice).collect();
+        let idle = takes.iter().flatten().all(Option::is_none) && self.unread.is_empty();
         if idle && self.due_us.is_some_and(|due_us| now_us < due_us) {
             return Ok(());
         }
         if record.emptied() {
-            self.agent.erased(record.volume());
+            cells
+                .iter()
+                .for_each(|(volume, _)| self.agent.erased(*volume));
         }
-        let second = first.and_then(|_| cell.take());
-        let taken: Vec<Status> = first.into_iter().chain(second).collect();
-        for status in &taken {
-            self.attempts.count(&self.agent, status);
+        let mut taken: Vec<Status> = Vec::new();
+        for (takes, attempts) in takes.iter().zip(&mut self.attempts) {
+            for status in takes.iter().flatten() {
+                attempts.count(&self.agent, status);
+                taken.push(*status);
+            }
         }
+        let unread = std::mem::take(&mut self.unread);
+        let attempts: Vec<_> = self.attempts.iter().filter_map(Attempts::total).collect();
+        let refused = cells.iter().map(|(_, cell)| cell.take_other_version());
+        let unstarted = cells.iter().map(|(_, cell)| u64::from(cell.unstarted()));
         let inputs = Inputs {
             statuses: &taken,
             wall_us: wall_us(),
-            other_version_statuses: cell.take_other_version(),
-            unstarted_owners: Some(cell.unstarted().into()),
-            unread: self.unread.take(),
-            attempts: self.attempts.total(),
+            other_version_statuses: refused.fold(0, u64::saturating_add),
+            unstarted_owners: Some(unstarted.sum()),
+            unread: &unread,
+            attempts: &attempts,
             ..Inputs::NONE
         };
         let turned = self.agent.turn(now_us, inputs);

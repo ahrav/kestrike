@@ -52,7 +52,7 @@ use kestrike::net::FetchConfig;
 use languages::{LANGUAGES, STRICT, compiled, include, uncommented};
 
 /// The names of the probe's lines, in the order it prints them.
-const LINES: [&str; 32] = [
+const LINES: [&str; 34] = [
     "version",
     "initializer-size",
     "initializer-version",
@@ -85,6 +85,8 @@ const LINES: [&str; 32] = [
     "written",
     "count",
     "ended",
+    "start-few-fetch-boxes",
+    "start-many-fetch-boxes",
 ];
 
 /// The name of the one line the first program prints where its start is
@@ -548,7 +550,11 @@ mod interface {
     /// defect is its null credential and each call of a token that names
     /// nothing are refused, a record the hosted client refuses for its
     /// empty list of nodes returns that field's number, and no refused
-    /// start wrote its result's token. A caller's
+    /// start wrote its result's token. A record that passes every check
+    /// ahead of its client's fetch boxes, which are one below the fetch
+    /// window, returns the boxes' number, and so does the record whose
+    /// client's boxes hold that window and are one more than the receive
+    /// buffers the reserve leaves. A caller's
     /// first program, built the same two ways, starts from a whole record
     /// that names a mappings' file that does not stand, and its start
     /// answers the header's number of a refused `mappings`. That number is
@@ -748,8 +754,9 @@ mod interface {
             agreed(&off, &LINES),
             Err("the probe printed `version 2 1`".to_owned())
         );
-        let short = printed.replacen("ended 1 1\n", "", 1);
-        let lacking = Err("the probe printed no line `ended`".to_owned());
+        let last = LINES[LINES.len() - 1];
+        let short = printed.replacen(&format!("{last} 1 1\n"), "", 1);
+        let lacking = Err(format!("the probe printed no line `{last}`"));
         assert_eq!(agreed(&short, &LINES), lacking);
         let renamed = printed.replacen("now-nothing", "now", 1);
         assert_eq!(

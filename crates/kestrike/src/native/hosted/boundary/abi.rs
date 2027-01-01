@@ -15,7 +15,7 @@ use crate::net::{EndpointConfigError, FetchLadderError, PacketPoolError, Session
 use crate::storage::{BufferConfigError, HugepageSize, PoolKind};
 
 /// The generation of the interface's ABI: the header's constant, the second head word its initializer writes, and the version call's answer.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 /// A call of the boundary that ran to its end and wrote its out-parameter, where it has one. What the handle answered, a refusal's cause among them, stands in that record.
 pub const OK: i32 = 0;
 /// A call the boundary refused for an argument: it wrote no out-parameter and changed nothing.
@@ -341,7 +341,7 @@ pub fn start_error(error: &StartError) -> i32 {
     }
 }
 
-/// The number of the field `ConfigError::field` names for `error`, 101 to 125. A name keeps its number: 101 to 123 follow the order in which that function names those fields, and `slots` and `supervisor`, which it names among them, hold the next free numbers, 124 and 125. One arm for each name, each kind of the handle's refusals and of the validators it calls written out.
+/// The number of the field `ConfigError::field` names for `error`, 101 to 126. A name keeps its number: 101 to 123 follow the order in which that function names those fields, and `slots`, `supervisor` and `clients.fetch.boxes`, which it names among them, hold the next free numbers, 124, 125 and 126, each in the order it came. One arm for each name, each kind of the handle's refusals and of the validators it calls written out.
 fn config_error(error: &ConfigError) -> i32 {
     use BufferConfigError as Arena;
     use ConfigError as Refused;
@@ -395,7 +395,8 @@ fn config_error(error: &ConfigError) -> i32 {
         Refused::Slots => 124,             // `slots`
         // A later client's refusal has the number of its kind's field: the record has no member for the client's index.
         Refused::Client { refusal, .. } => config_error(refusal),
-        Refused::Supervisor(_) => 125, // `supervisor`
+        Refused::Supervisor(_) => 125,                  // `supervisor`
+        Refused::FetchBoxes(_) | Refused::Boxes => 126, // `clients.fetch.boxes`
     }
 }
 

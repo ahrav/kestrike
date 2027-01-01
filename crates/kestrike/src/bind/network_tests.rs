@@ -2012,6 +2012,10 @@ fn a_namespace_custom_label_refuses_the_capture() {
 /// Each unrepresented attribute set in the real kernel refuses the capture
 /// with the detail that names it, IPv6 routes and rules and rules naming
 /// the device's altname included, and removing it admits the device again.
+/// The last two attributes are an IPv4 rule made by an alternative name
+/// that is then taken off the device, by `iif` and by `oif`: the kernel
+/// lists it with no mark of a detached name, no link holds the name, and
+/// the capture refuses with `rules` until the rule is removed.
 /// Ahead of them, while the namespace holds no IPv6 address, an IPv6 route
 /// that the kernel lists and no listing's `table` word shows refuses with
 /// `tables`, and its removal admits the device
@@ -2236,6 +2240,18 @@ fn a_namespace_refuses_each_unrepresented_attribute() {
                 (
                     "-6 rule add iif eniA lookup 7",
                     "-6 rule del iif eniA lookup 7",
+                    "rules",
+                ),
+                // A rule made by an alternative name that is then taken off the device: the kernel
+                // keeps it attached by the device's index, and no link holds its name.
+                (
+                    "link property add dev d0 altname uplink0\nrule add iif uplink0 lookup 7\nlink property del dev d0 altname uplink0",
+                    "rule del iif uplink0 lookup 7",
+                    "rules",
+                ),
+                (
+                    "link property add dev d0 altname uplink0\nrule add oif uplink0 lookup 7\nlink property del dev d0 altname uplink0",
+                    "rule del oif uplink0 lookup 7",
                     "rules",
                 ),
             ];

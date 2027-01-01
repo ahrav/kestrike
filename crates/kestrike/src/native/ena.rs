@@ -173,6 +173,8 @@ pub struct PortReport {
     pub rx_offloads: u64,
     pub tx_offloads: u64,
     pub rx_ring: u16,
+    /// The receive ring wanted from the pool ([`rx_ring_for`]), before the device's maximum bounds it.
+    pub rx_wanted: u16,
     pub tx_ring: u16,
     /// Segments one transmit packet may have.
     pub segments: u16,
@@ -789,6 +791,7 @@ impl<'e> EnaPort<'e> {
                 rx_offloads: RX_OFFLOADS,
                 tx_offloads: TX_OFFLOADS,
                 rx_ring: rx_ring_for(config.rx_buffers, info.rx_desc_lim.nb_max),
+                rx_wanted: rx_ring_for(config.rx_buffers, u16::MAX),
                 tx_ring: TX_RING,
                 segments: CHAIN_SEGMENTS,
                 data_room: 0,
@@ -1015,6 +1018,12 @@ impl<'e> EnaPort<'e> {
     #[cfg(test)]
     pub(crate) fn command(&self) -> io::Result<u16> {
         self.pci.command()
+    }
+
+    /// Whether the function's Transactions Pending reads set now, as [`Function::request_pending`] reads it, for the line a case prints ahead of this port's stop: `None` where the bit cannot be read.
+    #[cfg(test)]
+    pub(crate) fn request_pending(&self) -> Option<bool> {
+        self.pci.request_pending()
     }
 
     /// The ENI's allowance-exceeded counters, in [`ALLOWANCES`]' order,
@@ -1578,6 +1587,7 @@ impl EnaPort<'_> {
                 rx_offloads: RX_OFFLOADS,
                 tx_offloads: TX_OFFLOADS,
                 rx_ring: 0,
+                rx_wanted: 0,
                 tx_ring: TX_RING,
                 segments: CHAIN_SEGMENTS,
                 data_room: 0,
@@ -1611,6 +1621,12 @@ impl EnaPort<'_> {
 
     pub(crate) fn leased(mut self, lease: DeviceLease) -> Self {
         self.lease = Some(lease);
+        self
+    }
+
+    /// Gives the port `ring` as its effective receive ring, which a started port reports from its configuration. A detached port's ring is otherwise zero.
+    pub(crate) fn ringed(mut self, ring: u16) -> Self {
+        self.report.rx_ring = ring;
         self
     }
 

@@ -4,11 +4,11 @@
 use std::sync::atomic::Ordering;
 
 use super::{
-    DeviceKind, LAB, LIMITS, LISTED, LISTING_US, PUTS, Reach, Role, Round, SLOTS, SOURCES,
-    Stepping, TURNS, Upload, UploadOutcome, Volume, VolumeRecord, WINDOW, configured, created,
-    first_generation, fresh_tests, media, numbered, nvme_facts, planned, planned_on, put,
-    recorded_on, shared_table, single, single_reach_serving, tenure_under, turning_key,
-    volume_record,
+    DeviceKind, LAB, LIMITS, LISTED, LISTING_US, PUTS, ROUND_LASTS_US, ROUND_US, Reach, Role,
+    Round, SLOTS, SOURCES, Stepping, TURNS, Upload, UploadOutcome, Volume, VolumeRecord, WINDOW,
+    configured, created, first_generation, fresh_tests, media, numbered, nvme_facts, planned,
+    planned_on, put, recorded_on, shared_table, single, single_reach_serving, tenure_under,
+    turning_key, volume_record,
 };
 use crate::failover::records::Layout;
 use crate::host::Exit;
@@ -19,7 +19,7 @@ use crate::storage::{Rest, WorkBudget};
 const KEYS: u64 = 956_874;
 /// The PUTs that each of two clients keeps in flight: half of the plan's small places.
 const EACH: usize = 104;
-/// The turns of an owner that one round of a load stands for.
+/// The turns of an owner that one round of 100 microseconds stands for.
 const OWNER_TURNS: u32 = 8;
 
 fn rated(volume_iops: u64, volume_bytes_per_sec: u64) -> Config {
@@ -50,6 +50,7 @@ impl Drop for Set {
         LIMITS.set(None);
         LISTING_US.set(None);
         TURNS.set(1);
+        ROUND_LASTS_US.set(ROUND_US);
     }
 }
 
@@ -78,6 +79,8 @@ struct Loaded {
     body: usize,
     each: usize,
     rate: u64,
+    round_us: u64,
+    turns: u32,
 }
 
 const DRIVE: Loaded = Loaded {
@@ -86,6 +89,15 @@ const DRIVE: Loaded = Loaded {
     body: 1_000,
     each: 11,
     rate: 80_910,
+    round_us: ROUND_US,
+    turns: OWNER_TURNS,
+};
+
+const FAST_DRIVE: Loaded = Loaded {
+    rate: 250_000,
+    round_us: 10,
+    turns: 1,
+    ..DRIVE
 };
 
 const FAST_EBS: Loaded = Loaded {
@@ -94,6 +106,8 @@ const FAST_EBS: Loaded = Loaded {
     body: 1_000,
     each: EACH,
     rate: 100_000,
+    round_us: ROUND_US,
+    turns: OWNER_TURNS,
 };
 
 /// The PUTs of `loaded` for `span_us`, each of a key of its own, over a volume that holds as many objects as it takes,
@@ -102,13 +116,19 @@ const FAST_EBS: Loaded = Loaded {
 /// maintenance calls it leaves out, each at the storage's least, which an owner with room gives a call. On the simulated
 /// volume a device command takes two rounds.
 fn puts_on_a_full_table(loaded: Loaded, span_us: u64, (store_us, view_us): (u64, u64)) -> Load {
-    let _memory = super::holding_mib(if span_us > 500_000 { 650 } else { 630 });
+    let _memory = super::holding_mib(match loaded.rate {
+        250_000.. => 860,
+        _ if span_us > 500_000 => 650,
+        _ => 630,
+    });
     let Loaded {
         kind,
         stated,
         body,
         each,
         rate,
+        round_us,
+        turns,
     } = loaded;
     let config = match stated {
         true => rated(256_000, 4_194_304_000),
@@ -139,7 +159,7 @@ fn puts_on_a_full_table(loaded: Loaded, span_us: u64, (store_us, view_us): (u64,
     SLOTS.set(Some(each as u32));
     SOURCES.set(Some(256));
     WINDOW.set(Some(16));
-    TURNS.set(OWNER_TURNS);
+    TURNS.set(turns);
     if !single_reach {
         LIMITS.set(Some(config.limits));
     }
@@ -177,7 +197,8 @@ fn puts_on_a_full_table(loaded: Loaded, span_us: u64, (store_us, view_us): (u64,
                 LISTED.set(0);
                 now
             });
-        for _ in 1..OWNER_TURNS {
+        ROUND_LASTS_US.set(round_us);
+        for _ in 1..turns {
             let least = round.storage.maintain_minimum();
             let called = round.storage.maintain(&mut WorkBudget::new(least));
             called.expect("a live storage serves a maintenance call");
@@ -341,6 +362,8 @@ fn a_full_owner_keeps_a_slot_free_beside_a_store_of_50_milliseconds_with_a_call_
         body: 1_000,
         each: 100,
         rate: 58_480,
+        round_us: ROUND_US,
+        turns: OWNER_TURNS,
     };
     let rows = [(DRIVE, 200_000), (mapped, 250_000)];
     let runs = rows.map(|(loaded, view_us)| {
@@ -358,6 +381,36 @@ fn a_full_owner_keeps_a_slot_free_beside_a_store_of_50_milliseconds_with_a_call_
              shard record, so one read a view: {loaded:?}: {load:?}"
         );
     }
+}
+
+#[test]
+fn a_full_drive_that_takes_250_000_small_puts_a_second_for_6_s_keeps_a_slot_free_as_at_its_set_rate()
+ {
+    const STORE: (u64, u64) = (20_000, 50_000);
+    let set = Loaded {
+        rate: DRIVE.rate,
+        ..FAST_DRIVE
+    };
+    let loads = [set, FAST_DRIVE]
+        .map(|loaded| std::thread::spawn(move || a_load_finds_room(loaded, 6_000_000, STORE)));
+    let [set, fast] = loads.map(|load| load.join().expect("each PUT of the load found room"));
+    assert_eq!(
+        set.evicted,
+        u64::from(set.offered) + 956_874 - (963_954 - 18_822),
+        "at the set rate the table rests its entries less the mark of 18,822 slots"
+    );
+    assert!(fast.least_free >= 1_000, "{fast:?}");
+}
+
+#[test]
+fn a_full_drive_at_250_000_small_puts_a_second_beside_a_store_of_40_milliseconds_refuses_none() {
+    const SPAN_US: u64 = 2_500_000;
+    let load = puts_on_a_full_table(FAST_DRIVE, SPAN_US, (40_000, 100_000));
+    assert_eq!(
+        (load.offered, load.published),
+        (625_000, 625_000),
+        "{load:?}"
+    );
 }
 
 fn a_load_finds_room(loaded: Loaded, span_us: u64, store: (u64, u64)) -> Load {

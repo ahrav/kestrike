@@ -1502,6 +1502,72 @@ fn a_launch_that_fails_ahead_of_the_start_starts_no_case() {
     }
 }
 
+/// A FIFO at the case log's name is refused by the open, which waits for no reader, and starts no
+/// case. With no reader the run ends with the open's own error, `ENXIO`, ahead of the watch's
+/// bound: an open that waits for a reader returns only once the watch opens one, and the case
+/// fails on that. With a reader that the case holds open the run ends with the error of an
+/// entry that is no regular file, where an open that asks no descriptor hands the FIFO to the
+/// lane as its log and starts the case.
+#[test]
+fn a_fifo_at_the_case_log_s_name_is_refused_with_no_wait_and_starts_no_case() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Instant;
+
+    let bound = Duration::from_secs(10);
+    let reader = |log: &Path| {
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(log)
+    };
+    for (held, errno) in [(false, libc::ENXIO), (true, libc::EINVAL)] {
+        let mut scene = Scene::new("case-log-fifo", "fis-read-latency");
+        fs::create_dir(scene.path("artifacts")).expect("the artifacts directory is made");
+        let log = scene.path("artifacts").join("fis-e1.case.log");
+        let name = std::ffi::CString::new(log.as_os_str().as_bytes()).expect("no NUL byte");
+        // SAFETY: `name` is a NUL-terminated path that outlives the call, which reads it alone.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let standing = held.then(|| reader(&log).expect("the FIFO's reader opens"));
+        scene.replies(vec![describes(&volume(&[]))]);
+        let done = Arc::new(AtomicBool::new(false));
+        let watch = {
+            let (done, log) = (Arc::clone(&done), log.clone());
+            std::thread::spawn(move || {
+                let end = Instant::now() + bound;
+                while !done.load(Ordering::SeqCst) && Instant::now() < end {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let waited = !done.load(Ordering::SeqCst);
+                let released = waited.then(|| reader(&log));
+                while !done.load(Ordering::SeqCst) && Instant::now() < end + bound {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                drop(released);
+                waited
+            })
+        };
+        let ran = scene.run();
+        done.store(true, Ordering::SeqCst);
+        let waited = watch.join().expect("the watch ends");
+        assert!(!waited, "held {held}: the open waited for a reader");
+        let Some(Stopped::Failed(Failure::System(error))) = &ran.stopped else {
+            panic!(
+                "held {held}: the open's error is the run's: {:?}",
+                ran.stopped
+            );
+        };
+        assert_eq!(error.errno(), Some(errno), "held {held}: {error}");
+        assert!(scene.plane.starts.log.is_empty(), "held {held}: no start");
+        assert!(!ran.started, "held {held}");
+        assert_eq!(ran.case_log.as_deref(), Some(log.as_path()), "held {held}");
+        assert_eq!(scene.calls(), [DESCRIBE], "held {held}");
+        drop(standing);
+    }
+}
+
 /// A link at the case log's name is refused by the open: the run ends with the open's error, the
 /// file the link names keeps its bytes, and no start is asked for. The control is the case of the
 /// launch, whose regular file at the name is truncated and whose case starts.

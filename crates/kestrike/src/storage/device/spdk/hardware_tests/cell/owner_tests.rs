@@ -15,7 +15,7 @@ use crate::storage::device::sim::{Media, QuiesceMode, SimControl, SimDisk};
 use crate::storage::layout::ObjectGeometry;
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::volume_fixture::pools_with;
-use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume};
+use crate::storage::warm_cycle::{Captured, Patience, Rig, RigVolume, install_run};
 use crate::storage::{
     BufferArena, CommandToken, DeviceStatus, Operation, PoolKind, ReadEvent, ReadOp, ReadStatus,
     ServingAuthority, Storage, VerifiedReadInfo,
@@ -2963,6 +2963,10 @@ super::binding::head_form! {
     /// back to a cold open and reports `Bootstrapping` as the reason.
     #[test]
     fn a_warm_open_over_the_cell_s_arena_prints_its_peak_of_reads_and_a_shorter_patience_opens_cold() {
+        // `DEEP_STEPS` holds at 16 entries a tick. A build for the measure cell takes the shipped owner's tick.
+        if install_run() != 16 {
+            return;
+        }
         let shape = deep_shape();
         let deep = shape.cell_arena(TestPlatform::heap(4096));
         let one = shape.arena(TestPlatform::heap(4096));
@@ -6414,8 +6418,18 @@ fn a_store_cleanup_holds_each_record_and_the_state_directory_to_the_store_owners
     }
     let kept = || ["watermark", "shard-1"].map(|name| std::fs::read(store.join(name)).ok());
     let whole = [Some(b"kept".to_vec()), Some(b"kept".to_vec())];
-    for open in [0o644, 0o640, 0o700] {
+    // A directory can hand its group down to a file made in it, and a change of mode clears the set-group-ID bit on a file whose group the caller is no member of, so the record takes the process's effective group first.
+    // SAFETY: `getegid` takes no argument and cannot fail.
+    let group = unsafe { libc::getegid() };
+    std::os::unix::fs::chown(store.join("shard-1"), None, Some(group)).unwrap();
+    for open in [0o644, 0o640, 0o700, 0o1600, 0o2600, 0o4600] {
         mode(&store.join("shard-1"), open);
+        let set = std::fs::metadata(store.join("shard-1")).unwrap();
+        assert_eq!(
+            set.permissions().mode() & 0o7777,
+            open,
+            "premise: the record's mode is set"
+        );
         let cut = remove_store_with(dir, &free).unwrap_err();
         let refused = "soak-store holds shard-1, which is no record of the store";
         assert_eq!(
