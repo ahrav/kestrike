@@ -14,7 +14,9 @@
 //! with them off, as the measured release build compiles. A pass compiles where its build ends
 //! well, names no error and shows that it compiled the overlay with the debug assertions the
 //! pass asked for ([`shown`]): by Cargo's closing line, the artifact line of the row's own unit and
-//! the unit's record, which names the exchanged file. A build that ends well and lacks one of them
+//! the unit's record, which names the exchanged file and each other laid source file but those
+//! the row states as read by no build of its start form, and none of those. A build that ends
+//! well and lacks one of them
 //! gives the row no verdict. The JSON messages of the first pass
 //! that does not compile give the row's lines.
 //!
@@ -130,11 +132,22 @@ const PREFIX: &str = "kestrike-start-form-";
 /// shows on the tool's.
 const SHOWN: usize = 40;
 
-/// What a row's judgment gives: a pass, or the row's lines without its name, with whether one of
-/// them names an error in a laid file.
+/// What a row's judgment gives: a pass, with what its last build showed of the row's laid source
+/// files, or the row's lines without its name, with whether one of them names an error in a laid
+/// file.
 enum Outcome {
-    Compiles,
+    Compiles(Laid),
     Lines { broken: bool, lines: Vec<String> },
+}
+
+/// What a pass that compiled shows of the row's laid source files, the `.rs` files below its
+/// laid paths in the start tree.
+#[derive(Default)]
+struct Laid {
+    /// How many of them the record of the row's unit names: the build read each.
+    read: usize,
+    /// How many of them the row states as read by no build of its start form.
+    unread: usize,
 }
 
 fn no_verdict(cause: impl std::fmt::Display) -> Outcome {
@@ -471,7 +484,7 @@ fn compiled(
 ) -> Outcome {
     let [first, second] = &PASSES;
     let outcome = pass(first, run, row, place, cargo, said, stop);
-    if !matches!(outcome, Outcome::Compiles) {
+    if !matches!(outcome, Outcome::Compiles(_)) {
         return outcome;
     }
     if run.interrupt.recorded().is_some() {
@@ -489,7 +502,14 @@ fn compiled(
 /// succeeded and the one artifact line of the row's own unit, the library test target of its
 /// package (`messages::unit`), where that line states the debug assertions of `which`, and
 /// where the unit's record, the dependency file the compiler wrote beside the unit's `.rmeta`
-/// file, names the exchanged file at its path inside the start tree at `tree`. The record says
+/// file, names the exchanged file at its path inside the start tree at `tree` and agrees with
+/// the row's list of unread files over every laid source file. The laid source files are the
+/// `.rs` files below the row's laid paths in the start tree, which the lay held to `HEAD`'s
+/// blobs: the files there that the tree's Git does not track, read in the environment `cargo`.
+/// The record has to name each of them that the row does not state as read by no build of its
+/// start form (`Row::unread`), and none that it does, so a list that no longer fits the sources
+/// ends the row in either direction. The function returns how many the build read and how many
+/// the row states as unread. The record says
 /// that the compiler read a file and not that it compiled the file as a module: a source that
 /// takes a file in as text, by `include_str!`, names it there as well.
 ///
@@ -501,9 +521,18 @@ fn compiled(
 /// line that states none; `the artifact of the library test target at ROOT names no one .rmeta
 /// file, so its record is not found`; the record's path and the error's kind for a record that
 /// does not read; the record's path and the words of `messages::sources` for one that is no
-/// dependency file of one build; and `the record RECORD does not name FILE, so the build of the
-/// library test target at ROOT did not read that laid file`.
-fn shown(which: &Pass, row: &Row<'_>, tree: &Path, messages: &str) -> Result<(), String> {
+/// dependency file of one build; `the record RECORD does not name FILE, so the build of the
+/// library test target at ROOT did not read that laid file`, for the exchanged file first and
+/// then for the first laid source file in Git's order that is not on the row's list; Git's
+/// refusal of the listing; and `the record RECORD names FILE, which the row states as read by no
+/// build of its start form`.
+fn shown(
+    which: &Pass,
+    row: &Row<'_>,
+    tree: &Path,
+    cargo: &Environ,
+    messages: &str,
+) -> Result<Laid, String> {
     let unit = unit(row, tree, messages)?;
     let target = format!("the library test target at {}", row.root);
     let worded = |assertions: Option<bool>| match assertions {
@@ -525,15 +554,39 @@ fn shown(which: &Pass, row: &Row<'_>, tree: &Path, messages: &str) -> Result<(),
     };
     let text = fs::read_to_string(&record).map_err(|error| unread(&record, &error))?;
     let read = sources(tree, &text).map_err(|words| format!("{} {words}", record.display()))?;
-    let form = format!("{}/{}", row.overlay.module(), row.overlay.form[0]);
-    if !read.contains(&form) {
-        return Err(format!(
-            "the record {} does not name {form}, so the build of {target} did not read that \
+    let unnamed = |file: &str| {
+        format!(
+            "the record {} does not name {file}, so the build of {target} did not read that \
              laid file",
             record.display()
-        ));
+        )
+    };
+    let form = format!("{}/{}", row.overlay.module(), row.overlay.form[0]);
+    if !read.contains(&form) {
+        return Err(unnamed(&form));
     }
-    Ok(())
+    let untracked = ["ls-files", "--others", "-z", "--"];
+    let listing = whole(cargo, tree, &[&untracked[..], row.overlay.laid].concat())?;
+    let mut laid = Laid::default();
+    for file in listing.split_terminator('\0') {
+        if !file.ends_with(".rs") {
+            continue;
+        }
+        let named = read.iter().any(|read| read == file);
+        match (named, row.unread.contains(&file)) {
+            (true, false) => laid.read += 1,
+            (false, true) => laid.unread += 1,
+            (false, false) => return Err(unnamed(file)),
+            (true, true) => {
+                return Err(format!(
+                    "the record {} names {file}, which the row states as read by no build of \
+                     its start form",
+                    record.display()
+                ));
+            }
+        }
+    }
+    Ok(laid)
 }
 
 /// `pass` builds the library's test target of the row's package in the start tree, at the
@@ -618,8 +671,8 @@ fn pass(
     let found = faults(row, &place.tree, &read);
     if found.is_empty() {
         return match ended {
-            Ok(ended) if ended.success() => match shown(which, row, &place.tree, &read) {
-                Ok(()) => Outcome::Compiles,
+            Ok(ended) if ended.success() => match shown(which, row, &place.tree, cargo, &read) {
+                Ok(laid) => Outcome::Compiles(laid),
                 Err(missing) => no_verdict(missing),
             },
             Ok(_) if timed_out => Outcome::Lines {
@@ -960,7 +1013,7 @@ pub(super) fn checked(run: &Run<'_>, out: &mut dyn Write, said: &mut dyn Write) 
         Ok((head, scratch)) => {
             for row in run.rows {
                 let (outcome, stays) = match run.interrupt.recorded() {
-                    Some(_) => (Outcome::Compiles, None),
+                    Some(_) => (Outcome::Compiles(Laid::default()), None),
                     None => judged(run, row, (&head, &scratch), &children, said),
                 };
                 if let Some(words) = stays {
@@ -974,8 +1027,12 @@ pub(super) fn checked(run: &Run<'_>, out: &mut dyn Write, said: &mut dyn Write) 
                     return code;
                 }
                 match outcome {
-                    Outcome::Compiles => {
-                        line(format!("{}: compiles over {}", row.name, row.overlay.start));
+                    Outcome::Compiles(laid) => {
+                        line(format!(
+                            "{}: compiles over {}: the build read {} of the row's laid source \
+                             files, and the row states {} as unread",
+                            row.name, row.overlay.start, laid.read, laid.unread
+                        ));
                     }
                     Outcome::Lines { broken, lines } => {
                         lines

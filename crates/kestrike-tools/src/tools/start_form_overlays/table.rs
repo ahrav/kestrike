@@ -3,7 +3,10 @@
 //! measured by the same test code as a candidate. Each constant of the row `cell` stands in this
 //! file once, beside the recipe that states it, `cell/start-commit-recipe.md`; the row `io2` is the
 //! overlay of the device kind `io2` as the tool `baseline-executor` holds it, so this file holds no
-//! copy of that kind's constants. `checked` of `check.rs` takes its rows as a value, so a case hands
+//! copy of that kind's constants. Two values of a row stand here alone, for the check's read of what
+//! a build shows: the library root of the row's package, and the laid source files that no build of
+//! the row's start form reads, a list that `check.rs` holds to the record of each pass in both
+//! directions. `checked` of `check.rs` takes its rows as a value, so a case hands
 //! it the rows of a scratch repository.
 
 use crate::tools::baseline_executor::overlay::{IO2, IO2_PACKAGE, Overlay, Patch};
@@ -42,6 +45,13 @@ pub(super) struct Row<'a> {
     /// among a build's messages by this path and the test profile's mark: the package's name
     /// stands on such a line inside an id whose form is Cargo's.
     pub(super) root: &'a str,
+    /// The laid source files that no build of the row's start form reads, each by its path: a
+    /// file whose `mod` line stands in the file the start form is exchanged for, and each file
+    /// below such a module. The row lays them with its directory, nothing in the start tree
+    /// declares them, and no source takes one in as text, so the record of the row's unit names
+    /// none. The tool holds the list in both directions: the record names each laid source file
+    /// that is not on it and none that is.
+    pub(super) unread: &'a [&'a str],
     pub(super) lock: Lock,
     /// The native install the build asks for, and `None` for a row whose build asks for none.
     pub(super) install: Option<Install<'a>>,
@@ -78,6 +88,30 @@ const SPDK: Install<'static> = Install {
 /// The library root of the kernel crate, whose library test target both rows compile.
 const KERNEL_ROOT: &str = "crates/kestrike/src/lib.rs";
 
+/// The cell's laid source files that no build of its start form reads. `binding.rs` of `HEAD`
+/// declares the modules `kinds`, `proof`, `quiet_tests`, `forward_tests`, `held_log`, `bounded`
+/// and `journal`, whose files stand below `binding/`. The start form `binding_start.rs`, which
+/// lies at `binding.rs` in the start tree, holds no `mod` line, so nothing there declares those
+/// modules or the modules below them. `binding/kinds.rs` is not listed: sources of the cell take
+/// it in as text, so the record names it.
+const CELL_UNREAD: [&str; 15] = [
+    "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding/bounded.rs",
+    "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding/bounded_tests.rs",
+    "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding/forward_tests.rs",
+    "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding/held_log.rs",
+    "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding/held_log_tests.rs",
+    "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding/journal.rs",
+    "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding/journal/beside.rs",
+    "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding/journal/pass.rs",
+    "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding/journal/refused.rs",
+    "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding/kinds/gated.rs",
+    "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding/kinds/gated_tests.rs",
+    "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding/kinds/prepare.rs",
+    "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding/kinds_tests.rs",
+    "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding/proof.rs",
+    "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding/quiet_tests.rs",
+];
+
 /// The measuring cell over its start commit, as `cell/start-commit-recipe.md` states the harness.
 pub(super) const CELL: Row<'static> = Row {
     name: "cell",
@@ -111,6 +145,7 @@ pub(super) const CELL: Row<'static> = Row {
     },
     package: "kestrike",
     root: KERNEL_ROOT,
+    unread: &CELL_UNREAD,
     lock: Lock::Head,
     install: Some(SPDK),
 };
@@ -121,6 +156,7 @@ pub(super) const IO2_ROW: Row<'static> = Row {
     overlay: IO2,
     package: IO2_PACKAGE,
     root: KERNEL_ROOT,
+    unread: &[],
     lock: Lock::Tracked,
     install: Some(SPDK),
 };

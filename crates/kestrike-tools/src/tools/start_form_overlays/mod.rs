@@ -9,10 +9,11 @@
 //! shows it: the build ends well and names no error, Cargo's messages hold the closing line of a
 //! build that succeeded and the one artifact line of the row's own unit, that line states the
 //! debug assertions the pass asked for, and the record the compiler wrote beside the unit's
-//! `.rmeta` file names the exchanged file. A build that ends well without one of them gives the
-//! row no verdict.
+//! `.rmeta` file names the exchanged file and each other laid source file of the row. A build
+//! that ends well without one of them gives the row no verdict.
 //!
-//! One line a row goes to standard output, `ROW: compiles over START`, or one line for each error:
+//! One line a row goes to standard output, `ROW: compiles over START: the build read N of the
+//! row's laid source files, and the row states M as unread`, or one line for each error:
 //! `ROW: FILE:LINE: ERROR` for an error in a laid file, with the file as `HEAD` names it, and
 //! `ROW: no verdict: CAUSE` for a row the tool could not judge. The tool exits 0 where every row
 //! compiles, 1 where a row has an error in a laid file, 3 where a row got no verdict and none has
@@ -21,11 +22,21 @@
 //! test targets compile in both passes: the tool generates no code, links nothing and runs no case.
 //!
 //! Two limits stand on what the record shows. It says that the compiler read a file, and not by
-//! which road. In the row `cell`, `binding_tests.rs` and `arrival_tests.rs` take the exchanged
-//! file `binding.rs` in as text, by `include_str!`, so its name in the record does not show by
-//! itself that the module was compiled; both stand in the same overlay, so the record shows that
-//! the overlay was. And a laid file that no `mod` line of the start tree names and no source
-//! takes in is read by nobody: the record names no such file, and the tool asks for none.
+//! which road: a file that a source takes in as text alone, by `include_str!`, meets the record's
+//! rule and is shown as read, not as compiled. Three laid files are known to be named that way
+//! alone: the cell's `binding_start.rs` under its own name, its `binding/kinds.rs`, and
+//! `cell_form.start.rs` of the row `io2`. In the row `cell`, `binding_tests.rs` and
+//! `arrival_tests.rs` also take the exchanged file `binding.rs` in as text, so its name in the
+//! record does not show by itself that the module was compiled; both stand in the same overlay,
+//! so the record shows that the overlay was. And a laid file that no `mod` line of the start tree
+//! names and no source takes in is read by nobody. A row states each such file by name
+//! (`unread` of `table.rs`), and the tool holds that list in both directions: a laid source file
+//! off the list that the record does not name, and one on it that the record names, each give
+//! the row no verdict. The row `io2` states none, so the record has to name each of its laid
+//! source files. The row `cell` states fifteen, the files of the modules that `binding.rs` of
+//! `HEAD` declares below `binding/` but for `binding/kinds.rs`: the start form that lies at
+//! `binding.rs` in the start tree holds no `mod` line, so no build of it reads them, and the
+//! record has to name every other laid source file of the cell.
 
 pub const NAME: &str = "start-form-overlays";
 
