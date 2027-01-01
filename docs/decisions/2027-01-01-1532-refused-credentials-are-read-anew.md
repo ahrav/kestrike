@@ -23,10 +23,9 @@ same host read at once.
   new credentials would help. Nobody tried that against AWS.
 - The cost where the role lacks the action: for each client that is
   refused, at most one read of the metadata service each 5 s of the host's
-  wall clock while its credentials are unexpired, of three requests where
-  it succeeds and fewer where it fails. The
-  call that makes the read waits for it up to 500 ms and no longer than
-  half the time the call has left.
+  wall clock while its credentials are unexpired, of up to three requests,
+  also where it fails. The call that makes the read waits for it up to
+  500 ms and no longer than half the time the call has left.
 - Each client marks its own credentials. A mark that all clients shared
   would save a client one refused call, and a client that is never refused
   needs none.

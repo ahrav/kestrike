@@ -487,13 +487,16 @@ configuration, and no command ends by that signal.
   typed over. Where the file's rows of the number that the error names
   differ, the candidate may list each such row beyond the first under a
   further number, with every other value as it stands, and a further host
-  keeps the keys that the file gives its number. One of the differing rows
-  stays for the number itself, also where the candidate writes other values
-  there. Equal rows count as one, since nothing tells a row typed over from
-  a copy. Nor does the file tell which of two differing rows was typed
-  over, so the listing names each row that the candidate takes for a
-  further number, as
-  `the candidate takes the row of host 12 with instance i-0abc, zone 1, partition 3, color 0, state active as host 13, and keeps the keys that the file gives host 13, where it gives any`,
+  keeps a report key and a request key that the file gives its number, where
+  it gives any. Where the file gives that number two different keys of one
+  kind, either passes, and the listing's own line of that host,
+  `host <number> listed, ...`, prints the digest of the one that the
+  candidate holds. One of the differing rows stays for the number itself,
+  also where the candidate writes other values there. Equal rows count as
+  one, since nothing tells a row typed over from a copy. Nor does the file
+  tell which of two differing rows was typed over, so the listing names
+  each row that the candidate takes for a further number, as
+  `the candidate takes the row of host 12 with instance i-0abc, zone 1, partition 3, color 0, state active as host 13, and keeps a report key and a request key that the file gives host 13, where it gives any`,
   and the person who installs the candidate first holds each such line to
   the instance itself, or a shard's to the layout of the shard's volumes.
   `zone_hold` stays as it
@@ -1439,8 +1442,9 @@ standard output, ahead of its first status line.
   listings, and every host's answered window restarts.
 
 One tick can print all four lines. It prints the gap line at its start,
-ahead of its reads. It prints the other three behind its publish and its
-status line, in this order: the overrun line, the line on a slow publish,
+ahead of its reads. It prints the other three behind the print of its
+status line, or of the line on the failed publish in that line's place, in
+this order: the overrun line, the line on a slow publish,
 then the line on no progress or the line on a failed reading of the clock.
 A tick that prints the line on no progress prints the overrun line or the
 line on a slow publish as well, since the time it stood still falls ahead
@@ -1448,8 +1452,9 @@ of the reading `ended_us` or behind it. The three lines carry the tick's
 number, which the tick's status line prints as `tick=<n>` and its
 `status.json` as `tick`. A line and a document are of one tick where both
 are of one run and those numbers are equal. The gap line carries no
-number: its tick is the one whose status line the run prints next behind
-it.
+number: its tick is the one whose status line, or whose line on the failed
+publish in that line's place, comes next in this run, where that tick
+printed either and the journal is intact.
 
 The listing gap is LISTING-FRESH (`gap_origin` in
 `crates/kestrike/src/failover/zone_loop/evidence.rs`). A complete listing
@@ -4427,9 +4432,9 @@ census was unread), `owed` (the count of abandons the loop owes, a number
 on every tick), `holds` (the holds that apply),
 `complete` (the sources that answered in full) and `client` (`Admitted`,
 or `ClientWithdrawn(<alarm>)`). A line reports that its tick's publish
-completed; it is no handle on the files. The two paths always hold the
-latest tick's files, so a later tick can replace either file before a
-reader opens it. A reader that pairs the two requires the document's
+completed; it is no handle on the files. The seal can be absent, and a
+later tick can replace either file before a reader opens it. A reader that
+pairs the two requires the document's
 `tick` to equal the sealed zone part's `tick` and its `observed_at_us` to
 equal the seal's `sealed_at_us`. A tick stamps its seal with the wall-clock
 reading in its document's `observed_at_us`, or with a higher stamp its run
@@ -4449,20 +4454,31 @@ and each pair reads unmatched until the clock reaches that stamp. A run
 that starts under a wall clock at or below the stamp it read carries one
 microsecond above that stamp in each seal, and each of its pairs reads
 unmatched until the clock passes it. A tick whose publish fails prints no
-line. A publish that finds no room ends no run: the file system is full, a
-quota on it is used up, or the file passes the process's file size limit.
+status line. A publish that finds no room ends no run: the file system is
+full, a quota on it is used up, or the file passes the process's file size
+limit.
 That tick prints, in its status line's place and on standard error,
 `the tick's status did not publish: status.json: No space left on device (os error 28)`,
 and so does each later tick that finds no room; the first one that finds
-room publishes its own status. Until then the directory holds the files of
-the last tick that published, or its document beside a later tick's seal
-where room lacked behind that seal's rename, and no staged file. While no
+room publishes its own status. Until then the directory holds one of three
+pairs, by the step that found no room: both files as they were; a later
+tick's seal, or no seal where that tick had none, beside the older
+document; or both files of a later tick, where the last sync of the
+directory failed. The tick removes the files it staged, as far as the file
+system lets it; leave one that stays. While such lines
+stand, neither `status.json` nor what the word `sealed` prints states what
+the run holds, also where the document's `run.invocation` is the running
+one: each can be an older tick's, and `sealed` prints the last seal with
+exit 0 and no time. They count again behind the next status line, where
+the document's `tick` and the seal's `zones.tick` are that line's. While no
 new seal is placed the evaluator accepts no new status, so `status-late`
 and `status-absent` fire as for a stopped service. A run that ends in that
-time leaves the next run that older document, with the refusal that it
-keeps or lacks (`directory_refused`). Every other failure of a publish
-ends the run at exit 4 ([Exit codes](#exit-codes)). The files stay after
-the run ends, so
+time leaves the next run the document that stands there, with the refusal
+that it keeps or lacks (`directory_refused`). Every other failure of a
+publish with the store client admitted ends the run at exit 4, and a tick
+that reads the store client withdrawn ends it at exit 3 whatever its
+publish did ([Exit codes](#exit-codes)). The files stay after the run
+ends, so
 `Admitted` in an old document describes the client at that tick: judge
 liveness by whether new statuses keep arriving.
 
@@ -5360,10 +5376,10 @@ read every shard can print a `store:` line.
   reply that carries an error code is a complete reply and adds no such
   words. Each call the service loses fails a store read of the same tick,
   so a lost call is named on that line and on no other.
-  The tick's duration gives one bound: a tick shorter than one
-  second for each read the line counts rules out that every counted read
-  ran to its deadline. A longer tick shows neither a silent store nor a
-  slow one, and the count holds the failed reads of every fault.
+  The tick's duration gives one bound: a tick shorter than one second rules
+  out that a counted read ran to its deadline. A longer tick shows neither a
+  silent store nor a slow one, and the count holds the failed reads of every
+  fault.
 - `instances` and `volumes`: the first failure the zone listing met, in
   the forms [Verdict output](#verdict-output) lists, with
   `DescribeInstanceStatus` as the action of the instance listing. An
@@ -5659,9 +5675,9 @@ they signed whose code is `AccessDeniedException`,
 or `UnauthorizedOperation`, `AuthFailure` or `RequestExpired` from EC2
 (`REFUSALS` in `crates/kestrike-aws/src/credentials.rs`), until a read of
 the role succeeds. No refused call is sent again: the client's later
-calls sign with what that read brought. A refusal of credentials that a
-read has replaced since says nothing of the new ones. Under a role that
-lacks an
+calls sign with what that read brought. A refusal of a call that another
+access key signed says nothing of the credentials now held. Under a role
+that lacks an
 action, each client that asks for the action reads the role at most once
 each 5 s for as long as the refusals last. Each of the
 service's three clients holds its own credentials, and a call with none

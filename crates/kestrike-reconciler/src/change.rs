@@ -330,8 +330,8 @@ pub(crate) fn renumber(rows: &mut Rows, (next, _): &Keyed, named: Option<Named>)
             let phrase = |(held, row): &(HostEntry, HostEntry)| {
                 let (held, number) = (host_row(held), row.host.get());
                 format!(
-                    "the candidate takes the row of {held} as host {number}, and keeps the keys that the file gives \
-                     host {number}, where it gives any"
+                    "the candidate takes the row of {held} as host {number}, and keeps a report key and a request key \
+                     that the file gives host {number}, where it gives any"
                 )
             };
             taken.iter().map(phrase).collect()

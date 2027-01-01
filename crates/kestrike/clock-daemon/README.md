@@ -317,8 +317,10 @@ nothing to stop.
    kestrike-inspect clock-probe --scale utc-smeared --read-attempts 4 --bracket-limit-ns 1000000 --max-uncertainty-ns 10000000 --wait-ms <bound>
    ```
 
-   A change that names no bound gives `--no-wait-bound` in the place of `--wait-ms <bound>`, and the probe then
-   prints read 3 as `blocked` and exits 1. The probe's sample passes where it exits 0: its read 1 then holds
+   A change that names no bound or a bound of zero gives `--no-wait-bound` in the place of `--wait-ms <bound>`, as
+   `RB-activation` has it, and the probe then exits 1. Where both of its inputs opened and a wait could change the
+   reading, its read 3 opens with the word `blocked`; the word does not stand for an input that did not open. The
+   probe's sample passes where it exits 0: its read 1 then holds
    `readable`, its read 2 `equal`, and its read 3 `trust=trusted` and `width=inside` and, on AArch64,
    `writer=admitted` at its end. That last word alone is no sign. The probe also prints it beside a reading that
    does not pass, as in the first seconds of a daemon or where chronyd reached no source, and then exits 1: read

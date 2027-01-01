@@ -123,7 +123,8 @@
     "and the owner stays stopped until both are done: `RB-activation`, ahead of its step 1, states both acts.",
     "`<bound>` is the bound, in milliseconds, that the change's Timeout names:",
     "kestrike-inspect clock-probe --scale utc-smeared --read-attempts 4 --bracket-limit-ns 1000000 --max-uncertainty-ns 10000000 --wait-ms <bound>",
-    "A change that names no bound gives `--no-wait-bound` in the place of `--wait-ms <bound>`, and the probe then prints read 3 as `blocked` and exits 1.",
+    "A change that names no bound or a bound of zero gives `--no-wait-bound` in the place of `--wait-ms <bound>`, as `RB-activation` has it, and the probe then exits 1.",
+    "its read 3 opens with the word `blocked`; the word does not stand for an input that did not open.",
     "its read 3 `trust=trusted` and `width=inside` and, on AArch64, `writer=admitted` at its end. That last word alone is no sign.",
     "A passed sample is the probe's own reading and does not show that the host is ready.",
     "its journal reads `the clock source this start loaded: segment`"

@@ -732,16 +732,18 @@ fn read_json(path: &Path) -> Value {
 /// Copies the document the state directory under `scratch` holds to `tick-<tick>.json`, named by the document's own
 /// `tick`, unless that copy stands; the copy is staged and renamed, so a reader sees it whole. The service reads its
 /// clock behind each publish and ahead of the next one, so a child that calls this at each clock read keeps every
-/// tick's document, also of a tick that reads no source and so calls no fake. It leaves out the document that
-/// another run wrote, which stands until this run's first publish.
+/// tick's document, also of a tick that reads no source and so calls no fake. It leaves out each document that does
+/// not name this child's run, as the one of an earlier run, which stands until this run's first publish. A child
+/// with no invocation ID of 32 lowercase hexadecimal digits keeps the documents that name none.
 fn keep_by_tick(scratch: &Path) {
     let Ok(bytes) = fs::read(scratch.join("state").join("status.json")) else {
         return;
     };
     let document: Value = serde_json::from_slice(&bytes).unwrap();
+    let digits = |id: &str| id.bytes().all(|byte| b"0123456789abcdef".contains(&byte));
     let own = std::env::var("INVOCATION_ID").ok();
-    let wrote = document["run"]["invocation"].as_str();
-    if wrote.is_some_and(|wrote| Some(wrote) != own.as_deref()) {
+    let own = own.filter(|id| id.len() == 32 && digits(id));
+    if document["run"]["invocation"].as_str() != own.as_deref() {
         return;
     }
     let tick = document["tick"].as_u64().unwrap();
@@ -4804,9 +4806,14 @@ mod runs {
         let unpublished = "kestrike-reconciler: the tick's status did not publish: status.json: File too large \
                            (os error 27)\n";
         assert_eq!(log.matches(unpublished).count(), 1, "{log}");
-        let tried = "kestrike-reconciler: tick 2 tried to publish its status for 1";
-        assert_eq!(log.matches(tried).count(), 1, "{log}");
-        assert!(!log.contains("published and printed"), "{log}");
+        let slow = log.lines().find_map(|line| {
+            line.strip_prefix("kestrike-reconciler: tick 2 tried to publish its status for ")
+        });
+        let (took_us, bound) =
+            (slow.and_then(|line| line.split_once(" us, "))).unwrap_or_else(|| panic!("{log}"));
+        assert_eq!(bound, "longer than tick_us (50000 us)");
+        assert!(took_us.parse::<u64>().unwrap() > 50_000, "{log}");
+        assert!(!log.contains("tick 2 published"), "{log}");
         let ticks: Vec<String> = (status_lines(&scratch).iter())
             .map(|line| line.split(' ').next().unwrap().to_owned())
             .collect();

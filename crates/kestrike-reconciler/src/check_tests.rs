@@ -1070,7 +1070,8 @@ fn under_uncompared_a_repair_gives_back_the_number_that_a_mistyped_row_lost() {
             "DuplicateHost(Host(12))",
             &host,
             "; the candidate takes the row of host 12 with instance i-0000000000000000d, zone 1, partition 3, color 0, \
-             state active as host 13, and keeps the keys that the file gives host 13, where it gives any",
+             state active as host 13, and keeps a report key and a request key that the file gives host 13, where it \
+             gives any",
         ),
     ];
     let mut refused = Vec::new();
@@ -1110,8 +1111,8 @@ fn under_uncompared_a_repair_gives_back_the_number_that_a_mistyped_row_lost() {
 /// The failing file's rows of one doubled number are spelled by their `units`, and each candidate by the shards it
 /// lists with theirs. A further shard passes only for a row of shard 1 that no other shard of the candidate has,
 /// while one differing row is left for shard 1 itself, in whichever order the further shards stand. The listing
-/// names the row that each further shard takes, and a candidate with fewer rows than the file names each row it
-/// leaves out.
+/// names the row that each further shard takes, by the shards' numbers and not by the candidate's order, and a
+/// candidate with fewer rows than the file names each row it leaves out.
 #[test]
 fn under_uncompared_each_row_of_a_doubled_shard_stands_for_one_shard_and_a_lost_row_is_named() {
     let scratch = Scratch::new("check-uncompared-doubled");
@@ -1144,7 +1145,7 @@ fn under_uncompared_each_row_of_a_doubled_shard_stands_for_one_shard_and_a_lost_
     let equal: Listed<'_> = &[(1, 64), (1, 64)];
     let beside: Listed<'_> = &[(1, 64), (1, 128), (5, 128)];
     let again: Listed<'_> = &[(1, 64), (1, 64), (1, 128)];
-    let rows: [(Listed<'_>, Listed<'_>, Judged); 20] = [
+    let rows: [(Listed<'_>, Listed<'_>, Judged); 21] = [
         (two, &[(1, 64), (2, 128), (5, 256)], Ok(None)),
         (two, &[(1, 128), (2, 64), (5, 256)], Ok(None)),
         (two, &[(1, 99), (2, 64), (5, 256)], Ok(None)),
@@ -1155,6 +1156,7 @@ fn under_uncompared_each_row_of_a_doubled_shard_stands_for_one_shard_and_a_lost_
         (two, &[(1, 99), (2, 64), (3, 128), (5, 256)], adds(3)),
         (two, &[(1, 64), (5, 256)], short(4, 5, &[(1, 128)])),
         (three, &[(1, 128), (2, 64), (3, 256)], Ok(None)),
+        (three, &[(1, 128), (3, 256), (2, 64)], Ok(None)),
         (three, &[(1, 64), (2, 256)], short(4, 5, &[(1, 128)])),
         (
             three,
@@ -1192,7 +1194,9 @@ fn under_uncompared_each_row_of_a_doubled_shard_stands_for_one_shard_and_a_lost_
                         row(&(1, *units))
                     )
                 };
-                let wanted: Vec<String> = listed.iter().filter(further).map(takes).collect();
+                let mut wanted: Vec<&(u32, u64)> = listed.iter().filter(further).collect();
+                wanted.sort_unstable();
+                let wanted: Vec<String> = wanted.into_iter().map(takes).collect();
                 assert_eq!(taken, wanted, "{failing:?} {listed:?}");
                 let last = listing.last().cloned();
                 let last = last.filter(|phrase| phrase.starts_with("the candidate has"));
@@ -1260,7 +1264,8 @@ fn under_uncompared_a_host_whose_number_was_typed_over_comes_back_with_its_row_a
     });
     let crossed = crossed.unwrap().to_string();
     let phrase = "; the candidate takes the row of host 12 with instance i-0000000000000000c, zone 1, partition 2, \
-                  color 1, state active as host 13, and keeps the keys that the file gives host 13, where it gives any";
+                  color 1, state active as host 13, and keeps a report key and a request key that the file gives host \
+                  13, where it gives any";
     assert!(crossed.ends_with(phrase), "{crossed}");
 }
 

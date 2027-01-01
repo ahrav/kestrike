@@ -29,9 +29,11 @@ At format 14 that build ignores the member and keeps what it keeps now.
 
 What this gives up: a reader cannot tell by `format` whether a build
 states the member. It tells by the member itself: absent is unread, `null`
-is none kept. The one reader in this repository, a run at its start, takes
-a document that lacks the member by its `directory_read`, as before, and
-reads `null` as no refusal whatever `directory_read` states.
+is none kept. The one reader in this repository that acts on the member, a
+run at its start, takes a document that lacks it by its `directory_read`,
+as before, and reads `null` as no refusal whatever `directory_read` states.
+`check` and `install` read the same document under `--prior`: they refuse
+one whose member has another shape, and take nothing else from the member.
 
 Left as it was: a file of other bytes is the next run's first directory,
 also where it breaks the same rule.

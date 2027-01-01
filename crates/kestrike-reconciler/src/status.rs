@@ -734,8 +734,9 @@ pub fn publish(
 }
 
 /// Whether `error` of [`publish`] reads that the file system had no room: it is full, a quota on it is used up, or
-/// the file passes the process's file size limit. Such a tick leaves the state directory as it was, or with its seal
-/// beside the document of the tick before, and a later tick can find room.
+/// the file passes the process's file size limit. Such a tick leaves one of three pairs, by the step of [`replace`]
+/// that failed: both files as they were; its new seal, or no seal where it has none, beside the document of an
+/// earlier tick; or both new files in a directory whose last sync failed. A later tick can find room.
 pub(crate) fn roomless(error: &io::Error) -> bool {
     use io::ErrorKind::{FileTooLarge, QuotaExceeded, StorageFull};
     matches!(error.kind(), StorageFull | QuotaExceeded | FileTooLarge)

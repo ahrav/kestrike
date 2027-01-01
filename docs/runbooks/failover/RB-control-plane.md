@@ -1935,8 +1935,9 @@
     no room, or, in a run of an earlier build, a tick's publish found none for its staged file: each start's
     reload replaces the watermark whole, from a new file that it writes first
     ([the reconciler guide](../../agents/reconciler.md#state-directory)), so a start over a full file system
-    ends on the second form with the `watermark` as the last run left it, also where the run before it ended
-    on the first. A run of this build goes on behind a publish that finds no room, and
+    ends on the second form, where the reload finds no room, with the marks of the `watermark` as the last run
+    left them, also where the run before it ended on the first. A run of this build goes on behind a publish
+    that finds no room, and
     [a late status](#a-late-status) reads its line. The line shows no damage of the directory, and this
     branch owes none of the reads of the
     branch below for a line that names the file `watermark`. Read `df -h {state_dir}` and
@@ -2175,8 +2176,9 @@ that ran over, a loop that stood still, a stopped or restarting unit and a statu
 evaluator all read so. Four lines of the unit's journal tell an overrun, a slow publish, a standstill inside a tick and a gap apart. Each stands apart from the
 `status_schema=<n>` line, which a run prints once ahead of its first status line.
 
-- `tick <n> took <d> us, longer than tick_us (<t> us)`: an overrun. The tick published its status late by its
-  own length, and that alone is no ground for a stop, a start or a repair of the unit. Behind those words the line holds
+- `tick <n> took <d> us, longer than tick_us (<t> us)`: an overrun. The tick took that time up to its seal,
+  whether or not it published behind it, and the overrun alone is no ground for a stop, a start or a repair of
+  the unit. Behind those words the line holds
   the time of each source's reads on the loop's clock,
   `: instances <i> us, volumes <v> us, store <s> us in <k> reads, watermark <w> us in <n> raises`,
   and it ends with `, store calls: <c>`
@@ -2194,6 +2196,8 @@ evaluator all read so. Four lines of the unit's journal tell an overrun, a slow 
 - `tick <n> published and printed its status for <p> us, longer than tick_us (<t> us)`: a slow publish. The
   publish of the tick's status files and the print of its lines took `<p>` behind the tick's reads, and the
   status came late by that time, whatever the reads took. The line gives the sum of the publish and the print.
+  Where the tick's publish found no room the line reads `tick <n> tried to publish its status for <p> us, ...`, and
+  the tick printed no status line.
 - `tick <n> made no progress for <s> us, longer than two reads' deadlines and one tick period (<b> us), so its listings count from its start`:
   a standstill inside a tick. `<s>` is the longest time between two of the tick's marks of progress. The run
   takes a mark at the tick's start, behind each listing and each store read, behind the seal, behind the
@@ -2217,11 +2221,15 @@ evaluator all read so. Four lines of the unit's journal tell an overrun, a slow 
   order by which the next paragraph reads its tick.
 
 Read the lines of one tick together. One tick can print all four: the gap line at its start and, behind its
-status line, the overrun line, the line on a slow publish and the line on no progress, in that order
+status line or the line in that line's place, the overrun line, the line on a slow publish and the line on no
+progress, in that order
 ([the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)). A line and a document are of one
 tick only where both are of one run and their numbers agree: the `<n>` of a line that reads `tick <n>`, the
 `tick=<n>` of the status line and the `tick` of `status.json`. The gap line carries no number: its tick is the
-one whose status line stands next behind it. The set of lines a tick printed decides what stands of it:
+one whose status line, or whose line `the tick's status did not publish: <error>` in that line's place, comes
+next in this run, where that tick printed either and the journal is intact. The second of these carries no
+number either; a numbered line of the same tick can still name it. The set of lines a tick printed decides what
+stands of it:
 
 - An overrun line, a line on a slow publish or both, and no line on no progress: the run counted the tick's
   whole length as its work. Its evidence stands, and the loop's dwells and error runs go on across it.
@@ -2261,13 +2269,17 @@ last accepted status. What
 fires later is what the missing steps leave behind them, `enrolling-past-stuck-bound` and `shard-unserved` among
 them: in the loop's double a zone of 2,672 shards on 167 hosts at 20 ms a store call, whose every survey outlasts
 its tick, raises `surveys-late` at tick 4, `no-standby-past-target` at tick 61, `enrolling-past-stuck-bound` at
-tick 96 and `shard-unserved` at tick 111 behind the loss of one host. This section reads only. It
+tick 96 and `shard-unserved` at tick 111 behind the loss of one host. This section reads only, but for the space
+that its item on a publish with no room has the operator free. It
 gives no start and no repair: each of those is step 3's, behind that step's read of the unit's holds
 under the unit's lock, immediately ahead of it, as
 [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) states the rule.
 
 Read `systemctl is-active kestrike-reconciler`, the journal since the last status line and the last
-`status.json`, as step 1 reads them.
+`status.json`, as step 1 reads them. Where a line `the tick's status did not publish: <error>` names a status file
+and one of the three errors below, and is the newest publish result of this invocation of the active unit, also
+where this run has printed no status line yet, take no word of `status.json` and go by the item below on that
+line, behind the record and the escalation of a gap line or a line on no progress.
 
 - The unit is not active: step 1 routes it. For the same silence `status-absent` fires at the first evaluation past its own window, 60 s as shipped against
   this row's 20 s; [the reconciler guide](../../agents/reconciler.md#a-tick-that-runs-over)
@@ -2362,14 +2374,23 @@ Read `systemctl is-active kestrike-reconciler`, the journal since the last statu
   each status that comes more than its window behind the one before: add the repeats to that escalation. Leave
   the unit running.
 - The unit is active and its ticks print `the tick's status did not publish: <error>` and no status line, where
-  `<error>` opens with the name of a status file, as `status.json:`, and ends with
-  `No space left on device (os error 28)`, `Disk quota exceeded (os error 122)` or
-  `File too large (os error 27)`: the tick found no room for its files under `{state_dir}`, and the run goes on
-  ([the reconciler guide](../../agents/reconciler.md#status-output)). Read `df -h {state_dir}` and
-  `df -i {state_dir}`, free space outside `{state_dir}`, and move or remove no entry of it. The next tick that
-  finds room publishes by itself. Stop and start nothing: a start over a full file system ends at exit 4. Where
-  nothing outside `{state_dir}` can be freed, or behind one of the two other errors, which a quota or a file
-  size limit gives, escalate to `{escalation_owner}` with the line and both readings. Leave the unit running.
+  `<error>` opens with the name of a status file, as `status.json:`, and ends with one of the three errors below:
+  the tick found no room for its files under `{state_dir}`, and the run goes on
+  ([the reconciler guide](../../agents/reconciler.md#status-output)). While such lines stand, no step takes a
+  word from `status.json` or from what the word `sealed` prints, also where the document's `run.invocation` is the
+  running unit's: each can be an older tick's, and `sealed` prints the last seal with exit 0 and no time. They
+  count again behind the next status line, where the document's `tick` and the seal's `zones.tick` are that
+  line's. Act by the error:
+  - `No space left on device (os error 28)`: read `df -h {state_dir}` and `df -i {state_dir}`, and free space or
+    inodes on that file system, outside `{state_dir}`. The next tick that finds room publishes by itself. Where
+    nothing outside `{state_dir}` can be freed, escalate to `{escalation_owner}` with the line and both readings.
+  - `Disk quota exceeded (os error 122)` or `File too large (os error 27)`: free no file for it, and escalate to
+    `{escalation_owner}` with the line. The first names a used-up quota on the file system, and the second a limit
+    on the size of one file. Waiting raises no such limit: a file that passes it fails the publish, and a later
+    tick whose files fit can publish with no start of the unit.
+
+  Under each of the three, move or remove no entry of `{state_dir}`, and stop and start nothing by this item: a
+  start over a full file system ends at exit 4. Leave the unit running.
 - The unit is active, prints a status line each tick period and none of the four lines: the status does not
   reach the evaluator, step 1's Deviation on a fresh `status.json` beside a row that still fires.
 
