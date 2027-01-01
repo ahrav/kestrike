@@ -2890,11 +2890,12 @@ drives the `sim-host` binary against fake `campaign`, `aws`, `git` and
 loopback metadata service and a directory tree in place of the cgroup.
 Each fake is the target's own executable, started under the fake's name.
 A case links `aws`, `git` and `cargo` into a directory on its `PATH`. A
-build's `campaign` is a launcher unless a case names another program: a
-shell script of four lines that the case writes, which replaces its
-shell by the fake `campaign` and hands on the path it was started under.
+build's `campaign` that a case intends to be started is a launcher
+unless the case names another program: a shell script of four lines
+that the case writes, which replaces its shell by the fake `campaign`
+and hands on the path it was started under.
 A store, a fetch and an install of such a `campaign` carry those few
-bytes, and the fake runs in the process that `sim-host` started. Two
+bytes, and the fake runs in the process that `sim-host` started. Two such
 programs are longer on purpose. The build that
 `a_published_build_is_fetched_and_swept` publishes is the target's own
 executable under the name `campaign`, a native program of megabytes, so

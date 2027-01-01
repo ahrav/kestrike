@@ -4845,9 +4845,9 @@ fn a_published_build_is_fetched_and_swept() {
     // leaves one: this executable under that name, which the fake `cargo`
     // links while `cargo.native` stands. Its bytes are no text and fill
     // more than two of the chunks of 1 MiB in which the publisher and the
-    // host digest a file. The `campaign` of every other case is the
-    // launcher or, in one helper, the launcher with a mark and a comment
-    // behind it: text in either form.
+    // host digest a file. Every other `campaign` that a case intends to be
+    // started is the launcher or, in one helper, the launcher with a mark
+    // and a comment behind it: text in either form.
     case.script("cargo.native", "");
     let native = fs::read(std::env::current_exe().expect("this executable")).expect("it reads");
     assert!(

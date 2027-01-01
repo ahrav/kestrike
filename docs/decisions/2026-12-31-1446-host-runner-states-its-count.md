@@ -27,9 +27,10 @@ processes whose peak memory the lane bounds for four threads.
 The count lands behind a change to what a case stores as `campaign`. A
 build's `campaign` was the test executable's own bytes, which the host
 fetches, digests and installs and the publisher stores, once for each
-build of each case. It is now a launcher unless a case names another
-program: four lines of shell that replace their shell by the fake
-`campaign` and hand on the path they were started under. With the
+build of each case. Where a case intends it to be started, it is now a
+launcher unless the case names another program: four lines of shell
+that replace their shell by the fake `campaign` and hand on the path
+they were started under. With the
 executable's bytes behind each build, more cases side by side would
 bring more of those writes to one volume at once. Two programs stay
 longer than the launcher, each in one place: one case publishes the
