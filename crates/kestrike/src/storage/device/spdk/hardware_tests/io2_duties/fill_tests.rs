@@ -5,25 +5,27 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 
-use super::super::cell::ops::Op;
-use super::super::cell::owner::CellRig;
+use super::super::cell::ops::{Op, Request};
+use super::super::cell::owner::{CellRig, Shape};
 use super::super::cell::sim::Sim;
 use super::super::cell::tape::Header;
 use super::super::cell::timed::Row;
 use super::super::io2::tenure::Counted;
 use super::client::Objects;
-use super::client_tests::{SEED, mixed, now_us, request};
+use super::client_tests::{SEED, mixed, now_us};
 use super::fill::{FillLeft, FillSpan, Filled, Filling, working};
+use super::front::Front;
 use super::gaps::Idle;
 use super::log::Sampling;
 use super::log_tests::{SESSION, sample};
-use super::passes::{Flight, Passes};
+use super::passes::{Flight, Passes, Requests};
 use super::rows::FILL;
 use super::sizing::Plan;
 use super::span::Spanned;
 use super::span_tests::spanned;
 use super::tenure::{Turn, tenure};
 use super::tenure_tests::doubled;
+use crate::bind::OwnerLock;
 use crate::bind::authority_tests::{owner_records, owner_setup};
 use crate::host::Exit;
 use crate::storage::CaptureError;
@@ -165,23 +167,57 @@ fn the_record_states_the_log_s_bounds_and_the_period_of_its_steps() {
     assert_eq!(working(), expected);
 }
 
-/// Plays `rows` as a fill span over a tenure that loaded nothing, of which the first `population` keys count as loaded, with
-/// `step` as the call of the span in each call of the watch. The tenure ends clean behind the span.
-fn played(
-    rows: &[Row],
+/// The reads of the passes as a hit span hands them over behind its own end: it closed behind the namings of two captures,
+/// and a third one named the capture behind its close. They state the share of that span.
+fn handed() -> Passes {
+    let mut passes = Passes::default();
+    let read = |passes: &mut Passes, capture: u32| {
+        passes.read(u64::from(capture) * 1_000, Some(capture), Some((0, 0)));
+    };
+    (1..=2).for_each(|capture| read(&mut passes, capture));
+    passes.open(Requests::Hits).unwrap();
+    (3..=4).for_each(|capture| read(&mut passes, capture));
+    passes.close();
+    read(&mut passes, 5);
+    assert_eq!(passes.flight().unwrap().adopted, 2);
+    passes
+}
+
+/// What a case plays as a fill span.
+struct Play<'p> {
+    /// The keys that the tenure has room for, by their classes, and the count of each.
+    sized: &'p (Shape, Vec<u64>),
+    /// The first keys, which the tenure loads ahead of its passes, and the ones that count as loaded.
+    loads: u64,
     population: u64,
-    step: &mut dyn FnMut(&Turn<'_, '_>, &mut dyn FnMut() -> bool) -> bool,
-) -> FillLeft {
-    let (shape, residents) = mixed(80);
-    let mut plan = Plan::new(&shape, &residents, 160, 1_024).unwrap();
+    rows: &'p [Row],
+    /// The checkpoint slots of the tenure, and the time between two unit writes of a pass, where it is not the plan's own.
+    slots: u32,
+    pace_ns: Option<u64>,
+    /// The most bytes of the span's samples file.
+    samples: u64,
+}
+
+/// The call of a case in each call of the watch behind the load: the turn with the one reading of the clock that the span
+/// takes in it, the lock of the tenure's state directory, and the span's own call. It answers whether the tenure is to end.
+type Step<'s> =
+    &'s mut dyn FnMut((&Turn<'_, '_>, u64), &OwnerLock, &mut dyn FnMut() -> bool) -> bool;
+
+/// Loads the first keys of a tenure, plays a fill span behind what a hit span of the same watch hands over, and ends the
+/// tenure clean behind it.
+fn played(play: &Play<'_>, step: Step<'_>) -> FillLeft {
+    let (shape, residents) = play.sized;
+    let mut plan = Plan::new(shape, residents, 2 * shape.keys, play.slots).unwrap();
     plan.timed = true;
+    plan.paced_unit_ns = play.pace_ns.unwrap_or(plan.paced_unit_ns);
+    let objects = Objects {
+        seed: SEED,
+        classes: &shape.classes,
+    };
     let filling = Filling {
-        rows,
-        population,
-        objects: Objects {
-            seed: SEED,
-            classes: &shape.classes,
-        },
+        rows: play.rows,
+        population: play.population,
+        objects,
         flights: 8,
     };
     let header = Header {
@@ -189,29 +225,48 @@ fn played(
         seed: SEED,
         workload_sha256: "0".repeat(64),
     };
-    let mut span = FillSpan::new(filling, (&header, "a-run", 1 << 20)).unwrap();
-    span.behind(Passes::default(), spanned().load);
+    let mut span = FillSpan::new(filling, (&header, "a-run", play.samples)).unwrap();
+    span.behind(handed(), spanned().load);
+    let mut load = gets(0..play.loads, 0, shape.classes.len() as u64);
+    load.iter_mut().for_each(|row| row.request.op = Op::Fill);
+    let mut load = Some(Front::load(&load, objects, 8));
     let setup = owner_setup();
     let arena = shape.arena(TestPlatform::heap(4096));
-    let mut rig = Sim::shaped(&arena, &shape);
+    let mut rig = Sim::shaped(&arena, shape);
     let (stop, mut first) = (AtomicBool::new(false), None);
     let records = owner_records(&setup);
     let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |turn| {
         let since = first.get_or_insert_with(Instant::now);
+        let late = since.elapsed() > PATIENCE;
+        let loads = load.as_mut().is_some_and(|front| {
+            let (client, clock) = (&mut turn.client.borrow_mut(), &mut || Some(now_us()));
+            !front.step(client, clock, &mut |_| Ok(())).unwrap()
+        });
+        if loads {
+            return stop.store(late, Ordering::Release);
+        }
+        load = None;
         turn.passes.set(true);
-        let over = step(turn, &mut || span.turn(turn, &mut || Some(now_us())));
-        stop.store(over || since.elapsed() > PATIENCE, Ordering::Release);
+        let at_us = now_us();
+        let call = &mut || span.turn(turn, &mut || Some(at_us));
+        let over = step((turn, at_us), &setup.lock, call);
+        stop.store(over || late, Ordering::Release);
     });
     assert_eq!(ended, Ok(Exit::Stopped));
     assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
     span.left()
 }
 
-/// A get for each of `keys` in turn, 5 ms apart.
-fn gets(keys: std::ops::Range<u64>) -> Vec<Row> {
+/// A get for each of `keys` in turn, `every_us` apart, of the class that the count of `classes` gives its key.
+fn gets(keys: std::ops::Range<u64>, every_us: u64, classes: u64) -> Vec<Row> {
     let row = |(nth, key)| Row {
-        offset_us: Some(nth * 5_000),
-        request: request(Op::Get, key),
+        offset_us: Some(nth * every_us),
+        request: Request {
+            op: Op::Get,
+            key,
+            version: 1,
+            class: (key % classes) as usize,
+        },
     };
     (0_u64..).zip(keys).map(row).collect()
 }
@@ -227,15 +282,24 @@ fn gets(keys: std::ops::Range<u64>) -> Vec<Row> {
 #[test]
 fn a_fill_span_opens_behind_an_open_log_and_records_each_fill_of_it() {
     let (mut namings, mut named, mut log_us) = (Vec::new(), None, None);
-    let rows = gets(0..60);
-    let left = played(&rows, 3, &mut |turn, span| {
+    let (sized, rows) = (mixed(80), gets(0..60, 5_000, 4));
+    let play = Play {
+        sized: &sized,
+        loads: 0,
+        population: 3,
+        rows: &rows,
+        slots: 1_024,
+        pace_ns: None,
+        samples: 1 << 20,
+    };
+    let left = played(&play, &mut |(turn, at_us), _, span| {
         if turn.behind {
             let checkpoint = turn.checkpoint();
             if checkpoint != std::mem::replace(&mut named, checkpoint) {
-                namings.push(now_us());
+                namings.push(at_us);
             }
             if log_us.is_none() && turn.storage.with_suffix(|log| log.is_open()) == Ok(true) {
-                log_us = Some(now_us());
+                log_us = Some(at_us);
             }
         }
         span()
@@ -278,10 +342,19 @@ fn a_fill_span_opens_behind_an_open_log_and_records_each_fill_of_it() {
 /// as done over such a log, where the store refused its reservation. Here the case puts an unopened log in its place.
 #[test]
 fn a_sample_held_to_its_bound_and_an_unopened_log_each_hold_the_span_back() {
-    let rows = gets(0..20);
+    let (sized, rows) = (mixed(80), gets(0..20, 5_000, 4));
+    let play = Play {
+        sized: &sized,
+        loads: 0,
+        population: 0,
+        rows: &rows,
+        slots: 1_024,
+        pace_ns: None,
+        samples: 1 << 20,
+    };
     let held = |ahead: bool| {
         let mut plays = ahead;
-        played(&rows, 0, &mut |turn, span| {
+        played(&play, &mut |(turn, _), _, span| {
             plays |= turn.client.borrow().in_flight() > 0;
             match plays {
                 // A step of the log can hold the mutex at this instant. The span then takes no call in it.
@@ -313,7 +386,7 @@ fn a_sample_held_to_its_bound_and_an_unopened_log_each_hold_the_span_back() {
         assert_eq!(json!(told), json!(["log", "unread", "unread"]), "{span:?}");
     }
     let mut turns = 0;
-    let unopened = played(&rows, 0, &mut |turn, span| {
+    let unopened = played(&play, &mut |(turn, _), _, span| {
         if turns > 0 || turn.checkpoint().is_some_and(|named| named.capture >= 2) {
             turns += 1;
             let placed = turn.storage.with_suffix(|log| *log = SuffixLog::default());
