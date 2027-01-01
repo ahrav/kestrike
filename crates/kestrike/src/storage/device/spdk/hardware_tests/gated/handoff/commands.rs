@@ -22,7 +22,9 @@ use serde_json::json;
 
 use super::super::super::cell::binding::{Host, OwnerLock};
 use super::super::super::cell::commands::{self, Var, last_open, own_euid, pinned, told};
-use super::super::super::cell::exercise::{Exercise, ended, ending, record_name, reserved};
+use super::super::super::cell::exercise::{
+    Exercise, ended, ending, opened_launch, record_name, reserved,
+};
 use super::super::super::cell::inputs::{Base, Reader};
 use super::super::super::cell::ledger::Book;
 use super::super::super::cell::measure::{clock_us, inside, tagged};
@@ -110,6 +112,22 @@ pub(super) fn stored(
 /// The state directory's owner, the standby's instance, and the fault of the transfer's write where one is given.
 pub(super) type By<'b> = (u32, &'b str, Option<Instant>);
 
+/// Refuses an end record of the start `ordinal` that states a cause under another launch than the start's open record
+/// states, where a record that states none differs from one that states one. Such an end is none of that start, and it
+/// keeps the start's own end out of the name, so no wait mends it. An end with no cause states no launch and is taken.
+fn ended_by_its_launch(dir: &Path, ordinal: u64, base: &Base) -> Result<(), String> {
+    let Some((Some(_), launch, _)) = ended(dir, ordinal, base)? else {
+        return Ok(());
+    };
+    match launch == opened_launch(dir, ordinal, base)? {
+        true => Ok(()),
+        false => Err(format!(
+            "{} is of another launch than the open record of start {ordinal}",
+            record_name("end", ordinal)
+        )),
+    }
+}
+
 /// `asked` asks the owner of the cycle's last start for the transfer to the instance `standby` and waits for its end: the
 /// landed transfer's clean one, or that of the fault `transfer`.
 fn asked(
@@ -169,11 +187,12 @@ fn asked(
         let live = units.active(&prefix(base), limit_us).map_err(unmet)?;
         let end = ending(dir, ordinal, base).map_err(unmet)?;
         let caused = ended(dir, ordinal, base).map_err(unmet)?;
-        let caused = caused.and_then(|(cause, _)| cause);
+        let caused = caused.and_then(|caused| caused.0);
         let own = match transfer {
             None => end == Some((0, true)),
             Some(fault) => caused.as_deref() == Some(fault.cause()),
         };
+        ended_by_its_launch(dir, ordinal, base).map_err(unmet)?;
         if !inside(clock(), limit_us) {
             return Err(unmet(format!(
                 "start {ordinal} was not seen ended behind its transfer inside the limit"

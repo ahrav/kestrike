@@ -100,7 +100,8 @@ pub(crate) type Note<'n> = &'n mut dyn FnMut(
 ) -> Result<(), String>;
 
 /// The sixth argument of [`checked`]: the caller's publisher of the check report, or none, and for a caller
-/// that publishes a report behind its own judgment the place where `checked` leaves the ledger's hold. An
+/// that publishes a report behind its own judgment the place where `checked` leaves the ledger's hold and the place
+/// where it leaves the boundary record that it judged by. An
 /// `Option` of a [`Publish`] is a seam that keeps no hold: for a caller that hands `None` or
 /// `Some(publisher)` the ledger's lock is let go as `checked` returns. Such a seam, and one of
 /// [`Seam::keeping`] alone, asks for no record of the check's refills, and `checked` writes none.
@@ -108,6 +109,7 @@ pub(crate) struct Seam<'p> {
     publisher: Option<Publish<'p>>,
     kept: Option<&'p mut Option<Kept>>,
     note: Option<Note<'p>>,
+    marked: Option<&'p mut Option<super::boundary::Record>>,
 }
 
 /// What [`checked`] leaves a caller that hands [`Seam::keeping`], where it exits 0: the ledger that its
@@ -145,11 +147,11 @@ impl Kept {
 
 impl<'p> From<Option<Publish<'p>>> for Seam<'p> {
     fn from(publisher: Option<Publish<'p>>) -> Self {
-        let (kept, note) = (None, None);
         Self {
             publisher,
-            kept,
-            note,
+            kept: None,
+            note: None,
+            marked: None,
         }
     }
 }
@@ -164,11 +166,11 @@ impl<'p> Seam<'p> {
     /// caller's from there: no other command opens the ledger until the caller drops the `Book`. Where
     /// `checked` exits above 0 it leaves `kept` as it stood and lets the lock go as it returns.
     pub(crate) fn keeping(publisher: Publish<'p>, kept: &'p mut Option<Kept>) -> Self {
-        let (publisher, kept, note) = (Some(publisher), Some(kept), None);
         Self {
-            publisher,
-            kept,
-            note,
+            publisher: Some(publisher),
+            kept: Some(kept),
+            note: None,
+            marked: None,
         }
     }
 
@@ -182,6 +184,17 @@ impl<'p> Seam<'p> {
     pub(crate) fn noting(self, note: Note<'p>) -> Self {
         let note = Some(note);
         Self { note, ..self }
+    }
+
+    /// `stating` has `checked` leave in `marked`, where it exits 0, the boundary record as it read it for its own rules, or
+    /// `None` for a check that was given none. A caller whose further rules judge that record so judges the one that the
+    /// standing verdict rests on, whatever stands at its path by then.
+    #[cfg(test)]
+    pub(crate) fn stating(self, marked: &'p mut Option<super::boundary::Record>) -> Self {
+        Self {
+            marked: Some(marked),
+            ..self
+        }
     }
 }
 
@@ -3893,6 +3906,7 @@ pub(crate) fn checked<'p, C: Call>(
         publisher,
         kept,
         note,
+        marked: stated,
     } = publisher.into();
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let taken = outside_state(&base.state, &inputs(exercise)).and_then(|()| {
@@ -4054,6 +4068,9 @@ pub(crate) fn checked<'p, C: Call>(
                             #[cfg(test)]
                             launch: start.launch,
                         });
+                    }
+                    if let Some(stated) = stated {
+                        *stated = marked;
                     }
                     0
                 }

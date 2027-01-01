@@ -624,7 +624,8 @@ fn a_takeover_s_fence_names_the_former_s_key_between_its_hold_and_its_loss() {
         assert_eq!(judged(change), refused(what), "row {at}");
     }
     // Another granted change of the reservation on either side of the preempt is none of a takeover's, and one that the
-    // device refused changed nothing.
+    // device refused changed nothing. One with no terminal, or with a status that is no answer to such a command, may have
+    // been granted.
     let others = [
         (Kind::Acquire, (Some(own()), None)),
         (Kind::PreemptAndAbort, (Some(own()), Some(own()))),
@@ -633,18 +634,25 @@ fn a_takeover_s_fence_names_the_former_s_key_between_its_hold_and_its_loss() {
     ];
     for (kind, keys) in others {
         for at in [2, 3] {
-            let beside = |status: Raw| {
+            let beside = |status: Option<Raw>| {
                 judged(&|all| {
                     let mut other = command(kind, keys, None);
-                    other.status = Some(status);
+                    other.status = status;
                     all.insert(at, other);
                 })
             };
-            let why = format!(
-                "the fence of start 2 holds a granted {kind:?} beside its Preempt-and-Abort between the two Reports"
-            );
-            assert_eq!(beside(Raw::Nvme(0)), Err(why), "{kind:?} at {at}");
-            assert_eq!(beside(Raw::Nvme(262)), Ok(()), "{kind:?} at {at}");
+            let holds = |ended: &str| {
+                Err(format!(
+                    "the fence of start 2 holds {ended} {kind:?} beside its Preempt-and-Abort between the two Reports"
+                ))
+            };
+            let granted = beside(Some(Raw::Nvme(0)));
+            assert_eq!(granted, holds("a granted"), "{kind:?} at {at}");
+            for unanswered in [None, Some(Raw::Kernel(0)), Some(Raw::Unsent)] {
+                let judged = beside(unanswered);
+                assert_eq!(judged, holds("an unanswered"), "{kind:?} at {at}");
+            }
+            assert_eq!(beside(Some(Raw::Nvme(262))), Ok(()), "{kind:?} at {at}");
         }
     }
     // A registrant of a third host that holds nothing is no row of the former's.
@@ -1171,7 +1179,7 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
             exercise.arm = arm;
             let result = json!({"ok": ok, "reason_code": code});
             let report = json!({"result": result});
-            let taken = Taken::of(&exercise, 2, given_by(Form::Own));
+            let taken = Taken::of(&exercise, 2, given_by(Form::Own), None);
             let (_, verdict) = taken.ruled(report, Ok((result, "{}".to_owned())));
             verdict.map(|(result, _)| result["reason_code"].clone())
         };
@@ -1507,7 +1515,7 @@ fn a_standing_failure_of_rule_1_or_2_stands_ahead_of_a_missing_fence() {
         let result = json!({"ok": ok, "reason_code": code});
         let report = json!({"result": result, "refused": refused, "missed_carried": 1});
         let clock = "{}".to_owned();
-        Taken::of(exercise, 1, given_by(Form::Own)).ruled(report, Ok((result, clock)))
+        Taken::of(exercise, 1, given_by(Form::Own), None).ruled(report, Ok((result, clock)))
     };
     for code in ["check:1", "check:2"] {
         let (report, verdict) = ruled(false, code, Value::Null);

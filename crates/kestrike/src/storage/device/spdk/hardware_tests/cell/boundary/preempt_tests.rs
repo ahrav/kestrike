@@ -43,6 +43,7 @@ fn marked() -> Record {
             form: "refused".to_owned(),
             ordinal: 3,
             started: "0123456789abcdef".repeat(4),
+            launch: None,
             stream: "fedcba9876543210".repeat(4),
             pending: (
                 2048,
@@ -80,6 +81,16 @@ fn a_preempt_s_record_reads_from_its_canonical_line_and_writes_that_line() {
     probed.silent = None;
     probed.replies = vec![(Op::Fill, Outcome::Refused), (Op::Get, Outcome::Miss)];
     assert_eq!(Record::parse(&probed.line()), Ok(probed));
+    let mut launched = marked();
+    if let Excluded::Preempt(preempt) = &mut launched.excluded {
+        preempt.launch = Some("0123456789abcdef".repeat(2));
+    }
+    assert_eq!(Record::parse(&launched.line()), Ok(launched));
+    for launch in [json!(null), json!("0123"), json!("A".repeat(32))] {
+        let refused = changed(|record| record["former"]["launch"] = launch.clone());
+        let why = "the boundary record's former".to_owned();
+        assert_eq!(refused, Err(why), "{launch}");
+    }
 }
 
 /// A member or a limit of the record of a listing is refused by its name, and so is a member or a limit of this form in
@@ -235,14 +246,24 @@ fn the_opening_rows_of_a_ledger_are_counted_only_where_the_bytes_are_the_reading
 fn an_open_record_that_does_not_read_names_no_other_start() {
     let scratch = Scratch::new();
     let path = scratch.path().join("open");
-    assert!(!Beside::of(&path).another(1, 4294967298));
+    assert!(!Beside::of(&path).another(1, 4294967298, None));
     std::fs::write(&path, "{\"ordinal\":1,\"session\":4294967298}\n").unwrap();
     let beside = Beside::of(&path);
-    assert!(!beside.another(1, 4294967298));
-    assert!(beside.another(2, 4294967298) && beside.another(1, 4294967300));
+    assert!(!beside.another(1, 4294967298, None));
+    assert!(beside.another(2, 4294967298, None) && beside.another(1, 4294967300, None));
+    assert!(beside.another(1, 4294967298, Some("a")), "no launch");
+    std::fs::write(
+        &path,
+        "{\"launch\":\"a\",\"ordinal\":1,\"session\":4294967298}\n",
+    )
+    .unwrap();
+    let beside = Beside::of(&path);
+    let launches = [None, Some("a"), Some("b")];
+    let another = launches.map(|launch| beside.another(1, 4294967298, launch));
+    assert_eq!(another, [false, false, true]);
     std::fs::write(&path, "{\"ordinal\":1,\"session\":null}\n").unwrap();
     assert!(
-        Beside::of(&path).another(1, 4294967298),
+        Beside::of(&path).another(1, 4294967298, None),
         "an open with no session"
     );
 }

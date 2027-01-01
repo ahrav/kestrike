@@ -444,6 +444,48 @@ fn an_open_refuses_a_directory_an_oversized_file_and_bytes_of_no_utf8_and_leaves
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
 }
 
+/// A command that judges the ledger's bytes leaves the file as an appender left it. Its modification time stays, where the
+/// appender's own open writes the last row over itself, and bytes behind the last line feed stay as well. The reading
+/// holds the lock against another writer, and its own book appends nothing.
+#[test]
+fn a_whole_reading_of_the_ledger_writes_nothing_and_keeps_other_writers_out() {
+    let _quiet = spawn_quiet();
+    let scratch = Scratch::new();
+    let dir = scratch.path();
+    let path = dir.join(LEDGER);
+    let mut book = Book::create(dir, &header()).unwrap();
+    book.append(Op::Fill, 3, 1, SESSION).unwrap();
+    drop(book);
+    let whole = std::fs::read(&path).unwrap();
+    let written = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_798_106_403);
+    let dated = || {
+        let file = OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_modified(written).unwrap();
+    };
+    let modified = || std::fs::metadata(&path).unwrap().modified().unwrap();
+    dated();
+    let (ledger, mut book) = Book::whole(dir, &header()).unwrap().unwrap();
+    assert_eq!(ledger.lines.len(), 1);
+    let refused = Book::open(dir, &header()).err().unwrap();
+    assert!(refused.contains("another writer"), "{refused}");
+    assert!(book.append(Op::Fill, 4, 1, SESSION).is_err());
+    drop(book);
+    assert_eq!(
+        (std::fs::read(&path).unwrap(), modified()),
+        (whole.clone(), written)
+    );
+    drop(Book::open(dir, &header()).unwrap());
+    assert_ne!(modified(), written, "the appender's open writes");
+
+    let torn = [&whole[..], b"{\"seq\":1"].concat();
+    std::fs::write(&path, &torn).unwrap();
+    dated();
+    let refused = Book::whole(dir, &header()).err();
+    let why = "the ledger's last row has no line feed, and its act may have been acknowledged";
+    assert_eq!(refused.as_deref(), Some(why));
+    assert_eq!((std::fs::read(&path).unwrap(), modified()), (torn, written));
+}
+
 #[test]
 fn a_second_open_leaves_a_torn_tail_the_first_writer_holds() {
     let _quiet = spawn_quiet();

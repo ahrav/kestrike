@@ -54,7 +54,8 @@ use crate::storage::owner_fixture::TestPlatform;
 /// between the second host's `overwrite` and `readback`, that its device takes the commands of the late record as it
 /// takes any other, or that the device ends its four waiting writes as a Preempt-and-Abort ends one. In the last a write
 /// of the former's cache is out beside the four at the preempt, the device refuses it with them, and no Report of the
-/// former ends behind the preempt, so none can overtake that refusal.
+/// ends behind the preempt, so none can overtake that refusal. Or the second host's `successor` first asks beside records
+/// of a cold open ([`opened_cold`]), and the two commands behind it beside the records as they stood.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Plant {
     Nothing,
@@ -64,6 +65,7 @@ pub(super) enum Plant {
     TheLateOnesLand,
     Aborts,
     ACacheWriteIsOut,
+    OpensCold,
 }
 
 /// The former's part of the step, in its order: it serves, its device keeps the disk's writes from landing, four of them
@@ -174,6 +176,22 @@ impl Drop for Aside<'_> {
     }
 }
 
+/// `opened_cold` runs `act` while the open record and the takeover's record of the second host in `dir` say that its start 1
+/// opened cold.
+pub(super) fn opened_cold<T>(dir: &Path, act: impl FnOnce() -> T) -> T {
+    let cold = |text: &str| {
+        let mut record: Value = serde_json::from_str(text).unwrap();
+        (record["open"], record["reason_code"]) = ("cold".into(), "opened cold".into());
+        if record.get("load").is_some() {
+            record["load"] = Value::Null;
+        }
+        Some(format!("{record}\n"))
+    };
+    without(dir, ("open", 1), &cold, || {
+        without(dir, ("successor", 1), &cold, act)
+    })
+}
+
 /// What a case asks of the second host's tenure behind its three commands, on the thread of those commands.
 pub(super) type Beside<'b> = dyn Fn(&Exercise, (u32, Form)) + Sync + 'b;
 
@@ -261,7 +279,14 @@ pub(super) fn stepped(form: Form, plant: Plant, beside: &Beside<'_>) -> Step {
         let exercise = &second.exercise;
         let (by, bytes) = ((own_euid(), form), shape().bytes);
         let commands = |_: &AtomicBool| {
-            let fence = ran(|timing, out| shown(exercise, by, issuing(form), timing, out));
+            let asks = || ran(|timing, out| shown(exercise, by, issuing(form), timing, out));
+            let fence = if plant == Plant::OpensCold {
+                let dir = exercise.base.state.as_path();
+                assert_eq!(standing(dir, "fence", 1), None, "no fence ahead of the ask");
+                opened_cold(dir, asks)
+            } else {
+                asks()
+            };
             let wrote = ran(|timing, out| overwrite(exercise, by, bytes, timing, out));
             if plant == Plant::APendingOneLands {
                 at.store(LANDS, Ordering::Release);
