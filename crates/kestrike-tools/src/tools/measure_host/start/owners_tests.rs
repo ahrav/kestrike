@@ -366,7 +366,7 @@ fn a_drive_that_is_held_starts_its_owners_once_when_it_is_free_and_never_while_i
     let ran = own
         .ran(&late, &stays, &Interrupt::new())
         .expect("the wait ends");
-    let why = "the drive A is held by process 71, at each of 2 asks to the last";
+    let why = "the drive A is held by process 71, on the last of 2 asks";
     assert_eq!((ran.refusal.as_deref(), ran.asks), (Some(why), 2));
     assert_eq!(exits(&ran), [(None, None); 3]);
     assert!(!own.dir.join("owner-0").exists() && !scratch.0.join("log").exists());
@@ -380,6 +380,29 @@ fn a_drive_that_is_held_starts_its_owners_once_when_it_is_free_and_never_while_i
     let why = ran.refusal.as_deref().expect("a refusal");
     assert!(why.starts_with("who holds A is not read: "), "{why}");
     assert_eq!(exits(&ran), [(None, None); 3]);
+}
+
+/// It rejects a refusal that lays the holder of the last ask to every ask: the first ask found the drive free.
+#[test]
+fn a_holder_found_at_the_last_ask_alone_is_named_as_that_ask_s() {
+    let scratch = Scratch::new("measure-host-start");
+    let own = asked(&scratch.0, "");
+    let (asks, clock) = (Cell::new(0), Cell::new(0));
+    let late = || {
+        clock.set(clock.get() + 100_000_000);
+        Ok(clock.get())
+    };
+    let opened_late = |device: &str| {
+        asks.set(asks.get() + u32::from(device == "/dev/made0"));
+        Ok((asks.get() == 2).then(|| "process 72".to_owned()))
+    };
+    let ran = own
+        .ran(&late, &opened_late, &Interrupt::new())
+        .expect("the wait ends");
+    let why = "the drive A is held by process 72, on the last of 2 asks";
+    assert_eq!((ran.refusal.as_deref(), ran.asks), (Some(why), 2));
+    assert_eq!(exits(&ran), [(None, None); 3]);
+    assert!(!own.dir.join("owner-0").exists() && !scratch.0.join("log").exists());
 }
 
 #[test]

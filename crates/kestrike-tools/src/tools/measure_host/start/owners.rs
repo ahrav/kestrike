@@ -252,10 +252,7 @@ impl Asked {
             };
             if late {
                 let why = holder.unwrap_or("no time is left to ask again".to_owned());
-                return (
-                    asks,
-                    Some(format!("{why}, at each of {asks} asks to the last")),
-                );
+                return (asks, Some(format!("{why}, on the last of {asks} asks")));
             }
             std::thread::sleep(ASK_AGAIN);
         }
