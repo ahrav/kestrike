@@ -6437,7 +6437,14 @@ reads of the last `status.json` that
 under "What the code does": `part.owners_ended` beside
 `part.flags.store`, and `directory_read`. Under
 [the watermark rules](#watermark-rules) stop the unit, then start it by
-step 3's start rule; until then the former file runs. Read the new run as
+step 3's start rule. The install does not change the process that runs.
+Where that process ends by itself ahead of the stop, by a signal or by
+any exit but 2, 3, 4 and 126, the unit starts the installed file 75 s
+later, unless a start limit of the host refuses it; `systemctl stop`
+starts nothing. So the new file can already run at the stop: the unit's
+journal then holds a `Started` behind the former run's end, `MainPID`
+reads another process, whose `/proc/PID/exe` is the new file, and the
+stop ends a run of that file. Read the new run as
 step 3 of
 `docs/runbooks/failover/RB-control-plane.md` reads a start. Where the new
 run prints its `status_schema=` line, take its running-file record, also
