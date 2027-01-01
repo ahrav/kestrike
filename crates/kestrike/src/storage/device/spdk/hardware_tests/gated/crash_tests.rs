@@ -4958,6 +4958,67 @@ fn a_reservation_at_an_earlier_start_behind_a_clean_stop_withholds_the_standing_
     );
 }
 
+/// The judged start's own word behind an interrupted start. Start 1 fills and is killed, and the check of
+/// start 2 misses an owed key: the miss fails the cycle. With the record on the instant of start 2 taken away
+/// the same check is no result and prints no `RESULT`: what that start was given can explain the miss, so the
+/// miss is not proven, and the words name the two records and count the key. With bytes that are no record
+/// under the armed record's name, beside the record that stands, the miss still fails the cycle and the
+/// report names that record under `refused`: a record that stands and does not read is a refusal beside what
+/// the rules count. A judgment that hands each refusal of the start's word to the grading fails the cycle
+/// behind the lost word too.
+#[test]
+fn a_judged_start_behind_an_interruption_that_left_no_record_on_its_instant_is_no_result_over_an_owed_miss()
+ {
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let (owed, lost, unread) = behind_a_kill(&cycle, || {
+        let key = Some(first_filled(exercise));
+        let owed = check_with(exercise, key, 2);
+        let word = record_name(GIVEN, 2);
+        let plain = state::read(dir, &word).unwrap();
+        let plain = plain.expect("the record of start 2 on its instant");
+        std::fs::remove_file(dir.join(&word)).unwrap();
+        let lost = check_with(exercise, key, 2);
+        state::publish(dir, &word, plain.as_bytes()).unwrap();
+        let armed = dir.join(record_name("armed", 2));
+        std::fs::write(&armed, b"no record\n").unwrap();
+        let unread = check_with(exercise, key, 2);
+        std::fs::remove_file(&armed).unwrap();
+        (owed, lost, unread)
+    });
+    let failed = |(exit, result, report): &(i32, Value, Value)| {
+        let failing = report["missed_failing"].as_u64();
+        (*exit, result["reason_code"].clone(), failing)
+    };
+    let by_miss = (0, json!("check:missed-fill"), Some(1));
+    assert_eq!(
+        (failed(&owed), owed.2.get("refused")),
+        (by_miss.clone(), None),
+        "premise: the owed key's miss fails the cycle: {}",
+        owed.2
+    );
+    let (exit, result, report) = &lost;
+    let told = report["no_result"].as_str().unwrap_or_default();
+    assert_eq!(
+        (*exit, result, result_of(report)),
+        (1, &Value::Null, &Value::Null),
+        "the same miss behind the lost word of start 2 is no result: {report}"
+    );
+    assert!(
+        told.starts_with("start 2 left neither cell-armed.2 nor cell-given.2")
+            && told.contains("1 filled keys of the pattern missed"),
+        "the words name the two records and count the key that missed: {report}"
+    );
+    let named = unread.2["refused"].as_str().unwrap_or_default();
+    assert_eq!(
+        failed(&unread),
+        by_miss,
+        "an armed record of start 2 that stands and does not read: the miss still fails the cycle: {}",
+        unread.2
+    );
+    assert!(named.contains("cell-armed.2"), "{}", unread.2);
+}
+
 #[test]
 fn a_check_behind_a_refused_open_names_no_judged_start_behind_a_later_start_and_rewrites_no_report()
 {

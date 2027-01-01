@@ -4639,10 +4639,13 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// A pass of `reuse` that left a reservation beside no reuse record at a start up to the judged one
 /// is read by [`cut_short`]: it withholds the result as a reuse record that does not read does, behind an
 /// interrupted start and behind none, and a failure that stands without it stands beside it. Behind an
-/// interruption a settle record of the start that the judged start stands behind, an armed record of
-/// the judged start, and the record of that start's checks, that does not read withholds the result in the
+/// interruption a settle record of the start that the judged start stands behind, a record on the judged
+/// start's instant, and the record of that start's checks, that does not read withholds the result in the
 /// same way: it ends no history ahead of
-/// the rules' count, so a miss that the rules counted stands beside it. A hit with other bytes that
+/// the rules' count, so a miss that the rules counted stands beside it. A judged start that left no record on
+/// its instant, or both ([`instants::wordless`]), is none of these: what that start was given can explain a
+/// miss that the rules would count, so the miss is not proven, and the refusal ends the history ahead of the
+/// count, behind an interrupted start as behind none. A hit with other bytes that
 /// [`ruled`] finds in the judged start's own record stands beside each such refusal too, a listing of the
 /// reuse records that does not read among them: the record was read, and the hit needs no other one.
 ///
@@ -4790,16 +4793,21 @@ pub(super) fn judged(
     // A pass that the judged start states needs its armed word, and a start behind an interruption arms none.
     // The judged start's open is in hand, so a gated start that left no record on its instant, or both, is
     // refused here: its armed record can be gone, and it is no start that was given no instant.
-    let armed = instants::given_to(dir, base, (last, &opening)).and_then(|armed| {
+    let word = instants::given_to(dir, base, (last, &opening));
+    // What such a start was given can explain a miss that the grading would count, so its refusal ends the
+    // history ahead of the grading, behind an interrupted start as behind none.
+    let lost = |why: &&String| instants::wordless(why, last);
+    let wordless = word.as_ref().err().filter(lost).cloned();
+    let armed = word.and_then(|armed| {
         let passed = Record::read(dir, base, last)?.is_some_and(|record| record.pass.is_some());
         match passed && (armed.is_none() || !lone) {
             true => Err(format!("start {last} states a pass that no word armed")),
             false => Ok(armed),
         }
     });
-    // Behind an interruption an armed record of the judged start that does not read, and a pass of its
-    // record that no word armed, is a refusal beside what the rules count: the rules read neither record of
-    // the judged start, so it ends no history ahead of that count.
+    // Behind an interruption a record on the judged start's instant that stands and does not read, and a pass
+    // of its record that no word armed, is a refusal beside what the rules count: the rules read neither record
+    // of the judged start, so it ends no history ahead of that count.
     let mut unarmed = None;
     let history = match interruptions {
         Ok(interrupted) if interrupted.is_empty() => match (armed, &met) {
@@ -4834,8 +4842,8 @@ pub(super) fn judged(
             (Err(why), _) => Err(why),
         },
         history => {
-            unarmed = armed.err();
-            history
+            unarmed = armed.err().filter(|_| wordless.is_none());
+            history.and_then(|all| wordless.map_or(Ok(all), Err))
         }
     };
     // Behind a refused open the standing verdict names the open ahead of its rules on a hit's bytes, so a scan

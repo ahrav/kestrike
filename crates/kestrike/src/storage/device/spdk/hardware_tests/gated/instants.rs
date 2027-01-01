@@ -899,6 +899,28 @@ pub(crate) fn given_to(
     }
 }
 
+/// [`Armed::worded`]'s refusal of the gated start `ordinal` that left neither record on its instant, or with
+/// `both`, both.
+fn unlodged(ordinal: u64, both: bool) -> String {
+    let (name, other) = (record_name("armed", ordinal), record_name(GIVEN, ordinal));
+    match both {
+        false => format!(
+            "start {ordinal} left neither {name} nor {other}: its open was accepted, and the owner of a gated \
+             start lodges one of the two, where the owner of a returned host's start lodges neither"
+        ),
+        true => format!("{name} and {other} both stand, and a gated start leaves one of the two"),
+    }
+}
+
+/// Whether `why`, a refusal of [`given_to`] for start `ordinal`, is the one of a start that left neither
+/// record on its instant, or both: nobody knows what such a start was given. A record there that stands and
+/// does not read is refused in its reader's words and is none of the two.
+pub(crate) fn wordless(why: &str, ordinal: u64) -> bool {
+    [false, true]
+        .into_iter()
+        .any(|both| why == unlodged(ordinal, both))
+}
+
 impl Armed {
     /// The record of start `ordinal` that was given `given`, where `started` is the digest of that start's own
     /// record; `None` for a start that was given no instant. It takes a `Given` that [`Given::read`] admitted,
@@ -959,17 +981,10 @@ impl Armed {
     pub(crate) fn worded(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<Self>, String> {
         let armed = Self::read(dir, base, ordinal)?;
         let unarmed = Unarmed::read(dir, base, ordinal)?;
-        let (name, other) = (record_name("armed", ordinal), record_name(GIVEN, ordinal));
         match (armed, unarmed) {
             (Some(armed), false) => Ok(Some(armed)),
             (None, true) => Ok(None),
-            (None, false) => Err(format!(
-                "start {ordinal} left neither {name} nor {other}: its open was accepted, and the owner of a gated \
-                 start lodges one of the two, where the owner of a returned host's start lodges neither"
-            )),
-            (Some(_), true) => Err(format!(
-                "{name} and {other} both stand, and a gated start leaves one of the two"
-            )),
+            (armed, _) => Err(unlodged(ordinal, armed.is_some())),
         }
     }
 
