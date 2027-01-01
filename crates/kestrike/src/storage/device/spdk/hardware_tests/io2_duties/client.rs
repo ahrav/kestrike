@@ -66,8 +66,8 @@ const SOURCES: u32 = 1 << 16;
 type Wire<'m> = Client<'m, LinkEnd<'m>>;
 
 /// The configuration of a client of the session which `owner` admits. Its window is the owner's. Its slots, within the
-/// owner's, are one for each of `places`, the client's places for large PUTs and so the most flights that a front takes, and
-/// two more for requests that ended and whose slots a later turn frees. Its receive boxes back a whole window for each slot,
+/// owner's, are one for each of `places`, the most flights that a front takes, and two more for requests that ended and whose
+/// slots a later turn frees. Its receive boxes back a whole window for each slot,
 /// so a get of an admitted slot never waits for one. Its batch is the owner's, so one poll of it receives all that one poll
 /// of the owner sent into an empty link.
 ///
@@ -134,14 +134,14 @@ pub(super) struct Memory {
     /// them behind the owner's READY, and the one fragment of a small fill ahead of it where the session offers that.
     sources: BufferArena<TestPlatform>,
     releases: Releases,
-    /// The client's places for large PUTs at the owner, which [`TapeClient::places`] hands on.
+    /// The most flights of the client, which [`TapeClient::places`] hands on.
     places: u32,
     /// The owner's longest wait, which [`TapeClient`] holds each flight to.
     wait_us: u64,
 }
 
 impl Memory {
-    /// The memory of a client of the owner that `owner` configures, which gives it `places` places for large PUTs.
+    /// The memory of a client of the owner that `owner` configures, which has a place for each fill of `places` flights.
     ///
     /// # Errors
     ///
@@ -447,10 +447,10 @@ pub(super) struct TapeClient<'m> {
     flights: Vec<Flight>,
     /// Requests that ended and whose slots the product's client has not freed.
     ended: Vec<RequestId>,
-    /// The most flights that a front takes over this client: its share of the owner's places for large PUTs, since each
-    /// flight can be a fill of the largest class, and the owner refuses one past the share. In this tree the host gives one
-    /// client half of the owner's places. In the start commit's the share is all of them, one for each request that the
-    /// shape keeps in flight.
+    /// The most flights that a front takes over this client: the lesser of its shares of the owner's places for live PUTs
+    /// ([`sizing::Places::flights`]), since each flight can be a fill of any class, and the owner refuses one past the share
+    /// of its class. In this tree the host gives one client half of the owner's places of each class. In the start commit's
+    /// the one share is all of them, one for each request that the shape keeps in flight.
     pub(super) places: u32,
     /// The deadline of a request, in microseconds behind its flight's construction: the longest that the owner's endpoint
     /// keeps a request, which cuts a longer wait of a client to its own. A fill is held to it at the reading that ends its

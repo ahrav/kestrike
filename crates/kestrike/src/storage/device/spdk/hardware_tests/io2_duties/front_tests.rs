@@ -600,43 +600,47 @@ fn a_row_that_comes_due_while_a_step_sends_starts_in_that_step() {
     });
 }
 
-/// A front starts one flight and as many as the client's share of the owner's places for large PUTs, where one row more is
-/// due, and the client has a slot for each of them. None and one past the share are each a cut that starts nothing. The
-/// share is the plan's: in this tree the host gives it as half of the owner's places, 11 of 23 at the case's rates, so a
-/// front bounded by the owner's own count would start more than its client may have there. In the start commit's tree both
-/// are the shape's concurrency. A record of each front's rows states the limit that the front ran at, and not the plan's
-/// load of eight.
+/// A front starts one flight and as many as the client has places for at the owner, where one row more is due, and the client
+/// has a slot for each of them. None and one past that count are each a cut that starts nothing. The count is the plan's: in
+/// this tree the host gives the client half of the owner's large places, 11 of 23 at the case's rates, so a front bounded by
+/// the owner's own count would start more than its client may have there. In the start commit's tree both are the shape's
+/// concurrency. Where a plan states small places too and gives the client two of them, two is the count,
+/// however many large ones it has: a third flight could be a small fill with no place. A record of each front's rows states
+/// the limit that the front ran at, and not the plan's load of eight.
 #[test]
-fn a_front_starts_as_many_flights_as_the_client_has_large_places_and_no_more() {
-    let plan = planned(&mixed(4));
-    let places = plan.host.places.client_large;
-    standing_over(&plan, &mut |client, mut at, objects| {
-        let due = |flights: u32| (0..=u64::from(flights)).map(|key| get(0, key));
-        for flights in [0, places + 1] {
-            let rows: Vec<Row> = due(flights).collect();
-            let tape = Tape::checked(&rows).unwrap();
-            let front = Front::tape((tape, at), objects, &plan).unwrap();
-            let mut front = front.limited(flights);
-            let why = format!(
-                "front: {flights} flights over the client's {places} places for large PUTs"
-            );
-            assert_eq!(step(&mut front, client, at), Err(Cut::new(why)));
-            assert_eq!(client.in_flight(), 0, "{flights} flights");
-        }
-        for flights in [1, places] {
-            let rows: Vec<Row> = due(flights).collect();
-            let tape = Tape::checked(&rows).unwrap();
-            let front = Front::tape((tape, at), objects, &plan).unwrap();
-            let mut front = front.limited(flights);
-            assert_eq!(step(&mut front, client, at), Ok(false));
-            let stands = (client.in_flight(), client.admitted());
-            assert_eq!(stands, (flights as usize, flights as usize));
-            assert_eq!(plan.stated(&front).load, flights, "the stated load");
-            at += WAIT_US;
-            let end = &mut |_, _, _| Ok(());
-            client.turn(&mut || Some(at), end).unwrap();
-        }
-    });
+fn a_front_starts_as_many_flights_as_the_client_has_places_for_and_no_more() {
+    let own = planned(&mixed(4));
+    let mut narrow = own.clone();
+    (narrow.host.places.small, narrow.host.places.client_small) = (4, 2);
+    for (plan, places) in [(&own, own.host.places.client_large), (&narrow, 2)] {
+        standing_over(plan, &mut |client, mut at, objects| {
+            let due = |flights: u32| (0..=u64::from(flights)).map(|key| get(0, key));
+            for flights in [0, places + 1] {
+                let rows: Vec<Row> = due(flights).collect();
+                let tape = Tape::checked(&rows).unwrap();
+                let front = Front::tape((tape, at), objects, plan).unwrap();
+                let mut front = front.limited(flights);
+                let why = format!(
+                    "front: {flights} flights over the {places} that the client has places for"
+                );
+                assert_eq!(step(&mut front, client, at), Err(Cut::new(why)));
+                assert_eq!(client.in_flight(), 0, "{flights} flights");
+            }
+            for flights in [1, places] {
+                let rows: Vec<Row> = due(flights).collect();
+                let tape = Tape::checked(&rows).unwrap();
+                let front = Front::tape((tape, at), objects, plan).unwrap();
+                let mut front = front.limited(flights);
+                assert_eq!(step(&mut front, client, at), Ok(false));
+                let stands = (client.in_flight(), client.admitted());
+                assert_eq!(stands, (flights as usize, flights as usize));
+                assert_eq!(plan.stated(&front).load, flights, "the stated load");
+                at += WAIT_US;
+                let end = &mut |_, _, _| Ok(());
+                client.turn(&mut || Some(at), end).unwrap();
+            }
+        });
+    }
 }
 
 /// A front is cut where the client holds another number of flights than the front has standing: one more, which another

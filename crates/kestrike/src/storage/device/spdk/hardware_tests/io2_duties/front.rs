@@ -16,7 +16,7 @@
 //!   tape's next row and whose sample holds the get's intended time. That is the order of the starts. Where a flight is free
 //!   for the row as well, one turn sends both, and the product's client puts a get's frame ahead of a fill's.
 //! - FLIGHTS-BOUNDED: no step starts a flight beside as many as the front's limit, which is one at the least and the
-//!   client's places for large PUTs at the owner at the most. A row that is due then waits, and the wait stands inside its
+//!   most flights that the client has places for at the owner. A row that is due then waits, and the wait stands inside its
 //!   sample.
 //! - LIMIT-IS-LOAD: a front takes its limit from the load of the plan that it is made for, and a record takes its load from
 //!   a front ([`Plan::stated`]), so none is stated without one. Over the front that played the record's rows, which its
@@ -213,8 +213,8 @@ impl<'r> Front<'r> {
     ///
     /// The cut names a clock that does not read or goes back, also behind the span's begin, a load's fill that failed, a
     /// fill of a class that is not the plan's, a client that holds another number of flights than the front has standing,
-    /// or a count of flights that is none or passes the client's places for large PUTs at the owner, or it is the client's or
-    /// `take`'s own. A cut front answers the same cut from then on, and has withdrawn the client's flights.
+    /// or a count of flights that is none or passes those that the client has places for at the owner. Or it is the client's
+    /// or `take`'s own. A cut front answers the same cut from then on, and has withdrawn the client's flights.
     pub(super) fn step(
         &mut self,
         client: &mut TapeClient<'_>,
@@ -241,7 +241,7 @@ impl<'r> Front<'r> {
         let (flights, places) = (self.flights, client.places);
         if !(1..=places).contains(&flights) {
             let why = format!(
-                "front: {flights} flights over the client's {places} places for large PUTs"
+                "front: {flights} flights over the {places} that the client has places for"
             );
             return Err(Cut::new(why));
         }

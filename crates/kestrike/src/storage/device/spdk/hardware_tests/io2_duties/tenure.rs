@@ -553,7 +553,7 @@ where
         .map_err(|error| Cut::new(format!("packets: {error:?}")))?;
     let entries = owner_tests::entries();
     let principals = &owner_tests::PRINCIPALS[..1];
-    let memory = Memory::new(&config, plan.host.places.client_large)?;
+    let memory = Memory::new(&config, plan.host.places.flights())?;
     let pool = memory.pool()?;
 
     let rig = RefCell::new(rig);

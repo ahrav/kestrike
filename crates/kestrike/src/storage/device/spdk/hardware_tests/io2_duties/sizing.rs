@@ -136,6 +136,19 @@ pub(super) struct Places {
     pub(super) client_small: u32,
 }
 
+impl Places {
+    /// The most requests that the one client keeps in flight with none of its fills refused for want of a place. Each can be
+    /// a fill of any class. A fill that the owner takes for a small one goes to a small place alone: where the client's share
+    /// of those is full the owner refuses it and lends it no large one. So the lesser share holds, and the large one alone
+    /// where the owner sets no small place apart.
+    pub(super) fn flights(&self) -> u32 {
+        match self.small {
+            0 => self.client_large,
+            _ => self.client_large.min(self.client_small),
+        }
+    }
+}
+
 /// What a plan was asked for, what its owner runs at and what the front of the record's rows ran at, for the caller's
 /// record. A member is `None` where the module's tree has nothing of the kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -276,10 +289,10 @@ impl Plan {
     ///
     /// # Errors
     ///
-    /// The text names the shape's member or the count that no layout holds, resident counts that are not the shape's, the
-    /// host's refusal of the shape at the rates of `asked`, a load that passes the client's share of the owner's places for
-    /// large PUTs, whose fills the owner would refuse for want of one, or the payload that the residents fill past the low
-    /// watermark.
+    /// The text names the shape's member or the count that no layout holds, a class that no request of a front can name, a
+    /// load of no request, resident counts that are not the shape's, the host's refusal of the shape at the rates of `asked`,
+    /// a load that passes either of the client's shares of the owner's places for live PUTs, whose fills the owner would
+    /// refuse for want of one, or the payload that the residents fill past the low watermark.
     pub(super) fn over(
         shape: &Shape,
         residents: &[u64],
@@ -310,10 +323,11 @@ impl Plan {
             ));
         }
         let host = host_form::host(shape, asked)?;
-        let (load, share) = (shape.concurrency, host.places.client_large);
-        if share < load {
+        let (load, places) = (shape.concurrency, host.places);
+        if places.flights() < load {
+            let (most, large, small) = (places.flights(), places.client_large, places.client_small);
             return Err(format!(
-                "rates: a load of {load} passes the client's {share} places for large PUTs"
+                "rates: a load of {load} passes the {most} requests that the client has places for, {large} large and {small} small"
             ));
         }
         let puts = u64::from(host.owner.put.puts);
@@ -339,11 +353,7 @@ impl Plan {
         let resident = (residents.iter().zip(&charges.classes))
             .map(|(&keys, &units)| u128::from(keys) * u128::from(units))
             .sum::<u128>();
-        let low = low_units(
-            retired_units,
-            host.places,
-            (charges.capped, host.small_units),
-        );
+        let low = low_units(retired_units, places, (charges.capped, host.small_units));
         let free = u128::from(payload).saturating_sub(resident);
         let placeable = free - free % u128::from(charges.first);
         if placeable < u128::from(low) {

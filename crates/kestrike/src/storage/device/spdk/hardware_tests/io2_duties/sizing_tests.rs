@@ -8,7 +8,7 @@ use super::super::cell::shape::{Planner, Record, Values};
 use super::super::cell::sim::Sim;
 use super::super::gated::owner::{BOUNDS, WINDOW_US};
 use super::host_form;
-use super::sizing::{Asked, Journal, Plan, RECORD};
+use super::sizing::{Asked, Journal, Places, Plan, RECORD};
 use super::tenure::{capturing, timed};
 use super::tenure_tests::limits;
 use crate::failover::records::delta_blocks;
@@ -97,8 +97,11 @@ pub(super) fn hosted(shape: &Shape, residents: &[u64]) -> Shape {
 /// operations and commands, admits an object of each class, holds a pool slot for
 /// each key, for each PUT in flight and for each object that the retired allowance can hold, carries no sequence arena,
 /// and runs the maintenance that the owner's turn asks of it. The duties take its policy, which admits a full pool.
-/// The one client's share of the endpoint's places holds the workload's eight as large PUTs, with a slot beside them for a
-/// GET.
+/// The one client's shares of the endpoint's places each hold the workload's eight, as large PUTs and as small ones, with a
+/// slot beside them for a GET. The shares stand here in figures, since a fill of either class that finds its share full is
+/// refused: 11 large places and 116 small ones in this tree, and in the start commit's the eight of the load, with no small
+/// place apart.
+///
 /// The low watermark is the floor that the owner asks for its places. This tree's 23 large places and 233 small ones charge
 /// a largest object of 59 units for each of the first and 4 units for each of the second, 1,357 and 932, beside an allowance
 /// of 256 largest objects, 15,104, and the reserve of one: 17,394. The start commit's eight charge 472 and an allowance of
@@ -133,11 +136,13 @@ fn the_workload_s_population_is_planned_with_no_sequence_arena_under_a_policy_th
     assert!(payload / shape.keys >= 68_292 + 2 * IO_UNIT as u64);
     let config = plan.host.owner;
     let places = plan.host.places;
-    assert!(places.client_large >= shape.concurrency, "{places:?}");
-    let mark = match places.small {
-        0 => 945,
-        _ => 17_394,
+    let (shares, mark) = match places.small {
+        0 => ((8, 0), 945),
+        _ => ((11, 116), 17_394),
     };
+    let held = (places.client_large, places.client_small);
+    assert_eq!(held, shares, "the client's large and small places");
+    assert_eq!((shape.concurrency, places.flights()), (8, shares.0));
     assert!(config.caps.slots > config.put.peer_puts, "{config:?}");
 
     let storage = plan.storage().unwrap();
@@ -375,6 +380,22 @@ fn a_plan_refuses_a_shape_over_which_no_front_plays_a_row() {
     for class in [(48, 0), (0, 7)] {
         let why = beside(class).expect_err("a class with no flight");
         assert!(why.starts_with("classes: no front plays "), "{why}");
+    }
+}
+
+/// The requests that the one client keeps in flight are held to the lesser of its two shares, with each figure of the case's
+/// own. An owner that sets no small place apart has one share. A small share of none beside small places holds the client to
+/// none.
+#[test]
+fn a_client_s_flights_are_held_to_the_lesser_of_its_two_shares() {
+    for (small, client_small, flights) in [(0, 0, 11), (233, 116, 11), (8, 4, 4), (1, 0, 0)] {
+        let places = Places {
+            large: 23,
+            small,
+            client_large: 11,
+            client_small,
+        };
+        assert_eq!(places.flights(), flights, "{places:?}");
     }
 }
 

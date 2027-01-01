@@ -692,7 +692,7 @@ mod deployed_tests {
         assert_eq!(share, 4, "premise: half of eight");
         assert!(planned(share).is_ok());
         let why = planned(share + 1).expect_err("a load past the share");
-        let named = "rates: a load of 5 passes the client's 4 places for large PUTs";
+        let named = "rates: a load of 5 passes the 4 requests that the client has places for, 4 large and 0 small";
         assert_eq!(why, named);
     }
 
