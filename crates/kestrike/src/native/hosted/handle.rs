@@ -14,8 +14,14 @@
 //!
 //! A [`Ticket`] is valid with the runtime that issued it alone, and nothing here enforces that: a handle tells no issuer and looks a ticket up by its entry and generation alone. A table's first generation is 1, so no ticket a runtime issues is all zero: the ticket of entry 0 at generation 0 names no request, reads [`Taken::Gone`] and cancels nothing. Every table starts at generation 1, so the first tickets of any two runs are equal pairs: a ticket carried from an earlier run, another runtime or another process matches a request of this one as a rule, not by chance. What then happens: [`Handle::take`] and [`Handle::wait`] hand the carried ticket that request's completion, another key's bytes among them, and the request's rightful ticket then reads [`Taken::Gone`]; [`Handle::cancel`] ends that request unread. The runtime neither detects nor refuses any of it, and [`Taken::Gone`] is certain only where the two generations differ. So a ticket stays inside the run that issued it: it is not restored behind a restart and not passed to another process, and a service that names its requests outside the owning process gives them names of its own, bound to its run, and keeps the ticket inside.
 
+#[cfg(not(all(test, loom)))]
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, PoisonError};
+
+// Under Loom the shell's locks are Loom's mutexes, so the model's schedules hold a switch at each acquisition of one: the list's lock is held across the notice's send, and a schedule runs a second asker up to that lock there.
+#[cfg(all(test, loom))]
+use loom::sync::Mutex;
 
 use super::super::bringup;
 use super::super::burst::{Link, PortCounts};
@@ -169,15 +175,24 @@ impl Shell {
 
     /// Publishes a containment, from whichever thread contains. WAKE FIRST, THEN HOLD: the table is contained under its lock, which ends every request that has no terminal `Contained`, refuses every later lend, get, invalidate, put and rekey `Contained` and wakes every waiter, a rekey's caller and the polling thread; the notice is then told, naming the stages the start had completed, which wakes a start or a stop that waits on the polling thread. The call returns behind both, so its caller may hold its thread for good behind it.
     ///
-    /// NOTHING IS ALLOCATED HERE, AND THE NOTICE IS TOLD ONCE: a thread that is asked to contain stands between the request and its park, where a refused allocation would end the process the park is there to keep. So the notice takes the list of the completed stages out of the shell in place of a copy, and the table's containment, its marks and its signals allocate nothing. Every containment is told behind the start's last acquisition, in a stage that refuses, in the release, while the runtime serves, behind its stop's join or behind the bring-up's call, so the list the first one takes is whole. A later call finds the list taken: it contains the table again, which ends no request, and tells no second notice, so it returns behind the table's containment alone. The first notice stands until a start or a stop reads it, and a second one would have held the same list.
+    /// NOTHING IS ALLOCATED HERE, AND THE NOTICE IS TOLD ONCE: a thread that is asked to contain stands between the request and its park, where a refused allocation would end the process the park is there to keep. So the notice takes the list of the completed stages out of the shell in place of a copy, and the table's containment, its marks and its signals allocate nothing. Every containment is told behind the start's last acquisition, in a stage that refuses, in the release, while the runtime serves, behind its stop's join or behind the bring-up's call, so the list the first one takes is whole. A later call finds the list taken: it contains the table again, which ends no request, and tells no second notice. THE NOTICE STANDS AHEAD OF EVERY RETURN: the take of the list and the send of the notice are one section of the list's lock, and the call of a supervisor stays outside it, with this method's caller. So a later call, on whichever thread and however close behind the first, waits at that lock until the first call has told the notice, and returns behind the table's containment and behind that notice: no caller of this method goes on to its supervisor ahead of the notice. A note of a stage that comes meanwhile waits there for that one send as well: one lock, one write, one signal and one drop. The first notice stands until a start or a stop reads it, and a second one would have held the same list.
     pub(crate) fn contain(&self) {
         self.lock.contain();
         let mut acquired = self.acquired.lock().unwrap_or_else(PoisonError::into_inner);
         let held = acquired.take();
-        drop(acquired);
         if let Some(held) = held {
+            // The send stands inside the list's section: the word's write under the word's own lock and, behind that lock's release, the signal of the word's condition. A start or a stop that the signal wakes first takes the word's lock again, which the send has released, and then the word: it asks for no lock that this thread holds. No section of the word's lock asks for the list's, so the two are taken in this one order.
             self.tell.send(Err(StartError::Contained { held }));
         }
+    }
+
+    /// Whether a thread holds the lock of the completed stages at this call, as one try of that lock reads it, with no wait. A case reads it while a containment stands ahead of its notice: held, the lock keeps every other asker from the list until that containment leaves it.
+    #[cfg(all(test, not(loom)))]
+    pub(crate) fn list_locked(&self) -> bool {
+        matches!(
+            self.acquired.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
     }
 
     /// Records a polling turn's report: the driver's counters as the turn left them, `rows`, the driver's row of each endpoint in endpoint order where the turn could have changed one and `None` where the driver's word said that none changed, one turn more in the count of the finished turns, and `refused`, a count of reports that the table refused, added to the count of the turns before it. The polling side calls it once a turn, ahead of the turn's publication of its terminals, so no caller holds a completion of a turn whose counters it cannot read yet, and passes here the starts the table would not take back.

@@ -197,6 +197,9 @@ pub(crate) struct Tell<W> {
     said: Mutex<Said<W>>,
     /// Signalled behind the word's write and behind the end's.
     wake: Condvar,
+    /// A case's gate on this word. The next [`Tell::send`] takes it and runs it on the sending thread, ahead of the word's write and with no lock of the word held: a case holds that sender there, behind everything it did ahead of its send, and lets it go.
+    #[cfg(all(test, not(loom)))]
+    pub(crate) gate: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl<W> Tell<W> {
@@ -208,6 +211,8 @@ impl<W> Tell<W> {
         Self {
             said: Mutex::new(said),
             wake: Condvar::new(),
+            #[cfg(all(test, not(loom)))]
+            gate: Mutex::new(None),
         }
     }
 
@@ -218,6 +223,13 @@ impl<W> Tell<W> {
 
     /// Writes `word` and wakes the waiting thread. The slot's earlier content leaves the section with the write and is dropped behind the unlock. The started thread tells its start through its [`Ending`]; a containment writes its notice here, from whichever thread contains, so a starter that waits and a stop that waits each return on it.
     pub(crate) fn send(&self, word: W) {
+        #[cfg(all(test, not(loom)))]
+        {
+            let gate = (self.gate.lock().unwrap_or_else(PoisonError::into_inner)).take();
+            if let Some(gate) = gate {
+                gate();
+            }
+        }
         let replaced = self.locked().word.replace(word);
         self.wake.notify_one();
         drop(replaced);
