@@ -5423,7 +5423,9 @@ fn a_decision_counts_under_no_missing_endpoint_and_under_no_number_above_the_own
 /// took, so its driver ends the get cancelled with the mark of a take. With the record of the bytes armed, the bytes
 /// are a prefix of the upload and the get counts as refused with no
 /// failure. Under clients that arm no record of the bytes, the same get
-/// fails the rule on an incomplete GET that exposed none. A judge that
+/// fails the rule on an incomplete GET that exposed none. Either way the
+/// get leaves the checker no exact read: the one it held from before
+/// stands for no later get. A judge that
 /// read a lost record as a read of no byte would count the refusal and
 /// check no prefix.
 #[test]
@@ -5471,6 +5473,8 @@ fn a_cancelled_get_whose_take_left_no_record_of_its_bytes_fails_the_bytes_check(
                     crate::net::driver::handed_any() && cells[0].cancellable(1, 0),
                     "the premise: a step took a fragment, and the get stands undecided"
                 );
+                // The checker holds an exact read from before this get.
+                checker.last = Some((0, 0, 0));
                 assert_eq!(cells[0].cancel(1, 0, now), super::APPLIED);
                 driven_together(
                     (&mut cells[..], &mut *clients),
@@ -5483,8 +5487,12 @@ fn a_cancelled_get_whose_take_left_no_record_of_its_bytes_fails_the_bytes_check(
                     cataloged("an incomplete GET exposed no bytes"),
                 ));
                 assert_eq!(
-                    (checker.first.get(), checker.reached.refused),
-                    if armed { (None, 1) } else { (lost, 0) },
+                    (checker.first.get(), checker.reached.refused, checker.last),
+                    if armed {
+                        (None, 1, None)
+                    } else {
+                        (lost, 0, None)
+                    },
                     "armed {armed}: a cancelled get behind a take"
                 );
                 judged = true;
@@ -5655,4 +5663,427 @@ fn a_fragment_lease_kept_behind_a_retired_request_fails_the_resource_rule() {
         "root {root}: the sibling finished"
     );
     assert!(plain.judged().counts(), "root {root}: {:?}", plain.judged());
+}
+
+/// A world of two stand-in owners that keep nothing of finished work, at
+/// the read of owner 0's probe with no fresh version to read: owner 0
+/// refused the probe's upload under storage pressure.
+fn refused_probe_world() -> super::Cluster<'static> {
+    let topology = Topology {
+        owners: 2,
+        keys: 2,
+        hot: 0,
+    };
+    let reading = super::Phase::Probing {
+        owner: 0,
+        attempt: 0,
+        probe: super::Probe::Reading(None),
+    };
+    let clear = || -> Box<dyn super::Cell> {
+        Box::new(Held {
+            retired: true,
+            reclaimed: true,
+            returning: false,
+            late: false,
+        })
+    };
+    let cells = vec![clear(), clear()];
+    world(
+        shape("cluster-broad").unwrap(),
+        topology,
+        cells,
+        checker(2, 2),
+        reading,
+    )
+}
+
+/// The probe of owner 0 passed on to owner 1.
+const PASSED_ON: super::Phase = super::Phase::Probing {
+    owner: 1,
+    attempt: 0,
+    probe: super::Probe::Start,
+};
+
+/// The probe of owner 0 started over, on its second attempt.
+const STARTED_OVER: super::Phase = super::Phase::Probing {
+    owner: 0,
+    attempt: 1,
+    probe: super::Probe::Start,
+};
+
+/// A probe whose upload its owner refused under storage pressure reads
+/// with no fresh version, and the read's answer counts for the probed
+/// owner only where that owner gave it. The wrong form is a judgment that
+/// takes any miss of the probe's read as the probed owner's answer. The
+/// probed owner's own miss passes the probe on to the next owner, and so
+/// does a complete read of its own object; a read that ended under
+/// pressure or failed starts the probe over. A miss that owner 1 gave for
+/// key 0, which the contract gives owner 0, is the routing rule's
+/// violation, and the probe stays at owner 0. A judgment that read the
+/// outcome alone would pass the probe on to owner 1 with no failure,
+/// though no read established owner 0's state.
+#[test]
+fn a_probes_miss_counts_for_the_probed_owner_only_where_that_owner_gave_it() {
+    let probe = |owner: u8| Judged {
+        client: 1,
+        owner,
+        key: 0,
+        floor: 0,
+        probe: true,
+    };
+    let settled = |mut world: super::Cluster<'static>| {
+        world.settle(0);
+        (world.phase, world.checker.first.get())
+    };
+    let mut world = refused_probe_world();
+    world.checker.decided(probe(0), Fetched::Missing, &[]);
+    assert_eq!(settled(world), (PASSED_ON, None), "owner 0's own miss");
+    let mut world = refused_probe_world();
+    let version = published(&mut world.checker, 0, 2000);
+    let object = content(0, version, 0, 2000);
+    world.checker.decided(probe(0), Fetched::Complete, &object);
+    assert_eq!(
+        settled(world),
+        (PASSED_ON, None),
+        "a complete read of owner 0's own object"
+    );
+    for ended in [
+        Fetched::Pressure(Status::StoragePressure),
+        Fetched::Failed(Status::DeviceError),
+    ] {
+        let mut world = refused_probe_world();
+        world.checker.decided(probe(0), ended, &[]);
+        assert_eq!(settled(world), (STARTED_OVER, None), "{ended:?}");
+    }
+    let mut world = refused_probe_world();
+    world.checker.decided(probe(1), Fetched::Missing, &[]);
+    assert_eq!(
+        settled(world),
+        (STARTED_OVER, off_its_route()),
+        "a miss that owner 1 gave for key 0"
+    );
+}
+
+/// With no fresh version to read, a complete read credits the probe only
+/// where it passed its judgment. The wrong form is a probe that takes the
+/// outcome `Complete` for an answer whatever the judge made of the bytes.
+/// The probe's read of key 0 ends complete with the object of a version
+/// that owner 0 reported as not published: the judge refuses it, and the
+/// probe starts over at owner 0. A probe that read the outcome alone
+/// would pass on to owner 1 behind the refused read.
+#[test]
+fn a_complete_read_that_the_judge_refused_answers_no_probe() {
+    let mut world = refused_probe_world();
+    let version = world.checker.next_version(0).unwrap();
+    world.checker.invoked(0, 0, 2000);
+    world.checker.unpublished(0, version, None);
+    let read = Judged {
+        client: 1,
+        owner: 0,
+        key: 0,
+        floor: 0,
+        probe: true,
+    };
+    let object = content(0, version, 0, 2000);
+    world.checker.decided(read, Fetched::Complete, &object);
+    world.settle(0);
+    let refused = super::Failure::Violation(
+        Obligation::History,
+        rule!("a GET returned a version its owner reported as not published"),
+    );
+    assert_eq!(
+        (world.phase, world.checker.first.get()),
+        (STARTED_OVER, Some(refused))
+    );
+}
+
+/// The probe's read is held to the contract's owner by the endpoint its
+/// terminal names, which the partition takes from the driver. The wrong
+/// form is a partition that reports a miss under its own owner whatever
+/// endpoint decided it. On the stands of
+/// `a_read_another_owner_served_fails_the_routing_rule_by_its_deciding_endpoint`
+/// the drivers route key 0 to the next owner, and a probe's read of key 0
+/// is issued at partition 0: owner 1, which holds no object of the key,
+/// answers with a miss, the clients hand partition 0 that terminal,
+/// `Missing` under endpoint 1, and the routing rule fails where it is
+/// collected. A partition that judged the miss under its own owner, and a
+/// checker that read no owner of a miss, would each take it as owner 0's
+/// answer.
+#[test]
+fn a_probe_read_that_the_next_owner_answered_with_a_miss_fails_the_routing_rule() {
+    use crate::net::driver::Outcome as Ended;
+    let (draws, _, setups) = drawn_at(shape("cluster-broad").unwrap(), 1);
+    let mut judged = false;
+    super::partitioned(
+        (&setups[..2], &draws, false),
+        (4096, crate::net::link::UNBOUNDED),
+        super::next_owner_for_key_zero,
+        &mut |mut cells, mut clients| {
+            let mut checker = checker(2, 1);
+            let mut now = 0;
+            driven_together(
+                (&mut cells[..], &mut *clients),
+                &mut checker,
+                &mut now,
+                |cells, _, _| cells[1].active(1),
+            );
+            let _witness = super::clients::witnessing();
+            let get = cells[0].get(1, 0, (0, 0), true, now);
+            assert_eq!(get, super::APPLIED);
+            driven_together(
+                (&mut cells[..], &mut *clients),
+                &mut checker,
+                &mut now,
+                |cells, checker, _| checker.first.get().is_some() || cells[0].pending(1) == 0,
+            );
+            assert_eq!(
+                super::clients::witnessed(),
+                vec![(Ended::Missing, Some(1))],
+                "the premise: owner 1 answered the probe's read with a miss"
+            );
+            assert_eq!(
+                (checker.first.get(), checker.reached.misses),
+                (off_its_route(), 0),
+                "the miss owner 1 gave is judged by its deciding endpoint"
+            );
+            judged = true;
+        },
+    );
+    assert!(judged);
+}
+
+/// The judgment of owner 0's probe behind one invalidate of key 0 whose
+/// terminal partition 0 collected, over two versioned partitions under the
+/// contract's key function: the world's phase and first failure once the
+/// probe's read is settled at the time the terminal was collected and
+/// again [`super::RETIRE_WAIT_US`] later. The invalidate is the one
+/// operation the partitions were given, so no GET and no upload stands
+/// unretired. With `sent`, client 0 holds its session with owner 0, which
+/// acknowledges; without, the invalidate is submitted ahead of that
+/// session and ends unsent, `OwnerUnavailable`. With `kept`, the driver
+/// keeps the invalidate's entry of its table
+/// ([`keeping`](super::clients::keeping)).
+fn probed_behind_a_collected_invalidate(
+    sent: bool,
+    kept: bool,
+) -> (super::Phase, Option<super::Failure>) {
+    use crate::net::driver::Outcome as Ended;
+    let (draws, _, setups) = drawn_at(shape("cluster-broad").unwrap(), 1);
+    let mut judged = None;
+    super::partitioned(
+        (&setups[..2], &draws, true),
+        (4096, crate::net::link::UNBOUNDED),
+        crate::net::driver::key_number,
+        &mut |mut cells, mut clients| {
+            let mut checker = checker(2, 2);
+            // Key 0 took the versions below 3, so its invalidate names an
+            // interval.
+            checker.keys[0].next = Some(3);
+            let mut now = 0;
+            let _keeping = kept.then(super::clients::keeping);
+            let _witness = super::clients::witnessing();
+            if sent {
+                driven_together(
+                    (&mut cells[..], &mut *clients),
+                    &mut checker,
+                    &mut now,
+                    |cells, _, _| cells[0].active(0),
+                );
+            }
+            let invalidate = cells[0].invalidate(0, now, &mut checker, Plant::None);
+            assert_eq!(invalidate, super::APPLIED);
+            driven_together(
+                (&mut cells[..], &mut *clients),
+                &mut checker,
+                &mut now,
+                |cells, _, _| !super::clients::witnessed().is_empty() && !cells[0].returning(),
+            );
+            let ended = if sent {
+                Ended::Acknowledged
+            } else {
+                Ended::OwnerUnavailable
+            };
+            let handed: Vec<_> = (super::clients::witnessed().into_iter())
+                .map(|(outcome, _)| outcome)
+                .collect();
+            assert_eq!(
+                (handed, cells[0].idle(), checker.first.get()),
+                (vec![ended], true, None),
+                "the premise: partition 0 collected the invalidate's terminal and stands idle"
+            );
+            let topology = Topology {
+                owners: 2,
+                keys: 2,
+                hot: 0,
+            };
+            let reading = super::Phase::Probing {
+                owner: 0,
+                attempt: 0,
+                probe: super::Probe::Reading(Some(0)),
+            };
+            let broad = shape("cluster-broad").unwrap();
+            let mut world = world(broad, topology, cells, checker, reading);
+            world.clients = clients;
+            // The probe's read is recorded as read, as `held_world` records
+            // it: the resources alone are judged.
+            world.checker.last = Some((0, 0, 0));
+            world.settle(now);
+            world.settle(now + super::RETIRE_WAIT_US);
+            judged = Some((world.phase, world.checker.first.get()));
+        },
+    );
+    judged.expect("the partitions ran")
+}
+
+/// The resource rule's failure, as a run's first failure.
+fn kept_resources() -> Option<super::Failure> {
+    Some(super::Failure::Unsuccessful(super::KEPT_RESOURCES))
+}
+
+/// A collected invalidate is judged where a collected GET is: its handle
+/// is held for its owner's judgment, which asks the driver whether the
+/// entry left its table. The wrong form is a driver that returns an
+/// acknowledged invalidate's terminal and keeps its entry. The invalidate
+/// uses no slot of an engine and no receive reservation, so the entry is
+/// all that is kept: with it kept, the probed owner's judgment ends the
+/// run under the resource rule once the wait of an unretired request has
+/// passed, and without the plant the same history passes the probe on. A
+/// partition that dropped the handle where it took the terminal would
+/// pass the probe on with the entry kept.
+#[test]
+fn an_acknowledged_invalidate_whose_entry_the_driver_keeps_fails_the_resource_rule() {
+    assert_eq!(
+        probed_behind_a_collected_invalidate(true, false),
+        (PASSED_ON, None),
+        "the invalidate's entry left the table"
+    );
+    assert_eq!(
+        probed_behind_a_collected_invalidate(true, true),
+        (super::Phase::Done, kept_resources()),
+        "the invalidate's entry is kept"
+    );
+}
+
+/// A collected invalidate is held for its owner's judgment whatever its
+/// outcome. The wrong form is a partition that keeps the handle of an
+/// acknowledged invalidate alone. The invalidate is submitted ahead of
+/// client 0's session with its owner, so it ends unsent,
+/// `OwnerUnavailable`, and the driver keeps its entry: the probed owner's
+/// judgment ends the run under the resource rule, and without the plant
+/// the same history passes the probe on. A partition that kept the handle
+/// behind its branch on the outcome would pass the probe on with the
+/// entry kept.
+#[test]
+fn an_unsent_invalidate_whose_entry_the_driver_keeps_fails_the_resource_rule() {
+    assert_eq!(
+        probed_behind_a_collected_invalidate(false, false),
+        (PASSED_ON, None),
+        "the invalidate's entry left the table"
+    );
+    assert_eq!(
+        probed_behind_a_collected_invalidate(false, true),
+        (super::Phase::Done, kept_resources()),
+        "the invalidate's entry is kept"
+    );
+}
+
+/// A probe's upload that ended refused under storage pressure is the
+/// probed owner's answer only where the endpoint whose reply decided it
+/// is that owner. The wrong form is a probe that reads the upload's
+/// outcome and not who gave it. Owner 0's storage stops its fills behind
+/// writes its device failed, and owner 0 then refuses the probe's upload
+/// of key 0 under storage pressure. Handed to the partition as the driver
+/// wrote it, under endpoint 0, the refusal passes the probe on to its
+/// read with no fresh version. Handed under endpoint 1, or under no
+/// endpoint, it credits nothing: the probe starts over and nothing fails.
+/// A probe that read the outcome alone would take another owner's
+/// refusal for the probed owner's and go on to its read.
+#[test]
+fn a_probe_upload_that_another_endpoint_refused_starts_the_probe_over() {
+    const FAILING: super::DeviceFaults = super::DeviceFaults {
+        write_error: 100,
+        ..super::SOUND
+    };
+    let (draws, _, setups) = drawn_at(shape("cluster-broad").unwrap(), 1);
+    let refused = super::super::upload_code(UploadOutcome::Failed(Status::StoragePressure));
+    let to_its_read = super::Phase::Probing {
+        owner: 0,
+        attempt: 0,
+        probe: super::Probe::Decided(None),
+    };
+    for (named, passed) in [
+        (None, to_its_read),
+        (Some(Some(1)), STARTED_OVER),
+        (Some(None), STARTED_OVER),
+    ] {
+        let mut judged = false;
+        super::partitioned(
+            (&setups[..2], &draws, false),
+            (4096, crate::net::link::UNBOUNDED),
+            crate::net::driver::key_number,
+            &mut |mut cells, mut clients| {
+                let mut checker = checker(2, 2);
+                let mut now = 0;
+                driven_together(
+                    (&mut cells[..], &mut *clients),
+                    &mut checker,
+                    &mut now,
+                    |cells, _, _| cells[0].active(0),
+                );
+                let links = crate::net::link::Faults::default();
+                let release = crate::net::link::TxRelease::AtDelivery;
+                cells[0].set_faults(links, FAILING, release);
+                let mut failed = 0;
+                while !cells[0].fills_stopped() {
+                    assert!(
+                        failed < 256 && checker.first.get().is_none(),
+                        "the premise: owner 0's storage stops its fills behind failed writes"
+                    );
+                    let version = checker.next_version(0).unwrap();
+                    let object = content(0, version, 0, 2000);
+                    assert_eq!(cells[0].put(0, version, object, false, now), super::APPLIED);
+                    checker.invoked(0, 0, 2000);
+                    let collection =
+                        upload_ended(&mut cells, &mut *clients, &mut checker, &mut now, 0);
+                    cells[0].apply(&collection, now, &mut checker, Plant::None);
+                    failed += 1;
+                }
+                cells[0].set_faults(links, super::SOUND, release);
+                let version = checker.next_version(0).unwrap();
+                let object = content(0, version, 0, 2000);
+                assert_eq!(cells[0].put(0, version, object, true, now), super::APPLIED);
+                checker.invoked(0, 0, 2000);
+                let collection = upload_ended(&mut cells, &mut *clients, &mut checker, &mut now, 0);
+                let planted = named.map(super::clients::naming);
+                let outcome = cells[0].apply(&collection, now, &mut checker, Plant::None);
+                drop(planted);
+                assert_eq!(
+                    (outcome, checker.first.get()),
+                    (refused, None),
+                    "the premise: owner 0 refused the probe's upload under storage pressure"
+                );
+                let topology = Topology {
+                    owners: 2,
+                    keys: 2,
+                    hot: 0,
+                };
+                let uploading = super::Phase::Probing {
+                    owner: 0,
+                    attempt: 0,
+                    probe: super::Probe::Uploading(version),
+                };
+                let broad = shape("cluster-broad").unwrap();
+                let mut world = world(broad, topology, cells, checker, uploading);
+                world.clients = clients;
+                world.settle(now);
+                assert_eq!(
+                    (world.phase, world.checker.first.get()),
+                    (passed, None),
+                    "the refusal handed out under {named:?}"
+                );
+                judged = true;
+            },
+        );
+        assert!(judged, "{named:?}");
+    }
 }

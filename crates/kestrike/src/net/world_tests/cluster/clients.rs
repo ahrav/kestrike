@@ -167,10 +167,15 @@ thread_local! {
     /// invalidate from a driver, so a partition collects none. For the
     /// partitions that is a driver that never ends an accepted invalidate.
     static ENDLESS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// A case's planted defect: the terminal of each publication and of
-    /// each acknowledgment that the clients hand a partition names this
-    /// endpoint, in the place of the one its driver wrote.
+    /// A case's planted defect: each terminal that the clients hand a
+    /// partition names this endpoint, in the place of the one its driver
+    /// wrote.
     static NAMING: std::cell::Cell<Option<Option<u32>>> = const { std::cell::Cell::new(None) };
+    /// A case's planted defect: the driver returns the terminal of the
+    /// first invalidate it accepts and never frees that invalidate's entry
+    /// of its table. `Some(None)` while the plant waits for that
+    /// invalidate, and then its handle.
+    static KEEPING: std::cell::Cell<Option<Option<Handle>>> = const { std::cell::Cell::new(None) };
 }
 
 /// One terminal the clients handed a partition: its outcome and the
@@ -217,11 +222,30 @@ impl Drop for Naming {
 }
 
 /// Plants, for the clients that run on this thread while the returned
-/// guard lives, terminals of publications and of acknowledgments that name
-/// `endpoint` as the endpoint whose reply decided them.
+/// guard lives, terminals that name `endpoint` as the endpoint whose reply
+/// decided them, whatever their outcome.
 pub(super) fn naming(endpoint: Option<u32>) -> Naming {
     NAMING.set(Some(endpoint));
     Naming
+}
+
+/// The planted defect of [`keeping`], taken out again where this drops.
+pub(super) struct Keeping;
+
+impl Drop for Keeping {
+    fn drop(&mut self) {
+        KEEPING.set(None);
+    }
+}
+
+/// Plants, for the clients that run on this thread while the returned
+/// guard lives, a driver that keeps the table entry of the first
+/// invalidate it accepts: [`Clients::submit`] notes that invalidate, its
+/// terminal is taken and collected as any other, and [`Clients::retired`]
+/// answers no for it.
+pub(super) fn keeping() -> Keeping {
+    KEEPING.set(Some(None));
+    Keeping
 }
 
 /// The planted defect of [`endless`], taken out again where this drops.
@@ -303,6 +327,11 @@ impl<'m> Clients<'m> {
     ) -> Result<Handle, Refused> {
         let invalidate = matches!(submit.request, Request::Invalidate { .. });
         let id = self.drivers[client].submit(submit, now)?;
+        // Under the planted defect the first accepted invalidate keeps its
+        // entry.
+        if invalidate && KEEPING.get() == Some(None) {
+            KEEPING.set(Some(Some(Handle { client, id })));
+        }
         // Under the planted defect no turn takes an invalidate's terminal.
         if !(invalidate && ENDLESS.get()) {
             self.pending[client].push(id);
@@ -352,9 +381,7 @@ impl<'m> Clients<'m> {
                 record.push((terminal.outcome, terminal.endpoint));
             }
         });
-        if let Some(named) = NAMING.get()
-            && matches!(terminal.outcome, Outcome::Published | Outcome::Acknowledged)
-        {
+        if let Some(named) = NAMING.get() {
             terminal.endpoint = named;
         }
         let handed = driver::take_handed(&terminal);
@@ -369,8 +396,12 @@ impl<'m> Clients<'m> {
 
     /// Whether `client`'s collected operation `handle` has left its
     /// driver's table, which it does once its engine request retired.
+    /// Under the planted defect of [`keeping`] the invalidate it noted
+    /// never has.
     pub(super) fn retired(&self, client: usize, handle: Handle) -> bool {
-        handle.client == client && self.drivers[client].retired(handle.id)
+        handle.client == client
+            && KEEPING.get() != Some(Some(handle))
+            && self.drivers[client].retired(handle.id)
     }
 
     /// Whether `client`'s session with `owner` is active.
