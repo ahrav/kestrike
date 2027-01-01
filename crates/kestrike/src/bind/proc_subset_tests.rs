@@ -155,7 +155,12 @@ fn an_entry_below_a_proc_whose_record_names_subset_is_refused_where_the_plain_re
 /// that names the words there and passes each row whose sixth field is
 /// plain; one that compares the superblock options with `rw,subset=pid`
 /// whole passes the rows that carry another option; and one that asks for
-/// the option `subset=pid` whole passes the row with another value.
+/// the option `subset=pid` whole passes the row with another value. The
+/// rule reads `subset=` alone and reads it as the start of an option: a
+/// `whole` that refuses a `proc` for `hidepid=` as well refuses the row
+/// that names `hidepid=` and no `subset=`, and one that looks for the
+/// text `subset=` anywhere in the field refuses the row whose option
+/// `xsubset=pid` only ends in those words.
 #[test]
 fn a_proc_record_is_whole_by_its_superblock_options_alone_wherever_they_name_subset() {
     let fixture = Fixture::new(4096);
@@ -168,6 +173,19 @@ fn a_proc_record_is_whole_by_its_superblock_options_alone_wherever_they_name_sub
             "ro",
             true,
             "a read-only proc",
+        ),
+        (
+            plain,
+            "rw,hidepid=invisible",
+            true,
+            "hidepid= with no subset=",
+        ),
+        (
+            plain,
+            "rw,xsubset=pid",
+            true,
+            "an option that ends in the words subset=pid and is another, a record no kernel read \
+             here prints",
         ),
         (plain, "rw,subset=pid", false, "subset=pid alone"),
         (
@@ -285,6 +303,13 @@ fn a_proc_base_judged_from_its_mount_s_place_is_refused_where_that_record_names_
 /// and the record that names the option ends the read with an error of a
 /// kind other than `NotFound`, where a reader that takes that mount for
 /// the whole `proc` answers that soft offline is off.
+///
+/// The cover is asked ahead of the read, also of a switch that reads. A
+/// bind of `/proc/sys` on itself goes on showing the switch under a
+/// parent whose record names the option: with the switch at 1 there, the
+/// read ends with the same error, where a reader that asked the cover
+/// only of an absent file answers that soft offline is on. The control:
+/// the same switch under the plain records reads as on.
 #[test]
 fn soft_offline_ends_with_an_error_where_the_proc_hides_its_switches() {
     let fixture = Fixture::new(4096);
@@ -314,6 +339,25 @@ fn soft_offline_ends_with_an_error_where_the_proc_hides_its_switches() {
             "a plain proc, the switch {switch:?} and the memory failures' setting {recovery}"
         );
     }
+    fs::write(vm.join("enable_soft_offline"), "1\n").unwrap();
+    for (superblock, answer) in [
+        (PLAIN, Ok(Some(true))),
+        (SUBSET, Err(io::ErrorKind::Other)),
+        (HIDDEN_SUBSET, Err(io::ErrorKind::Other)),
+    ] {
+        fixture.table(&format!(
+            "{ROOT}{}{}",
+            proc_ending(superblock),
+            sys_bind_ending(superblock)
+        ));
+        assert_eq!(
+            read(),
+            answer,
+            "a switch that reads 1 below the bind of /proc/sys on itself, its parent's record \
+             ending {superblock}"
+        );
+    }
+    fixture.table(&format!("{ROOT}{}", proc_ending(PLAIN)));
     fs::remove_dir_all(host.proc.join("sys")).unwrap();
     assert_eq!(
         read(),
