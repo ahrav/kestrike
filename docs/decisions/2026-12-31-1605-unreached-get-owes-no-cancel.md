@@ -25,15 +25,21 @@ Why a get that is let go with no CANCEL leaves both ends whole:
   get leaves ahead of the slot's next GET. A wire ID that was never on the wire
   needs no such order: the slot's next request carries a later generation, and
   no frame can name the earlier one.
-- The slot's record. A wire slot keeps the identity of one ended request, by
-  which the client answers a late frame of that request with a CANCEL or a
-  final ACK. A get that reached no owner leaves that record as it stands, where
-  before it took the record's place unless the record held a final ACK. The
-  request ahead of it on the slot keeps its answer. The receipt a slot keeps
-  of a finished hit goes only where the later request's first GET is taken by
-  the transport (`FetchCore::taken`) or a CANCEL is owed for the later request;
-  in every other end it stays, and the slot's release makes the hit's final ACK
-  due again.
+- The slot's record. A wire slot keeps the identity of one ended GET, beside
+  that of one ended upload, and by it the client answers a late frame of that
+  GET with a CANCEL or a final ACK. A get that reached no owner leaves that
+  record as it stands, where before it took the record's place unless the
+  record held a final ACK. The request ahead of it on the slot keeps its
+  answer. The receipt a slot keeps of a finished hit goes only where the
+  transport takes the later request's first GET or a CANCEL is owed for the
+  later request. The fetch core reads the transport's taking from its `send`
+  in `FetchCore::poll`, and from the client's report, `FetchCore::taken`,
+  behind the staging hand-out the client calls, `FetchCore::stage`. In every
+  other end the slot keeps the hit's reply record and its schedule as they
+  stand, for as long as the session lasts: a final ACK that still waits
+  leaves at its time, one that left goes again only in answer to a further
+  frame of the hit, and the session's end forgets the record. A final ACK
+  therefore names the get whose receipt it carries.
 - The request ahead of it on the slot. A CANCEL of a later generation also
   ended, at the owner, a get that the slot still bound there. Such a get now
   ends by its own frames: its CANCEL, which was handed to a send before the
@@ -75,9 +81,14 @@ to every later call.
 
 What stays: a get of which a GET stands with the transport, and that its
 wait, a cancel, its deadline or the client's own refusal of an object above
-its caps ended, keeps its entry while its CANCEL is due: until a send took the
-CANCEL or failed, the client dropped it because the get's session had ended,
-or a proven stop of the runtime discharged it, and for as long as the
+its caps ended, keeps its entry while its CANCEL is due. The CANCEL stops
+being due where a send took its datagram; where it led a send call that
+failed, which the client counts as sent and lost; where the client discarded
+it with no send call, its session ended, its send sequence spent or its
+frame not encoded or sealed; and at a proven stop of the runtime. A send the
+transport refuses leaves it due, and so does a failed call in which it stood
+behind the leading datagram: that frame is offered again, and it is put back
+where the next call is refused. So the hold lasts for as long as the
 transport takes no frame. An entry that came back does not show that the
 owner was told. The text of `Counters::entries_in_use` and of `Handle` says so
 (`crates/kestrike/src/native/hosted/handle.rs`), with the hosted client's
@@ -95,16 +106,19 @@ deadline whatever the transport took (`UploadCore::cancel` and
 The Quint window model (`quint/window.qnt`) is left as it is. It sets a CANCEL
 due for every cancel and every deadline of a request, and its `close` retires
 a request only behind that CANCEL, so it holds no step in which a request
-with no GET out retires with no CANCEL. It also drops the slot's kept record
-where the next GET is handed over, where the code now drops it at the
-transport's taking of that GET. The model's checks therefore say nothing of
-those steps, for them or against them. What checks them in the code are cases
-of `net::unreached_get_tests`:
+with no GET out retires with no CANCEL. Its poll drops the slot's kept record
+where the transport takes the next GET, also where the link then holds that
+GET back (`pollHeld`), and keeps it behind a poll the transport refuses, as
+the code does. It holds no frame staged ahead of the transport's verdict and
+no send call that failed, so no GET of it counts as sent with none taken, and
+it holds no cancel, deadline or retirement of the next request. The model's
+checks therefore say nothing of those steps, for them or against them. What
+checks them in the code are cases of `net::unreached_get_tests`:
 `a_get_with_no_get_frame_out_ends_with_no_cancel_and_retires_at_once` for the
 retirement with no CANCEL,
 `a_get_that_reached_no_owner_leaves_its_wire_slot_s_record_of_the_request_ahead_of_it`
 for the slot's record behind it, and
 `a_get_behind_a_finished_hit_takes_its_receipt_only_with_a_get_taken_or_a_cancel_owed`
 for the kept receipt. They assert those readings and no invariant of the
-model. The list of the model's abstractions in `quint/README.md` names both
-differences.
+model. The list of the model's abstractions in `quint/README.md` names what
+the model omits.
