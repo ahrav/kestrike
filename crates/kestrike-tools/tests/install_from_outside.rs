@@ -180,19 +180,37 @@ fn an_install_at_its_record_s_prefix_digests_as_in_the_call_without_prefixes() {
     );
 }
 
-/// An install that differs from the record's in one further define keeps another digest, also with
-/// its prefix replaced by the record's.
+/// An install that differs from the record's in one further define keeps another digest, and the
+/// define alone gives it. With its prefix replaced by the record's, the third install digests as the
+/// raw bytes of its twin do, which holds the record's prefix and the changed define, and the twin
+/// digests otherwise than the first install. A digest that leaves the third install's prefix in
+/// place differs from the twin's.
 #[test]
 fn an_install_with_one_further_define_changed_digests_otherwise() {
     let scratch = case_scratch();
-    let (first, third) = (scratch.0.join("first"), scratch.0.join("third"));
-    let config = build_config(&first, 128);
-    headers(&first.join("include"), &[("rte_build_config.h", &config)]);
-    let changed = build_config(&third, 256);
-    headers(&third.join("include"), &[("rte_build_config.h", &changed)]);
+    let (first, third, twin) = (
+        scratch.0.join("first"),
+        scratch.0.join("third"),
+        scratch.0.join("twin"),
+    );
+    for (install, prefix, lcores) in [
+        (&first, &first, 128),
+        (&third, &third, 256),
+        (&twin, &first, 256),
+    ] {
+        let config = build_config(prefix, lcores);
+        headers(&install.join("include"), &[("rte_build_config.h", &config)]);
+    }
+    let changed = digest(&twin.join("include"), None);
     assert_ne!(
+        changed,
+        digest(&first.join("include"), None),
+        "the changed define gives the twin another digest than the first install's"
+    );
+    assert_eq!(
         digest(&third.join("include"), Some((&third, &first))),
-        digest(&first.join("include"), None)
+        changed,
+        "the third install, with its prefix replaced by the first's, digests as its twin does"
     );
 }
 
