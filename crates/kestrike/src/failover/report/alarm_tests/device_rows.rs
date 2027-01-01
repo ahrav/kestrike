@@ -214,16 +214,23 @@ fn a_byte_row_stands_aside_for_a_wide_count_that_the_wide_row_can_read_and_for_n
 /// One step of a history of one shard of host 1, as its agent tells it.
 #[derive(Clone, Copy)]
 enum Told {
-    /// Later reports come from a new boot of the agent.
+    /// Later reports come from this boot of the agent, which seals its first report at sequence 1 and goes on from
+    /// its last sequence where it has sealed before.
     Boot(u8),
     /// A report sealed at the first number, a schema, whose entry of the tenure of the second number states the
     /// byte count of failed reads and of failed writes, and their wide count where the entry's form holds one.
     Entry(u16, u32, u8, Option<u32>),
+    /// A report like `Entry` whose entry states the wide count of failed reads and of failed writes alone, and each
+    /// byte count as null.
+    Wide(u16, u32, u32),
     /// A report sealed at this schema that omits the shard's entry.
     Omitted(u16),
+    /// A report of schema 12 that the agent seals and the monitor never receives: it takes a sequence of its boot
+    /// and is no input.
+    Lost,
 }
 
-/// The accepted reports of `history`.
+/// The reports of `history` that the monitor accepts.
 fn told(history: &[Told]) -> Vec<Input> {
     let sealed_at = |schema: u16, entries: Vec<VolumeEntry>| {
         let (host, state) = (1, Box::new(controls::host_state()));
@@ -246,27 +253,57 @@ fn told(history: &[Told]) -> Vec<Input> {
             },
         }
     };
+    let entry = |tenure: u32, byte: Option<u8>, wide: Option<u32>| VolumeEntry {
+        tenure: Some((
+            ShardGeneration::new(tenure.into()).unwrap(),
+            ActivatedEpoch::new(tenure + 1).unwrap(),
+        )),
+        read_errors: byte,
+        write_errors: byte,
+        read_failed: wide,
+        write_failed: wide,
+        ..controls::owner()
+    };
     let steps: Vec<Step> = (history.iter())
         .map(|told| match *told {
             Told::Boot(boot) => Step::Boot { host: 1, boot },
             Told::Omitted(schema) => sealed_at(schema, Vec::new()),
+            Told::Lost => sealed_at(12, Vec::new()),
             Told::Entry(schema, tenure, byte, wide) => {
-                let entry = VolumeEntry {
-                    tenure: Some((
-                        ShardGeneration::new(tenure.into()).unwrap(),
-                        ActivatedEpoch::new(tenure + 1).unwrap(),
-                    )),
-                    read_errors: Some(byte),
-                    write_errors: Some(byte),
-                    read_failed: wide,
-                    write_failed: wide,
-                    ..controls::owner()
-                };
-                sealed_at(schema, vec![entry])
+                sealed_at(schema, vec![entry(tenure, Some(byte), wide)])
+            }
+            Told::Wide(schema, tenure, wide) => {
+                sealed_at(schema, vec![entry(tenure, None, Some(wide))])
             }
         })
         .collect();
-    accepted("a told history", &steps)
+    let reports = history.iter().filter(|told| !matches!(told, Told::Boot(_)));
+    let mut sealed = accepted("a told history", &steps).into_iter();
+    let received = reports.filter_map(|told| {
+        let input = sealed.next().expect("each report is sealed");
+        (!matches!(told, Told::Lost)).then_some(input)
+    });
+    received.collect()
+}
+
+/// The writer boot and the sequence of each report of `inputs`, the boot by the one byte that its nonce repeats.
+fn sealed_by(inputs: &[Input]) -> Vec<(String, u64)> {
+    (inputs.iter())
+        .map(|input| {
+            let Input::Record { view, .. } = input else {
+                panic!("a tick among the reports");
+            };
+            let boot = view["writer"]["boot"].as_str().unwrap().to_owned();
+            (boot, view["sequence"].as_u64().unwrap())
+        })
+        .collect()
+}
+
+/// `sealed`, a boot's byte and a sequence for each accepted report, as [`sealed_by`] prints them.
+fn nonces(sealed: &[(u8, u64)]) -> Vec<(String, u64)> {
+    (sealed.iter())
+        .map(|&(boot, sequence)| (format!("{boot:02x}").repeat(16), sequence))
+        .collect()
 }
 
 /// A history with its name and the reports, counted from 0, on which the byte rows and the wide rows fire.
@@ -409,6 +446,159 @@ fn a_guarded_entry_ends_a_byte_row_s_latch_and_moves_its_high_water_with_no_rise
         }
     }
     assert_eq!(wrong, [""; 0], "each history tickets each failure once");
+}
+
+/// A history beside the writer boot and the sequence of each report that the monitor accepts, in the order in which
+/// it receives them.
+type Received<'a> = (History<'a>, &'a [(u8, u64)]);
+
+/// The six histories of one command's mark. A command of a tenure has one mark, which both rows of the command
+/// read and advance: a report's reading of the command is the wide count where the entry states one and the byte
+/// count otherwise, a reading above the mark raises one ticket, from the row of that reading, and moves the mark
+/// there, and a byte count that is the report's reading and stands at 254 raises the byte row's ticket on each
+/// such report. Each history names the boot and the sequence of each report that the monitor accepts and the
+/// reports, counted from 0, on which the byte rows and the wide rows fire, worked by hand from the failed commands
+/// that it tells.
+///
+/// - S1, one failure that a later agent's wide count shows first, and an earlier agent behind it: the wide row
+///   fires on report 1. Two rows that each keep a memory of their own fire nothing, since the wide row takes the
+///   1 as its first reading and the byte row reads it on an entry that is not its own to raise.
+/// - S2, one failure that the byte count shows between two reports that state the wide count: the byte row fires
+///   on report 1, and the wide count of 1 behind it shows nothing new. A wide row with a memory of its own still
+///   holds the 0 and fires on report 2.
+/// - S3, two failures, the second in an entry that states the wide count alone, then a report that omits the
+///   entry and an agent of schema 12: the byte row fires on report 1 and the wide row on report 3. A byte row
+///   with a memory of its own cannot read the second failure where no byte stands, and fires on report 5.
+/// - S4, two failures on consecutive reports, the first in the wide count and the second in the byte count: the
+///   wide row fires on report 2 and the byte row on report 3. A latch that the pair shares, or a byte row that
+///   counts the first rise into its own window, loses the second.
+/// - S5, a byte count that reaches 254 and stands, with the boot's third report lost, and then a wide count of
+///   255: the byte row fires on the rise to 254 and on the report that reads 254 again, and the wide row on
+///   report 3, whose 255 lies above the 254 that the byte could show. A lost report and a standing 254 are no
+///   reading of 0.
+/// - S6, one failure, and behind it a report of another boot that reads 0: the byte row fires on report 1 alone.
+///   A mark that takes the last reading for the highest falls to 0 and raises the failure again on report 3.
+#[test]
+fn one_shown_rise_of_a_command_tickets_once_from_the_row_of_the_report_s_reading() {
+    use Told::{Boot, Entry, Lost, Omitted, Wide};
+    let histories: [Received<'_>; 6] = [
+        (
+            (
+                "S1, a later agent's wide count shows the failure first",
+                &[
+                    Entry(12, 1, 0, None),
+                    Boot(2),
+                    Entry(13, 1, 1, Some(1)),
+                    Entry(13, 1, 1, Some(1)),
+                    Boot(3),
+                    Entry(12, 1, 1, None),
+                ],
+                &[],
+                &[1],
+            ),
+            &[(1, 1), (2, 1), (2, 2), (3, 1)],
+        ),
+        (
+            (
+                "S2, the byte count shows the failure between two wide counts",
+                &[
+                    Entry(13, 1, 0, Some(0)),
+                    Boot(2),
+                    Entry(12, 1, 1, None),
+                    Boot(3),
+                    Entry(13, 1, 1, Some(1)),
+                ],
+                &[1],
+                &[],
+            ),
+            &[(1, 1), (2, 1), (3, 1)],
+        ),
+        (
+            (
+                "S3, the second failure stands in the wide count alone",
+                &[
+                    Entry(12, 1, 0, None),
+                    Entry(12, 1, 1, None),
+                    Boot(2),
+                    Entry(13, 1, 1, Some(1)),
+                    Wide(13, 1, 2),
+                    Omitted(13),
+                    Boot(3),
+                    Entry(12, 1, 2, None),
+                ],
+                &[1],
+                &[3],
+            ),
+            &[(1, 1), (1, 2), (2, 1), (2, 2), (2, 3), (3, 1)],
+        ),
+        (
+            (
+                "S4, a failure in the wide count and the next in the byte count",
+                &[
+                    Entry(13, 1, 0, Some(0)),
+                    Boot(2),
+                    Entry(12, 1, 0, None),
+                    Boot(3),
+                    Entry(13, 1, 1, Some(1)),
+                    Boot(4),
+                    Entry(12, 1, 2, None),
+                ],
+                &[3],
+                &[2],
+            ),
+            &[(1, 1), (2, 1), (3, 1), (4, 1)],
+        ),
+        (
+            (
+                "S5, a byte count that stands at 254 and a wide count above it",
+                &[
+                    Entry(12, 1, 253, None),
+                    Entry(12, 1, 254, None),
+                    Lost,
+                    Entry(12, 1, 254, None),
+                    Boot(2),
+                    Entry(13, 1, 254, Some(255)),
+                    Entry(13, 1, 254, Some(255)),
+                ],
+                &[1, 2],
+                &[3],
+            ),
+            &[(1, 1), (1, 2), (1, 4), (2, 1), (2, 2)],
+        ),
+        (
+            (
+                "S6, a late report of another boot that reads 0",
+                &[
+                    Entry(12, 1, 0, None),
+                    Entry(12, 1, 1, None),
+                    Boot(2),
+                    Entry(13, 1, 0, Some(0)),
+                    Boot(1),
+                    Entry(12, 1, 1, None),
+                ],
+                &[1],
+                &[],
+            ),
+            &[(1, 1), (1, 2), (2, 1), (1, 3)],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for ((name, history, byte_on, wide_on), sealed) in histories {
+        let inputs = told(history);
+        assert_eq!(sealed_by(&inputs), nonces(sealed), "{name}");
+        for (byte, wide) in [
+            ("read-failed-byte", "read-failed"),
+            ("write-failed-byte", "write-failed"),
+        ] {
+            for (id, on) in [(byte, byte_on), (wide, wide_on)] {
+                let fired = places(id, "ticket", &inputs);
+                if fired != on {
+                    wrong.push(format!("{name}: {id} fires on {fired:?}, not on {on:?}"));
+                }
+            }
+        }
+    }
+    assert_eq!(wrong, [""; 0], "each history fires as its table says");
 }
 
 /// A byte row looks at the wide count of its own command alone: an entry that states one wide count and not the
