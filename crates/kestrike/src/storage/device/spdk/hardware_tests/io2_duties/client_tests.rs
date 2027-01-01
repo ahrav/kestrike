@@ -2,9 +2,10 @@
 //! their deadline, an owner that is unheard, eight large fills at once, a stop with a get's data in the link, and what each
 //! end of a request reads as.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -19,7 +20,7 @@ use super::client::{
 use super::host_form;
 use super::sizing::{Plan, RECORD};
 use super::sizing_tests::small;
-use super::tenure::{Turn, tenure};
+use super::tenure::{TICKS, Turn, tenure};
 use super::tenure_tests::{WAIT, doubled};
 use crate::bind::authority_tests::{owner_records, owner_setup};
 use crate::host::Exit;
@@ -73,8 +74,8 @@ pub(super) fn planned((shape, residents): &(Shape, Vec<u64>)) -> Plan {
 ///
 /// # Panics
 ///
-/// Where `watch` has not answered true [`WAIT`] behind the first turn, an answer of a call that ends behind that bound among
-/// them, or the tenure ends otherwise.
+/// Where `watch` has not answered true, or the tenure has not returned, [`WAIT`] behind the first turn, an answer of a call
+/// that ends behind that bound among them, or the tenure ends otherwise.
 pub(super) fn watched(sized: &(Shape, Vec<u64>), watch: &mut dyn FnMut(&Turn<'_, '_>) -> bool) {
     watched_on(sized, &mut |_| {}, watch);
 }
@@ -94,13 +95,25 @@ pub(super) fn watched_over(
     change: &mut dyn FnMut(&mut Sim<'_>),
     watch: &mut dyn FnMut(&Turn<'_, '_>) -> bool,
 ) {
-    let ended = watched_within(WAIT, plan, change, watch);
+    passes_within(WAIT, plan, change, watch);
+}
+
+/// [`watched_over`] under `bound` in the place of [`WAIT`].
+fn passes_within(
+    bound: Duration,
+    plan: &Plan,
+    change: &mut dyn FnMut(&mut Sim<'_>),
+    watch: &mut dyn FnMut(&Turn<'_, '_>) -> bool,
+) {
+    let ended = watched_within(bound, plan, change, watch);
     assert_eq!(ended, (Ok(Exit::Stopped), true));
 }
 
 /// The end of a tenure of `plan` that is stopped once `watch` answers true, or else at `bound` behind the first turn, and
-/// whether `watch` answered true within the bound. The bound is read behind each call, and a call that ends past it is the
-/// last one, whatever it answers: a turn holds two calls, and the tenure reads the stop behind both.
+/// whether `watch` answered true and the tenure then returned within the bound. The bound is read behind each call, and a
+/// call that ends past it is the last one, whatever it answers: a turn holds two calls, and the tenure reads the stop behind
+/// both. It is read again behind the tenure's return, with the stop of the driver and the end of the store lane ahead of it.
+/// Nothing interrupts a call or a teardown that runs past the bound.
 pub(super) fn watched_within(
     bound: Duration,
     plan: &Plan,
@@ -123,24 +136,47 @@ pub(super) fn watched_within(
         }
         stop.store(done || late, Ordering::Release);
     });
+    late |= serving.is_some_and(|since| since.elapsed() > bound);
     assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
-    (ended, done)
+    (ended, done && !late)
+}
+
+/// A reading of the boot clock that comes behind 400 ms. The next one on this thread is the boot clock's own again.
+fn slow_ticks() -> Option<u64> {
+    TICKS.set(boot_ticks);
+    std::thread::sleep(Duration::from_millis(400));
+    boot_ticks()
 }
 
 /// A run whose bound has passed is no pass, whatever its watch answers behind it. Under a bound of no time each call ends
 /// past it. A watch that answers true in the second call of the first turn alone, behind a first call that passed the bound,
-/// is not asked there again, and one that answers true in its first call answers too late.
+/// is not asked there again, and one that answers true in its first call answers too late. Under a bound of 300 ms a watch
+/// answers true at once, and the next reading of the tenure's clock takes 400 ms: the answer is in time and the tenure's
+/// return is not.
+///
+/// The runner that every case goes through then fails the case, though the tenure stopped clean: its words hold the clean
+/// stop and the run's late end.
 #[test]
 fn a_run_whose_bound_passed_is_no_pass_whatever_its_watch_answers_then() {
     let plan = planned(&mixed(4));
-    for answers_at in [2, 1] {
-        let mut calls = 0;
-        let ended = watched_within(Duration::ZERO, &plan, &mut |_| {}, &mut |_| {
-            std::thread::sleep(Duration::from_millis(1));
-            calls += 1;
-            calls >= answers_at
-        });
-        assert_eq!((ended, calls), ((Ok(Exit::Stopped), false), 1));
+    let in_time = Duration::from_millis(300);
+    for (bound, answers_at) in [(Duration::ZERO, 2), (Duration::ZERO, 1), (in_time, 1)] {
+        let calls = Cell::new(0);
+        let watch = &mut |_: &Turn<'_, '_>| {
+            match bound == in_time {
+                true => TICKS.set(slow_ticks),
+                false => std::thread::sleep(Duration::from_millis(1)),
+            }
+            calls.set(calls.get() + 1);
+            calls.get() >= answers_at
+        };
+        let ended = watched_within(bound, &plan, &mut |_| {}, watch);
+        assert_eq!((ended, calls.take()), ((Ok(Exit::Stopped), false), 1));
+        let run = || passes_within(bound, &plan, &mut |_| {}, watch);
+        let failed = catch_unwind(AssertUnwindSafe(run)).expect_err("a pass behind the bound");
+        let why = failed.downcast_ref::<String>().expect("the runner's words");
+        assert!(why.contains("(Ok(Stopped), false)"), "{why}");
+        assert_eq!(calls.get(), 1);
     }
 }
 
