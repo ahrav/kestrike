@@ -221,6 +221,51 @@ fn every_reader_of_an_entry_s_tenure_reads_the_held_restart_entry_as_a_diagnosti
     }
 }
 
+/// The owner's tenure ended for the store and its host's reports hold the store alarm that the agent kept of it, while
+/// the shard record still names that tenure. Nobody reports the owner's present state, so the shard reads silent on
+/// each tick and the seventh one's ticket is the one of `shard-silent`, as under reports with no entry of the shard.
+#[test]
+fn a_kept_store_alarm_at_the_record_s_tenure_leaves_its_shard_silent_for_the_silence_s_ticket() {
+    use crate::failover::report::alarm_tests::fired_on_parts;
+    let alarm = crate::host::agent::tests::kept_store_alarm(&record(&fixture()));
+    assert!(alarm.kept_alarm(), "{alarm:?}");
+    for entries in [&[][..], &[alarm]] {
+        let mut fixture = fixture();
+        let parts: Vec<_> = (0..7)
+            .map(|at| {
+                for number in 1..=fixture.hosts {
+                    fixture.publish(number, if number == 2 { entries } else { &[] });
+                }
+                let directory = Ok(fixture.directory());
+                let now_us = START + (200 + 10 * at) * S;
+                let tick = (fixture.zone).tick(directory, &mut fixture.world, now_us);
+                assert_eq!(class(&tick, Class::Silent), 1, "tick {at}: {entries:?}");
+                tick.part
+            })
+            .collect();
+        assert_eq!(
+            fired_on_parts("shard-silent", &parts[..5]),
+            0,
+            "{entries:?}"
+        );
+        assert_eq!(fired_on_parts("shard-silent", &parts), 1, "{entries:?}");
+    }
+}
+
+/// An owner's own entry of the same ending names its role, so it is no kept alarm. It stands at the record's tenure and
+/// its shard reads withdrawn.
+#[test]
+fn an_owner_s_own_entry_of_a_tenure_ended_for_the_store_leaves_its_shard_withdrawn() {
+    let alarm = crate::host::agent::tests::kept_store_alarm(&record(&fixture()));
+    let own = VolumeEntry {
+        role: Some(RecordedRole::Owner),
+        ..alarm
+    };
+    assert!(!own.kept_alarm(), "{own:?}");
+    let reported = run(0, 2, &[own], &[]);
+    assert_eq!(class(&reported.tick, Class::Withdrawn), 1);
+}
+
 /// The control: a match at the record's tenure alone misses the restart whose bump committed.
 #[test]
 fn the_control_that_matches_the_record_s_tenure_alone_misses_the_committed_bump() {

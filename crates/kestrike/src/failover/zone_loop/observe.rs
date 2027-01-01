@@ -213,7 +213,8 @@ pub struct ShardRecords {
     pub replacement: Option<VolumeRecord>,
     pub page_zero: Option<Result<PageZero, StoreError>>,
     /// Zone hosts report entries for this shard. Ordinary entries identify the host's session on the active volume at
-    /// the tenure `(g, 2E)` of the shard record read in the same tick.
+    /// the tenure `(g, 2E)` of the shard record read in the same tick. A store alarm that a host's agent kept of an
+    /// ended tenure ([`VolumeEntry::kept_alarm`]) is none of them, since it says nothing of the owner's present state.
     pub entries: Vec<(Host, VolumeEntry)>,
     /// HELD-RESTART-MATCH: whether the record owner's report holds the diagnostic entry
     /// ([`VolumeEntry::held_restart`]) of a restart held after a bump whose reply is unknown, when that host reads
@@ -1389,6 +1390,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .filter(|(_, entry)| tenure.is_some() && entry.tenure == tenure)
             .filter(|(_, entry)| entry.volume == record.active)
             .filter(|(_, entry)| !entry.held_restart() && !entry.held_unsent())
+            .filter(|(_, entry)| !entry.kept_alarm())
             .filter(|(_, entry)| !entry.waiting_takeover())
             .map(|&(host, entry)| (host, *entry))
             .collect();

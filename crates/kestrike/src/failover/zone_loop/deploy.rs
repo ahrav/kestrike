@@ -312,8 +312,9 @@ fn answered(view: &ZoneView, action: &Action) -> bool {
 /// is true for it on this tick, and the report holds an entry of the shard on `active` at the admitted tenure with
 /// no exit of the action in progress. The final entry of an incarnation that ended held ([`VolumeEntry::held_shape`])
 /// is left out, whichever session its tenure names: its incarnation is held and serves nothing, so it shows
-/// nothing of an exit of the action. A report that holds no other entry of the shard there reads as a report that
-/// holds none.
+/// nothing of an exit of the action. So is the store alarm that the host's agent kept of an ended tenure
+/// ([`VolumeEntry::kept_alarm`]), which names no exit at all. A report that holds no other entry of the shard there
+/// reads as a report that holds none.
 fn idle(view: &ZoneView, action: &Action, active: VolumeId) -> bool {
     let owner = (view.hosts.iter()).find(|host| host.entry.host == action.host);
     let read = owner.filter(|host| host.verdict == HostEvidence::Live && host.read);
@@ -329,7 +330,7 @@ fn idle(view: &ZoneView, action: &Action, active: VolumeId) -> bool {
             .flatten()
             .any(|exit| exit.operation == action.id)
     };
-    let own = |entry: &&VolumeEntry| entry.held_shape().is_none();
+    let own = |entry: &&VolumeEntry| entry.held_shape().is_none() && !entry.kept_alarm();
     let mut entries = transfer_entries(report, action, Some(active))
         .filter(own)
         .peekable();

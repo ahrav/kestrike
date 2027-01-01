@@ -2020,6 +2020,30 @@ impl VolumeEntry {
         self.held_shape() == Some(HeldShape::BumpUnsent)
     }
 
+    /// Whether this is the entry of a store alarm that the host agent kept of an ended tenure (STORE-ALARM-YIELDS of
+    /// `host::agent`): an activated tenure, the serving state and the phase `Withdrawn`, a mark of the store client
+    /// that states an alarm or the withdrawal `Regression`, and every other field absent. An owner's own entry reads
+    /// at least its hold, its readiness and its metadata outcome. The entry says what its tenure did and nothing of
+    /// the owner's present state. Until the next start's bump that tenure is the shard record's, so a reader that
+    /// joins an owner's entry by the record's tenure tells this entry apart by this predicate.
+    pub fn kept_alarm(&self) -> bool {
+        let activated = self.tenure.is_some_and(|(_, epoch)| epoch.is_activated());
+        let marked = !matches!(self.watermark, Watermark::Unavailable | Watermark::Clear);
+        let alarmed = match self.withdrawal {
+            None => marked,
+            cause => cause == Some(Withdrawal::Regression),
+        };
+        let bare = Self {
+            tenure: self.tenure,
+            serving: Some(serving::State::Withdrawn),
+            withdrawal: self.withdrawal,
+            watermark: self.watermark,
+            phase: Some(Phase::Withdrawn),
+            ..Self::unobserved(self.volume, self.shard)
+        };
+        activated && alarmed && *self == bare
+    }
+
     /// An entry reports a cold fallback when `load_refusal` is present, `load_cause` is a cause the fallback drops
     /// behind ([`LoadCause::droppable`]) and `metadata` is `Some(Metadata::Open)`.
     pub fn fell_back(&self) -> Option<FellBack> {

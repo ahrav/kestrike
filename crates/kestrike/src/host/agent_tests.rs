@@ -11635,6 +11635,35 @@ fn a_serving_successor_stands_in_each_report_of_a_long_period_ahead_of_a_kept_st
     assert_reports("a long period", 70, &received, &expected, &fired);
 }
 
+/// The entry in which a report holds the store alarm that an agent kept of the tenure that `read` names, which a
+/// store regression ended. The next start's first status took its row ahead of the seal.
+pub(crate) fn kept_store_alarm(read: &ShardRecord) -> VolumeEntry {
+    let tenure = held_tenure(Target::of(read));
+    let of = |status: Status| Status {
+        shard: read.shard,
+        volume: read.active,
+        tenure: status.tenure.and(tenure),
+        entry: status.entry.map(|entry| VolumeEntry {
+            shard: read.shard,
+            volume: read.active,
+            tenure,
+            ..entry
+        }),
+        ..status
+    };
+    let mut agent = agent();
+    assert_eq!(sealed_entries(&mut agent, 0, &[], None), []);
+    let statuses = [of(regressed(1)), of(starting(2))];
+    let inputs = Inputs {
+        statuses: &statuses,
+        ..Inputs::NONE
+    };
+    assert_eq!(agent.turn(1, inputs).report, None);
+    let sealed = sealed_entries(&mut agent, REPORT_US, &[], None);
+    assert_eq!(sealed, [kept_alarm(&statuses[0])]);
+    sealed[0]
+}
+
 fn declared_owner_s_listing_and_nominations(
     records: &[ShardRecord],
     owned: &[Status],

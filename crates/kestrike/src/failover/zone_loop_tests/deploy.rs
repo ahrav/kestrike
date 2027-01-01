@@ -1381,6 +1381,36 @@ fn the_final_entry_of_a_held_incarnation_at_the_admitted_tenure_keeps_the_transf
     );
 }
 
+/// The owner's tenure ended for the store behind a report that showed the transfer's exit draining, and the next report
+/// holds the store alarm that the agent kept of it, on the active volume at the admitted tenure. That entry names no
+/// exit and shows nothing of one, so the shard stays held for the transfer, as under a report with no entry of the
+/// shard. The serving owner's entry with no exit then ends the hold.
+#[test]
+fn a_kept_store_alarm_at_the_admitted_tenure_keeps_the_transfer_s_shard_held() {
+    use std::collections::BTreeSet;
+    for kept in [false, true] {
+        let (mut zone, shard, id) = transfer_behind_a_renamed_standby();
+        zone.exit = Some(id);
+        zone.exit_status = ExitStatus::Draining;
+        let survey = zone.step();
+        assert_eq!(held_on(&zone, &survey), BTreeSet::from([shard]));
+        let own = zone.owner_entry();
+        let alarm = crate::host::agent::tests::kept_store_alarm(&zone.record());
+        assert!(alarm.kept_alarm() && alarm.exit.is_none(), "{alarm:?}");
+        assert_eq!(
+            (alarm.shard, alarm.volume, alarm.tenure),
+            (shard, own.volume, own.tenure)
+        );
+        let entries: Vec<_> = kept.then_some(alarm).into_iter().collect();
+        let survey = step_reporting(&mut zone, &entries);
+        let held = held_on(&zone, &survey);
+        assert_eq!(held, BTreeSet::from([shard]), "{entries:?}");
+        zone.exit = None;
+        let survey = zone.step();
+        assert_eq!(held_on(&zone, &survey), BTreeSet::new(), "{entries:?}");
+    }
+}
+
 #[test]
 fn a_failed_read_of_the_owner_s_report_keeps_the_shard_held_over_an_earlier_report_that_shows_no_exit()
  {
