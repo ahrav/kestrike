@@ -29,6 +29,7 @@ use std::collections::BTreeSet;
 use std::mem::ManuallyDrop;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use super::boundary_tests::units_of;
 use super::budget::WorkBudget;
 use super::config::StorageConfig;
 use super::owner::Storage;
@@ -155,13 +156,6 @@ fn view(storage: &Storage<TestPlatform>) -> View {
     }
 }
 
-/// The units of `runs`.
-fn units(runs: &[(u64, u64)]) -> BTreeSet<u64> {
-    runs.iter()
-        .flat_map(|&(start, len)| start..start + len)
-        .collect()
-}
-
 /// The maximal runs `(start, len)` of `units`, in address order.
 fn runs(units: &BTreeSet<u64>) -> Vec<(u64, u64)> {
     let mut runs: Vec<(u64, u64)> = Vec::new();
@@ -178,7 +172,7 @@ fn runs(units: &BTreeSet<u64>) -> Vec<(u64, u64)> {
 /// names the units the test recorded for it and none of them is free, and
 /// the index's longest run is the bitmap's.
 fn others_kept(seen: &View, live: &[Owner], event: &str) -> Result<(), String> {
-    let free = units(&seen.free);
+    let free = units_of(&seen.free);
     for owner in live {
         let named = seen.locators[owner.slot];
         if named != (owner.start, owner.end) {
@@ -239,7 +233,7 @@ fn claim<'s>(
             other.slot, other.start, other.end
         ));
     }
-    let mut expected = units(&before.free);
+    let mut expected = units_of(&before.free);
     let taken = (start..end).all(|unit| expected.remove(&unit));
     if !taken || after.free != runs(&expected) {
         return Err(format!(
@@ -291,7 +285,7 @@ fn give_back(
         ));
     }
     let after = view(storage);
-    let mut expected = units(&before.free);
+    let mut expected = units_of(&before.free);
     expected.extend(start..end);
     let expected = runs(&expected);
     if after.free != expected {

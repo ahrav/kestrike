@@ -20,6 +20,7 @@
 
 use std::collections::BTreeSet;
 
+use super::super::boundary_tests::units_of;
 use super::super::budget::WorkBudget;
 use super::super::device::IO_UNIT;
 use super::allocator_tests::{Tables, fragment, snapshot};
@@ -31,13 +32,6 @@ const METADATA_UNITS: u64 = 3;
 /// Payload bytes of each extent the tests ask for: less than its units hold, so a placement moves both
 /// the ledger's reserved term and its waste.
 const PAYLOAD: usize = 100;
-
-/// The free units of `runs`, one entry per unit.
-fn units_of(runs: &[(u64, u64)]) -> BTreeSet<u64> {
-    runs.iter()
-        .flat_map(|&(start, len)| start..start + len)
-        .collect()
-}
 
 #[test]
 fn an_unfunded_reserve_run_changes_nothing() {
