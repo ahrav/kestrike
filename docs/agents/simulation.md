@@ -892,9 +892,11 @@ a line only when it names as many situations as it counts reached and each
 name is one that the row's table names for its scenario, none more often
 than the table names it. Two runs that exchange what they reached at equal
 counts therefore block the row, each by the names its scenario does not
-require. A line that holds its counts and no brackets is outside the form
-the judge reads. A run of the lane that a worker printed before its lines
-named their situations holds such lines alone, and the judge reads that run
+require. The judge holds no order of the names. A line that holds its
+counts and no bracketed field is outside the form
+the judge reads; a line whose brackets hold fewer names than it counts
+reached is in the form and is refused on that count. A run of the lane that a worker printed before its lines
+carried the bracketed field holds lines without it alone, and the judge reads that run
 as not judged: each member line counts as a scenario line outside the form,
 no run line stands behind the count line or the situations line, and the row
 is blocked. A stored output of such a run earns no credit under this judge,
@@ -906,9 +908,10 @@ passing legal run. Each of these two judges credits a closing line only
 when it stands once and its totals agree with the run lines. The situations
 line of the `fleet-scenarios` row is judged name by name from the run lines:
 the line holds each name that a run line names once, with the count of the
-run lines that name it, and no other
+places in which the run lines name it, and no other
 name, so a count moved from one name to another at an unchanged sum blocks
-the row. The inventory's schema rule refuses a row whose table holds a count
+the row; a run line that names one situation twice adds two.
+The inventory's schema rule refuses a row whose table holds a count
 or another value in the place of a scenario's names. The digests line
 credits nothing by itself: where it stands, the judge requires, on the root
 the line names, one digest row for each scenario the row's members name and
@@ -923,8 +926,10 @@ reads each line from the test that printed it. The run lines, the count
 line, the situations line, the rows under a label and the digests line count
 from `fleet::every_scenario_passes_on_roots_1_to_16` alone, and the rows
 with no label from `fleet::every_scenario_reports_its_root_1_digest` alone.
-A line of one of those kinds in another test's output counts for no rule
-and blocks the row by a reason of its own. Both tests may pass in such a
+A line of one of those kinds in the output of another test that the row
+lists counts for no other rule of this judge, and the judge gives one
+reason for each pair of such a test and the test whose lines it printed,
+with their count, which blocks the row. Both tests may pass in such a
 run, and the row's witnesses and member expression, which search the joined
 lines of the row's tests, still hold: a digests line in the digest case's
 output meets its witness, and the judge reads no digests line. A digest row

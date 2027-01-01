@@ -6,14 +6,16 @@
 //! as its group names. A hostile run ends under its entry's profile in its entry's credit, requires as
 //! many situations as its entry names and names its entry's verdicts; under a credit that starts with
 //! `FAIL `, the first `FAIL ` word of its verdicts equals the credit, and under any other credit no
-//! verdict's word starts with `FAIL `. Each run reaches what it requires and names what it reached: as
-//! many names as it counts reached, and, where the judge read the names its scenario requires, each of
-//! them one of those and none more often than the scenario's list holds it. A run line without its
-//! names stands outside the run line's form. Where one count line stands and its totals prefix
+//! verdict's word starts with `FAIL `. Each run reaches what it requires and names what it reached in
+//! a bracketed field behind its two counts: as many names as it counts reached, and, where the judge
+//! read the names its scenario requires, each of them one of those and none more often than the
+//! scenario's list holds it. A run line without the bracketed field stands outside the run line's
+//! form; a line whose field holds other than as many names as the line counts reached is in the form
+//! and fails on that count. Where one count line stands and its totals prefix
 //! reads, it counts the legal and the hostile run lines, and each hostile scenario of the table runs once
 //! on each root number of its range. Where one situations line stands, it names each situation once with
-//! the count of the run lines that name it as reached, and no other; a situation that a run names twice
-//! counts twice for that run, and an item the judge cannot read gives one reason for
+//! the count of the places in which the run lines name it, and no other: a situation that a run line
+//! names twice counts twice, and an item the judge cannot read gives one reason for
 //! the line. Where one digests line stands, the lane's own process and each of the two fresh processes
 //! report one digest row for each scenario the row's members name and one for the drawn cycles, on the
 //! root the line names, and each fresh process's row holds the value of the lane's own, whose credit is
@@ -23,8 +25,10 @@
 //!
 //! The row names two tests, and the judge reads each line from the one that prints it: the digest rows
 //! with no label from the case that reports the digests of the lane's own process ([`DIGEST_CASE`]),
-//! and every other line from the sweep ([`SWEEP`]). A line the judge reads that stands in another
-//! test's output counts for no rule and gives a reason.
+//! and every other line from the sweep ([`SWEEP`]). A line the judge reads that stands in the output
+//! of another test the row lists counts for no other rule of this judge, and the judge gives one
+//! reason for each pair of such a test and the test whose lines it printed, with their count. The
+//! rules every row holds, its witnesses and its member expression, search that line as any other.
 //!
 //! The judge returns [`Error::Fault`] for a line that holds a lone surrogate before it reads the row. It
 //! reads the row's `judged` table before it matches any run line, reads each other member where a line
@@ -178,15 +182,16 @@ pub type Printed<'a> = (&'a Text, &'a [Text]);
 /// scenario lines outside the run line's form, then those of the count line, of the situations line and
 /// of the digest rows ([`digest_reasons`]), then those of the lines a test prints in another's place
 /// ([`misplaced_reasons`]). A run line holds its form to its last code point, so one
-/// that ends in a line feed stands outside the form, and so does one without the names of the situations
-/// it reached. A count line, a situations line or a digests line
+/// that ends in a line feed stands outside the form, and so does one without the bracketed field of
+/// the situations it reached. A count line, a situations line or a digests line
 /// that is absent, and a count line outside its totals form, give no reason, so for a `row` whose
 /// `judged` table the judge reads, tests without a line give an empty list.
 ///
 /// The judge reads each line from the test that prints it. The run lines, the count line, the
 /// situations line, the digest rows under a label and the digests line count from [`SWEEP`] alone, and
-/// the digest rows with no label from [`DIGEST_CASE`] alone. A line of one of those kinds in another
-/// test's output counts nowhere and gives a reason of its own: the row's witnesses and its member
+/// the digest rows with no label from [`DIGEST_CASE`] alone. A line of one of those kinds in the output
+/// of another test of `printed` counts for no other rule of this judge, and the judge gives one reason
+/// for each pair of such a test and the test whose lines it printed: the row's witnesses and its member
 /// expression search the joined lines of the row's tests, so without that reason a digests line in the
 /// digest case's output would meet its witness while the judge read none and held no digest row.
 ///
@@ -605,7 +610,7 @@ fn within(reached: &[&str], declared: &[Value]) -> bool {
 /// `situation_reasons` adds the reasons the situations line disagrees with `reaching`, which holds for
 /// each situation a run line names the count of the places the run lines name it in: one
 /// reason for a line with an item outside its form, and otherwise one for each name, in the names'
-/// order, that the line names more than once, that it counts other than the run lines that name it, or
+/// order, that the line names more than once, that it counts other than those places, or
 /// that it lacks while a run line names it. It copies a name into the reason that names it and nowhere
 /// else, and asks that reason's memory in one piece.
 fn situation_reasons(line: &Text, reaching: &BTreeMap<&str, u64>, reasons: &mut Vec<Text>) {

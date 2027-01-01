@@ -520,10 +520,11 @@ fn owner<'a>(rows: &'a [(Value, Vec<Text>)], line: &Text) -> Option<&'a Value> {
 }
 
 /// `placed` writes the outcome lines of the tests `ran` with `lines`, the sample lines of `rows`, among
-/// them. A line stands in the output of the first test that ran among those that print it: the one test
-/// [`printer`] names for a line of the `fleet-scenarios` row, whose two tests print lines of different
-/// kinds, and the tests of its row for every other line. A line none of whose tests ran stands ahead of
-/// every outcome.
+/// them. The tests that print a line are the one test [`printer`] names for a line of the
+/// `fleet-scenarios` row, whose two tests print lines of different kinds, and the tests of its row for
+/// every other line. A line stands in the output of the first of those tests, in the order its row
+/// lists them, that is among `ran`, whatever the order of `ran`. A line none of whose tests is among
+/// `ran` stands ahead of every outcome.
 fn placed(
     rows: &[(Value, Vec<Text>)],
     ran: &[Text],
