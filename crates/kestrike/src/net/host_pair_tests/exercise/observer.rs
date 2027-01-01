@@ -13,9 +13,10 @@
 //! - ONE-FORM: the observer is the engine's client, the standing key loader (`carried`) and the
 //!   exercise's own parts (`carried_client`, `loaded`, `read`, `accepted`, `checked`, `printed`) over
 //!   another transport. It holds no second form of the session, of the key rules or of a check. The
-//!   reader's GET is the client's own `get` with the standing `fetch`, held to the parent's `key` and
-//!   `object`, since the parent's `read` waits out its patience where a GET is refused; each session
-//!   behind its first is the client's own `session`.
+//!   reader's GET is the client's own `get` under the reader's own loop (`fetched_by`), held to the
+//!   parent's `key` and `object`: the standing `fetch` turns its pump until a GET's retirement
+//!   clears, and the parent's `read` waits out its patience where a GET is refused, where a reader
+//!   closes at its end. Each session behind its first is the client's own `session`.
 //! - OWNER'S-SOURCES: the socket is bound to the observer's own address and base port and is never
 //!   connected. It sends each datagram whole, in one send, to the owner's address at the owner's base
 //!   port. It takes as the owner's answer a datagram from the owner's address whose source port is
@@ -110,30 +111,38 @@
 //! lack of that line. `READER ENDED`, on one line, holds each tenure that answered, in the order of
 //! its first answer, with its first and last answer and the counts of both kinds; the GETs that
 //! ended with no answer, an owner's turn-down among them; the sessions that did not open; `null`,
-//! or the key and the tenure of an
-//! answer of other bytes as `{"key":N,"tenure":"g.a"}`; the longest wait of one GET as its word
-//! gave it; and the end. An answer is `exact` or `miss`. A time is a pair of whole microseconds: the
-//! wall clock since the epoch, read between two readings of the boot clock that lie less than a
-//! millisecond apart, and the first of those. `asked` is read right ahead of the GET's first send and
-//! `answered` right behind its answer, so a step of the wall clock between two answers stands in
-//! their pairs, and the reader judges none. The reader ends by itself, `every-key`, once every key
-//! was answered, exact or as a miss, at one tenure later than the first that answered, and passes
-//! there alone. It ends failed at `other-bytes`, a complete read that is not the key's object; at
-//! `earlier-tenure-again`, an answer of a tenure below the last that answered; and at `time`, once
-//! its longest time has passed or an answer read behind it, exact, a miss or of other bytes. No
-//! signal ends it: it runs under the parent's handler and reads no flag. `every-key` and its
-//! `status=pass` hold no exact read: a miss is an answer at every tenure,
-//! and a run reads `exact` and `missed` of each tenure itself. A GET that ends otherwise than
-//! complete or missing prints `read: key N at G.E: OUTCOME` to standard error in one write, as an
-//! owner's turn-down under pressure does and a GET that its client ended behind its first bytes
-//! (`Incomplete(...)`). A GET that its client ends with nothing taken,
-//! at its wait (`Failed(TimedOut)`) or behind its last resend (`Failed(OwnerUnavailable)`), prints
-//! none, one that drew a PARKED frame alone among them. The reader tells that GET by its client's
-//! count of the GETs it ended so, `outcomes.timed_out` of its fetch report, and not by the status, so
-//! an owner that answers with either status gets its line. Both count under `no_answer`. The end
-//! `earlier-tenure-again` prints `read: key N at G.E: an earlier tenure behind a later one`, and an
-//! answer that reads behind the reader's end prints `read: key N at G.E: its answer came behind the
-//! reader's end: READ`, with `exact`, `other` or `miss` for how it read.
+//! or the key and the tenure of an answer of other bytes as `{"key":N,"tenure":"g.a"}`; the longest
+//! wait of one GET as its word gave it; and the end. An answer is `exact` or `miss`. A time is a
+//! pair of whole microseconds: the wall clock since the epoch, read between two readings of the
+//! boot clock that lie less than a millisecond apart, and the first of those; a reading that finds
+//! no such two ahead of the reader's end is given with its second boot reading, which ends the
+//! reader at its time. `asked` is read right ahead of the GET's first send and `answered` right
+//! behind its answer, so a step of the wall clock between two answers stands in their pairs, and
+//! the reader judges none.
+//!
+//! The reader ends by itself, `every-key`, once every key was answered, exact or as a miss, at one
+//! tenure later than the first that answered, and passes there alone. It ends failed at
+//! `other-bytes`, a complete read that is not the key's object; at `earlier-tenure-again`, an answer
+//! of a tenure below the last that answered; and at `time`, once its longest time has passed, an
+//! answer read behind it, exact, a miss or of other bytes, or a GET is not retired at it. No signal
+//! ends it: it runs under the parent's handler and reads no flag. `every-key` and its `status=pass`
+//! hold no exact read: a miss is an answer at every tenure, and a run reads `exact` and `missed` of
+//! each tenure itself.
+//!
+//! A GET that ends otherwise than complete or missing prints `read: key N at G.E: OUTCOME` to
+//! standard error in one write, as an owner's turn-down under pressure does and a GET that its
+//! client ended behind its first bytes (`Incomplete(...)`). A GET that its client ends with nothing
+//! taken, at its wait (`Failed(TimedOut)`) or behind its last resend (`Failed(OwnerUnavailable)`),
+//! prints none, one that drew a PARKED frame alone among them. The reader tells that GET by its
+//! client's count of the GETs it ended so, `outcomes.timed_out` of its fetch report, and not by the
+//! status, so an owner that answers with either status gets its line. Both count under `no_answer`.
+//! The end `earlier-tenure-again` prints `read: key N at G.E: an earlier tenure behind a later
+//! one`, and an answer that reads behind the reader's end prints `read: key N at G.E: its answer
+//! came behind the reader's end: READ`, with `exact`, `other` or `miss` for how it read. A GET that
+//! has no outcome, or whose CANCEL no send has taken, one turn of the pump behind the reader's end
+//! is waited for no longer: the reader prints `read: key N at G.E: not retired at the reader's
+//! end`, counts the GET under `no_answer`, and closes its session, whose `close` line says whether
+//! the CANCELs went out. Nothing that comes behind that close is read.
 //!
 //! Each entry point's last line says what ended, that the socket is closed, and the socket's counts:
 //! datagrams sent, full datagrams sent whole, answers taken and those by source port, datagrams from
@@ -334,6 +343,11 @@ struct Observer {
     drawn: u64,
     /// The socket's receive room as the kernel reports it, in bytes.
     room: usize,
+    /// Whether a send is turned down ahead of the kernel, as a full send buffer turns one down,
+    /// which no send on the loopback is. The cases alone set it, through their share of it: no
+    /// entry point, argument or variable of the environment reaches it. A send that it turns down
+    /// counts under the send errors as the kernel's would.
+    blocked: Rc<Cell<bool>>,
     counts: Counts,
 }
 
@@ -393,6 +407,7 @@ impl Observer {
             whole: Vec::with_capacity(MAX_DATAGRAM),
             drawn: 0,
             room,
+            blocked: Rc::default(),
             counts: Counts::default(),
         })
     }
@@ -499,7 +514,11 @@ impl<'a> Datagrams<'a> for Observer {
             for piece in &datagram.payload {
                 self.whole.extend_from_slice(piece.bytes());
             }
-            match self.socket.send_to(&self.whole, self.owner.0) {
+            let sent = match self.blocked.get() {
+                true => Err(ErrorKind::WouldBlock.into()),
+                false => self.socket.send_to(&self.whole, self.owner.0),
+            };
+            match sent {
                 Ok(len) => {
                     self.counts.sent += 1;
                     self.counts.full += u64::from(len == MAX_DATAGRAM);
@@ -1011,10 +1030,10 @@ fn bounds(word: &dyn Fn(&str) -> Option<String>) -> Result<(u64, u64), String> {
     ))
 }
 
-/// One reading of this host's clocks: the wall clock, read between two readings of the boot clock
-/// that lie less than a millisecond apart, and the first of those two.
-fn clocks() -> Pair {
-    let micros = |clock| {
+/// One reading of this host's clocks ([`paired`]), for a reader whose end on the boot clock is
+/// `until`.
+fn clocks(until: u64) -> Pair {
+    paired(until, &mut |clock| {
         let mut read = libc::timespec {
             tv_sec: 0,
             tv_nsec: 0,
@@ -1023,39 +1042,78 @@ fn clocks() -> Pair {
         let failed = unsafe { libc::clock_gettime(clock, &raw mut read) };
         assert_eq!(failed, 0, "the host reads its clock");
         read.tv_sec as u64 * 1_000_000 + read.tv_nsec as u64 / 1_000
-    };
+    })
+}
+
+/// One reading of the clocks that `micros` reads, each in microseconds: the wall clock, read between
+/// two readings of the boot clock that lie less than a millisecond apart, and the first of those
+/// two. A reading whose second boot reading stands at `until` or later is given as it is, with that
+/// second one: a reader whose time has passed waits for no pair, and reads that it has passed.
+fn paired(until: u64, micros: &mut dyn FnMut(libc::clockid_t) -> u64) -> Pair {
     loop {
         let (boot, wall) = (micros(libc::CLOCK_BOOTTIME), micros(libc::CLOCK_REALTIME));
-        if micros(libc::CLOCK_BOOTTIME) - boot < 1_000 {
+        let again = micros(libc::CLOCK_BOOTTIME);
+        if again - boot < 1_000 {
             return (wall, boot);
+        }
+        if again >= until {
+            return (wall, again);
+        }
+    }
+}
+
+/// Turns `pump` until GET `id` of `client` has its outcome and is retired, and gives that outcome
+/// with the bytes the GET handed over, in their order; or `None` where either has not come once the
+/// pump's clock reads past `by_us`. It is not the standing `fetch`, which turns its pump until the
+/// retirement clears: a reader closes at an end that its caller gives. It keeps no lease of a
+/// fragment behind the copy of its bytes.
+fn fetched_by<'m>(
+    client: &mut Client<'m, Observer>,
+    id: RequestId,
+    pump: &mut impl Pump<'m, Observer>,
+    by_us: u64,
+) -> Option<(Outcome, Vec<u8>)> {
+    let mut bytes = Vec::new();
+    loop {
+        pump.turn(client);
+        while let Some(fragment) = client.take(id) {
+            assert_eq!(fragment.offset(), bytes.len() as u64, "in order");
+            bytes.extend_from_slice(fragment.bytes());
+        }
+        match client.outcome(id) {
+            Some(outcome) if client.retire(id) => return Some((outcome, bytes)),
+            _ if pump.now_us() > by_us => return None,
+            _ => {}
         }
     }
 }
 
 /// The body of `read` over `transport`, as the process `pid`: one session as the other bodies open
-/// it, then the keys of `load` in turn, one GET at a time with a wait of `wait_us`, each through the
-/// client's own `get` and the standing `fetch`, and no PUT. `now` is read right ahead of each GET's
-/// first send and right behind its answer. Behind a GET that ended with no answer, and where the
-/// client holds no session or routes none, it asks the client for a new session, which counts as not
-/// opened where it is not active inside `wait_us`, and goes on with the next key. The reader's end
-/// is one instant of the boot clock of `now`: its first reading, behind the first session's opening,
-/// and `life_us`. What is left of it is read ahead of each GET and each opening and counts from the
-/// pump's reading there, and neither waits longer. An answer, a miss and a complete read of other
-/// bytes among them, whose reading of `now` stands behind the end is not taken. `say` gets one line
-/// for each GET that took bytes and is not complete or that ended otherwise than complete, missing
-/// or by its client's own wait, one for the answer of an earlier tenure, one for an answer behind
-/// the end, and the `close` line of the session's report. `tell` gets the `READER BEGAN` line at
-/// the first answer and the `READER ENDED` line at the end, which is one of four: `every-key`
-/// ([`Seen::took`]), the one that passes; `other-bytes`, at a complete read inside the end that is
-/// not the key's object; `earlier-tenure-again`; and `time`, once none of `life_us` is left or an
-/// answer came behind the end.
+/// it, then the keys of `load` in turn, one GET at a time with a wait of `wait_us`, each the client's
+/// own `get` under [`fetched_by`], and no PUT. `now` is given the reader's end and is read right
+/// ahead of each GET's first send and right behind its answer. Behind a GET that ended with no
+/// answer, and where the client holds no session or routes none, it asks the client for a new
+/// session, which counts as not opened where it is not active inside `wait_us`, and goes on with
+/// the next key. The reader's end is one instant of the boot clock of `now`: its first reading,
+/// behind the first session's opening, and `life_us`. What is left of it is read ahead of each GET
+/// and each opening and counts from the pump's reading there: neither waits longer, and a GET that
+/// has no outcome or is not retired one turn of the pump behind it counts as one with no answer and
+/// ends the reader. An answer, a miss and a complete read of other bytes among them, whose reading
+/// of `now` stands behind the end is not taken. `say` gets one line for each GET that took bytes
+/// and is not complete or that ended otherwise than complete, missing or by its client's own wait,
+/// one for the answer of an earlier tenure, one for an answer behind the end, one for a GET that is
+/// not retired at the end, and the `close` line of the session's report. `tell` gets the
+/// `READER BEGAN` line at the first answer and the `READER ENDED` line at the end, which is one of
+/// four: `every-key` ([`Seen::took`]), the one that passes; `other-bytes`, at a complete read
+/// inside the end that is not the key's object; `earlier-tenure-again`; and `time`, once none of
+/// `life_us` is left, an answer came behind the end, or a GET is not retired at it.
 fn read_over<'m>(
     (who, pid): (Who, u32),
     (view, releases, _): Memory<'m>,
     transport: Observer,
     pump: &mut impl Pump<'m, Observer>,
     (load, life_us, wait_us): (&Load, u64, u64),
-    now: &dyn Fn() -> Pair,
+    now: &dyn Fn(u64) -> Pair,
     (say, tell): (&mut dyn FnMut(String), &mut dyn FnMut(String)),
 ) -> Run {
     let mut client = match carried_client(who, view, releases, Box::default(), transport, pump) {
@@ -1071,10 +1129,11 @@ fn read_over<'m>(
         }
     };
     let (mut seen, mut serves, mut turn) = (Seen::default(), true, 0);
-    // The reader's one end, on the boot clock of `now`: its start and its life.
-    let until = now().1.saturating_add(life_us);
+    // The reader's one end, on the boot clock of `now`: its start, which waits for no pair of
+    // readings, and its life.
+    let until = now(0).1.saturating_add(life_us);
     let end = loop {
-        let ahead = now();
+        let ahead = now(until);
         let left = until.saturating_sub(ahead.1);
         if left == 0 {
             break "time";
@@ -1107,14 +1166,24 @@ fn read_over<'m>(
             }
         };
         let waited = client.fetch_report().outcomes.timed_out;
-        let fetched = fetch(&mut client, id, pump);
-        let (behind, at) = (now(), format!("{}.{}", tenure.0, tenure.1));
+        let at = format!("{}.{}", tenure.0, tenure.1);
+        let by = from.saturating_add(left);
+        let Some((outcome, bytes)) = fetched_by(&mut client, id, pump, by) else {
+            // The GET has no outcome, or its CANCEL is not sent, at the reader's end: the close
+            // below ends it, and nothing that comes behind the close is read.
+            say(format!(
+                "read: key {n} at {at}: not retired at the reader's end"
+            ));
+            seen.no_answer += 1;
+            break "time";
+        };
+        let behind = now(until);
         turn = (turn + 1) % load.keys;
         // An answer whose reading stands behind the reader's end is taken into no row and decides
         // no end but the reader's time. Its line says how it read.
-        let whole = fetched.outcome == Outcome::Complete;
-        let exact = whole && fetched.bytes == object(n, load.generation, load.bytes);
-        if (whole || fetched.outcome == Outcome::Missing) && behind.1 > until {
+        let whole = outcome == Outcome::Complete;
+        let exact = whole && bytes == object(n, load.generation, load.bytes);
+        if (whole || outcome == Outcome::Missing) && behind.1 > until {
             let read = match (whole, exact) {
                 (_, true) => "exact",
                 (true, false) => "other",
@@ -1125,7 +1194,7 @@ fn read_over<'m>(
             ));
             break "time";
         }
-        let exact = match fetched.outcome {
+        let exact = match outcome {
             Outcome::Complete if exact => true,
             Outcome::Complete => {
                 seen.other = Some((n, tenure));
@@ -1134,7 +1203,7 @@ fn read_over<'m>(
             Outcome::Missing => false,
             outcome => {
                 // A GET that took no bytes and that its client ended itself prints no line.
-                if !fetched.bytes.is_empty() || client.fetch_report().outcomes.timed_out == waited {
+                if !bytes.is_empty() || client.fetch_report().outcomes.timed_out == waited {
                     say(format!("read: key {n} at {at}: {outcome:?}"));
                 }
                 (seen.no_answer, serves) = (seen.no_answer + 1, false);
@@ -1295,6 +1364,8 @@ fn read() {
 
 /// The microseconds one turn of a case's pump moves its clock.
 const STEP_US: u64 = 1_000;
+/// The turns of a case's pump behind which its body is taken as one that does not end.
+const TURNS: u64 = 1 << 22;
 /// The bytes of a datagram that carries a PUT's full payload: a frame header of 192 bytes, a header
 /// tag of 16 and one fragment of 8,192.
 const FULL: usize = 8_400;
@@ -1401,7 +1472,8 @@ impl<'a> Datagrams<'a> for Eight {
 /// finds one on its way is the same instant once more. Under a deaf owner the turn draws the
 /// datagrams of the base port and drops them, so that the port holds none when an owner hears again,
 /// and holds no clock; a datagram that has not come behind `1 << 20` turns fails the case with the
-/// four counts. Each turn's end leaves this host's clock and the pump's own in [`Held`].
+/// four counts. Each turn's end leaves this host's clock and the pump's own in [`Held`]. A body
+/// that turns the pump [`TURNS`] times is taken as one that does not end, and fails its case.
 struct Looped<'o, 's, 'a, 'r> {
     owners: &'o mut [Owner<'s, 'a, 'r, TestPlatform, SimDisk, Eight>],
     controls: &'o [SimControl],
@@ -1437,6 +1509,7 @@ impl<'m> Pump<'m, Observer> for Looped<'_, '_, '_, '_> {
         let lost = "a datagram did not come: sent and drawn, to the owners and back";
         assert!(self.stood < 1 << 20, "{lost}: {there:?} {back:?}");
         self.turn += u64::from(self.stood == 0);
+        assert!(self.turn < TURNS, "the case's body did not end: {now}");
         held.turned.set(Some(SystemTime::now()));
         held.at.set(self.turn * STEP_US);
     }
@@ -1449,8 +1522,9 @@ impl<'m> Pump<'m, Observer> for Looped<'_, '_, '_, '_> {
 /// What a case shares with the made owners' sides and with its pump: the sockets of the owners'
 /// eight ports, whether the second owner serves in the place of the first, this host's clock and the
 /// pump's at the end of the pump's last turn, and the sides' counts of datagrams drawn, of datagrams
-/// sent, and of datagrams drawn at [`FULL`] bytes, each as one datagram; and, where a case sets it,
-/// the count of datagrams sent behind which the owners' side sends none.
+/// sent, and of datagrams drawn at [`FULL`] bytes, each as one datagram; where a case sets it,
+/// the count of datagrams sent behind which the owners' side sends none; and the case's share of
+/// the transport's word under which the socket takes no send.
 #[derive(Default)]
 struct Held {
     ports: Vec<UdpSocket>,
@@ -1461,6 +1535,7 @@ struct Held {
     drawn: Cell<u64>,
     sent: Cell<u64>,
     full: Cell<u64>,
+    blocked: Rc<Cell<bool>>,
 }
 
 /// Runs `body` against two made owners on the loopback, as the client at `peer` of each owner's two
@@ -1531,7 +1606,8 @@ fn made<T>(
         turn: 0,
         stood: 0,
     };
-    let transport = Observer::over(near, owner_at, PEER).unwrap();
+    let mut transport = Observer::over(near, owner_at, PEER).unwrap();
+    transport.blocked = Rc::clone(&held.blocked);
     let entry = entries()[peer];
     let who = (entry.principal, entry.key.try_into().unwrap());
     over_heap(|memory| body(who, memory, transport, &mut pump, &held))
@@ -2026,7 +2102,7 @@ fn reader(((silent, heard), later, read, back): Scene) -> (Vec<String>, String, 
         assert!(fill.passed, "{}", fill.ended);
         let (readings, drawn) = (Cell::new(0), RefCell::new(Vec::new()));
         let told = RefCell::new(Vec::<String>::new());
-        let now = || {
+        let now = |_: u64| {
             let reading = readings.replace(readings.get() + 1);
             deaf.set((silent..heard).contains(&reading));
             held.later.set(later.is_some() && reading >= heard);
@@ -2210,7 +2286,7 @@ fn a_reader_ends_at_its_longest_time_where_the_owner_stays_away() {
         let refused = format!("KESTRIKE_READER_WAIT_US={wait} {range}");
         assert_eq!(words(Some("2"), wait), Err(refused));
     }
-    let (first, next) = (clocks(), clocks());
+    let (first, next) = (clocks(u64::MAX), clocks(u64::MAX));
     let micros = (1 << 50..1 << 52).contains(&first.0);
     assert!(micros && first.1 <= next.1, "{first:?} and {next:?}");
 }
@@ -2272,8 +2348,8 @@ fn a_get_that_the_owner_turns_down_prints_its_line() {
 
 /// Runs the reader's body as process 77 over the filled keys 0 and 1 on the pump's clock, with a
 /// longest time of `life` and a wait of `wait` for one GET. `at` is told each reading's index and
-/// sets what the owners do. Gives each line the body said or told, in their order, and the time
-/// from the reader's first reading to its end.
+/// sets what the owners do. Gives each line the body said or told, in their order, with the run's
+/// last line behind them, and the time from the reader's first reading to its end.
 fn clocked((life, wait): (u64, u64), at: impl Fn(u64, &Cell<bool>, &Held)) -> (Vec<String>, u64) {
     let deaf = Cell::new(false);
     made(1, &deaf, |who, memory, socket, pump, held| {
@@ -2282,7 +2358,7 @@ fn clocked((life, wait): (u64, u64), at: impl Fn(u64, &Cell<bool>, &Held)) -> (V
         let fill = filled(who, memory, socket, pump, waits, never(), &mut |_| ());
         let (readings, began) = (Cell::new(0), Cell::new(None));
         let told = RefCell::new(Vec::<String>::new());
-        let now = || {
+        let now = |_: u64| {
             at(readings.replace(readings.get() + 1), &deaf, held);
             began.set(began.get().or(Some(held.at.get())));
             (0, held.at.get())
@@ -2290,17 +2366,11 @@ fn clocked((life, wait): (u64, u64), at: impl Fn(u64, &Cell<bool>, &Held)) -> (V
         let keep = |line: String| told.borrow_mut().push(line);
         let lines: (&mut dyn FnMut(String), &mut dyn FnMut(String)) = (&mut &keep, &mut &keep);
         let (memory, read) = ((view, releases, Box::default()), (&load, life, wait));
-        drop(read_over(
-            (who, 77),
-            memory,
-            fill.transport,
-            pump,
-            read,
-            &now,
-            lines,
-        ));
+        let run = read_over((who, 77), memory, fill.transport, pump, read, &now, lines);
         let lasted = held.at.get() - began.get().expect("a first reading");
-        (told.into_inner(), lasted)
+        let mut told = told.into_inner();
+        told.push(run.closed().0);
+        (told, lasted)
     })
 }
 
@@ -2390,4 +2460,51 @@ fn a_read_of_other_bytes_behind_the_reader_s_end_decides_no_end_word() {
     let (told, _) = held_to(scene, &[first_two()], (1, 32), ("null", "time"));
     let late = "read: key 1 at 1.4: its answer came behind the reader's end: other";
     assert!(told.iter().any(|line| line == late), "{told:?}");
+}
+
+/// A reader of 30,000 microseconds with a wait of 10,000 whose socket takes no send from the reading
+/// ahead of its third GET on, as a full send buffer takes none. The GET never leaves and ends at its
+/// wait, and its CANCEL stays unsent, so its retirement does not clear. The reader ends all the
+/// same, inside two steps of the pump behind its 30,000: it says that the GET is not retired,
+/// counts it under `no_answer`, writes `READER ENDED` with `time` and fails, and its last line
+/// holds the sends that were turned down. A reader that turned its pump until the retirement
+/// cleared would not end: the pump's bound on its turns fails such a body.
+#[test]
+fn a_get_whose_cancel_stays_unsent_ends_the_reader_at_its_time_with_its_closing_line() {
+    let (told, lasted) = clocked((30_000, 10_000), |reading, _, held| {
+        held.blocked.set(reading >= 5);
+    });
+    assert!((30_000..30_000 + 2 * STEP_US).contains(&lasted), "{lasted}");
+    let unretired = "read: key 0 at 1.2: not retired at the reader's end";
+    assert!(told.iter().any(|line| line == unretired), "{told:?}");
+    let ends = r#""no_answer":1,"no_session":0,"other_bytes":null,"wait_us":10000,"ended":"time"}"#;
+    assert!(told.iter().any(|line| line.ends_with(ends)), "{told:?}");
+    let last = told.last().expect("the run's last line");
+    let opens = "read: ended time; the session is closed; the socket is closed; ";
+    let fails = last.starts_with(opens) && last.ends_with("; status=fail");
+    assert!(fails && last.contains("send errors: WouldBlock="), "{last}");
+}
+
+/// Two boot readings that lie four milliseconds apart, as those of a host that is held between
+/// them, are no pair. A reading waits for a pair while the second of its two boot readings stands
+/// ahead of the reader's end, and is given as it is once that second one stands at the end or
+/// behind it, with that boot reading: here 12,000, behind an end of 9,000, where the try ahead of
+/// it read 6,000 and went on. A reading that waited for a pair with no end would read the clocks
+/// without bound, which the case's count of its readings fails. Two readings a fifth of a
+/// millisecond apart are a pair, and give the first of the two.
+#[test]
+fn a_reading_of_the_clocks_gives_up_at_the_reader_s_end() {
+    let clock = |step: u64| {
+        let mut read = 0;
+        move |clock| {
+            read += step;
+            assert!(read <= 64 * step, "a reading of the clocks with no end");
+            match clock {
+                libc::CLOCK_REALTIME => 7,
+                _ => read,
+            }
+        }
+    };
+    assert_eq!(paired(9_000, &mut clock(2_000)), (7, 12_000));
+    assert_eq!(paired(9_000, &mut clock(100)), (7, 100));
 }
