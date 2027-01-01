@@ -709,8 +709,9 @@ enum Mode {
     PayloadLanding,
     /// A control: the slot's count is set to zero while the held command is outstanding.
     ZeroCount,
-    /// A control: behind the abort the slot is given one right beside the held command's, and the first delivery of
-    /// siblings' terminals takes it away, so the count differs across that delivery and reads one behind it.
+    /// A control: behind the abort the slot is given one right beside the held command's. The scenario takes it away
+    /// behind its reading ahead of the first delivery of siblings' terminals and ahead of that delivery, so the count
+    /// differs across the delivery and reads one behind it.
     ExtraRight,
     /// A control: the failed status is scripted for the payload command whose terminal the scenario expects
     /// written. The scenario expects the two statuses the device then delivers, each under the other command's token.
@@ -2482,8 +2483,9 @@ fn negative_control_a_count_planted_to_zero_before_late_siblings_fails_the_no_ov
     );
 }
 
-/// Runs the case `sibling` names with one right beside the held command's, which the first delivery of siblings'
-/// terminals takes away, and judges the hold, which that delivery broke though the count behind it is a kept hold's.
+/// Runs the case `sibling` names with one right beside the held command's, which the scenario takes away between its
+/// reading ahead of the first delivery of siblings' terminals and that delivery, and judges the hold, which the two
+/// readings around the delivery show broken though the count behind it is a kept hold's.
 /// The run reads that delivery, with the pair ahead of it apart from the pair behind it, and the service pass, and
 /// ends there: a run that delivered another sibling's terminal, or that recorded one pair twice, fails the premise
 /// ahead of the judgment.
