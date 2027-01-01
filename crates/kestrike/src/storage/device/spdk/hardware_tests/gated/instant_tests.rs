@@ -13,7 +13,7 @@ use super::super::cell::exercise::{
     Exercise, blank_book, record_name, start_record, tenure_record,
 };
 use super::super::cell::inputs::{Base, Reader};
-use super::super::cell::ledger::Book;
+use super::super::cell::ledger::{LEDGER, Ledger};
 use super::super::cell::measure::Stopped;
 use super::super::cell::ops::Request;
 use super::super::cell::owner::Opened;
@@ -1900,7 +1900,10 @@ fn filled(
     let out = (&mut Lines(&lines), clock);
     let result = held_fill(&mut call, &mut book, start, &acts, instant, out);
     drop(book);
-    let (rows, _) = Book::open(dir, &ledger).unwrap().expect("the ledger");
+    // The rows are read from the ledger's text, with no lock: a child that another case forked while
+    // the book was open can still hold the book's lock.
+    let text = std::fs::read_to_string(dir.join(LEDGER)).unwrap();
+    let rows = Ledger::parse(&text, Some(&ledger)).unwrap();
     let printed = String::from_utf8(lines.into_inner().unwrap()).unwrap();
     (result, printed, rows.lines.len())
 }
