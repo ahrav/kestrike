@@ -3,7 +3,7 @@
 //! The held-write scenario ([`held_write`]) follows that right from an ended fill to the reuse of its extent. Each run installs one of two fixed pairs of hash keys ([`Layout`]) ahead of its first publication, so the index routes and the slots' placement are the same in every run under a pair; the property tests run under both pairs and each control under the first. Fill A's record is three write commands: one payload command ends in a failed status and the command that carries the header is held at the device. The payload commands reach their terminals before the owner aborts the fill or, held until then, behind that abort, ahead of the first service pass or behind it, where a failed and a written terminal, delivered one at a time with the failed one first or together in one poll of the volume, find the write set of an ended fill. The owner aborts the fill, the held command reaches its late terminal, written or failed, and fill B of A's size takes the freed extent under another key or under A's key again. The two stale-attempt tests and two controls, the one whose read expects the stale identity and the one that withholds the keyed read, run the written arm and ask for the landing: in their runs the attempt the device recorded for the held command is then landed on the media again, a completed write the device applies twice, which is a fault outside the device's contract; no other run lands it. Each failed status is one the test injects on the simulated device, under which the device moves no byte of the command. One control scripts a misdirection for the held command instead, under which the device lands the command's bytes off the range the command submitted and reports the write complete. The scenario asserts its premises, judges in place the fill service's report, fill B's read-back, the bindings and the membership behind the refill and the keyed read of the refill's key, and returns its other readings; each test judges the readings of its property:
 //! - until the held command's terminal the slot counts one right, service holds the slot and no reservation receives a unit of the extent, whether its siblings' terminals precede the fill's end or follow it, and behind each delivery of siblings' terminals that follows it, one terminal or both in one poll, the slot counts that right and the volume keeps the write set; the terminal, of either status, releases the right, and the extent is granted again;
 //! - no delivery behind the fill's end changes what a recovery reads: the metadata region's bytes, the index's sequence word, count of visible keys and bindings, the membership with its entries and the neighbour's bytes are equal across each delivery, one terminal or the siblings' two that one poll applies, from the snapshot ahead of it to the snapshot behind it, which for the late terminal is the one behind the service after it; a written terminal's recorded attempt lies on the range its command submitted and the media differs across its delivery by that attempt alone, and across a delivery of one terminal of the injected failed status no byte differs;
-//! - after the landing one held slot names the extent, fill B's read, through its lease and by its key, ends in the header's identity refusal with no byte delivered, and the neighbour reads its own bytes.
+//! - after the landing one held slot names the extent, fill B's read, through a duplicate of its lease and by its key, ends in the header's identity refusal with no byte delivered, and the neighbour reads its own bytes.
 
 use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering;
 use super::super::allocation::AllocationId;
 use super::super::attempt_tests::{departed, records, service};
 use super::super::budget::WorkBudget;
-use super::super::device::sim::{Attempt, Captured, Fault};
+use super::super::device::sim::{Attempt, Capture, Captured, Fault};
 use super::super::device::{
     CommandToken, DeviceStatus, Disk, IO_UNIT, Operation, PoolKind, Refusal,
 };
@@ -24,6 +24,7 @@ use super::super::ledger::SlotPartition;
 use super::super::lookup_tests::lookup;
 use super::super::owner::{Pool, Storage};
 use super::super::owner_fixture::{captured_writes_from, key_chain, write_holds, write_tokens};
+use super::super::portable::scripted::ScriptedClock;
 use super::super::publish_tests::{RETRIES, TRIES, budget, key};
 use super::super::record::HeaderMismatch;
 use super::super::recovery::CaptureEntry;
@@ -615,6 +616,9 @@ const SERVED: &str = "behind the service";
 /// The phase behind the refill.
 const REFILLED: &str = "behind the refill";
 
+/// The failed status the scenario injects, of a payload command's terminal and of the late terminal's failed arm.
+const EIO: DeviceStatus = DeviceStatus::Kernel(-libc::EIO);
+
 /// The pair of hash keys a run installs, named by the slot layout it gives. The pool's eight slots are two
 /// placement windows of [`WINDOW`] slots, and a keyed reservation takes the lowest free slot of the window its
 /// key's fingerprint names. The keyed hash therefore decides whether fill A's slot is the one behind the
@@ -709,6 +713,16 @@ enum Mode {
     PayloadLanding,
     /// A control: the slot's count is set to zero while the held command is outstanding.
     ZeroCount,
+    /// A control: behind the abort the slot is given one right beside the held command's. The scenario takes it away
+    /// behind its reading ahead of the first delivery of siblings' terminals and ahead of that delivery, so the count
+    /// differs across the delivery and reads one behind it.
+    ExtraRight,
+    /// A control: the failed status is scripted for the payload command whose terminal the scenario expects
+    /// written. The scenario expects the two statuses the device then delivers, each under the other command's token.
+    CrossedStatus,
+    /// A control: the volume reads a clock whose every reading is untrusted, under which a publication binds an
+    /// absent portable expiry pair.
+    UntrustedClock,
     /// A control: steps 1 to 8, where the read after the landing expects the stale image's identity, as an index
     /// entry naming fill A would.
     StaleIdentity,
@@ -724,8 +738,16 @@ enum Mode {
 impl Mode {
     fn sound(self) -> bool {
         match self {
-            Self::Landing | Self::PayloadLanding | Self::ZeroCount | Self::StaleIdentity => true,
-            Self::Kept | Self::TailChanged | Self::StalePair => false,
+            Self::Landing
+            | Self::PayloadLanding
+            | Self::ZeroCount
+            | Self::UntrustedClock
+            | Self::StaleIdentity => true,
+            Self::Kept
+            | Self::ExtraRight
+            | Self::CrossedStatus
+            | Self::TailChanged
+            | Self::StalePair => false,
         }
     }
 }
@@ -743,12 +765,11 @@ enum Reading {
     /// A storage service pass.
     Pass(Pass),
     /// One step of the device behind the fill's end, which delivered one sibling's terminal or, under the one-poll
-    /// cases, both: the slot's count and the volume's write sets as the scenario read them ahead of the step, and
-    /// each of the two behind it.
+    /// cases, both: the slot's count and the volume's write sets as the scenario read them ahead of the step and
+    /// behind it.
     Delivered {
         prior: (usize, u32),
-        count: usize,
-        sets: u32,
+        behind: (usize, u32),
     },
 }
 
@@ -766,8 +787,7 @@ const HELD: Reading = Reading::Pass(Pass {
 /// counts one right and the volume keeps the fill's write set.
 const UNRELEASED: Reading = Reading::Delivered {
     prior: (1, 1),
-    count: 1,
-    sets: 1,
+    behind: (1, 1),
 };
 
 /// The service pass that returns a slot: one obligation returned and no slot held.
@@ -797,8 +817,8 @@ struct Hold {
     /// pass, [`Sibling::AfterEnd`] the two terminals and a pass, and [`Sibling::AfterService`] a pass, the two
     /// terminals and a second pass; the one-poll cases order the two terminals' one delivery where their
     /// counterparts order two. Where that first pass broke the hold it is the one reading, and the siblings stay
-    /// held. A delivery that changed the slot's count or the volume's write sets is the last delivery read: a
-    /// sibling behind it stays held.
+    /// held. A delivery that changed the slot's count or the volume's write sets is the last delivery read: where
+    /// the case orders a sibling behind it, that sibling stays held.
     order: Vec<Reading>,
     /// Reservations the storage granted before it refused one.
     granted: usize,
@@ -998,11 +1018,11 @@ struct Run {
 ///    and [`Sibling::OnePollAfterService`] behind a first service pass and ahead of a second, where that first
 ///    pass returned nothing and held the slot; a first pass that reports anything else leaves the payload
 ///    commands held and is the one pass ahead of the reservations. A delivery behind which the slot's count or
-///    the volume's write sets differ from their reading ahead of it broke the hold: it is the last delivery,
-///    the sibling behind it stays held, and the deliveries' readings end at it, which names it. Service runs,
-///    and reservations are taken until the storage refuses one. Where the readings show the hold kept, the
-///    reservations are then cancelled, which returns their extents; a run whose hold broke returns its readings
-///    here and cancels none.
+///    the volume's write sets differ from their reading ahead of it broke the hold: it is the last delivery, a
+///    sibling the case orders behind it stays held, and the deliveries' readings end at it, which names it.
+///    Service runs, and reservations are taken until the storage refuses one. Where the readings show the hold
+///    kept, the reservations are then cancelled, which returns their extents; a run whose hold broke returns its
+///    readings here and cancels none.
 /// 4. Under [`Sibling::BeforeEnd`], a snapshot of what a recovery reads.
 /// 5. The late terminal: the hold ends and the command executes, or it is first given a failed status and moves no
 ///    byte, or under [`Late::OffRange`] it is first given a misdirection and lands off its range.
@@ -1020,13 +1040,11 @@ struct Run {
 ///    the refill's key then delivers fill B's own bytes. The scenario judges these in place.
 /// 8. In the written arm, under [`Mode::Landing`] and [`Mode::StaleIdentity`], the attempt the device recorded for
 ///    the held command lands on the media again. Under [`Mode::Landing`] fill B's object is then read by its key
-///    and through its lease; under [`Mode::StaleIdentity`] one raw read that expects the stale identity takes the
-///    place of both. The neighbour is read last.
+///    and through a duplicate of its lease; under [`Mode::StaleIdentity`] one raw read that expects the stale
+///    identity takes the place of both. The neighbour is read last.
 fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: Mode) -> Run {
     use super::super::volume_fixture::BUFFER;
-    /// The failed status of the sibling's terminal and of the late terminal's failed arm.
-    const EIO: DeviceStatus = DeviceStatus::Kernel(-libc::EIO);
-    /// The fault that gives a command that status.
+    /// The fault that gives a command the injected failed status.
     const FAILED: Fault = Fault::Status(EIO);
 
     let mut storage = wide_over(4, 8, UNITS);
@@ -1035,7 +1053,10 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     storage.install_hasher(KeyHasher::with_key_pair(k0, k1));
     let storage = storage;
     let buffers = arena_with(4, 5);
-    let mut dev = Device::new(&storage, &buffers);
+    let mut dev = match mode {
+        Mode::UntrustedClock => Device::clocked(&storage, &buffers, ScriptedClock::untrusted()),
+        _ => Device::new(&storage, &buffers),
+    };
     dev.control.record_attempts();
     let pool = storage.live_pool().expect("live");
     // The keys whose bindings a snapshot reads: the neighbour's, fill A's, and the refill's where it is another
@@ -1142,12 +1163,7 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
         Ok(len),
         "premise: fill A takes its whole payload"
     );
-    // Fill A's write commands as the device's capture of the commands it accepted holds them, in submission order:
-    // each write at or past the extent's first byte, as its token with the byte range it submitted.
-    let commands: Vec<(CommandToken, Range<usize>)> =
-        captured_writes_from(&dev.control.capture(), extent.start as u64)
-            .map(|(token, device)| (token, device.start() as usize..device.end() as usize))
-            .collect();
+    let commands = commands_on(&dev.control.capture(), &extent);
     let [
         (faulted, ref faulted_range),
         (plain, ref plain_range),
@@ -1164,7 +1180,12 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     );
     let sound = mode.sound();
     if !sound {
-        dev.control.fault(faulted, FAILED);
+        let failing = if mode == Mode::CrossedStatus {
+            plain
+        } else {
+            faulted
+        };
+        dev.control.fault(failing, FAILED);
     }
     dev.control.hold(header);
     // Where the case puts the payload commands' terminals: behind the fill's end or ahead of it, behind a first
@@ -1188,14 +1209,20 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     let (scripted_at, recorded_at_script) = (dev.volume.report(), dev.control.attempts().len());
     let captured_at_script = dev.control.capture().events.len();
     // The payload commands' two completions as the device delivers them: the injected failed status under the
-    // faulted command's token and the whole write under the unfaulted command's.
+    // faulted command's token and the whole write under the unfaulted command's. The two commands differ in length,
+    // so the crossed control expects the other command's whole write, the one the device delivers in that run: the
+    // expected statuses are then the delivered ones and their tokens alone are crossed.
     let faulted_status = match sound {
         true => DeviceStatus::Kernel(faulted_range.len() as i32),
         false => EIO,
     };
+    let written_len = match mode {
+        Mode::CrossedStatus => faulted_range.len(),
+        _ => plain_range.len(),
+    };
     let sibling_statuses = [
         (faulted, faulted_status),
-        (plain, DeviceStatus::Kernel(plain_range.len() as i32)),
+        (plain, DeviceStatus::Kernel(written_len as i32)),
     ];
     let mut out = Vec::with_capacity(16);
     for _ in 0..64 {
@@ -1250,6 +1277,9 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     // Step 3.
     a.abort();
     let (ended_at, recorded_at_end) = (dev.volume.report(), dev.control.attempts().len());
+    if mode == Mode::ExtraRight {
+        pool.set_refs(slot, held_count + 1);
+    }
     let ahead = behind.then(|| snapshot(&dev, AHEAD));
     // The siblings' terminals behind the fill's end as the case delivers them: one at a time, the faulted one
     // first, or both in one step of the device, in which the device picks the order it posts the two completions
@@ -1271,26 +1301,18 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     };
     // Delivers those terminals and reads the slot's count and the volume's write sets ahead of each delivery and
     // behind it, and behind it what a recovery reads. A delivery that changed the count or the write sets is the
-    // last: it broke the hold, the readings of the deliveries end at it, and the sibling behind it stays held.
+    // last: it broke the hold, the readings of the deliveries end at it, and a sibling the case orders behind it
+    // stays held.
     let deliver_held = |dev: &mut Device<'_, '_>,
                         siblings: &mut Vec<Terminal>,
                         order: &mut Vec<Reading>| {
         for &(completions, range, phase) in &releases {
             let prior = (pool.refs(slot), dev.volume.write_sets());
-            counts_published(&[near_slot], "ahead of a delivery behind the fill's end");
-            let released: Vec<_> = completions.iter().map(|&(token, _)| token).collect();
-            let written = (completions.iter())
-                .filter(|&&(_, status)| status != EIO)
-                .count();
-            let captured = dev.control.capture().events.len();
-            let attempt = deliver(dev, &released, written);
-            assert_eq!(
-                delivered_since(dev, captured, faulted),
-                completions,
-                "premise: in that step the device delivered each released sibling's completion under its own \
-                 token, the failed status for the faulted one and the whole write for the unfaulted one, so a \
-                 recorded attempt is the unfaulted sibling's"
-            );
+            counts_published(&[near_slot], &format!("ahead of the delivery read {phase}"));
+            if mode == Mode::ExtraRight {
+                pool.set_refs(slot, held_count);
+            }
+            let attempt = deliver(dev, completions);
             assert!(
                 attempt.as_ref().is_none_or(|attempt| {
                     let landed = landed_range(attempt);
@@ -1299,15 +1321,15 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
                 "premise: the unfaulted sibling's recorded attempt lies inside fill A's extent past its first \
                  byte"
             );
-            let (count, sets) = (pool.refs(slot), dev.volume.write_sets());
-            order.push(Reading::Delivered { prior, count, sets });
+            let behind = (pool.refs(slot), dev.volume.write_sets());
+            order.push(Reading::Delivered { prior, behind });
             counts_published(&[near_slot], phase);
             siblings.push(Terminal {
                 submitted: range.clone(),
                 attempt,
                 recovery: snapshot(dev, phase),
             });
-            if (count, sets) != prior {
+            if behind != prior {
                 break;
             }
         }
@@ -1390,20 +1412,13 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
             Some(header_range.end)
         }
     };
-    let captured = dev.control.capture().events.len();
-    let attempt = deliver(&mut dev, &[header], usize::from(scripted.is_some()));
     // The held command's one completion as the device delivers it: the whole write where the run scripts a landing,
     // on the command's range or off it, and the injected failed status in the failed arm.
     let late_status = match scripted {
         Some(_) => DeviceStatus::Kernel(header_range.len() as i32),
         None => EIO,
     };
-    assert_eq!(
-        delivered_since(&dev, captured, header),
-        [(header, late_status)],
-        "premise: in that step the device delivered the held command's completion under its own token, the whole \
-         write where the run scripts a landing and the injected failed status in the failed arm"
-    );
+    let attempt = deliver(&mut dev, &[(header, late_status)]);
     assert!(
         attempt.as_ref().is_none_or(|attempt| {
             let landed = landed_range(attempt);
@@ -1575,6 +1590,11 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     };
     let expiry = (published.entry.deadline_ns, published.entry.lifetime_ms);
     assert!(
+        mode != Mode::UntrustedClock || expiry == (0, 0),
+        "premise: under a clock with no trusted reading the neighbour's publication binds the absent pair, zero in \
+         both fields, not {expiry:?}"
+    );
+    assert!(
         expiry.0 != 0 && expiry.1 != 0,
         "premise: ahead of the terminals the neighbour's entry carries a present portable expiry pair, a nonzero \
          deadline with a nonzero lifetime, so an equal pair of fill B's is neither a cleared pair nor a \
@@ -1583,6 +1603,11 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     let [near_member] = &behind_service.entries[..] else {
         panic!("premise: behind the service the neighbour is the one member");
     };
+    assert_eq!(
+        near_member.entry.slot(),
+        near_slot,
+        "behind the service the one member's entry names the slot the neighbour was published in"
+    );
     assert!(
         near_slot < owner.slot_index(),
         "premise: under either layout and either refill key the neighbour's slot lies below fill B's"
@@ -1717,9 +1742,71 @@ fn landed_range(attempt: &Attempt) -> Range<usize> {
     start..start + attempt.bytes.len()
 }
 
-/// The completions the device delivered since its capture held `from` events, each as its token and status, with
-/// the completion of `first` ahead of every other and the others in the order the device delivered them. A list
-/// of `first`'s completion and one other is therefore the same under either order of delivery.
+/// The write commands of `capture` whose range starts inside `extent`, in submission order, each as its token with
+/// the byte range it submitted. A write past the extent's end is another object's, wherever that object lies.
+fn commands_on(capture: &Capture, extent: &Range<usize>) -> Vec<(CommandToken, Range<usize>)> {
+    captured_writes_from(capture, extent.start as u64)
+        .map(|(token, device)| (token, device.start() as usize..device.end() as usize))
+        .filter(|(_, range)| range.start < extent.end)
+        .collect()
+}
+
+/// A fill whose extent lies below a neighbour's has three write commands on its own extent, where a selection with
+/// no upper bound holds the neighbour's write as well. The neighbour's write precedes the fill's three, so a
+/// selection of the first three holds it in the place of the fill's last.
+#[test]
+fn a_fill_s_write_commands_leave_out_a_neighbour_s_above_its_extent() {
+    use super::super::volume_fixture::BUFFER;
+    let storage = wide_over(4, 8, UNITS);
+    let buffers = arena_with(4, 5);
+    let mut dev = Device::new(&storage, &buffers);
+    let len = 2 * BUFFER as usize + 100;
+    let mut a = reserve_at(&storage, &key(A_KEY), FILL_VERSION, 4, len - 4).expect("fill A");
+    let mut near = reserve_at(&storage, &key(9), NEAR_VERSION, 4, 296).expect("the neighbour");
+    dev.fill(&mut near, &bytes(300, 9));
+    let behind_near = dev.control.capture().events.len();
+    let taken = a.receive(&mut dev.volume, &bytes(len, 1), &mut ample_io());
+    assert_eq!(taken, Ok(len), "premise: fill A takes its whole payload");
+    let extent_of = |slot: usize| {
+        let locator = storage.pool().records()[slot].locator();
+        let start = device_byte(&storage, locator);
+        start..start + locator.len_units() as usize * IO_UNIT
+    };
+    let extent = extent_of(a.id().slot_index());
+    assert!(
+        extent_of(near.id().slot_index()).start >= extent.end,
+        "premise: the neighbour's extent lies above fill A's"
+    );
+    let capture = dev.control.capture();
+    assert_eq!(
+        captured_writes_from(&capture, extent.start as u64).count(),
+        4,
+        "premise: the neighbour's one write lies above fill A's three"
+    );
+    let own: Vec<_> = (capture.events[behind_near..].iter())
+        .filter_map(|event| match *event {
+            Captured::Submitted {
+                token,
+                operation: Operation::Write,
+                device,
+                ..
+            } => Some((token, device.start() as usize..device.end() as usize)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        own.len(),
+        3,
+        "premise: the writes behind the neighbour's are fill A's"
+    );
+    assert_eq!(commands_on(&capture, &extent), own);
+    settle(&mut dev.volume, &dev.control);
+}
+
+/// The completions the device produced and delivered since its capture held `from` events, each as its token and
+/// status, with the completion of `first` ahead of every other and the others in the order the device delivered
+/// them. A list of `first`'s completion and one other is therefore the same under either order of delivery. The
+/// capture holds no injected completion, so the list names none.
 fn delivered_since(
     dev: &Device<'_, '_>,
     from: usize,
@@ -1740,22 +1827,32 @@ fn delivered_since(
     delivered
 }
 
-/// Releases `commands` and steps the device once, which delivers their terminals alone: every other command at the
-/// device stays held. One step is one controller round of a disk tick and a volume poll, and the terminals reach
-/// the volume in that step because the round runs the tick ahead of the poll: the fixture lists them in that order
-/// and the thread's default schedule keeps it. Under a schedule that runs the poll first the terminals reach the
-/// volume a step later, and the premise on the step's counts fails. Where two commands are released, the one tick
-/// posts both terminals, in the order the device picks, and the step's one poll of the volume applies both.
-/// `written` is the count of `commands` whose terminal the run scripts as written; the others end in the injected
-/// failed status. Returns the attempt the device recorded for the written command.
-fn deliver(dev: &mut Device<'_, '_>, commands: &[CommandToken], written: usize) -> Option<Attempt> {
+/// Releases the command of each of `completions`, its token with the status the run scripts for it, and steps the
+/// device once, which delivers those terminals alone: every other command at the device stays held. One step is
+/// one controller round of a disk tick and a volume poll, and the terminals reach the volume in that step because
+/// the round runs the tick ahead of the poll: the fixture lists them in that order and the thread's default
+/// schedule keeps it. Under a schedule that runs the poll first the terminals reach the volume a step later, and
+/// the premise on the step's counts fails. Where two commands are released, the one tick posts both terminals, in
+/// the order the device picks, and the step's one poll of the volume applies both.
+/// The volume's counts of that step are equal whichever command failed, so the completions the device delivered are
+/// held to `completions` as well: the statuses first, under any token, and then each status under its token, so a run
+/// that fails the second of the two premises has its tokens crossed. A list of two names the failed one first. Returns
+/// the attempt the device recorded for the command whose status is other than the injected failed one.
+fn deliver(
+    dev: &mut Device<'_, '_>,
+    completions: &[(CommandToken, DeviceStatus)],
+) -> Option<Attempt> {
+    let written = (completions.iter())
+        .filter(|&&(_, status)| status != EIO)
+        .count();
     assert!(
         written <= 1,
         "premise: a delivery holds one written terminal at most"
     );
     let report = dev.volume.report();
     let (recorded, outstanding) = (dev.control.attempts().len(), dev.control.outstanding());
-    for &command in commands {
+    let captured = dev.control.capture().events.len();
+    for &(command, _) in completions {
         dev.control.release(command);
     }
     step(&mut dev.volume, &dev.control, &mut Vec::with_capacity(16));
@@ -1768,8 +1865,8 @@ fn deliver(dev: &mut Device<'_, '_>, commands: &[CommandToken], written: usize) 
         ),
         (
             written as u64,
-            (commands.len() - written) as u64,
-            outstanding - commands.len()
+            (completions.len() - written) as u64,
+            outstanding - completions.len()
         ),
         "premise: one step of the device delivers the released commands' terminals and no other, each with the \
          status the run scripts for it, in one poll of the volume, and keeps every other command at the device"
@@ -1780,6 +1877,16 @@ fn deliver(dev: &mut Device<'_, '_>, commands: &[CommandToken], written: usize) 
         written,
         "premise: the device recorded one write attempt for each released command the run scripts as written and \
          none for a command of the injected failed status"
+    );
+    let delivered = delivered_since(dev, captured, completions[0].0);
+    assert!(
+        (completions.iter()).all(|(_, status)| delivered.iter().any(|(_, read)| read == status)),
+        "premise: in that step the device delivered every status the run scripts, under any token, not {delivered:?}"
+    );
+    assert_eq!(
+        delivered, completions,
+        "premise: in that step the device delivered each released command's completion under its own token with \
+         the status the run scripts for it, so a recorded attempt is the command's that ended written"
     );
     attempts.pop()
 }
@@ -2025,10 +2132,10 @@ fn read_refused_by_identity((status, delivered): (ReadStatus, usize), refusal: H
     );
 }
 
-/// Step 8's judge of the stale-attempt tests: the read through the lease and the keyed read of the refill's key
-/// were each refused by identity. A landing that holds no keyed read fails it. So does a keyed read that the
-/// volume refused ahead of the device read, at its registration, its lookup or the read's admission: no header
-/// was checked, so no identity refused it.
+/// Step 8's judge of the stale-attempt tests: the read through a duplicate of fill B's lease and the keyed read of
+/// the refill's key were each refused by identity. A landing that holds no keyed read fails it. So does a keyed
+/// read that the volume refused ahead of the device read, at its registration, its lookup or the read's admission:
+/// no header was checked, so no identity refused it.
 fn refused_by_identity(landing: &Landing, refusal: HeaderMismatch) {
     let keyed = (landing.keyed).expect(
         "the landing holds no keyed read of the refill's key for the refusal judgment to read",
@@ -2372,12 +2479,94 @@ fn negative_control_a_count_planted_to_zero_before_late_siblings_fails_the_no_ov
     /// write set.
     const PLANTED: Reading = Reading::Delivered {
         prior: (0, 1),
-        count: 0,
-        sets: 1,
+        behind: (0, 1),
     };
     count_planted_to_zero(
         Sibling::AfterEnd,
         &[PLANTED, PLANTED, Reading::Pass(RETURNED)],
+    );
+}
+
+/// Runs the case `sibling` names with one right beside the held command's, which the scenario takes away between its
+/// reading ahead of the first delivery of siblings' terminals and that delivery, and judges the hold, which the two
+/// readings around the delivery show broken though the count behind it is a kept hold's.
+/// The run reads that delivery, with the pair ahead of it apart from the pair behind it, and the service pass, and
+/// ends there: a run that delivered another sibling's terminal, or that recorded one pair twice, fails the premise
+/// ahead of the judgment.
+fn right_lost_across_a_delivery(sibling: Sibling) {
+    const LOST: Reading = Reading::Delivered {
+        prior: (2, 1),
+        behind: (1, 1),
+    };
+    let run = held_write(
+        Layout::Shared,
+        Late::Written,
+        key(2),
+        sibling,
+        Mode::ExtraRight,
+    );
+    assert_eq!(
+        (&run.hold.order[..], run.hold.kept(), run.ended.is_none()),
+        (&[LOST, HELD][..], false, true),
+        "premise: the delivery across which the count fell from two to one is the last one read, the service pass \
+         behind it held the slot, and the run ended at its broken hold"
+    );
+    released_by_its_terminal(&run, sibling);
+}
+
+/// The proof that a delivery behind which the count differs from its reading ahead of it ends the deliveries. The
+/// case orders two and the run reads one.
+#[test]
+#[should_panic(
+    expected = "between the abort and the reservations each service pass returns nothing and holds the slot whose write is at the device"
+)]
+fn negative_control_a_right_lost_across_a_sibling_s_terminal_ends_the_deliveries_and_fails_the_hold_judgment()
+ {
+    right_lost_across_a_delivery(Sibling::AfterEnd);
+}
+
+/// The proof that the hold judgment reads the pair ahead of a delivery. The case orders one delivery, so the run
+/// reads as many as a kept hold's, and that one pair alone tells the two apart.
+#[test]
+#[should_panic(
+    expected = "between the abort and the reservations each service pass returns nothing and holds the slot whose write is at the device"
+)]
+fn negative_control_a_right_lost_across_one_poll_fails_the_hold_judgment_by_its_prior_reading() {
+    right_lost_across_a_delivery(Sibling::OnePollAfterEnd);
+}
+
+/// The proof that a delivery of both siblings in one poll holds each token to its own status. The volume counts one
+/// written and one failed terminal whichever sibling failed, and the two statuses the run expects are the two the
+/// device delivers, so the token each status stands under alone tells a run whose statuses are crossed: a judgment
+/// that compares the statuses without their tokens lets this run go on.
+#[test]
+#[should_panic(
+    expected = "the device delivered each released command's completion under its own token with the status the run scripts for it"
+)]
+fn negative_control_sibling_statuses_crossed_in_one_poll_fail_the_completion_premise() {
+    held_write(
+        Layout::Shared,
+        Late::Failed,
+        key(2),
+        Sibling::OnePollAfterEnd,
+        Mode::CrossedStatus,
+    );
+}
+
+/// The proof that the refill's expected member carries a present expiry pair. Under a clock with no trusted reading
+/// the neighbour's publication binds an absent pair, as fill B's would, so the two would compare equal. The control
+/// plants no pair with one field zero.
+#[test]
+#[should_panic(
+    expected = "ahead of the terminals the neighbour's entry carries a present portable expiry pair"
+)]
+fn negative_control_a_publication_under_an_untrusted_clock_fails_the_expiry_premise() {
+    held_write(
+        Layout::Shared,
+        Late::Written,
+        key(2),
+        Sibling::BeforeEnd,
+        Mode::UntrustedClock,
     );
 }
 

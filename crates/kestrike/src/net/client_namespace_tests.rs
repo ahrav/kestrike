@@ -458,7 +458,7 @@ fn left(peer: u16, wire: u64, operation: Operation) -> Left {
     }
 }
 
-/// Admission takes free slots below `cap` in two groups: slots with pending ACKs in deadline order, then the remaining slots in slot-number order.
+/// Admission takes free slots below `cap` in two groups: slots with pending ACKs in deadline order, then the remaining slots in slot-number order. A request released before `succeed` gives its wire slot back with the slot's receipt still kept, so the requests behind it take the slots in the same order.
 #[test]
 fn the_next_request_takes_the_free_wire_slot_whose_receipt_waits_longest() {
     let peer = PeerId(0);
@@ -494,11 +494,22 @@ fn the_next_request_takes_the_free_wire_slot_whose_receipt_waits_longest() {
             assert!(requests.release(*id));
         }
         requests.ripen(ripe_us);
-        let taken: Vec<u32> =
-            std::iter::from_fn(|| admit(&mut requests, Operation::Get, peer, cap).ok())
-                .map(|(_, wire)| u32::from(RequestId::from_wire(wire).slot()))
+        for round in ["first", "second"] {
+            let successors: Vec<_> =
+                std::iter::from_fn(|| admit(&mut requests, Operation::Get, peer, cap).ok())
+                    .collect();
+            let taken: Vec<u32> = successors
+                .iter()
+                .map(|(_, wire)| u32::from(RequestId::from_wire(*wire).slot()))
                 .collect();
-        assert_eq!(taken, expected, "ACKs due by {ripe_us}, cap {cap}");
+            assert_eq!(
+                taken, expected,
+                "ACKs due by {ripe_us}, cap {cap}, {round} round"
+            );
+            for (id, _) in successors {
+                assert!(requests.release(id));
+            }
+        }
     }
 }
 

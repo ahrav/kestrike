@@ -975,9 +975,12 @@ fn a_poisoned_gate_fails_finalization_explicitly() {
 /// Every shared accessor refuses or returns nothing once finalization has
 /// begun: with one extent released and the rest owned, each report is
 /// `None`, the outstanding sample is empty, each maintenance call refuses,
-/// and no mapping is read.
+/// the fixture's two root readers refuse by their own checks, and no mapping
+/// is read.
 #[test]
 fn every_shared_accessor_refuses_while_finalizing() {
+    use super::attempt_tests::refusal;
+    use super::owner_fixture::{poison_maintenance, registration_records};
     use super::release::ServiceError;
     use super::tables::SlotIndex;
     let slot_count = 8;
@@ -1050,6 +1053,14 @@ fn every_shared_accessor_refuses_while_finalizing() {
     assert_eq!(
         storage.close_service(&mut WorkBudget::new(64)),
         Err(CloseError::NotLive)
+    );
+    assert_eq!(
+        refusal(|| poison_maintenance(&storage)),
+        "a live storage whose root mapping holds the maintenance gate"
+    );
+    assert_eq!(
+        refusal(|| registration_records(&storage)),
+        "a live storage whose root mapping holds the registration records"
     );
     assert_eq!(log.all().len(), calls);
     assert_eq!(finalize(&mut storage), Ok(Finalization::Drained));

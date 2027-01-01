@@ -6,10 +6,11 @@ fn kind(text: &str) -> Result<Kind, String> {
 }
 
 #[test]
-fn a_workload_states_ebs_or_nvme_as_its_kind() {
+fn a_workload_states_ebs_nvme_or_hdd_as_its_kind() {
     assert_eq!(kind(r#"{"kind":"ebs"}"#), Ok(Kind::Ebs));
     assert_eq!(kind(r#"{"kind":"nvme","seeds":[1]}"#), Ok(Kind::Nvme));
-    for other in ["hdd", "NVMe", "nvme ", "", "io2"] {
+    assert_eq!(kind(r#"{"kind":"hdd"}"#), Ok(Kind::Hdd));
+    for other in ["HDD", "st1", "NVMe", "nvme ", "", "io2"] {
         let refusal = kind(&format!(r#"{{"kind":"{other}"}}"#)).expect_err("refused");
         assert!(refusal.contains(&format!("{other:?}")), "{refusal}");
     }
