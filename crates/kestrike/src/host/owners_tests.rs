@@ -39,7 +39,9 @@ type Left = (Instant, Receiver<DeviceStopped>);
 /// reads the clock again. An owner that left through `leave_to_join` is behind from that call until the loop has
 /// joined its thread, whatever it read before it left: the clock is the loop's time, and the loop reads a thread
 /// that has yet to return as an owner that runs. `leave_to_join` stores the owner's end ahead of `runs` and `park`
-/// loads `runs` ahead of that end, so `park` reads no such owner as stopped with its end absent.
+/// loads `runs` ahead of that end, so `park` reads no such owner as stopped with its end absent. An owner that was
+/// lent and whose thread never reads the clock holds it for good, so `park` fails where an owner that runs has not
+/// read the clock for 120 s of the wall clock, as `until` fails a body that stands still.
 #[derive(Default)]
 pub(crate) struct Stage {
     clock: AtomicU64,
@@ -56,6 +58,8 @@ pub(crate) struct Stage {
     word: Mutex<Option<Ended>>,
     bare: AtomicBool,
     ends: [Mutex<Option<Left>>; OWNERS],
+    /// When `park` first found the owner running with no read of the clock since its last read.
+    unread: [Mutex<Option<Instant>>; OWNERS],
 }
 
 impl Stage {
@@ -67,7 +71,7 @@ impl Stage {
         self.lines.lock().unwrap().push((self.now(), line));
     }
 
-    fn at(&self, line: Line) -> Option<u64> {
+    pub(crate) fn at(&self, line: Line) -> Option<u64> {
         let lines = self.lines.lock().unwrap();
         let found = lines.iter().find(|(_, logged)| *logged == line);
         found.map(|(at, _)| *at)
@@ -97,18 +101,20 @@ impl Stage {
 
     /// Leaves as `leave` does, with the `Start::proof` of the owner's incarnation. The loop drops that channel's
     /// sender where it joins the incarnation's thread, so `park` counts the owner as behind until `proof` reads
-    /// disconnected, and fails where that takes more than 60 s. `park` takes a proof that the loop sends behind
+    /// disconnected, and fails where that takes more than 60 s. `park` takes each proof that the loop sends behind
     /// this call and drops it.
     pub(crate) fn leave_to_join(&self, owner: usize, proof: Receiver<DeviceStopped>) {
         *self.ends[owner].lock().unwrap() = Some((Instant::now(), proof));
         self.leave(owner);
     }
 
-    /// How long ago `owner` left through `leave_to_join`, while the loop has yet to join its thread.
+    /// How long ago `owner` left through `leave_to_join`, while the loop has yet to join its thread. It takes every
+    /// proof that stands queued before it reads the channel's end, so a queued proof hides no drop of the sender.
     fn unjoined(&self, owner: usize) -> Option<Duration> {
         let end = self.ends[owner].lock().unwrap();
         let (left, proof) = end.as_ref()?;
-        let joined = matches!(proof.try_recv(), Err(TryRecvError::Disconnected));
+        let emptied = std::iter::repeat_with(|| proof.try_recv()).find_map(Result::err);
+        let joined = emptied == Some(TryRecvError::Disconnected);
         (!joined).then(|| left.elapsed())
     }
 
@@ -121,6 +127,11 @@ impl Stage {
     }
 
     fn park(&self) {
+        self.park_within(Duration::from_secs(120));
+    }
+
+    /// `park`, which fails where an owner that runs has not read the clock for `still` of the wall clock.
+    fn park_within(&self, still: Duration) {
         let behind = |owner: &usize| {
             let runs = self.runs[*owner].load(Ordering::Acquire);
             let left = self.unjoined(*owner);
@@ -129,7 +140,15 @@ impl Stage {
                 !stands,
                 "owner {owner} left 60 s ago and the loop has not joined its thread"
             );
-            left.is_some() || runs && !self.read[*owner].swap(false, Ordering::AcqRel)
+            let unread = left.is_none() && runs && !self.read[*owner].swap(false, Ordering::AcqRel);
+            let mut since = self.unread[*owner].lock().unwrap();
+            *since = unread.then(|| since.unwrap_or_else(Instant::now));
+            let stands = since.is_some_and(|since| since.elapsed() > still);
+            assert!(
+                !stands,
+                "owner {owner} runs and has not read the clock for {still:?}"
+            );
+            left.is_some() || unread
         };
         if (0..OWNERS).filter(behind).count() == 0 {
             self.clock.fetch_add(STEP_US, Ordering::AcqRel);
@@ -304,9 +323,12 @@ fn frame(stage: &Stage, start: Start<'_, Seat<'_>, u64>, part: Part) -> Ending<u
     stage.log(Line::Served(owner));
     if part.beside {
         stage.until(owner, |_| stage.at(Line::Served(1)).is_some());
+        // The loop starts the sibling behind its sample of this owner's count of statuses, so this status stands
+        // behind that sample, and the loop's join reads an incarnation that published.
+        pulse.status(&served);
     }
     if part.way == Way::Left {
-        stage.leave(owner);
+        stage.leave_to_join(owner, proof);
         resume_unwind(Box::new("an owner"));
     }
     let closes = || stage.closing.load(Ordering::Acquire) || stage.stop.load(Ordering::Acquire);
@@ -1029,7 +1051,7 @@ fn the_loop_returns_once_its_last_owner_ended_for_good_with_no_stop_asked() {
             "the loop turns on with no owner left to run"
         );
     };
-    let (_, held) = ran_held(&stage, 2, &mut script, &|start| {
+    let (over, held) = ran_held(&stage, 2, &mut script, &|start| {
         let first = start.owner == 0;
         let part = Part {
             way: Way::Lost,
@@ -1042,7 +1064,17 @@ fn the_loop_returns_once_its_last_owner_ended_for_good_with_no_stop_asked() {
             ..frame(&stage, start, part)
         }
     });
-    assert_eq!(held, [0]);
+    let lines = stage.lines.lock().unwrap().clone();
+    assert_eq!((over, held), (Over::Done, vec![0]), "{lines:?}");
+    assert_eq!(
+        (stage.count(began(0)), stage.count(began(1))),
+        (1, 1),
+        "{lines:?}"
+    );
+    assert!(
+        stage.now() < 200 * S,
+        "the loop returns inside its bound: {lines:?}"
+    );
     assert_eq!(gone(&stage), [Some(Some(Ended::Fault)); 2]);
 }
 
@@ -1206,20 +1238,81 @@ fn an_owner_that_waits_for_the_drive_s_format_is_told_as_a_fault_once_the_first_
 }
 
 /// A body's last `until` leaves `read[owner]` set. Once the owner has left, no step answers that read: `park`
-/// holds the clock until the loop drops the sender of the owner's proof, which it does where it joins the thread.
+/// holds the clock at every turn until the loop drops the sender of the owner's proof, which it does where it
+/// joins the thread. Behind that drop the owner is behind no more, and `park` steps with no read of it.
 #[test]
 fn park_holds_the_clock_behind_an_owner_that_read_and_left_until_the_loop_joins_its_thread() {
     let stage = Stage::default();
     let (running, proof) = mpsc::channel();
+    let mut holder = Held {
+        stage: &stage,
+        owners: 1,
+        dies: false,
+    };
+    let seat = holder.lend(0);
     stage.until(0, |_| true);
+    drop(seat);
     stage.leave_to_join(0, proof);
+    for _ in 0..2 {
+        stage.park();
+        assert_eq!(
+            stage.now(),
+            0,
+            "the clock stands while the loop has yet to join the owner that read and left"
+        );
+    }
+    drop(running);
+    for steps in 1..=2 {
+        stage.park();
+        let stepped = steps * STEP_US;
+        assert_eq!(stage.now(), stepped, "the clock steps behind the join");
+    }
+}
+
+/// The loop can send an owner's proof behind the owner's leave and join its thread behind that. `park` takes the
+/// queued proof and reads the drop of its sender in the same call.
+#[test]
+fn park_reads_the_loop_s_join_behind_a_proof_that_the_loop_sent_behind_the_owner_s_leave() {
+    let stage = Stage::default();
+    let (running, proof) = mpsc::channel();
+    let (env, arena) = (Environment::detached(), registration_tests::new_arena());
+    let own = RangeTenure {
+        range: 0,
+        tenure: 1,
+    };
+    let lease = registration_tests::ready(&env, &arena).range_attached(own);
+    stage.leave_to_join(0, proof);
+    running.send(lease.drained(own)).unwrap();
+    drop(running);
     stage.park();
     assert_eq!(
         stage.now(),
-        0,
-        "the clock stands while the loop has yet to join the owner that read and left"
+        STEP_US,
+        "a queued proof hides no drop of its sender"
     );
-    drop(running);
+}
+
+/// An owner that was lent and whose thread never reads the clock holds it for good, so `park` fails by the wall
+/// clock. The wait it measures ends at the owner's read and begins again at the next `park` that finds none.
+#[test]
+#[should_panic(expected = "owner 1 runs and has not read the clock for 1ms")]
+fn park_fails_behind_an_owner_that_runs_and_reads_the_clock_no_more() {
+    let stage = Stage::default();
+    let mut holder = Held {
+        stage: &stage,
+        owners: 2,
+        dies: false,
+    };
+    let _seat = holder.lend(1);
     stage.park();
-    assert_eq!(stage.now(), STEP_US, "the clock steps behind the join");
+    stage.until(1, |_| true);
+    stage.park();
+    let waits = stage.unread[1].lock().unwrap().is_some();
+    assert!(
+        !waits && stage.now() == STEP_US,
+        "premise: a read ends the wait, and the clock steps"
+    );
+    stage.park();
+    std::thread::sleep(Duration::from_millis(2));
+    stage.park_within(Duration::from_millis(1));
 }
