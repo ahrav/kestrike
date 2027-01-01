@@ -1,8 +1,8 @@
 diff --git a/crates/kestrike/src/net/serve.rs b/crates/kestrike/src/net/serve.rs
-index 7793cb8d5..d294b3dc3 100644
+index e2a604a2b6..44c8a19ec1 100644
 --- a/crates/kestrike/src/net/serve.rs
 +++ b/crates/kestrike/src/net/serve.rs
-@@ -864,23 +864,7 @@ impl ServeCore {
+@@ -1403,23 +1403,7 @@ impl ServeCore {
              fingerprint,
              deadline_us,
          };
@@ -19,7 +19,7 @@ index 7793cb8d5..d294b3dc3 100644
 -                    expires_us: deadline_us.saturating_add(self.config.linger_us),
 -                    outcome: Outcome::Get(GetRow {
 -                        fingerprint,
--                        terminal: Terminal::Error(Status::InvalidRequest),
+-                        terminal: Terminal::Error(Status::InvalidRequest.into()),
 -                    }),
 -                }),
 -            );
