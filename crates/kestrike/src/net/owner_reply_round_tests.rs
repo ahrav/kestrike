@@ -10,9 +10,14 @@ use std::rc::Rc;
 use super::loss_grant_tests::Expiring;
 use super::tests::{install_view, query_body, session_header, token};
 use super::*;
-use crate::net::link::Faults;
-use crate::net::owner_tests::{Answered, Call, ONE_REPLY_RING, OWNER, PRINCIPALS, payload};
-use crate::net::put_tests::{Scene, acknowledged_answers, keep_answers, request, scene_with};
+use crate::net::link::{Faults, network};
+use crate::net::owner_tests::{
+    Answered, CROWD, Call, ONE_REPLY_RING, OWNER, PRINCIPALS, crowd_entries, payload,
+};
+use crate::net::put_tests::{
+    Scene, acknowledged_answers, keep_answers, request, scene_with, start_keyed,
+};
+use crate::storage::owner_fixture::Device;
 
 /// The control replies the owner holds for its two peers: each peer's bootstrap reply slot with the count of waiting slots, and each peer's ownership reply with the count of queued ones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -828,30 +833,86 @@ fn a_refused_reply_at_the_round_s_start_yields_the_next_turn_to_the_next_peer() 
     });
 }
 
-/// As above with two empty places between the round's start and the first reply: a table of four peers' places holds the scene's two replies in the first two, each at its own peer's, and the round starts at the third. The next round starts behind the first reply that a round visited, so the refused one costs the other one turn however many empty places lead to it.
+/// As above with two empty places between the round's start and the first reply. An owner of four peers holds a CHALLENGE for each of the first two, the others are silent, and the round starts at the third. The next round starts behind the first reply that a round visited, so the refused one costs the other one turn however many empty places lead to it. A walk over two places alone makes the same two sends and ends at another start.
 #[test]
 fn a_refused_reply_behind_two_empty_places_yields_the_next_turn_to_the_next_peer() {
-    let config = OwnerConfig { batch: 2, ..OWNER };
-    scene_with(config, &PRINCIPALS, |mut scene| {
-        let (challenges, waited) = two_challenges_behind_a_refusing_link(&mut scene);
-        let [first, second] = waited.replies;
-        scene.owner.replies = Box::new([first, second, None, None]);
-        scene.owner.reply_cursor = 2;
-        let mut left = Vec::new();
-        for turn in 1..=2 {
-            let offered = refused(&scene, 0);
-            let now = scene.turn * 100;
-            scene.owner.send_batch(now);
-            let toward = left_toward(&mut scene, 1);
-            left.push((
-                refused(&scene, 0) - offered,
-                of_kind(&toward, Kind::Challenge),
-            ));
-            assert_eq!(scene.owner.replies[0], first, "turn {turn}: it waits whole");
-        }
-        assert_eq!(left, [(1, vec![]), (0, vec![challenges[1]])]);
-        assert_eq!((scene.owner.replies[1], scene.owner.waiting), (None, 1));
+    let storage = crate::storage::owner_fixture::storage(8);
+    let buffers = crate::storage::owner_fixture::arena(8);
+    let receive = crate::net::owner_tests::pool();
+    let links = [0, 1, 2, 3].map(|peer| network(64, 8400, 102 + peer, [Faults::default(); 2]));
+    let (ends, nets): (Vec<_>, Vec<_>) =
+        (links.into_iter()).map(|(_, end, net)| (end, net)).unzip();
+    let config = OwnerConfig {
+        batch: 2,
+        caps: Caps {
+            slots: 1,
+            ..OWNER.caps
+        },
+        peer_requests: 1,
+        put: PutConfig {
+            puts: 0,
+            peer_puts: 0,
+            ..OWNER.put
+        },
+        ..OWNER
+    };
+    let keys = Keys {
+        principals: &CROWD[..4],
+        entries: &crowd_entries()[..4],
+        epoch: 1,
+        put: &[],
+    };
+    let started = start_keyed(
+        Device::new(&storage, &buffers),
+        &storage,
+        &receive,
+        ends,
+        (config, keys),
+        crate::entropy::fixed_draws([0xA0; 16]),
+    );
+    let (mut owner, _control) = started.map_err(|(refused, _)| refused).unwrap();
+    let waits = [0, 1].map(|peer| Bootstrap {
+        tenure: None,
+        peer: PeerId(peer),
+        kind: Kind::Challenge,
+        owner_nonce: [1; 16],
+        client_nonce: [2; 16],
+        epoch: 1,
+        caps: config.caps,
+        sequence: 1,
     });
+    assert!(waits.into_iter().all(|reply| owner.reply(reply)));
+    owner.reply_cursor = 2;
+    nets[0].borrow_mut().set_faults(
+        0,
+        Faults {
+            would_block: 100,
+            ..Faults::default()
+        },
+    );
+    let turns = [1, 2].map(|turn| {
+        owner.transport.calls = Some(Vec::new());
+        owner.send_batch(turn * 100);
+        (owner.transport.calls.take(), owner.reply_cursor)
+    });
+    let offered = |peer, taken| {
+        Some(vec![(
+            peer,
+            Some(Kind::Challenge),
+            1,
+            Answered::Took(taken),
+        )])
+    };
+    assert_eq!(
+        turns,
+        [(offered(0, 0), 1), (offered(1, 1), 2)],
+        "the sends of each turn and the peer at which the next round starts"
+    );
+    assert_eq!(
+        (&owner.replies[..], owner.waiting),
+        (&[Some(waits[0]), None, None, None][..], 1),
+        "the refused one waits whole"
+    );
 }
 
 /// What a batch left whose ownership reply met a failed clock: the clock's readings inside the batch, the sends peer 0's link refused, the kinds of the frames sent toward peer 1, the answers the owner keeps, whether peer 0's CHALLENGE waits whole, whether peer 1's ownership reply waits whole, and the peer at which the next bootstrap round starts.
