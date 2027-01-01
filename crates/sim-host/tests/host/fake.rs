@@ -483,6 +483,8 @@ fn confirm(case: &Path, root: &Path, index: usize, code: u64) -> u64 {
         || !hold.exists(),
     );
     let backlog = code == 4 && scripted(case, "confirm.backlog", index, 0) == 1;
+    let refused = scripted(case, "confirm.refused", index, 0);
+    let reasons = vec!["run 0 of planted: campaign profile must expect a pass"; refused as usize];
     if code == 0 || backlog {
         let dir = root.join("confirm");
         sim_host::file::private_dir(&dir.join("state")).expect("the confirm directory is created");
@@ -500,6 +502,7 @@ fn confirm(case: &Path, root: &Path, index: usize, code: u64) -> u64 {
         println!(
             "{}",
             json!({"dispatch": dispatch, "refusals": [], "rejections": [],
+                   "refused": refused, "refused_reasons": reasons,
                    "findings": {"filler": filler, "listing": findings(case)}})
         );
         if scripted(case, "confirm.block_state", index, 0) == 1 {
@@ -514,6 +517,7 @@ fn confirm(case: &Path, root: &Path, index: usize, code: u64) -> u64 {
         println!(
             "{}",
             json!({"dispatch": "held", "refusals": [BACKLOG], "rejections": [],
+                   "refused": refused, "refused_reasons": reasons,
                    "findings": findings(case)})
         );
         eprintln!("campaign confirm: {BACKLOG}");

@@ -43,6 +43,33 @@ fn receipt_path(state: &Path, campaign: &str) -> PathBuf {
     uploads(state).join(campaign).join("receipt")
 }
 
+/// The count of the root's suspects that its confirms refused. It has a file of its own beside the
+/// upload copies, since `state.json` is refused by an earlier binary where it holds a member that
+/// binary does not know.
+fn refused_path(state: &Path, campaign: &str) -> PathBuf {
+    uploads(state).join(campaign).join("refused")
+}
+
+/// The suspects of the root `campaign` that its confirms refused to run, 0 where none is recorded.
+pub fn refused(state: &Path, campaign: &str) -> Result<u64, String> {
+    let path = refused_path(state, campaign);
+    let Some(bytes) = file::read(&path, COUNT_BOUND).map_err(|error| error.to_string())? else {
+        return Ok(0);
+    };
+    String::from_utf8_lossy(&bytes)
+        .parse()
+        .map_err(|_| format!("{} holds no count", path.display()))
+}
+
+/// Adds `more` to the count that [`refused`] reads.
+pub fn add_refused(state: &Path, campaign: &str, more: u64) -> Result<(), String> {
+    let count = refused(state, campaign)?.saturating_add(more);
+    let path = refused_path(state, campaign);
+    file::private_dir(&uploads(state).join(campaign))
+        .and_then(|()| file::replace(&path, count.to_string().as_bytes()))
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
 fn list_path(state: &Path, campaign: &str) -> PathBuf {
     state::roots(state).join(campaign).join(SUSPECTS)
 }
@@ -437,9 +464,10 @@ pub fn take(
         ));
     }
     let (findings, listing) = listing(&program, &dir, confirmed, halt)?;
+    let refused = refused(state, &campaign)?;
     let sweep_status = &observed.sweep_status;
     let measured = format!(
-        "{} {} {} {stint_seconds:?} {confirmed} {commit}",
+        "{} {} {} {stint_seconds:?} {confirmed} {refused} {commit}",
         root.stints, root.cpu_usec, root.capacity_usec
     );
     let inner = file::sha256(
@@ -463,6 +491,7 @@ pub fn take(
         "cpu_usec": root.cpu_usec,
         "capacity_usec": root.capacity_usec,
         "confirmed": confirmed,
+        "refused": refused,
         "commit": commit,
         "sweep_status": sweep_status,
     });

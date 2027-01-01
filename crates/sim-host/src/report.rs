@@ -76,6 +76,7 @@ struct Envelope {
     cpu_usec: Lenient<u64>,
     capacity_usec: Lenient<u64>,
     confirmed: Lenient<u64>,
+    refused: Lenient<u64>,
     commit: Lenient<String>,
     sweep_status: Lenient<Swept>,
 }
@@ -1259,20 +1260,26 @@ fn confirmation(
     envelope: &Envelope,
     list: &Object<Vec<u8>>,
 ) {
-    let confirmed = match &envelope.confirmed {
+    let mut count = |name: &str, held: &Lenient<u64>| match held {
         Lenient::Typed(count) => Some(*count),
         Lenient::Null | Lenient::Other => {
-            seen.flag(Flag::Missing, json!("confirmed"));
+            seen.flag(Flag::Missing, json!(name));
             None
         }
         Lenient::Absent => None,
     };
+    let confirmed = count("confirmed", &envelope.confirmed);
+    let refused = count("refused", &envelope.refused);
     let unconfirmed = confirmed.and_then(|confirmed| {
         let lines = list.read().ok()?.iter().filter(|byte| **byte == b'\n');
         (lines.count() as u64).checked_sub(confirmed)
     });
     entry.unconfirmed.add(unconfirmed);
-    for (name, value) in [("confirmed", confirmed), ("unconfirmed", unconfirmed)] {
+    for (name, value) in [
+        ("confirmed", confirmed),
+        ("unconfirmed", unconfirmed),
+        ("refused", refused),
+    ] {
         seen.row
             .insert(name.into(), value.map_or_else(unknown, Value::from));
     }

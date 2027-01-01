@@ -71,12 +71,15 @@ id), `campaign`, `stint`, `stint_seconds` (the assigned stint length,
 `null` when the runner holds no assignment), `written` (Unix seconds),
 `cpu_usec` and `capacity_usec` (the root's summed sweep CPU and CPU
 capacity), `confirmed` (the count in the root's `confirm/confirmed` as
-the snapshot read it, 0 for a root no `confirm` has counted), `commit`
+the snapshot read it, 0 for a root no `confirm` has counted), `refused`
+(how many of those lines a `confirm` refused to run, by its own report,
+0 for a root with none), `commit`
 (the commit id of the build's commit record), and `sweep_status`, the
 output of `campaign sweep-status`. A runner of an earlier binary stored
-an envelope without `confirmed` and `commit`; `report` prints `unknown`
-for both and raises no flag for it. The snapshot's digest covers
-`confirmed` and `commit`, so a runner that stores them uploads each of
+an envelope without `refused`, or without `confirmed` and `commit` as
+well; `report` prints `unknown`
+for each and raises no flag for it. The snapshot's digest covers
+`confirmed`, `refused` and `commit`, so a runner that stores one of them for the first time uploads each of
 its roots' three objects once more at its first pass. A
 root that no `confirm` has read stores
 `{"findings":[],"release_blockers":[]}` as its findings. When
@@ -1178,7 +1181,7 @@ report has passed each of them: the root is then `backlog`, and the sweep
 continues as for any full backlog. A hold at the start of an attempt comes
 behind that question, so a full backlog hides one that still stands until
 the first `confirm` with room records it again. A `confirm` the runner signalled
-to stop changes nothing; one that exited before the signal keeps its
+to stop changes no confirmation; one that exited before the signal keeps its
 outcome. A root with a non-`idle` outcome or queued jobs also waits one
 stint length after the runner restarts before its next `confirm`. The
 current root held on `backlog` keeps its queued jobs until a new suspect
@@ -1788,7 +1791,14 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
   stopped watch does, although the watch is retired.
 - `roots` holds a row per root of a listed build: `build`, `host`, `stint`,
   `written`, `stint_seconds`, each summed value, `pass`, `alarmed`,
-  `confirmed` and `unconfirmed`. `confirmed` is the envelope's count, and
+  `confirmed`, `unconfirmed` and `refused`. `confirmed` is the envelope's count, and
+  `refused` is how many of those lines no job ever ran: `campaign confirm`
+  refuses the run of a control profile and of a history that expects no
+  pass, and passes its line all the same. So a failure group with no
+  finding did not pass on a second run where its root's `refused` is above
+  0: read the group's `profile` and, for such a one, its line.
+  `refused` prints `unknown` for an envelope without it, raises no flag
+  and sets no exit code.
   `unconfirmed` is the number of complete lines of the stored suspect
   list past that count, lines the report cannot parse included. The
   runner stores the list before the status, so the list a report reads
@@ -1893,7 +1903,7 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
     a listing the runner's deletion rule reads as unresolved; for a
     `findings.json` row that is not an object, which the list omits; for a
     row without a text `id`, `resolved`, `dispositions` or a latest
-    decision; for a `confirmed` that is no whole number and a `commit`
+    decision; for a `confirmed` or a `refused` that is no whole number and a `commit`
     that is no commit id; and, with a `root` of `null`, for a build sum
     past 2^64 - 1 and for a build whose roots name different commits.
 
@@ -2205,7 +2215,7 @@ so a stopped watch stops the summaries, and a missing summary shows it.
 | `logs/sweep.out`, `logs/sweep.err`, `logs/confirm.out`, `logs/confirm.err` | runner | the last child's standard output and error |
 | `builds/<build>/archive`, `builds/<build>/campaign`, `builds/<build>/record.json` | runner | a fetched build and its commit record |
 | `builds/.fetch-<build>/` | runner | a fetch in progress |
-| `uploads/<campaign>/` | runner | the local copy of each of a root's three objects, and `receipt`, the digest of the snapshot whose upload of all three completed |
+| `uploads/<campaign>/` | runner | the local copy of each of a root's three objects, `receipt`, the digest of the snapshot whose upload of all three completed, and `refused`, the count of the root's suspects that its `confirm` runs refused, absent where there is none |
 | `store/` | runner | downloads of `assignment.json` and `current.json` in progress, and the staged copy of the health record an upload reads |
 | `probe/` | runner, `campaign` | the artifact directory of a running [profile probe](#the-profile-probe), removed when the probe ends and before the next one starts |
 | `roots/<campaign>/` | `campaign` | a sweep root and its `confirm/state` |

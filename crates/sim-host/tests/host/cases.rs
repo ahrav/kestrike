@@ -366,6 +366,10 @@ pub const CASES: &[(&str, fn())] = &[
         a_stop_during_a_hung_store_call_exits_promptly,
     ),
     (
+        "a_suspect_that_confirm_refuses_is_told_apart_from_a_confirmed_one",
+        a_suspect_that_confirm_refuses_is_told_apart_from_a_confirmed_one,
+    ),
+    (
         "an_old_root_is_deleted_when_all_four_conditions_hold",
         an_old_root_is_deleted_when_all_four_conditions_hold,
     ),
@@ -5289,6 +5293,39 @@ fn recorded(case: &Case, root: &str) -> bool {
         .as_object()
         .expect("roots")
         .contains_key(root)
+}
+
+/// A suspect that `campaign confirm` refuses ran as no job, and the cursor passes its line all the same.
+/// The first confirm here refuses its one suspect and exits 0, and the second refuses another and
+/// reports the full backlog: both lines count as confirmed, and the root's row says beside that count
+/// that its confirms refused two.
+fn a_suspect_that_confirm_refuses_is_told_apart_from_a_confirmed_one() {
+    let case = Case::new("refused");
+    let build = case.build("one");
+    case.assign(&build, &["a"], 1);
+    case.script("sweep.suspects", "1 1");
+    case.script("confirm.codes", "0 4");
+    case.script("confirm.backlog", "0 1");
+    case.script("confirm.refused", "1 1");
+    let runner = case.start();
+    let stored = |case: &Case| -> Option<Value> {
+        let root = root_of(case, &build)?;
+        let bytes = case.object(&format!("roots/{root}/status.json"))?;
+        serde_json::from_slice(&bytes).ok()
+    };
+    case.wait_for("a stored count of both lines", |case| {
+        stored(case).is_some_and(|status| status["confirmed"] == 2)
+    });
+    stop(runner);
+    let root = root_of(&case, &build).expect("the root");
+    let (_, _, output, stderr) = report(&case, &[]);
+    let row = &output["roots"][&root];
+    assert_eq!(
+        (&row["confirmed"], &row["unconfirmed"]),
+        (&json!(2), &json!(0)),
+        "{stderr}{row:#}"
+    );
+    assert_eq!(row["refused"], 2, "{stderr}{row:#}");
 }
 
 fn an_old_root_is_deleted_when_all_four_conditions_hold() {
