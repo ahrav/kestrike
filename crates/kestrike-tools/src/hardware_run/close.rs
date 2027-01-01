@@ -8,11 +8,15 @@
 //! ahead of the group's SIGSTOP; and for a ready case that ends inside that grace with no clean
 //! close, ahead of the group's SIGSTOP as well. A marker whose write at the close's start failed
 //! is written once more on the later of those roads that applies, for its first cause. A close
-//! that reads clean writes none, and the ending step writes it through [`Lane::unconfirmed`]
-//! where it does not show the group gone. The marker names no process group, so it holds
-//! the host for the current boot whatever becomes of the group, and the role exits as held by a
-//! row of it under group 0. An acknowledged containment removes the marker and leaves no row;
-//! an operator's removal of the file and a reboot are the only other releases.
+//! that reads clean and holds no marker leaves the write to the ending step, which makes it
+//! through [`Lane::unconfirmed`] where it does not show the group gone. The marker names no
+//! process group, so, once written, it holds the host whatever becomes of the group, and the
+//! lane holds a row of it under group 0, by which the role exits 4 where its lines are written
+//! and 1 where one of them cannot be. An acknowledged containment attempts the marker's removal
+//! and leaves no row; a removal that fails leaves the file, which still holds the host. An
+//! operator's removal of the file releases the host. A reboot releases it where the next
+//! reading of the custody directory reads the marker, the boot identity it records and the
+//! present one: a marker or a boot identity that cannot be read still holds.
 
 use std::io;
 use std::time::Duration;
@@ -105,12 +109,14 @@ impl<C: Clocks> Lane<'_, C> {
     ///
     /// Unless the controller acknowledges the case's containment, the lane
     /// holds one row of the marker's text under group 0 on each return of `close` behind the
-    /// marker's write, an error among them; a
-    /// write that fails, at the one point or at both, adds the instruction to take the host
-    /// offline to the row and fails the
-    /// role. An acknowledged containment releases the hold: `close` removes the marker, passing
-    /// over a removal that fails, and holds no row for it, also where the group outlives its
-    /// SIGKILL and keeps its own custody. No other step of the lane removes the marker: the end
+    /// marker's write, an error among them; where
+    /// the marker's last write failed, the row carries the instruction to take the host offline
+    /// and that write's sentence fails the
+    /// role. An acknowledged containment ends the lane's own hold: `close` attempts the marker's
+    /// removal and holds no row for it, also where the group outlives its
+    /// SIGKILL and keeps its own custody. It passes over a removal that fails, and the file that
+    /// then stands still holds the host at the next reading of the custody directory. No other
+    /// step of the lane removes the marker: the end
     /// of the case's group and the ending step's reap leave it. The lane takes the controller's answer
     /// `contained <case id>` for the containment of the case's device functions as well as of
     /// its process group. The caller owns
