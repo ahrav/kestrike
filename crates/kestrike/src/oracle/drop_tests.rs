@@ -1868,15 +1868,21 @@ fn revived_at(served: &History, hit: OpId) -> bool {
     (failed.obligation, failed.rule.text(), failed.op) == (Obligation::Restart, revived, hit)
 }
 
-/// Whether the check refuses a restore in `served` of an entry that its cut never captured. Where a
-/// tenure above a drop attempts the label again and that attempt is what a hit ahead of the restore
-/// can have read, the label landed there and not below, so the older cut captured no entry of it.
+/// Whether the check refuses the first restore in `served` as one of an entry that its cut never
+/// captured. Where a tenure above a drop attempts the label again and the rows of that tenure need that
+/// attempt, as a hit or an end can, the label landed there and not below, so the older cut captured no
+/// entry of it.
 fn restored_what_landed_above(served: &History) -> bool {
     let Verdict::Violation(failed) = check(served) else {
         return false;
     };
     let uncaptured = "a recovery restored an entry its cut never captured";
-    (failed.obligation, failed.rule.text()) == (Obligation::Restart, uncaptured)
+    let restores = served
+        .rows()
+        .iter()
+        .find(|row| row.kind == ActionKind::Restore);
+    let restore = restores.expect("a restore").op;
+    (failed.obligation, failed.rule.text(), failed.op) == (Obligation::Restart, uncaptured, restore)
 }
 
 #[test]
@@ -6792,8 +6798,10 @@ fn restored_inside_an_expiry_end_ahead_of_its_sample(lapsed: Lapsed) -> (History
 }
 
 /// A visibility end by expiry of a label published in its tenure takes effect at a sample at or past the
-/// deadline. An end that is open across a restore can only be explained by the retry, so the label landed
-/// in the tenure, and the restore from the older cut is refused wherever the sample stands.
+/// deadline. An end that is open across a restore can stand behind it, so the end alone asks for no retry.
+/// Here the cover bars the first version from the hit behind both restores, so the retry supplied that hit.
+/// The label landed in the retry's tenure, and the restore there from the older cut is refused wherever the
+/// sample stands.
 #[test]
 fn a_restore_over_an_attempt_of_its_own_tenure_is_refused_wherever_the_open_end_reads_its_second() {
     let across = |lapsed: Lapsed| {

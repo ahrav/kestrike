@@ -37,7 +37,8 @@
 //! `Binding` row states that neither holds for the invalidations invoked
 //! ahead of the row: with no exclusion beside it, an entry is a member where the
 //! retained set holds it in each order in which none of those of them that can take
-//! hold below the first tenure activated behind that row alone covers it. Such an
+//! hold below the first tenure activated behind that row alone newly covers it, or
+//! lands ahead of it over its version. Such an
 //! invalidation may have landed for another version of the key. Where the key's
 //! other rows admit no such order, they contradict the binding, and the entry is
 //! an unknown exclusion. An entry that
@@ -313,7 +314,8 @@ enum Bound {
 
 /// Whether the binding of captured `entry` recorded at `read` makes it a
 /// member at `activation`: the retained set holds the entry in each order in
-/// which none of the invalidations that the binding settles covers it. It
+/// which none of the invalidations that the binding settles newly covers it or
+/// lands ahead of it over its version. It
 /// settles those invoked ahead of it that can take hold only below the tenure
 /// whose fence it was read behind, the first one activated behind it. One
 /// that may take hold there or above may have removed the entry behind the

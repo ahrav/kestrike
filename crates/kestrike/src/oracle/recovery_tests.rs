@@ -2915,7 +2915,8 @@ fn a_binding_settles_no_acknowledged_cover_that_only_some_orders_place_behind_th
     }
 }
 
-/// A binding says that no settled invalidation covered the entry. It does not say that
+/// A binding says that no settled invalidation took the entry out: none newly covered it, and
+/// none landed ahead of it over its version. It does not say that
 /// they landed nowhere. B has not expired, so its end shows that the first invalidation
 /// landed, on a version that is not A's, and the second one is held from A by the binding
 /// alone: A is a member, and no lookup serves it. With no binding the second may have taken
@@ -2927,12 +2928,13 @@ fn a_binding_settles_no_acknowledged_cover_that_only_some_orders_place_behind_th
 fn a_binding_holds_a_settled_invalidation_from_its_own_entry_alone() {
     use super::preservation::{NEVER_SERVED, preserved};
     let (first, second) = (Cover::Range { lo: 1, hi: 1 }, Cover::Range { lo: 2, hi: 2 });
+    let both = Cover::Range { lo: 1, hi: 2 };
     for (covers, bound, answered, settled) in [
         (&[first, second][..], true, true, true),
         (&[first, second][..], false, true, false),
         (&[second][..], true, true, true),
         (&[Cover::All][..], true, true, false),
-        (&[Cover::All][..], true, false, false),
+        (&[both][..], true, false, false),
     ] {
         let mut s = Script::new();
         let mut earlier = s.begin_publish(K, B, BODY, Some(5));
