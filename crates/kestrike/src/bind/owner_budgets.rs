@@ -28,11 +28,14 @@
 //!   [`Seating::standing`] if it is a candidate and the highest candidate otherwise.
 //!   A later call reads the locked entry and takes another processor. When the bind returns
 //!   `Ok(Some(refused))`, `enter` writes the entry and appends a line containing `refused` to `seat.said`.
-//! - NODES-SPREAD: for each node that holds a processor it is given, `spread` sums the bytes of the locked entries
-//!   whose processors stand on that node. An entry's bytes are the `bytes` its owner passed to `enter`, and
-//!   the bytes of an entry that names no processor count for node 0. If any such node
-//!   reports enough free 2 MiB hugepages to cover [`Seating::arena`], `spread` drops each node whose count
-//!   reads below that. `spread` returns the free processors of the remaining nodes with the smallest sum.
+//! - NODES-SPREAD: for each node represented by a processor it is given, `spread` sums the recorded bytes of
+//!   entries not marked ended, assigning each to its named processor's node or to node 0 if it names no
+//!   processor. An entry starts with the `bytes` passed to `enter`; [`OwnerBudgets::grow`] can increase it. If
+//!   any candidate node's supplied count of free 2 MiB hugepages covers [`Seating::arena`], `spread` drops each
+//!   node whose count reads below that. It returns the free processors of the remaining nodes with the smallest
+//!   sum. A retained ended entry holds no processor and adds nothing to any node's sum. Its bytes count against
+//!   the host's `MemTotal` in `admits` and in another owner's `enter`, but not in an `enter` under its own
+//!   owner's name. Hugepages still allocated to files are not free on the nodes that supply them.
 //! - RECOVERY-APART: a seat's recovery set contains the free processors remaining immediately after `enter`
 //!   selects the owner's processor. Processors in that recovery set remain available to later owners. A start
 //!   with at least two permitted processors and exactly one free takes the free processor; its recovery set
@@ -719,7 +722,8 @@ impl OwnerBudgets {
             };
             let sets = (own, free.as_slice(), cores.as_slice());
             let named = (standing.processors.as_slice(), standing.checks.as_slice());
-            let Some(seat) = seat(host, seating, sets, &standing.owners, named, &left) else {
+            let entries = (standing.owners.as_slice(), standing.ended.as_slice());
+            let Some(seat) = seat(host, seating, sets, entries, named, &left) else {
                 return Err(short(standing.unseated(index, own, several)));
             };
             let node = seat.node.unwrap_or(0);
@@ -850,7 +854,8 @@ impl OwnerBudgets {
         let sets = (&permitted, free.as_slice(), cores.as_slice());
         let named = (standing.processors.as_slice(), standing.checks.as_slice());
         let pages = |node: u32| free_pages(host, node);
-        let Some(mut seat) = seat(host, seating, sets, &standing.owners, named, &pages) else {
+        let entries = (standing.owners.as_slice(), standing.ended.as_slice());
+        let Some(mut seat) = seat(host, seating, sets, entries, named, &pages) else {
             return Err(BudgetsRefusal::Processors {
                 permitted: permitted.len(),
                 free: free.len(),
@@ -1023,6 +1028,7 @@ fn spread(
     free: &[u32],
     owners: &[(String, u64)],
     processors: &[Option<u32>],
+    ended: &[bool],
     free_pages: &dyn Fn(u32) -> Option<u64>,
 ) -> Vec<(u32, Option<u32>)> {
     let placed = free
@@ -1030,7 +1036,9 @@ fn spread(
         .map(|processor| (*processor, node_of(host, *processor)));
     let placed: Vec<(u32, Option<u32>)> = placed.collect();
     let mut held: BTreeMap<Option<u32>, u128> = placed.iter().map(|(_, node)| (*node, 0)).collect();
-    for ((_, bytes), processor) in owners.iter().zip(processors) {
+    let running = owners.iter().zip(processors).zip(ended);
+    let running = running.filter(|(_, ended)| !**ended);
+    for (((_, bytes), processor), _) in running {
         let node = match processor {
             Some(processor) => node_of(host, *processor),
             None => Some(0),
@@ -1062,7 +1070,7 @@ fn seat(
     host: &Host,
     seating: &Seating<'_>,
     (permitted, free, cores): (&BTreeSet<u32>, &[u32], &[u32]),
-    owners: &[(String, u64)],
+    (owners, ended): (&[(String, u64)], &[bool]),
     (processors, files): (&[Option<u32>], &[Option<Vec<u32>>]),
     free_pages: &dyn Fn(u32) -> Option<u64>,
 ) -> Option<Seat> {
@@ -1071,7 +1079,8 @@ fn seat(
     }
     let controller = seating.controller;
     let wanted = controller.and_then(|address| Some((address, controller_node(host, address)?)));
-    let spread = spread(host, seating.arena, cores, owners, processors, free_pages);
+    let arena = seating.arena;
+    let spread = spread(host, arena, cores, owners, processors, ended, free_pages);
     let near = wanted.map(|(_, node)| {
         let near = spread.iter().filter(|(_, at)| *at == Some(node));
         near.map(|(processor, _)| *processor).collect::<Vec<u32>>()
