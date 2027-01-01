@@ -646,6 +646,47 @@ fn a_process_descriptor_is_given_for_an_unreaped_child_of_the_process_alone() {
     assert!(own_child(id).is_none(), "a reaped child's number is held");
 }
 
+/// `own_child` owns a descriptor 0 that `pidfd_open` returns only where the kernel's record of
+/// descriptor 0 names the asked child. The role asks three times for one child that stands
+/// unreaped. With descriptor 0 closed, the kernel opens the child's descriptor at 0, and
+/// `own_child` returns it. A filter then answers each `pidfd_open` of the thread with 0, which
+/// opens nothing: over the null device at 0, and over a descriptor of a second child at 0,
+/// `own_child` returns `None` and descriptor 0 names the file it named. The case rejects an open
+/// that owns every returned 0, which closes the standard input of its process where the wait
+/// through it fails, and one that owns a process descriptor of another child than the asked one.
+#[test]
+fn a_returned_descriptor_0_is_owned_only_where_it_names_the_asked_child() {
+    use std::os::unix::fs::MetadataExt as _;
+
+    const NAME: &str = "a_returned_descriptor_0_is_owned_only_where_it_names_the_asked_child";
+    if started_again(START).is_none() {
+        return again(NAME, |_| ());
+    }
+    let zero = || fs::metadata("/proc/self/fd/0").map(|file| (file.dev(), file.ino()));
+    let [child, other] = [(); 2].map(|()| forked(|| 0));
+    let other = own_child(other).expect("the second child is held");
+    let null = File::open("/dev/null").expect("the null device opens");
+    // SAFETY: `close` takes a descriptor's number by value, and the role reads no standard input.
+    let closed = unsafe { libc::close(0) };
+    assert_eq!(closed, 0, "premise: descriptor 0 stood open");
+    let genuine = own_child(child).map(|pin| pin.into_raw_fd());
+    assert_eq!(genuine, Some(0), "a descriptor 0 of the asked child");
+    crate::process_support::call_answered(libc::SYS_pidfd_open, 0);
+    let rows = [
+        ("the null device", null.as_raw_fd()),
+        ("a descriptor of another child", other.as_raw_fd()),
+    ];
+    for (row, stood) in rows {
+        // SAFETY: `dup2` takes two descriptors' numbers by value. Descriptor 0 is owned by no
+        // value: the role closed its standard input, and `genuine` gave its descriptor up.
+        let placed = unsafe { libc::dup2(stood, 0) };
+        assert_eq!(placed, 0, "premise: {row} stands at 0");
+        let before = zero().expect("premise: descriptor 0 is open");
+        let owned = own_child(child).map(|pin| pin.into_raw_fd());
+        assert_eq!((owned, zero().ok()), (None, Some(before)), "{row}");
+    }
+}
+
 fn readable_within(socket: &OwnedFd, wait: libc::c_int) -> bool {
     let mut look = look(socket.as_raw_fd());
     let (begun, wait) = (

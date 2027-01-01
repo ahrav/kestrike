@@ -156,10 +156,30 @@ pub(super) fn watched(own: libc::pid_t) -> Option<([RawFd; 2], u8)> {
     }
 }
 
-/// `pidfd` opens a close-on-exec process descriptor on the process `id`.
+/// `pidfd` opens a close-on-exec process descriptor on the process `id`. It owns a returned 0
+/// only where [`zero_names`] holds for `id`. A process that runs with descriptor 0 closed gets 0
+/// as its lowest free number. A call that a filter answers with 0 opens nothing, and descriptor
+/// 0 is then whatever stood there before the call. `pidfd` gives such a 0 up with `InvalidData`
+/// and leaves it open.
 fn pidfd(id: libc::pid_t) -> io::Result<OwnedFd> {
-    let id = Pid::from_raw(id).ok_or(io::ErrorKind::InvalidInput)?;
-    Ok(pidfd_open(id, PidfdFlags::empty())?)
+    let process = Pid::from_raw(id).ok_or(io::ErrorKind::InvalidInput)?;
+    let pin = pidfd_open(process, PidfdFlags::empty())?;
+    if pin.as_raw_fd() != 0 || zero_names(id) {
+        return Ok(pin);
+    }
+    let _stays_open = pin.into_raw_fd();
+    Err(io::ErrorKind::InvalidData.into())
+}
+
+/// `zero_names` returns whether the kernel's record of descriptor 0, `/proc/self/fdinfo/0`,
+/// holds exactly one line that starts with `Pid:` and that line gives `id`: descriptor 0 is then
+/// a process descriptor of the process `id`. A record that cannot be read names no process.
+fn zero_names(id: libc::pid_t) -> bool {
+    let Ok(record) = std::fs::read_to_string("/proc/self/fdinfo/0") else {
+        return false;
+    };
+    let mut named = record.lines().filter_map(|line| line.strip_prefix("Pid:"));
+    named.next().map(str::trim) == Some(id.to_string().as_str()) && named.next().is_none()
 }
 
 /// `own_child` opens a process descriptor on `id` and returns it when `waitid` on the descriptor
