@@ -70,7 +70,7 @@ pub(super) fn at(taken: &Taken, step: RecordStep) -> Vec<(usize, usize)> {
     took.map(|(_, stages)| *stages).collect()
 }
 
-fn refusal<R: std::fmt::Debug>(
+pub(super) fn refusal<R: std::fmt::Debug>(
     process: &Process,
     ended: Ended<R, Refused>,
     log: &[Step],

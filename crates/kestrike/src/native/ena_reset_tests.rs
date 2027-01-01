@@ -35,10 +35,12 @@ pub(crate) struct Card {
     pub(crate) kernel: RefCell<Option<PathBuf>>,
     asked: Cell<bool>,
     ones: Cell<usize>,
-    ends: Cell<bool>,
+    pub(crate) ends: Cell<bool>,
     pub(crate) deletes: Cell<bool>,
     acts: RefCell<Vec<Act>>,
     given: RefCell<Vec<ReleaseStage>>,
+    /// Each read the device answered, in order: the register and the value.
+    reads: RefCell<Vec<(Register, u32)>>,
     pub(crate) observer: RefCell<Option<Observer>>,
 }
 
@@ -56,6 +58,7 @@ impl Default for Card {
             deletes: Cell::new(true),
             acts: RefCell::default(),
             given: RefCell::default(),
+            reads: RefCell::default(),
             observer: RefCell::default(),
         }
     }
@@ -73,6 +76,7 @@ impl Card {
         self.events.set(true);
         self.acts.borrow_mut().clear();
         self.given.borrow_mut().clear();
+        self.reads.borrow_mut().clear();
     }
 
     pub(crate) fn started(&self) {
@@ -118,16 +122,19 @@ impl Card {
     pub(crate) fn given(&self) -> Vec<ReleaseStage> {
         self.given.borrow().clone()
     }
-}
 
-impl DeviceRegisters for Card {
-    fn read(&self, register: Register) -> io::Result<u32> {
+    /// Each read the device answered since its probe, in order: the register and the value.
+    pub(crate) fn reads(&self) -> Vec<(Register, u32)> {
+        self.reads.borrow().clone()
+    }
+
+    fn answer(&self, register: Register) -> u32 {
         let kernel = self.kernel_reset();
         if kernel && self.ones.get() > 0 {
             self.ones.set(self.ones.get() - 1);
-            return Ok(u32::MAX);
+            return u32::MAX;
         }
-        Ok(match register {
+        match register {
             Register::Version => VERSION,
             Register::ControllerVersion => CONTROLLER,
             Register::Caps => CAPS,
@@ -137,7 +144,15 @@ impl DeviceRegisters for Card {
             Register::DevSts => READY,
             address if QUEUE_ADDRESSES.contains(&address) && self.writes() => 0x7f40_1000,
             _ => 0,
-        })
+        }
+    }
+}
+
+impl DeviceRegisters for Card {
+    fn read(&self, register: Register) -> io::Result<u32> {
+        let value = self.answer(register);
+        self.reads.borrow_mut().push((register, value));
+        Ok(value)
     }
 
     fn control(&self, value: u32) -> io::Result<()> {
