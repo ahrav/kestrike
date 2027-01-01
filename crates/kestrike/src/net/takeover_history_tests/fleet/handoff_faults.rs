@@ -353,7 +353,7 @@ pub(crate) fn answered(
     let reply = match outcome {
         Outcome::Committed(_) => Reply::Committed,
         Outcome::NotCommitted(_) => Reply::Refused,
-        Outcome::Unknown | Outcome::Throttled | Outcome::Gone => Reply::Unknown,
+        Outcome::Unknown | Outcome::Throttled => Reply::Unknown,
     };
     let wrote = store.0.borrow().versions(key).len() > versions;
     hook.answered.push(Answered { step, reply, wrote });

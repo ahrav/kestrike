@@ -646,10 +646,11 @@ every shard record keeps the namespace it was created under. Two kinds of proces
 - A process that opens `{store_table}` after the name was bound to the restored table reads the new `TableId`, and
   its client withdraws under `Namespace` at its first shard-record read.
 - A process that opened `{store_table}` before that keeps the namespace it read (`Table`, same file), and the
-  restored shard records name that same namespace, so the check of a record it reads passes. Its client withdraws
-  under `Namespace` all the same: at its first write that the restored table takes, a takeover compare-and-swap and a
+  restored shard records name that same namespace, so the check of a record it reads passes. Its client finds the
+  other table all the same: at its first write that the restored table takes, a takeover compare-and-swap and a
   coverage page included, or at its first read there once it has sent a write. A write that the restored table took
-  stands there; the client reports it unknown and sends nothing more. While no table has the name each call fails and
+  stands there, and the client reports it unknown. From then on no write of the process counts, and its client
+  withdraws under `Namespace` at the next shard record it reads or ahead of its next exact-version write. While no table has the name each call fails and
   withdraws no client, and a table that comes back with its own `TableId` stops none. Until its stop a process reads
   every record of the restored table, and `Regression` withdraws it at one that reads below a mark it holds, differs
   from the mark at the mark's version, or is absent under a mark (`storage/store/watermark.rs`). A process that only

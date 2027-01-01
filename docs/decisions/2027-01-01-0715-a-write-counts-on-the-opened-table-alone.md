@@ -7,12 +7,14 @@ has written, since a holder can find a write of unknown outcome in what it
 reads. A success counts where its reply ends within 5 seconds (`STANDS`)
 of the start of the last call that the opened table is known to have
 served, or where a `DescribeTable` asked behind the reply names that
-table. Another id ends the call `Fault::Gone`: the store client withdraws
-under the alarm `Namespace`, and a write reads unknown, since it can stand
-on the other table. A description that fails leaves the call without an
-answer and the client admitted. So does a `ResourceNotFoundException`: a
-table can be away and come back as itself, and the next success then asks
-for a description, however soon it comes.
+table. Behind any other description the call has no answer, and a write
+reads unknown. Another id becomes the namespace of the handle too. No
+write of the handle counts from then on, and the store client withdraws by
+its rule NAMESPACE: at the next shard record it reads, which names the
+opened table, and ahead of its next exact-version write. A
+`ResourceNotFoundException` withdraws nothing: a table can be away and come
+back as itself, and the next success then asks for a description, however
+soon it comes.
 
 Reason: no reply of a read or a write names the table that served it, and a
 record in the table goes back with the table's rows. A description behind
@@ -25,7 +27,9 @@ each longer silence.
 The rule rests on two times of the service that its pages do not bound, the
 row ONE-TABLE of `docs/storage-assumptions.md`.
 
-Not chosen: a write that counts once its record stands on the table's
+Not chosen: an outcome of its own in the store contract for a write on
+another table. The client's rule NAMESPACE already refuses a store that
+reports another instance. Not chosen either: a write that counts once its record stands on the table's
 stream as read at the open. It rests on neither time. Each host would read
 the stream, where a shard of a stream takes two readers, and each write of
 the shard record would wait for the stream.

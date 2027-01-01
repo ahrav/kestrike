@@ -6,8 +6,10 @@ use std::time::Duration;
 
 use kestrike::failover::records::ShardRecord;
 use kestrike::net::ownership::Shard;
-use kestrike::storage::store::dynamo::Dynamo;
-use kestrike::storage::store::{Alarm, Bumped, Client as StoreClient, Key, Read, StoreError};
+use kestrike::storage::store::dynamo::{Dynamo, Exchange, Fault};
+use kestrike::storage::store::{
+    Alarm, Bumped, Client as StoreClient, Key, Read, StoreError, Write,
+};
 
 use super::{DEADLINE, Log, NAME, coded, lost, metadata_address, record};
 use crate::clock::Clock;
@@ -86,8 +88,12 @@ fn bump(handle: &mut Handle, shard: u32) -> Result<Bumped, StoreError> {
     handle.bump(&read)
 }
 
-/// The client names the store instance as its alarm, answers each call itself and sends nothing more.
+/// The next shard record that the client reads names the store instance as its alarm. Behind that the client answers
+/// each call itself and sends nothing more.
 fn stopped(site: &Site, handle: &mut Handle) {
+    if handle.alarm() == Alarm::Clear {
+        assert_eq!(read(handle, 8).err(), Some(StoreError::Namespace));
+    }
     assert_eq!(handle.alarm(), Alarm::Namespace);
     let sent = site.name.requests().len();
     assert_eq!(read(handle, 7).err(), Some(StoreError::Withdrawn));
@@ -107,7 +113,30 @@ fn a_handle_of_the_lost_table_acknowledges_no_write_on_the_restored_one() {
     let row = site.name.item("shard#8").unwrap();
     assert_eq!(row["ver"]["N"], "1", "the acknowledged bump of shard 8");
     assert_eq!(former.bump(&held).err(), Some(StoreError::Unknown));
+    // The next exact-version write is refused ahead of its request.
+    let sent = site.name.requests().len();
+    assert_eq!(former.bump(&held).err(), Some(StoreError::Namespace));
+    assert_eq!(site.name.requests().len(), sent);
     stopped(&site, &mut former);
+}
+
+#[test]
+fn no_write_counts_once_the_name_was_found_on_another_table() {
+    let site = Site::new();
+    let role = warmed(metadata_address(), &site.clock);
+    let config = Config::new(service(DEADLINE), "us-east-1").unwrap();
+    let client = crate::Client::new(config, site.name.clone(), role, site.clock.clone());
+    let mut table = Table::open(client, NAME).unwrap();
+    let create = Write::Create(vec![7]);
+    table.write("page#9#0", &create).unwrap();
+    site.restored(&site.name.backup());
+    let lagging = Described::Lagging(Some(TABLE_ID.to_owned()));
+    for (key, described) in [("page#9#1", Described::Bound), ("page#9#2", lagging)] {
+        site.name.describe(described);
+        assert_eq!(table.write(key, &create), Err(Fault::Transport), "{key}");
+        let both = [(key.replace('9', "5"), &create)];
+        assert_eq!(table.write_all(&both), [Err(Fault::Transport)], "{key}");
+    }
 }
 
 #[test]
@@ -166,7 +195,7 @@ fn a_write_left_unknown_is_not_read_back_from_the_restored_table() {
     site.name.plant(lost());
     assert_eq!(former.bump(&held).err(), Some(StoreError::Unknown));
     assert_eq!(site.name.item("shard#7").unwrap()["ver"]["N"], "2");
-    assert_eq!(read(&mut former, 7).err(), Some(StoreError::Namespace));
+    assert_eq!(read(&mut former, 7).err(), Some(StoreError::Unavailable));
     stopped(&site, &mut former);
 }
 

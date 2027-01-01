@@ -37,9 +37,6 @@ pub enum Fault {
     /// exchange returns `Unsent` on evidence that it wrote no request byte, and `Transport` for every other call
     /// fault.
     Unsent,
-    /// The name that the exchange addresses stands for another table than the one it opened. What a write stored can
-    /// stand there.
-    Gone,
 }
 
 /// The `pk` prefix (`shard#`, `volume#`, `page#`, `standbys#`, `replacement#`) selects the record codec. An item holds
@@ -110,8 +107,8 @@ pub trait Exchange {
     }
 
     /// The store-instance identity of the table the exchange read when it was built, with the contract of
-    /// `Store::namespace` for that instance. An exchange that addresses its table by name keeps this value once the
-    /// name stands for another table, and ends each write there [`Fault::Gone`].
+    /// `Store::namespace` for that instance. An exchange that addresses its table by name returns success for no write
+    /// on another table, and returns that table's identity once it finds the name there, so that the client withdraws.
     fn namespace(&self) -> Namespace;
 }
 
@@ -222,7 +219,6 @@ fn outcome(written: Result<Version, Fault>) -> Outcome {
         Err(Fault::Error(code)) => classify(&code),
         Err(Fault::Unsent) => Outcome::NotCommitted(Refusal::Unsent),
         Err(Fault::Transport) => Outcome::Unknown,
-        Err(Fault::Gone) => Outcome::Gone,
     }
 }
 
@@ -232,7 +228,6 @@ fn cause(fault: &Fault) -> ReadFailure {
     match fault {
         Fault::Error(_) => ReadFailure::Other,
         Fault::Transport | Fault::Unsent => ReadFailure::Lost,
-        Fault::Gone => ReadFailure::Gone,
     }
 }
 

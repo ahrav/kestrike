@@ -43,7 +43,7 @@
 //!   to `u64::MAX - 1`, so no `Table` issues one write ID twice.
 //! - `Table::open` admits a table keyed by `pk` alone whose `DescribeTable`
 //!   reply lists no `Replicas`, and the table reports the `TableId` of that
-//!   reply as its namespace for its whole life. A version 2017.11.29
+//!   reply as its namespace until ONE-TABLE finds another. A version 2017.11.29
 //!   global table exposes its replicas through `DescribeGlobalTable`, so
 //!   the table's owner keeps the table single-Region. The namespace relies
 //!   on DynamoDB giving every created or restored table its own `TableId`.
@@ -60,10 +60,13 @@
 //!   behind a longer silence, at the first write, and behind such an answer,
 //!   one `DescribeTable` sent behind the call's reply that names the opened
 //!   table. DynamoDB answers it with an eventually consistent query, so it
-//!   may lag, by less than that same time. A description that names another
-//!   table makes the success `Fault::Gone`. One that fails or names no table
-//!   makes it `Fault::Transport`, so a write may have committed. Both calls
-//!   run under the deadline of the first.
+//!   may lag, by less than that same time. Every other description
+//!   makes the success a `Fault::Transport`, since a write may have
+//!   committed. One that names another table also gives the `Table` that
+//!   table's ID as its namespace: no write of the `Table` counts from then
+//!   on, its reads go through, and the store client withdraws under
+//!   NAMESPACE at the next shard record it reads and ahead of its next
+//!   exact-version write. Both calls run under the deadline of the first.
 
 use std::fmt;
 use std::io;
@@ -119,13 +122,14 @@ const STANDS: Duration = Duration::from_secs(5);
 /// The code of every call on a name that no active table has.
 const ABSENT: &str = "ResourceNotFoundException";
 
-/// `Table` provides the store exchange for one DynamoDB table. Its
-/// namespace is the `TableId` that `open` read, for the value's whole
-/// life, and its requests address the table by name. Once the name stands
-/// for another table, a write ends `Fault::Gone` (ONE-TABLE).
+/// `Table` provides the store exchange for one DynamoDB table, which its
+/// requests address by name. Its namespace is the `TableId` that `open`
+/// read, until the name is found to stand for another table (ONE-TABLE).
 pub struct Table<W, C = SystemClock> {
     client: Client<W, C>,
     name: String,
+    /// The table that `open` read.
+    table: Namespace,
     namespace: Namespace,
     nonce: [u8; 8],
     writes: u64,
@@ -352,6 +356,7 @@ impl<W: Wire, C: Clock> Table<W, C> {
         Ok(Self {
             client,
             name: name.to_owned(),
+            table: namespace,
             namespace,
             nonce,
             writes: 0,
@@ -384,7 +389,7 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
         let sent = self.client.send(&get_call(&body));
         self.ended(start);
         let mut read = [got(&self.faults, sent, key)];
-        self.stands(boot, deadline, &mut read);
+        self.reads(boot, deadline, &mut read);
         let [read] = read;
         read
     }
@@ -404,7 +409,7 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
                 None => Err(Fault::Transport),
             }));
         }
-        self.stands(boot, deadline, &mut read);
+        self.reads(boot, deadline, &mut read);
         read
     }
 
@@ -522,6 +527,19 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
 }
 
 impl<W: Wire, C: Clock> Table<W, C> {
+    /// A `Table` that sent no write has none to find in a read, and behind another namespace the store client judges
+    /// what a read returns.
+    fn reads<T>(
+        &mut self,
+        boot: Option<Duration>,
+        deadline: Instant,
+        results: &mut [Result<T, Fault>],
+    ) {
+        if self.writes > 0 && self.namespace == self.table {
+            self.stands(boot, deadline, results);
+        }
+    }
+
     /// Keeps the successes of a call that began at `boot` only where the name is shown to stand for the opened table
     /// behind them (ONE-TABLE). Only a call so shown moves `stood`.
     fn stands<T>(
@@ -541,8 +559,6 @@ impl<W: Wire, C: Clock> Table<W, C> {
             .is_some_and(|silent| silent < STANDS);
         if within {
             self.stood = boot;
-        }
-        if within || self.writes == 0 {
             return;
         }
         let request = json!({ "TableName": self.name });
@@ -550,13 +566,16 @@ impl<W: Wire, C: Clock> Table<W, C> {
         let described = describe(&mut self.client, &request, deadline);
         self.ended(start);
         match described.map(|reply| reply.get("Table").and_then(table_id)) {
-            Ok(Some(named)) if named == self.namespace => self.stood = boot,
-            Ok(Some(_)) => unmade(results, &Fault::Gone),
-            Ok(None) => unmade(results, &Fault::Transport),
-            Err(failure) => {
-                self.faults.noted(failure);
-                unmade(results, &Fault::Transport);
+            Ok(Some(named)) if [named, self.namespace] == [self.table; 2] => {
+                self.stood = boot;
+                return;
             }
+            Ok(Some(named)) => self.namespace = named,
+            Ok(None) => {}
+            Err(failure) => drop(self.faults.noted(failure)),
+        }
+        for result in results.iter_mut().filter(|result| result.is_ok()) {
+            *result = Err(Fault::Transport);
         }
     }
 
@@ -756,13 +775,6 @@ fn charged(
 
 fn absent<T>(result: &Result<T, Fault>) -> bool {
     matches!(result, Err(Fault::Error(code)) if code.rsplit('#').next() == Some(ABSENT))
-}
-
-/// Turns each success into `fault`.
-fn unmade<T>(results: &mut [Result<T, Fault>], fault: &Fault) {
-    for result in results.iter_mut().filter(|result| result.is_ok()) {
-        *result = Err(fault.clone());
-    }
 }
 
 /// The largest value whose item under `key` fits DynamoDB's item limit at
