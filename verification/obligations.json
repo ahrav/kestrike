@@ -17248,6 +17248,7 @@
         "rust_lane_native::an_install_that_differs_in_one_further_define_digests_otherwise_and_is_refused",
         "rust_lane_native::a_fixed_path_under_an_install_s_prefix_is_rewritten_and_the_install_refused",
         "rust_lane_native::an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest",
+        "rust_lane_native::two_header_sets_of_one_stream_have_one_digest_and_the_texts_claim_no_more",
         "select_tests::the_build_and_the_tool_s_word_give_one_answer_for_each_row_of_the_prefix_rule"
       ],
       "controls": [
