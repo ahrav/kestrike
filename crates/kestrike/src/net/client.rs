@@ -240,7 +240,7 @@ pub struct PollReport {
     pub dropped: u32,
     /// Of `dropped`, frames the shard routes refused: response frames on a session whose tenure the route does not admit, and ownership frames for a shard the full table does not hold.
     pub unrouted: u32,
-    /// The transport refused a send, which stays due for the next poll.
+    /// A send call took none of its datagrams and returned no error: the frames it was given and those behind them stay due for the next poll. A call that the transport answers with an error, the refusal [`DatagramError::RecoveryDue`] among them, sets `failed` and not this.
     pub blocked: bool,
     /// The transport failed the receive or a send, or a frame failed to encode or tag; the error number of the last failure, when it had one.
     pub failed: Option<Option<i32>>,
@@ -1569,7 +1569,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         spent
     }
 
-    /// Cancels every undecided request, discards any pending HELLO or CONFIRM, and sends the CANCELs in turns of at most `batch` until every one went out or the transport refuses a send, then closes and returns the report of those sends, where `blocked` means CANCELs stayed unsent, with the transport, whose device the caller stops. Leases already taken stay valid until dropped. The close consumes the client with the fetch report its cancels update, so callers read [`fetch_report`](Self::fetch_report) before the call.
+    /// Cancels every undecided request, discards any pending HELLO or CONFIRM, and sends the CANCELs in turns of at most `batch` until every one went out or a send call takes nothing with no error, then closes and returns the report of those sends, where `blocked` means that such a call left CANCELs unsent, with the transport, whose device the caller stops. A call that the transport answers with an error, the refusal [`DatagramError::RecoveryDue`] among them, does not end the drain: the CANCEL that leads it counts as gone out and lost and shows in `failed`. Leases already taken stay valid until dropped. The close consumes the client with the fetch report its cancels update, so callers read [`fetch_report`](Self::fetch_report) before the call.
     #[must_use = "the report's `blocked` says whether every CANCEL went out"]
     pub fn close(mut self, now_us: u64) -> (PollReport, D) {
         self.fetch.cancel_all(&mut self.requests);

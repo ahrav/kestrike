@@ -78,6 +78,24 @@ the client do with the datagrams of a refused call: the send of one
 datagram offers nothing again, and the packed send offers the
 datagrams behind the leading one to the poll's next call.
 
+Five texts said that a close offers no CANCEL twice, or that the
+client offers no refused frame again, and spoke of "a send the
+transport refuses" for two different answers. They now say which
+frames go to a next call and which answer ends a pass: the doc of the
+driver's close in `crates/kestrike/src/net/driver/mod.rs`, the module
+text of `crates/kestrike/src/native/hosted/runtime.rs` on the stop's
+close, the hosted client's guide `docs/agents/hosted-client.md` under
+the orderly stop and under what a service can tell, and the docs of
+`PollReport::blocked` and `Client::close` in
+`crates/kestrike/src/net/client.rs`. A send call that takes nothing
+with no error sets `blocked`, leaves its frames due and ends a
+close's pass. A call that the transport answers with an error,
+`RecoveryDue` among them, sets `failed` and ends nothing. Words
+alone. The entry of 2026-12-26 on the hosted stop's close in
+`docs/DECISIONS.md` keeps its words, "offers no CANCEL twice", as
+the record of its date; the texts above are the ones a reader acts
+on.
+
 The case
 `a_transport_whose_recovery_is_due_is_called_once_for_each_datagram_and_keeps_no_frame_due`
 of `crates/kestrike/src/net/client_tests/packed.rs` gives the packed
