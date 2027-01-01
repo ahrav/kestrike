@@ -231,7 +231,8 @@ escalate to `{escalation_owner}` with the rows.
   or the pass ended past `{evidence_store_wait}` with the write or the read-back open, is a claim in doubt while
   no claim of the execution counts as read back, and the run writes no further claim ahead of the search by name
   of its next pass. A claim that this search returns is the run's own only where it names this execution and
-  carries the `zone`, the `version` and the time of the read under the lock of the pass that wrote it, as this
+  matches the `zone` and `version` the writing pass used for its claim and the time and `version` of that pass's
+  locked read, as this
   step's Evidence records them with that pass's failed read-back or, where `{evidence_store}` took no write of
   that record, as those persons of that pass who make this search hold them themselves; every other claim under
   the name, also one of which, without that record, no such person can say what that pass read and each one
@@ -244,8 +245,9 @@ escalate to `{escalation_owner}` with the rows.
   search is completed under every property that this Action asks of the store and returns no claim under the
   name, the pass writes its claim as a first claim and reads it back in that holding. A pass that this search
   stopped ahead of any write wrote no claim, and the next pass makes the search again.
-  Before releasing the lock, the run uses the same search in `{evidence_store}` as for a clear, by
-  `zone` starting at the directory `version` it read (inclusive). Several claims can have that `zone` and
+  A setter's claim follows the same first-claim rule. Before releasing the lock, use the same search in
+  `{evidence_store}` as for a clear, by `zone` from the claim's `version` (inclusive): written for a set, read
+  otherwise. Several claims can have that `zone` and
   `version`; only the one among the returned claims at that `zone` and `version` that names this execution
   and whose time shows it was recorded at this read under the lock
   counts as its read-back. If it cannot complete that search or read back that claim through it, it leaves
@@ -351,7 +353,8 @@ escalate to `{escalation_owner}` with the rows.
   file does not state it or states it for a claim's write alone, the read for an abandonment that this Action
   asks before a stopped run goes on cannot be made, and the run stays stopped.
   The record gives its time, names each of the two different persons with the role held then, and identifies
-  the execution and the hold that run recorded as relied on (zone and directory `version` at that read).
+  the execution and the hold that run recorded as relied on. Record the abandonment by the `zone` and `version` of
+  the last claim or record of going on returned by the search below.
   Both record that the run will not go on, that no step of it is in flight and that nothing it started still
   awaits its required verification.
   Name the run's last record, which both read, and what the run last issued; cite the record or reading made
@@ -429,8 +432,9 @@ escalate to `{escalation_owner}` with the rows.
   place of that search for nothing, and where the search cannot be completed, or where no pass of the run wrote
   a claim and the run's records do not give that lowest `version`, the read cannot be made and the run stays
   stopped. Where the read finds no abandonment, the run records in that holding that it goes on and reads that
-  record back before it releases the lock. A record of going on names the execution and gives the `zone` and the
-  `version` that the pass read, the time of that read under the lock, that the run goes on, and the stop or the
+  record back before it releases the lock. A record of going on names the execution and is recorded by `zone` at the
+  written `version` if the pass sets the hold, or the read `version` otherwise; it gives the time and `version` of
+  the locked read, that the run goes on, and the stop or the
   pause behind which it goes on, by the run's last record ahead of it. Where the pass goes on under an inherited
   hold, the claim that it records for that read carries those things and is that record. Where the pass reads
   the hold as the run's own, or reads `false` and sets the hold, and the run wrote a claim on an earlier pass,
@@ -604,9 +608,9 @@ escalate to `{escalation_owner}` with the rows.
   A run that clears an inherited hold records
   what showed that the reason's event had ended.
   A run that clears the hold, by this step's write, by a rollback to `false` or by a restore that writes `false`,
-  records here the read that the Action asks ahead of the clear: its time, and each other run that the read found to
-  have recorded this hold as relied on since the change that set it, with the end that run had recorded, or that the
-  read found no such run.
+  records here the read that the Action asks ahead of the clear. Record its time. For each claim returned, this
+  run's included, record its execution, `zone`, claim `version`, time of the locked read and the end found for it.
+  If the completed read returned no claim, record that.
   A run that relies on an inherited hold records here that it relies on the hold from its read on, with its
   execution, the time of that read under the lock,
   and the `zone` and `version` it read, and later its end: its completion or its whole rollback as this step's
@@ -616,9 +620,9 @@ escalate to `{escalation_owner}` with the rows.
   releases the lock, that run uses the Action's search in `{evidence_store}` to read back only the claim for
   that `zone` and directory `version` that names this execution and whose time shows it was recorded at
   this read under the lock; without that read-back it leaves the hold
-  set, releases the lock and stops. With the next write `{evidence_store}` takes from this run, record here that
-  the claim's read-back failed, with the `zone`, the `version` and the time of the read under the lock that the
-  claim carries, and when the run released the lock and stopped; a person of the pass whose read-back failed
+  set, releases the lock and stops. With the next write `{evidence_store}` takes from this run, record any failed
+  claim read-back here, with the `zone` and `version` used for the claim and the time and `version` of the locked
+  read, and when the run released the lock and stopped; a person of the pass whose read-back failed
   makes that record, also behind a later search, from what that pass read and wrote and from no claim that a
   search returned, and names in it the two persons of that pass and which of them makes it; a record that lacks
   either, or names another as making it, is one that this Evidence shows to have been made otherwise, and a
