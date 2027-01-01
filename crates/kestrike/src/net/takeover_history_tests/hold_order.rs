@@ -303,6 +303,12 @@ struct Arm {
     /// Whether C acknowledges one more INVALIDATE, of a key of no object on the object's page, whose write keeps the
     /// new entry alone (the plant `SHRINKS`).
     shrunk: bool,
+    /// The versions of the object's key that C invalidates ahead of the object's publication, one INVALIDATE a
+    /// version, each acknowledged.
+    ahead: &'static [u64],
+    /// One more INVALIDATE of the object, by its versions, that C holds behind the arm's own and ahead of the
+    /// acknowledgment, so that one run of the page writes acknowledges both.
+    second: Option<(u64, u64)>,
 }
 
 /// What a history of [`named`] shows.
@@ -337,6 +343,14 @@ fn named(arm: Arm) -> (World, Named) {
             serving.open_suffix(&world.records),
             "premise: C's suffix opens"
         );
+        for &ahead in arm.ahead {
+            hold(serving, &object_key(arm.n), one(ahead));
+            assert_eq!(
+                acknowledge(world, serving),
+                1,
+                "premise: the owner acknowledges the INVALIDATE of version {ahead}"
+            );
+        }
         if arm.n == MEMBER {
             assert!(
                 serving.fill_at(world, MEMBER, version),
@@ -360,6 +374,14 @@ fn named(arm: Arm) -> (World, Named) {
             Ok(true),
             "premise: the INVALIDATE removes the object"
         );
+        if let Some((low, high)) = arm.second {
+            let second = Interval::new(CacheVersion(low), CacheVersion(high)).expect("ordered");
+            assert_eq!(
+                hold_over(serving, arm.n, second),
+                Ok(false),
+                "premise: the second INVALIDATE finds the object removed"
+            );
+        }
         let row = Event::InvalidateInterval {
             n: arm.n,
             label: first(arm.n),
@@ -409,8 +431,8 @@ fn named(arm: Arm) -> (World, Named) {
 }
 
 /// Holds the history of `arm` to `expected` and to a pass of the oracle in which D's account holds the objects D
-/// served as its members, each served whole and none counted as omitted or excused.
-fn passes_as(arm: Arm, expected: Named) {
+/// served as its members, each served whole and none counted as omitted or excused. Returns the world.
+fn passes_as(arm: Arm, expected: Named) -> World {
     let (world, seen) = named(arm);
     assert_eq!(seen, expected, "{arm:?}");
     let accounts = world.judged();
@@ -423,6 +445,16 @@ fn passes_as(arm: Arm, expected: Named) {
     assert_eq!(counts, (members, members), "{arm:?}");
     let apart = (successor.omitted.len(), successor.excused.len());
     assert_eq!(apart, (0, 0), "{arm:?}");
+    world
+}
+
+/// The versions that each row of an INVALIDATE by interval in `world`'s history covers, in the rows' order.
+fn rows_of(world: &World) -> Vec<(u64, u64)> {
+    let row = |event: &Event| match event {
+        Event::InvalidateInterval { interval, .. } => Some((interval.low().0, interval.high().0)),
+        _ => None,
+    };
+    world.events.iter().filter_map(row).collect()
 }
 
 /// The INVALIDATE that names the member's version, with C lost ahead of any capture pass behind it.
@@ -431,6 +463,8 @@ const NAMES_THE_VERSION: Arm = Arm {
     versions: (20, 20),
     sealed: false,
     shrunk: false,
+    ahead: &[],
+    second: None,
 };
 
 /// An acknowledged INVALIDATE that names the member's version excludes it from the next tenure with no record of its
@@ -495,7 +529,7 @@ fn an_invalidate_of_another_version_takes_an_object_at_version_0_out_of_both_ten
         n: 1,
         versions: (5, 5),
         sealed: true,
-        shrunk: false,
+        ..NAMES_THE_VERSION
     };
     passes_as(arm, expected);
 }
@@ -514,6 +548,80 @@ fn control_a_page_write_that_drops_the_named_version_fails_as_a_restore_of_a_cov
     assert_eq!(seen.served.1, [1, 2, 3, 4, 9], "{seen:?}");
     let covered = "a recorded restore of a covered version";
     assert_eq!(violated(world.judged()), (Obligation::History, covered));
+}
+
+/// The INVALIDATE of version 13 with four INVALIDATEs of the member's key acknowledged ahead of the publication, of
+/// versions 1, 5, 9 and 30.
+const JOINS_A_HULL: Arm = Arm {
+    versions: (13, 13),
+    ahead: &[1, 5, 9, 30],
+    ..NAMES_THE_VERSION
+};
+
+/// An INVALIDATE below the member's version that is the fifth interval of its key. The owner keeps four intervals of
+/// a key apart and joins a fifth with them into their hull, here [1, 30], which holds version 20, so C removes the
+/// member and D's load omits it. The history records the hull, which is what the page stores, and D's omission
+/// passes as one of a covered version. A recorder that writes the interval that the wire named, [13, 13], hands the
+/// oracle an INVALIDATE below the version and no removal, and the oracle fails D's rightful omission as a loss.
+#[test]
+fn an_invalidate_that_joins_the_key_s_intervals_into_a_hull_is_recorded_and_judged_by_the_hull() {
+    let four = || vec![1, 2, 3, 4];
+    let expected = Named {
+        load: (4, 1),
+        admits: (false, false),
+        served: (four(), four()),
+    };
+    let world = passes_as(JOINS_A_HULL, expected);
+    assert_eq!(rows_of(&world), [(1, 30)]);
+}
+
+/// The control of the hull's row: a later page write drops the hull, D's load restores the member and D serves
+/// version 20, and the oracle fails the restore of a version that the recorded hull covers. Under the wire's
+/// interval, [13, 13], the same restore and hit pass.
+#[test]
+fn control_a_page_write_that_drops_the_hull_fails_as_a_restore_of_a_covered_version() {
+    let (world, seen) = named(Arm {
+        shrunk: true,
+        ..JOINS_A_HULL
+    });
+    assert_eq!(seen.load, (5, 0), "{seen:?}");
+    assert_eq!(seen.served.1, [1, 2, 3, 4, 9], "{seen:?}");
+    assert_eq!(rows_of(&world), [(1, 30)]);
+    let covered = "a recorded restore of a covered version";
+    assert_eq!(violated(world.judged()), (Obligation::History, covered));
+}
+
+/// Two INVALIDATEs of the member that one run of the page writes acknowledges: [21, 21], which removes the member and
+/// is the row that the caller hands over, and [20, 20], which names its version. The owner holds the two as [20, 21],
+/// and the history records that interval. A later page write drops it, D's load restores the member and D serves
+/// version 20, which the oracle fails as a restore of a covered version. A recorder that pushes the caller's row for
+/// the first acknowledged entry of the key hands the oracle [21, 21] alone, under which that restore and hit pass.
+#[test]
+fn control_two_invalidates_in_one_page_write_are_recorded_as_the_interval_the_owner_holds() {
+    let (world, seen) = named(Arm {
+        versions: (21, 21),
+        second: Some((20, 20)),
+        shrunk: true,
+        ..NAMES_THE_VERSION
+    });
+    assert_eq!(seen.load, (5, 0), "{seen:?}");
+    assert_eq!(seen.served.1, [1, 2, 3, 4, 9], "{seen:?}");
+    assert_eq!(rows_of(&world), [(20, 21)]);
+    let covered = "a recorded restore of a covered version";
+    assert_eq!(violated(world.judged()), (Obligation::History, covered));
+}
+
+/// Two INVALIDATEs of the member that one run of the page writes acknowledges and that the owner keeps apart, [21, 21]
+/// and [30, 30]: no one interval of the key holds both, so one row cannot state what the owner stored, and the
+/// recorder refuses the history.
+#[test]
+#[should_panic(expected = "no one interval of")]
+fn two_invalidates_of_one_key_that_stay_apart_in_one_acknowledgment_are_refused() {
+    named(Arm {
+        versions: (21, 21),
+        second: Some((30, 30)),
+        ..NAMES_THE_VERSION
+    });
 }
 
 /// The INVALIDATEs held ahead of one run of the page writes, at most.

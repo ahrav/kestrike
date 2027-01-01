@@ -4030,7 +4030,8 @@ fn publish<S: Store, L: WatermarkLog>(
     publish_as(world, serving, (n, Event::Invalidate { n, tenure }), client)
 }
 
-/// [`publish`] with `row` as the event of the acknowledged INVALIDATE.
+/// [`publish`] with `row` as the event of the acknowledged INVALIDATE. A row by interval is recorded over the interval
+/// that the tenure's own coverage holds behind the acknowledgment ([`held_row`]).
 fn publish_as<S: Store, L: WatermarkLog>(
     world: &mut World,
     serving: &mut Serving<'_>,
@@ -4047,12 +4048,76 @@ fn publish_as<S: Store, L: WatermarkLog>(
         if covered.is_err() {
             return false;
         }
-        if acknowledged.iter().any(|(of, _)| *of == key) {
-            world.events.push(row);
+        let own = acknowledged.iter().filter(|(of, _)| *of == key);
+        let own: Vec<Interval> = own.map(|(_, interval)| *interval).collect();
+        if !own.is_empty() {
+            world.events.push(held_row(serving, &key, row, &own));
             return true;
         }
     }
     false
+}
+
+/// `row`, the event of an INVALIDATE of `key` that `serving`'s owner acknowledged with the intervals `acknowledged`,
+/// as the tenure's coverage holds it. A row by key is returned as it is. A row by interval takes the one interval of
+/// the key's held ones that holds the row's own and every acknowledged one: the owner joins a key's intervals into
+/// their hull past its bound, so the held interval can be wider than the one that the wire named, and the held one is
+/// what the page write stored and what the next load applies.
+///
+/// # Panics
+///
+/// When the tenure's coverage cannot be read; when no one held interval of the key holds the row's interval and each
+/// acknowledged one, as where one run of the page writes acknowledged two INVALIDATEs of the key that stay apart; and
+/// when the coverage excludes the entry's version while the recorded interval leaves it out, or the other way round.
+/// The row would then tell the oracle something else than the owner stored, and the history is refused.
+fn held_row(
+    serving: &mut Serving<'_>,
+    key: &[u8; 32],
+    row: Event,
+    acknowledged: &[Interval],
+) -> Event {
+    let Event::InvalidateInterval {
+        n,
+        label,
+        tenure,
+        interval,
+        version,
+        durable,
+    } = row
+    else {
+        return row;
+    };
+    let fencing = serving.owner.coverage_mut();
+    let coverage = fencing.and_then(|fencing| fencing.coverage());
+    let coverage = coverage.expect("the acknowledging tenure's coverage");
+    let held = coverage.intervals_of(key);
+    let holds = |outer: &Interval, inner: &Interval| {
+        outer.low() <= inner.low() && inner.high() <= outer.high()
+    };
+    let named = || acknowledged.iter().chain([&interval]);
+    let over = held
+        .iter()
+        .find(|outer| named().all(|inner| holds(outer, inner)));
+    let Some(&over) = over else {
+        panic!(
+            "object {n}: no one interval of {held:?}, which the tenure's coverage holds of the key, holds the \
+             acknowledged {acknowledged:?} beside the row's {interval:?}"
+        );
+    };
+    let entry = CacheVersion(version);
+    assert_eq!(
+        coverage.excludes(key, entry),
+        version == 0 || over.contains(entry),
+        "object {n}: the tenure's coverage and the recorded interval {over:?} disagree on version {version}"
+    );
+    Event::InvalidateInterval {
+        n,
+        label,
+        tenure,
+        interval: over,
+        version,
+        durable,
+    }
 }
 
 /// The successor that reached `taken` attaches the media from `source` behind the shared reservation, runs its
