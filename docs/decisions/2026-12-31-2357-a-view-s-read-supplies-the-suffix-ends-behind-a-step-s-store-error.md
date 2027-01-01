@@ -5,12 +5,13 @@ ahead of any apply, and such an error can follow a write that committed.
 The duties (`host/duties.rs`) now take the ends of the tenure's suffix
 from the next view that they adopt as their read, behind every store
 error of a step and behind any other refusal of a step that left an end
-unlanded. On the turn that adopts that view, the owner thread's one try
-of the capture mutex raises the log's certified and reserved ends to the
-ends the view read (`Duties::land`), and the duties raise the volume's
-certain end, under which retired slots return, to the certified end of
-that read (`Owner::certify_to`). No write of the shard record goes out
-for it.
+unlanded. On the turn that adopts that view, the owner thread tries the
+capture mutex once. A try that takes it raises the log's certified and
+reserved ends to the ends the view read (`Duties::land`); behind a try
+that finds it held, those ends stay owed to the turns behind. On the
+same turn, whatever the try finds, the duties raise the volume's certain
+end, under which retired slots return, to the certified end of that read
+(`Owner::certify_to`). No write of the shard record goes out for it.
 
 Before this, the log's ends moved only behind an acknowledged commit of
 the tenure's own write, or behind a view where a step had lost a try of
@@ -39,8 +40,11 @@ view and one step ahead of their periods" says that the step behind the
 view "commits over that read". The entry that opens "A store step raises
 the certified and the reserved end of the tenure's suffix by one
 conditional write" says that the certification waits for "the step at
-the period, whose commit settles the record". Where the write committed,
-the turn that adopts the view raises the log to the ends the view read,
-and neither end waits for a later step's commit. The write itself still
+the period, whose commit settles the record". Where the write committed
+ahead of the view's read, the view supplies its ends as stated above,
+and neither end waits for a later step's commit. A write that commits
+behind that read stays under the limit that the first of the two entries
+states: its ends wait for the view behind the next step's failed version
+condition, or for the next step that commits. The write itself still
 moves no end of the log; the view that the duties take for their read
 does.
