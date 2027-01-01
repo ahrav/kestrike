@@ -4913,9 +4913,10 @@ fn record_fed() -> Vec<String> {
 /// as many records behind it as stood before it raise nothing. A clean tick under one of the row's hold flags moves
 /// neither the run nor the firing: inside a run one record short of the window the row fires on the record behind
 /// it, and as many such ticks as would end a firing leave a second control behind them silent. A record under a
-/// hold flag that meets the row's condition adds none to a run either, whether its store flag reads true or
-/// false: with one such record inside it, a history of one record more than the window fires on its last record
-/// and on none before.
+/// hold flag that meets the row's condition adds none to a run either and raises nothing itself, whether its store
+/// flag reads true or false: with one such record two records ahead of its last, or one, a history of one record
+/// more than the window, whose statuses carry rising ticks of one boot, fires on its last record and on none
+/// before.
 /// `each_completeness_guard_of_a_multi_guard_row_holds_a_gap_alone` tests each guard of a row with more than one.
 #[test]
 fn each_record_fed_status_row_holds_an_inconclusive_tick() {
@@ -5018,15 +5019,24 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
                     [at[n]],
                     "{signal}: a clean tick under {field} inside a run moves its count neither way"
                 );
-                for read in [true, false] {
-                    let mut banked = control[n - 2..n - 1].to_vec();
+                for (read, ahead) in [(true, 2), (false, 2), (true, 1), (false, 1)] {
+                    let place = n - ahead;
+                    let mut banked = control[place..place + 1].to_vec();
                     hold(&mut banked[0], read);
-                    let steps = [&control[..n - 2], &banked[..], &control[n - 2..n]].concat();
+                    let mut steps = [&control[..place], &banked[..], &control[place..n]].concat();
+                    let mut tick = 0;
+                    for step in &mut steps {
+                        if let controls::Step::Status(parts) = step {
+                            tick += 1;
+                            parts.iter_mut().for_each(|part| part.tick = tick);
+                        }
+                    }
                     let (on, at) = firing_times(row, &steps);
                     assert_eq!(
                         on,
                         [at[n]],
-                        "{signal}: a record under {field} that meets the condition adds none to a run, store {read}"
+                        "{signal}: a record under {field} that meets the condition, {ahead} ahead of the last, adds \
+                         none to a run and raises nothing, store {read}"
                     );
                 }
             }
