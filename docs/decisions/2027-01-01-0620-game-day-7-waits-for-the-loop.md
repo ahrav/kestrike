@@ -1,0 +1,73 @@
+# 2027-01-01. Game day GD-7 and its two failure classes wait for the zone loop
+
+Game day GD-7 and the failure classes `control-plane-outage` and
+`reconciler-stop` promise no takeover while the reconciler is stopped or its
+control-plane calls are denied. They promise one behind that:
+
+- While the deny stands or the reconciler is stopped, no shard of a stopped
+  host is taken over. Its record keeps the owner, the attempt and the named
+  standby, its volume is retained, and nobody serves it.
+- Once the calls are allowed again or the reconciler returns, the zone loop
+  fences that host, and the named standby takes each of its shards over on the
+  same volume and generation.
+- A takeover inside the window disproves the run, and so does a shard not
+  taken over by the end of an observation that the filled package fixes before
+  the run. The run records the time to each takeover.
+- A takeover whose marks stood complete ahead of the deny or of the stop is no
+  part of the claim. The run's reach reads that no such mark stood.
+
+Reason: the fence of a takeover is the detach of the lost owner by the loop,
+and no standby has another. The standby's first step refuses `Unfenced`, with
+no write and no device command, until the volume's record holds the mark of
+that owner (TAKEOVER-FENCE in `crates/kestrike/src/failover/takeover.rs`). A
+search for another way found none: outside tests the takeover's write,
+`take_over` of the store client, has one caller, `Takeover`, behind that
+refusal, and the mark has one writer, `Reconciler::mark_deposed`, which the
+loop alone calls, behind its own detach and two settled listings that omit the
+instance. A planned transfer is the running owner's own write and no takeover.
+A stopped loop writes nothing, and a denied one can neither list nor detach.
+The former texts said that the standby takes over in both cases, so a correct
+system failed the game day, and the readiness record promised a takeover that
+the code refuses.
+
+The cost: while no loop acts, a lost host's shards are served by nobody and
+their clients read the origin. Nothing bounds that time. It ends where the
+owner serves again on its own host, or behind the deny's end or the
+reconciler's return once the fence has taken its own time. The alarms of that
+time name the zone and no shard: a stopped loop raises `status-late` and
+`status-absent`, a denied one `instances-unread` and `volumes-unread`. GD-7
+takes the unbounded wait out of its claim by name.
+
+The fence asks more of the loop than its calls. It ends the attach of a
+shard's owner only where the named standby's host reads live and that host's
+report carries the standby's nomination (`Zone::fences` in
+`crates/kestrike/src/failover/zone_loop/plan.rs`). The reconciler service of
+this repository reads every host's report as unreachable (`NoReports` in
+`crates/kestrike-reconciler/src/sources.rs`), so no host reads live, no
+nomination arrives and the loop's warm-up hold, under which it plans no step,
+never ends while the directory lists a host of the zone. The instance listing
+alone fences nobody. So the prerequisite on the staging build, one sentence in
+the twelve packages that hold it, now asks beside reconciler actuation for a
+source of host reports that answers for each host of the zone, a stopped one
+included. An answer that the host has no report serves. A host that the source
+leaves unanswered keeps the warm-up hold of a new run on, and the loop never
+reads it lost by its silence. In each of those packages a loop without that
+source acts for nobody.
+
+GD-7's package fixes how long a run observes the shards behind the deny and
+behind the reconciler's return, and a short observation would fail a sound
+loop. So its reach names what the loop's configuration puts ahead of a mark: the
+warm-up of a new run, the standby's report, and the settle time ahead of each
+of the two listings. The verdict on the stopped owner's own host adds no time
+there, since the fence ends the attach of an owner that reads live, unknown or
+lost alike. The silent window and the stopped dwell count elsewhere: the loop
+reads a stopped host lost, and replaces it as a standby, only behind both. So
+the re-enrollment drain, whose budget is null today, has to hold both.
+
+No code changes. Each item of the two classes keeps its id, kind, source, floor
+and grade, each package keeps its count of prerequisites, and every package
+stays blocked.
+
+This replaces no decision. The entry of 2026-12-24 in
+[Decisions](../DECISIONS.md) that opens "A takeover on the retained volume
+makes no write" states the fence that these texts now follow.

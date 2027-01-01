@@ -5,7 +5,7 @@
   "acceptance_sha256": "d1a63ff53750cc4ae757ed62f244bd2c122743279d66720666e8ed601daa3b4f",
   "hardware_profiles_sha256": "a4daa81e0481a8e470d9210e9492669ee8905250ee9377bbb3079a448c8bec4d",
   "fis_profiles_sha256": "2c6a56d58a6a87f9721fe355ed74e0ed34162dafc7164ba3668e9d14243eb08d",
-  "gamedays_sha256": "9b6d82f9baefbea0ffe8d63c1449f60ed431b0692bed4567c795517e5c9d31b9",
+  "gamedays_sha256": "7dadf59f73a574a83f99f93d2d1810b446b2ab99d034e3ee2c5cf973b7cef6fa",
   "runbooks_sha256": "9b244c7b3daed75b34cf8e49317b218cad9541e213bf2b62c6df840e8b618cdd",
   "alarms_sha256": null
  },
@@ -364,7 +364,7 @@
    "excluded": {}
   },
   "control-plane-outage": {
-   "meaning": "a control-plane outage, a denied call included, is never read as volume or host loss: the reconciler defers and provisions nothing, and a standby takeover proceeds without it",
+   "meaning": "a control-plane outage, a denied call included, is never read as volume or host loss: the reconciler defers and provisions nothing; a host lost under it keeps its shards by record and their volumes, unserved, and, unless the loop's marks already stand, a standby takes them over only once the loop's calls answer again and it has fenced that host",
    "failure_class": null,
    "requirement": "R2",
    "delegated": null,
@@ -372,7 +372,7 @@
    "excluded": {}
   },
   "reconciler-stop": {
-   "meaning": "with the zone reconciler stopped, each named standby still takes its shard over on the surviving volume and no volume is created; a predecessor that observes its deposition withdraws, no acknowledged invalidation is lost, and standby repair resumes when the reconciler returns",
+   "meaning": "with the zone reconciler stopped no volume is created, and no named standby takes a shard over unless the loop's marks already stand: a lost host's shards wait unserved on their volumes; a predecessor that observes its deposition withdraws, no acknowledged invalidation is lost, and when the reconciler returns it fences the lost host, the standby takes over, and standby repair resumes",
    "failure_class": null,
    "requirement": "R2",
    "delegated": null,
@@ -888,11 +888,11 @@
    "max_age_days": null, "floor": null, "gap_owner": "game-day package lead (O-7): the deferred live game-day runs"},
   {"id": "control-plane-outage-staging", "domain": "resilience-tests", "class": "control-plane-outage",
    "requirement": "R2",
-   "criterion": "a staged control-plane deny provisions nothing and is never read as host or volume loss, a host stop under it ends in its standby's takeover, and standby repair resumes once the deny lifts",
+   "criterion": "a staged control-plane deny provisions nothing and is never read as host or volume loss; a host stop under it ends in no takeover while the deny stands, and once the deny lifts its standbys' takeovers follow and standby repair resumes",
    "kind": "staging", "source": "gameday:GD-7", "applicability": "applicable", "invalidators": ["revision", "catalog", "guardrail"],
    "max_age_days": null, "floor": null, "gap_owner": "game-day package lead (O-7): the deferred live game-day runs"},
   {"id": "reconciler-stop-staging", "domain": "resilience-tests", "class": "reconciler-stop", "requirement": "R2",
-   "criterion": "with the reconciler stopped in staging, a host stop ends in its standbys' takeovers, and standby repair resumes when it returns",
+   "criterion": "with the reconciler stopped in staging, a host stop ends in no takeover until the reconciler returns and in its standbys' takeovers behind that, and standby repair resumes",
    "kind": "staging", "source": "gameday:GD-7", "applicability": "applicable", "invalidators": ["revision", "catalog", "guardrail"],
    "max_age_days": null, "floor": null, "gap_owner": "game-day package lead (O-7): the deferred live game-day runs"},
   {"id": "volume-impairment-hold-staging", "domain": "resilience-tests", "class": "volume-impairment-hold",

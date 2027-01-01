@@ -18,9 +18,10 @@
 //!
 //! While a zone's control plane is down its zone double fails every instance, volume and attachment listing, and
 //! the loops' attach, detach and create calls fail unknown before they reach the double. The store and the hosts'
-//! reports stay up, so a standby the volume record already enrolls takes a lost shard over. The loop, which confirms
-//! a host's loss from the instance listing, names `LossUnconfirmed` for the needs a loss leaves and repairs them
-//! after the heal.
+//! reports stay up, and no standby takes a lost shard over: its takeover waits for the fence's mark of the lost
+//! owner, which the loop writes behind its own detach and two listings. The loop, which confirms a host's loss from
+//! the instance listing, names `LossUnconfirmed` for the needs a loss leaves; after the heal it fences the lost
+//! owner and repairs the needs.
 //!
 //! A latency window charges each request of its actor rounds, and the fleet defers a reconciler's next tick by the
 //! rounds its last tick was charged. The charge lands between ticks: the tick that sent the requests surveys and
@@ -58,11 +59,10 @@ use super::{Fleet, Plant};
 
 /// The rounds a dependency fault of a fault scenario lasts before its heal.
 pub(crate) const FAULT_ROUNDS: u64 = 40;
-/// The rounds the control-plane outage of the plane-outage scenario lasts. H0 crashes inside the outage, H3 takes
-/// its first two shards over, and the fleet's host loop sweeps those two recoveries, which turns the fleet and
-/// steps no episode: on root 1 the outage fires at round 33 and the sweeps end at round 120. The outage lasts past
-/// them, so its heal runs in its scripted round and the run's tail, which counts from that round, covers the
-/// ticks in which the zone's loop confirms the two losses again and repairs them.
+/// The rounds the control-plane outage of the plane-outage scenario lasts. H0 crashes inside the outage, and no
+/// takeover of its shards returns a session before the heal, since each waits for the fence's mark of H0's entry. The
+/// run's tail counts from the round of the heal and covers the ticks in which the zone's loop confirms the two losses
+/// again, fences H0 and repairs the shards.
 pub(crate) const PLANE_ROUNDS: u64 = 100;
 /// The rounds a latency window charges each request.
 pub(crate) const LATENCY_ROUNDS: u64 = 3;
