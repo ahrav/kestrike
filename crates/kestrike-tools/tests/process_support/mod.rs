@@ -2,11 +2,13 @@
 //!
 //! A case reads a marker its stand-in wrote through [`marker`], which opens the file once without
 //! blocking, requires a regular file and bounds its size. It names a process it may signal by a
-//! [`Pinned`], a pidfd: one opened on a child the case holds unreaped, or one opened on a published id
-//! and confirmed by the case's token in that process's environment. A signal through the pidfd reaches
+//! [`Pinned`], a pidfd: one opened on a child the case holds unreaped, one that a child opened on itself
+//! and handed over, or one opened on a published id and confirmed by the case's token in that process's
+//! environment. A signal through the pidfd reaches
 //! that process alone, even if the kernel reassigns its PID. A case polls a child it holds
 //! unreaped through [`report`], which makes one nonblocking `waitid` call and returns `None` when
-//! `waitid` succeeds with no report.
+//! `waitid` succeeds with no report. [`own_leg`] runs a case in a leg of its own, whose end ends and
+//! collects every process that the case started.
 
 #![cfg(target_os = "linux")]
 
@@ -16,8 +18,10 @@ use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::net::UnixDatagram;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::Child;
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// [`marker`] accepts at most `MARKER_BOUND` bytes and reads up to one extra byte to detect oversized
@@ -156,11 +160,20 @@ pub(crate) fn records(path: &Path) -> io::Result<Vec<Stat>> {
 /// `report` propagates `waitid` errors, including `ECHILD` when `id` identifies neither a child
 /// nor a tracee of the caller.
 pub(crate) fn report(id: u32, options: libc::c_int) -> io::Result<Option<(i32, i32)>> {
+    waitid(libc::P_PID, id, options)
+}
+
+/// The `waitid` call of [`report`] for the process that `id` names as an id of `kind`.
+fn waitid(
+    kind: libc::idtype_t,
+    id: libc::id_t,
+    options: libc::c_int,
+) -> io::Result<Option<(i32, i32)>> {
     // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` writes into alone; with
     // `WNOHANG` it leaves the process id 0 there while the child has nothing to report.
     let (found, pid, code, status) = unsafe {
         let mut info: libc::siginfo_t = std::mem::zeroed();
-        let found = libc::waitid(libc::P_PID, id, &mut info, options | libc::WNOHANG);
+        let found = libc::waitid(kind, id, &mut info, options | libc::WNOHANG);
         (found, info.si_pid(), info.si_code, info.si_status())
     };
     if found != 0 {
@@ -522,12 +535,7 @@ pub(crate) fn opened(pid: libc::pid_t) -> io::Result<OwnedFd> {
 }
 
 fn opened_beneath(pid: libc::pid_t) -> io::Result<(fs::File, OwnedFd)> {
-    if pid < 1 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("{pid} is no id of one process"),
-        ));
-    }
+    names_one_process(pid)?;
     let root = proc_root()?;
     let device = own_namespace(&root)?;
     // SAFETY: `pidfd_open` takes both `pid` and its flags by value.
@@ -562,6 +570,18 @@ fn opened_beneath(pid: libc::pid_t) -> io::Result<(fs::File, OwnedFd)> {
     Ok((root, held))
 }
 
+/// `InvalidInput` for an id below 1. `/proc` shows the id 0 for a pidfd whose process the reader's PID
+/// namespace does not number.
+fn names_one_process(pid: libc::pid_t) -> io::Result<()> {
+    if pid < 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{pid} is no id of one process"),
+        ));
+    }
+    Ok(())
+}
+
 /// Whether the process of the pidfd `held` has exited: the pidfd then polls readable.
 fn exited(held: &OwnedFd) -> bool {
     let mut polled = libc::pollfd {
@@ -571,6 +591,20 @@ fn exited(held: &OwnedFd) -> bool {
     };
     // SAFETY: `polled` is one initialized `pollfd` that outlives the call, and the count is 1.
     unsafe { libc::poll(&mut polled, 1, 0) == 1 }
+}
+
+/// [`Pinned::signal`] through the pidfd `held`.
+fn signalled(held: &OwnedFd, signal: libc::c_int) -> io::Result<bool> {
+    let words = [held.as_raw_fd().into(), signal.into(), 0, 0, 0, 0];
+    // SAFETY: `pidfd_send_signal` with a null `siginfo` and zero flags sends `signal` to the
+    // process that the pidfd `held` names.
+    if unsafe { raw(libc::SYS_pidfd_send_signal, words) } == 0 {
+        return Ok(true);
+    }
+    match io::Error::last_os_error() {
+        error if error.raw_os_error() == Some(libc::ESRCH) => Ok(false),
+        error => Err(error),
+    }
 }
 
 impl Pinned {
@@ -599,6 +633,34 @@ impl Pinned {
             },
             Err(error) => panic!("the child {pid} is pinned: {error}"),
         }
+    }
+
+    /// `handed` pins the process `id` by `held`, a pidfd that the caller was given, and opens no
+    /// process by the id. It makes the checks of [`opened`] on `held`: `/proc` numbers this process
+    /// in its own PID namespace and shows `id` for the descriptor ([`shows`]).
+    ///
+    /// # Errors
+    ///
+    /// The error of a record's read, an error for an `id` that `pid_t` does not hold, `InvalidInput`
+    /// for an `id` of 0, and `InvalidData` for a `/proc` of another PID namespace and for a `held`
+    /// that is no pidfd or whose process has another id or is reaped. A refusal closes `held` and
+    /// sends its process no signal.
+    pub(crate) fn handed(id: u32, held: OwnedFd) -> io::Result<Self> {
+        let pid = libc::pid_t::try_from(id).map_err(io::Error::other)?;
+        names_one_process(pid)?;
+        let root = proc_root()?;
+        let device = own_namespace(&root)?;
+        if !shows(&root, held.as_raw_fd(), pid, device)? {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("/proc does not show the given descriptor as a pidfd of the process {pid}"),
+            ));
+        }
+        Ok(Self {
+            pid,
+            held,
+            armed: true,
+        })
     }
 
     /// `carrying` returns
@@ -652,12 +714,16 @@ impl Pinned {
 
     /// `wrote` reads `/proc/<pid>/stat` and returns whether it names the id, the start time, the parent
     /// and the group of `record` while the pidfd shows a process that has not exited. A process that
-    /// lived across the read kept its id, so the record read was its own.
+    /// lived across the read kept its id, so the record read was its own. Behind the process's end
+    /// `wrote` reads nothing, since another process can have the id by then.
     ///
     /// # Errors
     ///
     /// `wrote` propagates the errors of [`Stat::read`].
     pub(crate) fn wrote(&self, record: &Stat) -> io::Result<bool> {
+        if self.ended() {
+            return Ok(false);
+        }
         let live = Stat::read(self.pid)?;
         let same = |live: Stat| {
             (live.pid, live.start, live.parent, live.group)
@@ -678,29 +744,17 @@ impl Pinned {
     ///
     /// `signal` returns the send's error unless it is `ESRCH`.
     pub(crate) fn signal(&self, signal: libc::c_int) -> io::Result<bool> {
-        // SAFETY: `pidfd_send_signal` with a null `siginfo` and zero flags sends `signal` to the
-        // process that the pidfd `self.held` names.
-        let sent = unsafe {
-            raw(
-                libc::SYS_pidfd_send_signal,
-                [
-                    libc::c_long::from(self.held.as_raw_fd()),
-                    libc::c_long::from(signal),
-                    0,
-                    0,
-                    0,
-                    0,
-                ],
-            )
-        };
-        if sent == 0 {
-            return Ok(true);
-        }
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() == Some(libc::ESRCH) {
-            return Ok(false);
-        }
-        Err(error)
+        signalled(&self.held, signal)
+    }
+
+    /// [`report`] for the process of the pidfd, whatever process has its number.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`report`].
+    pub(crate) fn report(&self, options: libc::c_int) -> io::Result<Option<(i32, i32)>> {
+        let pidfd = libc::id_t::try_from(self.held.as_raw_fd()).map_err(io::Error::other)?;
+        waitid(libc::P_PIDFD, pidfd, options)
     }
 
     /// Whether the process is reaped. An exited process takes signal 0 until its parent's wait.
@@ -727,6 +781,371 @@ impl Drop for Pinned {
             let _ = self.signal(libc::SIGKILL);
         }
     }
+}
+
+/// One control message with room for two descriptors, as `sendmsg` reads it and `recvmsg` writes it:
+/// the descriptors stand right behind the header. [`sent`] fills one place. The kernel rounds the
+/// room for a message up to the header's alignment, so on a 64-bit target the room for one
+/// descriptor takes two. [`received`] reads the second place as well, where the kernel installs a
+/// descriptor that a sender adds.
+#[repr(C)]
+struct Rights {
+    header: libc::cmsghdr,
+    handles: [libc::c_int; 2],
+}
+
+impl Rights {
+    /// The length that the header of a message with `count` descriptors states.
+    const fn length(count: usize) -> usize {
+        std::mem::offset_of!(Self, handles) + count * size_of::<libc::c_int>()
+    }
+
+    fn of(handle: libc::c_int) -> Self {
+        // SAFETY: `Rights` holds integers alone, so all-zero bytes are a value of it.
+        let mut rights: Self = unsafe { std::mem::zeroed() };
+        rights.header.cmsg_len = Self::length(1) as _;
+        rights.header.cmsg_level = libc::SOL_SOCKET;
+        rights.header.cmsg_type = libc::SCM_RIGHTS;
+        rights.handles[0] = handle;
+        rights
+    }
+
+    /// A message of no byte with these rights. It points to them, so they stay in place through
+    /// each call that takes it.
+    fn message(&mut self) -> libc::msghdr {
+        // SAFETY: `msghdr` holds integers and pointers alone, so all-zero bytes are a value of it.
+        let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+        message.msg_control = (&raw mut *self).cast();
+        message.msg_controllen = size_of::<Self>() as _;
+        message
+    }
+}
+
+/// Opens a handle on the calling process and sends it over `socket`. A child calls `sent` between
+/// fork and exec, where its own number names the child itself. `sent` makes the calls `getpid`,
+/// `pidfd_open` and `sendmsg`, allocates nothing and takes no lock. The child's own copy of the
+/// handle closes at its exec.
+fn sent(socket: &UnixDatagram) -> io::Result<()> {
+    // SAFETY: `getpid` has no precondition, and `pidfd_open` takes the id and its flags by value.
+    let opened = unsafe { raw(libc::SYS_pidfd_open, [libc::getpid().into(), 0, 0, 0, 0, 0]) };
+    let mut rights = Rights::of(libc::c_int::try_from(opened).unwrap_or(-1));
+    if rights.handles[0] < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let message = rights.message();
+    // SAFETY: `sendmsg` reads `message` and `rights`, which both live through the call.
+    if unsafe { libc::sendmsg(socket.as_raw_fd(), &raw const message, 0) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Takes the handle that [`sent`] sent to the peer `socket`, and waits for none.
+///
+/// # Errors
+///
+/// The error of `recvmsg`, which is `EAGAIN` where nothing was sent, and `InvalidData` for a message
+/// that is no descriptor alone: one with a byte or with another count of descriptors, and one that
+/// was cut, as in a process that has too few numbers left for its descriptors. Each descriptor that
+/// such a message brought is closed.
+fn received(socket: &UnixDatagram) -> io::Result<OwnedFd> {
+    let mut rights = Rights::of(-1);
+    let mut message = rights.message();
+    let flags = libc::MSG_CMSG_CLOEXEC | libc::MSG_DONTWAIT;
+    // SAFETY: `recvmsg` writes `message` and at most the bytes of `rights`, which both live through
+    // the call.
+    let bytes = unsafe { libc::recvmsg(socket.as_raw_fd(), &raw mut message, flags) };
+    if bytes < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let (room, length): (usize, usize) = (message.msg_controllen as _, rights.header.cmsg_len as _);
+    let kind = (rights.header.cmsg_level, rights.header.cmsg_type);
+    let brought = match length.checked_sub(Rights::length(0)) {
+        Some(places) if room >= length && kind == (libc::SOL_SOCKET, libc::SCM_RIGHTS) => {
+            places / size_of::<libc::c_int>()
+        }
+        _ => 0,
+    };
+    let places = rights.handles.iter().take(brought);
+    // SAFETY: the kernel's header states `brought` descriptors, and `recvmsg` made each of them in
+    // this process and wrote it at its place. The value built from a place alone owns it.
+    let mut handles: Vec<_> = places
+        .map(|handle| unsafe { OwnedFd::from_raw_fd(*handle) })
+        .collect();
+    let cut = message.msg_flags & (libc::MSG_TRUNC | libc::MSG_CTRUNC) != 0;
+    match (handles.pop(), handles.is_empty()) {
+        (Some(handle), true) if bytes == 0 && !cut => Ok(handle),
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("the message is no handle alone: {brought} descriptors, cut: {cut}"),
+        )),
+    }
+}
+
+/// Makes the child of `command` open a handle on itself and send it ahead of its program, and
+/// returns the socket from which [`received`] takes that handle once the program runs. Where the open
+/// or the send fails, the child starts no program and the spawn returns that error. A child that is
+/// killed ahead of its send gives no handle, and its spawn can still return it as a child.
+fn handing_itself(command: &mut Command) -> UnixDatagram {
+    let (socket, peer) = UnixDatagram::pair().expect("the socket pair is made");
+    // SAFETY: between fork and exec the child calls `sent` alone, whose three system calls are
+    // async-signal-safe, and which allocates nothing and takes no lock.
+    unsafe { command.pre_exec(move || sent(&peer)) };
+    socket
+}
+
+/// Starts `command` in a leg and returns the child with a pin by the handle that the child opened on
+/// itself ([`handing_itself`]), so no process is opened by a number.
+///
+/// The spawn waits with no bound for a child that stands still ahead of its program, and a start that
+/// fails behind its spawn leaves the child as it is. The leg's bound ends the one and the leg's end the
+/// other ([`own_leg`]).
+///
+/// # Errors
+///
+/// The spawn's error. Behind the spawn, the error of [`received`] or of [`Pinned::handed`].
+///
+/// # Panics
+///
+/// The process is no leg.
+pub(crate) fn started(command: Command) -> io::Result<(Child, Pinned)> {
+    let part = std::env::var(LEG).unwrap_or_default();
+    assert!(
+        part.starts_with("leg "),
+        "a case that starts a process opens with `own_leg!`"
+    );
+    spawned(command)
+}
+
+/// [`started`] for a start in any process.
+fn spawned(mut command: Command) -> io::Result<(Child, Pinned)> {
+    let socket = handing_itself(&mut command);
+    let child = command.spawn()?;
+    let pin = received(&socket).and_then(|handle| Pinned::handed(child.id(), handle))?;
+    Ok((child, pin))
+}
+
+/// Runs the rest of a case in a leg of its own, once for each row, and gives the row there. It stands
+/// first in each case that starts a process or that puts a filter on its thread.
+///
+/// A leg is two processes of the test executable. Its keeper ([`keeps`]) leads a session and is the
+/// child subreaper of all that is started below it. The keeper's one child runs the case with the row.
+/// The keeper waits for that child alone until it has ended or the leg's bound has come. Then it kills
+/// each child that it has and collects what has ended, again and again until the kernel gives it no
+/// child. A process whose parent ends becomes the keeper's child, so none is left behind.
+///
+/// Two things follow for the case:
+/// - Nothing else waits for its children. An orphan of theirs keeps its number until the leg's end. So
+///   the number of a child that the case holds unreaped, or of an orphan, names that process alone, and
+///   a standard wait or kill is sound.
+/// - It needs no teardown. However it ends, no process that it started is behind its leg, and [`leg`]
+///   looks for one.
+///
+/// A subreaper needs no privilege. A process namespace needs a user namespace and a control group needs
+/// a delegated one, and a host may refuse both. What a leg does not hold:
+/// - a process that a service manager starts for the case;
+/// - a process that the keeper may not signal. The keeper then fails at ten seconds;
+/// - anything, where the keeper itself is killed from outside. The parent's look at the session then
+///   fails the case;
+/// - the time behind a kill of the whole test process: its legs run on, to their bound of 600 s at most.
+macro_rules! own_leg {
+    () => {
+        $crate::process_support::own_leg!("case")
+    };
+    ($($row:expr),+ $(,)?) => {
+        match $crate::process_support::leg(&[$($row),+]) {
+            Some(row) => row,
+            None => return,
+        }
+    };
+}
+pub(crate) use own_leg;
+
+/// The environment variable that tells a process its part in a leg: `leg ROW` for the leg itself, and
+/// for its keeper the leg's bound as nanoseconds of [`clock`] in the place of `leg`.
+const LEG: &str = "KESTRIKE_TEST_LEG";
+
+/// The bound of a leg. A case's own limits stand far below it.
+const LEG_BOUND: Duration = Duration::from_secs(600);
+
+/// How long behind a leg's bound its keeper may take to collect what it killed.
+const COLLECTED: Duration = Duration::from_secs(10);
+
+/// The host's monotonic clock, which a leg's keeper and its parent read alike, so that one bound holds
+/// for both.
+fn clock() -> Duration {
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `clock_gettime` writes `now`, storage for one `timespec`, which outlives the call.
+    let read = unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut now) };
+    assert_eq!(read, 0, "the clock reads: {}", io::Error::last_os_error());
+    let seconds = u64::try_from(now.tv_sec).expect("the clock is positive");
+    Duration::new(seconds, now.tv_nsec.try_into().expect("a part of a second"))
+}
+
+/// The ids of the processes that `/proc` lists.
+fn processes() -> Vec<libc::pid_t> {
+    fs::read_dir("/proc")
+        .expect("`/proc` opens")
+        .map(|entry| entry.expect("`/proc` lists its entries").file_name())
+        .filter_map(|name| name.to_str()?.parse().ok())
+        .collect()
+}
+
+/// The session of the process `pid`, or `None` where no process has that id. A session whose leader
+/// stands outside the caller's process namespace reads 0.
+fn session(pid: libc::pid_t) -> Option<libc::pid_t> {
+    // SAFETY: `getsid` takes the id by value and touches no memory.
+    let session = unsafe { libc::getsid(pid) };
+    let gone = io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+    assert!(session >= 0 || gone, "the session of {pid} is read");
+    (session >= 0).then_some(session)
+}
+
+/// The processes of the session `of`.
+fn members(of: libc::pid_t) -> Vec<libc::pid_t> {
+    let mut members = processes();
+    members.retain(|&pid| session(pid) == Some(of));
+    members
+}
+
+/// Whether a leg passes: its keeper exits with 0, the harness's line of one passed case stands on
+/// standard output, and no process of the keeper's session is left.
+fn passed(ended: &io::Result<Option<(i32, i32)>>, out: &str, left: &[libc::pid_t]) -> bool {
+    matches!(ended, Ok(Some((libc::CLD_EXITED, 0))))
+        && out.contains("test result: ok. 1 passed;")
+        && left.is_empty()
+}
+
+/// The function of [`own_leg`]. In a leg it returns the leg's row. Otherwise it returns `None`, in the
+/// test process behind the legs of all `rows` and in a keeper behind its leg. The test process repeats
+/// what each leg wrote to standard error, such as the words of a part that a host did not let run.
+///
+/// # Panics
+///
+/// In the test process, unless each leg passes ([`passed`]).
+pub(crate) fn leg(rows: &[&str]) -> Option<String> {
+    let part = std::env::var(LEG).ok();
+    match part.as_deref().and_then(|part| part.split_once(' ')) {
+        Some(("leg", row)) => return Some(row.to_owned()),
+        Some((bound, row)) => {
+            let bound = bound.parse().expect("a keeper's bound is a number");
+            keeps(row, Duration::from_nanos(bound));
+        }
+        None => {
+            for row in rows {
+                let (ended, [out, err], left) = kept(row, LEG_BOUND);
+                assert!(
+                    passed(&ended, &out, &left),
+                    "the leg {row:?}: its keeper ended with {ended:?} and left the processes {left:?}\n{out}\n{err}"
+                );
+                eprint!("{err}");
+            }
+        }
+    }
+    None
+}
+
+/// The calling case once more in a process of its own, with `part` for [`leg`]. The test harness gives
+/// a case's thread the case's name.
+fn again(part: &str) -> Command {
+    let case = std::thread::current();
+    let case = case.name().expect("a case's thread has the case's name");
+    let mut again = Command::new(std::env::current_exe().expect("the test executable has a path"));
+    again
+        .args(["--exact", case, "--nocapture", "--test-threads=1"])
+        .env(LEG, part);
+    again
+}
+
+/// The report of a keeper's end, what its standard output and its standard error held, and the processes
+/// of its session that were left.
+type Kept = (
+    io::Result<Option<(i32, i32)>>,
+    [String; 2],
+    Vec<libc::pid_t>,
+);
+
+/// Runs the calling case as the leg `row` under a keeper, with the bound `within`.
+///
+/// Other cases share the calling process, so the keeper is held, polled and collected through its
+/// handle. The streams go to files in memory: a read of them waits for nobody. The session is looked
+/// for while the keeper is unreaped, so its number is the keeper's own. A keeper that leads no session,
+/// or that runs on far behind the leg's bound, is a panic, and its pin then kills it.
+fn kept(row: &str, within: Duration) -> Kept {
+    let bound = clock() + within;
+    let streams = ["standard output", "standard error"].map(|name| {
+        let made = rustix::fs::memfd_create(name, rustix::fs::MemfdFlags::CLOEXEC);
+        fs::File::from(made.expect("premise: a file in memory"))
+    });
+    let [out, err] = [&streams[0], &streams[1]].map(|stream| stream.try_clone().expect("a stream"));
+    let mut keeper = again(&format!("{} {row}", bound.as_nanos()));
+    keeper.stdin(Stdio::null()).stdout(out).stderr(err);
+    let (_, pin) = spawned(keeper).expect("premise: the leg's keeper starts");
+    while !pin.ended() {
+        let late = clock() >= bound + 2 * COLLECTED;
+        assert!(!late, "the keeper of the leg {row:?} runs on");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let said = streams.map(|mut stream| {
+        let mut bytes = Vec::new();
+        io::Seek::rewind(&mut stream).expect("a stream rewinds");
+        stream.read_to_end(&mut bytes).expect("a stream reads");
+        String::from_utf8_lossy(&bytes).into_owned()
+    });
+    let leads = session(pin.pid) == Some(pin.pid);
+    assert!(leads, "premise: the keeper leads a session: {said:?}");
+    let mut left = members(pin.pid);
+    left.retain(|&pid| pid != pin.pid);
+    let ended = pin.report(libc::WEXITED);
+    pin.released();
+    (ended, said, left)
+}
+
+/// The keeper's part of a leg, as [`own_leg`] states it. The kill by a number is of a child that this
+/// process has not collected, and nothing else here collects one.
+///
+/// # Panics
+///
+/// Behind the end of all that was below the keeper, where the leg did not exit with 0 or was ended at
+/// `bound`, and where a process outlives its kill by [`COLLECTED`].
+fn keeps(row: &str, bound: Duration) {
+    use rustix::process::{Pid, Signal, getpid, kill_process, set_child_subreaper, setsid};
+    setsid().expect("premise: the keeper leads a session");
+    set_child_subreaper(Some(getpid())).expect("premise: the keeper is a subreaper");
+    let leg = again(&format!("leg {row}"))
+        .spawn()
+        .map(|leg| leg.id())
+        .expect("the leg starts");
+    let ended = loop {
+        match report(leg, libc::WEXITED) {
+            Ok(None) if clock() < bound => std::thread::sleep(Duration::from_millis(2)),
+            ended => break ended,
+        }
+    };
+    let begun = clock();
+    let own = getpid().as_raw_nonzero().get();
+    loop {
+        let late = clock() >= begun + COLLECTED;
+        assert!(!late, "a process of the leg {row:?} outlives its kill");
+        for pid in processes() {
+            if matches!(Stat::read(pid), Ok(Some(stat)) if stat.parent == own) {
+                let _ = kill_process(Pid::from_raw(pid).expect("a positive id"), Signal::KILL);
+            }
+        }
+        match waitid(libc::P_ALL, 0, libc::WEXITED) {
+            Ok(Some(_)) => {}
+            Ok(None) => std::thread::sleep(Duration::from_millis(1)),
+            Err(error) if error.raw_os_error() == Some(libc::ECHILD) => break,
+            Err(error) => panic!("the keeper collects its children: {error}"),
+        }
+    }
+    assert!(
+        matches!(ended, Ok(Some((libc::CLD_EXITED, 0)))),
+        "the leg {row:?} ended with {ended:?}; `Ok(None)` is a leg that ran to its bound"
+    );
 }
 
 /// `answered` waits ten seconds for the answer of a worker that opens the FIFO `fifo` for
@@ -814,35 +1233,26 @@ fn a_marker_is_read_from_a_regular_file_within_its_bound_and_refused_otherwise()
 
 #[test]
 fn a_released_pin_sends_its_process_no_signal() {
-    let mut child = std::process::Command::new("/bin/sh")
+    own_leg!();
+    let mut child = Command::new("/bin/sh")
         .args(["-c", "read line; exit 0"])
-        .stdin(std::process::Stdio::piped())
+        .stdin(Stdio::piped())
         .spawn()
         .expect("the shell starts");
     Pinned::child(&child).released();
     drop(child.stdin.take());
-    let begun = Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait().expect("the shell is polled") {
-            break status;
-        }
-        if begun.elapsed() >= Duration::from_secs(30) {
-            let _ = child.kill();
-            let _ = child.wait();
-            panic!("the shell ends at the end of its standard input");
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    };
+    let status = child.wait().expect("the shell is waited for");
     assert!(status.success(), "the released shell ended with {status}");
 }
 
 #[test]
 fn a_pin_tells_its_process_s_stat_record_from_one_of_another_field_or_of_an_ended_process() {
-    let mut child = std::process::Command::new("/bin/sh")
+    own_leg!();
+    let mut child = Command::new("/bin/sh")
         .args(["-c", "read line; exit 0"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .expect("the shell starts");
     let pin = Pinned::child(&child);
@@ -870,13 +1280,13 @@ fn a_pin_tells_its_process_s_stat_record_from_one_of_another_field_or_of_an_ende
     let lived = pin.wrote(&own).ok();
     let told = others.map(|record| pin.wrote(&record).ok());
     child.kill().expect("the shell is killed");
-    let begun = Instant::now();
-    while !pin.ended() && begun.elapsed() < Duration::from_secs(30) {
+    while !pin.ended() {
         std::thread::sleep(Duration::from_millis(1));
     }
     let ended = Stat::read(pin.pid).ok().flatten();
     let unreaped = pin.wrote(&own).ok();
     child.wait().expect("the shell is reaped");
+    call_answered(libc::SYS_openat, libc::EPERM);
     let after = pin.wrote(&own).ok();
     pin.released();
     assert_eq!(lived, Some(true));
@@ -1264,18 +1674,9 @@ fn bound(source: &Path, target: &str) {
     );
 }
 
-/// `Reaped` attempts to kill and reap its child on drop, including during unwinding.
-struct Reaped(Child);
-
-impl Drop for Reaped {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
-
 /// [`opened`] owns a pidfd of a child and of a live process that is no child, and refuses an id
-/// below 1. The test bind-mounts a directory containing the copied `fdinfo` record over
+/// below 1, as [`Pinned::handed`] refuses 0. The test bind-mounts a directory containing the copied
+/// `fdinfo` record over
 /// `/proc/thread-self/fdinfo`, and a copy of the caller's status over that status, in a mount
 /// namespace of its own: a read by path takes each copy, and the reads beneath the held `/proc`
 /// refuse each with `EXDEV`. The test bind-mounts a copy of a carrier's environment, which holds
@@ -1284,8 +1685,8 @@ impl Drop for Reaped {
 /// the namespace legs on a host where `unshare` cannot make a user and a mount namespace.
 #[test]
 fn a_pidfd_is_owned_only_through_records_beneath_the_held_proc() {
-    use std::process::{Command, Stdio};
     const CARRIED: &str = "KESTRIKE_PROCESS_SUPPORT_CARRIED";
+    own_leg!();
     let module = module_path!()
         .split_once("::")
         .map_or("", |(_, module)| module);
@@ -1293,19 +1694,24 @@ fn a_pidfd_is_owned_only_through_records_beneath_the_held_proc() {
     let child = Command::new("sleep")
         .arg("60")
         .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
+        .map(|child| child.id())
         .expect("premise: `sleep` starts");
-    let child = Reaped(child);
-    let pid = libc::pid_t::try_from(child.0.id()).expect("a process id fits pid_t");
+    let pid = libc::pid_t::try_from(child).expect("a process id fits pid_t");
     if std::env::var(MOUNTED).ok().as_deref() != Some(id.as_str()) {
         for none in [0, -1] {
             let refused = opened(none).expect_err("an id of no one process gives a pidfd");
             assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{refused}");
         }
+        let own = opened(pid).expect("a child's pidfd is owned");
+        let refused = Pinned::handed(0, own).map(Pinned::released);
+        let refused = refused.expect_err("an id of no one process gives a pin");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{refused}");
         let held = opened(pid);
         // SAFETY: `getppid` takes no argument.
         let parent = opened(unsafe { libc::getppid() });
-        drop(child);
         drop(held.expect("a child's pidfd is owned"));
         drop(parent.expect("the pidfd of a live process that is no child is owned"));
         let unshared = ["--user", "--map-root-user", "--mount"];
@@ -1351,10 +1757,12 @@ fn a_pidfd_is_owned_only_through_records_beneath_the_held_proc() {
         .arg("60")
         .env(CARRIED, &id)
         .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
+        .map(|child| child.id())
         .expect("premise: `sleep` starts");
-    let carrier = Reaped(carrier);
-    let carrying = libc::pid_t::try_from(carrier.0.id()).expect("a process id fits pid_t");
+    let carrying = libc::pid_t::try_from(carrier).expect("a process id fits pid_t");
     let token = [CARRIED.as_bytes(), b"=", id.as_bytes()].concat();
     let carries = |environ: &[u8]| environ.split(|&byte| byte == 0).any(|entry| entry == token);
     let environ = format!("/proc/{pid}/environ");
@@ -1369,7 +1777,6 @@ fn a_pidfd_is_owned_only_through_records_beneath_the_held_proc() {
     let taken = fs::read(&environ).ok();
     let armed = Pinned::carrying(pid, CARRIED, OsStr::new(&id)).map(Pinned::released);
     let reopened = opened(pid).map(drop);
-    drop(carrier);
     let number = held.as_raw_fd().to_string();
     let info = format!("/proc/thread-self/fdinfo/{number}");
     let status = "/proc/thread-self/status";
@@ -1392,7 +1799,6 @@ fn a_pidfd_is_owned_only_through_records_beneath_the_held_proc() {
         let by_path = marker(Path::new(record)).ok();
         crossed.push((name, by_path == Some(text), beneath));
     }
-    drop(child);
     let _ = scratch.removed();
     assert_eq!(shown.ok(), Some(true), "a genuine fdinfo names no pidfd");
     assert!(
@@ -1426,52 +1832,6 @@ fn a_pidfd_is_owned_only_through_records_beneath_the_held_proc() {
     }
 }
 
-/// Names the leg that a filtered case runs in a process of its own.
-const ANSWERED: &str = "KESTRIKE_PROCESS_SUPPORT_ANSWERED";
-
-/// How long a listener answers reported calls. At the bound it closes, and the kernel fails
-/// each later reported call with `ENOSYS`, so a filtered thread ends.
-const LISTENS: Duration = Duration::from_secs(30);
-
-/// In a process that [`ANSWERED`] marks, `leg` returns the leg to run. Otherwise it runs the
-/// case `name` once per leg in a child of the test executable, each within 60 seconds, and
-/// returns `None`.
-fn leg(name: &str, legs: &[&str]) -> Option<String> {
-    use std::process::{Command, Stdio};
-    if let Some(leg) = std::env::var_os(ANSWERED) {
-        return Some(leg.to_string_lossy().into_owned());
-    }
-    let module = module_path!()
-        .split_once("::")
-        .map_or("", |(_, module)| module);
-    let id = format!("{module}::{name}");
-    for leg in legs {
-        let mut child = Command::new(std::env::current_exe().expect("the test executable"))
-            .args(["--exact", &id, "--nocapture", "--test-threads=1"])
-            .env(ANSWERED, leg)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("premise: the test executable starts");
-        let begun = Instant::now();
-        while child.try_wait().expect("the child is polled").is_none() {
-            if begun.elapsed() >= Duration::from_secs(60) {
-                let _ = child.kill();
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let output = child.wait_with_output().expect("the child is reaped");
-        assert!(
-            output.status.success()
-                && String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;"),
-            "the leg {leg}: {output:?}"
-        );
-    }
-    None
-}
-
 fn value(val: i64) -> libc::seccomp_notif_resp {
     libc::seccomp_notif_resp {
         id: 0,
@@ -1503,14 +1863,25 @@ fn statement(code: u32, jt: u8, jf: u8, k: u32) -> libc::sock_filter {
     }
 }
 
-fn filtered(call: libc::c_long, action: u32, flags: libc::c_long) -> libc::c_long {
-    let call = u32::try_from(call).expect("a system call number");
-    let mut filter = [
-        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, 0, 0, 0),
-        statement(libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K, 1, 0, call),
-        statement(libc::BPF_RET, 0, 0, libc::SECCOMP_RET_ALLOW),
-        statement(libc::BPF_RET, 0, 0, action),
-    ];
+fn filtered(calls: &[libc::c_long], action: u32, flags: libc::c_long) -> libc::c_long {
+    let mut filter = vec![statement(
+        libc::BPF_LD | libc::BPF_W | libc::BPF_ABS,
+        0,
+        0,
+        0,
+    )];
+    for (left, call) in (1..=calls.len()).rev().zip(calls) {
+        let call = u32::try_from(*call).expect("a system call number");
+        let left = u8::try_from(left).expect("a jump fits");
+        filter.push(statement(
+            libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K,
+            left,
+            0,
+            call,
+        ));
+    }
+    filter.push(statement(libc::BPF_RET, 0, 0, libc::SECCOMP_RET_ALLOW));
+    filter.push(statement(libc::BPF_RET, 0, 0, action));
     installed(&mut filter, flags)
 }
 
@@ -1541,7 +1912,7 @@ fn installed(filter: &mut [libc::sock_filter], flags: libc::c_long) -> libc::c_l
 /// `call_answered` panics if `errno` is negative or `filtered` returns a nonzero value.
 pub(crate) fn call_answered(call: libc::c_long, errno: libc::c_int) {
     let action = libc::SECCOMP_RET_ERRNO | u32::try_from(errno).expect("an errno");
-    let installed = filtered(call, action, 0);
+    let installed = filtered(&[call], action, 0);
     assert_eq!(installed, 0, "premise: {}", io::Error::last_os_error());
 }
 
@@ -1593,35 +1964,33 @@ pub(crate) fn answering(
     call: libc::c_long,
     mut answer: impl FnMut(usize) -> libc::seccomp_notif_resp + Send + 'static,
 ) -> std::sync::mpsc::Receiver<()> {
-    hearing(call, move |index, _, _| answer(index))
+    hearing(&[call], move |index, _| answer(index))
 }
 
-/// `hearing` installs on the calling thread a filter that reports each call of number `call`
+/// `hearing` installs on the calling thread a filter that reports each call of the numbers `calls`
 /// to a listener. A thread started ahead of the installation sends, for each reported call,
 /// the response `answer` gives, and then one unit to the returned receiver. `answer` takes the
-/// call's index and what the kernel's notice holds of that call: its first two arguments, each as the
-/// whole register, and the id of the thread that made it.
+/// call's index and the kernel's notice of it, which holds the call's number and arguments, each as
+/// the whole register, and the id of the thread that made it. The listener answers as long as a
+/// filtered thread lives.
 pub(crate) fn hearing(
-    call: libc::c_long,
-    mut answer: impl FnMut(usize, [u64; 2], u32) -> libc::seccomp_notif_resp + Send + 'static,
+    calls: &[libc::c_long],
+    mut answer: impl FnMut(usize, &libc::seccomp_notif) -> libc::seccomp_notif_resp + Send + 'static,
 ) -> std::sync::mpsc::Receiver<()> {
     let (hand, taken) = std::sync::mpsc::channel::<OwnedFd>();
     let (told, answers) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let Ok(listener) = taken.recv_timeout(LISTENS) else {
+        let Ok(listener) = taken.recv() else {
             return;
         };
-        let begun = Instant::now();
         for index in 0.. {
-            let left = LISTENS.saturating_sub(begun.elapsed());
-            let wait = libc::c_int::try_from(left.as_millis()).unwrap_or(libc::c_int::MAX);
             let mut reported = libc::pollfd {
                 fd: listener.as_raw_fd(),
                 events: libc::POLLIN,
                 revents: 0,
             };
             // SAFETY: `reported` is one initialized `pollfd` that outlives the call.
-            if unsafe { libc::poll(&raw mut reported, 1, wait) } != 1 {
+            if unsafe { libc::poll(&raw mut reported, 1, -1) } != 1 {
                 return;
             }
             // SAFETY: `seccomp_notif` holds integers alone, so all-zero bytes are a value of it.
@@ -1634,8 +2003,7 @@ pub(crate) fn hearing(
             if unsafe { libc::ioctl(listener.as_raw_fd(), receive, &raw mut notice) } != 0 {
                 return;
             }
-            let [first, second, ..] = notice.data.args;
-            let mut response = answer(index, [first, second], notice.pid);
+            let mut response = answer(index, &notice);
             response.id = notice.id;
             // SAFETY: the `ioctl` reads `response`, which lives through the call.
             if unsafe { libc::ioctl(listener.as_raw_fd(), send, &raw mut response) } != 0 {
@@ -1645,7 +2013,7 @@ pub(crate) fn hearing(
         }
     });
     let flags = libc::c_long::try_from(libc::SECCOMP_FILTER_FLAG_NEW_LISTENER).expect("a flag");
-    let listener = filtered(call, libc::SECCOMP_RET_USER_NOTIF, flags);
+    let listener = filtered(calls, libc::SECCOMP_RET_USER_NOTIF, flags);
     let listener = libc::c_int::try_from(listener)
         .ok()
         .filter(|number| *number > 2);
@@ -1690,16 +2058,241 @@ fn closed(number: libc::c_int) -> bool {
     flags == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::EBADF)
 }
 
+/// What the inner leg of the case below leaves behind, by its row. Each process holds the writing end of
+/// the outer leg's pipe as its standard error, has written its line there and sleeps for a minute.
+/// `pipe` is that end's path in `/proc`: the library's test executable hands no descriptor that it
+/// inherited to a program that it starts. A second pipe tells this function that the lines are written.
+fn leaves(row: &str, pipe: &str) {
+    let held = fs::File::options().write(true).open(pipe);
+    let held = held.expect("premise: the outer leg's pipe opens");
+    let held = || held.try_clone().expect("premise: one more writer");
+    let (written, tell) = io::pipe().expect("premise: a pipe");
+    let sleeper = |ahead: &str| {
+        let mut sleeper = Command::new("/bin/sh");
+        let text = format!("{ahead}echo started >&2; echo started; exec sleep 60");
+        let tell = tell.try_clone().expect("premise: a second writer");
+        sleeper
+            .args(["-c", &text])
+            .stdin(Stdio::null())
+            .stdout(tell)
+            .stderr(held());
+        sleeper
+    };
+    let starts = |mut sleeper: Command| drop(sleeper.spawn().expect("premise: a shell starts"));
+    let behind = "sleep 60 & echo started >&2; ";
+    let lines = match row {
+        "sleepers in groups of their own" => {
+            for _ in 0..3 {
+                let mut sleeper = sleeper("");
+                sleeper.process_group(0);
+                starts(sleeper);
+            }
+            3
+        }
+        "an orphan that holds the leg's streams" => {
+            let mut parent = Command::new("/bin/sh");
+            let ended = parent.args(["-c", behind]).stderr(held()).status();
+            let ended = ended.is_ok_and(|ended| ended.success());
+            assert!(ended, "premise: its parent ends");
+            0
+        }
+        "a child that reaches no program" => {
+            let mut stands = Command::new("true");
+            stands.stderr(held());
+            let ends = [libc::STDERR_FILENO, tell.as_raw_fd()];
+            // SAFETY: between fork and exec the child calls `write` and `pause`, which are
+            // async-signal-safe, over descriptors that it has from the fork. `write` reads the eight
+            // bytes of a literal.
+            unsafe {
+                stands.pre_exec(move || {
+                    for end in ends {
+                        libc::write(end, c"started\n".as_ptr().cast(), 8);
+                    }
+                    libc::pause();
+                    Ok(())
+                });
+            }
+            std::thread::spawn(move || started(stands));
+            1
+        }
+        "a start whose handle does not come" => {
+            drop(answering(libc::SYS_recvmsg, |_| failure(libc::EMFILE)));
+            let refused = started(sleeper("")).map(|(_, pin)| pin.pid);
+            let refused = refused.map_err(|error| error.raw_os_error());
+            assert_eq!(refused, Err(Some(libc::EMFILE)), "premise: it fails");
+            1
+        }
+        "two processes of another session" => {
+            let mut leader = sleeper(behind);
+            // SAFETY: between fork and exec the child makes the one `setsid` call, which is
+            // async-signal-safe and touches no memory.
+            unsafe { leader.pre_exec(|| Ok(rustix::process::setsid().map(drop)?)) };
+            starts(leader);
+            1
+        }
+        _ => {
+            starts(sleeper(""));
+            1
+        }
+    };
+    let mut told = vec![0; lines * "started\n".len()];
+    let read = (&written).read_exact(&mut told);
+    read.expect("premise: each line comes");
+    if row == "a leg that aborts" {
+        let behavior = rustix::process::DumpableBehavior::NotDumpable;
+        rustix::process::set_dumpable_behavior(behavior).expect("premise: no core");
+        std::process::abort();
+    } else if row.contains("poll") || row.contains("bound") {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+}
+
+/// A leg's end ends and collects all that its case started, however the case ends. Each row runs an
+/// inner leg that leaves processes, each of which would sleep for a minute. Two witnesses look behind
+/// the inner leg's end, well inside that minute. [`kept`] finds no process of the keeper's session. And
+/// the pipe whose writing end each process inherits reads to its end, which no read of it does while
+/// one of them lives, whatever session it is in. The lines ahead of that end count the processes.
+///
+/// The leg of the last row sleeps on. It ends no sooner than its bound, and where the host is slow, it
+/// has come to no line by then. So does the leg whose keeper's first poll is refused, and its keeper ends
+/// it at once. Neither leg passes, nor does one that aborts, one whose line of a pass stands on standard
+/// error, or one that left a process.
+#[test]
+fn a_leg_s_end_leaves_no_process_that_its_case_started() {
+    let row = own_leg!(
+        "sleepers in groups of their own",
+        "an orphan that holds the leg's streams",
+        "a child that reaches no program",
+        "a start whose handle does not come",
+        "two processes of another session",
+        "a leg that aborts",
+        "a leg whose keeper's poll is refused",
+        "a leg that runs to its bound",
+    );
+    if let Some(("inner", inner)) = row.split_once(' ') {
+        let (pipe, row) = inner.split_once(' ').expect("the inner row has two parts");
+        eprintln!("said on standard error");
+        return leaves(row, pipe);
+    }
+    let (count, within, passes) = match row.as_str() {
+        "sleepers in groups of their own" => (3, 60, true),
+        "two processes of another session" => (2, 60, true),
+        "a leg that aborts" => (1, 60, false),
+        "a leg whose keeper's poll is refused" => (0, 60, false),
+        "a leg that runs to its bound" => (0, 2, false),
+        _ => (1, 60, true),
+    };
+    let sleeper = Command::new("sleep").arg("60").spawn();
+    let sleeper = sleeper.expect("premise: `sleep` starts").id();
+    let sleeper = libc::pid_t::try_from(sleeper).expect("a process id fits pid_t");
+    let own = session(0).expect("the case has a session");
+    let seen = members(own).contains(&sleeper);
+    assert!(seen, "a look at a session finds a process of it");
+
+    let (mut pipe, sink) = io::pipe().expect("premise: a pipe");
+    rustix::fs::fcntl_setfl(&pipe, rustix::fs::OFlags::NONBLOCK).expect("premise: its flag");
+    let held = format!("/proc/{}/fd/{}", std::process::id(), sink.as_raw_fd());
+    if row.contains("poll") {
+        let (mut met, polls) = (false, libc::WEXITED | libc::WNOHANG);
+        let poll = [libc::P_PID.into(), polls.cast_unsigned().into()];
+        drop(hearing(&[libc::SYS_waitid], move |_, notice| {
+            let first = !met && [notice.data.args[0], notice.data.args[3]] == poll;
+            met |= first;
+            if first {
+                failure(libc::EPERM)
+            } else {
+                continued()
+            }
+        }));
+    }
+    let (begun, within) = (Instant::now(), Duration::from_secs(within));
+    let (ended, [out, err], left) = kept(&format!("inner {held} {row}"), within);
+    let took = begun.elapsed();
+    drop(sink);
+    let mut lines = String::new();
+    let end = pipe.read_to_string(&mut lines);
+    assert!(end.is_ok(), "{row}: a process lives on: {end:?}, {lines:?}");
+    assert_eq!(left, [], "{row}: the processes of the keeper's session");
+    let asleep = took < Duration::from_secs(50);
+    assert!(asleep, "premise: {row}: they would sleep on: {took:?}");
+    if count > 0 {
+        let all = lines == "started\n".repeat(count);
+        assert!(all, "premise: {row}: {lines:?}\n{out}\n{err}");
+        assert!(err.contains("said on standard error"), "{row}: {err}");
+    }
+    let early = row.contains("bound") && took < within;
+    assert!(!early, "{row}: it ends {took:?} behind its start");
+    let verdict = |out: &str, left: &[libc::pid_t]| passed(&ended, out, left);
+    assert_eq!(
+        [
+            verdict(&out, &left),
+            verdict(&err, &left),
+            verdict(&out, &[own])
+        ],
+        [passes, false, false],
+        "{row}: the leg, one whose line stands on the other stream, and one that left a process: {ended:?}\n{out}\n{err}"
+    );
+}
+
+/// [`kept`] holds its keeper by the handle alone: another case of the test executable can collect the
+/// keeper, and then its number may name another process. A filter reads each call of the case's thread
+/// that can kill, wait for or open a process by its number, with the call's first word. The only ones
+/// met are waits, each for a process of the kind `P_PIDFD`. Behind them the case makes one call by a
+/// number of each sort, and the listener has to read all four.
+#[test]
+fn a_keeper_is_polled_and_collected_through_its_handle_alone() {
+    if own_leg!("outer") == "inner" {
+        return;
+    }
+    let own = libc::c_long::from(std::process::id());
+    let (kind, none) = (libc::P_PID.into(), libc::WNOHANG.into());
+    let ended = (libc::WEXITED | libc::WNOHANG).into();
+    let by_number = [
+        (libc::SYS_kill, [own, 0, 0, 0, 0, 0]),
+        (libc::SYS_wait4, [own, 0, none, 0, 0, 0]),
+        (libc::SYS_waitid, [kind, own, 0, ended, 0, 0]),
+        (libc::SYS_pidfd_open, [own, 0, 0, 0, 0, 0]),
+    ];
+    // SAFETY: `gettid` has no precondition.
+    let thread = u32::try_from(unsafe { libc::gettid() }).expect("a thread's id is positive");
+    let (tell, told) = std::sync::mpsc::channel();
+    let calls = by_number.map(|(call, _)| call);
+    drop(hearing(&calls, move |_, notice| {
+        if notice.pid == thread {
+            let _ = tell.send((notice.data.nr.into(), notice.data.args[0]));
+        }
+        continued()
+    }));
+    let (ended, [out, err], left) = kept("inner", Duration::from_secs(60));
+    let met: Vec<(libc::c_long, u64)> = told.try_iter().collect();
+    for (call, words) in by_number {
+        // SAFETY: each of the calls takes its words by value and reads a null address as absent.
+        unsafe { raw(call, words) };
+    }
+    let behind: Vec<_> = told.try_iter().collect();
+    assert!(
+        passed(&ended, &out, &left),
+        "premise: the inner leg passes: {ended:?}, {left:?}\n{out}\n{err}"
+    );
+    let through = (libc::SYS_waitid, u64::from(libc::P_PIDFD));
+    assert!(
+        !met.is_empty() && met.iter().all(|call| *call == through),
+        "the calls of the case's thread, each with its first word: {met:?}"
+    );
+    assert_eq!(
+        behind,
+        by_number.map(|(call, words)| (call, words[0].cast_unsigned())),
+        "the case's own calls by a number"
+    );
+}
+
 /// A listener answers the open of `/proc`, or of a record, with the number of a pipe the case
 /// holds. The reader owns that number ahead of its checks, so the refusal of a number that
 /// names another file than the opened name closes it.
 #[test]
 fn an_answered_open_that_names_a_held_pipe_is_refused_and_closes_that_number() {
     use std::os::fd::IntoRawFd;
-    let name = "an_answered_open_that_names_a_held_pipe_is_refused_and_closes_that_number";
-    let Some(leg) = leg(name, &["root", "record"]) else {
-        return;
-    };
+    let leg = own_leg!("root", "record");
     let call = if leg == "root" {
         libc::SYS_openat
     } else {
@@ -1728,10 +2321,7 @@ fn an_answered_open_that_names_a_held_pipe_is_refused_and_closes_that_number() {
 
 #[test]
 fn an_answered_open_that_names_no_descriptor_is_refused_ahead_of_its_adoption() {
-    let name = "an_answered_open_that_names_no_descriptor_is_refused_ahead_of_its_adoption";
-    let Some(leg) = leg(name, &["root", "record"]) else {
-        return;
-    };
+    let leg = own_leg!("root", "record");
     let call = if leg == "root" {
         libc::SYS_openat
     } else {
@@ -1771,14 +2361,163 @@ fn an_answered_open_that_names_no_descriptor_is_refused_ahead_of_its_adoption() 
     );
 }
 
+/// Sets the process's limit of descriptors so that it can open `free` more and no other: a new
+/// descriptor takes the lowest number that is free. The limit stands below the numbers that
+/// [`open_descriptors`] reads, so a descriptor that the process gets meanwhile is counted.
+fn room_for(free: usize) {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    let last = (0..1024).filter(|&number| closed(number)).nth(free - 1);
+    let last = last.expect("premise: free numbers below 1024");
+    let limit = Rlimit {
+        current: Some(u64::try_from(last).expect("a number is positive") + 1),
+        ..getrlimit(Resource::Nofile)
+    };
+    setrlimit(Resource::Nofile, limit).expect("premise: the limit is set");
+}
+
+/// Sends `count` descriptors of `handle` and `bytes` in one message over `socket`.
+fn message_sent(socket: &UnixDatagram, handle: libc::c_int, count: usize, bytes: &[u8]) {
+    #[repr(C)]
+    struct Many {
+        header: libc::cmsghdr,
+        handles: [libc::c_int; 4],
+    }
+    // SAFETY: `Many` holds integers alone, and `msghdr` integers and pointers alone, so all-zero
+    // bytes are a value of each.
+    let (mut many, mut message): (Many, libc::msghdr) = unsafe { std::mem::zeroed() };
+    let length = u32::try_from(count * size_of::<libc::c_int>()).expect("the length fits");
+    // SAFETY: `CMSG_LEN` adds the header's length to its argument and reads no memory.
+    many.header.cmsg_len = unsafe { libc::CMSG_LEN(length) } as _;
+    many.header.cmsg_level = libc::SOL_SOCKET;
+    many.header.cmsg_type = libc::SCM_RIGHTS;
+    many.handles = [handle; 4];
+    let mut part = libc::iovec {
+        iov_base: bytes.as_ptr().cast_mut().cast(),
+        iov_len: bytes.len(),
+    };
+    message.msg_iov = &raw mut part;
+    message.msg_iovlen = 1;
+    if count > 0 {
+        message.msg_control = (&raw mut many).cast();
+        message.msg_controllen = size_of::<Many>() as _;
+    }
+    // SAFETY: `sendmsg` reads `message`, `part`, `bytes` and `many`, which all live through the call.
+    let sent = unsafe { libc::sendmsg(socket.as_raw_fd(), &raw const message, 0) };
+    assert_eq!(
+        usize::try_from(sent).ok(),
+        Some(bytes.len()),
+        "premise: the message is sent: {}",
+        io::Error::last_os_error()
+    );
+}
+
+/// [`received`] takes a message of one descriptor and nothing else, and leaves no descriptor of a
+/// message that it refuses: of two, which both fit the room of its buffer, of three, where the kernel
+/// cuts the third, of two where the process has one number left, so that one comes with the mark of a
+/// cut alone, and of one beside a byte, which the kernel cuts as well.
+#[test]
+fn a_message_that_is_no_handle_alone_is_refused_and_leaves_no_descriptor() {
+    own_leg!();
+    let (reader, _writer) = piped();
+    let pipe = identity(reader.as_raw_fd()).expect("premise: the pipe's read end reads");
+    let rows: [(usize, &[u8], usize, bool); 6] = [
+        (1, b"", 4, true),
+        (0, b"", 4, false),
+        (2, b"", 4, false),
+        (3, b"", 4, false),
+        (2, b"", 1, false),
+        (1, b"k", 4, false),
+    ];
+    for (count, bytes, free, whole) in rows {
+        room_for(4);
+        let (socket, peer) = UnixDatagram::pair().expect("premise: a socket pair");
+        message_sent(&peer, reader.as_raw_fd(), count, bytes);
+        room_for(free);
+        let before = open_descriptors();
+        let taken = received(&socket).map(|handle| identity(handle.as_raw_fd()).ok());
+        let after = open_descriptors();
+        let expected = if whole {
+            Ok(Some(pipe))
+        } else {
+            Err(io::ErrorKind::InvalidData)
+        };
+        let row = format!("{count} descriptors and {bytes:?}, with room for {free}");
+        assert_eq!(taken.map_err(|error| error.kind()), expected, "{row}");
+        assert_eq!(after, before, "{row}: the count of open descriptors");
+    }
+}
+
+/// Gives [`Pinned::handed`] `held`, which is no handle on the process `id`, and requires that it is
+/// refused and closed. A handle on that process passes right ahead of it, so the reads of `/proc` that
+/// both share hold, and the refusal is of `held` itself. A caller runs in a process of its own, where
+/// no other case takes the closed number.
+fn refused_and_closed(id: u32, held: OwnedFd) {
+    let own = opened(libc::pid_t::try_from(id).expect("a process id fits pid_t"));
+    let own = own.and_then(|own| Pinned::handed(id, own));
+    own.expect("premise: a handle on the process passes")
+        .released();
+    let number = held.as_raw_fd();
+    let refused = Pinned::handed(id, held).map(Pinned::released);
+    let left = closed(number);
+    let refused = refused.expect_err("a descriptor that is no handle on the process is pinned");
+    assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
+    assert!(left, "the refusal left the descriptor {number} open");
+}
+
+/// The other child ends with status 0 at the end of its standard input, which its wait closes. A
+/// refusal that drops an armed pin sends it `SIGKILL` ahead of that, and its status names the signal. So
+/// does a start that signals through the handle that it refuses: a filter answers the open of that
+/// start's child with the number of a handle on the other child, which the child then sends. A hook of
+/// the case tells the filter by a call of `setsid` that the next open is that one: in the library's test
+/// executable a forked child opens itself once ahead of its hooks.
+#[test]
+fn a_handle_on_another_child_than_the_id_names_is_refused_and_closed() {
+    own_leg!();
+    let [named, mut other] = [(); 2].map(|()| {
+        let child = Command::new("/bin/sh")
+            .args(["-c", "read line; exit 0"])
+            .stdin(Stdio::piped())
+            .spawn();
+        child.expect("premise: the shell starts")
+    });
+    let id = libc::pid_t::try_from(other.id()).expect("a process id fits pid_t");
+    let held = opened(id).expect("premise: a child's pidfd is owned");
+    let sent = held.try_clone().expect("premise: a second handle");
+    refused_and_closed(named.id(), held);
+    let (number, mut hooked) = (sent.as_raw_fd(), false);
+    let calls = [libc::SYS_setsid, libc::SYS_pidfd_open];
+    drop(hearing(&calls, move |_, notice| {
+        let open = libc::c_long::from(notice.data.nr) == libc::SYS_pidfd_open;
+        hooked |= !open;
+        if open && hooked {
+            value(number.into())
+        } else {
+            continued()
+        }
+    }));
+    let mut command = Command::new("sleep");
+    command.arg("60");
+    // SAFETY: between fork and exec the child makes the one `setsid` call, which is async-signal-safe.
+    unsafe { command.pre_exec(|| Ok(rustix::process::setsid().map(drop)?)) };
+    let refused = started(command).map(|(_, pin)| pin.pid);
+    let refused = refused.map_err(|error| error.kind());
+    assert_eq!(refused, Err(io::ErrorKind::InvalidData), "a start with it");
+    let status = other.wait().expect("the other child is reaped");
+    assert!(status.success(), "the other child ended with {status}");
+}
+
+#[test]
+fn a_pipe_in_a_handle_s_place_is_refused_and_closed() {
+    own_leg!();
+    let (reader, _writer) = piped();
+    refused_and_closed(std::process::id(), reader.into());
+}
+
 #[test]
 fn a_status_call_that_writes_nothing_leaves_a_held_pipe_open() {
     use std::io::Write;
     use std::os::unix::fs::MetadataExt;
-    let name = "a_status_call_that_writes_nothing_leaves_a_held_pipe_open";
-    if leg(name, &["status"]).is_none() {
-        return;
-    }
+    own_leg!();
     let (reader, mut writer) = piped();
     let held = reader.as_raw_fd();
     let seen = |file: &fs::File| file.metadata().map(|status| (status.dev(), status.ino()));
@@ -1832,10 +2571,7 @@ fn a_number_on_another_device_than_the_root_fails_the_check_and_stands() {
 /// status of its name, opens, and fails at the status of the opened number.
 #[test]
 fn a_refused_status_of_an_opened_number_leaves_no_descriptor_open() {
-    let name = "a_refused_status_of_an_opened_number_leaves_no_descriptor_open";
-    if leg(name, &["status"]).is_none() {
-        return;
-    }
+    own_leg!();
     let own = libc::pid_t::try_from(std::process::id()).expect("a process id fits pid_t");
     let root = proc_root().expect("premise: /proc opens");
     number_status_refused(root.as_raw_fd());
@@ -1859,10 +2595,7 @@ fn a_refused_status_of_an_opened_number_leaves_no_descriptor_open() {
 
 #[test]
 fn a_refused_status_of_a_name_opens_no_descriptor() {
-    let name = "a_refused_status_of_a_name_opens_no_descriptor";
-    if leg(name, &["status"]).is_none() {
-        return;
-    }
+    own_leg!();
     let own = libc::pid_t::try_from(std::process::id()).expect("a process id fits pid_t");
     status_answered(libc::EPERM);
     let before = open_descriptors();
@@ -1877,10 +2610,7 @@ fn a_refused_status_of_a_name_opens_no_descriptor() {
 
 #[test]
 fn a_refused_open_leaves_the_count_of_open_descriptors_unchanged() {
-    let name = "a_refused_open_leaves_the_count_of_open_descriptors_unchanged";
-    let Some(leg) = leg(name, &["content", "root", "record"]) else {
-        return;
-    };
+    let leg = own_leg!("content", "root", "record");
     let (reader, _writer) = piped();
     let held = reader.as_raw_fd();
     let pipe = identity(held).expect("premise: the pipe's read end reads");
