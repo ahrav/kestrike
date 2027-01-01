@@ -183,10 +183,11 @@
 //!   [`Gate::spent_s`] holds the time of issue of the newest start decision that the gate used. The gate refuses a
 //!   start decision issued below it, and one issued at it that is not the installed wave's own. An install raises it to
 //!   the decision's issue, and [`Gate::floor`] to the start time of the phase. The gate of a reopen keeps its
-//!   predecessor's, and a successor takes the larger of its own and the record's (HANDED). So a successor that took no
-//!   record, or whose predecessor is unread, refuses every start decision issued below the start of its phase, used or
-//!   not, and every one issued in that second but the recorded wave's own, which renews that wave and starts no second
-//!   one. A rollback decision names one release for the whole zone and is not used up: while it is named and its end
+//!   predecessor's, and a successor takes the larger of its own and the record's (HANDED). So on a successor that took
+//!   no record, and on one whose first open found its predecessor unread, no start installs under a decision issued
+//!   below the second of the loop's first open, used or not. At that second no other does than the decision of a wave
+//!   that the record handed over, which renews that wave and starts no second one.
+//!   A rollback decision names one release for the whole zone and is not used up: while it is named and its end
 //!   lies ahead, and no other check refuses the command, a second use goes on with the same return. Halt, abandon and
 //!   stop take no decision.
 

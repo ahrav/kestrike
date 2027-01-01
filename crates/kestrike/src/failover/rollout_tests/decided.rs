@@ -434,7 +434,7 @@ fn no_gate_behind_one_that_used_a_start_decision_starts_a_wave_by_it() {
 
 /// A successor that takes the record of a wave goes on with it under the wave's own decision. Where its predecessor is
 /// unread the record can be older than that gate's last install, so the wave takes a decision issued behind the open.
-/// In the very second in which the phase starts the wave's own decision renews it, and another one starts nothing.
+/// In the very second of the loop's first open the wave's own decision renews it, and another one starts nothing.
 #[test]
 fn a_successor_renews_the_recorded_wave_by_its_decision_unless_its_predecessor_is_unread() {
     let toward = release(1, NEW);
@@ -477,7 +477,8 @@ fn a_successor_renews_the_recorded_wave_by_its_decision_unless_its_predecessor_i
 }
 
 /// A delivery reads the name on the view that it is given. Behind the admission, and ahead of any tick on that view, one
-/// that differs in the name of the wave's own decision alone delivers nothing.
+/// that differs in the name of the wave's own decision alone delivers nothing. Once a tick read the loss, no view does,
+/// one with the name back included.
 #[test]
 fn a_view_without_the_wave_s_decision_delivers_no_restart_ahead_of_its_tick() {
     let toward = release(1, NEW);
@@ -501,6 +502,12 @@ fn a_view_without_the_wave_s_decision_delivers_no_restart_ahead_of_its_tick() {
             let verdict = gate.deliverable(id, &observation);
             assert_eq!(verdict, expected, "{kind:?} {decisions:?}");
         }
+        let named = std::mem::take(&mut world.decisions);
+        tick(&mut gate, &mut world, Vec::new());
+        let mut observation = world.world.observation();
+        [observation.start_decision, observation.rollback_decision] = named;
+        let verdict = gate.deliverable(id, &observation);
+        assert_eq!(verdict, refused, "{kind:?}, the name back");
     }
 }
 

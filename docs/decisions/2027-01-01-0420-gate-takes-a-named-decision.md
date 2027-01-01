@@ -38,10 +38,11 @@ number travels where the gate's own state does:
 
 - a reopen keeps it, and a successor that takes the record takes the larger of
   the two;
-- a gate that takes no record, and one whose predecessor is unread, set it to
-  the start of their phase. Each start decision issued below that is refused,
-  used or not, and so is each one issued in that second but the recorded wave's
-  own. That one renews its wave and starts no second one.
+- a gate that takes no record, and one whose loop's first open names its
+  predecessor unread, set it to the second of that first open. No start installs
+  under a decision issued below it, used or not. At that second no other does
+  than the decision of a wave that the record handed over, which renews that wave
+  and starts no second one.
 
 The cost: a loop that starts again in a new process with no stored record needs
 a new start decision to go on with its wave. So does a wave behind an open that
