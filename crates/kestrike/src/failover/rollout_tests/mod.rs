@@ -532,6 +532,8 @@ impl World {
             roll_us: LONGEST_ROLL_US,
             zone: ZONE,
             directory: self.directory,
+            start_decision: Some(super::decision::MADE_START),
+            rollback_decision: Some(super::decision::MADE_ROLLBACK),
             hosts,
             shards,
             volumes: self.listed.as_deref(),

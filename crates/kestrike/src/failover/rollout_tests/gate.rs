@@ -13,14 +13,21 @@ pub(crate) const INSTALLED: &str =
 pub(crate) const HEALTHY: &str = "an action was verified without fresh evidence of its new tenure";
 
 pub(crate) fn tick(gate: &mut Gate, world: &mut World, commands: Vec<Command>) -> TickOutcome {
-    let observation = world.observation();
-    let outcome = gate.tick(&observation, commands);
+    tick_on(gate, &world.observation(), commands)
+}
+
+pub(super) fn tick_on(
+    gate: &mut Gate,
+    observation: &Observation<'_>,
+    commands: Vec<Command>,
+) -> TickOutcome {
+    let outcome = gate.tick(observation, commands);
     let pair = (outcome.state, outcome.reason);
     assert!(published(pair.0, pair.1), "{pair:?} is no published pair");
-    super::names::answered(gate, &observation, &outcome);
+    super::names::answered(gate, observation, &outcome);
     let unreleased: Vec<ExitOperation> = gate.unreleased().map(|action| action.id).collect();
     let waiting: Vec<ExitOperation> = (unreleased.into_iter())
-        .filter(|id| gate.deliverable(*id, &observation).is_ok())
+        .filter(|id| gate.deliverable(*id, observation).is_ok())
         .collect();
     for id in waiting {
         gate.sent(id);

@@ -156,7 +156,10 @@ fn the_install_of_another_wave_keeps_the_baseline_of_an_omitted_shard() {
         let sent = tick(
             &mut gate,
             &mut world,
-            command.map(anew).into_iter().collect(),
+            command
+                .map(|given| anew(given.reapproved()))
+                .into_iter()
+                .collect(),
         );
         let accepted = |decision: &Decision| *decision == Decision::Accepted;
         assert!(sent.decisions.iter().all(accepted), "{name}: {sent:?}");
@@ -386,7 +389,7 @@ fn a_start_that_replaces_the_wave_keeps_the_kept_baseline_of_a_shard_listed_unre
         take(&mut world, 2);
         world.omitted.clear();
         world.unread.push(shard(2));
-        let sent = tick(&mut gate, &mut world, vec![anew(command)]);
+        let sent = tick(&mut gate, &mut world, vec![anew(command.reapproved())]);
         assert_eq!(sent.decisions, [Decision::Accepted], "{name}");
         assert_eq!(gate.halt(), None, "{name}");
         world.later(1);

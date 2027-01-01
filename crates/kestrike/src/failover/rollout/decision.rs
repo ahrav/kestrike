@@ -31,9 +31,9 @@
 //! - ONE-VERSION: version 1 is the one version. Another number is refused by that number and never read as version 1.
 //! - ONE-CONSTRUCTOR: [`Authorization::read`] alone makes an [`Authorization`] in a build that ships. The fields are
 //!   private to this module, so no caller states one that a file did not.
-//! - NO-PERMISSION: anyone can write a well-formed file, so a read permits nothing. [`Authorization::digest`] is the
-//!   file's SHA-256, by which the zone's fleet directory names a decision. Another receipt, register, agent, author or
-//!   time is another file with another SHA-256.
+//! - NO-PERMISSION: anyone can write a well-formed file, so a read permits nothing. The gate compares the file's
+//!   SHA-256 with the one that the tick's fleet directory names (DECIDED in [`gate`](super::gate)). Another receipt,
+//!   register, agent, author or time is another file with another SHA-256.
 //! - READ-ONCE: [`Authorization::read`] takes the wall clock once, beside the gate's clock. From then on the gate
 //!   compares its own clock alone, so a later step of the wall clock moves no end.
 //!
@@ -371,6 +371,13 @@ impl fmt::Display for Statement<'_> {
     }
 }
 
+/// The digest by which the tests' directories name every start decision that [`Authorization::made`] gives.
+#[cfg(test)]
+pub(crate) const MADE_START: [u8; 32] = [0xA5; 32];
+/// The same for every rollback decision.
+#[cfg(test)]
+pub(crate) const MADE_ROLLBACK: [u8; 32] = [0xB4; 32];
+
 #[cfg(test)]
 impl Statement<'_> {
     /// A decision of `kind` for `release`, issued at `issued_s`, with no end and, for a start, no way back.
@@ -396,26 +403,56 @@ impl Statement<'_> {
 #[cfg(test)]
 impl Authorization {
     /// The authorization of a start decision written for `release` and read back, with the end `until_us`. Each call
-    /// issues its decision one second behind the one before it on this thread.
+    /// issues its decision one second behind the one before it on this thread. The result stands under
+    /// [`MADE_START`], which the tests' directories name, so a test that is not about those names states none. A case
+    /// of the names reads a file of its own.
     pub(crate) fn made(release: &Release, wave: Wave, until_us: u64) -> Self {
         thread_local! {
             static ISSUED: std::cell::Cell<u64> = const { std::cell::Cell::new(4_000_000_000) };
         }
         let issued_s = ISSUED.replace(ISSUED.get() + 1);
         let file = Statement::of(Kind::Start, release, wave, issued_s).to_string();
-        Self::read(file.as_bytes(), wave, until_us, issued_s, 0).expect("the tests' decision reads")
+        let mut read = Self::read(file.as_bytes(), wave, until_us, issued_s, 0)
+            .expect("the tests' decision reads");
+        read.digest = MADE_START;
+        read
     }
 
-    /// The same authorization as from a rollback decision, which no file holds. Two of them for one release and one end
-    /// are equal, as two reads of one file are.
+    /// The same authorization from a rollback decision, under [`MADE_ROLLBACK`]. Two of them for one release and one
+    /// end are equal, as two reads of one file are.
     pub(crate) fn returning(mut self) -> Self {
-        (self.kind, self.digest, self.issued_s) = (Kind::Rollback, [0; 32], 0);
+        (self.kind, self.digest) = (Kind::Rollback, MADE_ROLLBACK);
+        self.issued_s = 0;
         self
     }
 
     /// The same decision read again for the end `until_us`.
     pub(crate) fn ending(mut self, until_us: u64) -> Self {
         self.until_us = until_us;
+        self
+    }
+}
+
+#[cfg(test)]
+impl super::gate::Command {
+    /// A `Start` or a `Rollback` under a decision issued now for the release that it holds.
+    pub(crate) fn reapproved(mut self) -> Self {
+        let back = matches!(self, Self::Rollback { .. });
+        let (Self::Start {
+            release,
+            authorization,
+            ..
+        }
+        | Self::Rollback {
+            release,
+            authorization,
+            ..
+        }) = &mut self
+        else {
+            return self;
+        };
+        let made = Authorization::made(release, authorization.wave, authorization.until_us);
+        *authorization = if back { made.returning() } else { made };
         self
     }
 }

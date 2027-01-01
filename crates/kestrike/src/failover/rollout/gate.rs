@@ -162,9 +162,27 @@
 //! - ORDERED: [`Gate::ordered`] compares the order that `Command::order` returns with the gate's highest decided order.
 //!   At the gate's highest decided order, [`Gate::ordered`] replays the recorded answer for a matching command.
 //!   [`Gate::ordered`] returns [`Reason::Overtaken`] for every other command at or below the gate's highest decided order.
+//! - DECIDED: the gate installs a wave, and admits or delivers a restart of an unsettled wave, only under a decision
+//!   whose SHA-256 the tick's fleet directory names for that kind of command ([`Observation::start_decision`],
+//!   [`Observation::rollback_decision`]) and which names that zone, color and release. It installs at most one wave by
+//!   one start decision. [`Gate::undecided`] is the last check of [`Gate::start_head`], and an install alone uses a
+//!   decision, so a command that another check refuses, ahead of it or behind it, uses none. A start also needs the
+//!   directory to name the rollback decision it states, unless it states none.
+//!   [`Gate::begin`] lapses an unsettled wave on each tick whose directory does not name the wave's decision, a
+//!   refused tick included. The lapse stays when the name comes back, so the wave goes on only behind the command given
+//!   anew. Until then the gate admits, retries and delivers no restart of it, and grades those already sent. A tick that
+//!   read no directory ([`Gate::unobserved`]) lapses nothing and admits nothing.
+//!   [`Gate::spent_s`] holds the time of issue of the newest start decision that the gate used. The gate refuses a
+//!   start decision issued below it, and one issued at it that is not the installed wave's own. An install raises it to
+//!   the decision's issue, and [`Gate::floor`] to the start time of the phase. The gate of a reopen keeps its
+//!   predecessor's, and a successor takes the larger of its own and the record's (HANDED). So behind a successor that
+//!   took no record every start decision issued ahead of it is refused, used or not. A rollback decision names one
+//!   release for the whole zone and stays usable until its end: a second use goes on with the same return. Halt,
+//!   abandon and stop take no decision.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::num::NonZeroU32;
 use std::sync::OnceLock;
 
@@ -179,7 +197,7 @@ use crate::failover::report::{
     Ended, Exit, ExitOperation, ExitStatus, Gauge, Health, HostReport, Restart, VolumeEntry,
     WriterId,
 };
-use crate::failover::rollout::decision::Authorization;
+use crate::failover::rollout::decision::{Authorization, Kind};
 use crate::failover::rollout::formats::{Family, FormatRefusal, FormatSet, compatible};
 use crate::failover::rollout::grade::{
     Grade, Lineage, Pairs, admitted_entries, at_tenure, covered, ended_exit, entry_of, exiting,
@@ -425,7 +443,8 @@ pub enum Decision {
 /// [`Gate::busy`] reads them: `Move`, then `Exit` or `Roll`, then `Unreleased`. Each names the host it stands on:
 /// the handoff's owner host, or for `Unreleased` the owner host or the target. The gate refuses a `Handoff` whose
 /// target stands under a move [`Reason::HostMove`] ahead of those checks, so a `Move` names the owner host.
-/// A `Start` or `Rollback` carries its first format fault when the format checks return `Digest` or `Incompatible`.
+/// A `Start` or `Rollback` carries its first format fault when the format checks return `Digest` or `Incompatible`,
+/// and `Undecided` when its decision alone refuses it [`Reason::Authorization`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Detail {
     /// `host` stands under the move `id` outside the gate, until that move's `HostMoved`.
@@ -485,6 +504,36 @@ pub enum Detail {
         family: Family,
         digest: [u8; 32],
     },
+    Undecided(Undecided),
+}
+
+/// Why the decision of a `Start` or a `Rollback` installs no wave (DECIDED), in the order of the checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Undecided {
+    /// The decision is for the other kind of command.
+    Kind,
+    /// The decision was made for another release: another id, target, configuration, policy, color order or format row.
+    Release,
+    /// The directory names no decision of the command's kind, or another one.
+    Unnamed,
+    /// The directory does not name the rollback decision that the start states.
+    Rollback,
+    /// The gate used this start decision or a later one, or started behind its issue.
+    Spent,
+}
+
+impl fmt::Display for Undecided {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Kind => "the decision is for the other kind of command",
+            Self::Release => "the decision was made for another release",
+            Self::Unnamed => "the zone directory does not name this decision",
+            Self::Rollback => "the zone directory does not name the start's rollback decision",
+            Self::Spent => {
+                "the gate used this start decision or a later one, or started behind its issue"
+            }
+        })
+    }
 }
 
 /// The zone's gate state.
@@ -548,7 +597,8 @@ pub enum Reason {
     /// The authorization names another wave or target or has expired, the release's color order lacks the wave's
     /// color or repeats a color, or the release id is already bound to another target or, for the installed release,
     /// to another descriptor.
-    /// The gate also refuses an authorization whose end lies more than `authorization_us` above its clock.
+    /// The gate also refuses an authorization whose end lies more than `authorization_us` above its clock, and one
+    /// whose decision does not stand (DECIDED), with the cause in [`Detail::Undecided`].
     /// `Gate::advance` holds with reason `Authorization` while the installed wave's zone differs from
     /// `observation.zone`.
     Authorization,
@@ -1013,6 +1063,9 @@ pub struct Observation<'a> {
     pub zone: Zone,
     /// The revision of the fleet directory that lists the view's hosts and shards.
     pub directory: u64,
+    /// The SHA-256 of the start decision and of the rollback decision that this directory names (DECIDED).
+    pub start_decision: Option<[u8; 32]>,
+    pub rollback_decision: Option<[u8; 32]>,
     pub hosts: Vec<HostFact<'a>>,
     pub shards: Vec<ShardFact<'a>>,
     /// `volumes` holds the zone listing from the tick's survey. `None` indicates a failed listing.
@@ -1056,6 +1109,15 @@ impl<'a> Observation<'a> {
 
     fn records(&self) -> impl Iterator<Item = &'a ShardRecord> + '_ {
         self.shards.iter().filter_map(|fact| fact.record)
+    }
+
+    /// Whether the tick's directory names the decision of `authorization` for its kind (DECIDED).
+    fn names(&self, authorization: &Authorization) -> bool {
+        let named = match authorization.kind() {
+            Kind::Start => self.start_decision,
+            Kind::Rollback => self.rollback_decision,
+        };
+        named == Some(authorization.digest())
     }
 
     fn owned(&self, host: Host) -> impl Iterator<Item = &'a ShardRecord> + '_ {
@@ -1693,7 +1755,8 @@ pub struct TickOutcome {
     pub decisions: Vec<Decision>,
     /// `details` contains one entry per decision, in decision order.
     /// A `Handoff` has a [`Detail`] when admission checks return `Busy` or a receipt answers the command.
-    /// A `Start` or `Rollback` has a [`Detail`] when the format-list checks return `Digest` or `Incompatible`.
+    /// A `Start` or `Rollback` has a [`Detail`] when the format-list checks return `Digest` or `Incompatible`, and when
+    /// its decision refuses it (DECIDED).
     pub details: Vec<Option<Detail>>,
     pub admitted: Vec<Action>,
     pub state: State,
@@ -1721,6 +1784,8 @@ pub struct Gate {
     surveyed: bool,
     wave: Option<Started>,
     decided: Option<Decided>,
+    /// The time of issue of the newest start decision that the gate used, in seconds since 1970 (DECIDED).
+    spent_s: u64,
     actions: Vec<Admitted>,
     halt: Option<Reason>,
     held_us: Option<u64>,
@@ -1773,6 +1838,8 @@ pub struct Gate {
 /// a refusal; or the color's position in the release's order, for the install to go on from.
 enum Head {
     Decided(Decision),
+    /// The decision alone refuses the command (DECIDED).
+    Undecided(Undecided),
     Install(usize),
 }
 
@@ -1965,6 +2032,7 @@ impl Gate {
             surveyed: false,
             wave: None,
             decided: None,
+            spent_s: 0,
             actions: Vec::new(),
             halt: None,
             held_us: None,
@@ -2002,12 +2070,13 @@ impl Gate {
     /// as an `Abandon` of that row does (POSITIVE-RELEASE): the row stays, with its identity, its admission time
     /// and, for a handoff, its receipt. The caller reopens under bounds that `earlier` fits ([`Gate::fits`]).
     /// When `earlier` is unseeded, `succeeding` creates a new gate and preserves `earlier.halt`.
-    /// `succeeding` preserves `earlier.decided` across reopening.
+    /// `succeeding` preserves `earlier.decided` and `earlier.spent_s` across reopening.
     pub fn succeeding(bounds: Bounds, earlier: &Gate) -> Self {
         if earlier.halt.is_none() || earlier.seeded.is_none() {
             let mut gate = Self::new(bounds);
             gate.halt = earlier.halt;
             gate.decided.clone_from(&earlier.decided);
+            gate.spent_s = earlier.spent_s;
             return gate;
         }
         let mut gate = earlier.clone();
@@ -2029,7 +2098,9 @@ impl Gate {
 
     /// `Gate::floor` installs `floor` when `decided` is `None` or the held order is at or below `floor`.
     /// When `Gate::floor` installs `floor`, `Gate::ordered` refuses commands at or below `floor` with `Reason::Overtaken`.
+    /// `Gate::floor` also raises `spent_s` to the start time of `floor`.
     pub fn floor(&mut self, floor: Order) {
+        self.spent_s = self.spent_s.max(u64::from(floor.started_s()));
         let floor = Decided {
             order: floor,
             answered: None,
@@ -2172,6 +2243,7 @@ impl Gate {
             ended: self.ended.clone(),
             halt: earlier.halt.or(self.halt),
             decided,
+            spent_s: self.spent_s.max(earlier.spent_s),
             ..earlier.parted(now_us)
         }
     }
@@ -3135,21 +3207,12 @@ impl Gate {
     /// which [`Gate::command`] asks first and a refused tick asks alone (KEPT). `None` for a command that would
     /// change the gate. Each of the two marks a `Handoff` answered `Admitted` here a receipt ([`receipt`]).
     fn replayed(&self, command: &Command, observation: &Observation<'_>) -> Option<Decision> {
-        let installed = |release: &Release, authorization: &Authorization, rollback: bool| {
-            let head = self.start_head(release, authorization, observation, rollback);
-            matches!(head, Head::Decided(Decision::Accepted)).then_some(Decision::Accepted)
-        };
         match command {
-            Command::Start {
-                release,
-                authorization,
-                ..
-            } => installed(release, authorization, false),
-            Command::Rollback {
-                release,
-                authorization,
-                ..
-            } => installed(release, authorization, true),
+            Command::Start { .. } | Command::Rollback { .. } => {
+                let head = self.head_of(command, observation);
+                matches!(head, Some(Head::Decided(Decision::Accepted)))
+                    .then_some(Decision::Accepted)
+            }
             Command::Handoff {
                 id,
                 shard,
@@ -3794,6 +3857,9 @@ impl Gate {
     }
 
     fn begin(&mut self, observation: &Observation<'_>) {
+        if let Some(started) = self.wave.as_mut().filter(|started| !started.settled()) {
+            started.lapsed |= !observation.names(&started.authorization);
+        }
         self.began = Began::default();
         let ended = match self.refused {
             true => BTreeSet::new(),
@@ -4194,6 +4260,7 @@ impl Gate {
             return (decision, receipt(&command, decision));
         }
         let fault = format_fault(&command, observation, self.commanded());
+        let head = self.head_of(&command, observation);
         // UNSENT: a `Resume` that the gate accepts over a latched halt renews the bound of each unsent restart.
         let renews = matches!(command, Command::Resume { .. }) && self.halt.is_some();
         let decision = match command {
@@ -4284,11 +4351,14 @@ impl Gate {
         if renews && decision == Decision::Accepted {
             self.renew();
         }
-        let listed = matches!(
-            decision,
-            Decision::Refused(Reason::Digest | Reason::Incompatible)
-        );
-        (decision, fault.filter(|_| listed))
+        let detail = match (decision, head) {
+            (Decision::Refused(Reason::Digest | Reason::Incompatible), _) => fault,
+            (Decision::Refused(Reason::Authorization), Some(Head::Undecided(cause))) => {
+                Some(Detail::Undecided(cause))
+            }
+            _ => None,
+        };
+        (decision, detail)
     }
 
     /// UNSENT: starts anew the progress bound of each unverified restart that this gate admitted and of which the
@@ -4569,6 +4639,24 @@ impl Gate {
             .or_else(|| self.changed.then_some(Reason::Takeover))
     }
 
+    /// [`Gate::start_head`] of a `Start` or a `Rollback`, and `None` for another command.
+    fn head_of(&self, command: &Command, observation: &Observation<'_>) -> Option<Head> {
+        let (release, authorization, rollback) = match command {
+            Command::Start {
+                release,
+                authorization,
+                ..
+            } => (release, authorization, false),
+            Command::Rollback {
+                release,
+                authorization,
+                ..
+            } => (release, authorization, true),
+            _ => return None,
+        };
+        Some(self.start_head(release, authorization, observation, rollback))
+    }
+
     /// The part of a `Start` or `Rollback` decision that changes no state, shared by [`Gate::start`] and
     /// [`Gate::replayed`].
     fn start_head(
@@ -4614,7 +4702,43 @@ impl Gate {
         if installed.is_some_and(|at| order < at) {
             return Head::Decided(Decision::Accepted);
         }
-        Head::Install(order)
+        match self.undecided(release, authorization, observation, rollback) {
+            Some(cause) => Head::Undecided(cause),
+            None => Head::Install(order),
+        }
+    }
+
+    /// Why the decision behind `authorization` lets this command install no wave (DECIDED).
+    fn undecided(
+        &self,
+        release: &Release,
+        authorization: &Authorization,
+        observation: &Observation<'_>,
+        rollback: bool,
+    ) -> Option<Undecided> {
+        if (authorization.kind() == Kind::Rollback) != rollback {
+            return Some(Undecided::Kind);
+        }
+        if !authorization.describes(release) {
+            return Some(Undecided::Release);
+        }
+        if !observation.names(authorization) {
+            return Some(Undecided::Unnamed);
+        }
+        if rollback {
+            return None;
+        }
+        let back = authorization.rollback();
+        if back.is_some() && back != observation.rollback_decision {
+            return Some(Undecided::Rollback);
+        }
+        let own = || {
+            let held = self.wave.as_ref().map(|started| &started.authorization);
+            held.is_some_and(|held| held.digest() == authorization.digest())
+        };
+        let issued_s = authorization.issued_s();
+        let spent = issued_s < self.spent_s || (issued_s == self.spent_s && !own());
+        spent.then_some(Undecided::Spent)
     }
 
     fn start(
@@ -4627,6 +4751,7 @@ impl Gate {
         let order = match self.start_head(&release, &authorization, observation, rollback) {
             Head::Install(order) => order,
             Head::Decided(decision) => return decision,
+            Head::Undecided(_) => return Decision::Refused(Reason::Authorization),
         };
         let wave = authorization.wave();
         let compared = rolls_back(self.commanded(), &release, rollback);
@@ -4738,6 +4863,9 @@ impl Gate {
             .filter(|started| started.release.id == release.id)
             .map(|started| (started.finished_hosts.clone(), started.left.clone()))
             .unwrap_or_default();
+        if authorization.kind() == Kind::Start {
+            self.spent_s = self.spent_s.max(authorization.issued_s());
+        }
         self.wave = Some(Started {
             release,
             authorization,

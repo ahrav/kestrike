@@ -4500,7 +4500,10 @@ fn rekeyed_directory(
             _ => {}
         }
     }
-    Directory::new(listing, keys).unwrap()
+    let [start, rollback] = zone.fixture.decisions;
+    Directory::new(listing, keys)
+        .unwrap()
+        .deciding(start, rollback)
 }
 
 /// TICK-ORDER, for a key the loop admits behind a survey. The gate has admitted a transfer whose first copy is
@@ -6993,7 +6996,7 @@ fn way_back(zone: &Zone) -> Command {
     if let Command::Rollback { release, .. } = &mut command {
         release.formats.push((NEW, FormatSet::current()));
     }
-    command
+    command.reapproved()
 }
 
 #[test]
@@ -8754,7 +8757,7 @@ fn padded_rollback(color: Color, formats: usize) -> Command {
         let set = crate::failover::rollout::FormatSet::current();
         release.formats.extend(vec![([0x33; 32], set); formats]);
     }
-    command
+    command.reapproved()
 }
 
 #[test]
@@ -10634,3 +10637,6 @@ fn a_gate_of_a_narrow_writer_admits_a_restart_over_a_record_past_its_own_last_ls
 
 #[path = "deploy_pair.rs"]
 mod pair;
+
+#[path = "decided.rs"]
+mod decided;

@@ -18,6 +18,7 @@ use crate::failover::report::{
     Writer,
 };
 use crate::failover::retire::Target;
+use crate::failover::rollout::decision::{MADE_ROLLBACK, MADE_START};
 use crate::failover::sim::{host, layout};
 use crate::failover::standbys::{Census, Entry, Zone};
 use crate::failover::zone_loop::ZoneLoop;
@@ -129,6 +130,8 @@ pub(crate) struct Fixture {
     pub(crate) hosts: u64,
     pub(crate) shards: u32,
     pub(crate) listing: Option<Listing>,
+    /// The start decision and the rollback decision that the directory names.
+    pub(crate) decisions: [Option<[u8; 32]>; 2],
     pub(crate) headroom: Headroom,
     /// The build digest each host's report names, per host; a host absent from the map names none.
     pub(crate) digests: BTreeMap<u64, [u8; 32]>,
@@ -216,6 +219,7 @@ impl Fixture {
             hosts,
             shards,
             listing: None,
+            decisions: [Some(MADE_START), Some(MADE_ROLLBACK)],
             headroom: unavailable_headroom(),
             digests: (1..=hosts).map(|number| (number, BUILD)).collect(),
             eras: BTreeMap::new(),
@@ -236,7 +240,10 @@ impl Fixture {
     pub(crate) fn directory(&self) -> Directory<ReconcilerProjection> {
         let listing = (self.listing.clone()).unwrap_or_else(|| listing(self.hosts, self.shards));
         let keys = report_keys(&listing);
-        Directory::new(listing, keys).unwrap()
+        let [start, rollback] = self.decisions;
+        Directory::new(listing, keys)
+            .unwrap()
+            .deciding(start, rollback)
     }
 
     pub(crate) fn sealed(&mut self, number: u64, entries: &[VolumeEntry]) -> Vec<u8> {

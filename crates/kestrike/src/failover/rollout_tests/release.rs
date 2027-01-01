@@ -80,11 +80,13 @@ fn ordered(id: u64, colors: Vec<Color>) -> Release {
 }
 
 fn under(release: Release, authorization: Authorization) -> Command {
-    Command::Start {
-        order: mint(),
+    let order = mint();
+    let command = Command::Start {
+        order,
         release,
         authorization,
-    }
+    };
+    command.reapproved()
 }
 
 fn granted(color: Color, target: [u8; 32], until_us: u64) -> Authorization {
@@ -280,11 +282,13 @@ fn bounded(life_us: u64) -> Gate {
 }
 
 fn back(release: Release, authorization: Authorization) -> Command {
-    Command::Rollback {
-        order: mint(),
+    let order = mint();
+    let command = Command::Rollback {
+        order,
         release,
-        authorization: authorization.returning(),
-    }
+        authorization,
+    };
+    command.reapproved()
 }
 
 #[test]

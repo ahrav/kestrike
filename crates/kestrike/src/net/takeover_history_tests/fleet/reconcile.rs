@@ -21,6 +21,7 @@ use crate::failover::records::{
     Host, Layout, Namespace, Reach, Record, ShardRecord, VolumeId, VolumeRecord,
 };
 use crate::failover::report::ReportKey;
+use crate::failover::rollout::decision::{MADE_ROLLBACK, MADE_START};
 use crate::failover::standbys::{Census, Need, Refusal, Zone, need};
 use crate::failover::takeover::tests::bound_record;
 use crate::failover::zone_loop::ZoneLoop;
@@ -1642,7 +1643,8 @@ impl Fleet<'_> {
             shards,
             disks: self.listed_disks(zone),
         };
-        Directory::new(listing, keys).expect("the fleet's directory")
+        (Directory::new(listing, keys).expect("the fleet's directory"))
+            .deciding(Some(MADE_START), Some(MADE_ROLLBACK))
     }
 
     fn open_loop(&self, r: usize) -> Loop {

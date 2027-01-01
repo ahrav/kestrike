@@ -121,6 +121,10 @@
 //!   `plan::complete_loss` refuses the survey's judgement under the configured loss run, or `replace::admits`
 //!   refuses the step's host on the survey's view. Every other hosted step counts, also one that the history of
 //!   its replacement's record or the step's own reads stop.
+//! - DECIDED: `ZoneLoop::view_of` gives the gate the start decision and the rollback decision that the survey's
+//!   directory names, so each tick holds the installed wave and each command to the version of the file that the loop
+//!   admitted last. A survey whose zone view failed runs no deploy phase, so a directory that does not read admits
+//!   nothing, sends nothing and lapses no wave.
 //! - READ-ONLY: the phase reads the survey and the reports through shared borrows, and the request it hands to the
 //!   sink is its one effect.
 
@@ -801,6 +805,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             roll_us: ROLL_US.saturating_add(self.bounds.config().report_period_us),
             zone: self.bounds.config().zone,
             directory: view.directory.version(),
+            start_decision: view.directory.start_decision(),
+            rollback_decision: view.directory.rollback_decision(),
             hosts,
             shards,
             volumes: view.volumes.as_deref().ok(),

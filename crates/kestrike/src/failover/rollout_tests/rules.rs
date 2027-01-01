@@ -8309,3 +8309,6 @@ fn an_admitted_restart_is_withheld_once_its_record_cannot_be_completed_on() {
     world.completable.clear();
     assert_eq!(gate.deliverable(id, &world.observation()), Ok(()));
 }
+
+#[path = "decided.rs"]
+mod decided;

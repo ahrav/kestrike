@@ -122,7 +122,7 @@ fn a_start_of_another_release_ends_an_unsent_restart_and_one_of_its_own_release_
         (back(), true),
     ] {
         let (mut world, mut gate, action) = admitted();
-        let read = unattended(&mut gate, &mut world, vec![anew(command)]);
+        let read = unattended(&mut gate, &mut world, vec![anew(command.reapproved())]);
         assert_eq!(read.decisions, [Decision::Accepted]);
         assert_eq!(standing(&gate).contains(&action.id), !ends);
         assert_eq!(admitted_pairs(&read), [(1, 1)][..usize::from(ends)]);
@@ -179,7 +179,8 @@ fn a_rollback_that_the_gate_refuses_ends_no_unsent_restart() {
         (
             changed(|release, _| {
                 release.formats.retain(|(digest, _)| *digest == NEW);
-            }),
+            })
+            .reapproved(),
             Reason::Digest,
         ),
         (

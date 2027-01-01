@@ -195,7 +195,7 @@ fn the_count_runs_over_the_release_s_colors_and_ends_at_an_accepted_resume_and_a
             let halted = step(&mut gate, &mut world, Vec::new());
             assert_eq!((halted.state, halted.reason), HALTED, "{name}");
         }
-        let mut read = step(&mut gate, &mut world, vec![anew(road)]);
+        let mut read = step(&mut gate, &mut world, vec![anew(road.reapproved())]);
         assert_eq!(read.decisions, [Decision::Accepted], "{name}");
         let rounds = if ends { 3 } else { 1 };
         for _ in 0..rounds {
