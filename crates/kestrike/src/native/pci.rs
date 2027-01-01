@@ -502,3 +502,30 @@ fn pci_express(config: &File) -> io::Result<Option<u64>> {
     }
     Ok(None)
 }
+
+/// The shape of a function as a proof reads it that opens the function's device file only behind a function-level-reset bit that reads clear: a read of its own beside [`Command::flr`], so that every other reader of the walk reads as it does.
+#[cfg(any(test, feature = "measure", kestrike_lab))]
+impl Command {
+    /// Whether the function advertises function-level reset, by a shape that was read from the function: [`Command::flr`], with no answer as well for two shapes that it answers. A status word that reads all ones is what a read returns that did not reach the function, and all ones set the bit that lists capabilities, so the walk would go on over whatever bytes read behind it. A PCI Express capability at `0xfc` leaves its Device Capabilities no place below `0x100`, where the 256 bytes that a capability list spans end: the dword behind them is no field of the capability. The status word is read here ahead of the walk, which reads it again for its list bit alone: where the function stops answering between those two reads, every later read is all ones, and the walk ends at its first pointer.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error of a read of `config`, or `InvalidData` where the status word reads all ones, where the function shows no PCI Express capability as [`flr_capable`] judges it, and where that capability's Device Capabilities do not lie whole below `0x100`: such a function has shown neither answer.
+    pub(crate) fn flr_shown(&self) -> io::Result<bool> {
+        /// The end of the configuration space that a capability list spans.
+        const LISTED: u64 = 0x100;
+        let unshown = || io::Error::from(io::ErrorKind::InvalidData);
+        if read_u16(&self.config, STATUS)? == u16::MAX {
+            return Err(unshown());
+        }
+        let Some(express) = pci_express(&self.config)? else {
+            return Err(unshown());
+        };
+        if express + DEVICE_CAPABILITIES + 4 > LISTED {
+            return Err(unshown());
+        }
+        let mut caps = [0; 4];
+        (self.config).read_exact_at(&mut caps, express + DEVICE_CAPABILITIES)?;
+        Ok(u32::from_le_bytes(caps) & FLR != 0)
+    }
+}

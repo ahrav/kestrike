@@ -27,7 +27,7 @@
 //! - That a write the controller sent ahead of the certificate's reads has reached memory when those reads return rests on the bus's ordering of a read's completion behind writes the same function sent earlier. No step reads it, and this tree does not check it.
 //! - Of the controller's status the waits and the certificate read the ready bit alone. The fatal status bit is not read: a controller that reads disabled and not ready is certified whatever that bit reads.
 //! - `Ok` of step 8's closes shows that this process gave up its descriptors of the function. A child process started meanwhile that holds a copy of one keeps the group busy, and the driver's attach then refuses.
-//! - A function whose function-level-reset bit reads set is refused at step 2: nothing here is built for that shape. So is a function that shows no PCI Express capability, the one place of that bit: it has not shown the bit clear, and step 3's open, at which the kernel resets the function, is not made on it.
+//! - A function whose function-level-reset bit reads set is refused at step 2: nothing here is built for that shape. So is a function that shows no PCI Express capability, the one place of that bit: it has not shown the bit clear, and step 3's open, at which the kernel resets the function, is not made on it. A function whose status word reads all ones, which is what a read returns that did not reach the function, and one whose PCI Express capability stands where its Device Capabilities would not lie whole below `0x100`, the end of the bytes a capability list spans, show no such capability either: the device file is opened only behind a shape that was read from the function and that shows the bit clear. [`Shown`] reads the shape so, and this proof alone reads through it.
 //! - The proof is built for a function with no IOMMU behind it. The device file's module refuses a group in an IOMMU's domain at step 3.
 
 use std::fmt;
@@ -304,16 +304,37 @@ pub(crate) struct OnHost<'a, K> {
     pub(crate) bdf: &'a str,
 }
 
+/// The function's `config` as this proof reads it: [`Command`], with the shape of step 2 read by [`Command::flr_shown`], which takes an answer only from a shape that was read from the function. `Command` itself answers [`Config::flr`] by [`Command::flr`], for the proof that resets a network function and asks the bit set.
+pub(crate) struct Shown(Command);
+
 impl<K: Kernel> Controller for OnHost<'_, K> {
-    type Config = Command;
+    type Config = Shown;
     type Registers = DeviceFile;
 
-    fn config(&self) -> io::Result<Command> {
-        Command::open(self.host, self.bdf)
+    fn config(&self) -> io::Result<Shown> {
+        Command::open(self.host, self.bdf).map(Shown)
     }
 
     fn registers(&self) -> Result<DeviceFile, Unopened> {
         DeviceFile::open(self.host, self.kernel, self.bdf)
+    }
+}
+
+impl Config for Shown {
+    fn flr(&self) -> io::Result<bool> {
+        self.0.flr_shown()
+    }
+
+    fn command(&self) -> io::Result<u16> {
+        self.0.command()
+    }
+
+    fn no_request_pending(&self) -> io::Result<()> {
+        self.0.no_request_pending()
+    }
+
+    fn close(self) -> io::Result<()> {
+        self.0.close()
     }
 }
 
