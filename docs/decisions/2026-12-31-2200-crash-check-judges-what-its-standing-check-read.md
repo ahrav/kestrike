@@ -75,10 +75,18 @@ earlier read met. Behind no interrupted start, where the check hands the
 standing verdict on, it reads the record ahead of that and charges the tenure
 for the fills of its own session alone: a key counts where the ledger, cut at
 the count of rows that the record holds for the key, ends for that key with a
-fill of the judged start's session, and one accepted open of the cycle alone
-names that session. The rows of two opens under one session cannot be told
-apart, so where two name it the record is unread evidence, as the reuse record
-of such a tenure is. A key that both records name is one miss. A refill behind
+fill of the judged start's session that this tenure sent. One accepted open of
+the cycle that alone names the session shows that. Where two name it, as an open
+that wrote nothing and a later one that takes its number do, the record itself
+can show it: each count was read by a check of this launch, so a row at or past
+the lowest of them is this tenure's. A key with neither ground charges nobody
+and hides nothing. It withholds a standing verdict that holds, and a failure of
+the standing check, `check:3` among them, stands with the record named under
+`refused`. The reuse record of such a tenure withholds `check:3` too. The record
+keeps a key's latest miss alone, so a later miss can raise the lowest count past
+a fill that it dated before. An invalidation that may have been applied excuses
+its key's miss and no miss behind a later refill of the key, by the same ordered
+rule as for the reuse record. A key that both records name is one miss. A refill behind
 the miss lies past that count and makes no debt, and what a clean stop and the
 open behind it owe of earlier sessions stays with the standing check's own
 rules, which know what the open was to drop. Behind `late`, a recorded key that the start's `reuse`

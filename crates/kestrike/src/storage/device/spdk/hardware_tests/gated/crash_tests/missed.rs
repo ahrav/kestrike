@@ -899,16 +899,32 @@ fn a_key_that_the_reuse_record_and_the_record_of_the_missed_keys_both_name_is_on
     carried("the check reads the key served", served, 1);
     carried("a second key that the check alone missed", second, 2);
 }
-/// A miss whose fill stands under a session that two accepted opens name is charged to neither, by the record
-/// of the missed keys as by the reuse record. Start 1 fills nothing and stops clean. Start 2 opens warm and fills
-/// the pattern, and a record of its checks names one of those keys as missed, as a check behind a cold open
-/// writes it. While each open has a session of its own the cycle fails on that miss. With the open record of
-/// start 1 under the session of start 2, a check that reads the key served is no result, in words that name the
-/// record, the key and the session, and so is a check behind a pass of start 2 that misses the key too, in the
-/// words on the reuse record. A judgment that compares the session's number alone fails the cycle at both.
-#[test]
-fn a_recorded_miss_under_a_session_that_two_opens_name_is_no_result_and_the_words_name_the_record()
-{
+/// `share` writes the open record of start `earlier` again under the session of start `later` and returns that
+/// session: the history in which an open that wrote nothing took a session that a later open takes again. The
+/// simulated owners take a session each, so a case plants it.
+fn share(dir: &Path, earlier: u64, later: u64) -> u64 {
+    let [earlier, later] = [earlier, later].map(|ordinal| record_name("open", ordinal));
+    let read = |name: &str| -> Value {
+        let open = state::read(dir, name).unwrap().expect("the open record");
+        serde_json::from_str(open.trim_end()).unwrap()
+    };
+    let (mut open, session) = (read(&earlier), read(&later)["session"].as_u64());
+    open["session"] = session.into();
+    state::publish(dir, &earlier, format!("{open}\n").as_bytes()).unwrap();
+    session.expect("the session of the later open")
+}
+/// The words by which the record of the checks of start `ordinal` is named for the miss of `key`, whose last
+/// fill ahead of it stands under `session`, a session that two accepted opens name.
+fn undated(ordinal: u64, key: u64, session: u64) -> String {
+    format!(
+        "cell-missed.{ordinal} names the miss of key {key}, whose last fill ahead of that miss stands under \
+         session {session}, which more than one accepted open of the cycle names"
+    )
+}
+/// `recorded_warm` runs `commands` in the tenure of start 2, behind its fill, with a filled key that a record of
+/// that start's checks names as missed. Start 1 fills nothing and stops clean. Start 2 opens warm and fills the
+/// pattern, and the record is planted as a check behind a cold open writes it.
+fn recorded_warm<T: Send>(commands: impl FnOnce(&Exercise, &Path, u64) -> T + Send) -> T {
     let given = Given::default();
     let cycle = Cycle::new();
     let (exercise, dir) = (&cycle.exercise, cycle.dir());
@@ -920,38 +936,47 @@ fn a_recorded_miss_under_a_session_that_two_opens_name_is_no_result_and_the_word
     cycle.ended(1);
     let fresh = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &fresh);
-    let (_, (sent, key, session, own, shared, passed), _) =
-        tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
-            let sent = fill(exercise, &given);
-            let key = first_filled(exercise);
-            let session = second_session(dir);
-            let held = Book::open(dir, &exercise.header()).unwrap();
-            let rows = held.expect("the cycle's ledger").0.lines.len();
-            let missed = json!({
-                "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2, "started": launched(dir, 2),
-                "session": session, "keys": {key.to_string(): rows},
-            });
-            let missed: Missed = serde_json::from_value(missed).unwrap();
-            state::publish(dir, &record_name("missed", 2), line(&missed).as_bytes()).unwrap();
-            let own = check_with(exercise, None, 2);
-            let name = record_name("open", 1);
-            let open = state::read(dir, &name).unwrap().expect("the open record");
-            let mut open: Value = serde_json::from_str(open.trim_end()).unwrap();
-            open["session"] = session.into();
-            state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
-            let shared = check_with(exercise, None, 2);
-            let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
-                missing(exercise, acts, opening, key)
-            };
-            let pass = reusing(exercise, own_euid(), connect, &mut clock_us);
-            let passed = (pass, check_with(exercise, None, 2));
-            (sent, key, session, own, shared, passed)
+    let (_, (sent, done), _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
+        let sent = fill(exercise, &given);
+        let key = first_filled(exercise);
+        let held = Book::open(dir, &exercise.header()).unwrap();
+        let rows = held.expect("the cycle's ledger").0.lines.len();
+        let missed = json!({
+            "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2, "started": launched(dir, 2),
+            "session": second_session(dir), "keys": {key.to_string(): rows},
         });
+        let missed: Missed = serde_json::from_value(missed).unwrap();
+        state::publish(dir, &record_name("missed", 2), line(&missed).as_bytes()).unwrap();
+        (sent, commands(exercise, dir, key))
+    });
     assert_eq!(
-        (sent, passed.0),
-        ((0, String::new()), 0),
-        "premise: the fill and the pass of start 2 end whole"
+        sent,
+        (0, String::new()),
+        "premise: the fill of start 2 ends whole"
     );
+    done
+}
+/// A miss whose fill stands under a session that two accepted opens name is charged to neither, by the record
+/// of the missed keys as by the reuse record. While each open has a session of its own the cycle fails on the
+/// recorded miss. With the open record of start 1 under the session of start 2, a check that reads the key served
+/// is no result, in words that name the record, the key and the session, and so is a check behind a pass of
+/// start 2 that misses the key too, in the words on the reuse record. A judgment that compares the session's
+/// number alone fails the cycle at both.
+#[test]
+fn a_recorded_miss_under_a_session_that_two_opens_name_is_no_result_and_the_words_name_the_record()
+{
+    let (key, session, own, shared, passed) = recorded_warm(|exercise, dir, key| {
+        let own = check_with(exercise, None, 2);
+        let session = share(dir, 1, 2);
+        let shared = check_with(exercise, None, 2);
+        let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+            missing(exercise, acts, opening, key)
+        };
+        let pass = reusing(exercise, own_euid(), connect, &mut clock_us);
+        let passed = (pass, check_with(exercise, None, 2));
+        (key, session, own, shared, passed)
+    });
+    assert_eq!(passed.0, 0, "premise: the pass of start 2 ends whole");
     carried("each open has a session of its own", &own, 1);
     for (row, record, (exit, result, report)) in [
         ("the check's record alone", "cell-missed.2", &shared),
@@ -975,6 +1000,180 @@ fn a_recorded_miss_under_a_session_that_two_opens_name_is_no_result_and_the_word
             "{row}: {report}"
         );
     }
+}
+/// A record of the missed keys that cannot be placed withholds no failure that the standing check read by
+/// itself. In the same tenure, under a session that two accepted opens name, the connection of a check misses a
+/// second filled key, which a warm open behind a clean stop owes whichever open filled it: `check:3` stands, in
+/// the printed `RESULT` and in the report, and the report names the record under `refused`. A judgment that
+/// keeps the failures of rule 1 and of rule 2 alone beside that record gives no result.
+#[test]
+fn a_warm_miss_that_the_check_reads_fails_the_cycle_beside_a_recorded_miss_that_no_open_is_charged_for()
+ {
+    let (key, session, (exit, result, report)) = recorded_warm(|exercise, dir, key| {
+        let session = share(dir, 1, 2);
+        let held = Book::open(dir, &exercise.header()).unwrap();
+        let owed = filled(&held.expect("the cycle's ledger").0);
+        let (other, _) = owed[1];
+        (key, session, check_with(exercise, Some(other), 2))
+    });
+    assert_eq!(
+        (exit, result["ok"].as_bool(), &result["reason_code"]),
+        (0, Some(false), &json!("check:3")),
+        "{report}"
+    );
+    assert_eq!(
+        (
+            result_of(&report),
+            &report["no_result"],
+            report.get("missed_carried")
+        ),
+        (&result, &Value::Null, None),
+        "the report holds the printed result and charges no recorded miss: {report}"
+    );
+    let refused = report["refused"].as_str().unwrap_or_default();
+    assert!(refused.contains(&undated(2, key, session)), "{report}");
+}
+/// `past_a_gap` runs `commands` in the tenure of the last start of `cycle`, whose open reads cold ([`cold`]) and
+/// stands behind no interrupted start. Start 1 runs `first`, each further start up to `clean` writes nothing, and
+/// each of them stops clean. The start behind them was cut ahead of its open: it leaves its start, tenure and
+/// ready records and no end record, so the last open follows no clean stop and its check refills what it misses.
+fn past_a_gap<T: Send>(
+    cycle: &Cycle,
+    clean: u64,
+    first: impl FnOnce() + Send,
+    commands: impl FnOnce() -> T + Send,
+) -> T {
+    let (given, exercise) = (Given::default(), &cycle.exercise);
+    let arena = || shape().arena(TestPlatform::heap(4096));
+    let arenas: Vec<_> = (0..=clean).map(|_| arena()).collect();
+    let (mut rig, _) = rig(&arenas[0]);
+    let (mut doubled, mut first) = (Doubled::new(), Some(first));
+    for (ordinal, fresh) in (1..=clean).zip(&arenas[1..]) {
+        let first = first.take();
+        let (ended, _, _) = tenure(cycle, (&mut rig, &mut doubled), (ordinal, &given), |_| {
+            first.map(|first| first())
+        });
+        assert_eq!(ended.stopped, Stopped::Clean, "premise: {ended:?}");
+        cycle.ended(ordinal);
+        rig = rebooted(&rig, fresh);
+    }
+    cycle.started(clean + 1, &given);
+    let last = clean + 2;
+    let (_, done, _) = tenure(cycle, (&mut rig, &mut doubled), (last, &given), |_| {
+        cold(exercise, last);
+        commands()
+    });
+    done
+}
+/// The record of the missed keys dates a fill by its lowest count, also where two accepted opens name the
+/// session. Start 1 fills the pattern and stops clean, start 2 opens under the session that start 4 takes again
+/// and writes nothing, start 3 is cut ahead of its open, and start 4 opens cold. Its first check misses two keys
+/// of start 1's fills and refills both, and its second misses one of them again: that key's last fill lies behind
+/// the first check's count, so start 4 sent it, and a check that reads both keys served fails the cycle on it.
+/// The other key's last fill ahead of its miss is start 1's, which start 4 is not charged for. Three checks more
+/// then miss the other key once and the first key twice: the other key's last fill now lies ahead of the
+/// record's lowest count, and no open can be charged for it. The cycle fails on the first key all the same, and
+/// the report names the other key's miss under `refused`. A judgment that withholds the record for its session
+/// gives no result at both.
+#[test]
+fn a_recorded_miss_of_a_fill_behind_the_record_s_lowest_count_fails_under_a_session_that_two_opens_name()
+ {
+    let (given, cycle) = (Given::default(), Cycle::new());
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let sent = || assert_eq!(fill(exercise, &given), (0, String::new()), "premise");
+    let ((key, other), (session, rows), record, dated, beside) =
+        past_a_gap(&cycle, 2, sent, || {
+            let session = share(dir, 2, 4);
+            let held = Book::open(dir, &exercise.header()).unwrap();
+            let ledger = held.expect("the cycle's ledger").0;
+            let owed = filled(&ledger);
+            let (key, other) = (owed[0].0, owed[1].0);
+            let both = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                Ok(Changing {
+                    call: missing(exercise, acts, opening, key)?,
+                    miss: Some(other),
+                    other: None,
+                    sent: None,
+                })
+            };
+            check_over(exercise, both, 4);
+            check_with(exercise, Some(key), 4);
+            let record = state::read(dir, &record_name("missed", 4)).unwrap();
+            let dated = check_with(exercise, None, 4);
+            for miss in [other, key, key] {
+                check_with(exercise, Some(miss), 4);
+            }
+            let beside = check_with(exercise, None, 4);
+            let rows = ledger.lines.len();
+            ((key, other), (session, rows), record, dated, beside)
+        });
+    let record = record.expect("the record of the missed keys");
+    let record: Value = serde_json::from_str(record.trim_end()).unwrap();
+    assert_eq!(
+        record["keys"],
+        json!({key.to_string(): rows + 2, other.to_string(): rows}),
+        "premise: the second check missed the first key behind the two refills: {record}"
+    );
+    for (row, checked, named) in [
+        ("the other key is start 1's", &dated, false),
+        ("the other key is no open's", &beside, true),
+    ] {
+        carried(row, checked, 1);
+        let report = &checked.2;
+        let refused = report["refused"].as_str().unwrap_or_default();
+        assert_eq!(
+            (
+                refused.contains("cell-missed.4"),
+                refused.contains(&undated(4, other, session))
+            ),
+            (named, named),
+            "{row}: {report}"
+        );
+    }
+}
+/// An invalidation that may have been applied excuses no miss behind an acknowledged refill of its key. The fill
+/// of start 1 ends just ahead of the pattern's first invalidation, which reaches no owner, and start 1 stops
+/// clean. Start 2 is cut ahead of its open, and start 3 opens cold under a session of its own. Its first check
+/// misses that invalidation's key, which the cache may have removed: the check passes and refills it. Its second
+/// misses the key again, and a check that then reads it served fails the cycle on it. A judgment that excuses the
+/// key wherever its refill stands passes the cycle there.
+#[test]
+fn a_recorded_miss_behind_a_refill_fails_where_the_invalidation_that_may_have_been_sent_lies_ahead_of_it()
+ {
+    let (given, cycle) = (Given::default(), Cycle::new());
+    let exercise = &cycle.exercise;
+    let gone = cycle.acts.steps().find(|act| act.op == Op::Invalidate);
+    let key = gone.expect("an invalidation of the pattern").key;
+    let cut = || {
+        let halting = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+            Ok(HaltingAt {
+                call: commands::remote(exercise, acts, opening)?,
+                op: Op::Invalidate,
+                left: 1,
+            })
+        };
+        let timing: Timing<'_> = (&mut clock_us, &mut |pace| std::thread::sleep(pace));
+        let exit = filling(
+            exercise,
+            own_euid(),
+            &given,
+            halting,
+            timing,
+            &mut Vec::new(),
+        );
+        assert_eq!(exit, 1, "premise: the fill ends at its first invalidation");
+    };
+    let [excused, lost, served] = past_a_gap(&cycle, 1, cut, || {
+        [Some(key), Some(key), None].map(|miss| check_with(exercise, miss, 3))
+    });
+    assert_eq!(
+        (excused.0, excused.1["ok"].as_bool()),
+        (0, Some(true)),
+        "the first miss lies behind the invalidation alone: {}",
+        excused.2
+    );
+    carried("the check that missed the refilled key", &lost, 1);
+    carried("the check that reads it served", &served, 1);
 }
 /// A reuse record that does not read is named beside the miss that the record of the missed keys proves, once,
 /// whatever refusal stands first. In the pattern's own tenure a check misses a key that the tenure filled and

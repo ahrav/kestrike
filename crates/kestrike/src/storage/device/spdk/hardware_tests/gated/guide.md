@@ -2552,17 +2552,22 @@ What a verdict of `check` rests on, beside the rules above:
   a clean stop settled, as a cold open does and a warm one under an untrusted reading of the segment clock,
   and the crash check holds no record of that load that it can hold to the ledger, while the rows of two
   opens under one session cannot be told apart. And it is no pass, since the key may have been owed. The
-  words name the start, the first such key and the session of its fill. Behind an older
+  words name the start, the first such key and the session of its fill, and a `check:3` of the standing check
+  beside such a reuse record reads as no result too. Behind an older
   interruption the misses of such a record are judged by no rule. A record of such a start that names a
   miss and that the check refuses is unread evidence, at the judged start as at a start below it: its
   cycle is no result. So is the miss of the judged start's own record where the lookup of the start that
   it stands behind fails: the lookup then shows no interrupted start whose rules would judge the miss, and
   its error is the record's. A miss that the record of such a start's own checks names,
   `cell-missed.<ordinal>`, fails the cycle with `check:missed-fill` too, at each `check` of that start, the
-  one that read the miss among them, where the key's last fill ahead of the miss was one of that start's own
-  session, which one accepted open of the cycle alone names. Where two name it, the record does not show whose
-  fill was lost: unless a failure stands without it the cycle is no result, and the words name the record,
-  the first such key and the session.
+  one that read the miss among them, where the key's last fill ahead of the miss was that start's own. A fill
+  under the start's session is its own where one accepted open of the cycle alone names that session, and
+  also where two name it if the fill's row stands at or past the lowest count of rows that the record holds:
+  a check of this start had read the ledger up to there. The pattern's first act with no row, where it is an
+  invalidation, excuses its key there too, but no miss behind a later refill of the key. Any other fill under
+  a session that two opens name is not shown to be this start's, and its key takes no failure away: the
+  cycle is no result where the standing verdict holds, and a failure, a `check:3` of the standing check among
+  them, stands. The words name the record, the first such key and the session.
 - **An answer that counts fewer owed acts than its session's rows.** A fill with no instant ends only once the owner's record
   counts each act that it sent as owed. Where an interrupted start of such a fill holds every act of the
   pattern under its session and its record is an answer that counts fewer owed acts than those, the answer
@@ -2604,8 +2609,8 @@ ahead of its first refill, with the digest of the start's record, the session of
 keys that it is about to refill, each with the count of the ledger's rows that the check read. The record
 states a miss that a check read, whether or not a refill of it was sent, and the case judges its keys at
 every `check` of the start beside that check's own reads, behind an interrupted start and behind none: a
-recorded key whose fill a recovery owed, or that a tenure behind no interruption filled under its own
-session, which no second accepted open names, ahead of the miss, fails the cycle with
+recorded key whose fill a recovery owed, or whose last fill ahead of the miss is the own fill of a tenure
+behind no interruption, fails the cycle with
 `check:missed-fill`. A key that such a tenure missed of an
 earlier session's fills is judged by the cell's check alone, which knows what the open was to drop: a clean
 restart whose open dropped its old entries passes beside the record of its refills. Behind `late`, a miss
