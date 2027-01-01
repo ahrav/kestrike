@@ -70,9 +70,9 @@ where no skip holds it.
 
 That decision also takes a command and its names ahead of a `#` that Bash can
 take for a comment's start. Bash hands on the words behind a `#` that is
-text: of `NAME \ # --skip NAME` the escaped blank and the `#` are one word,
-and the test executable gets the skip. So the reader takes the command ahead
-of such a `#` only where the words behind it change nothing of its reading.
+text, as in `NAME \ # --skip NAME`, where the escaped blank and the `#` are
+one word. So the reader takes the command ahead of such a `#` only where the
+words behind it change nothing of its reading.
 A comment there that holds the word `--skip` or `--ignored` is refused with
 the line's names.
 
@@ -111,3 +111,22 @@ that a lane runs the test in the library's target and that `failover_unit`
 builds it. The line names `failover_unit`, and its author looked for a wrong
 target where the word is no name at all. Such a line was refused before as
 well; the reason that the check prints changes.
+
+**A declared name is held to the tests that its command runs by their
+`#[ignore]` attributes.** Each row of `DECLARED` carries the mode of its
+command, as a command written out on a line does: the litmus list runs the
+ignored tests alone, and the filters, the positive case and the control of
+the ThreadSanitizer step run none. The frame is no name that a command runs.
+A plain test in the litmus list and an ignored one in the three others are
+refused with the sentence of such a name on a command line. This adds to the
+entry's words on a row, "Each row gives its names the package and the targets
+of the command that runs them." Reason: the litmus step hands its names on
+under `--ignored --exact`, so a plain test there runs nothing, and the name
+answered for its keeper.
+
+The ignored tests are the ids of the registry's `ordinary` rows, and no
+source is read for the attribute. So a right name in the litmus list is
+judged by the registry's row of its test, and that row answers for the
+test's keeper by itself: no line shows a credit that the list alone gives.
+The replay constant carries its mode since the decision of 2026-12-31 that
+[refuses what it cannot place](2026-12-31-1600-selector-refuses-what-it-cannot-place.md).

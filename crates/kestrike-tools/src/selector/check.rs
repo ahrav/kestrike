@@ -6269,7 +6269,8 @@ struct ScriptName {
     /// reads as selecting each test whose name it opens.
     exact: bool,
     reach: Reach,
-    /// [`CargoTest::ignored`] of the Cargo test command that the name is a word of, `Some(true)` for
+    /// [`CargoTest::ignored`] of the Cargo test command that the name is a word of or that its row of
+    /// [`DECLARED`] names, `Some(true)` for
     /// the keyops driver's replay constant, and `None` for every other name.
     ignored: Option<bool>,
 }
@@ -6279,13 +6280,15 @@ struct ScriptName {
 /// whether each name is a test's whole name, one that the command takes
 /// under `--exact` or one whose own line the step requires of a run's output, whether the
 /// declaration is a list in parentheses, where the step reads its value as an array, or one
-/// plain word, and the lane whose step reads the declaration.
+/// plain word, the lane whose step reads the declaration, and [`CargoTest::ignored`] of the command
+/// that runs the names, which is `None` where no command does.
 type Declared = (
     &'static str,
     &'static [&'static str],
     bool,
     bool,
     &'static str,
+    Option<bool>,
 );
 
 /// `SEARCHED` stands in a row of [`DECLARED`] in the place of its test targets, and is no target:
@@ -6304,7 +6307,10 @@ const SEARCHED: &str = "a report";
 ///   searches that report for it and hands it to no test command, so it stands as a filter on
 ///   the control's executable and answers for no keeper.
 /// - `LITMUS_TESTS` holds the litmus step's loops. A command of the library's target runs the first
-///   field of each entry under `--exact`, and the step reads the rest of the entry as a label.
+///   field of each entry under `--ignored` and `--exact`, and the step reads the rest of the entry as
+///   a label.
+///
+/// The run of the filters and the control's own hold neither `--ignored` nor `--include-ignored`.
 ///
 /// A row gives its command to a path that is an element's [`first_field`] and to no other. The table
 /// holds no row for a target that the lane script hands no name to.
@@ -6315,6 +6321,7 @@ const DECLARED: [Declared; 5] = [
         false,
         true,
         "tsan",
+        Some(false),
     ),
     (
         "TSAN_POSITIVE",
@@ -6322,10 +6329,11 @@ const DECLARED: [Declared; 5] = [
         true,
         false,
         "tsan",
+        Some(false),
     ),
-    ("TSAN_CONTROL", &[], true, false, "tsan"),
-    ("TSAN_FRAME", &[SEARCHED], false, false, "tsan"),
-    (LITMUS, &[], true, true, "litmus"),
+    ("TSAN_CONTROL", &[], true, false, "tsan", Some(false)),
+    ("TSAN_FRAME", &[SEARCHED], false, false, "tsan", None),
+    (LITMUS, &[], true, true, "litmus", Some(true)),
 ];
 
 /// The lane script's list of its litmus step's loops, as a row of [`DECLARED`] names it.
@@ -6925,7 +6933,7 @@ fn script_names(top: &Path) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
                 let (reach, exact, ignored) = match (listed, named) {
                     (None, _) if case => continue,
                     (Some(found), _) if found.kept && first_field(&found.row, word, &path) => {
-                        (Reach::library(found.row.1), found.row.2, None)
+                        (Reach::library(found.row.1), found.row.2, found.row.5)
                     }
                     (_, Some(command))
                         if words[at - 1].text == "--skip" || command.leaves_out(path.as_str()) =>
@@ -7135,7 +7143,8 @@ struct Placed {
 /// builds a test that the filter opens, the filter is a problem of `shapes` and answers for no
 /// keeper. A filter with a form below it that `opened` leaves unread keeps the lists' judgment.
 ///
-/// A name of a Cargo test command of the kernel package whose command runs no test of it by the
+/// A name of the kernel package whose command, a Cargo test command, the one of a row of
+/// [`DECLARED`] or the replay's, runs no test of it by the
 /// tests' `#[ignore]` attributes is a problem of `shapes` behind that one and ahead of every
 /// placement: such a line passes and runs nothing. `ignored` holds the tests that carry the
 /// attribute, the ids of the registry's `ordinary` rows. On a command that runs no ignored test

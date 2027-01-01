@@ -11533,15 +11533,19 @@ fn a_path_inside_a_declared_element_is_no_name_that_the_lane_hands_on() {
 /// - The frame opens names of the control's executable: a prefix above the keeper passes and one
 ///   of `storage_unit`'s module is refused.
 /// - An entry of the litmus list, on a line of its own inside the list, and the driver's replay
-///   constant run in the library's target under `--exact`: the root filter of `storage`, which
-///   that target would take as a filter, is no test's whole name and is refused, and a test of
-///   `storage_unit` in an entry's place is refused as one the library's target does not build.
+///   constant run in the library's target under `--ignored` and `--exact`: the root filter of
+///   `storage`, which
+///   that target would take as a filter, is no test's whole name and is refused, and a test that is
+///   not ignored in an entry's place is refused as one that the command does not run, whichever
+///   target builds it. The run of the filters and the control's own run no ignored test, so an ignored
+///   test's whole name is refused in the place of the positive case, of the control and of a filter.
 ///   The lane hands on an entry's text ahead of its first space, as Bash's `${entry%% *}` gives it,
-///   and reads the rest as a label. A path in a label is text that no command explains: it is
-///   refused as such and leaves its keeper's problem. So is a path in a comment directly behind the
+///   and reads the rest as a label. An ignored test's path in a label is text that no command
+///   explains and is
+///   refused as such. So is a path in a comment directly behind the
 ///   parenthesis that opens the list, a path behind a leading blank, where
 ///   that expansion hands on no name, and one ahead of a tab, which it does not cut. The same path
-///   as an entry's first field is the one name a lane holds of its keeper and leaves no problem.
+///   as an entry's first field leaves no problem.
 ///   A Cargo test
 ///   command written into the constant's string is read as no command: its name is text that no
 ///   command explains and is refused, though the written command selects the target that builds
@@ -11569,6 +11573,7 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
         "storage::hit_tests::a_read_holds_its_lease_s_right_until_its_last_terminal";
     const LOOP: &str =
         "\"storage::litmus_tests::a_departed_failure_is_seen_with_its_terminal fill\"";
+    const IGNORED: &str = "storage::churn_tests::churn_replay";
     let moved = |name: &str| {
         vec![format!(
             "the test {name} of storage that a lane runs in the library's target by name builds in storage_unit"
@@ -11580,6 +11585,14 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
         )
     };
     let unread = unread_of(GATE_CASE);
+    let plain = |file: &str, name: &str| {
+        vec![format!(
+            "{file} names {name} on a command that runs the ignored tests alone, and no ignored test has that name: the command runs no test of it"
+        )]
+    };
+    let ignored = vec![format!(
+        "{SCRIPT} names {IGNORED} on a command that runs no ignored test, and the name is an ignored test's: the command runs no test of it"
+    )];
     let no_name = |file: &str, filter: &str| {
         vec![format!(
             "{file} names the filter {filter} where its command takes a test's whole name"
@@ -11658,7 +11671,31 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
             SCRIPT,
             LOOP.to_owned(),
             format!("\"{MOVED_CASE} fill\""),
-            moved(MOVED_CASE),
+            plain(SCRIPT, MOVED_CASE),
+        ),
+        (
+            SCRIPT,
+            LOOP.to_owned(),
+            format!("\"{CHURN_CASE} fill\""),
+            plain(SCRIPT, CHURN_CASE),
+        ),
+        (
+            SCRIPT,
+            format!("TSAN_POSITIVE={GATE_CASE}"),
+            format!("TSAN_POSITIVE={IGNORED}"),
+            ignored.clone(),
+        ),
+        (
+            SCRIPT,
+            CONTROL.to_owned(),
+            format!("TSAN_CONTROL={IGNORED}"),
+            ignored.clone(),
+        ),
+        (
+            SCRIPT,
+            "TSAN_FILTERS=(storage:: ".to_owned(),
+            format!("TSAN_FILTERS=(storage:: {IGNORED} "),
+            ignored,
         ),
         (
             SCRIPT,
@@ -11743,33 +11780,25 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
         expected.push((to, problems));
     }
     assert_eq!(found, expected);
-    let label = vec![
-        format!("the module storage::churn_tests:: of storage{NO_LANE}"),
-        unread_of(CHURN_CASE),
-    ];
+    let label = vec![unread_of(IGNORED)];
     let entries = [
-        (
-            format!("\n  \"index::a_loop {CHURN_CASE}\"\n"),
-            label.clone(),
-        ),
-        (format!("\n  \"{CHURN_CASE} fill\"\n"), vec![]),
-        (format!("\"index::a_loop {CHURN_CASE}\""), label.clone()),
-        (format!("\"{CHURN_CASE} fill\""), vec![]),
-        (CHURN_CASE.to_owned(), vec![]),
-        (format!("\" {CHURN_CASE} fill\""), label.clone()),
-        (format!("\"{CHURN_CASE}\tfill\""), label.clone()),
-        (format!("\n  \"x.rs - {CHURN_CASE}:1\"\n"), label.clone()),
-        (format!("# {CHURN_CASE}\n"), label.clone()),
-        (
-            format!("\"{CHURN_CASE} {CHURN_CASE}\""),
-            label[1..].to_vec(),
-        ),
+        (format!("\n  \"index::a_loop {IGNORED}\"\n"), label.clone()),
+        (format!("\n  \"{IGNORED} fill\"\n"), vec![]),
+        (format!("\"index::a_loop {IGNORED}\""), label.clone()),
+        (format!("\"{IGNORED} fill\""), vec![]),
+        (IGNORED.to_owned(), vec![]),
+        (format!("\" {IGNORED} fill\""), label.clone()),
+        (format!("\"{IGNORED}\tfill\""), label.clone()),
+        (format!("\n  \"x.rs - {IGNORED}:1\"\n"), label.clone()),
+        (format!("# {IGNORED}\n"), label.clone()),
+        (format!("\"{IGNORED} {IGNORED}\""), label),
     ];
+    defined("kestrike/src/storage/churn_tests.rs", IGNORED);
     let found: Vec<_> = entries
         .iter()
         .map(|(entry, _)| {
             let list = format!("LITMUS_TESTS+=({entry})\n");
-            (entry.clone(), sole_line(&list))
+            (entry.clone(), judged(&list))
         })
         .collect();
     assert_eq!(found, entries);
@@ -11782,9 +11811,7 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
             "{DRIVER} names {REPLAYED} outside a Cargo test command and a declaration that this check reads"
         ),
     ];
-    let unrun = format!(
-        "{DRIVER} names {COMMITTED} on a command that runs the ignored tests alone, and no ignored test has that name: the command runs no test of it"
-    );
+    let unrun = plain(DRIVER, COMMITTED);
     let values = [
         (format!("\"{REPLAYED}\""), vec![]),
         (
@@ -11795,7 +11822,7 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
         (format!("\"{REPLAYED} replay\""), padded.clone()),
         (format!("\"{REPLAYED} \""), padded.clone()),
         (format!("\"{REPLAYED}\".split_at(1).1"), padded),
-        (format!("\"{COMMITTED}\""), vec![unnamed, unrun]),
+        (format!("\"{COMMITTED}\""), [vec![unnamed], unrun].concat()),
     ];
     defined("kestrike/src/storage/keyops_replay_tests.rs", COMMITTED);
     let found: Vec<_> = values
