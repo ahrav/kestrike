@@ -182,7 +182,7 @@
 //!   a version without the name, nothing leaves, and the wave goes on once a later version names the decision.
 //!   [`Gate::spent_s`] holds the time of issue of the newest start decision that the gate used. The gate refuses a
 //!   start decision issued below it, and one issued at it that is not the installed wave's own. An install raises it to
-//!   the decision's issue, and [`Gate::floor`] to the start time of the phase. The gate of a reopen keeps its
+//!   the decision's issue, and [`Gate::floor`] to the second of the loop's first open. The gate of a reopen keeps its
 //!   predecessor's, and a successor takes the larger of its own and the record's (HANDED). So on a successor that took
 //!   no record, and on one whose first open found its predecessor unread, no start installs under a decision issued
 //!   below the second of the loop's first open, used or not. At that second no other does than the decision of a wave
