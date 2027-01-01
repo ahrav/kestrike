@@ -61,10 +61,12 @@ behind an acknowledged exchange with no thread parked. No program of
 this repository that installs the guard starts a controller supervisor.
 
 The case
-`native::containment_lost_channel_tests::a_containment_ignores_the_terminal_s_signals_from_ahead_of_its_exchange_and_nothing_sets_them_back`
-reads the three by `sigaction` in a process of its own: with the request
-out and no acknowledgement sent, behind the acknowledgement, and behind
-a lost channel.
+`native::containment_lost_channel_tests::the_terminal_s_signals_read_ignored_with_the_request_out_for_a_second_caller_ahead_of_the_channel_s_lock_behind_the_acknowledgement_and_behind_a_lost_channel`
+reads the three by `sigaction` in a process of its own, on a host that
+turns no change down: with the request out and no acknowledgement sent;
+from their default actions again, once a second caller stands ahead of
+the channel's lock; behind the acknowledgement; and behind a lost
+channel.
 
 No number, layout, export or version of the C interface moves.
 
