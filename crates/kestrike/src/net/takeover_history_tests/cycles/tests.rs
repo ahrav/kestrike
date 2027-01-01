@@ -2447,3 +2447,69 @@ fn a_second_row_of_a_commit_leaves_the_windows_of_its_tenure_no_credit() {
         assert_eq!(judgment.partial, BTreeSet::from([d]), "{what}");
     }
 }
+
+/// A window drops an earlier tenure's restores, and the credit of its load does not rest on what the window keeps.
+/// Object 1's row stands on a unit of its own, which is damaged behind the capture. C restores and serves both
+/// objects, which shows the unit whole, and stores both pages saturated. D's load leaves object 1 out and loses
+/// object 2, and its row and its report state one. D's window holds the damage row and not C's restore, so damage
+/// excuses object 1 there. D's report is one entry short of the cut's two, so the window holds no commit row and
+/// object 2 is lost, with the damage row and without it, as it is in the whole history.
+#[test]
+fn a_window_that_forgets_a_restore_credits_no_load_that_lost_a_member() {
+    use crate::net::takeover_history_tests::{report_match, violated};
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    const OWN_UNIT: u32 = 30;
+    for damaged in [false, true] {
+        let mut world = World::new(2, false);
+        for event in &mut world.events {
+            if let Event::Captured { n: 1, units, .. } = event {
+                units.0 = OWN_UNIT;
+            }
+        }
+        if damaged {
+            world.events.push(Event::Damaged { unit: OWN_UNIT });
+        }
+        let [c, d] = [10, 12].map(|a| Tenure { g: 3, a });
+        for (tenure, restored, left_out) in [(c, &[1, 2][..], 0), (d, &[][..], 1)] {
+            let cut = CUT;
+            let mut load = report_match::note(tenure, world.events.len());
+            (load.report.warm.installed, load.report.warm.omitted) =
+                (restored.len() as u64, left_out);
+            world.loads.push(load);
+            let named = Some(cut);
+            world.events.push(Event::Activate { tenure, cut: named });
+            world.events.push(Event::Loaded {
+                tenure,
+                cut,
+                left_out,
+            });
+            for &n in restored {
+                let label = first(n);
+                world.events.push(Event::Restore {
+                    n,
+                    label,
+                    tenure,
+                    cut,
+                });
+            }
+            for &n in restored {
+                let answer = Answer::Hit(first(n), content(n, first(n)));
+                let high_water = Some(tenure);
+                world.events.push(Event::Read {
+                    n,
+                    tenure,
+                    high_water,
+                    answer,
+                });
+            }
+            if tenure == c {
+                (world.events).extend([1, 2].map(|n| Event::PageSaturated { n, tenure }));
+            }
+        }
+        let judgment = judged(&world);
+        assert_eq!(judgment.retained, Some(lost), "damaged {damaged}");
+        assert_eq!(judgment.partial, BTreeSet::from([d]), "damaged {damaged}");
+        let whole = violated(world.judged_history());
+        assert_eq!(whole, (Obligation::Restart, lost), "damaged {damaged}");
+    }
+}
