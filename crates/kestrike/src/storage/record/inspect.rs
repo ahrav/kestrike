@@ -230,19 +230,20 @@ pub fn inspect<I: Image + ?Sized>(
         return Ok(report);
     };
     let mut pages = Pages(None);
+    let mut header = Vec::new();
     while offset < window.end {
         report.units += 1;
         let room = window.end - offset;
-        let mut fixed = vec![0; CHUNK_TABLE.min(room as usize)];
-        image.read_into(&mut fixed, offset)?;
-        if fixed.get(..8) != Some(&HEADER_MAGIC.to_le_bytes()[..]) {
+        header.resize(CHUNK_TABLE.min(room as usize), 0);
+        image.read_into(&mut header, offset)?;
+        if header.get(..8) != Some(&HEADER_MAGIC.to_le_bytes()[..]) {
             let Some(next) = offset.checked_add(UNIT) else {
                 break;
             };
             offset = next;
             continue;
         }
-        let (finding, units) = candidate(image, window, offset, fixed, crc, &mut pages)?;
+        let (finding, units) = candidate(image, window, offset, &mut header, crc, &mut pages)?;
         let advance = match finding.verdict {
             Verdict::Valid => units * UNIT,
             _ => UNIT,
@@ -354,13 +355,13 @@ fn candidate<I: Image + ?Sized>(
     image: &I,
     window: Window,
     offset: u64,
-    mut header: Vec<u8>,
+    header: &mut Vec<u8>,
     crc: Crc32c,
     pages: &mut Pages,
 ) -> io::Result<(Finding, u64)> {
     let room = window.end - offset;
-    let lengths = claimed_lengths(&header);
-    let chunk_len = stated_chunk_len(&header);
+    let lengths = claimed_lengths(header);
+    let chunk_len = stated_chunk_len(header);
     let config = &stated_config(chunk_len);
     let mut finding = Finding {
         offset,
@@ -373,13 +374,13 @@ fn candidate<I: Image + ?Sized>(
         chunk_crcs: Vec::new(),
     };
     // The finding and its header verdict use the same fixed-field bytes from the first read.
-    let mut claim = claim_header(crc, config, &header);
+    let mut claim = claim_header(crc, config, header);
     if let Err(HeaderMismatch::Truncated { needed, .. }) = claim {
         let len = (needed as u64).min(room) as usize;
         if header.len() == CHUNK_TABLE && len > CHUNK_TABLE {
             header.resize(len, 0);
             image.read_into(&mut header[CHUNK_TABLE..], offset + CHUNK_TABLE as u64)?;
-            claim = claim_header(crc, config, &header);
+            claim = claim_header(crc, config, header);
         }
     }
     let claimed = match claim {
@@ -393,12 +394,12 @@ fn candidate<I: Image + ?Sized>(
     finding.identity = Some(claimed.identity);
     finding.header_crc = Some(claimed.header_crc);
     finding.record_len = Some(layout.record_len());
-    let compact = compact_word(&header);
+    let compact = compact_word(header);
     let member = shares_tail(config, (layout.metadata_len(), layout.body_len()));
     let (own, mismatch) = match (compact, member) {
         (Some(_), Some((_, units))) => (u64::from(units) * UNIT, None),
         (Some(found), None) => (UNIT, Some(HeaderMismatch::Version { found })),
-        (None, _) => (layout.record_len(), misplaced(&header)),
+        (None, _) => (layout.record_len(), misplaced(header)),
     };
     let units = own.div_ceil(UNIT);
     if let Some(mismatch) = mismatch {
