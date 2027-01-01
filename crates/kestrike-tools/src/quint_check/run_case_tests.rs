@@ -859,10 +859,13 @@ fn a_signal_ends_the_case_with_its_code_and_no_result() {
     // end the case at them with the signal's code.
     // The mark's path and the path it is staged at each stand in the stand-in's text as one shell
     // word, so the stand-in writes the file the case reads under a scratch root whose path holds
-    // a space or another character that the shell reads.
+    // a space or another character that the shell reads. The stand-in writes its words with
+    // `printf '%s\n'`, which writes each byte as it stands: the words hold paths below the scratch
+    // root, and the `echo` of some shells expands a backslash in its operand into another byte.
     let (mark, staged) = (shell_word(&args), shell_word(args.with_extension("new")));
-    let quint =
-        format!("#!/bin/sh\necho \"$*\" > {staged}\nmv {staged} {mark}\nsleep 3600 &\nwait\n");
+    let quint = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" > {staged}\nmv {staged} {mark}\nsleep 3600 &\nwait\n"
+    );
     let case = listed("safety");
     let (ran, returned, (marked, recorded)) = std::thread::scope(|scope| {
         let waiter = scope.spawn(|| {
