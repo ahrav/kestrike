@@ -3,7 +3,7 @@
 
 use super::gate::{admitted_pairs, tick};
 use super::refused::taken_by;
-use super::rules::{gate_with, handoff};
+use super::rules::{gate_with, handoff, logged_transfer};
 use super::*;
 use crate::failover::report::HeldShape;
 use crate::failover::restart::{Check, Failed};
@@ -20,20 +20,13 @@ enum Hold {
     Serves,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Answer {
-    Accepted,
-    Admitted(u64, u32),
-    Refused(Reason),
-}
-
-/// One tick: its state and reason, the pairs it admitted, its answers, the gate's halt, the hold alarm and the pairs
+/// One tick: its state and reason, the pairs it admitted, its decisions, the gate's halt, the hold alarm and the pairs
 /// of the unreleased actions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Reading {
     state: (State, Option<Reason>),
     admitted: Vec<(u64, u32)>,
-    answers: Vec<Answer>,
+    answers: Vec<Decision>,
     halt: Option<Reason>,
     alarm: bool,
     unreleased: Vec<(u64, u32)>,
@@ -47,19 +40,10 @@ fn pair(action: &Action) -> (u64, u32) {
 fn ticked(gate: &mut Gate, world: &mut World, commands: Vec<Command>) -> (Reading, Vec<Action>) {
     world.assert_readable();
     let outcome = tick(gate, world, commands);
-    let answers = outcome.decisions.iter().map(|decision| match decision {
-        Decision::Accepted => Answer::Accepted,
-        Decision::Admitted(action) => {
-            assert!(outcome.admitted.contains(action), "{action:?}");
-            let (host, shard) = pair(action);
-            Answer::Admitted(host, shard)
-        }
-        Decision::Refused(reason) => Answer::Refused(*reason),
-    });
     let reading = Reading {
         state: (outcome.state, outcome.reason),
         admitted: admitted_pairs(&outcome),
-        answers: answers.collect(),
+        answers: outcome.decisions,
         halt: gate.halt(),
         alarm: outcome.hold_alarm,
         unreleased: gate.unreleased().map(pair).collect(),
@@ -163,7 +147,7 @@ fn admits(host: u64, at: u32) -> Reading {
 /// The tick that installs color A's wave and admits its canary.
 fn canary() -> Reading {
     Reading {
-        answers: vec![Answer::Accepted],
+        answers: vec![Decision::Accepted],
         ..admits(1, 1)
     }
 }
@@ -186,7 +170,7 @@ fn beside() -> Reading {
 /// wave that took no step between them, which raises the alarm.
 fn behind_the_resume(waiting: Reading) -> [Reading; 2] {
     let resumed = Reading {
-        answers: vec![Answer::Accepted, Answer::Accepted],
+        answers: vec![Decision::Accepted, Decision::Accepted],
         ..waiting.clone()
     };
     let alarmed = Reading {
@@ -327,39 +311,40 @@ fn an_owner_that_held_ahead_of_a_wave_holds_the_zone_on_owner_not_serving() {
 }
 
 /// With no wave, one tick takes three handoffs beside host 1's owner of shard 5: of that shard, of shard 4, whose
-/// owner stands by for it, and of shard 3, whose standby is host 1. The admitted action is the transfer that its
-/// command named, onto the standby that the shard's record names.
+/// owner stands by for it, and of shard 3, whose standby is host 1. The one decision that admits and the tick's one
+/// admission each hold the whole transfer that the command named, onto the standby that the shard's record names.
 #[test]
 fn a_holding_owner_s_handoff_and_its_standby_s_are_refused_and_one_onto_its_host_is_admitted() {
-    let refused = Answer::Refused(Reason::OwnerNotServing);
-    let busy = Answer::Refused(Reason::Busy);
-    let onto_its_host = [refused, refused, Answer::Admitted(3, 3)];
+    let refused = Some(Decision::Refused(Reason::OwnerNotServing));
+    let busy = Some(Decision::Refused(Reason::Busy));
+    // The refusals of each row's three decisions; `None` stands for the one that admits.
+    let onto_its_host = [refused, refused, None];
     let rows = [
         (Hold::Absent, onto_its_host, (3, 3), (11, 1)),
         (Hold::Entry, onto_its_host, (3, 3), (11, 1)),
-        (
-            Hold::Serves,
-            [Answer::Admitted(1, 5), busy, busy],
-            (1, 5),
-            (9, 4),
-        ),
+        (Hold::Serves, [None, busy, busy], (1, 5), (9, 4)),
     ];
-    for (held, answers, admitted, (id, target)) in rows {
+    for (held, refusals, admitted, (id, target)) in rows {
         let mut world = World::new().current();
         let mut gate = gate_with(2, 1);
         hold(&mut world, held, 5);
         world.later(20);
         let commands = [(5, 9), (4, 10), (3, 11)].map(|(at, id)| handoff(&world, at, id));
+        let target = host(target);
+        let transfer = Action {
+            kind: ActionKind::Transfer { target },
+            seen: Some(([1; 16], 2)),
+            ..logged_transfer(&world, id, admitted.1)
+        };
         let (read, actions) = ticked(&mut gate, &mut world, commands.into());
+        let decided = refusals.map(|refusal| refusal.unwrap_or(Decision::Admitted(transfer)));
         let expected = Reading {
             admitted: vec![admitted],
-            answers: answers.into(),
+            answers: decided.into(),
             unreleased: vec![admitted],
             ..quiet(State::Verifying, None)
         };
         assert_eq!(read, expected, "{held:?}");
-        let target = host(target);
-        let named = (operation(id), ActionKind::Transfer { target });
-        assert_eq!((actions[0].id, actions[0].kind), named, "{held:?}");
+        assert_eq!(actions, [transfer], "{held:?}");
     }
 }
