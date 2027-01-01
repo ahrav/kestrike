@@ -303,6 +303,8 @@ fn replay(document: &Object) -> Result<(), String> {
             model: &model(family),
             output: OutputPolicy::Existing,
             style,
+            sources: &[],
+            invariant: None,
         };
         let options = PooledOptions {
             paths: super::super::args::Options {
@@ -312,7 +314,7 @@ fn replay(document: &Object) -> Result<(), String> {
             jobs: 1,
             limit: (kind != "child").then_some(Duration::from_secs(300)),
         };
-        let actual = generate(&pool, &scratch.0, &options, || Ok(traces), accept)
+        let actual = generate(&pool, &scratch.0, &options, |_| Ok(traces), accept)
             .map_err(|fault| fault.text);
         let code = Value::Integer(Integer::from(u64::from(actual.is_err())));
         if field(row, "exit") != &code {
@@ -533,6 +535,8 @@ fn search_role(directory: &Path) {
         model: &model("standbys"),
         output: OutputPolicy::Existing,
         style: PoolStyle::Standard,
+        sources: &[],
+        invariant: None,
     };
     let options = PooledOptions {
         paths: super::super::args::Options {
@@ -551,7 +555,7 @@ fn search_role(directory: &Path) {
         Vec::new(),
     )];
     let pooled =
-        generate(&pool, directory, &options, || Ok(traces), accept).map_err(|fault| fault.text);
+        generate(&pool, directory, &options, |_| Ok(traces), accept).map_err(|fault| fault.text);
     let beside = directory.join("serial/job");
     fs::create_dir_all(&beside).unwrap();
     let serial = run(&given, &[], &beside, Stdio::null, limit);
@@ -1041,6 +1045,8 @@ fn a_signal_to_a_writer_with_a_limit_stops_its_job_and_ends_the_writer_with_the_
         model: &model("standbys"),
         output: OutputPolicy::Existing,
         style: PoolStyle::Standard,
+        sources: &[],
+        invariant: None,
     };
     let args = [
         OsStr::new("--quint"),
@@ -1051,7 +1057,7 @@ fn a_signal_to_a_writer_with_a_limit_stops_its_job_and_ends_the_writer_with_the_
         OsStr::new("1"),
     ]
     .map(OsString::from);
-    let traces = || {
+    let traces = |_: &str| {
         Ok(["first", "second"]
             .map(|name| Trace::new(name.into(), 0, None, 0, |_, _| String::new(), Vec::new()))
             .into())
@@ -2235,6 +2241,8 @@ fn signalled_writer(directory: &Path, names: &[&str]) -> u8 {
         model: &model("standbys"),
         output: OutputPolicy::Existing,
         style: PoolStyle::Standard,
+        sources: &[],
+        invariant: None,
     };
     let args = [
         OsStr::new("--quint"),
@@ -2245,7 +2253,7 @@ fn signalled_writer(directory: &Path, names: &[&str]) -> u8 {
         OsStr::new("1"),
     ]
     .map(OsString::from);
-    let traces = || {
+    let traces = |_: &str| {
         Ok(names
             .iter()
             .map(|&name| Trace::new(name.into(), 0, None, 0, |_, _| String::new(), Vec::new()))
@@ -2461,6 +2469,8 @@ fn a_signal_recorded_while_a_job_prepares_starts_no_quint() {
         model: &model("standbys"),
         output: OutputPolicy::Existing,
         style: PoolStyle::Standard,
+        sources: &[],
+        invariant: None,
     };
     let reads = AtomicU32::new(0);
     let recorded = || (reads.fetch_add(1, Ordering::SeqCst) > 0).then_some(libc::SIGTERM);
@@ -2471,6 +2481,7 @@ fn a_signal_recorded_while_a_job_prepares_starts_no_quint() {
         limit: Some(Duration::from_secs(60)),
         text: "module standbys {}\n",
         digest: String::new(),
+        sources: Vec::new(),
         validate: accept,
         recorded: &recorded,
     };
@@ -2626,6 +2637,8 @@ fn with_job<R>(raw: &str, work: impl FnOnce(&Job<'_>, &Trace, &Path) -> R) -> R 
         model: &model("standbys"),
         output: OutputPolicy::Existing,
         style: PoolStyle::Standard,
+        sources: &[],
+        invariant: None,
     };
     let job = Job {
         pool: &pool,
@@ -2634,6 +2647,7 @@ fn with_job<R>(raw: &str, work: impl FnOnce(&Job<'_>, &Trace, &Path) -> R) -> R 
         limit: Some(Duration::from_secs(300)),
         text: "module standbys {}\n",
         digest: String::new(),
+        sources: Vec::new(),
         validate: accept,
         recorded: &|| None,
     };
@@ -3074,6 +3088,8 @@ fn a_failed_install_behind_a_recorded_signal_ends_the_writer_with_exit_1() {
         model: &model("standbys"),
         output: OutputPolicy::Empty,
         style: PoolStyle::Standard,
+        sources: &[],
+        invariant: None,
     };
     let args = [
         OsStr::new("--quint"),
@@ -3084,7 +3100,7 @@ fn a_failed_install_behind_a_recorded_signal_ends_the_writer_with_exit_1() {
         OsStr::new("1"),
     ]
     .map(OsString::from);
-    let traces = || {
+    let traces = |_: &str| {
         let case = |_, _: Option<&[&str]>| String::new();
         Ok(vec![Trace::new("job".into(), 0, None, 0, case, Vec::new())])
     };

@@ -216,23 +216,51 @@ pub(crate) fn placed_again(path: &Path, bytes: &[u8]) {
 /// catalog, the largest file a command reads in place, is smaller.
 pub(crate) const UNFIT_LIMIT: usize = 16 << 20;
 
-/// The text of `object` with a first member `key` of an array of four million zeros. The zeros and
-/// commas occupy 7,999,999 bytes, under half of [`UNFIT_LIMIT`], so for a small `object` a read under
-/// the limit takes the file, and the parsed array requires a reservation above the limit. Where
-/// `object` holds `key` again, a read that gives a repeated key its last value returns the value of
-/// `object`. `padded` panics where the committed catalog no longer fits under the limit, since a
-/// command that reads it in place would then refuse the catalog and never reach the padding.
+/// The greatest power of two that [`UNFIT_LIMIT`] admits. A writer that takes an escaped text in
+/// small parts grows its buffer by doubling, to such a size. An escaped text that is to be written
+/// under the limit stays under this size, and one that is not passes the limit.
+pub(crate) const UNFIT_BUFFER: usize = 1 << UNFIT_LIMIT.ilog2();
+
+/// The count of zeros whose parsed array requires a reservation of more than twice [`UNFIT_LIMIT`]:
+/// each takes the size of a [`Value`]. A zero and its comma are two bytes of text, so the array's
+/// text stays under half of the limit.
+pub(crate) const UNFIT_ZEROS: usize = 2 * UNFIT_LIMIT / size_of::<Value>() + 1;
+
+/// The text of `object` with a first member `key` of an array of [`UNFIT_ZEROS`] zeros: for a small
+/// `object` a read under [`UNFIT_LIMIT`] takes the file, and the parse finds no room for the array.
+/// Where `object` holds `key` again, a read that gives a repeated key its last value returns the
+/// value that `object` holds for it, at the place of the padded member, which stays first. The text
+/// of an array of `n` zeros has `2 * n + 1` bytes, about an eighth of the limit where a [`Value`]
+/// takes 32 bytes: from a limit of 64 MiB on it passes 8 MiB, and a caller that writes it to a file
+/// has to ask for its size ahead, as [`fitting`] does.
+///
+/// # Panics
+///
+/// `padded` panics where `object` opens with another byte than `{`, where `key` holds a character
+/// that JSON escapes, since it writes `key` as given, and where the committed catalog no longer fits
+/// under the limit, since a command that reads it in place would then refuse the catalog and never
+/// reach the padding.
 pub(crate) fn padded(object: &str, key: &str) -> String {
+    assert!(
+        !key.contains(|c| matches!(c, '"' | '\\' | '\0'..='\x1f')),
+        "the key {key:?} holds a character that JSON escapes"
+    );
     let catalog = std::fs::metadata(top().join(OBLIGATIONS))
         .expect("the committed catalog stands")
         .len();
     assert!(
         usize::try_from(catalog).is_ok_and(|catalog| catalog < UNFIT_LIMIT),
         "the committed catalog holds {catalog} bytes, which no longer fit under the limit of \
-         {UNFIT_LIMIT} bytes: raise UNFIT_LIMIT and the count of zeros together"
+         {UNFIT_LIMIT} bytes: raise UNFIT_LIMIT, which the count of zeros follows"
     );
     let rest = object.strip_prefix('{').expect("an object's text");
-    format!("{{\"{key}\": [{}], {rest}", vec!["0"; 4_000_000].join(","))
+    let comma = if rest.trim_start().starts_with('}') {
+        ""
+    } else {
+        ","
+    };
+    let zeros = vec!["0"; UNFIT_ZEROS].join(",");
+    format!("{{\"{key}\": [{zeros}]{comma} {rest}")
 }
 
 /// The member that [`repeated`] plants and then spells as the repeated key.
