@@ -24,9 +24,11 @@ own page count at the write and at the hold.
 What this gives is a rule on placement, and no count of every ask of
 `page_of`. A new hold places its entry once. Nothing places that entry
 again to route it: into the coverage, into the held list, into its page
-write, or for a hull that the write's merge makes. Two things still ask
-a key's page behind that placement. Each asks it to read whether the
-key's page is saturated, and only while some page of the shard is:
+write, or for a hull that the write's merge makes. Four other uses still
+ask a key's page behind that placement, in two kinds.
+
+Two ask it to read whether the key's page is saturated, and only while
+some page of the shard is:
 
 - A lookup of the coverage (`Coverage::covers`, `Coverage::excludes`).
   The hold's own lookup of its entry is one, so a hold then asks its
@@ -36,6 +38,22 @@ key's page is saturated, and only while some page of the shard is:
   or drains the table it replaced asks the page of each entry it moves
   (`Coverage::advance`) and drops the entries of a saturated page. It
   routes no entry of the hold or the write that caused it.
+
+Two ask it whatever the pages hold:
+
+- The removal's question whether to spare what stands above the
+  invalidated interval, a resident or a fill in progress
+  (`Fencing::spares`, `Coverage::admits_with`). A hold of versions 3 to
+  5 beside an upload of version 7 asks its key's page a second time.
+- The probe for a repeat (`Fencing::acknowledged_blocks`). A wire
+  INVALIDATE takes it where the coverage holds the low end of its
+  interval and no held pair names its entry, whether it then ends as a
+  repeat or takes a new hold.
+
+So one ask a hold is the count of a fresh local key with nothing to
+spare and nothing to probe, over pages that are not saturated, as the
+case of the owner's count arranges it. It is no bound on a hold in
+general.
 
 What we set aside, and why:
 
@@ -64,12 +82,10 @@ What we set aside, and why:
   32-bit words and the page as two 16-bit words, and such a load waits
   for its stores. The hold hands the entry on by reference, and each
   callee reads it where the hold stored it.
-- The other asks that repeat one for the same key in a call: the two
-  under a saturated page that stand above, the repeat of an acknowledged
-  INVALIDATE (`Fencing::acknowledged_blocks`), and the removal's question
-  for a resident above the invalidated interval (`Coverage::admits_with`).
-  Each stands on a path of its own and would need the page handed
-  through further calls. They stay as they are.
+- The four other asks that stand above: the two under a saturated page,
+  the removal's question and the probe for a repeat. Each stands on a
+  path of its own and would need the page handed through further calls.
+  They stay as they are.
 
 `Coverage::add`, which asks a key's page, is compiled for the test build
 alone, since the hold and the write no longer call it.
@@ -95,12 +111,19 @@ checkpoint, and a page holds plain entries.
   the conversion is the plain entries of a page, which the tenure that
   reads them checks against the page of each key (`entries_on`).
 - A restore of the store's table brings back no placed entry and changes
-  none, since none is stored. A process that runs across the restore
-  keeps its fencing and its held entries, and a fencing reads no page
-  count from the store behind `Fencing::new`. A process that starts
-  behind it, as one that starts behind a restart or a takeover, holds no
-  entry and makes its fencing from the shard record it then reads; what
-  an earlier tenure committed reaches it as the plain entries of the
-  pages its fence reads.
+  none, since none is stored, and this account ends at that boundary of
+  memory. A process that runs across the restore keeps its fencing and
+  its held entries, and a fencing reads no page count from the store
+  behind `Fencing::new`. A new owner, behind a restore as behind a
+  restart or a takeover, starts with no held entry. Where its start
+  admits the shard record and its fencing succeeds, it takes the page
+  count and the coverage of the records it accepted. What those records
+  hold behind a restore is no effect of the fencing: a client that opens
+  a table restored under a new identity refuses the shard record by its
+  namespace, a table that went back can lack an exclusion that a later
+  tenure committed, and complete coverage at a reopening is the premise
+  RESTORE of `docs/storage-assumptions.md`, which
+  `docs/runbooks/failover/RB-store-degraded.md` keeps under "Store
+  restore".
 
 This replaces no earlier decision.

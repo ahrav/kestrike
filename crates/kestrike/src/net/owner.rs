@@ -7177,7 +7177,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         };
         // A wire asker joins the row of its own session ahead of a row under no asker, so no session holds two rows of one entry.
         let own = |held: &Pair| asker.is_some() && joins(held) && held.asker.is_some();
-        // The hold's one placement of its key: the placed entry carries the page to the coverage, to the held list and to the page write. The lookup below asks the key's page once more while a page of the shard is saturated.
+        // The hold's one placement of its key: the placed entry carries the page to the coverage, to the held list and to the page write. Behind it the lookup asks the key's page once more while a page of the shard is saturated, the probe for a repeat asks it where it runs, and the removal asks it for a resident or a fill above the interval.
         let placed = Placed::new(entry, pages);
         let page = placed.page();
         // HELD-COVERED: The coverage must cover `entry.1.low()` for `entry.0` whenever `held.placed.entry() == entry`.

@@ -46,9 +46,11 @@
 //!   count it was asked under. [`Carried`] takes placed entries of one page and one count alone, and
 //!   [`Fencing::cover_begin_carried`] writes them under that page once the count is the shard's: the one placement
 //!   of an entry, at its hold, routes the entry and each hull of it. [`Fencing::cover_begin`] places each of its
-//!   entries and runs that body. The rule governs placement. The coverage asks [`page_of`] besides wherever it
-//!   reads whether a key's page is saturated, which it does while a page of the shard is saturated: at a lookup
-//!   ([`Coverage::covers`]) and for each entry that its table moves as it grows or drains.
+//!   entries and runs that body. The rule governs placement, and other uses ask [`page_of`] besides. The coverage
+//!   asks it wherever it reads whether a key's page is saturated, which it does while a page of the shard is
+//!   saturated: at a lookup ([`Coverage::covers`]) and for each entry that its table moves as it grows or drains.
+//!   Whatever the pages hold, [`Coverage::admits_with`], [`Fencing::acknowledged_blocks`] and
+//!   [`Fencing::known_saturated`] ask it to answer for one key by its page.
 //! - KEY-INDEX: the thread that issues a page's write or read builds a [`KeyIndex`] from every chunk of the value the
 //!   store returned, from each key to the positions of its chunks, before it records that value's version and chunk
 //!   count, and the reply carries the index to the fencing of that page. A write of keys the page holds takes their
