@@ -39,6 +39,16 @@
 //! the checkpoint units and delta blocks of its metadata area under one I/O
 //! unit.
 //!
+//! A first scan needs no volume. From the repository's top,
+//! `kestrike-inspect --image crates/kestrike/src/storage/record/fixtures/body.rec`
+//! scans the one-record fixture, exits 0, and prints the line to look for,
+//! `scanned [0, 3116) read-only: 1 units, 1 records found, 1 valid, 0 failed`;
+//! with `--range 0:0` behind it the scan reads no unit, prints
+//! `scanned [0, 0) read-only: 0 units, 0 records found, 0 valid, 0 failed`
+//! and exits 1. The run shows one record's bytes verified under the chunk
+//! length its header states, and nothing of a volume: its `roots:` line says
+//! that the root slots were not read.
+//!
 //! Arguments are read as OS strings: `--image` takes any path the OS can
 //! name, its bytes passed through unchanged. Option names must be UTF-8,
 //! and `--range` is two decimal `u64` offsets with `start <= end <=` the
