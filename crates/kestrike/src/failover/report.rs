@@ -315,6 +315,12 @@ const _: () = {
         "`VolumeEntry::encode` and `VolumeEntry::decode` read the tables of the newest schema of the written \
          entry's length, which are the tables of the schema this build writes"
     );
+    assert!(
+        tables(16).equals(tables(17)),
+        "schemas 16 and 17 share an entry's length and every label table: a status of link version 17 and a \
+         second owner's part decode their entry under the tables of schema 16, and a report of schema 17 \
+         decodes its entries under those of schema 17"
+    );
 };
 
 const _: () = assert!(
