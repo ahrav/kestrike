@@ -156,10 +156,13 @@ writer can be had. Where that check cannot be proved, the service stays unproven
 the refusal. A pass of it does not end the count. Thirty surveys end it that read the shard served on a report that
 advanced, with none between them that reads it down.
 
-Behind the start's own wait, and while the run has not yet tied the store table to the directory, an unread and a
-refused report of the owner leave the clock of such a shard as it stands, since the owner's number can belong to another
-fleet. A survey that reads the owner's report counts as before. The journal line `no live attach entry in store table`
-reports that state at its tick, once a run at the most: an old line beside `holds.warm_up` true does not show why the
+Behind the start's own wait, while the run has not yet tied the store table to the directory or last read it as another
+fleet's, an unread and a refused report of the owner leave the clock of such a shard as it stands, since the owner's
+number can belong to another fleet. A survey whose read of that report is answered counts as before, also where the
+answer is that no report stands, so a page for such an owner does not show whose table it is. Where that is in doubt,
+settle it first by [the reconciler guide](../../agents/reconciler.md#state-directory), and add no row to the directory
+ahead of it. The journal line `no live attach entry in store table` reports a survey that read the table as another
+fleet's while that hold stood, once a run at the most: an old line beside `holds.warm_up` true does not show why the
 hold stands now.
 
 A survey in the loop's warm-up, one with no admitted directory, one on which no host of the zone has a fresh report, and

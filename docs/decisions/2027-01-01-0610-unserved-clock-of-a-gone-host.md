@@ -13,8 +13,11 @@ warm-up here is the plan's hold, `holds.warm_up` of `status.json`. One of
 its causes is a store table that no survey has tied to the zone's directory:
 the table can be another fleet's, and the host listed under the owner's
 number another host than the owner. Where that cause alone holds the
-warm-up, a survey that read the owner's report still counts for the shard,
-and one that did not counts nothing.
+warm-up, and behind the warm-up where the last survey that could tell read
+the table as another fleet's, a survey whose read of the owner's report was
+answered still counts for the shard, and one whose read failed or was
+refused counts nothing. An answer that no report stands is an answer: the
+clock then counts for an owner of whom no report was ever seen.
 
 Before this, a last report that the loop refused stopped the clock for as
 long as nobody replaced it. A host whose instance has ended writes no later
