@@ -8790,6 +8790,11 @@ stays, is `budget-lowered`. A member that is added is no finding, and
 neither is one that is renamed with the count kept: the scan compares no
 name, so read what a renamed member ran.
 
+The scan reads no range, as `1..=16` turned to `1..=2` in a constant or in the
+line of a `for`, and no bound that is an argument of a call. It prints no line
+where one falls. The reviewer reads each range of seeds or roots and each such
+bound in the diff.
+
 The report, the hint and each refusal line write each code point of the table
 of unprintable code points that `Text::repr` in
 `crates/kestrike-tools/src/text.rs` uses, such as a control character, a

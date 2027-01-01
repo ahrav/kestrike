@@ -974,6 +974,47 @@ fn each_lowered_rust_budget_blocks() {
     }
 }
 
+/// The text of the guide on the scan, from the classes that fail a push to the commit line that acknowledges
+/// one, with a space for each line break.
+fn guide_s_classes() -> String {
+    let guide = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/agents/ci.md");
+    let guide = fs::read_to_string(guide).expect("the guide reads");
+    let (_, behind) = guide
+        .split_once("A change that ignores an existing test")
+        .expect("the guide lists the classes");
+    let (classes, _) = behind
+        .split_once("The report, the hint and each refusal line")
+        .expect("the guide goes on to the report");
+    classes.replace('\n', " ")
+}
+
+/// It rejects a guide that leaves a reader to take a range for a budget that the scan reads.
+#[test]
+fn a_lowered_range_of_seeds_passes_and_the_guide_gives_it_to_the_reviewer() {
+    let repo = Repo::new("ranges");
+    for (full, cut) in [
+        (
+            "const ROOTS: std::ops::RangeInclusive<u64> = 1..=16;\n",
+            "const ROOTS: std::ops::RangeInclusive<u64> = 1..=2;\n",
+        ),
+        ("    for seed in 1..=64 {\n", "    for seed in 1..=8 {\n"),
+        ("    model_bounded(3, || {\n", "    model_bounded(2, || {\n"),
+    ] {
+        repo.change(&[("src/ranges.rs", full)]);
+        let head = repo.change(&[("src/ranges.rs", cut)]);
+        let run = repo.scan_parent(&head);
+        assert_eq!(run.outcome(), (Some(0), ""), "{cut}: {}", run.stderr);
+    }
+    let guide = guide_s_classes();
+    for words in [
+        "no range, as `1..=16` turned to `1..=2`",
+        "no bound that is an argument of a call",
+        "The reviewer reads each range of seeds or roots",
+    ] {
+        assert!(guide.contains(words), "{words}: {guide}");
+    }
+}
+
 #[test]
 fn a_raised_budget_a_new_row_and_a_shortened_string_array_pass() {
     let repo = Repo::new("raised");
