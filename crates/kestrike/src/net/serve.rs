@@ -754,8 +754,9 @@ pub struct ServeReport {
     /// Counts superseded GETs that sent all fragments of a nonempty manifest.
     pub superseded_whole: u64,
     pub given_up: u64,
-    /// ERROR frames of admitted requests the send call reported consumed. Reply-ring ERRORs count in
-    /// [`errors_by_status`](Self::errors_by_status) alone.
+    /// ERROR frames of admitted requests the send call reported consumed. No reply-ring ERROR counts here: each counts
+    /// in [`errors_by_status`](Self::errors_by_status), and one that answers a miss again in [`missed`](Self::missed)
+    /// as well.
     pub errors: u64,
     /// ACKs rejected as stale.
     pub stale_acks: u64,
@@ -772,7 +773,7 @@ pub struct ServeReport {
     /// ERROR frames the send call reported consumed, including ones it dropped after a failed send, indexed by
     /// status code minus one. Both an admitted request's ERROR and a reply-ring `Terminal::Error` count.
     pub errors_by_status: [u64; STATUSES],
-    /// The `Missing` ERROR frames of `errors_by_status` but those of a GET that the owner ended because it withheld its reads ([`ErrorCause::Withheld`]).
+    /// ERROR frames of status missing, one for each such frame that [`errors_by_status`](Self::errors_by_status) takes as consumed; an answer sent again to a repeated request counts again. The answer to a GET that the owner ended because it withholds its reads ([`ErrorCause::Withheld`]) carries the same status and counts in no part of this field, however often it is sent.
     pub missed: u64,
     /// GET refusals at [`ServeCore::get`] by status; `refused_by_status` uses the status code minus one as its index.
     pub refused_by_status: [u64; STATUSES],
