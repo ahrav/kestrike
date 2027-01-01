@@ -568,19 +568,38 @@ fn seals(records: &[(u64, ShardRecord)], feed: &Feed, seconds: u64) -> Sealed {
         }
         reports.extend(out.report.map(|bytes| (second, bytes)));
     }
+    let Reports {
+        at,
+        marks,
+        missing,
+        owned,
+        fired,
+    } = reported(reports);
     Sealed {
-        unhealthy: sealed.unhealthy,
-        refusing: sealed.refusing,
-        ..reported(reports)
+        at,
+        marks,
+        missing,
+        owned,
+        fired,
+        ..sealed
     }
 }
 
-/// What the sealed reports of one host say, each with its second, over a timeline whose host reads healthy and
-/// whose agent refuses nothing. Each report goes through the production reader and, as its contract view, to the
-/// reference evaluator of the alarm catalog.
-fn reported(reports: Vec<(u64, Vec<u8>)>) -> Sealed {
+/// What the sealed reports of one host say: the fields of [`Sealed`] that no turn of its agent gives.
+#[derive(Debug, Default, PartialEq)]
+struct Reports {
+    at: Vec<u64>,
+    marks: String,
+    missing: String,
+    owned: Option<u64>,
+    fired: (usize, Option<u64>),
+}
+
+/// The reading of one host's sealed reports, each given with its second. Each report goes through the production
+/// reader and, as its contract view, to the reference evaluator of the alarm catalog.
+fn reported(reports: Vec<(u64, Vec<u8>)>) -> Reports {
     let (mut reader, mut inputs) = (Reader::default(), Vec::new());
-    let mut sealed = Sealed::quiet("", "", None);
+    let mut sealed = Reports::default();
     for (second, bytes) in reports {
         let now = second * STATUS_US;
         let report = reader.accept(&bytes, reader_key).expect("a sealed report");

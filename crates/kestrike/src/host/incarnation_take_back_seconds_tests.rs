@@ -756,8 +756,9 @@ fn a_host_that_reads_its_take_back_ahead_of_the_next_bump_keeps_the_shard_and_th
 ///
 /// The seconds that the case asserts, by the rules that state them:
 ///
-/// - 41, the alarm row `producer-missing` fires. Each report from 21 on counts the owned role that no process serves,
-///   beside the entry of the hold (HELD-RESTART-LATCH in `host::agent`), and the row fires at the third in a row.
+/// - 41, the alarm row `producer-missing` fires. Each report from 21 to 81 counts the owned role that no process
+///   serves, beside the entry of the hold (HELD-RESTART-LATCH in `host::agent`), and the row fires at the third in a
+///   row. The report of 91 counts none, and that of 101 is the first beside the later hold.
 /// - 89, the start that serves: the supervisor's backoff of 8 seconds stands behind the hold of 80.
 /// - 91, the first report with the owner's entry. The start says that it serves on 90 and holds an entry from 91 on.
 /// - 99, the bit falls. The start of 97 holds under the exit label that the product gives the tenure's fault, which
@@ -791,10 +792,12 @@ fn a_host_that_reads_its_take_back_ahead_of_the_next_bump_stays_healthy_over_its
         ..Ends::serves(beside, RecoveryKind::Restart, Label::Held)
     };
     assert_eq!(left.served, Some((89, serves)), "the start that serves");
-    let sealed = Sealed {
+    let sealed = Reports {
         at: (2..=10).map(|period| 1 + 10 * period).collect(),
+        marks: "hhhhhhhoh".to_owned(),
+        missing: "111111101".to_owned(),
+        owned: Some(91),
         fired: (1, Some(41)),
-        ..Sealed::quiet("hhhhhhhoh", "111111101", Some(91))
     };
     assert_eq!(reported(left.reports), sealed, "the reports of A's agent");
     let record = changes(&read, |second| second.record);
