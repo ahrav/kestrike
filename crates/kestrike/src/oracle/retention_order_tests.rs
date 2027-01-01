@@ -417,7 +417,8 @@ fn a_landing_that_only_a_sample_of_either_tenure_admits_takes_the_pass_away() {
 
 /// An end by expiry can have read a sample of the other key that is open beside it. Behind
 /// that second the plain attempt can have landed and expired, so the restore gives back its
-/// entry and not the live-only one.
+/// entry and not the live-only one. Where two tenures could hold the sample it excuses no
+/// end for certain, and no end fails by the other reading alone: the sample is the reason.
 #[test]
 fn a_sample_open_beside_an_end_explains_the_restore_of_what_expired() {
     for history in [
@@ -428,6 +429,18 @@ fn a_sample_open_beside_an_end_explains_the_restore_of_what_expired() {
         let rows = rows(&steps(history)).expect(history);
         assert!(definition(&rows, K).is_none(), "{history}");
         assert_eq!(failure(&steps(history)), Ok(None), "{history}");
+    }
+    for history in [
+        "A1w<5 0<A T<0 B2<5 (1C3?~@10 nxB )1",
+        "A1w<5 0<A (1nxA T<0 (2C3?~@10 )1 )2",
+    ] {
+        let said = failure(&steps(history));
+        assert!(
+            matches!(said, Err(Inconclusive::UnplacedSample { .. })),
+            "{history}: {said:?}"
+        );
+        let rows = rows(&steps(history)).expect(history);
+        assert!(definition(&rows, K).is_none(), "{history}");
     }
 }
 

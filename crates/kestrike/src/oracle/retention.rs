@@ -644,11 +644,13 @@ impl Joined {
     }
 
     /// Whether an order that breaks no rule bears `key` out. It is a legal order of
-    /// the key's operations as well, so the key search has one.
+    /// the key's operations as well, so the key search has one. Where two readings of a
+    /// sample part, one of them has such an order, and the sample stays the reason.
     pub(super) fn bears_out(&self, key: KeyId) -> bool {
-        self.keys
-            .iter()
-            .any(|(of, judged)| *of == key && matches!(judged, Ok(Ok(_))))
+        let stands = |judged: &Judged| {
+            matches!(judged, Ok(Ok(_)) | Err(Inconclusive::UnplacedSample { .. }))
+        };
+        (self.keys.iter()).any(|(of, judged)| *of == key && stands(judged))
     }
 
     /// Each claim's membership in the orders of a key that stands.
