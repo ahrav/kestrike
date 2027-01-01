@@ -1615,9 +1615,9 @@ fn finish_all<'m, D: Datagrams<'m>>(
 
 /// One poll hands its request frames to the transport together: three due GETs leave as one packed datagram, which a transport taking one datagram per call takes in that poll; a refused datagram's frames stay due until the next poll sends them; a call that fails counts its packed datagram as sent and lost, and each of its GETs completes through its own retry. Every GET then completes.
 ///
-/// Behind the failed call no GET was taken, so each wire slot keeps the receipt of the hit that finished on it: the three frames that leave ahead of the retry are those hits' final ACKs, each under its hit's wire ID. The retry is the first GET of each request that the transport takes, and it takes that receipt away: a DATA frame of a finished hit that reaches the client behind the taken retry, ahead of the owner's answer to it, draws no final ACK.
+/// Behind the failed call no GET was taken, so each wire slot keeps the receipt of the hit that finished on it: the three frames that leave ahead of the retry are those hits' final ACKs, each under its hit's wire ID, with the manifest of the object the owner serves and its receipt index at the manifest's fragment count. The retry is the first GET of each request that the transport takes, and it takes that receipt away: a DATA frame of a finished hit that the client's session admits behind the taken retry, while the final ACKs and the retry are still in flight toward the owner, draws no final ACK.
 ///
-/// The case rejects a client that drops a slot's kept receipt only at a taken GET that is the request's first handed over: behind a failed first call the taken retry is the second, the receipt stays, and the late frame draws a final ACK that the owner, which ended the hit on the later GET, no longer reads.
+/// The case rejects a client that drops a slot's kept receipt only at a taken GET that is the request's first handed over: behind a failed first call the taken retry is the second, the receipt stays, and the late frame draws a second final ACK for a hit that the retry's GET, once the owner takes it, ends at the owner.
 #[test]
 fn a_poll_sends_its_request_frames_together_and_keeps_refused_ones_due() {
     let source = object(20_000, 11);
@@ -1727,24 +1727,47 @@ fn a_poll_sends_its_request_frames_together_and_keeps_refused_ones_due() {
         turn = turn.max(due_us.div_ceil(100));
     }
     assert_eq!(acks, 3, "the final ACK of each finished hit leaves");
-    // The kind and wire ID of each frame in flight toward the owner, a packed datagram's frames each, sorted by wire ID; the link keeps them.
+    // The header of each frame in flight toward the owner, a packed datagram's frames each, sorted by wire ID; the link keeps them.
     let toward_owner = || {
         let mut frames = Vec::new();
         net.borrow_mut().retain(1, |datagram| {
             for frame in super::rules::frames_of(datagram) {
-                let (kind, request, _) = kind_request_sequence(frame);
-                frames.push((kind, request));
+                let parsed = parse(Crc32c::detect(), frame, false).expect("one canonical frame");
+                frames.push(parsed.header());
             }
             true
         });
-        frames.sort_by_key(|frame| frame.1);
+        frames.sort_by_key(|frame| frame.request);
         frames
     };
+    let kinds = |frames: &[Header]| -> Vec<(Kind, u64)> {
+        frames
+            .iter()
+            .map(|frame| (frame.kind, frame.request))
+            .collect()
+    };
+    // What a final ACK of the object the owner serves carries: the object's manifest as the owner states it, whole in three fragments, and the receipt index at that count. An ACK of a lower index is a receipt on the way and ends no hit.
+    let whole = |frame: &Header| {
+        (
+            (frame.allocation, frame.metadata_len, frame.body_len),
+            (frame.total, frame.count, frame.index),
+        )
+    };
+    let object = (
+        (0x5_0000_0001, 0, source.len() as u32),
+        (source.len() as u64, 3, 3),
+    );
     let final_acks: Vec<(Kind, u64)> = earlier.iter().map(|wire| (Kind::Ack, *wire)).collect();
+    let ahead_of_the_retry = toward_owner();
     assert_eq!(
-        toward_owner(),
+        kinds(&ahead_of_the_retry),
         final_acks,
-        "the three datagrams are the finished hits' final ACKs, each under its hit's wire ID"
+        "the three datagrams are ACKs of the finished hits, each under its hit's wire ID"
+    );
+    assert_eq!(
+        ahead_of_the_retry.iter().map(whole).collect::<Vec<_>>(),
+        [object; 3],
+        "each is a final ACK: the object's manifest, with the receipt index at its three fragments"
     );
     assert_eq!(client.next_deadline_us(), Some(retry_us));
     let retries = client.fetch_report().get_retries;
@@ -1756,7 +1779,7 @@ fn a_poll_sends_its_request_frames_together_and_keeps_refused_ones_due() {
         "the retried GETs leave as one packed datagram, which the transport takes"
     );
     turn = turn.max(retry_us.div_ceil(100)) + 1;
-    // A DATA frame of each finished hit, late on its path, reaches the client behind the taken retry and ahead of the owner's answer to it. The owner ends each finished hit on the later GET of its wire slot, so the client answers none of the three frames with a final ACK.
+    // A DATA frame of each finished hit, late on its path, reaches the client behind the taken retry and ahead of the owner's answer to it. The final ACKs and the retry are still in flight toward the owner, which has ended no hit yet. The receipt went with the taken retry, so the client answers none of the three frames with a final ACK.
     let (owner_nonce, client_nonce) = owner.sessions.nonces(PeerId(0)).expect("a session");
     let epoch = owner.sessions.active(PeerId(0)).expect("a session").epoch;
     for wire in &earlier {
@@ -1787,14 +1810,15 @@ fn a_poll_sends_its_request_frames_together_and_keeps_refused_ones_due() {
     net.borrow_mut().advance(turn);
     let report = client.poll(turn * 100);
     assert_eq!(
-        report.received, 3,
-        "premise: the three late frames reached the client"
+        (report.received, report.accepted, report.dropped),
+        (3, 3, 0),
+        "premise: the client's session admitted each of the three late frames"
     );
     let mut behind_the_retry = final_acks.clone();
     behind_the_retry.extend(later.iter().map(|wire| (Kind::Get, *wire)));
     behind_the_retry.sort_by_key(|frame| frame.1);
     assert_eq!(
-        toward_owner(),
+        kinds(&toward_owner()),
         behind_the_retry,
         "a late frame of a finished hit draws no second final ACK behind the taken retry"
     );
