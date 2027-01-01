@@ -167,7 +167,11 @@
 //!   capture, with the interface unmoved. That bounds the wait and not
 //!   the hold. The request that waits runs on a thread of its own, so a
 //!   wait that ran out leaves one thread parked in its request until the
-//!   lock frees or the process ends.
+//!   lock frees or the process ends. The lock that then comes to that
+//!   thread ends by an unlock ahead of the close of its file: a request
+//!   whose caller gave up holds the lock no longer than its own drop,
+//!   also where a copy of its open file stands in another process, as a
+//!   child forked while the request waited holds one.
 //!   `Binder::restore_net` stops on any [`RouteStepRefusal`] because
 //!   every device name maps to the same host lock.
 //!   A replay keeps the lock for one route read and the route commands
@@ -454,9 +458,11 @@ impl Drop for DirectoryHold {
 /// A lock that is free is taken by a request that does not wait, on the calling thread. Where another open file
 /// holds it, the request that waits runs on a thread of its own, which owns `file`, and the caller waits for that
 /// thread's answer for `bound` at the most. A wait that a signal interrupts is taken up again. At the bound the
-/// caller answers `TimedOut` and leaves the thread in its request: when the lock comes to that thread later, it
-/// closes the file at once, which ends the lock, and ends. Such a thread is parked until the lock frees or the
-/// process ends; its handle is kept and joined later, never dropped.
+/// caller answers `TimedOut` and leaves the thread in its request: when the lock comes to that thread later, its
+/// grant drops untaken, which unlocks the file and then closes it, and the thread ends. The unlock ends the lock
+/// for every descriptor of that open file, so a request whose caller gave up holds the lock no longer than its
+/// own drop, also where a copy of its open file stands in another process ([`Granted`]). Such a thread is parked
+/// until the lock frees or the process ends; its handle is kept and joined later, never dropped.
 fn waited(file: File, bound: Duration) -> io::Result<File> {
     let file = regular(file)?;
     if file.metadata()?.nlink() != 1 {
@@ -478,9 +484,11 @@ fn waited(file: File, bound: Duration) -> io::Result<File> {
                 taken => break taken,
             }
         };
-        // A caller whose bound ran out hears nothing: the file is dropped with the answer, which closes it and ends
-        // the lock this request took.
-        let _ = answer.send(taken.map(|()| file));
+        // A caller whose bound ran out takes no answer, and the grant drops untaken: here, where the send finds
+        // no receiver, or with the channel, where the answer stood unread. That drop unlocks. A close of this
+        // thread's descriptor alone ends the lock only where no other descriptor of the open file stands, and a
+        // child forked from this process while the request waited holds one until its exec or its exit.
+        let _ = answer.send(taken.map(|()| Granted(Some(file))));
     };
     let waiter = thread::Builder::new()
         .name("route-step-lock".to_owned())
@@ -495,8 +503,32 @@ fn waited(file: File, bound: Duration) -> io::Result<File> {
         }
         answer => {
             forget_payload(waiter.join());
-            answer
-                .unwrap_or_else(|_| Err(io::Error::other("the lock request ended with no answer")))
+            let unanswered = || io::Error::other("the lock request ended with no answer");
+            let granted = answer.unwrap_or_else(|_| Err(unanswered()))?;
+            granted.accepted().ok_or_else(unanswered)
+        }
+    }
+}
+
+/// ROUTE-STEP: the lock a waiting request took, on its way from the request's thread to the caller that waits
+/// for it. A grant that no caller takes unlocks as it drops, ahead of the close of its descriptor: the unlock
+/// ends the lock for every descriptor of the open file, where the close leaves it to a copy of that file in
+/// another process. A grant the caller takes gives up its file with the lock on it ([`accepted`](Self::accepted)).
+struct Granted(Option<File>);
+
+impl Granted {
+    /// The locked file, for the caller that waited for it. The lock stays on the file, and the grant unlocks
+    /// nothing as it drops. `None` for a grant that holds no file, which no request sends.
+    fn accepted(mut self) -> Option<File> {
+        self.0.take()
+    }
+}
+
+impl Drop for Granted {
+    fn drop(&mut self) {
+        if let Some(file) = &self.0 {
+            // An unlock that fails leaves the lock to the close that follows, which ends it once no copy stands.
+            let _ = file.unlock();
         }
     }
 }
