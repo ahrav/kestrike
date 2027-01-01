@@ -227,6 +227,8 @@ mod containment;
 #[cfg(test)]
 mod containment_lost_channel_tests;
 #[cfg(test)]
+mod containment_no_memory_tests;
+#[cfg(test)]
 mod containment_tests;
 mod dataplane;
 #[cfg(test)]

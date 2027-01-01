@@ -127,6 +127,18 @@ impl Function {
         Self::over(command, reset)
     }
 
+    /// Opens the function over the files of `dir` with its command register opened for reading alone ([`Command::read_only`]): a function whose clear of bus mastering fails at its write, with the system's error.
+    ///
+    /// # Errors
+    ///
+    /// The I/O error of opening or reading `config` or opening `reset`.
+    #[cfg(test)]
+    pub(crate) fn read_only(dir: &Path) -> io::Result<Self> {
+        let command = Command::read_only(dir)?;
+        let reset = OpenOptions::new().write(true).open(dir.join("reset"))?;
+        Self::over(command, reset)
+    }
+
     /// The function over its command register and its `reset`, reading from `config` whether it supports function-level reset. A function that shows no PCI Express capability counts as no support, so a reset of such a function is refused.
     fn over(command: Command, reset: File) -> io::Result<Self> {
         let flr = flr_capable(&command.config)?.unwrap_or(false);
