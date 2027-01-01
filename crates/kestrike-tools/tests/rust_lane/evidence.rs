@@ -290,6 +290,11 @@ fn machines(lane: &str) -> &'static [Option<&'static str>] {
     }
 }
 
+/// Each lane of [`JUDGED`] writes its commit record ahead of its first tool, in an evidence directory that holds the
+/// record of another commit: the first tool that starts reads the lane's own commit there. One start stands ahead of
+/// every record by the script's own order and is answered, not probed. The script takes the digest of the checkout's
+/// tracked `Cargo.lock` at its start, ahead of every dispatch: the stand-in for `sha256sum` answers a digest of that
+/// file with the host's tool and is a probe at every other start, and each lane's run must have asked it.
 #[test]
 fn each_judged_lane_records_its_commit_ahead_of_its_first_tool_in_an_evidence_of_another() {
     let lane = Lane::new();
@@ -303,10 +308,15 @@ fn each_judged_lane_records_its_commit_ahead_of_its_first_tool_in_an_evidence_of
         "pkg-config",
         "herd7",
         "llvm-symbolizer",
-        "sha256sum",
     ] {
         executable(&lane.bin().join(program), &failing);
     }
+    let digest = format!(
+        "#!/bin/bash\nif [ $# -eq 0 ] && [ /dev/stdin -ef \"$LOCK\" ]; then\n  : > \"$SEEN.lock\"\n  exec {}\nfi\n{first}\nexit 1\n",
+        shell_word(&which("sha256sum"))
+    );
+    executable(&lane.bin().join("sha256sum"), &digest);
+    let asked = lane.path("seen.lock");
     let launcher = format!(
         "#!/bin/bash\ncase \"$1 ${{2-}}\" in\n  'lane-read evidence') exit 0 ;;\n  \
          'lane-read provisioned-apart') exit 0 ;;\n  \
@@ -322,6 +332,10 @@ fn each_judged_lane_records_its_commit_ahead_of_its_first_tool_in_an_evidence_of
             None => drop(fs::remove_file(lane.bin().join("uname"))),
         }
         let root = checkout(&lane, &format!("judged-{at}"));
+        let lock = root.join("Cargo.lock");
+        fs::write(&lock, "version = 4\n").expect("the lock");
+        git(&lane, &root, &["add", "Cargo.lock"]);
+        git(&lane, &root, &["commit", "-q", "-m", "the lock"]);
         fs::create_dir(root.join("scripts")).expect("the scripts directory is made");
         executable(&root.join("scripts/tool.sh"), &launcher);
         let inputs = root.join("evidence/../guest-inputs.env");
@@ -335,6 +349,7 @@ fn each_judged_lane_records_its_commit_ahead_of_its_first_tool_in_an_evidence_of
         let mut command = script(&lane, &root, words);
         command
             .env("SEEN", &seen)
+            .env("LOCK", &lock)
             .env("KESTRIKE_GUEST_INPUTS", &inputs)
             .env("KANI", "0.68.0")
             .env("TMPDIR", lane.dir());
@@ -343,6 +358,11 @@ fn each_judged_lane_records_its_commit_ahead_of_its_first_tool_in_an_evidence_of
         assert_ne!(step.code, Some(0), "{shows}");
         assert_eq!(read(&seen), Some(format!("{head}\n")), "{shows}");
         fs::remove_file(&seen).expect("the first tool's reading leaves");
+        assert!(
+            asked.exists(),
+            "premise: the start took the lock's digest: {shows}"
+        );
+        fs::remove_file(&asked).expect("the digest's mark leaves");
     }
 }
 
