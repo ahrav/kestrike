@@ -2341,6 +2341,8 @@ fn a_served_start_that_stopped_behind_a_held_pool_and_an_unshown_clear_parks_beh
 /// The case rejects a hold that is paid only on the starter's straight line behind its end record: the unwind passes that line by, the thread ends, and the process goes on to hand back memory the function may still reach.
 ///
 /// A second row unwinds the starter out of the start itself. The registration's stage panics on the polling thread over a register the start's claim cannot write, so the one clear that thread then owes fails at its write; the thread arms its starter's half of the hold and resumes the panic on the starter, which parks with the same notice where that half drops, with no attempt at an end record. The row rejects a polling thread that resumes its panic at once with nothing armed: the starter's thread then ends with the panic and nothing holds the process.
+///
+/// A third row unwinds the starter out of a start whose release asked its function's reset. The port's attach refuses, the release's stop clears the function's bus mastering and reads the clear back, and the reset behind it unwinds partway on the polling thread, which then asks its stages once more over a register that reads bus mastering off. That reading is no evidence of a reset: the thread arms its starter's half of the hold and resumes the reset's panic on the starter, which parks with the same notice where that half drops, with nothing given back and no attempt at an end record. The row rejects a polling thread that takes the two registers read clear for the function's stop and resumes the panic with nothing armed, and one that drops the reset's panic and tells its starter a refusal, whose starter then makes its attempt at an end record.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2398,6 +2400,30 @@ fn a_start_in_reach_whose_starter_unwinds_at_its_last_count_still_parks_with_the
         assert_eq!(parked.notice, HELD_IN_REACH);
         assert_eq!(parked.clears, 1, "one attempt at the clear");
         assert_eq!(parked.command, Some(LIVE), "the register as it stood");
+        assert!(!parked.stood, "the unwind passes the end record by");
+        assert_eq!(parked.creates, 0, "the unwind passes the end record by");
+        let _ = std::fs::remove_dir_all(&state);
+
+        // The unwind of the release's own asking: the port's attach refuses, the release's stop clears the function's bus mastering and reads the clear back, and the function's reset behind it unwinds partway. The polling thread's stages show nothing behind that unwind, over a register that reads bus mastering off.
+        let state = scratch("unwound-reset");
+        let [(_, _, counts, _, _, _, _), ..] = unstopped(true);
+        let unwinds = (Some(Stage::PortAttach), Some(Plant::ResetUnwinds));
+        let ended = started_over(
+            Scene::default(),
+            false,
+            "start-fail",
+            &state,
+            UNROUTED,
+            unwinds,
+            &counts,
+        );
+        let Ended::Parked(parked) = ended else {
+            panic!("a release whose reset unwinds: the start returned");
+        };
+        assert_eq!(parked.notice, HELD_IN_REACH);
+        assert_eq!(parked.clears, 2, "the release's asking and the thread's");
+        assert_eq!(parked.command, Some(QUIET), "bus mastering reads off");
+        assert_eq!(parked.released, 0, "nothing is given back");
         assert!(!parked.stood, "the unwind passes the end record by");
         assert_eq!(parked.creates, 0, "the unwind passes the end record by");
         let _ = std::fs::remove_dir_all(&state);

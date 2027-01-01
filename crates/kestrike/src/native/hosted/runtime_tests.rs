@@ -105,6 +105,10 @@ const UNVALUED: &str = "native::hosted::runtime_tests::a_dataplane_value_the_bri
 const UNWOUND: &str = "native::hosted::runtime_tests::a_bring_up_that_unwinds_reaches_its_starter_only_with_its_function_shown_stopped";
 const UNWOUND_SERVING: &str = "native::hosted::runtime_tests::a_serving_thread_that_unwinds_is_held_by_its_supervisor_where_its_port_s_clear_is_not_shown";
 
+/// The libtest IDs of the two cases of a start refused with no port attached whose release asks its claimed function's stop and reset, under which a child process runs each body: an asking that unwinds leaves a polling thread parked for good, which ends with that process, and so does a wrong form of the rule over a reset that is shown.
+const ASKING_UNWOUND: &str = "native::hosted::runtime_tests::a_refused_start_whose_release_s_stop_or_reset_of_its_function_unwinds_is_contained";
+const RESET_SHOWN: &str = "native::hosted::runtime_tests::a_refused_start_whose_function_s_reset_is_shown_returns_its_refusal_and_gives_its_lock_back";
+
 /// The notice a thread writes where it parks for a start whose network function is in reach, as the bind's runbook quotes it.
 const HELD_IN_REACH: &str = "the client's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, which takes its bus mastering off and no request of its own pending";
 
@@ -6526,6 +6530,131 @@ fn a_bring_up_that_unwinds_reaches_its_starter_only_with_its_function_shown_stop
             notice, in_reach,
             "behind the finish: the polling thread parks"
         );
+    });
+}
+
+/// A start refused with no port attached whose release's asking of its claimed function unwinds keeps its process and asks for containment, as one whose reset is not shown does. Each row refuses a start on the public start's own path, at its registration or at its port's attach, over a real lock, and plants one unwind at the release's port's stop stage. In the first two rows the function's reset unwinds partway: the release's stop clears the function's bus mastering and reads the clear back, the scripted card takes the reset's first write, shows the reset begun, and unwinds at the write that ends it, ahead of the reset's read-back. In the last two the release's stop itself unwinds, behind the write of its clear and ahead of its read-back, so no reset is asked. Either unwind leaves the bring-up's call with no release shown. The polling thread asks its stages once more, over a command register that reads bus mastering off, and that reading is no evidence of a reset: the thread tells the containment and parks for good with the notice of a function in reach, the starter gets `Contained`, naming the stages the start completed, and no panic, the script has recorded no release step, and the lock of the mappings' directory stays held.
+///
+/// The body runs in a child of its own under a bound of 120 seconds, since each row leaves a polling thread parked for good.
+///
+/// The case rejects a start that takes the function's two registers read clear behind the unwind for the function's stop, and so resumes the release's panic on its starter with no hold armed and leaves the process free to end over a card that still writes; one that holds behind a reset that unwound and not behind a stop that unwound ahead of it, which made no reset at all; and one that parks with no containment told, whose start then waits to the child's bound.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_refused_start_whose_release_s_stop_or_reset_of_its_function_unwinds_is_contained() {
+    run_in_scratch(ASKING_UNWOUND, Duration::from_secs(120), || {
+        use bringup::Stage as Up;
+        use bringup_tests::Plant::{ClearUnwindsOnce, ResetUnwinds};
+        // The unwind the release's asking takes, the stage that refuses, the scripted acquisitions the start entered, and the count of stages it completed.
+        let rows = [
+            (ResetUnwinds, Up::Registration, 3, 2),
+            (ResetUnwinds, Up::PortAttach, 4, 4),
+            (ClearUnwindsOnce, Up::Registration, 3, 2),
+            (ClearUnwindsOnce, Up::PortAttach, 4, 4),
+        ];
+        let ended = rows.map(|(unwinds, refuses, _, _)| {
+            let bound = Bound::new(&format!("asking-unwound-{unwinds:?}-{refuses:?}"));
+            let scene = Scripted {
+                refuses: Some(refuses),
+                staged: Some(unwinds),
+                ..Scripted::new()
+            };
+            let (told, parked) = mpsc::channel();
+            // The maker runs on the polling thread, where the park's notice is written.
+            let on_polling_thread = move || -> Box<dyn FnMut(u64)> {
+                crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
+                    let _ = told.send(why.to_owned());
+                })));
+                Box::new(|_| {})
+            };
+            let start = || scene.public_with(bound.config(), on_polling_thread).0.err();
+            let started = std::panic::catch_unwind(std::panic::AssertUnwindSafe(start));
+            let started = started.map_err(|panic| panic.downcast_ref::<&str>().copied());
+            // A start that does not park drops its polling thread's half of the channel, which ends the wait.
+            let notice = parked.recv_timeout(PROMPT).ok();
+            let steps = scene.steps();
+            let asked = (steps.clears(), steps.behind_asking());
+            (started, notice, asked, steps.read(), bound.held())
+        });
+        let contained = rows.map(|(_, _, entered, completed)| {
+            let held = bringup_tests::UP[..completed].to_vec();
+            (
+                Ok(Some(StartError::Contained { held })),
+                Some(HELD_IN_REACH.to_owned()),
+                (2, Some(QUIET)),
+                (entered, 0),
+                true,
+            )
+        });
+        assert_eq!(
+            ended, contained,
+            "each row, in the rows' order: what its starter got, the notice its polling thread \
+             parked with, the release's asking and the thread's with the command register behind \
+             them, the scripted steps, none of them a release step, and whether the lock is held"
+        );
+    });
+}
+
+/// The right twin of [`a_refused_start_whose_release_s_stop_or_reset_of_its_function_unwinds_is_contained`]: the same two starts over a card whose reset is shown. The release asks the claim's stop and the function's reset at its port's stop stage, names that stage among the stages that ran and runs to its end; the start returns its stage's refusal with that release, its stages were asked once, the function's command register reads bus mastering off where they dropped, and the lock of the mappings' directory is given back.
+///
+/// The case rejects a start that holds wherever its release asked the function's reset, whatever the reset answered: that start returns `Contained`, or parks, which the child's bound then ends.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_refused_start_whose_function_s_reset_is_shown_returns_its_refusal_and_gives_its_lock_back() {
+    run_in_scratch(RESET_SHOWN, Duration::from_secs(120), || {
+        use ReleaseStage::{
+            ArenaRelease, CallerDetach, CallerStop, EnvironmentFinish, PortStop, Undo,
+        };
+        use bringup::Stage as Up;
+        // The stage that refuses, the scripted stages the start calls, and the release stages that ran.
+        let rows = [
+            (
+                Up::Registration,
+                (3, 2),
+                vec![PortStop, EnvironmentFinish, ArenaRelease],
+            ),
+            (
+                Up::PortAttach,
+                (4, 3),
+                vec![
+                    CallerStop,
+                    PortStop,
+                    Undo,
+                    CallerDetach,
+                    EnvironmentFinish,
+                    ArenaRelease,
+                ],
+            ),
+        ];
+        for (refuses, called, stages) in rows {
+            let bound = Bound::new(&format!("reset-shown-{refuses:?}"));
+            let scene = Scripted {
+                refuses: Some(refuses),
+                ..Scripted::new()
+            };
+            let refused = scene.public(bound.config()).0.err();
+            let Some(StartError::Stage(refusal)) = refused else {
+                panic!("{refuses:?}: the stage refuses the start: {refused:?}");
+            };
+            assert_eq!(refusal.stage, Stage::Dataplane(refuses));
+            assert_eq!(
+                refusal.release,
+                Ok(ReleaseReport { stages }),
+                "{refuses:?}: the release ran to its end through its port's stop stage"
+            );
+            let steps = scene.steps();
+            assert_eq!(
+                (steps.read(), steps.clears(), steps.function()),
+                (called, 1, Some(QUIET)),
+                "{refuses:?}: one asking, and bus mastering reads off"
+            );
+            assert!(!bound.held(), "{refuses:?}: the start gives the lock back");
+        }
     });
 }
 

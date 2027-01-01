@@ -109,6 +109,14 @@
 //!   bus mastering reads off with no request pending, and whatever the
 //!   environment's log shows of a probe. So under a claim no release goes
 //!   on from this stage without a reset read back.
+//!   AN ASKING THAT UNWOUND SHOWS NOTHING: an unwind out of that stop or
+//!   out of that reset leaves the bring-up's call with no release stage
+//!   named, so the release can hold nothing. The stages' custody of the
+//!   claim keeps that an asking of its own began and gave no answer
+//!   ([`Custody`]), and its stop then fails with nothing read and nothing
+//!   written: bus mastering that reads off behind such an unwind shows no
+//!   reset. The start's caller asks that stop behind the unwind and holds
+//!   as it holds behind a release held at this stage.
 //!   Under a claim the stage speaks of the network function alone, and a
 //!   controller such a start records beside it is left to its caller's
 //!   stage. The caller shows the claimed function stopped itself at every
@@ -222,6 +230,7 @@
 //! process's SPDK and DPDK calls; a test binds a script, so every branch of
 //! the one coordinator runs without native environment state.
 
+use std::cell::Cell;
 use std::ffi::{CStr, CString};
 use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
@@ -1098,13 +1107,17 @@ pub(crate) trait Stages<P: Platform> {
     fn attached(&mut self, reading: PortReading);
     /// Shows the claimed function stopped, its bus mastering off and no request of its own pending, for a start whose caller claimed the function and that ends with no stop of a port proven. Where the start's environment holds a port at the claimed address, which shows the start to control the function, this clears its bus mastering, reads the clear back and waits until the function has no request pending. Where it holds none, this writes nothing and passes only where the function's command register reads bus mastering off and the function then shows no request pending. The bring-up calls this at one place, for stages that hold a claim: the port's stop stage of a release that attached no port, behind a refused registration, caller's attach or port's attach or behind an environment that a refused page hold left live and not ready, ahead of the undo, the environment's finish and the arena's release ([`ReleaseStage::PortStop`]), where an error holds the release as unproven and an `Ok` is followed by the function's reset ([`reset_function`](Self::reset_function)). The start's caller calls it for every other end, and, where the bring-up returned, for none whose release made the call, so the function is asked once a start whose bring-up returns. For a start that claimed nothing the release clears a function's bus mastering through an attached port's stop and, refused behind its environment with no port attached, through the stop of the functions the environment was allowed.
     ///
+    /// AN ASKING THAT UNWOUND SHOWS NOTHING: behind an earlier call of this or of [`reset_function`](Self::reset_function) that unwound, which is the release's asking at its port's stop stage, the call fails with nothing read and nothing written, whatever the function's registers read, as [`Custody::stop`] states. So a caller that asks behind such an unwind holds as it holds behind a release held at that stage.
+    ///
     /// # Errors
     ///
-    /// `NotFound` where nothing was claimed, and the error of the claim's `stop`.
+    /// `NotFound` where nothing was claimed, `Other` behind an asking that unwound, and the error of the claim's `stop`.
     fn stop_function(&mut self) -> std::io::Result<()>;
     /// The reset that the release of a start that attached no port owes a claimed function behind the claim's stop, as [`Custody::reset`] makes it. The bring-up calls this at one place, for stages that hold a claim: the port's stop stage of such a release ([`ReleaseStage::PortStop`]), behind a [`stop_function`](Self::stop_function) that returned `Ok` and ahead of the undo, the caller's detach, the environment's finish and the arena's release, where an error holds the release as unproven. The start's caller does not call it: its own asks at the ends that stage does not cover stay the claim's stop alone.
     ///
     /// THE TWO SHAPES: a function that a port of the start's environment holds is reset through that port, and the reset is read back. A function that no such port holds has no reset to show: the call fails with nothing written and no register opened, also where the function's bus mastering reads off with no request pending, and whatever the environment's log shows of a probe. So under a claim no release goes on from this stage without a reset read back.
+    ///
+    /// AN ASKING THAT UNWOUND SHOWS NOTHING: an unwind out of this call is a reset that is not shown. It leaves the bring-up's call with no release stage named, and the stages keep that their asking gave no answer: [`stop_function`](Self::stop_function), which the start's caller asks behind the unwind, then fails.
     ///
     /// # Errors
     ///
@@ -1127,13 +1140,16 @@ pub(crate) trait Stages<P: Platform> {
 pub(crate) struct Custody {
     claimed: Option<Claimed>,
     held: bool,
+    /// AN ASKING THAT UNWOUND SHOWS NOTHING: whether an asking of the claimed function, its stop or its reset, began and has given no answer. [`stop`](Self::stop) and [`reset`](Self::reset) each set it ahead of their first step and clear it behind their answer, so it stands only behind one that unwound, and [`stop`](Self::stop) shows nothing while it stands.
+    unanswered: Cell<bool>,
 }
 
 impl Custody {
-    /// Keeps `claimed` for the start's end, with no control shown yet.
+    /// Keeps `claimed` for the start's end, with no control shown yet and no asking begun.
     pub(crate) fn claim(&mut self, claimed: Claimed) {
         self.claimed = Some(claimed);
         self.held = false;
+        self.unanswered.set(false);
     }
 
     /// Records what `read` gives for the port at the claimed address, as [`record`](Self::record) judges it. `read` is not called where nothing was claimed.
@@ -1178,18 +1194,30 @@ impl Custody {
 
     /// [`Claimed::stop`] with what the readings showed.
     ///
+    /// AN ASKING THAT UNWOUND SHOWS NOTHING: behind an earlier call of this or of [`reset`](Self::reset) that began and gave no answer, which is one that unwound, this fails with nothing read and nothing written. The asking that unwound was the release's, at its port's stop stage: it may have written to the device ahead of its unwind, it read no reset back, and bus mastering that reads off with no request pending does not show that the device writes no more. So the caller that asks this behind the unwind holds as it holds behind a release held at that stage.
+    ///
     /// # Errors
     ///
-    /// `NotFound` where nothing was claimed, and the error of the claim's `stop`.
+    /// `NotFound` where nothing was claimed, `Other` behind an asking that gave no answer, and the error of the claim's `stop`.
     pub(crate) fn stop(&self) -> std::io::Result<()> {
         let claimed = self.claimed.as_ref();
-        claimed.ok_or(std::io::ErrorKind::NotFound)?.stop(self.held)
+        let claimed = claimed.ok_or(std::io::ErrorKind::NotFound)?;
+        if self.unanswered.get() {
+            let unanswered = "an earlier asking of the function's stop or of its reset gave no answer, so no register shows it stopped";
+            return Err(std::io::Error::other(unanswered));
+        }
+        self.unanswered.set(true);
+        let stopped = claimed.stop(self.held);
+        self.unanswered.set(false);
+        stopped
     }
 
     /// The reset a release owes the claimed function behind the claim's stop, by what the readings of the port showed. `registers` opens the device registers of the port at the claimed address.
     ///
     /// - Control shown: [`Claimed::reset`] through those registers, read back. The control shown is that of the last reading of the port that decided, since a reading that failed changes nothing; where no port answers at the address when `registers` looks it up, the lookup fails and the release holds.
     /// - No control shown: no port of the start's environment is shown to hold the function, so nothing resets it. This writes nothing, does not call `registers` and fails, also over a function whose bus mastering reads off with no request pending: the claim stands on a function the environment was allowed, and a register that reads quiet does not show that the device writes no more. It reads no log: a log that lacks the line of a probe does not show that no driver called the function.
+    ///
+    /// AN ASKING THAT UNWOUND SHOWS NOTHING: an unwind out of this call, out of `registers` or out of the claim's `reset`, leaves the custody's word that an asking gave no answer, and [`stop`](Self::stop) then shows nothing. A call that returns, `Ok` or an error, leaves no such word: its answer is the release's to read.
     ///
     /// # Errors
     ///
@@ -1205,7 +1233,10 @@ impl Custody {
                 "no port of the start's environment holds the function, so nothing resets it";
             return Err(std::io::Error::other(unported));
         }
-        claimed.reset(&registers(claimed.bdf())?)
+        self.unanswered.set(true);
+        let reset = registers(claimed.bdf()).and_then(|registers| claimed.reset(&registers));
+        self.unanswered.set(false);
+        reset
     }
 }
 
@@ -2470,7 +2501,7 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
     fn stop_allowed<E>(&mut self, env: &Environment, leased: bool) -> Result<(), Refused<E>> {
         let stage = ReleaseStage::PortStop;
         let cause = if self.stages.claims() {
-            // NO MEMORY THAT A DEVICE CAN STILL WRITE IS GIVEN BACK: the claim's stop shows the function's bus mastering off, which does not show that the device writes no more, so the function's own reset, read back, stands behind it and ahead of every stage that gives memory back. A reset that is not shown holds the release here as a stop that is not shown does, and so does a function that no port of the environment holds.
+            // NO MEMORY THAT A DEVICE CAN STILL WRITE IS GIVEN BACK: the claim's stop shows the function's bus mastering off, which does not show that the device writes no more, so the function's own reset, read back, stands behind it and ahead of every stage that gives memory back. A reset that is not shown holds the release here as a stop that is not shown does, and so does a function that no port of the environment holds. AN ASKING THAT UNWOUND SHOWS NOTHING: an unwind out of either call leaves this stage with nothing named, and the stages' custody keeps it, so the start's caller, which asks the claim's stop behind the unwind, holds as behind a release held here.
             let stopped = self.stages.stop_function();
             let reset = stopped.and_then(|()| self.stages.reset_function());
             reset.err().map(|_| Cause::Unproven)

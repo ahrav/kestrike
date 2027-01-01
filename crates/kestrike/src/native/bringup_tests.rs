@@ -32,7 +32,7 @@ use super::dataplane::{
 use super::dataplane_tests::{COVERS, MOUNTS, UNSHOWN, bound, host, mappings};
 use super::dma::{DmaObserved, DmaPolicy, DmaReport, IovaMode};
 use super::ena::{EnaPort, Llq, PortError, PortReading, PortReport, Unclosed};
-use super::ena_reset::tests::Card;
+use super::ena_reset::tests::{Act, Card};
 use super::ena_reset_log_tests::dpdk_lines_leave_standard_error;
 use super::env::{
     EnvConfig, EnvError, Environment, Lcore, PciAddress, Registrations, Reservation, Unfinished,
@@ -227,6 +227,10 @@ pub(super) enum Plant {
     Unwinds(Stage),
     /// The stages' answer to a hosted start that asks them to show its function stopped, its bus mastering off and no request of its own pending, unwinds, behind the count of the asking and ahead of any read or write of the register.
     ClearUnwinds,
+    /// The first clear of the claimed function's bus mastering unwinds behind its write and ahead of its read-back, and no later clear does: for a start refused with no port attached, the stop its release asks at its port's stop stage, ahead of the function's reset.
+    ClearUnwindsOnce,
+    /// The reset of the claimed function, which the release of a start that attached no port asks behind the claim's stop, unwinds at its write of `DEV_CTL` 0: behind the reset's first write and the card's showing of the reset begun, and ahead of the reset's read-back.
+    ResetUnwinds,
     /// The caller's place ahead of the arena's release unwinds.
     PlaceUnwinds,
     /// The arena's release is recorded where the view drops, ahead of the view's drop, and not again at the arena's own stage: the place between the view's drop and the arena's release then stands behind the recorded unmap.
@@ -1397,12 +1401,18 @@ impl Stages<TestPlatform> for Scripted {
         // The production claim over the scratch host. Its opener alone is the script's: the judged open refuses a scratch file, so the scripted function's file-backed register stands in its place.
         let function = self.pci.0.clone();
         let unwritable = self.script.unwritable.get();
+        let unwinds = self.script.plants(Plant::ClearUnwindsOnce);
         let open = |_: &Host, _: &str| {
-            if unwritable {
+            let command = if unwritable {
                 Command::read_only(&function)
             } else {
                 Command::file_backed(&function)
+            }?;
+            if unwinds {
+                let partway = || panic!("the scripted function's first clear unwinds");
+                command.stall_before_readback(partway);
             }
+            Ok(command)
         };
         self.custody.claim(claim(&self.host.0, mappings, open)?);
         Ok(())
@@ -1431,6 +1441,15 @@ impl Stages<TestPlatform> for Scripted {
     }
 
     fn reset_function(&mut self) -> std::io::Result<()> {
+        if self.script.plants(Plant::ResetUnwinds) {
+            let partway = |act| {
+                assert!(
+                    act != Act::Control(0),
+                    "the scripted function's reset unwinds"
+                );
+            };
+            *self.script.card.observer.borrow_mut() = Some(Box::new(partway));
+        }
         // The script's card stands for the device registers of the port at the recorded address, as it does for the stop of a start that claimed nothing.
         self.custody.reset(|_| Ok(Rc::clone(&self.script.card)))
     }
