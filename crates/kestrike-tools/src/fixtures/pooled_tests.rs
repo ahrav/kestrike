@@ -863,6 +863,23 @@ fn gated(quint: &Path, token: &str, rest: &str) -> fs::File {
 #[cfg(target_os = "linux")]
 const STARTED: Duration = Duration::from_secs(240);
 
+/// The bound of a case's own wait that rests on no deadline of the pool's: the wait of a held
+/// start for its release, and the wait of a case that waits on the pool itself for a job whose
+/// member it has pinned. Where the pool holds its limits, either ends within seconds.
+#[cfg(target_os = "linux")]
+const RESCUE: Duration = Duration::from_secs(60);
+
+/// `rescued` is the signal record of a case that waits on the pool itself under the limit it
+/// tests. The record holds no signal until [`RESCUE`] has passed behind this call and SIGTERM
+/// from then on. A pool that lost the job's limit then stops the job for that signal and names
+/// it as the cause, so the case fails on the cause and credits that stop to nothing, where a
+/// record that never holds a signal would leave the case waiting with its member at the gate.
+#[cfg(target_os = "linux")]
+fn rescued() -> impl Fn() -> Option<i32> {
+    let begun = std::time::Instant::now();
+    move || (begun.elapsed() >= RESCUE).then_some(libc::SIGTERM)
+}
+
 /// The variable in which a case hands its role a reading of the host's monotonic clock, in
 /// nanoseconds, that the case took ahead of the role's start.
 #[cfg(target_os = "linux")]
@@ -1079,6 +1096,9 @@ fn the_close_of_a_gate_s_last_writer_releases_a_member_that_opens_the_gate_behin
 /// start: the limit spans no start.
 /// [`a_job_that_runs_past_its_limit_is_stopped_whatever_its_start_took`] holds that the pool
 /// hands a job's limit to that wait.
+///
+/// The wait's signal record is [`rescued`], so a wait that lost its limit ends at the case's
+/// own bound with a signal as its cause, and the case fails on the stop's sentence.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_limit_stops_the_process_group_of_a_pooled_job() {
@@ -1093,7 +1113,7 @@ fn the_limit_stops_the_process_group_of_a_pooled_job() {
     let pinned = member(&scratch.0.join("member"), &token);
     let at = std::time::Instant::now();
     let outcome = if pinned.is_ok() {
-        led(&mut child, limit, &|| None, &mut crate::process::pidfd)
+        led(&mut child, limit, &rescued(), &mut crate::process::pidfd)
     } else {
         Ok(())
     };
@@ -1117,27 +1137,41 @@ fn the_limit_stops_the_process_group_of_a_pooled_job() {
     );
 }
 
-/// The pool gives a job's limit to the wait behind the job's start, whatever the start took: a
-/// stand-in that sleeps an hour is stopped no sooner than two seconds behind the return of its
-/// start, with the limit as the cause.
+/// The pool gives a job's limit to the wait behind the job's start, whatever the start took, and
+/// decides the stop at that limit: a stand-in that sleeps an hour is stopped no sooner than two
+/// seconds behind the return of its start and sooner than twice that, with the limit as the
+/// cause.
 ///
 /// The case holds the start on the start's own thread, ahead of the fork, until the host's clock
 /// stands more than the limit behind the case's first reading, and then releases it. The cut's
 /// clock, which the pool reads while the start is out, runs three hundred times slower than the
 /// host's, so the held start stays inside the limit on it: the case holds the run to the limit
-/// and the start to none. The start returns no sooner than its release, so the case reads the
-/// stop against the reading it took ahead of that release. A job that is stopped sooner than the
-/// limit behind it had less than its limit, as where the limit counts from the job's entry or
-/// the stop follows the start at once, whatever cause the stop reports.
+/// and the start to none.
 ///
-/// The case's own bound stands behind the release as well. Once [`STARTED`] has passed there,
-/// which spans the return of the released start beside other cases, the limit and the stop, the
-/// case's record returns a signal. The pool then stops a job that a lost limit left running, and
-/// the case fails on the stop's sentence.
+/// The case reads the run's interval on the host's clock at the pool's own calls, apart from
+/// the stop and the reap behind the decision. The pool reads the cut's clock while the start is
+/// out alone, so its last reading stands at or ahead of the start's return. Behind that return
+/// the pool reads the signal record at each look of the run's wait and a last time where it
+/// decides the stop, ahead of the stop's first signal. The decision stands no sooner than the
+/// limit behind the cut's last reading: a job that was stopped sooner had less than its limit,
+/// as where the limit counts from the job's entry or the stop follows the start at once,
+/// whatever cause the stop reports. And the decision stands sooner than twice the limit, less a
+/// quarter of it, behind the record's first reading of the run's wait: a wait that goes on for
+/// twice the limit decides no sooner than twice the limit behind its own start, which that
+/// reading follows at once, whatever limit it reports.
+///
+/// The case's own bounds rest on no limit of the pool's. The held start waits [`RESCUE`] for
+/// its release and fails its thread there, so a pool that reads no clock while the start is out
+/// gets no start, and the case fails on the sentence of the start that gave no answer. Once
+/// [`STARTED`] has passed behind the case's first reading, which spans the held start, its
+/// return beside other cases, the limit and the stop, the case's record returns a signal. The
+/// pool then stops a job that a lost limit left running, and the case fails on the stop's
+/// sentence.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_job_that_runs_past_its_limit_is_stopped_whatever_its_start_took() {
     use super::super::quint::{Cause, Failure};
+    use std::cell::Cell;
     use std::sync::mpsc;
     use std::time::Instant;
 
@@ -1147,26 +1181,33 @@ fn a_job_that_runs_past_its_limit_is_stopped_whatever_its_start_took() {
     let directory = scratch.0.clone();
     let (release, held) = mpsc::channel::<()>();
     let set = move |command: &mut std::process::Command| {
-        let _ = held.recv();
+        let word = held.recv_timeout(RESCUE);
+        word.expect("the pool reads the cut's clock while the start is out");
         command.current_dir(&directory).stdout(Stdio::null());
     };
     let limit = Duration::from_secs(2);
     let origin = Instant::now();
-    let released = std::cell::Cell::new(None::<Instant>);
+    let released = Cell::new(None::<Instant>);
+    // The host's clock at the cut's last reading, at the record's first reading behind it and
+    // at the record's last reading.
+    let (out, looked, decided) = (Cell::new(origin), Cell::new(None), Cell::new(origin));
     let clock = || {
         let now = Instant::now();
         if released.get().is_none() && now.duration_since(origin) > limit {
             released.set(Some(now));
             release.send(()).expect("the start's thread waits");
         }
+        out.set(now);
+        looked.set(None);
         origin + origin.elapsed() / 300
     };
     let recorded = || {
-        let late = released.get().is_some_and(|at| at.elapsed() >= STARTED);
-        late.then_some(libc::SIGTERM)
+        let now = Instant::now();
+        looked.set(looked.get().or(Some(now)));
+        decided.set(now);
+        (now.duration_since(origin) >= STARTED).then_some(libc::SIGTERM)
     };
     let outcome = super::limited_with(quint.as_os_str(), set, limit, &recorded, &clock);
-    let stopped = Instant::now();
     let failure = outcome.expect_err("the job ran past its limit");
     assert_eq!(
         failure.to_string(),
@@ -1176,13 +1217,18 @@ fn a_job_that_runs_past_its_limit_is_stopped_whatever_its_start_took() {
         panic!("{failure:?}");
     };
     assert_eq!(cause, Cause::Limit(limit));
-    let released = released
-        .get()
-        .expect("the pool read the cut's clock while the start was out");
-    let ran = stopped.duration_since(released);
+    let (decided, looked) = (decided.get(), looked.get());
+    let whole = decided.duration_since(out.get());
     assert!(
-        ran >= limit,
-        "the job was stopped {ran:?} behind the release of its start, inside its limit"
+        whole >= limit,
+        "the stop was decided {whole:?} behind the cut's last reading, inside the job's limit"
+    );
+    let looked = looked.expect("the pool reads the record behind the start's return");
+    let waited = decided.duration_since(looked);
+    assert!(
+        waited < limit * 2 - limit / 4,
+        "the stop was decided {waited:?} behind the first look of the run's wait, whose limit \
+         is {limit:?}"
     );
 }
 
@@ -1350,7 +1396,8 @@ fn a_signal_recorded_as_the_leader_ends_stops_the_group_the_leader_left() {
 /// The kernel refuses the process descriptor of the stop with `EPERM`, so the stop sends no
 /// signal. For a job at its limit and for one behind a recorded signal, `led` then holds the
 /// leader unreaped, ends it and its group by its id, reaps it and keeps the stop's error. The
-/// member ignores SIGTERM and ends by that SIGKILL.
+/// member ignores SIGTERM and ends by that SIGKILL. The row of the limit records no signal
+/// until [`rescued`] holds one, so a wait that lost its limit fails that row on its cause.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_refused_stop_ends_the_leader_and_its_group_by_the_leaders_id() {
@@ -1372,7 +1419,8 @@ fn a_refused_stop_ends_the_leader_and_its_group_by_the_leaders_id() {
             opens += 1;
             Err(io::Error::from_raw_os_error(libc::EPERM))
         };
-        let outcome = led(&mut child, limit, &|| signal, &mut refuse);
+        let rescue = rescued();
+        let outcome = led(&mut child, limit, &|| signal.or_else(&rescue), &mut refuse);
         let probed = held.signal(0);
         let left = child.try_wait();
         let ended = pinned
@@ -1642,7 +1690,9 @@ fn a_failed_read_of_a_running_leader_stops_its_group() {
     assert!(status.signal().is_some(), "{status}");
 }
 
-/// `led_by` treats `EINTR` as `Held::Running`, so retries share the original job deadline.
+/// `led_by` treats `EINTR` as `Held::Running`, so retries share the original job deadline. The
+/// wait's signal record is [`rescued`], so a wait that lost that deadline fails the case on its
+/// cause.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_read_of_the_leader_that_a_signal_interrupts_is_taken_again_under_the_job_s_limit() {
@@ -1662,7 +1712,7 @@ fn a_read_of_the_leader_that_a_signal_interrupts_is_taken_again_under_the_job_s_
     };
     let limit = Duration::from_millis(300);
     let open = &mut crate::process::pidfd;
-    let outcome = led_by(&mut child, limit, &|| None, open, &mut interrupted);
+    let outcome = led_by(&mut child, limit, &rescued(), open, &mut interrupted);
     let member_ended = pinned
         .as_ref()
         .is_ok_and(|pinned| ends_within(pinned, Duration::from_secs(10)));
