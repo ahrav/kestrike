@@ -4,8 +4,8 @@
 //! recorded a cause, and with a suffix block that waits across the stop; and a device that stalls in each of two
 //! forms, one that ends no command and one that fails each Report with a status that neither aborts nor deposes,
 //! with a block that waits when the stall starts and with a read sent once the device answers again; a tenure
-//! that took an exit request and resumed it in place ahead of a stall; and a block whose write fails on the
-//! turn in which a failed Report closes the window.
+//! that took an exit request and resumed it in place ahead of a stall; a block whose write fails on the turn in
+//! which a failed Report closes the window; and a device whose queue turns each submission of a Report away.
 //!
 //! C takes the shard over and serves it under the production serving duties with a link, as the parent module's
 //! sixth history does. The tenure's serving window is 10 s, the largest a configuration of the tree holds, its
@@ -24,8 +24,9 @@
 //!
 //! A device that holds a command with no answer for longer than 30 s also fires `command-unanswered`, the ticket
 //! of the commands the duties' status turns count: once in a silent stall, ahead of the page, and once for a
-//! withheld read. A stall that fails each Report ends its commands, and a process that stands still over a device
-//! that answers finds the answers at its first picks, so neither fires it.
+//! withheld read. A stall that fails each Report ends its commands, a process that stands still over a device
+//! that answers finds the answers at its first picks, and a Report that the device's queue turns away is no
+//! command the device holds, so none of the three fires it.
 //!
 //! The histories seal each status's entry as one report and run no host agent, as the parent module's do. A
 //! sealed entry carries no phase, so a row that filters on the phase reads nothing here: `owner-stalled` is such a
@@ -39,7 +40,7 @@ use crate::failover::serving::State;
 use crate::host::duties::STATUS_US;
 use crate::net::owner::DrainStage;
 use crate::storage::AuthorityRefusal;
-use crate::storage::device::DeviceStatus;
+use crate::storage::device::{DeviceStatus, RefusalReason};
 
 const STALE: &str = "owner-report-stale";
 const UNANSWERED: &str = "command-unanswered";
@@ -257,6 +258,14 @@ impl Tenure<'_, '_> {
         self.invalidate();
         self.set_stall(Some(Stall::Silent));
         self.statuses(number() / STATUS_US + PAST)
+    }
+
+    /// Turns each submission of a Report away as busy, with the device's queue full, or lets the device take
+    /// each again. The device double refuses such a submission ahead of its log, so it logs no Report of a busy
+    /// round and ends none.
+    fn set_busy(&mut self, busy: bool) {
+        let refusal = busy.then_some(RefusalReason::QueueFull);
+        self.serving.registry.borrow_mut().refuse = refusal;
     }
 
     /// Polls the tenure round by round, from the start of each next Report period, until a round has submitted a
@@ -1013,4 +1022,65 @@ fn a_block_whose_write_fails_on_the_turn_a_failed_report_closes_the_window_waits
     let block = (behind.write_failed, behind.suffix);
     assert_eq!(block, (Some(1), landed), "the block's second write");
     assert_eq!(journal.0, journal.1, "every block is durable");
+}
+
+/// Reports that no submission could send page a live tenure under `admission`, and the next Report the device
+/// takes renews the window. For the status periods the row's number holds and [`PAST`] more, the device's queue
+/// turns each submission of the tenure's Report away as full, on every round; the process takes each of its
+/// rounds and its duties publish each status. The device logs no Report of that time, and the owner gives none
+/// up. Each status reads the serving state `serving` under the one tenure, with no withdrawal and no exit, and a
+/// Report one status period older than the status before it read. Through the serving window the statuses carry
+/// no refusal; from the window's end on they carry `admission`, the read gate's own refusal, since a submission
+/// turned away as busy records no cause. `serving-window-closed` tickets the tenure once the window ended, and
+/// the page fires one status period behind its number, on a status that reads `admission` with the process
+/// alive. The first status behind a device that takes a Report again reads no refusal and a Report no older than
+/// one period and its deadline, under the same tenure. Rejects an owner that records a cause for a submission
+/// its device turned away as busy, under which `admission` beside an aged Report would show a process that
+/// stood still, and an owner whose next Report renews no window that ran out.
+#[test]
+fn reports_that_no_submission_could_send_past_the_number_page_a_live_tenure_under_admission_and_the_next_one_taken_renews_the_window()
+ {
+    let shipped = catalog();
+    let number = number();
+    let (driver, (ahead, sealed_ahead, busy, logged, behind)) = tenure(4, |tenure| {
+        tenure.status();
+        let ahead = tenure.status();
+        let sealed_ahead = tenure.driver.sealed.len();
+        let submitted = reports(tenure.serving);
+        tenure.set_busy(true);
+        let busy = tenure.statuses(number / STATUS_US + PAST);
+        let logged = reports(tenure.serving) - submitted;
+        tenure.set_busy(false);
+        let behind = tenure.status();
+        (ahead, sealed_ahead, busy, logged, behind)
+    });
+    let healthy = (ahead.serving, ahead.refusal);
+    assert_eq!(healthy, (Some(State::Serving), None));
+    assert!(ahead.tenure.is_some(), "an activated tenure");
+    assert_eq!(
+        logged, 0,
+        "the device took no Report while its queue was full"
+    );
+    for (at, entry) in busy.iter().enumerate() {
+        let age = (at as u64 + 1) * STATUS_US;
+        let kept = (entry.serving, entry.tenure, entry.withdrawal, entry.exit);
+        let serving = (Some(State::Serving), ahead.tenure, None, None);
+        assert_eq!(kept, serving, "status {at}");
+        let refusal = (age >= WINDOW_US).then_some(Refusal::Admission);
+        let read = (entry.report_age_us, entry.refusal, entry.reports_late);
+        assert_eq!(
+            read,
+            (Some(age), refusal, ahead.reports_late),
+            "status {at}"
+        );
+    }
+    let through = sealed_ahead + (number / STATUS_US) as usize;
+    let fired = |reports| fired_over(&shipped, &driver, reports);
+    assert_eq!(fired(through), [CLOSED]);
+    assert_eq!(fired(through + 1), [STALE, CLOSED]);
+    assert_eq!(listed(&driver.fired(&shipped)), [STALE, CLOSED]);
+    let again = (behind.serving, behind.tenure, behind.refusal);
+    assert_eq!(again, (Some(State::Serving), ahead.tenure, None));
+    let age = behind.report_age_us;
+    assert!(age.is_some_and(|age| age <= ANSWERED_US), "{age:?}");
 }
