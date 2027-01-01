@@ -522,9 +522,9 @@ fn the_fuzz_host_s_guide_compares_the_patch_directory_the_install_script_lists()
 
 /// The publisher builds the archive of each head by itself and links the native SPDK into it, by the
 /// compiler that its user has as the default. Its section of the guide has a step that installs the
-/// native SPDK ahead of the unit's start, and one comparison of the two things that a later head can ask
-/// for anew: the patches of the install, in the directory that the install script lists, and the file of
-/// the compiler's pin.
+/// native SPDK ahead of the unit's start, and a comparison for each thing that a later head can ask for
+/// anew: the patches of the install, in the directory that the install script lists, and the compiler's
+/// pin, which the section's own `sed` has to read from the workflow.
 #[test]
 fn the_publisher_s_guide_names_the_install_its_patches_and_the_compiler_pin() {
     let script = read("crates/spdk-sys/native/install.sh");
@@ -533,7 +533,6 @@ fn the_publisher_s_guide_names_the_install_its_patches_and_the_compiler_pin() {
         &script,
     )[1];
     let pin = ".github/workflows/agent-checks.yml";
-    assert!(read(pin).contains("\n  STABLE: \""), "{pin} holds the pin");
     let guide = read("docs/agents/sim-hosts.md");
     let (_, section) = guide
         .split_once("\n### Prepare the publisher\n")
@@ -554,11 +553,29 @@ fn the_publisher_s_guide_names_the_install_its_patches_and_the_compiler_pin() {
     );
     place("`STABLE`");
     place("SPDK_PKG_CONFIG_PATH");
-    let compared = format!(
-        "git -C /data/sim-publish/checkout diff --quiet BUILT refs/remotes/origin/verified -- \
-         crates/spdk-sys/{root}/patches {pin}\n"
+    place(&format!(
+        "\ngit diff --quiet BUILT refs/remotes/origin/verified -- crates/spdk-sys/{root}/patches\n"
+    ));
+    let shown = format!("\ngit show refs/remotes/origin/verified:{pin} |\n  ");
+    let (_, filter) = section
+        .split_once(&shown)
+        .unwrap_or_else(|| panic!("the publisher's section holds no `{shown}`"));
+    let filter = filter.lines().next().expect("a filter");
+    let pinned = std::process::Command::new("sh")
+        .args(["-c", &format!("{filter} < {pin}")])
+        .current_dir(top())
+        .output()
+        .expect("a shell");
+    let pinned = String::from_utf8(pinned.stdout).expect("text");
+    let version = pinned.trim_end();
+    assert!(
+        !version.is_empty()
+            && version
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || byte == b'.'),
+        "`{filter}` reads no version from {pin}: {pinned:?}"
     );
-    place(&compared);
+    place("\nrustc --version\n");
 }
 
 /// The lanes link the install a controlled build leaves, and the committed records hold no archive

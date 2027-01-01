@@ -231,19 +231,27 @@ from then on. One that lacks one of the other four, `0008` to `0011`, is
 linked with a warning that no log of the publisher holds, since the
 archive build is a debug build and the publisher passes on what a build
 step wrote only where the step failed. A worker that another compiler
-built is published as any other. So run this comparison behind each merge
-to `main` that touches either path, and when a head is refused, with the
-commit id kept in step 3 in place of `BUILT`:
+built is published as any other. So run these comparisons behind each merge
+to `main` that touches either path, and when a head is refused, as `sim` in
+`/data/sim-publish/checkout`, with the commit id kept in step 3 in place of
+`BUILT`:
 
 ```sh
-git -C /data/sim-publish/checkout diff --quiet BUILT refs/remotes/origin/verified -- crates/spdk-sys/native/patches .github/workflows/agent-checks.yml
+git diff --quiet BUILT refs/remotes/origin/verified -- crates/spdk-sys/native/patches
+echo "patches: exit $?"
+git show refs/remotes/origin/verified:.github/workflows/agent-checks.yml |
+  sed -n 's/^ *STABLE: "\(.*\)"$/\1/p'
+rustc --version
 ```
 
-Exit 0 means that neither changed since the install. On exit 1 read
-which did: stop the unit, build the install again under a new prefix from
-the second checkout at that head, or install the toolchain that `STABLE`
-names and make it the default of `sim`, and start the unit. Any other exit
-means that Git could not compare the two. Builds that were published in
+`patches: exit 0` means that the head's patches are those of the install.
+At exit 1 stop the unit, build the install again under a new prefix from
+the second checkout at that head, keep that commit id in place of the old
+one, and start the unit. Any other exit means that Git could not compare
+the two. The next line is the compiler that the head's gate builds with,
+and the last the one that the publisher builds with. Where the versions
+differ, stop the unit, install that toolchain and make it the default of
+`sim`, and start the unit. Builds that were published in
 between keep their commit records, and a later head is built with the new
 install.
 
