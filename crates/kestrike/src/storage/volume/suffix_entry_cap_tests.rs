@@ -2437,9 +2437,9 @@ fn placement_behind_a_close(plant: bool) -> Placement {
     let at_return = writes(&dev.control);
 
     // Step 5. One call's budget funds both extents. The free set is read ahead of the placement and behind it: the
-    // units that left it are the units the placement took, and none entered it. The object's first extent holds 62
-    // units of payload behind a header shorter than one unit, and its second the last five bytes behind a header of
-    // its own.
+    // units that left it are the units the placement took, and no unit free behind it was absent from the set ahead
+    // of it. The object's first extent holds 62 units of payload behind a header shorter than one unit, and its
+    // second the last five bytes behind a header of its own.
     let free_ahead = free_set(&storage);
     assert_eq!(
         placing.place(&mut budget()),
@@ -2459,8 +2459,8 @@ fn placement_behind_a_close(plant: bool) -> Placement {
         (lengths, named, entered),
         (vec![63, 1], taken, vec![]),
         "premise: behind the close the builder's sequence lists the object's two extents, of 63 units and of one, \
-         the units they name are, each once, the units the placement took from the allocator's free set, and the \
-         placement freed no unit: {placed:?}"
+         the units they name are, each once, the units the placement took from the allocator's free set, and no \
+         unit free behind the placement was absent from the set ahead of it: {placed:?}"
     );
 
     // Step 6. A granted fill is aborted, and the judge reports the grant.

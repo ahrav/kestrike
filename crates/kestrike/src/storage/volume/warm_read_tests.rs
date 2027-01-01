@@ -3698,10 +3698,9 @@ fn attach_refuses_a_warm_source_whose_slot_read_exceeds_the_recovery_io_share() 
 }
 
 /// During warm attach, the first job's guard charge leaves the input budget one byte short of two read windows.
-/// During the 500-tick helper terminal stall, the pool issues one slot read and holds one window plus the guard
-/// charge. The slot's next read waits, each reservation stays within the input bound, and the load's write count
-/// stays at zero. The
-/// `OVER_RESERVE` plant, a reservation that ignores the bounds, fails the bound check.
+/// From the tick of the 500-tick helper terminal stall at which the pool holds one window plus the guard charge, it
+/// holds them with two slot reads issued. Each reservation stays within the input bound, and the load's write count
+/// stays at zero. The `OVER_RESERVE` plant, a reservation that ignores the bounds, fails the bound check.
 #[test]
 fn a_warm_load_whose_helpers_stall_fills_its_helper_bound_and_installs_every_entry() {
     let (store, entries, named, layout, _, writer) = checkpointed(3);
