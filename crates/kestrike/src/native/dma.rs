@@ -1126,29 +1126,39 @@ mod tests {
     /// whole `sysfs`. The value `Y` with no further mount reads as the mode
     /// on, and the same value beneath a mount over the parameters'
     /// directory, or over the parameter, gives no reading. A host with no
-    /// parameter and no further mount reads as the mode off, and beneath a
-    /// mount over the directory it gives no reading. A mount beside the
-    /// directory changes neither reading. A table that is absent, holds a
-    /// record cut short or lists one mount ID twice gives no reading of a
-    /// host with no parameter.
+    /// module, and so no directory, reads as the mode off. So does the
+    /// directory with no parameter in it and no further mount, and the
+    /// same directory beneath a mount over it gives no reading. A mount
+    /// beside the directory changes neither reading. A table that is
+    /// absent, holds a record cut short or lists one mount ID twice gives
+    /// no reading of the directory with no parameter.
     ///
     /// The case rejects a reader that opens the parameter with no look at
     /// the mount table: beneath a mount it reads `Some(true)` for the value
-    /// and `Some(false)` for the absent parameter, and it reads
+    /// and `Some(false)` for the directory with no parameter, and it reads
     /// `Some(false)` under each of the three tables. It rejects a reader
     /// that refuses every mount below `sys`: the mount beside the directory
     /// then gives no reading.
     #[test]
     fn a_mount_over_vfio_s_parameter_or_a_table_that_fails_gives_no_reading_of_it() {
         use super::super::{dataplane_tests, frame_held_tests};
+        /// What a row's host holds at the parameter's place: nothing, the parameters' directory with no parameter in it, or the parameter with its text.
+        #[derive(Clone, Copy)]
+        enum Held {
+            Nothing,
+            Directory,
+            Value(&'static str),
+        }
         const DIRECTORY: &str = "40 22 0:40 / /sys/module/vfio/parameters rw - tmpfs tmpfs rw\n";
         const PARAMETER: &str = "40 22 0:40 / /sys/module/vfio/parameters/enable_unsafe_noiommu_mode rw - tmpfs tmpfs rw\n";
         const BESIDE: &str = "40 22 0:40 / /sys/module/vfio/holders rw - tmpfs tmpfs rw\n";
-        let read = |value: Option<&str>, edit: &dyn Fn(&Host)| {
+        let read = |held: Held, edit: &dyn Fn(&Host)| {
             let (host, root) = dataplane_tests::host();
-            if let Some(value) = value {
-                let parameter = host.sys.join(VFIO_NO_IOMMU.trim_start_matches("/sys/"));
+            let parameter = host.sys.join(VFIO_NO_IOMMU.trim_start_matches("/sys/"));
+            if !matches!(held, Held::Nothing) {
                 fs::create_dir_all(parameter.parent().unwrap()).unwrap();
+            }
+            if let Held::Value(value) = held {
                 fs::write(parameter, value).unwrap();
             }
             edit(&host);
@@ -1156,59 +1166,70 @@ mod tests {
             let _ = fs::remove_dir_all(root);
             reading
         };
+        let on = Held::Value("Y\n");
         let rows = [
-            ("the value Y", Some("Y\n"), None, Some(true)),
+            ("the value Y", on, None, Some(true)),
             (
                 "the value Y beneath a mount over the directory",
-                Some("Y\n"),
+                on,
                 Some(DIRECTORY),
                 None,
             ),
             (
                 "the value Y beneath a mount over the parameter",
-                Some("Y\n"),
+                on,
                 Some(PARAMETER),
                 None,
             ),
             (
                 "the value Y and a mount beside the directory",
-                Some("Y\n"),
+                on,
                 Some(BESIDE),
                 Some(true),
             ),
-            ("no parameter", None, None, Some(false)),
+            ("no module", Held::Nothing, None, Some(false)),
             (
-                "no parameter beneath a mount over the directory",
+                "the directory with no parameter",
+                Held::Directory,
                 None,
+                Some(false),
+            ),
+            (
+                "the directory with no parameter beneath a mount over it",
+                Held::Directory,
                 Some(DIRECTORY),
                 None,
             ),
             (
-                "no parameter and a mount beside the directory",
-                None,
+                "the directory with no parameter and a mount beside it",
+                Held::Directory,
                 Some(BESIDE),
                 Some(false),
             ),
         ];
-        let seen = rows.map(|(row, value, mount, _)| {
+        let seen = rows.map(|(row, held, mount, _)| {
             let mount = |host: &Host| {
                 if let Some(record) = mount {
                     frame_held_tests::mounted(host, record);
                 }
             };
-            (row, read(value, &mount))
+            (row, read(held, &mount))
         });
-        let unread = dataplane_tests::UNSHOWN.map(|(table, _, step)| (table, read(None, &step)));
+        let unread =
+            dataplane_tests::UNSHOWN.map(|(table, _, step)| (table, read(Held::Directory, &step)));
         let required = rows.map(|(row, _, _, reading)| (row, reading));
         let no_reading = dataplane_tests::UNSHOWN.map(|(table, _, _)| (table, None));
         assert_eq!((seen, unread), (required, no_reading));
     }
 
-    /// On the host's own parameter the reader reads what the pinned DPDK's
-    /// reader returns for it, which needs no environment: on a host with no
-    /// VFIO module both read an absent parameter, the mode off. The port's
-    /// look at the mount table changes no reading of a parameter that no
-    /// mount covers, as on a host whose `sys` is the kernel's own.
+    /// On the host's own parameter the port reads by what the bind module's
+    /// judgment says of the parameter's path. Where the judgment admits the
+    /// path, the port reads what the pinned DPDK's reader returns for the
+    /// parameter, which needs no environment: on a host with no VFIO module
+    /// both read an absent parameter, the mode off. Where it refuses the
+    /// path, as under a mount over the parameter or a mount table that
+    /// cannot be read or fails its check, the port gives no reading,
+    /// whatever DPDK's reader returns. The case prints the arm it ran.
     #[test]
     fn the_parameter_s_reader_reads_the_host_s_parameter_as_dpdk_s_reader_does() {
         // SAFETY: the call takes no argument and reads one byte of a module parameter and no state of the EAL.
@@ -1217,7 +1238,12 @@ mod tests {
             1 => Some(true),
             _ => None,
         };
-        assert_eq!(NativeDma.vfio_no_iommu(), dpdk);
+        let (arm, reading) = match Host::system().kernel(Path::new(VFIO_NO_IOMMU)) {
+            Ok(_) => ("the judgment admits the path: DPDK's reading", dpdk),
+            Err(_) => ("the judgment refuses the path: no reading", None),
+        };
+        eprintln!("observe: the host's parameter: {arm}");
+        assert_eq!(NativeDma.vfio_no_iommu(), reading, "{arm}");
     }
 
     /// The production port reads this host's own two settings: the areas' size as the text of `/proc/meminfo` states

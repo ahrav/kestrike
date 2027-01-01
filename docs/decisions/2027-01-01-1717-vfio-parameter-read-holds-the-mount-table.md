@@ -4,9 +4,9 @@ The native port's read of VFIO's module parameter
 `enable_unsafe_noiommu_mode` (`PosturePort::vfio_no_iommu` for `Host` in
 `crates/kestrike/src/native/dma.rs`) passes the parameter's path through
 `Host::kernel` of `crates/kestrike/src/bind/identity.rs` ahead of its
-open. Both reads of a start go through that reader: the read ahead of the
-arena (`DmaObserved::read`) and the registration's mode step
-(`ArenaRegistration::register_with`). The reading is `None` where the
+open. The start's read ahead of its arena (`DmaObserved::read`) and the
+registration's mode step (`ArenaRegistration::register_with`) go through
+that reader. The reading is `None` where the
 bind module's rule counts the path as covered, where the calling thread's
 mount table cannot be read, and where the table fails its check. Behind a
 path that passes, the parameter reads as before: an absent parameter is
@@ -20,8 +20,9 @@ What a caller sees: a start in a mount namespace where a mount stands
 over the parameter, over a directory that leads to it below `sys`, or
 over `sys` as anything but the whole `sysfs`, and a start whose thread's
 mount table does not read or fails its check, reads `vfio_no_iommu: None`.
-Ahead of its arena such a start returns `StartError::Dma` with both
-readings, and a registration refuses at its mode step. Before, the start
+A start that reaches the posture's admission with that reading returns
+`StartError::Dma` with both readings, and a registration that reads it
+refuses at its mode step. Before, the start
 read an absent parameter beneath the mount as the mode off and went on
 where the IOMMU class listed a unit. A kernel without the parameter, on
 a path no mount covers, still reads as the mode off, so a host with a
@@ -51,7 +52,7 @@ placed over the parameter, which is a mount over it and so no reading.
 
 What it costs: each read of the parameter reads and checks the calling
 thread's mount table once more, beside the class's read, which does the
-same. Both stand at a start's two reads of its posture and on no path
+same. Both stand where a start reads its posture and on no path
 that serves a request.
 
 Not shown: the cover is judged by the mount table as read at that
@@ -72,8 +73,7 @@ Rejected:
   for the same judgment, at more lines there than one word.
 - The binder's own read of the parameter (`Binder::vfio_ready`), shared.
   It trims the whole text and bounds it, so it reads text behind `Y` and
-  an oversized value otherwise than the decoder does, and the binder
-  keeps one mount table for its whole check.
+  an oversized value otherwise than the decoder does.
 - A decoder that takes the kernel's two encodings alone. Behind this
   decision other content stands only under a mount, which already gives
   no reading.

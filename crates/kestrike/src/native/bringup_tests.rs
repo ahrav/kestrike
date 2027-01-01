@@ -3501,12 +3501,13 @@ fn a_batch_of_zero_is_refused_by_its_field_ahead_of_every_stage() {
 /// environment stays unspent. A posture with an unreadable observation is
 /// refused the same way. The production port reads a scratch host of its
 /// own, whose IOMMU class lists a unit and whose directory of VFIO's
-/// parameters stands under a mount, with no parameter beneath: a guest
-/// IOMMU unit, and no reading of VFIO's mode. The start that reads that
-/// posture returns the refusal with both readings, calls no stage and
-/// leaves the environment unspent as well. With the port back in the IOMMU
-/// posture, a later start in the same process is therefore no second
-/// start: it reaches its body and releases in order.
+/// parameters holds no parameter: with no mount over that directory, a
+/// guest IOMMU unit with VFIO out of no-IOMMU mode; with a mount over it,
+/// a guest IOMMU unit and no reading of VFIO's mode. The start that reads
+/// the second posture returns the refusal with both readings, calls no
+/// stage and leaves the environment unspent as well. With the port back in
+/// the IOMMU posture, a later start in the same process is therefore no
+/// second start: it reaches its body and releases in order.
 ///
 /// The case rejects a start that first holds its policy to the posture at
 /// its registration: its log then holds the arena's, the environment's and
@@ -3544,13 +3545,20 @@ fn a_dma_policy_that_admits_no_address_mode_refuses_the_start_ahead_of_every_sta
     assert_eq!(refused, forbidden);
     assert_eq!(ended.release, Ok(ReleaseReport::default()));
     assert_eq!(process.stages.observations, 1, "one read of the posture");
-    // A guest IOMMU unit and a parameter that a mount hides, as the production port reads them over a scratch host.
+    // A guest IOMMU unit and the directory of VFIO's parameters with no parameter in it, as the production port reads them over a scratch host: out of no-IOMMU mode with no mount over the directory, and no reading beneath one.
     let (hidden, root) = host();
     std::fs::create_dir_all(hidden.sys.join("class/iommu/dmar0")).unwrap();
+    std::fs::create_dir_all(hidden.sys.join("module/vfio/parameters")).unwrap();
+    let plain = DmaObserved::read(&hidden);
     let cover = "40 22 0:40 / /sys/module/vfio/parameters rw - tmpfs tmpfs rw\n";
     frame_held_tests::mounted(&hidden, cover);
     let read = DmaObserved::read(&hidden);
     let _ = std::fs::remove_dir_all(root);
+    assert_eq!(
+        (plain.guest_iommu, plain.vfio_no_iommu),
+        (Some(true), Some(false)),
+        "premise: the directory with no mount over it"
+    );
     process
         .stages
         .fake
