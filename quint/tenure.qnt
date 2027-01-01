@@ -162,8 +162,9 @@
 /// that key since; the reconciler detaches an entry with
 /// no pair and marks it gone after clean listings. A standby registers at its takeover (D18).
 /// READY-COVERS-RECLAIM: while a decided ended-key preempt stands (`preemptStands`), three steps of its issuer's
-/// host wait for its landing: `restartReady`, the Register of `takeoverReport1` and the lineage arm's
-/// `restartRegister`. The first two state the ready wait of the host's next incarnation: Rust's restart states it
+/// host wait for its landing: `restartReady`, the Register of `takeoverReport1` and the lineage arm's Register,
+/// which waits as `restartRegister` takes it and as `restartDeviceFail` fails it. The first two state the ready wait
+/// of the host's next incarnation: Rust's restart states it
 /// for every request of the earlier incarnation at the card (`restart::Device::ready`), and Rust's takeover makes
 /// the same connect. The third is the model's own: `takeoverStart` admits a takeover beside an unended process of
 /// its host, where Rust's supervisor starts one incarnation at a time (ONE-AT-A-TIME). Each wait ends at the
@@ -675,9 +676,10 @@ module tenure {
   }
   /// Whether a decided ended-key preempt of host `h` stands: decided under the key of an attach of `h` and not yet
   /// landed. READY-COVERS-RECLAIM: `restartReady`, the Register of `takeoverReport1` and the Register that
-  /// `restartRegister` issues wait while one stands for their host. Below `BOUND` a state that holds a decided
-  /// preempt enables `endedPreemptLands`, and that step clears `rc.due`, which ends the wait. The wait ends at the
-  /// landing alone, so the model places the preempt's effect ahead of those three steps, a premise on the device.
+  /// `restartRegister` issues or `restartDeviceFail` fails wait while one stands for their host. Below `BOUND` a
+  /// state that holds a decided preempt enables `endedPreemptLands`, and that step clears `rc.due`, which ends the
+  /// wait. The wait ends at the landing alone, so the model places the preempt's effect ahead of those three steps,
+  /// a premise on the device.
   def preemptStands(h: str): bool = rc.due != "" and keyHost(rc.dueBy) == h
   /// The record-named owner, serving past its FB, active or draining, drops the pair of ended entry `i` after a
   /// Report of its own tenure showed the entry's key absent with no Register of that key since. `rc.drops` records the drop with whether
@@ -1656,7 +1658,9 @@ module tenure {
   /// `reread` the arm's lineage preempt and from `preempted` Report #2; the arm's failed step is the one
   /// RECORDED-HOLDER-HOLD left to a restart. A failed Register or preempt is an issued fencing command (`fencing`).
   /// An arm whose Report #1 listed a registration of its own key issues no command from `bumped`, so no step of it
-  /// fails there (`commands`).
+  /// fails there (`commands`). The arm's failed Register goes out as the one `restartRegister` takes does, so it
+  /// waits while a decided ended-key preempt of the restart's host stands (READY-COVERS-RECLAIM). The ready wait
+  /// itself can fail while one stands.
   /// The step from `reread` is the arm's failed lineage preempt (`restartLineagePreemptFailed`).
   /// A restart on the resume takes no step here: its Report #1 passed, and the code holds on none of its later
   /// failures (`resumeFail`).
@@ -1667,9 +1671,11 @@ module tenure {
   action restartDeviceFail(p: int): bool = {
     val q = procs.get(p)
     val commands = not(q.phase == "bumped" and q.registered)
+    val registers = q.phase == "bumped" and q.prkey != ""
+    val waits = registers and preemptStands(q.host)
     all {
       procs.keys().contains(p), q.restart, Set("records", "ready", "bumped", "reread", "preempted").contains(q.phase),
-      commands,
+      commands, not(waits),
       not(q.resume),
       tick(if (q.phase == "reread") "restartLineagePreemptFailed" else "restartDeviceFail", p),
       deviceStep(p, q.phase, if (deviceFailureServes) "active" else "refusedDevice", q.prkey,

@@ -1207,7 +1207,8 @@ mutants `reclaim-report-retires-dropped-key-holder`,
 `witnessEndedPreemptMovesHolder`. Of the cases of READY-COVERS-RECLAIM it is
 carried by the runs `takeoverRegisterWaitsOutDecidedPreempt` and
 `armRegisterWaitsOutDecidedPreempt`, each with its `-reached` companion, by
-the mutants `reclaim-takeover-register-ignores-decided-preempt` and
+the latter's control `-fails-ahead-of-landing`, by the mutants
+`reclaim-takeover-register-ignores-decided-preempt` and
 `reclaim-arm-register-ignores-decided-preempt`, by the search
 `tenure-reclaim-afterDecidedPreempt` with its mutant and by the reach case
 `registerAheadOfDecision`; the seven directed cases of its one-process
@@ -2592,8 +2593,13 @@ is registered and the key it names holds. The named key does not hold at the
 decision. READY-COVERS-RECLAIM: while a decided ended-key preempt stands
 (`preemptStands(h)`: decided under a key of host `h` and not yet landed),
 three steps of `h` wait: `restartReady`, `takeoverReport1`, whose Register is
-the takeover's first device step, and the lineage arm's `restartRegister`
-where it issues its Register. Below `BOUND` a state that holds a decided
+the takeover's first device step, and the lineage arm's Register, which
+`restartRegister` takes and `restartDeviceFail` fails. A Register that goes
+out and fails is issued as one that succeeds is, so both forms wait. The
+ready wait itself can fail while a preempt stands (`restartDeviceFail` from
+`records`): that step sends no Register. The failed Register of a resume
+(`resumeFail`) takes no wait: no schedule that steps it decides an ended-key
+preempt. Below `BOUND` a state that holds a decided
 preempt enables its landing, and the landing, where a schedule takes it, ends
 the wait. The cases check the order of the steps and no progress.
 
@@ -2616,8 +2622,8 @@ through `host::fencer`). `takeover::Device::ready` states that the controller
 reports ready and states no drain, so the takeover's wait rests on the
 connect it shares with the restart. `takeoverReport1` folds into one step the
 Register that the product issues behind Report #1 and its holder check, and
-only where that Report does not list the own pair. The wait of
-`restartRegister` has no counterpart in the product, whose restart registers
+only where that Report does not list the own pair. The wait of the arm's
+Register has no counterpart in the product, whose restart registers
 there behind its own ready step. It stands in for ONE-AT-A-TIME, which
 `takeoverStart` leaves out, so that a restart stopped ahead of its Register
 waits out a preempt that a later takeover process of its host decided. The
@@ -2712,10 +2718,13 @@ runs on the model with `unfenced()`, as the witness does:
   that serves beside the stopped restart; `h2`'s entry ends, the serving
   takeover decides the preempt of `h2`'s key and `h2`'s stale preempt unseats
   `h1`. The stopped restart passed its ready step ahead of the decision, so
-  its Register is the step that waits: the run offers it beside the landing,
-  and the landing alone is enabled. `reclaim-arm-register-ignores-decided-preempt`,
+  its Register is the step that waits: the run offers it, and the same
+  Register failing (`restartDeviceFail`), beside the landing, and the landing
+  alone is enabled. `-fails-ahead-of-landing`, whose failed Register does not
+  wait, takes that failure while the preempt stands and reaches another end
+  (`waitEnd`). `reclaim-arm-register-ignores-decided-preempt`,
   whose ready step and takeover Register wait and whose arm Register does
-  not, breaks the property in 40 steps.
+  not as `restartRegister` takes it, breaks the property in 40 steps.
 
 One schedule reaches the move with the three waits and the landing's issuer
 check in place: `tenure-reach-witnessEndedPreemptMovesHolder-registerAheadOfDecision`,
@@ -2857,7 +2866,7 @@ searches, the searches of `witnessFourthEntry`, `reclaim-no-end` and
 `takeoverChainDepthFive` with its `-reached` companion and its three controls.
 The cases of READY-COVERS-RECLAIM run at `EMAX` and `REQUESTS` 5, the seven
 directed cases of its one-process schedule at 6, and its
-two cases of the arm's Register with their `-reached` companion and the
+three cases of the arm's Register with their `-reached` companion and the
 reach case `registerAheadOfDecision` at 7.
 Each of four prefix roots runs `reclaimSafety`, `safety` and the nine reclaim
 properties, exhaustively at three and four hosts under `EMAX = 3` and
