@@ -3162,13 +3162,21 @@ pub(crate) fn tended<'s, 'a, R: super::owner::CellRig<'a>>(
 }
 
 pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Opening), String> {
+    last_open_line(exercise, workload).map(|(last, opening, _)| (last, opening))
+}
+
+/// [`last_open`] with the line of the open record that it accepted.
+pub(crate) fn last_open_line(
+    exercise: &Exercise,
+    workload: &[u8],
+) -> Result<(u64, Opening, String), String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     serial_held(dir, base)?;
     let last =
         last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))?;
     none_above(dir, last)?;
     started(dir, last, base)?;
-    let (opening, _) = opening(dir, last, base)?.ok_or_else(|| unopened(dir, last, base))?;
+    let (opening, line) = opening(dir, last, base)?.ok_or_else(|| unopened(dir, last, base))?;
     let given = (exercise.peer.is_some(), exercise.boundary.is_some());
     super::boundary::given(opening.composition, exercise.event, given)?;
     let opening = composed(dir, last, opening, base, (exercise.seed, exercise.keys))?;
@@ -3179,11 +3187,11 @@ pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Op
     }
     match super::units::ready_state(dir, last, base)? {
         Some((loaded, _)) if loaded != sha256_of(workload) => Err(loaded_another(last)),
-        Some((_, true)) => Ok((last, opening)),
+        Some((_, true)) => Ok((last, opening, line)),
         _ if opening.open != Opened::Refused => Err(format!(
             "the owner of start {last} left no ready record behind its open"
         )),
-        _ => Ok((last, opening)),
+        _ => Ok((last, opening, line)),
     }
 }
 

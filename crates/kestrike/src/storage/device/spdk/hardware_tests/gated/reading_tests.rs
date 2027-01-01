@@ -2465,8 +2465,10 @@ fn the_check_judges_the_directory_and_the_start_it_held_ahead_of_the_cell_s_chec
         places.is_sorted(),
         "the report stands ahead of the line: {places:?}"
     );
-    let last = body("\npub(crate) fn last_open(");
+    let last = body("\npub(crate) fn last_open_line(");
     assert_eq!(last.matches("last_start(dir)").count(), 1, "{last}");
+    let plain = body("\npub(crate) fn last_open(");
+    assert_eq!(plain.matches("last_open_line(").count(), 1, "{plain}");
     let held = body("\nfn checked_held_with<");
     let admitted = "state_held(&exercise.base.state, owner)";
     assert_eq!(held.matches(admitted).count(), 1, "{held}");
