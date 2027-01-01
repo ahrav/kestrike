@@ -44,7 +44,11 @@ A restart refusal requests a retirement, holds, or does neither (`fn disposition
   role that read returns (`Rerun::RoleChanged`). These parks publish a parked status (ONE-EXIT in
   `host/incarnation.rs`): a park behind a served
   tenure, a park on a request to retire of a fresh acquisition or of a bring-up short of `Live`, the park of a
-  restart refused for want of a holder (`unheld_status` in `host/recover.rs`), and a park
+  restart refused for want of a holder (`unheld_status` in `host/recover.rs`), the park of a restart refused on a
+  shard record that no host can complete on, by the check `named` or by the page cap of the check `coverage`
+  (`uncompletable_status`, same file), the park of a bring-up short of `Live` whose device was refused
+  (`device_status`, same file), the park of a restart or of a fresh role refused on a shard of single reach
+  (`single_refused_status` in `host/incarnation.rs`), and a park
   whose role read, the incarnation's or the park's own first, returned a volume record that names another
   shard while the shard record names this host owner and that volume active
   ([RB-handoff](RB-handoff.md#an-active-volume-whose-record-names-another-shard) gives that case's reads and
@@ -70,8 +74,9 @@ A restart refusal requests a retirement, holds, or does neither (`fn disposition
   either retirement request, make
   [the target check](RB-retirement.md#step-1-confirm-the-request) without waiting for an entry.
   A restart parked on a shard record that no host can complete on publishes a parked status with the entry of
-  its refusal every status period, so the rule above on a `Parked` status at most `STALE_US` old holds its host's
-  health bit true while the park publishes; that park also leaves at a read of the restart role over a record
+  its refusal every status period, so the rule above on a `Parked` status at most `STALE_US` old keeps this role
+  from turning its host's health bit false while the agent's last receipt of that status is so fresh, and another
+  role of the host can still turn it; that park also leaves at a read of the restart role over a record
   that passes the checks of `completable` in `failover/restart.rs`
   ([A record that no host can complete on](#a-record-that-no-host-can-complete-on)).
 - A **stop** (`next = stop`) carries no recovery hint: `Records`, `Deposed`, `Fresh`, `SuffixOnly` and the
@@ -1063,8 +1068,12 @@ The code ends it this way (RECORDED-HOLDER-HOLD in `failover/restart.rs`):
   volume record read behind Report #2 shows this host's own entry ended, as an End of the takeover fence leaves it,
   the arm refuses its confirmation (`Lineage::Confirm` of `Check::Local(Local::Ended)`, ENDED-GRANTS-NOTHING), which
   reads this blocker at the bumped `E`, and the rerun refuses `local` with next `stop` at its record checks, ahead
-  of its device and its bump, and parks. Either park publishes nothing behind its `Starting` status, so the held
-  entry leaves the reports once the restart grace has passed behind that status. Where the host is the target of a planned handoff
+  of its device and its bump, and parks. The park refused `named` publishes its refusal each status period
+  (`uncompletable_status` in `host/recover.rs`): the held entry leaves the reports once the agent takes that status,
+  and the park's own entry can appear with kind `restart`, outcome `refused` and check `named` while it is fresh.
+  Unless its first role read finds another shard's pair, the park refused `local` publishes nothing behind its
+  `Starting` status, and the held entry then leaves the reports once the restart grace has passed behind that
+  status. Where the host is the target of a planned handoff
   whose action the deploy gate still holds, that consumed `E` leaves the gate no release of the action, unless a
   tick of the gate made the reading of condition 6 before the arm's bump: after this procedure go to
   [RB-handoff](RB-handoff.md#step-4-verify-the-target-serves) step 4, condition 6.
@@ -1348,7 +1357,13 @@ three. The command that starts a host's agent again reads `TBD - BLOCKS EXECUTIO
   `entries.load_refusal` `stale-write` or `unreadable`: return to step 2 for the successor's entry, which the shard
   record now names owner, and route it through step 3 by its own labels. Where the record names the former standby owner
   and its entry holds under a label that this Deviation does not list, escalate to `{escalation_owner}` with the record
-  and the entry. Where the hold stands past the Timeout and the shard record still names this host owner, at whatever
+  and the entry. The attempt count of this record, or of another shard's record that names this host owner and the
+  same host standby, rises between two reads that show one generation: an owner process of this host runs again, and at each rise the standby's detector starts its
+  suspicion of this host anew. Rises that the standby reads two detector windows apart or less where this host's
+  unhealthy heartbeats reach it, or the onset count plus one window apart or less where they do not, can keep it from
+  taking the shard over for as long as they go on ([RB-activation](RB-activation.md) step 1): count on no takeover
+  then, and take the hold by the next sentence at the Timeout. Where the hold stands past the Timeout and the shard
+  record still names this host owner, at whatever
   attempt, escalate to `{escalation_owner}` with the record and the entries read. At each `{held_owner_review}` read the
   shard record again and take this step's Action, with no standby's entry where the record names no standby, and add each
   reading to that escalation.
