@@ -198,9 +198,10 @@ impl Passes {
         let own = (turn.checkpoint()).filter(|named| named.session == turn.session);
         let counts = turn.captures.refused.zip(turn.captures.abandoned);
         let named = own.map(|named| named.capture);
+        let asked = |capture| turn.storage.capture_side_len(capture).map(drop);
         if let Some(span) = self.span.as_mut().filter(|span| span.end_us.is_none())
             && let Some(witness) = &mut span.witness
-            && let Err(refused) = witness.turn(at_us, turn.storage, named.unwrap_or(0))
+            && let Err(refused) = witness.turn(at_us, named.unwrap_or(0), asked)
         {
             let why = || format!("the storage's captures ended, {refused:?}");
             span.broken.get_or_insert_with(why);

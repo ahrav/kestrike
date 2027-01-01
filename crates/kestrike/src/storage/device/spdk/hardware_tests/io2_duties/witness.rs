@@ -91,8 +91,8 @@ impl Witness {
         }
     }
 
-    /// Asks `storage` at `at_us` for the pass behind the last one that ended. `named` is the capture that the owner's
-    /// report names, whose pass has ended.
+    /// Asks the storage at `at_us` for the pass behind the last one that ended, by `ask`, its answer for a capture. `named`
+    /// is the capture that the owner's report names, whose pass has ended.
     ///
     /// # Errors
     ///
@@ -100,12 +100,12 @@ impl Witness {
     pub(super) fn turn(
         &mut self,
         at_us: u64,
-        storage: &Storage<TestPlatform>,
         named: u32,
+        ask: impl FnOnce(u32) -> Result<(), CaptureError>,
     ) -> Result<(), CaptureError> {
         // An ended pass whose own answer a held mutex hid is behind the capture asked once the report names it.
         self.capture = self.capture.max(named.saturating_add(1));
-        self.read(at_us, storage.capture_side_len(self.capture).map(drop))
+        self.read(at_us, ask(self.capture))
     }
 
     /// One answer of the storage for the capture asked: `Ok` where its pass is in flight.

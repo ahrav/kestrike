@@ -98,3 +98,37 @@ fn a_witness_sees_no_time_behind_an_adoption_that_costed_tries_hide() {
     assert_eq!(witness.read(210, Err(CaptureError::Idle)), Ok(()));
     assert_eq!(witness.shown(210).flown_us, seen_us + 60);
 }
+
+/// The witness follows the owner's report past a pass whose end a held mutex hid. The tenure's captures count from one,
+/// and the report names capture 2 when the span opens, so the witness asks capture 3. That capture flies from 10 to 45
+/// and is the last to start until 60, when capture 4 starts. The question at 50 finds the mutex held, so no answer reads
+/// the pass's end, and from 60 on a question of capture 3 reads superseded. The report names capture 3 by then, and the
+/// witness asks capture 4: it sees that pass from 60 to the answer three ahead of the last, 70, and the longest time
+/// that one capture was shown is capture 4's 40, and not the 90 from capture 3's first answer. A witness that waits for
+/// the storage's own word of a pass's end asks capture 3 for ever, and sees nothing behind 40.
+#[test]
+fn a_witness_follows_the_report_past_a_pass_whose_end_a_held_question_hid() {
+    let storage = |at_us: u64| {
+        move |capture: u32| match (capture, at_us) {
+            (_, 50) => Err(CaptureError::Unavailable),
+            (3, 10..=45) | (4, 60..) => Ok(()),
+            (3, 46..=59) => Err(CaptureError::Idle),
+            _ => Err(CaptureError::Superseded),
+        }
+    };
+    let mut witness = Witness::begun(0);
+    for at_us in [10, 20, 30, 40, 50] {
+        assert_eq!(witness.turn(at_us, 2, storage(at_us)), Ok(()));
+    }
+    for at_us in [60, 70, 80, 90, 100] {
+        assert_eq!(witness.turn(at_us, 3, storage(at_us)), Ok(()));
+    }
+    let expected = Shown {
+        flown_us: 10,
+        unseen_us: 50,
+        shown_us: Some(40),
+        asked: 10,
+        held: 1,
+    };
+    assert_eq!(witness.shown(100), expected);
+}
