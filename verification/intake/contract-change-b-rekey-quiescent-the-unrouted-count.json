@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-b-rekey-quiescent-the-unrouted-count",
+  "kind": "contract-change",
+  "changed": "The invariant of b-rekey-quiescent restates its clause on a HOLDER sealed under the old key, and its reference names what the case reads. Before, a client of the request driver merged an ownership frame of any shard, so the case read the key's authentication in the route of a shard no slot declares: a HOLDER of the old key named a route ahead of the rekey's commit and none behind it. Now such a client hands the routes the frames of its slot's declared shard alone (Client::declare in net/client.rs), and a HOLDER of another shard names no route at either time. The case reads the engine poll's count of unrouted frames, which holds a frame that the key authenticated and the client turned down at its declared shard, and no frame that the key refused: exactly one ahead of the commit, none over the rounds behind it.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-rekey-quiescent",
+    "reason": "Its invariant states what the polls count for the old key's HOLDER ahead of the commit and behind it, and the case behind_a_commit_no_frame_leaves_at_the_old_epoch_and_each_session_serves_under_the_new_key of net/driver_tests/owners/rekeys.rs holds both counts beside the absent route. The case fails ahead of the commit on a client that hands the routes the frame of any shard and on one that checks the shard of a READY alone, each of which counts no unrouted frame there."
+  }
+}
