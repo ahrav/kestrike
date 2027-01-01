@@ -10215,6 +10215,61 @@ fn a_fault_end_behind_a_kept_takeover_tickets_once_through_its_successor_s_entry
     assert_eq!(fired_on_entries(row, &[silent; 3]), 0, "no fault read");
 }
 
+/// The agent keeps a tenure's last status for the next sealed report only where one of the counts that
+/// [`Agent::kept_counts`] names stands above what a sealed report carried for the tenure. A report seals a
+/// tenure's count of 3 unanswered commands. Where the tenure's last status still reads 3 and its successor's
+/// first status reads a known zero, the next report carries the successor's entry with its zero; where the last
+/// status reads 4, that report carries the ended tenure's entry with its 4. An agent that keeps each last status
+/// whose count stands above zero seals the ended tenure's 3 again in the successor's place.
+#[test]
+fn a_last_status_stands_in_the_next_report_for_a_count_above_the_sealed_one_and_for_no_count_a_report_carried()
+ {
+    let records = [record(1, OWN, Some(11))];
+    let first = reporting_status(1).tenure.expect("a serving tenure");
+    // The next attempt of the shard: an activated epoch is twice its attempt count.
+    let second = (first.0, ActivatedEpoch::new(first.1.get() + 2).unwrap());
+    let of = |tenure, count: u32| {
+        let serving = reporting_status(1);
+        let entry = VolumeEntry {
+            tenure: Some(tenure),
+            unanswered: Some(count),
+            ..serving.entry.unwrap()
+        };
+        Status {
+            tenure: Some(tenure),
+            entry: Some(entry),
+            ..serving
+        }
+    };
+    let sealed = |agent: &mut Agent, now: u64, statuses: &[Status]| {
+        let inputs = Inputs {
+            statuses,
+            clock: clock(now),
+            ..Inputs::NONE
+        };
+        let out = agent.turn(now, inputs);
+        let report = Reader::default()
+            .accept(out.report.as_ref().expect("a sealed report"), reader_key)
+            .unwrap();
+        let entry = report.entries.iter().find(|entry| entry.shard.get() == 1);
+        entry.map(|entry| (entry.tenure, entry.unanswered))
+    };
+    for (last, next) in [(3, (second, 0)), (4, (first, 4))] {
+        let mut agent = synced(&records, &[of(first, 3)]);
+        assert_eq!(
+            sealed(&mut agent, REPORT_US, &[]),
+            Some((Some(first), Some(3))),
+            "a report carries the running tenure's count"
+        );
+        let behind = [of(first, last), of(second, 0)];
+        assert_eq!(
+            sealed(&mut agent, 2 * REPORT_US, &behind),
+            Some((Some(next.0), Some(next.1))),
+            "a last status that reads {last}"
+        );
+    }
+}
+
 #[test]
 fn an_agent_one_link_version_behind_its_owner_takes_no_status_and_seals_the_role_with_no_producer()
 {

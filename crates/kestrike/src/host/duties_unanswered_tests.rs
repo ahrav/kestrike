@@ -201,3 +201,62 @@ fn each_held_command_counts_by_itself() {
         "the command that took the third slot at 10 s"
     );
 }
+
+/// The count is the tenure's total and no level of the commands held at the turn. The device answers a counted
+/// command, so its slot reads free on the next turn, and the count stays 1. The table then hands the slot to a
+/// new command, which is noted, known sent and dated anew and counts at its own time, so the count reads 2, and
+/// it stays 2 once that command is answered too. A reader that states the commands held and overdue at the
+/// turn, a gauge, reads 0 behind the first answer; a reader that marks a slot counted for the tenure never
+/// counts the second command.
+#[test]
+fn a_counted_command_stays_in_the_count_behind_its_answer_and_a_later_command_of_its_slot_adds_to_it()
+ {
+    let mut seen = Unanswered::default();
+    let slots = |held: Option<CommandToken>| [None, held, None];
+    let first = Some(token(1, 1));
+    assert_eq!(turn(&mut seen, &slots(first), true, 0), 0);
+    assert_eq!(
+        turn(&mut seen, &slots(first), true, PERIOD),
+        0,
+        "the send is known"
+    );
+    let dated = 2 * PERIOD;
+    assert_eq!(turn(&mut seen, &slots(first), true, dated), 0, "the date");
+    assert_eq!(
+        turn(&mut seen, &slots(first), true, dated + THIRTY_S),
+        1,
+        "30 s"
+    );
+    let answered = dated + THIRTY_S + PERIOD;
+    assert_eq!(
+        turn(&mut seen, &slots(None), true, answered),
+        1,
+        "the answer frees the slot and leaves the count"
+    );
+    assert_eq!(turn(&mut seen, &slots(None), false, answered + PERIOD), 1);
+    let second = Some(token(1, 2));
+    let taken = answered + 2 * PERIOD;
+    assert_eq!(turn(&mut seen, &slots(second), true, taken), 1);
+    assert_eq!(
+        turn(&mut seen, &slots(second), true, taken + PERIOD),
+        1,
+        "the send is known"
+    );
+    let dated = taken + 2 * PERIOD;
+    assert_eq!(turn(&mut seen, &slots(second), true, dated), 1, "the date");
+    assert_eq!(
+        turn(&mut seen, &slots(second), true, dated + THIRTY_S - 1),
+        1,
+        "one microsecond short of 30 s"
+    );
+    assert_eq!(
+        turn(&mut seen, &slots(second), true, dated + THIRTY_S),
+        2,
+        "the slot's second command"
+    );
+    assert_eq!(
+        turn(&mut seen, &slots(None), true, dated + THIRTY_S + PERIOD),
+        2,
+        "both answered"
+    );
+}
