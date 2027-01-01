@@ -4,7 +4,7 @@
 use super::action::ActionKind;
 use super::checker::check;
 use super::coverage::Cover;
-use super::evidence::{Decision, DurableFact, Evidence};
+use super::evidence::{Decision, DurableFact, Evidence, Hypothesis, Qualified};
 use super::golden::*;
 use super::history::History;
 use super::ids::{ClientId, ClockSample, CutId, KeyId, Label, OpId, Tenure};
@@ -2099,6 +2099,8 @@ enum Step {
     ActivatedElsewhere,
     Restored,
     Hit,
+    /// A lookup that finds the entry past its deadline.
+    Expired,
     Missed,
 }
 
@@ -2106,9 +2108,10 @@ enum Step {
 /// of its key, where the row and the invalidation's invocation stand ahead of
 /// the activation. An exclusion on
 /// either side of the invalidation takes the entry out of the members, and a
-/// restore of it fails, as does a hit of it, unless that very tenure acknowledged
+/// restore of it fails, as does a lookup that finds it, a hit or an expired one,
+/// unless that very tenure acknowledged
 /// a live publication or replacement of its key and label that was invoked ahead
-/// of the hit's answer. With no exclusion, a binding behind the
+/// of the lookup's answer. With no exclusion, a binding behind the
 /// invalidation makes it a member where retention holds it once the
 /// invalidations that the binding settles are left out. The judgment of an
 /// entry that some legal orders alone take out stays inconclusive with the fact
@@ -2138,7 +2141,7 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
     let (excluded, bound) = (DurableFact::RecoveryExclusion, DurableFact::Binding);
     // The members, the served and the excused, or the violated rule, or `None` for an unknown exclusion.
     type Expected = Result<(u32, u32, usize), Option<&'static str>>;
-    let cases: [(&[Step], Expected); 32] = [
+    let cases: [(&[Step], Expected); 35] = [
         (
             &[Invalidated, Excluded(A), Activated, Missed],
             Ok((0, 0, 0)),
@@ -2211,6 +2214,18 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
         (
             &[InvalidatedInEvidence, Excluded(A), Activated, Restored, Hit],
             Ok((1, 1, 0)),
+        ),
+        (
+            &[Invalidated, Excluded(A), Damaged, Activated, Expired],
+            Err(Some(revived)),
+        ),
+        (
+            &[Invalidated, Excluded(A), Damaged, Activated, Missed],
+            Ok((0, 0, 0)),
+        ),
+        (
+            &[Invalidated, Bound, Activated, Restored, Expired],
+            Err(Some(unserved)),
         ),
         (
             &[Invalidated, Bound, Activated, Missed],
@@ -2408,6 +2423,11 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
                     let op = hit(&mut s, K, A);
                     shown.get_or_insert(op);
                 }
+                Expired => {
+                    let open = s.begin_lookup(K, ClockSample::Seconds(5));
+                    let op = s.end_lookup(open, Outcome::Expired, Some(A));
+                    shown.get_or_insert(op);
+                }
                 Missed => {
                     s.lookup(K, MISSING, None);
                 }
@@ -2445,6 +2465,187 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
             expected.map_err(|rule| (named(rule), rule)),
             "{steps:?}"
         );
+    }
+}
+
+/// The members and the served of each account, or the violated rule, or `None` where
+/// the entry captured by `op` is an unknown exclusion. `check` passes the history.
+fn accounts(history: &History, op: OpId) -> Result<Vec<(u32, u32)>, Option<&'static str>> {
+    let verdict = check(history);
+    assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
+    let judged = super::preservation::preserved(history);
+    let judged = judged.map_err(|verdict| match verdict {
+        Verdict::Violation(violation) => Some(violation.rule.text()),
+        Verdict::Inconclusive(Inconclusive::UnknownExclusion { op: of }) if of == op => None,
+        verdict => panic!("{verdict:?}"),
+    })?;
+    Ok(judged.iter().map(|of| (of.members, of.served)).collect())
+}
+
+/// A fact row decides an entry as evidence of the recovery that is judged, whose
+/// hypothesis the entry's capture and the activation share. Evidence of another
+/// recovery leaves the entry as no row at all does: an exclusion certifies no
+/// omission, and a binding owes no service.
+#[test]
+fn a_fact_decides_an_entry_only_under_the_hypothesis_of_its_capture_and_its_activation() {
+    use super::preservation::NEVER_SERVED;
+    let (cut, t1) = (CutId(1), Tenure { g: 1, a: 0 });
+    let both = [RECOVERED, Hypothesis("another-recovery")];
+    let pairs = both.into_iter().flat_map(|a| both.map(|b| (a, b)));
+    for (captured, activated) in pairs {
+        for read in both {
+            for (fact, due) in [
+                (DurableFact::RecoveryExclusion, Ok(vec![(0, 0)])),
+                (DurableFact::Binding, Err(Some(NEVER_SERVED))),
+            ] {
+                let mut s = Script::new();
+                s.publish(K, A, BODY);
+                let op = s.captured(captured, (K, A), cut, (0, 1));
+                s.invalidate(K, Outcome::NoInformation(NoInformation::TimedOut));
+                s.fact(read, K, A, fact);
+                s.activate(activated, Some(t1), Some(cut));
+                s.in_tenure(Some(t1));
+                s.lookup(K, MISSING, None);
+                let of_this = [captured, activated] == [read; 2];
+                let due = if of_this { due } else { Err(None) };
+                let under = (captured, read, activated, fact);
+                assert_eq!(accounts(&s.finish(), op), due, "{under:?}");
+            }
+        }
+    }
+}
+
+/// A binding that the recovery ledger refuses to count is no observation. The writer
+/// of the second one is the incarnation that the first restart ended, so the first one
+/// stays the latest, and it says nothing of a request that could take hold in the
+/// tenure whose fence it was read behind. Counted, the second one settles that
+/// request, and the entry has to be served.
+#[test]
+fn a_binding_that_the_ledger_refuses_to_count_settles_nothing() {
+    use super::preservation::NEVER_SERVED;
+    let (cut, t1, t2) = (CutId(1), Tenure { g: 1, a: 0 }, Tenure { g: 2, a: 0 });
+    for (writer, restored, due) in [
+        (0, false, Err(None)),
+        (1, false, Err(Some(NEVER_SERVED))),
+        (1, true, Ok(vec![(1, 1), (1, 1)])),
+    ] {
+        let mut s = Script::new();
+        let mut publication = s.begin_publish(K, A, BODY, None);
+        publication.set_version(3);
+        s.close(publication, Some(ACK));
+        let op = s.captured(qualified(1, None, 0), (K, A), cut, (0, 1));
+        s.by_client(Some(ClientId(1)));
+        let mut removal = s.begin_invalidate(K);
+        removal.set_covers(Cover::Range { lo: 3, hi: 3 });
+        s.by_client(None);
+        s.fact(qualified(2, None, 0), K, A, DurableFact::Binding);
+        s.activate(qualified(3, None, 0), Some(t1), Some(cut));
+        s.in_tenure(Some(t1));
+        s.restore(K, A, cut);
+        hit(&mut s, K, A);
+        s.close_custody(removal, Outcome::NoInformation(NoInformation::TimedOut));
+        s.in_tenure(None);
+        s.fact(qualified(4, None, writer), K, A, DurableFact::Binding);
+        s.activate(qualified(5, None, 1), Some(t2), Some(cut));
+        s.in_tenure(Some(t2));
+        if restored {
+            s.restore(K, A, cut);
+            hit(&mut s, K, A);
+        } else {
+            s.lookup(K, MISSING, None);
+        }
+        assert_eq!(accounts(&s.finish(), op), due, "writer {writer}");
+    }
+}
+
+/// An exclusion that the recovery ledger refuses to count certifies no omission, and it
+/// still forbids the entry, as the ledger has it forbid a readmission.
+#[test]
+fn an_exclusion_that_the_ledger_refuses_to_count_forbids_the_entry_and_certifies_no_omission() {
+    let revived = "a recovery-safe exclusion was revived after restart";
+    let (cut, t1) = (CutId(1), Tenure { g: 1, a: 0 });
+    for (boundary, restored, due) in [
+        (BOUNDARY, false, Ok(vec![(0, 0)])),
+        ("submission", false, Err(None)),
+        (BOUNDARY, true, Err(Some(revived))),
+        ("submission", true, Err(Some(revived))),
+    ] {
+        let mut s = Script::new();
+        s.publish(K, A, BODY);
+        let op = s.captured(qualified(1, None, 0), (K, A), cut, (0, 1));
+        s.invalidate(K, Outcome::NoInformation(NoInformation::TimedOut));
+        let evidence = Qualified {
+            boundary,
+            ..qualified(2, None, 0)
+        };
+        s.exclusion(evidence, K, A, 17);
+        s.activate(qualified(3, None, 0), Some(t1), Some(cut));
+        s.in_tenure(Some(t1));
+        if restored {
+            s.restore(K, A, cut);
+            hit(&mut s, K, A);
+        } else {
+            s.lookup(K, MISSING, None);
+        }
+        assert_eq!(accounts(&s.finish(), op), due, "{boundary}, {restored}");
+    }
+}
+
+/// Each fact is read behind the fence of the first tenure activated behind its row. A
+/// binding of the first load says nothing of a removal that landed behind that fence, so
+/// it disputes no exclusion of the second load. Two facts of one fence dispute each
+/// other in either order of their rows, and a binding of a later fence disputes an
+/// earlier exclusion, since what removed an entry stays.
+#[test]
+fn a_binding_disputes_an_exclusion_of_its_own_fence_or_of_an_earlier_one() {
+    use super::evidence::DurableFact::{Binding, RecoveryExclusion};
+    let (cut, t1, t2) = (CutId(1), Tenure { g: 1, a: 0 }, Tenure { g: 2, a: 0 });
+    let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+    type Loads<'a> = [(&'a [DurableFact], bool); 2];
+    let cases: [(Loads<'_>, _); 5] = [
+        (
+            [(&[Binding], true), (&[RecoveryExclusion], false)],
+            Ok(vec![(1, 1), (0, 0)]),
+        ),
+        (
+            [(&[Binding], true), (&[Binding], true)],
+            Ok(vec![(1, 1), (1, 1)]),
+        ),
+        (
+            [(&[Binding], true), (&[RecoveryExclusion, Binding], false)],
+            Err(None),
+        ),
+        (
+            [(&[Binding], true), (&[Binding, RecoveryExclusion], false)],
+            Err(None),
+        ),
+        (
+            [(&[RecoveryExclusion], false), (&[Binding], false)],
+            Err(None),
+        ),
+    ];
+    for (loads, due) in cases {
+        let mut s = Script::new();
+        let mut publication = s.begin_publish(K, A, BODY, None);
+        publication.set_version(3);
+        s.close(publication, Some(ACK));
+        let op = s.captured(RECOVERED, (K, A), cut, (0, 1));
+        for (tenure, (facts, served)) in [t1, t2].into_iter().zip(loads) {
+            invalidate_version(&mut s, 3, timed_out);
+            s.in_tenure(None);
+            for &fact in facts {
+                s.fact(RECOVERED, K, A, fact);
+            }
+            s.activate(RECOVERED, Some(tenure), Some(cut));
+            s.in_tenure(Some(tenure));
+            if served {
+                s.restore(K, A, cut);
+                hit(&mut s, K, A);
+            } else {
+                s.lookup(K, MISSING, None);
+            }
+        }
+        assert_eq!(accounts(&s.finish(), op), due, "{loads:?}");
     }
 }
 

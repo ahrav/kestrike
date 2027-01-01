@@ -21,6 +21,9 @@
 //! exclusion binds from its record onward: an abstract one within its
 //! hypothesis, and a qualified one in every qualified scope whether its
 //! evidence counts or not, since it forbids rather than permits.
+//!
+//! [`judge_ledger`] alone says which fact rows count, and returns them, so a
+//! judgment that rests on a fact asks it and repeats none of these rules.
 
 use std::collections::{HashMap, HashSet};
 
@@ -96,9 +99,9 @@ impl Ledger {
         }
     }
 
-    /// Records a qualified fact when it counts, `writer` being the owner
-    /// incarnation every qualified restart so far leaves writing.
-    fn qualified(&mut self, row: &Row, qualified: Qualified, writer: u64) {
+    /// Whether a qualified fact counts, `writer` being the owner incarnation
+    /// every qualified restart so far leaves writing. Its command counts with it.
+    fn qualified(&mut self, qualified: Qualified, writer: u64) -> bool {
         let counts = qualified.accepted()
             && qualified.incarnation == writer
             && qualified
@@ -108,8 +111,8 @@ impl Ledger {
                 .all(|&command| self.commands.contains(&(writer, command)));
         if counts {
             self.commands.insert((writer, qualified.command));
-            self.record(row);
         }
+        counts
     }
 
     /// Whether a recovery-safe exclusion recorded so far excludes the
@@ -205,7 +208,12 @@ impl Ledger {
     }
 }
 
-pub(crate) fn judge_ledger(rows: &[&Row], activations: &mut Activations) -> Result<(), Violation> {
+/// Judges each scope's ledger over `rows` and returns the fact rows that count, in
+/// the order of their response ordinals.
+pub(crate) fn judge_ledger<'r>(
+    rows: &[&'r Row],
+    activations: &mut Activations,
+) -> Result<Vec<&'r Row>, Violation> {
     let mut ordered: Vec<(Scope, &Row)> = rows
         .iter()
         .filter_map(|&row| Some((row.evidence.scope()?, row)))
@@ -213,6 +221,7 @@ pub(crate) fn judge_ledger(rows: &[&Row], activations: &mut Activations) -> Resu
     ordered.sort_by_key(|(_, row)| row.responded);
     let mut ledgers: HashMap<Scope, Ledger> = HashMap::new();
     let mut qualified_exclusions = Excluded::new();
+    let mut counted = Vec::new();
     let none = Excluded::new();
     let mut writer = 0;
     for (scope, row) in ordered {
@@ -225,16 +234,21 @@ pub(crate) fn judge_ledger(rows: &[&Row], activations: &mut Activations) -> Resu
         };
         let ledger = ledgers.entry(scope).or_default();
         match row.kind {
-            ActionKind::Persistence => match row.evidence {
-                Evidence::Qualified(qualified) => {
-                    if row.fact == Some(DurableFact::RecoveryExclusion) {
-                        qualified_exclusions.extend(row.key().zip(row.label));
+            ActionKind::Persistence => {
+                let counts = match row.evidence {
+                    Evidence::Qualified(qualified) => {
+                        if row.fact == Some(DurableFact::RecoveryExclusion) {
+                            qualified_exclusions.extend(row.key().zip(row.label));
+                        }
+                        ledger.qualified(qualified, writer)
                     }
-                    ledger.qualified(row, qualified, writer);
+                    _ => fact(row).is_some(),
+                };
+                if counts {
+                    ledger.record(row);
+                    counted.push(row);
                 }
-                _ if fact(row).is_some() => ledger.record(row),
-                _ => {}
-            },
+            }
             ActionKind::Admission => ledger.admit(row, rows, shared)?,
             ActionKind::Restart => {
                 ledger.restarts.extend(row.responded);
@@ -268,5 +282,5 @@ pub(crate) fn judge_ledger(rows: &[&Row], activations: &mut Activations) -> Resu
             }
         }
     }
-    Ok(())
+    Ok(counted)
 }
