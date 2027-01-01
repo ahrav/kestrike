@@ -256,9 +256,9 @@ module tenure {
   /// none (`markOut`), and the host whose volume record the loop owes a write-back, "" for none (`markOwed`).
   /// Three hold the listing an owner adopted while its view was out: the listing (`listing`) and the owner and `E`
   /// its read saw (`listedBy`, "" for none, and `listedE`). `asked` holds the attach entries whose second attach
-  /// request is out.
+  /// request is out. `landedOver` holds who held ahead of the last landing of an ended-key preempt, "" for nobody.
   type Start = { page: int, stale: Set[int], paused: Set[int], markOut: str, markOwed: str,
-    listing: Set[str], listedBy: str, listedE: int, asked: Set[int] }
+    listing: Set[str], listedBy: str, listedE: int, asked: Set[int], landedOver: str }
   pure val EVENTS = Set("reset", "abort", "queueDelete")
   pure val VOLUMES = Set("v1", "v2", "v3", "v4")
   /// A stale attacher is a fleet host whose attach event the volume record holds; an unrecorded one is software
@@ -389,7 +389,7 @@ module tenure {
     rereads: Set(), report2s: Set(), rekeys: Set(), judged: Set()
   }
   pure val ST0: Start = { page: 0, stale: Set(), paused: Set(), markOut: "", markOwed: "",
-    listing: Set(), listedBy: "", listedE: 0, asked: Set() }
+    listing: Set(), listedBy: "", listedE: 0, asked: Set(), landedOver: "" }
   action init = all {
     rec' = { g: 1, active: "v1", owner: "h1", e: 0, spare: "v2", spareHost: "h2", standby: "h2" },
     pending' = Set(), decided' = Map(), procs' = Map(), activations' = Set(), history' = Set((1, "v1")), bumps' = Set(),
@@ -667,7 +667,8 @@ module tenure {
     val removes = takes and rc.regs.contains(k)
     val moves = takes and holding and holder == k
     all {
-      k != "", advance("endedPreemptLands", if (removes) 1 else 0), unchangedShard, unchangedAttachments,
+      k != "", turned("endedPreemptLands", if (removes) 1 else 0), unchangedShard, unchangedAttachments,
+      st' = { ...st, landedOver: holder },
       rc' = { ...rc, due: "", dueBy: "", regs: if (removes) rc.regs.exclude(Set(k)) else rc.regs,
         spared: rc.spared.union(Set((k, removes and keyEntries(k).exists(i => rc.attaches.get(i).state == "live"), moves))) },
       holding' = holding, holder' = if (moves) rc.dueBy else holder, preempts' = preempts, held' = held,
@@ -2528,13 +2529,17 @@ module tenure {
   /// holding at its FB, each step that takes the reservation from a key ends that key's registration, and
   /// READY-COVERS-RECLAIM holds each Register of the issuer's host behind the landing. With a second unended process
   /// of the issuer's host, a Register of the issuer's key ahead of the decision reaches the move with the waits in
-  /// place. The controls of this clause and the reach cases of `witnessEndedPreemptMovesHolder` each remove a wait,
-  /// remove the landing's issuer check, or hold that second process. TAKEOVER-FENCE leaves the clause to the waits:
+  /// place. The clause reads who holds ahead of the landing (`st.landedOver`) and behind it, beside the move that
+  /// the landing records (`rc.spared`), so a landing that moves the reservation and records none breaks it. The
+  /// controls of this clause and the reach cases of `witnessEndedPreemptMovesHolder` each remove a wait, remove the
+  /// landing's issuer check, drop the record of the move, or hold that second process. TAKEOVER-FENCE leaves the
+  /// clause to the waits:
   /// a planned transfer hands the record to its target with the outgoing owner's attach live, the target's restart
   /// captures that owner's key at its Report #1, and the owner takes the record back under that key behind the fence
   /// of every other host. The control `reclaim-no-wait-on-decided-preempt` removes the waits on that schedule and
   /// moves the reservation.
   val EndedPreemptSparesLiveAttach = rc.spared.forall(s => not(s._2) and not(s._3))
+    and (ev.act == "endedPreemptLands" implies holder == st.landedOver)
   /// Every pair drop is the record-named owner's while it serves past its FB, active or draining, and follows the end mark and an absence
   /// a Report of that owner's tenure recorded, with the key unregistered at the drop, so the end write itself drops
   /// no pair; every recorded absence is of an ended entry whose key a serving owner's Report, on which its own pair
@@ -2592,11 +2597,13 @@ module tenure {
   /// An ended-key preempt lands and removes its key's registration in this step.
   val witnessEndedPreemptRemoves = ev.act == "endedPreemptLands" and ev.id == 1
   /// An ended-key preempt lands on the holder's key and moves the reservation to its issuer: the ended key took the
-  /// reservation after the preempt's decision, and the issuer's key is registered at the landing.
+  /// reservation after the preempt's decision, and the issuer's key is registered at the landing. The witness reads
+  /// who holds: behind the landing the key of another host than ahead of it (`st.landedOver`), a host that issued a
+  /// preempt of the key that held (`movedOff`).
   /// `EndedPreemptSparesLiveAttach` is false in that state. Each reach case of this witness removes a wait of
   /// READY-COVERS-RECLAIM or registers the issuer's key ahead of the decision by a second unended process of the
   /// issuer's host.
-  val witnessEndedPreemptMovesHolder = ev.act == "endedPreemptLands" and rc.spared.exists(s => s._3)
+  val witnessEndedPreemptMovesHolder = ev.act == "endedPreemptLands" and movedOff(st.landedOver)
   /// An owner holds two listings that show the instance of an ended entry whose detach completed: the one under
   /// judgment and the one adopted beside it.
   val witnessTwoListingsHeld = rc.poller != "" and st.listedBy != "" and rc.attaches.keys().exists(i =>
