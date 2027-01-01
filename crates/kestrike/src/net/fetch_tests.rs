@@ -3791,25 +3791,79 @@ fn a_kept_core_hands_out_nothing_from_a_successor() {
     let _ = core.take(&mut successor.requests, id);
 }
 
-/// The board's number rises to `u64::MAX` and no further. The attachment that takes the last number pairs its core as any other does. The next attachment stops with the check's own words and leaves the number as it stood: a further number would come round toward the numbers that earlier cores and leases may still hold.
+/// The board's number rises to `u64::MAX` and no further. The attachment that takes the last number pairs its core as any other does, and the rights of the attachment before it drain under it as under any other: a lease that outlives the attachment of the last number but one stays reserved as an orphan, its drop discharges the orphan and credits nothing to the request that took its table slot, and a lease of the last attachment is released to its own request. The next attachment stops with the check's own words and leaves the number as it stood and the board free: a further number would come round toward the numbers that earlier cores and leases may still hold.
 #[test]
 fn a_board_at_its_last_number_attaches_no_further_namespace() {
-    let releases = Releases::new(2, &mut EngineBudget::new(1 << 20)).unwrap();
-    releases.start_board_at(u64::MAX - 1);
-    let Fetcher {
-        mut core,
-        mut requests,
-    } = client(&releases, 2, 2, 4);
+    let crc = Crc32c::detect();
+    let pool = pool8();
+    let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
+    releases.start_board_at(u64::MAX - 2);
+    let mut before = client(&releases, 1, 2, 2);
+    let old = before
+        .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
+        .unwrap();
+    let get = last_sent(&mut before, 0);
+    deliver(
+        &mut before,
+        &pool,
+        crc,
+        SESSION,
+        &hit_for(&get, 4 * 8192),
+        0,
+    );
+    let outliving = before.take(old).expect("fragment 0");
+    drop(before);
+    let mut last = client(&releases, 1, 2, 2);
     assert_eq!(
         releases.board(),
         u64::MAX,
         "the attachment took the last number"
     );
     // The pairing check passes for the namespace attached under the last number.
-    core.tick(&mut requests, 0);
-    drop(requests);
+    last.tick(0);
+    assert_eq!(
+        last.reserved(),
+        1,
+        "the lease of the attachment before stays reserved as an orphan"
+    );
+    let one = Admitted {
+        caps: Caps {
+            slots: 8,
+            window: 1,
+        },
+        ..SESSION
+    };
+    let new = last.fetch(one, [7; 32], 0, 1 << 20, 0, 1_000_000).unwrap();
+    assert_eq!(
+        new, old,
+        "premise: the request takes the handle of the outliving lease's request, so the board's number alone tells the two apart"
+    );
+    let get = last_sent(&mut last, 0);
+    deliver(&mut last, &pool, crc, one, &hit_for(&get, 4 * 8192), 0);
+    let ack = last_sent(&mut last, 0);
+    assert_eq!((ack.index, ack.grant), (1, 1));
+    assert_eq!(
+        last.reserved(),
+        2,
+        "premise: the orphan and the request's window of one"
+    );
+    drop(outliving);
+    assert_eq!(last.reserved(), 1, "the drop discharged the orphan");
+    assert_eq!(
+        last.poll(0, 4, |_| true),
+        0,
+        "the old lease's drop granted the request on its table slot nothing"
+    );
+    drop(last.take(new).expect("fragment 0"));
+    let ack = last_sent(&mut last, 0);
+    assert_eq!(
+        (ack.index, ack.grant),
+        (1, 2),
+        "the release of a lease of the last attachment grants its request one more"
+    );
+    drop(last);
     let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        drop(client(&releases, 2, 2, 4));
+        drop(client(&releases, 1, 2, 2));
     }));
     let payload = refused.expect_err("the board attached a namespace behind its last number");
     let words = payload
@@ -3824,6 +3878,10 @@ fn a_board_at_its_last_number_attaches_no_further_namespace() {
         releases.board(),
         u64::MAX,
         "the refused attachment left the number as it stood"
+    );
+    assert!(
+        matches!(releases.check(1), Ok(())),
+        "the refused attachment left the board free"
     );
 }
 
