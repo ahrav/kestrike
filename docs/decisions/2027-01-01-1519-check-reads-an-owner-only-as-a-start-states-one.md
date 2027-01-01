@@ -43,12 +43,13 @@ which a driver takes `MAX_PEERS` at the most. A session is stated only
 of an endpoint that was read and has a row, and it is that row's active
 session, which a READY activated: `ReadyBody` refuses a tenure outside
 the two types and one that is not activated, and a frame bears an owner
-nonce of zero only as a HELLO, which opens no session. So the check of
-an honest run reads as it did.
+nonce of zero only as a HELLO, which a client sends ahead of the
+owner's CHALLENGE and which names no owner. So the check of an honest
+run reads as it did.
 
 Why no reason code of its own: a refused owner makes its `session` one
-of another form, and the check has a code for that. The unit adds and
-changes no reason code and no word or fact of a `status`.
+of another form, and the check has a code for that. This decision adds
+and changes no reason code and no word or fact of a `status`.
 
 Each bound keeps its one owner. The reader calls the two constructors,
 `is_activated` and the constant, and holds no number of its own. It
@@ -67,8 +68,8 @@ owner of the C program's cases,
 `crates/kestrike-c/tests/c_client/scripted.c`, raised a tenure's epoch
 by one at each act and opened a takeover's generation at epoch 1, and
 the case that asks the hosted check a verdict over its statuses failed
-behind this decision. It now raises an epoch by two and opens a
-generation at epoch 2, and the expected texts of its cases in
+behind this decision. Since this decision it raises an epoch by two and
+opens a generation at epoch 2, and the expected texts of its cases in
 `crates/kestrike-c/tests/c_client.rs` follow; the C program is
 unchanged.
 
@@ -81,9 +82,9 @@ driver to its last endpoint or a shard to its last generation.
 
 Rejected:
 
-- A reason code that names the owner, as `check:owner`. Another page
-  reads the codes of `check requests`, the fault is the form of the
-  pair, and the code of a pair of another form already says so.
+- A reason code that names the owner, as `check:owner`. Each reader of
+  the `RESULT` line would have to learn it, the fault is the form of
+  the pair, and the code of a pair of another form already says so.
 - The endpoint held to two, the most that a start's words give. The
   check would hold a second copy of a bound that the words' readers
   own, and it would refuse the status of a start with more endpoints
