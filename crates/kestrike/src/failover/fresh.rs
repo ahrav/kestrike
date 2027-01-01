@@ -80,8 +80,8 @@ use crate::failover::identity::{Exhid, Key as ReservationKey};
 use crate::failover::poll::{self, Holder, Reads, Verdict};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
-    CreationSource, Enrollment, Layout, Lineage, PastLimit, Reach, Record, ShardRecord, VolumeId,
-    VolumeRecord,
+    CreationSource, Enrollment, Layout, Lineage, ManifestShape, PastLimit, Reach, Record,
+    ShardRecord, VolumeId, VolumeRecord,
 };
 pub use crate::failover::restart::FENCE_ROUNDS;
 use crate::failover::restart::{Failed, Local, bump_target, enrolled, exhausted, parse};
@@ -867,7 +867,7 @@ impl Fresh {
                 flip: None,
             });
         }
-        if record.checkpoint.is_some() || !record.ancestry.as_slice().is_empty() {
+        if record.manifest_shape() != ManifestShape::Empty {
             return Err(refuse(Check::Named));
         }
         client.replace(&read, record).map_err(store_refusal)

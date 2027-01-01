@@ -2643,6 +2643,47 @@ fn a_later_view_of_a_suffix_under_no_checkpoint_starts_no_roll_and_stops_the_ope
     }
 }
 
+/// The view's own expression of VIEW-MANIFEST, `manifests`, passes exactly the records that the records' shared
+/// classifier, `ShardRecord::manifest_shape`, calls no orphan. One record of each shape is written here by hand: one
+/// that names nothing, one that names a checkpoint with a suffix behind it, and one that holds that suffix under no
+/// checkpoint.
+#[test]
+fn the_views_manifest_check_passes_each_shape_but_a_suffix_under_no_checkpoint() {
+    use crate::failover::records::{Ancestry, ManifestShape};
+    let session = (3 << 32) | 2;
+    let empty = ShardRecord {
+        attempts: 1,
+        ..crate::storage::store_tests::record()
+    };
+    let suffix = Suffix {
+        session,
+        start: 0,
+        certified: 0,
+        end: 1,
+    };
+    let orphan = ShardRecord {
+        ancestry: Ancestry::new(&[suffix]).unwrap(),
+        ..empty
+    };
+    let based = ShardRecord {
+        checkpoint: Some(NamedCheckpoint {
+            slot: 0,
+            session,
+            capture: 1,
+            units: 1,
+        }),
+        ..orphan
+    };
+    for (record, shape, passes) in [
+        (empty, ManifestShape::Empty, true),
+        (based, ManifestShape::Based, true),
+        (orphan, ManifestShape::Orphan, false),
+    ] {
+        assert_eq!(record.manifest_shape(), shape);
+        assert_eq!(super::manifests(&record), passes, "{shape:?}");
+    }
+}
+
 /// LOAD-BEFORE-CHAIN holds a view behind the open of a tenure whose attach loaded no checkpoint: each suffix of its
 /// record is the tenure's own. The tenure has published its first checkpoint, and both rows move its own suffix one
 /// block up. The row that leaves that block empty stands, and the record that the move stored becomes the duties'

@@ -28,7 +28,7 @@ use crate::failover::poll::{self, Contradiction, Reads, Verdict, contradiction};
 use crate::failover::reconcile::{foreign, seals};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
-    CoveragePage, CreationSource, Lineage, Reach, ShardRecord, VolumeRecord,
+    CoveragePage, CreationSource, Lineage, ManifestShape, Reach, ShardRecord, VolumeRecord,
 };
 use crate::failover::restart::{
     Failed, Local, LocalSource, bound_record, enrolled, exhausted, parse,
@@ -136,7 +136,7 @@ impl Fresh {
         if !named || record.attempts == 0 {
             return Err(Hold::Tenure);
         }
-        if record.checkpoint.is_some() || !record.ancestry.as_slice().is_empty() {
+        if record.manifest_shape() != ManifestShape::Empty {
             return Err(Hold::Served);
         }
         exhausted(record).map_err(Hold::Exhausted)?;

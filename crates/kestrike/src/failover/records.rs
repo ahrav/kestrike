@@ -1446,7 +1446,34 @@ impl core::fmt::Display for PastLimit {
 // A cut or suffix end above `LSN_LIMIT + 1` exceeds `NARROW_END`, so the record requires a wide version.
 const _: () = assert!(NARROW_END <= LSN_LIMIT + 1);
 
+/// The shape of a shard record's recovery manifest: what its checkpoint and its whole ancestry hold together. The
+/// shape reads those two fields alone. It says nothing of the checkpoint's bytes, of its fit in a layout or of a
+/// suffix's range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManifestShape {
+    /// No checkpoint and no suffix: the one shape a first acquisition confirms and fences.
+    Empty,
+    /// A checkpoint, with or without suffixes behind it: the one shape a warm load reads.
+    Based,
+    /// One suffix or more under no checkpoint. No replay reads them, and no checked write stores them: a flip, a
+    /// clear and a provisioning store an empty chain, a reservation refuses a record with no checkpoint, and the
+    /// successor rule refuses a new or changed suffix under none. A stored record can still hold them at `E > 0`,
+    /// since the decoder admits them there.
+    Orphan,
+}
+
 impl ShardRecord {
+    /// MANIFEST-SHAPE: the record's shape by its checkpoint and every suffix of its ancestry, whichever session
+    /// each suffix is of. A caller that refuses a suffix under no checkpoint, or that confirms a record which names
+    /// nothing, asks this function, so a predecessor's suffix counts as the asking tenure's own does.
+    pub(crate) fn manifest_shape(&self) -> ManifestShape {
+        match (self.checkpoint, self.ancestry.as_slice().is_empty()) {
+            (Some(_), _) => ManifestShape::Based,
+            (None, true) => ManifestShape::Empty,
+            (None, false) => ManifestShape::Orphan,
+        }
+    }
+
     pub(crate) fn single_reach(&self) -> bool {
         self.reach != Reach::Shared
     }
