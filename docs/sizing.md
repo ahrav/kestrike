@@ -2111,7 +2111,10 @@ tree take for each owner of one `nvme` drive:
   arena stands whole on one memory node. The thread that holds the drive maps
   one page more, on node 0. The native environment's heap takes
   1,974,208 bytes for its probe and 622,016 for each owner's port: 2 pages
-  for 2 owners, 3 for 4 and 4 for 8. The bind of each owner's interface refuses a host
+  for 2 owners, 3 for 4 and 4 for 8. On a host with no IOMMU that contains the
+  devices, a start keeps its device memory in named files and lays the list of
+  its pages there, which takes one page more than the row states. The bind of
+  each owner's interface refuses a host
   with fewer free pages than the sum
   (`crates/kestrike/src/host/owners_fit.rs`).
   A killed owner's files keep its pages until a start of that owner lifts its
