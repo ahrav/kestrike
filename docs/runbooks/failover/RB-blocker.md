@@ -2188,8 +2188,8 @@ and blocks ended stands in no line and in no report.
   reports: a later start that held matches as well. Say so in the escalation. With
   no such line the lowest unit, the lowest LSN and the device's answer are unread. On every other build the
   command that shows an incarnation's open line reads `TBD - BLOCKS EXECUTION`, and so does the read of the
-  device's error for a warm load's read: the report counts the failed command in `entries.read_failed` and
-  carries no status of it. A disputed count above zero fires
+  device's error for a warm load's read: the report counts the failed command in `entries.read_failed`, or
+  where that is unknown in `entries.read_errors`, and carries no status of it. A disputed count above zero fires
   `unit-disputed` or `block-disputed`, and [RB-route-device](RB-route-device.md) takes it with the volume's
   status. Where a suffix's
   `end - start` is above the delta region's `M - (9 + K*S)` blocks (`delta_blocks` in `failover/records.rs`), the
