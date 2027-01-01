@@ -29,6 +29,7 @@ use crate::net::{
     OwnerConfig, PrepareRefused, PutRefused, Status, SupplyRefused, UploadOutcome, parse,
 };
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::seeded::SplitMix64;
 use crate::storage::{Crc32c, EXTENT_PAYLOAD};
 
 /// The tape's seed of these cases.
@@ -421,6 +422,53 @@ fn a_class_whose_bytes_do_not_name_their_version_starts_no_flight() {
             }
             assert_eq!(client.in_flight(), taken, "{classes:?}");
         }
+    });
+}
+
+/// Two seeds can give two versions of a key the same bytes, so a client takes the seed of its first flight for its life. The
+/// pattern's state is the version against one word of the seed and the key. So version 1 against that word of both seeds is
+/// the version whose bytes under the second seed are those of version 1 under the first, to the last one. A get of it would
+/// hit on the loaded version 1. No flight starts for it, nor for a fill under the second seed, while a flight of the first
+/// one stands and behind the end of each. A flight under the first seed starts as before, and a refused one sets no seed.
+#[test]
+fn a_flight_under_another_seed_than_the_client_s_first_is_a_cut() {
+    const OTHER: u64 = SEED + 1;
+    let word = |seed| SplitMix64::new(SplitMix64::new(seed).next_u64()).next_u64();
+    let named = Request {
+        version: 1 ^ word(SEED) ^ word(OTHER),
+        ..request(Op::Get, 0)
+    };
+    let (metadata, body) = SIZES[0];
+    let loaded = content(SEED, 0, 1, metadata + body);
+    let mut other = Handed::of(OTHER, named, Class { metadata, body });
+    other.take(SIZES[0], &loaded);
+    let outcome = fetched(Fetched::Complete, &other);
+    let collides = (named.version != 1, outcome);
+    assert_eq!(collides, (true, Outcome::Hit), "premise: one object of two");
+    standing(&mut |client, at, objects| {
+        let under = Objects {
+            seed: OTHER,
+            ..objects
+        };
+        let unnamed = Request { class: 4, ..named };
+        client.start((at, at), unnamed, under).unwrap_err();
+        let refused = |client: &mut TapeClient<'_>, at, stand| {
+            for op in [Op::Get, Op::Fill] {
+                let started = client.start((at, at), Request { op, ..named }, under);
+                let why = "client: key 0 under seed 6 and not the client's 5";
+                assert_eq!((started, client.in_flight()), (Err(Cut::new(why)), stand));
+            }
+        };
+        client
+            .start((at, at), request(Op::Fill, 0), objects)
+            .unwrap();
+        refused(client, at, 1);
+        client
+            .start((at, at), request(Op::Get, 1), objects)
+            .unwrap();
+        let (at, end) = (at + WAIT_US, &mut |_, _, _| Ok(()));
+        client.turn(&mut || Some(at), end).unwrap();
+        refused(client, at, 0);
     });
 }
 

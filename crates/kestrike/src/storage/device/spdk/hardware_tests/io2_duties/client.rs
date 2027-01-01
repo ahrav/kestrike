@@ -14,6 +14,9 @@
 //!   byte that is not the object's. A get's request names no version, so the bytes alone tell the named version from
 //!   another one. They do for each object of eight bytes or more: under one seed and one key the pattern's first word is a
 //!   one-to-one function of the version. A class of fewer bytes starts no flight.
+//! - ONE-SEED: two seeds can give two versions of a key the same bytes, to the last one. So the seed of the first flight is
+//!   the client's for its life, and a flight under another one is a cut. No object outlives that life at the owner: a tenure
+//!   makes its store, its storage and its one client anew, and no request reaches the owner but through that client.
 //! - DECIDED: each flight ends once, at the latest in the first turn that opens the owner's longest wait behind the
 //!   flight's own start or later and that no cut ends ahead of it. Each turn whose poll finds the link failed is a cut, and
 //!   so is each turn behind an opening of the session that failed: no such turn polls, so an answer of the owner that comes
@@ -460,6 +463,8 @@ pub(super) struct TapeClient<'m> {
     /// between two turns ends as failed each request that stands, but for one whose end a turn ahead of it read and a cut
     /// kept from being handed out.
     wait_us: u64,
+    /// The seed of the first flight, and so of each later one.
+    seed: Option<u64>,
     /// The last reading of the clock.
     read_us: u64,
 }
@@ -490,6 +495,7 @@ impl<'m> TapeClient<'m> {
                 ended: Vec::new(),
                 places: memory.places,
                 wait_us: memory.wait_us,
+                seed: None,
                 read_us: 0,
             })
             .map_err(|_| Cut::new("client: the initialization panicked"))
@@ -552,8 +558,8 @@ impl<'m> TapeClient<'m> {
     /// # Errors
     ///
     /// The cut names a request of no class, a class among the objects that has no body, holds fewer than eight bytes or
-    /// passes one extent, an invalidation, which no tape holds, or a start whose deadline passes the clock's end. The client
-    /// then holds no flight for the request.
+    /// passes one extent, an invalidation, which no tape holds, another seed than that of the client's first flight, or a
+    /// start whose deadline passes the clock's end. The client then holds no flight for the request.
     pub(super) fn start(
         &mut self,
         (intended_us, start_us): (u64, u64),
@@ -574,6 +580,11 @@ impl<'m> TapeClient<'m> {
                 "client: a class has no body, is under 8 bytes or passes one extent's payload";
             return Err(Cut::new(why));
         }
+        if let Some(seed) = self.seed.filter(|&seed| seed != objects.seed) {
+            let other = objects.seed;
+            let why = format!("client: key {key} under seed {other} and not the client's {seed}");
+            return Err(Cut::new(why));
+        }
         let deadline_us = start_us
             .checked_add(self.wait_us)
             .ok_or_else(|| Cut::new("client: a deadline past the clock"))?;
@@ -592,6 +603,7 @@ impl<'m> TapeClient<'m> {
             },
             Op::Invalidate => return Err(Cut::new("client: a tape holds no invalidation")),
         };
+        self.seed = Some(objects.seed);
         self.flights.push(Flight {
             intended_us,
             start_us,
