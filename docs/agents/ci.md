@@ -6401,35 +6401,70 @@ of another job are exit 2. `row` judges it from the lane run's evidence,
 through the read-only path of `credit`, which starts `judge-kani derive`. The
 lane's receipt binds no digest of `commit.txt`. It binds `kani-run.json`, and
 the judge refuses a run whose record names another commit than `HEAD`, or a
-tree with a change, for the run or for one of its batches. The receipt of a
-run that the judge refused lists no harness. Where the judge's reason opens
-with the name of a harness of the row's record, the row is a mismatch, exit 1.
-A run that a deadline or a signal stopped is an incomplete one, exit 3. Every
-other refusal is exit 2: the judge gives the first one that it meets, and the
-record's own harnesses may have verified or not. With no `EVIDENCE`, `row`
-runs the hosted `kani` job's two steps in a clean scratch copy under the
-workflow's `STABLE`, `NIGHTLY`, `KANI` and `CARGO_BUILD_JOBS`. That run and a
-mutant run keep the caller's home directory, below which the lane holds its
-Kani installation by its release: the lane takes one that stands there as it
-stands, and installs one over the network where none does. The lane's pins
-state the installation's digests, and no check compares them with a committed
-one. Neither run is given a variable of the caller's that shapes a build, and
-a Cargo configuration in effect for the copy that the lane's judge would
-refuse is exit 2 ahead of the first step. `--mutant` applies the row's line in
-a scratch copy, installs Kani by the lane's own step and runs each harness of
-the record by itself, in the record's order, in the words of a batch of the
-lane at two workers and within 72 minutes. The lane's judge reads what Kani
-printed. A harness rejects the mutant where the judge reads its result as a
-failed one and a `Failed Checks:` line of that result holds the row's expected
-text as the whole description of the check; the first such harness ends the
-run at exit 1. The mutant survived, exit 0, where each harness verifies with
-the covers and the unreachable checks that `verification/kani/expected.json`
-declares. A harness that its limit or a signal stopped is exit 3, and every
-other end is exit 2, a build that fails, a harness that fails another check
-alone and one that leaves a cover out among them. A credit says that the
-record's harnesses, as they stand at the judged commit, verify within their
-bounds and reject that one line. The judge holds the count of a harness's
-covers and no count of its checks.
+tree with a change, for the run or for one of its batches. With no `EVIDENCE`,
+`row` runs two steps of the hosted `kani` job in a clean scratch copy, its
+profile step and its summary, under the workflow's `STABLE`, `NIGHTLY`, `KANI`
+and `CARGO_BUILD_JOBS`. The job's other steps are not run: the host holds the
+two pinned toolchains already, as `scripts/rust-lane.sh toolchains` installs
+them, and the credit is the command's own read.
+
+That run and a mutant run keep the caller's home directory, below which the
+lane holds its Kani installation by its release: the lane takes one that stands
+there as it stands, and installs one over the network where none does. The
+lane's pins state the installation's digests, and no check compares them with a
+committed one. Of the caller's environment neither run is given a variable that
+shapes a build: those of `rustc`, Cargo and its profiles, the lane's own for
+Kani, and each that begins with `SPDK_SYS_`, by which a caller turns the build
+of the native bindings. `SPDK_PKG_CONFIG_PATH`, the search path, `HOME`,
+`CARGO_HOME` and `RUSTUP_HOME` stay, since the host's installs are named by
+them. Ahead of the first step the command reads the Cargo configuration in
+effect at the top of the copy under `STABLE`, and one that the lane's judge
+would refuse is exit 2 there. The lane reads the configuration of
+`crates/kestrike` under `NIGHTLY` once more, and its judge refuses that one
+behind the run. A mutant run has the first reading alone.
+
+`--mutant` first judges the run as above, and a run that is not credited is
+exit 2 or 3, with no mutant applied. A stored run that lies inside one of the
+directories where the lane's step installs, or holds one, is exit 2 ahead of
+the install, and so is an expected text of more than one line or with a blank
+at an end. The command then reads the lane's declaration and installs Kani in a
+scratch copy of `HEAD`, both ahead of the mutant, takes the directory `target`
+of the copy away, where the launcher has built the lane's tools, and holds the
+copy to `HEAD`. So a commit that holds a file below `target` is exit 2. It
+applies the row's line and runs each harness that the record names, its tests
+and then those of its controls, by itself, in the words of a batch of the lane
+at two workers and within 72 minutes.
+
+A harness rejects the mutant where its run went to its end and failed, and the
+description of one of its failed checks is the row's expected text, byte for
+byte. The run's end is the count of failed checks above 0, as many
+descriptions, each of one line with the check's place behind it, the verdict,
+the batch's last line for one failed harness and exit 1. What its covers and
+its unreachable checks say then decides nothing. The first of these ends the
+run:
+
+| What is met, in the record's order | Exit |
+| --- | --- |
+| a limit or a signal stops the install or a harness | 3 |
+| the lane's step installs no Kani | 2 |
+| a harness rejects the mutant, also behind one that failed otherwise | 1 |
+| each harness verifies, with the covers and the unreachable checks that `verification/kani/expected.json` declares: the mutant survived | 0 |
+| no harness rejects it, and one neither verifies nor is stopped: a build that fails, another check, a cover left out | 2 |
+
+A live run with no mutant is exit 0 where the lane's judge credits it, 3 where a
+deadline or a signal stopped it, and 1 where the judge refused it by a mismatch
+of a harness that the record names, whose name opens the judge's reason; the
+detail then gives that reason. Every other refusal is exit 2, a result of such
+a harness that the judge cannot read among them: the receipt of a refused run
+lists no harness, and the judge gives the first refusal that it meets.
+
+An exit 0 with no mutant says that the record's harnesses, as they stand at the
+judged commit, verify within their bounds, and says nothing of the row's line.
+An exit 1 under `--mutant` says that at least one of them reported the expected
+failed description on the changed line; the harnesses behind it did not run. A
+ledger's credit rests on both. The judge holds the count of a harness's covers
+and of its unreachable checks, and no total of its checks, and a description
+can stand at more than one check.
 
 For the `quint` lane the command judges a record from a stored lane run alone, with no `EVIDENCE` at exit 2, and a stored run that holds no `results.json`, or whose results state another revision than `HEAD`, is exit 2. A join of shards is judged only where `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT`, or `QUINT_HOST_RUN` with neither of them, name the run that produced it, and a join with a shard whose results state another run or attempt than the join's is exit 2. `--mutant` reruns nothing there: exit 1 names the one control of the record whose case declares the row's replacement in the model file at the mutant's path, where the row's expected text ends that control's line and holds its declared outcome whole; no such control, or two, is exit 2. The image that runs the command lists the cases, so it is built from a commit whose Quint lane sources are the judged commit's.
 

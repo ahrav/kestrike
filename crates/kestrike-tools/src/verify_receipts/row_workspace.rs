@@ -160,7 +160,7 @@ const BUILD_DIRECTORIES: [&str; 2] = ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR
 /// The names of the toolchain's home and of Cargo's, each with the directory of the caller's
 /// home directory that holds it where the name is unset or empty. They name places of the
 /// caller's host.
-const HOMES: [(&str, &str); 2] = [("RUSTUP_HOME", ".rustup"), ("CARGO_HOME", ".cargo")];
+pub(super) const HOMES: [(&str, &str); 2] = [("RUSTUP_HOME", ".rustup"), ("CARGO_HOME", ".cargo")];
 /// The opening of each name by which Cargo takes a value of a profile from the environment,
 /// as `CARGO_PROFILE_TEST_DEBUG_ASSERTIONS`: the dev profile's, the test profile's, whose
 /// values Cargo takes over the dev profile's for a test build, and every other profile's.

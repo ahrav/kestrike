@@ -255,15 +255,16 @@ pub(super) trait Arm {
         Ok(())
     }
 
-    /// `attributed` holds a credit or a mismatch to the row's own selection, ahead of
-    /// [`Arm::search`], for a lane whose `receipt` lists no test of a run that its judge refused
-    /// for another one.
+    /// `attributed` gives the reason by which the lane's judge refused the run for the row's own
+    /// selection, for a lane whose `receipt` lists no test of a run that its judge refused for
+    /// another one. [`weighed`] asks it of each mismatch, whose detail then states that reason.
     ///
     /// # Errors
     ///
-    /// The receipt shows a refusal that is none of the selection's. The default refuses none.
-    fn attributed(&self, _run: &Run<'_>, _receipt: &Value) -> Result<(), Fault> {
-        Ok(())
+    /// The receipt shows a refusal that is none of the selection's. The default gives no reason
+    /// and refuses none.
+    fn attributed(&self, _run: &Run<'_>, _receipt: &Value) -> Result<Option<String>, Fault> {
+        Ok(None)
     }
 
     /// `search` supplies the search description for `Credited` and `Mismatch` details, read
@@ -827,6 +828,13 @@ fn searched(
     Ok(judged)
 }
 
+/// `weighed` decides the row on `lane` by [`verdict`], holds a mismatch to the row's own selection by
+/// [`Arm::attributed`] and adds what `search` gives of the run. Under `--mutant`, where `mutated`
+/// holds, a mismatch is a tool failure.
+///
+/// # Errors
+///
+/// Those of [`verdict`], of [`Arm::attributed`] and of `search`.
 pub(super) fn weighed(
     run: &Run<'_>,
     arm: &dyn Arm,
@@ -835,7 +843,13 @@ pub(super) fn weighed(
     mutated: bool,
     search: impl FnOnce() -> Result<Option<String>, Fault>,
 ) -> Result<Verdict, Fault> {
-    let live = searched(verdict(run, arm, lane, assumed, false)?, assumed, search)?;
+    let mut first = verdict(run, arm, lane, assumed, false)?;
+    if first.outcome == Outcome::Mismatch
+        && let Some(reason) = arm.attributed(run, &lane.receipt)?
+    {
+        first = Verdict::ended(run.judge, Outcome::Mismatch, MISSING, &reason);
+    }
+    let live = searched(first, assumed, search)?;
     match (mutated, live.outcome) {
         (true, Outcome::Mismatch) => verdict(run, arm, lane, assumed, true),
         _ => Ok(live),
@@ -870,7 +884,6 @@ fn live(
         let lane = ("credit", &job, module.as_ref(), evidence, saved, read_only);
         let lane = judged(run.checkout, lane, Vec::new(), &revision, run.environ)?;
         let judged = weighed(run, arm, &lane, assumed, mutated, || {
-            arm.attributed(run, &lane.receipt)?;
             arm.search(evidence, &lane.receipt, clean_tree)
         })?;
         if let Some(record) = record.filter(|_| judged.outcome != Outcome::Failure) {

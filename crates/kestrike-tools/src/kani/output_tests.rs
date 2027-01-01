@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    Blocks, HarnessResult, blocks, cbmc_versions, exit_status, judge_batch, judge_harness,
-    summaries,
+    Blocks, HarnessResult, blocks, cbmc_versions, exit_status, failed_checks, judge_batch,
+    judge_harness, summaries,
 };
 use crate::genmc::refusal::{Code, Error, Refusal};
 use crate::json::{Integer, Value};
@@ -124,6 +124,77 @@ fn batch_refusal(text: &str, code: u64) -> Refusal {
         other => panic!("a refusal, got {other:?}"),
     }
 }
+/// What Kani prints of a batch of the one harness `a::proof` that failed `count` checks, whose lines
+/// are `checks`.
+fn failed_run(count: usize, checks: &str) -> String {
+    format!(
+        "{VERSION}\nCBMC 6.11.0\nThread 0: Checking harness a::proof...\nThread 0: \n\
+         VERIFICATION RESULT:\n ** {count} of 40 failed\n\n ** 2 of 2 cover properties satisfied\n\n\
+         {checks}\nVERIFICATION:- FAILED\nVerification Time: 1.25s\n\nManual Harness Summary:\n\
+         Verification failed for - a::proof\n\
+         Complete - 0 successfully verified harnesses, 1 failures, 1 total.\n"
+    )
+}
+
+/// A failed run that went to its end gives each description byte for byte, with the white space at its
+/// ends, whatever its covers say. A run that fails no check, one that ends ahead of its verdict or of
+/// the batch's last line, a description of two lines, a count that its descriptions do not meet and an
+/// exit other than 1 give none.
+#[test]
+fn a_failed_run_gives_the_whole_description_of_each_failed_check() {
+    let read = |text: &str, code: u64| {
+        let read = failed_checks(
+            &declaration("0.68.0"),
+            &Text::from(VERSION),
+            "a::proof",
+            code,
+            text,
+        );
+        read.map_err(|refused| refused.to_string())
+    };
+    let check = |description: &str| {
+        format!("Failed Checks: {description}\n File: \"src/a.rs\", line 7, in a::proof\n")
+    };
+    let two = check("assertion failed: x") + &check("  y \t");
+    let described = Ok(owned(&["assertion failed: x", "  y \t"]));
+    assert_eq!(read(&failed_run(2, &two), 1), described);
+    let uncovered = failed_run(2, &two).replace("** 2 of 2 cover", "** 1 of 2 cover");
+    assert_eq!(read(&uncovered, 1), described);
+    let whole = failed_run(1, &check("assertion failed: x"));
+    let (ahead_of_verdict, _) = whole.split_once("VERIFICATION:- FAILED").unwrap();
+    let (ahead_of_end, _) = whole.split_once("Complete - ").unwrap();
+    let (ahead_of_summary, _) = whole.split_once("Manual Harness Summary:").unwrap();
+    let stray = failed_run(0, &check("assertion failed: x")).replace("** 2 of 2", "** 1 of 2");
+    for (text, code, why) in [
+        (stray, 1, "prints no one check summary with a failed check"),
+        (ahead_of_verdict.to_owned(), 1, "a failed result is"),
+        (ahead_of_summary.to_owned(), 1, "ends with []"),
+        (ahead_of_end.to_owned(), 1, "ends with ['Manual"),
+        (
+            failed_run(1, &check("assertion failed: x\nand more")),
+            1,
+            "'Failed Checks: assertion failed: x', 'and more', 'File: ",
+        ),
+        (
+            failed_run(1, &check("y\nFailed Checks: assertion failed: x")),
+            1,
+            "'Failed Checks: y'",
+        ),
+        (failed_run(3, &two), 1, "describes 2 of its 3 failed checks"),
+        (
+            whole.replace("VERIFICATION:- FAILED", "VERIFICATION:- SUCCESSFUL"),
+            1,
+            "a failed result is",
+        ),
+        (whole.clone(), 0, "fails in a run that exited 0"),
+        (whole.clone(), 101, "fails in a run that exited 101"),
+        (whole.replace("0.68.0", "0.67.0"), 1, "the run reports Kani"),
+    ] {
+        let refused = read(&text, code).expect_err(why);
+        assert!(refused.contains(why), "{why}: {refused}");
+    }
+}
+
 /// The result on a thread belongs to the later start; `blocks` keeps the earlier name in
 /// `started`.
 #[test]

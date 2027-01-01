@@ -86,8 +86,9 @@ fn declared() -> Declaration {
 #[test]
 fn a_harness_rejects_the_mutant_by_a_failed_check_of_the_row_s_whole_description_alone() {
     let declared = declared();
-    let ended =
-        |status: i32, output: &str, expect: &str| answer(&declared, CODEC, status, output, expect);
+    let ended = |status: i32, output: &str, expect: &str| {
+        answer(&declared, CODEC, status, output.as_bytes(), expect)
+    };
     assert_eq!(ended(0, VERIFIED, EXPECT), Answer::Verified);
     assert_eq!(ended(1, KILLED, EXPECT), Answer::Rejected(LINE.to_owned()));
     let unrelated = |status: i32, output: &str, expect: &str, why: &str| {
@@ -118,6 +119,23 @@ fn a_harness_rejects_the_mutant_by_a_failed_check_of_the_row_s_whole_description
     unrelated(1, &moved, EXPECT, &failed);
     let uncovered = VERIFIED.replace("** 11 of 11", "** 10 of 11");
     unrelated(1, &uncovered, EXPECT, "satisfies 10 of 11 covers");
+    // A result that fails no check and holds the line all the same, one that ends ahead of its
+    // verdict, one whose description has a blank at its end and one that goes on behind its line.
+    let none = KILLED.replace("** 2 of 1412", "** 0 of 1412");
+    let stray = none.replace("** 11 of 11", "** 10 of 11");
+    unrelated(1, &stray, EXPECT, "satisfies 10 of 11 covers");
+    let (cut, _) = KILLED
+        .split_once("VERIFICATION:- FAILED")
+        .expect("a verdict");
+    unrelated(1, cut, EXPECT, "a failed result is");
+    let blank = KILLED.replace(LINE, &format!("{LINE} "));
+    unrelated(1, &blank, EXPECT, "none of which is the row's");
+    let longer = KILLED.replace(LINE, &format!("{LINE}\nbehind it"));
+    unrelated(1, &longer, EXPECT, "'behind it'");
+    let mut bytes = KILLED.as_bytes().to_vec();
+    bytes.push(0xff);
+    let unread = answer(&declared, CODEC, 1, &bytes, EXPECT);
+    assert!(matches!(unread, Answer::Unrelated(why) if why.ends_with("is no UTF-8")));
     unrelated(1, "", EXPECT, "the run reports Kani");
     unrelated(127, "", EXPECT, "the run reports Kani");
 }
@@ -170,6 +188,10 @@ fn the_recipe_is_the_kani_job_s_steps_and_a_rerun_has_the_lane_s_own_limits() {
     }
     let (_, job) = jobs.split_once("\n  kani:\n").expect("the kani job");
     let job = job.split("\n  tlc:\n").next().unwrap_or_default();
+    assert!(
+        !job.contains("CARGO_BUILD_JOBS"),
+        "the job or a step of it states a count of its own, and the arm reads the workflow's"
+    );
     let words = job.split_whitespace().collect::<Vec<_>>().join(" ");
     let step = |step: &str| step.replace("\"$1\"", "\"$KANI_PROFILE\"");
     let summary = step(HOSTED_STEPS[1]);
@@ -204,13 +226,14 @@ const KEEPS: &str = "(suffix.start..suffix.end + 1).contains(&suffix.certified)"
 const LANE: &str = r#"#!/bin/bash
 [ "$*" = kani-toolchain ] || exit 3
 [ "$STABLE:$NIGHTLY:$KANI:$CARGO_BUILD_JOBS" = "$STATED" ] || { echo "error: other pins" >&2; exit 4; }
-[ -z "${RUSTUP_TOOLCHAIN-}${RUSTFLAGS-}${CARGO_ALIAS_KANI-}${KANI_JOBS-}${RUNNER_TEMP-}" ] \
+[ -z "${RUSTUP_TOOLCHAIN-}${RUSTFLAGS-}${CARGO_ALIAS_KANI-}${KANI_JOBS-}${RUNNER_TEMP-}${SPDK_SYS_BINDINGS_ONLY-}" ] \
   || { echo "error: a variable of the caller's" >&2; exit 4; }
 mkdir -p target/tools && echo '{}' > target/tools/.rustc_info.json || exit 5
 mkdir -p "${EVIDENCE:=$PWD/evidence}" && echo installed > "$EVIDENCE/provision.txt" || exit 5
 case $STANDIN in
   no-install) echo "error: no release $KANI" >&2; exit 1 ;;
   kill-install) kill -KILL "$$" ;;
+  edit-target) echo >> crates/kestrike/src/failover/records.rs ;;
 esac
 root="$HOME/.cache/kestrike-kani/$KANI"
 mkdir -p "$root/bin" "$root/home" || exit 1
@@ -261,6 +284,8 @@ struct Fixture {
     beside: Scratch,
     head: String,
     environ: Environ,
+    /// The file and the line of it that the row's mutant changes.
+    line: [&'static str; 2],
 }
 
 impl Fixture {
@@ -327,6 +352,7 @@ impl Fixture {
             ("RUSTFLAGS", "-Copt-level=3".into()),
             ("RUSTUP_TOOLCHAIN", "beta".into()),
             ("CARGO_ALIAS_KANI", "check".into()),
+            ("SPDK_SYS_BINDINGS_ONLY", "x86_64-unknown-linux-gnu".into()),
         ] {
             environ::set(&mut environ, name, value);
         }
@@ -335,6 +361,7 @@ impl Fixture {
             beside,
             head,
             environ,
+            line: [TARGET, OLD],
         }
     }
 
@@ -409,8 +436,8 @@ impl Fixture {
             side: Tree::new(top, environ).at(&self.head),
             judge: &judge,
             mutant: Mutant {
-                path: TARGET,
-                old: OLD,
+                path: self.line[0],
+                old: self.line[1],
                 new,
                 expect,
             },
@@ -434,7 +461,11 @@ fn catalog() -> Value {
         record("nightly", "kani", "scheduled", &[CODEC]),
         record("model", "tlc", "pr", &[CODEC]),
     ];
-    json::parse(&format!(r#"{{"records": [{}]}}"#, records.join(", "))).expect("a catalog")
+    let planted = format!(
+        r#"{{"id": "planted", "job": "kani", "module": "pr", "tests": ["{FLOOR}"], "controls": [{{"test": "{FLOOR}"}}, {{"test": "{CODEC}"}}]}}"#
+    );
+    let records = records.join(", ");
+    json::parse(&format!(r#"{{"records": [{records}, {planted}]}}"#)).expect("a catalog")
 }
 
 #[test]
@@ -464,6 +495,8 @@ fn a_mutant_run_ends_as_the_record_s_harnesses_end_on_the_changed_line() {
         ("", "codec", KEEPS, survived(&[CODEC])),
         ("", "both", BREAKS, killed()),
         ("", "both", KEEPS, survived(&[FLOOR, CODEC])),
+        ("", "planted", BREAKS, killed()),
+        ("", "planted", KEEPS, survived(&[FLOOR, CODEC])),
         ("floor-fails", "both", BREAKS, killed()),
         (
             "kill-install",
@@ -495,7 +528,7 @@ fn a_mutant_run_ends_as_the_record_s_harnesses_end_on_the_changed_line() {
         };
         let wanted: &[&str] = match (standin, record) {
             ("kill-install", _) => &[],
-            (_, "both") => &[FLOOR, CODEC],
+            (_, "both" | "planted") => &[FLOOR, CODEC],
             _ => &[CODEC],
         };
         assert_eq!(calls.len(), wanted.len(), "{case}: {calls:?}");
@@ -545,6 +578,13 @@ fn an_end_that_is_no_rejection_by_the_row_s_check_gives_no_verdict_on_the_mutant
             BREAKS,
             EXPECT,
             "the lane's step installs no Kani 0.68.0: the lane's first step ended its error stream with: \"error: no release 0.68.0\"".to_owned(),
+        ),
+        (
+            "edit-target",
+            "codec",
+            BREAKS,
+            EXPECT,
+            format!("the scratch copy differs from the judged commit at {TARGET} behind the lane's install step"),
         ),
         (
             "edit-copy",
@@ -629,9 +669,9 @@ fn a_refused_run_is_the_record_s_mismatch_only_where_its_reason_names_the_record
             held.map_err(|refused| refused.reason().to_string())
         })
     };
-    assert_eq!(held(true, "null"), Ok(()));
-    let own = format!(r#""{CODEC} fails 2 of 1412 checks (batch 3 of 5)""#);
-    assert_eq!(held(false, &own), Ok(()));
+    assert_eq!(held(true, "null"), Ok(None));
+    let reason = format!("{CODEC} fails 2 of 1412 checks (batch 3 of 5)");
+    assert_eq!(held(false, &format!("{reason:?}")), Ok(Some(reason)));
     for reason in [
         format!(r#""{FLOOR} fails 1 of 90 checks (batch 1 of 5)""#),
         format!(r#""{CODEC}_again fails 1 of 90 checks (batch 1 of 5)""#),
@@ -641,6 +681,77 @@ fn a_refused_run_is_the_record_s_mismatch_only_where_its_reason_names_the_record
         let refused = held(false, &reason).expect_err("no verdict on the row");
         let open = "the lane's judge refused the profile's run as a whole";
         assert!(refused.starts_with(open), "{reason}: {refused}");
+    }
+}
+
+/// The declaration and the installer of a mutant run are those of the judged commit: a change of the
+/// checkout that is in no commit reaches neither, and a row whose line stands in the lane's own
+/// script changes no install.
+#[test]
+fn a_mutant_run_takes_the_declaration_and_the_installer_of_the_judged_commit() {
+    let mut fixture = Fixture::new(|workflow| workflow);
+    let declared = fixture.repository.0.join(EXPECTED);
+    let stated = fs::read_to_string(&declared).expect("the declaration");
+    let other = stated.replacen(r#""package": "kestrike""#, r#""package": "another""#, 1);
+    assert_ne!(other, stated);
+    fs::write(&declared, other).expect("the checkout's declaration");
+    let (ended, calls) = fixture.mutant("", "codec", BREAKS, EXPECT);
+    assert!(matches!(ended, Ok((Outcome::Mismatch, _, _))), "{ended:?}");
+    assert!(calls[0].starts_with("kani -p kestrike --lib "), "{calls:?}");
+    fs::write(&declared, stated).expect("the checkout's declaration");
+    fixture.line = [
+        "scripts/rust-lane.sh",
+        "[ \"$*\" = kani-toolchain ] || exit 3",
+    ];
+    let (ended, calls) = fixture.mutant("", "codec", "exit 9", EXPECT);
+    assert!(matches!(ended, Ok((Outcome::Credited, _, _))), "{ended:?}");
+    assert_eq!(calls.len(), 1, "{calls:?}");
+}
+
+/// A stored run that lies inside a directory where the lane's step installs, or that holds one, is
+/// refused ahead of the install, by resolved paths; so is an expected text that no one line can equal
+/// as a whole description.
+#[test]
+fn a_mutant_run_that_could_remove_its_stored_run_or_find_no_text_is_refused_ahead_of_the_install() {
+    let fixture = Fixture::new(|workflow| workflow);
+    let at = |path: &str| fixture.beside.0.join(path);
+    let planned = |stored: PathBuf, expect: &str| {
+        let mut caller = fixture.environ.clone();
+        environ::set(&mut caller, "EVIDENCE", stored.into());
+        environ::set(&mut caller, "CARGO_HOME", at("cargo").into());
+        environ::set(&mut caller, "RUSTUP_HOME", "".into());
+        fixture.run(&caller, "codec", [BREAKS, expect], |run| {
+            let planned = Kani.planned(run, true).map(|_| ());
+            planned.map_err(|refused| refused.reason().to_string())
+        })
+    };
+    assert_eq!(planned(at("stored"), EXPECT), Ok(()));
+    let release = at("home/.cache/kestrike-kani/0.68.0/home/run");
+    fs::create_dir_all(&release).expect("a run below the release");
+    std::os::unix::fs::symlink(&release, at("linked")).expect("a link to the run");
+    for stored in [
+        release,
+        at("linked"),
+        at("cargo/registry/run"),
+        at("home/.rustup/run"),
+        at(""),
+    ] {
+        let refused = planned(stored.clone(), EXPECT).expect_err("an overlap");
+        assert!(
+            refused.contains("lie one inside the other"),
+            "{stored:?}: {refused}"
+        );
+    }
+    for expect in [
+        format!("{EXPECT} "),
+        format!(" {EXPECT}"),
+        format!("{EXPECT}\nmore"),
+    ] {
+        let refused = planned(at("stored"), &expect).expect_err("no whole description");
+        assert!(
+            refused.contains("which is one line with no blank"),
+            "{refused}"
+        );
     }
 }
 
@@ -657,6 +768,8 @@ fn a_child_has_the_workflow_s_values_and_none_of_the_caller_s_that_shape_a_build
         "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER",
         "CARGO_PROFILE_DEV_OPT_LEVEL",
         "CARGO_UNSTABLE_HOST_CONFIG",
+        "SPDK_SYS_BINDINGS_ONLY",
+        "SPDK_SYS_ARCHIVES",
         "KANI_JOBS",
         "KANI_TOTAL",
         "RUNNER_TEMP",
@@ -714,7 +827,6 @@ fn a_profile_s_run_ends_the_row_as_the_record_s_own_harness_ended() {
     let ended = |lane: &Judged, mutated: bool| {
         fixture.run(&fixture.environ, "codec", [BREAKS, EXPECT], |run| {
             let weighed = weighed(run, &Kani, lane, &[], mutated, || {
-                Kani.attributed(run, &lane.receipt)?;
                 Kani.search(run.top, &lane.receipt, false)
             });
             let weighed = weighed.map(|ended| (ended.outcome, ended.detail));
@@ -736,8 +848,9 @@ fn a_profile_s_run_ends_the_row_as_the_record_s_own_harness_ended() {
         ];
         lane(Some(reason), refusals)
     };
-    let own = unmet(&format!("{CODEC} fails 2 of 1412 checks (batch 1 of 5)"));
-    let detail = format!("codec: kani missing-result: {missing}");
+    let reason = format!("{CODEC} fails 2 of 1412 checks (batch 1 of 5)");
+    let own = unmet(&reason);
+    let detail = format!("codec: kani missing-result: {reason}");
     assert_eq!(ended(&own, false), Ok((Outcome::Mismatch, detail)));
     let outcome = ended(&own, true).map(|(outcome, _)| outcome);
     assert_eq!(outcome, Ok(Outcome::Failure));

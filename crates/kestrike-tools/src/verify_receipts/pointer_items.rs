@@ -204,8 +204,9 @@ impl<'a> Registered<'a> {
 
     /// `harnesses` is what the side's Kani declaration holds for `cases`: the lane's release,
     /// package and CBMC arguments, the cover count and the unreachable pin of each case, and the
-    /// entry of each family that a case is a band of, without the list of its bands. A change of
-    /// another harness or band changes nothing of it.
+    /// entry of each family that a case is a band of, with the bands that the cases name and no
+    /// other. A band's case is named as the lane's own expansion names it, and an entry of the list
+    /// that is no pair is kept with each. A change of another harness or band changes nothing of it.
     ///
     /// # Errors
     ///
@@ -225,20 +226,31 @@ impl<'a> Registered<'a> {
                 _ => &Object::new(),
             };
             for (key, value) in listed.iter() {
-                let module = held(value, "module").map(python::str_of);
-                let bands = module.map(|module| text!(module, "::", *key, "_units_"));
-                let cited = |case: &&Text| match &bands {
-                    Some(bands) => case.starts_with(bands),
-                    None => *case == key,
-                };
-                if !cases.iter().any(cited) {
-                    continue;
-                }
                 let mut value = value.clone();
-                if let Value::Object(family) = &mut value {
-                    family.remove("bands");
+                let module = held(&value, "module").map(python::str_of);
+                let cited = match (&mut value, module) {
+                    (Value::Object(family), Some(module)) => {
+                        let Some(Value::Array(bands)) = family.get_mut("bands") else {
+                            continue;
+                        };
+                        let cited = |band: &Value| match band {
+                            Value::Array(pair) if pair.len() == 2 => {
+                                let (lo, hi) = (python::str_of(&pair[0]), python::str_of(&pair[1]));
+                                let name = text!(module, "::", *key, "_units_", lo, "_", hi);
+                                cases.contains(&&name)
+                            }
+                            _ => true,
+                        };
+                        bands.retain(cited);
+                        bands
+                            .iter()
+                            .any(|band| matches!(band, Value::Array(pair) if pair.len() == 2))
+                    }
+                    _ => cases.contains(&key),
+                };
+                if cited {
+                    kept.insert(key.clone(), value);
                 }
-                kept.insert(key.clone(), value);
             }
             own.insert(name, Value::Object(kept));
         }
@@ -396,7 +408,7 @@ fn pinned(pin: &Value, case: &Listed) -> bool {
 /// tests, then the test of each control. A case is taken by its name as the record writes it,
 /// whether or not that name reads as a text of the language, so one such name hides no other
 /// case.
-fn cases(record: &Object) -> Vec<&Text> {
+pub(super) fn cases(record: &Object) -> Vec<&Text> {
     let listed = |name: &str| match record.get(name) {
         Some(Value::Array(listed)) => listed.as_slice(),
         _ => &[],

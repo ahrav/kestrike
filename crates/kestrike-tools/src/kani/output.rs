@@ -31,6 +31,12 @@ static COMPLETE: LazyLock<Regex> = LazyLock::new(|| compiled(&format!("^Complete
 static VERDICT: LazyLock<Regex> = LazyLock::new(|| compiled(r"^VERIFICATION:- SUCCESSFUL\n?$"));
 static TIME: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"^Verification Time: ([0-9]{1,12}(?:\.[0-9]{1,30})?)s\n?$"));
+/// The line behind a failed check's description, which states where the check stands.
+static PLACE: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r#"\A File: ".*", line [0-9]+, in .+\z"#));
+
+/// What stands ahead of the description of a failed check in a harness's result.
+pub const FAILED_CHECK: &str = "Failed Checks: ";
 
 const COUNT: &str = "([0-9]{1,18})";
 const NONZERO: &str = "([1-9][0-9]{0,17})";
@@ -352,62 +358,9 @@ pub fn judge_batch(
     text: &str,
 ) -> Result<BTreeMap<String, HarnessResult>, Error> {
     let lines = split_lines(text);
-    let header: Vec<&str> = lines
-        .iter()
-        .copied()
-        .take_while(|line| !START.is_match(strip_str(line)))
-        .collect();
-    let Some(identified) = version.splitlines().into_iter().next() else {
-        return Err(Error::Index("list index out of range".to_owned()));
-    };
-    let kani: Vec<&str> = header
-        .iter()
-        .map(|line| strip_str(line))
-        .filter(|line| line.starts_with("Kani Rust Verifier"))
-        .collect();
-    if !matches!(kani.as_slice(), [line] if identified == *line) {
-        return Err(tool_failure(format!(
-            "the run reports Kani {}; the identified Kani is {}",
-            listed(kani),
-            identified.repr()
-        ))
-        .into());
-    }
-    let cbmc = cbmc_versions(header.iter().copied());
-    let Some((bundled, _)) = compared(&expected.kani) else {
-        return Err(Error::Key(Text::from(expected.kani.as_str()).repr()));
-    };
-    if cbmc != [bundled] {
-        return Err(tool_failure(format!(
-            "the run reports CBMC {}; the cbmc arguments were compared under Kani {} with CBMC {bundled}",
-            listed(cbmc.iter().map(String::as_str)),
-            expected.kani
-        ))
-        .into());
-    }
     let Blocks {
-        found,
-        started,
-        unclaimed,
-    } = blocks(text)?;
-    let batch: BTreeSet<&str> = names.iter().map(String::as_str).collect();
-    if !started.iter().map(String::as_str).eq(batch.iter().copied())
-        || !found.keys().map(String::as_str).eq(batch.iter().copied())
-    {
-        let missing = batch
-            .iter()
-            .copied()
-            .filter(|name| !found.contains_key(*name))
-            .take(3);
-        return Err(tool_failure(format!(
-            "the run checked {} and reported {} of the batch's {} harnesses; no result for {}",
-            started.len(),
-            found.len(),
-            names.len(),
-            listed(missing)
-        ))
-        .into());
-    }
+        found, unclaimed, ..
+    } = reported(expected, version, names, &lines, text)?;
     let mut results = BTreeMap::new();
     for name in names {
         let Some(declared) = expected.harnesses.get(name) else {
@@ -454,6 +407,165 @@ pub fn judge_batch(
         .into());
     }
     Ok(results)
+}
+
+/// `reported` returns the results that the output `text` holds of the batch `names`. Its lines are
+/// `lines`, its header names the Kani of `version` and the CBMC of the declared release, and the
+/// names that it starts and reports are those of the batch.
+///
+/// # Errors
+///
+/// A header, a start or a result other than those, in the order and the words of [`judge_batch`].
+fn reported(
+    expected: &Declaration,
+    version: &Text,
+    names: &[String],
+    lines: &[&str],
+    text: &str,
+) -> Result<Blocks, Error> {
+    let header: Vec<&str> = lines
+        .iter()
+        .copied()
+        .take_while(|line| !START.is_match(strip_str(line)))
+        .collect();
+    let Some(identified) = version.splitlines().into_iter().next() else {
+        return Err(Error::Index("list index out of range".to_owned()));
+    };
+    let kani: Vec<&str> = header
+        .iter()
+        .map(|line| strip_str(line))
+        .filter(|line| line.starts_with("Kani Rust Verifier"))
+        .collect();
+    if !matches!(kani.as_slice(), [line] if identified == *line) {
+        return Err(tool_failure(format!(
+            "the run reports Kani {}; the identified Kani is {}",
+            listed(kani),
+            identified.repr()
+        ))
+        .into());
+    }
+    let cbmc = cbmc_versions(header.iter().copied());
+    let Some((bundled, _)) = compared(&expected.kani) else {
+        return Err(Error::Key(Text::from(expected.kani.as_str()).repr()));
+    };
+    if cbmc != [bundled] {
+        return Err(tool_failure(format!(
+            "the run reports CBMC {}; the cbmc arguments were compared under Kani {} with CBMC {bundled}",
+            listed(cbmc.iter().map(String::as_str)),
+            expected.kani
+        ))
+        .into());
+    }
+    let reported = blocks(text)?;
+    let Blocks { found, started, .. } = &reported;
+    let batch: BTreeSet<&str> = names.iter().map(String::as_str).collect();
+    if !started.iter().map(String::as_str).eq(batch.iter().copied())
+        || !found.keys().map(String::as_str).eq(batch.iter().copied())
+    {
+        let missing = batch
+            .iter()
+            .copied()
+            .filter(|name| !found.contains_key(*name))
+            .take(3);
+        return Err(tool_failure(format!(
+            "the run checked {} and reported {} of the batch's {} harnesses; no result for {}",
+            started.len(),
+            found.len(),
+            names.len(),
+            listed(missing)
+        ))
+        .into());
+    }
+    Ok(reported)
+}
+
+/// `failed_checks` returns the description of each failed check of the harness `name`, in the order of
+/// the output `text`: that of a batch of this one harness which ran to its end, failed and exited
+/// with `code`. A description is what stands behind `Failed Checks: ` up to the end of its line, with
+/// no white space taken off.
+///
+/// # Errors
+///
+/// The refusals of [`reported`] and of [`summaries`]. A tool failure where `code` is not 1; where the
+/// result has no one check summary with a failed check; where it holds a line that no failed result
+/// has, as where a description goes on behind its first line or the result ends ahead of its verdict;
+/// where it describes another count of checks than its summary; and where the batch does not end with
+/// the lines of one failed harness.
+pub fn failed_checks(
+    expected: &Declaration,
+    version: &Text,
+    name: &str,
+    code: u64,
+    text: &str,
+) -> Result<Vec<String>, Error> {
+    let lines = split_lines(text);
+    let Blocks {
+        found, unclaimed, ..
+    } = reported(expected, version, &[name.to_owned()], &lines, text)?;
+    let result = &found[name];
+    let broken = |why: String| Err(Error::from(tool_failure(format!("{name} {why}"))));
+    let checks = summaries(result, "failed", name, "check summary")?;
+    let &[[failed @ 1..=u64::MAX, ..]] = checks.as_slice() else {
+        return broken("prints no one check summary with a failed check".to_owned());
+    };
+    let covers = summaries(result, "cover properties satisfied", name, "cover summary")?;
+    let mut rest = lines
+        .iter()
+        .copied()
+        .skip_while(|line| !RESULT.is_match(strip_str(line)))
+        .skip(1)
+        .peekable();
+    let (mut descriptions, mut others) = (Vec::new(), Vec::new());
+    while let Some(line) = rest.next() {
+        let stripped = strip_str(line);
+        let description = line.strip_prefix(FAILED_CHECK);
+        match description.filter(|_| rest.next_if(|line| PLACE.is_match(line)).is_some()) {
+            Some(description) => descriptions.push(description.to_owned()),
+            None if stripped.is_empty() => {}
+            None => others.push(stripped),
+        }
+        if TIME.is_match(stripped) {
+            break;
+        }
+    }
+    let whole = match others.as_slice() {
+        [first, summary, middle @ .., verdict, time] => {
+            *first == "VERIFICATION RESULT:"
+                && CHECK_SUMMARY.1.is_match(summary)
+                && middle.len() == covers.len()
+                && covers.len() <= 1
+                && middle.iter().all(|line| COVER_SUMMARY.1.is_match(line))
+                && *verdict == "VERIFICATION:- FAILED"
+                && TIME.is_match(time)
+        }
+        _ => false,
+    };
+    if !whole {
+        return broken(format!(
+            "prints {}; beside its failed checks, each of one line with its place behind it, a \
+             failed result is VERIFICATION RESULT:, its summaries, VERIFICATION:- FAILED and \
+             Verification Time",
+            listed(others.iter().map(|line| head(line)))
+        ));
+    }
+    if descriptions.len() as u64 != failed {
+        return broken(format!(
+            "describes {} of its {failed} failed checks",
+            descriptions.len()
+        ));
+    }
+    let ending = [
+        SUMMARY.to_owned(),
+        format!("Verification failed for - {name}"),
+        "Complete - 0 successfully verified harnesses, 1 failures, 1 total.".to_owned(),
+    ];
+    if unclaimed != ending || code != 1 {
+        return broken(format!(
+            "fails in a run that exited {code} and ends with {}",
+            listed(unclaimed.iter().take(3).map(|line| head(line)))
+        ));
+    }
+    Ok(descriptions)
 }
 
 /// `split_lines` follows Python's `str.splitlines` semantics.

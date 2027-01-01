@@ -196,18 +196,21 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     For the kani lane row judges a record of the judge's own profile; exact tests, a record of\n\
     another profile and a record of another job are exit 2. A stored run holds commit.txt as\n\
     the others do. Its receipt binds kani-run.json in that file's place, whose commit and clean\n\
-    tree the lane's judge holds to HEAD. The receipt of a run that the judge refused lists no\n\
-    harness: a reason that opens with the name of a harness of the record is exit 1, a run that\n\
-    was stopped is exit 3, and every other refusal is exit 2. With no EVIDENCE row runs the\n\
-    kani job's two steps in a clean copy, under HEAD's STABLE, NIGHTLY, KANI and\n\
-    CARGO_BUILD_JOBS and the caller's home, below which the lane installs Kani and takes an\n\
-    installation that stands there as it stands. --mutant installs Kani by the lane's own step\n\
-    and runs each harness of the record by itself in the copy, in the words of a batch of the\n\
-    lane at two workers and within 72 minutes, and the lane's judge reads the output. A harness\n\
-    rejects the mutant where it fails a check whose whole description is the row's expected\n\
-    text. Where each harness verifies the mutant survived, one that was stopped is exit 3, and\n\
-    every other end is exit 2, a build that fails and a harness that fails another check alone\n\
-    among them.\n\
+    tree the lane's judge holds to HEAD. With no EVIDENCE row runs the kani job's profile step\n\
+    and its summary in a clean copy, under HEAD's STABLE, NIGHTLY, KANI and CARGO_BUILD_JOBS\n\
+    and the caller's home, below which the lane installs Kani and takes an installation that\n\
+    stands there as it stands. A run that was stopped is exit 3, one that the judge refused by a\n\
+    mismatch of a harness that the record names is exit 1, and every other refusal is exit 2:\n\
+    the receipt of a refused run lists no harness, and the judge gives the first refusal it\n\
+    meets. --mutant asks for a credited run first. It installs Kani by the lane's own step in a\n\
+    copy of HEAD, applies the row's line there and runs each harness that the record names, its\n\
+    tests and then its controls', by itself, in the words of a batch of the lane at two workers\n\
+    and within 72 minutes. A harness rejects the mutant where its run went to its end and failed\n\
+    a check whose description is the row's expected text, one line, byte for byte: exit 1, also\n\
+    behind a harness that failed otherwise. A harness that was stopped is exit 3. Where each\n\
+    harness verifies the mutant survived, and every other end is exit 2, a build that fails and\n\
+    a harness that fails another check alone among them. A stored run that lies inside a\n\
+    directory where that step installs, or that holds one, is exit 2.\n\
     For the loom lane row judges a record of the judge's module, or exact tests of the\n\
     library that holds the module, named as --package and --target lib. A credited or a\n\
     mismatched detail states what the run shows of Loom's search, ahead of the records the row\n\

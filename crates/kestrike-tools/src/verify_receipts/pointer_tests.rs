@@ -2683,11 +2683,11 @@ fn a_kani_record_s_items_hold_the_lane_s_settings_and_the_declared_counts_of_its
     );
     let catalog = json::parse(
         r#"{"records": [{"id": "r", "job": "kani", "module": "pr",
- "tests": ["m::one", "n::tiles_units_0_4"], "controls": [{"test": "m::planted"}]}]}"#,
+ "tests": ["m::one", "n::tiles_units_0_4", "n::tile_units_whole"], "controls": [{"test": "m::planted"}]}]}"#,
     )
     .unwrap();
     const DECLARED: &str = r#"{"kani": "0.68.0", "package": "p", "cbmc": ["--size", "128"],
- "weights": {"m::one": 14}, "singles": {"m::one": 11, "m::planted": 3, "m::other": 5},
+ "weights": {"m::one": 14}, "singles": {"m::one": 11, "m::planted": 3, "m::other": 5, "n::tile_units_whole": 1},
  "unreachable": {"m::one": 7, "m::other": 2},
  "families": {"tiles": {"module": "n", "covers": 21, "check": "tile", "bands": [[0, 4], [4, 8]]},
   "tile": {"module": "n", "covers": 31, "check": "other", "bands": [[0, 4]]}}}"#;
@@ -2707,6 +2707,8 @@ fn a_kani_record_s_items_hold_the_lane_s_settings_and_the_declared_counts_of_its
         (r#""m::other": 2"#, r#""m::other": 3"#, None),
         (r#""covers": 31"#, r#""covers": 32"#, None),
         ("[4, 8]", "[4, 9]", None),
+        ("[[0, 4], [4, 8]]", r#"[[0, "4"], [4, 8]]"#, Some(own)),
+        ("[[0, 4], [4, 8]]", "[[0, 5], [4, 8]]", Some(own)),
         (r#""weights": {"m::one": 14}"#, r#""weights": {}"#, None),
         (r#""m::one": 11"#, r#""m::one": 12"#, Some(own)),
         (r#""m::planted": 3"#, r#""m::planted": 4"#, Some(own)),
