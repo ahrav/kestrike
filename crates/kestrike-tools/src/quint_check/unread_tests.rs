@@ -31,7 +31,7 @@ fn each_control_changes_one_line_of_the_model_and_a_case_counts_its_steps_only_u
     let cases = DISPATCH.family_cases(&any, None).unwrap();
     assert_eq!(
         cases.len(),
-        1 + SEARCHES.len() + RUNS.len() + CONTROLS.len()
+        1 + SEARCHES.len() + RUNS.len() + FALLS.len() + CONTROLS.len()
     );
     for case in cases {
         let fields = case.fields();
@@ -43,8 +43,12 @@ fn each_control_changes_one_line_of_the_model_and_a_case_counts_its_steps_only_u
         let changed = lines.filter(|(was, is)| was != is).count();
         assert_eq!(changed, fields.mutations.len(), "{}", fields.name);
         let control = fields.name.starts_with("unread-control-");
-        let bare = fields.name == "unread-read-back-carries-the-cut-with-no-identity";
-        assert_eq!(changed, usize::from(control || bare), "{}", fields.name);
+        let other = [
+            "unread-read-back-carries-the-cut-with-no-identity",
+            "unread-with-the-last-unit-alone-written-again-a-lost-pass-costs-its-rows",
+        ];
+        let changes = control || other.contains(&fields.name.as_str());
+        assert_eq!(changed, usize::from(changes), "{}", fields.name);
         assert_eq!(model.lines().count(), texts[0].1.lines().count());
         let bound = format!("import unread(BOUND = {}, ", fields.recipe.len());
         assert!(texts[1].1.contains(&bound), "{}", fields.name);

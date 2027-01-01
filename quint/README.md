@@ -18142,18 +18142,19 @@ function of the writer.
 
 ## Checkpoint published with no read-back
 
-[unread.qnt](unread.qnt) models checkpoint passes that publish behind the successful ends of their units' writes, and
-the starts that read what such a pass left. No code of the tree runs this design: a pass of the code compares each unit
-with what it wrote ahead of its Publish (`VerifiedBeforePublish` of `crates/kestrike/src/storage/checkpoint.rs`). The
-model states what each promise of a start stands on without that comparison, and with `READS_BACK` the same instance
-makes it. [joins.qnt](joins.qnt) holds one pass beside the suffix log and the store's writes, and
-[preserve.qnt](preserve.qnt) the units' retention across host losses; neither has a write that ends with success and
-does not land.
+[unread.qnt](unread.qnt) models checkpoint passes that publish behind the successful ends of their units' writes and
+behind the read of none, the last or all of those units, and the starts that read what such a pass left. `READS_BACK`
+names the units that a pass compares. A pass of the code compares each one ahead of its Publish (`VerifiedBeforePublish`
+of `crates/kestrike/src/storage/checkpoint.rs`), and no code of the tree runs the two other forms. The model states what
+each promise of a start stands on without that comparison, and what the read of the last unit alone keeps of it.
+[joins.qnt](joins.qnt) holds one pass beside the suffix log and the store's writes, and [preserve.qnt](preserve.qnt) the
+units' retention across host losses; neither has a write that ends with success and does not land.
 
 The instance is two slots of two units, two keys and a journal of at most `LOG` records from the record's cut on. Unit
 `k` holds the row of key `k`. Three faults come at any step, each switched by a constant: a write that ends with success
-over a unit that keeps its old content (`LOSES`), bytes that change at rest (`CHANGES`), and a unit that both reads of
-one start return alike and wrong, and that a later start can read whole (`MISREADS`).
+over a unit that keeps its old content (`LOSES`, for each write by itself or for every write of a pass), bytes that
+change at rest (`CHANGES`), and a unit that both reads of one start return alike and wrong, and that a later start can
+read whole (`MISREADS`).
 
 ### What a start keeps, and what carries it
 
@@ -18183,6 +18184,29 @@ that property without the read-back, and keeps it with the read-back
 (`unread-read-back-carries-the-cut-with-no-identity`). With no read-back the identity stands alone against the content
 that a lost write leaves.
 
+### What the read of the last unit keeps
+
+With the last unit read back the five properties hold, and `LostPassIsNotNamed` with them: the record names no slot that
+none of its capture's writes reached (`unread-last-unit-read-back-safety`). The read of each unit keeps the same six.
+The forms part where a device ends each write of a pass with success and none lands (`LOSES` at "pass").
+
+- **No unit read back.** The pass publishes, and the record names a slot that holds nothing of it
+  (`unread-with-no-unit-read-back-the-record-names-a-lost-pass`). The next start finds each unit failing and is cold, and
+  the journal's rows go with the slot's (`unread-reach-both-writes-lost-and-the-start-is-cold`).
+- **The last unit read back.** That unit differs from what the pass wrote. The pass writes each unit again, or it ends
+  with no Publish, and the next start serves every row from the old slot and the journal
+  (`unread-reach-lost-pass-ends-unpublished-and-the-old-slot-and-the-journal-serve`). With this fault alone each durable
+  row is served (`unread-last-unit-read-back-serves-every-durable-row-under-lost-passes`).
+
+The read of the last unit says nothing of a write that is lost by itself ahead of it. Such a unit costs its row, and the
+start reports it (`unread-with-the-last-unit-read-back-another-lost-unit-costs-its-row`). The read of each unit alone
+keeps that row.
+
+The unequal read of a last unit tells of the whole pass, so the pass writes each of its units again behind it. The code
+rewrites the one unit that its read found unequal, since it reads each of them. Under the read of the last unit alone
+that repair hides the loss: the last unit lands at the second write and reads back equal, the pass publishes, and the
+rows of the others are gone (`unread-with-the-last-unit-alone-written-again-a-lost-pass-costs-its-rows`).
+
 ### Reductions and cases of the unread pass
 
 After each step the versions of a key and the captures are numbered anew (`ranked`). The rules compare versions by order
@@ -18192,19 +18216,21 @@ pass's cut. The store's commit and the tenure's knowledge of it are one step, si
 commit does less and nothing else. The journal's durable end is chosen at each start. A version whose INSERT a commit
 put below its cut counts as one that the journal held, which asks more of `NoOlderVersion`.
 
-[The family `unread`](../crates/kestrike-tools/src/quint_check/unread.rs) has 22 cases: the typecheck, four whole
-searches, eight directed runs and the nine controls. A directed run or a control binds `BOUND` to the length of its
-recipe and declares a trace of one state more.
+[The family `unread`](../crates/kestrike-tools/src/quint_check/unread.rs) has 28 cases: the typecheck, six whole
+searches, nine directed runs, three runs in which a form of the read-back lets a property fall, and the nine controls. A
+case with a recipe binds `BOUND` to its length and declares a trace of one state more.
 
 | Whole search | Distinct states | Seconds |
 |---|---|---|
-| `unread-safety` | 3,678,806 | 352 |
-| `unread-read-back-safety` | 706,766 | 62 |
-| `unread-read-back-serves-every-durable-row-under-lost-writes` | 49,996 | 7 |
-| `unread-read-back-carries-the-cut-with-no-identity` | 706,766 | 63 |
+| `unread-safety` | 3,678,806 | 410 |
+| `unread-read-back-safety` | 706,766 | 65 |
+| `unread-last-unit-read-back-safety` | 1,189,391 | 107 |
+| `unread-read-back-serves-every-durable-row-under-lost-writes` | 49,996 | 8 |
+| `unread-last-unit-read-back-serves-every-durable-row-under-lost-passes` | 28,908 | 7 |
+| `unread-read-back-carries-the-cut-with-no-identity` | 706,766 | 66 |
 
 The seconds are one run at eight workers on a 32-vCPU share of a Graviton4 host with the aarch64 builds of the pinned
-releases, the searches one at a time.
+releases, the searches one at a time beside another one of 22 workers.
 
 ### What the model of the unread pass leaves out
 

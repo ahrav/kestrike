@@ -2892,9 +2892,9 @@ when the step's test selection or the nightly pin changes.
   the 17 cases of `quint/tails.qnt`, which took 313 case-seconds at eight workers,
   three cases at a time beside other runs, on that host, `tails-safety` 181 seconds
   for 4,801,111 distinct states,
-  the 22 cases of `quint/unread.qnt`, which took 570 case-seconds at eight workers,
-  one case at a time, on that host, `unread-safety` 352 seconds for 3,678,806 distinct
-  states,
+  the 28 cases of `quint/unread.qnt`, which took 775 case-seconds at eight workers,
+  one case at a time beside another search, on that host, `unread-safety` 410 seconds for
+  3,678,806 distinct states,
   the eleven join cases of the projection `older-cut`, which took 1,701 case-seconds at
   eight workers, one case at a time beside another search, on that host,
   `join-older-cut-safety` 1,430 seconds for 865,175 distinct states,

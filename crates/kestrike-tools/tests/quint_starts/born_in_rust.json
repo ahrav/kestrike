@@ -11,6 +11,6 @@
     {"family": "shell", "cases": 19, "models": ["shell.qnt"]},
     {"family": "following", "cases": 37, "models": ["following.qnt"]},
     {"family": "tails", "cases": 17, "models": ["tails.qnt"]},
-    {"family": "unread", "cases": 22, "models": ["unread.qnt"]}
+    {"family": "unread", "cases": 28, "models": ["unread.qnt"]}
   ]
 }

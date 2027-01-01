@@ -1,7 +1,7 @@
-/// Checkpoint passes that publish behind their units' write ends, with no read of a unit ahead of the Publish. An owner
-/// keeps its index in memory. A pass writes the rows of its cut into the two units of a free slot, each write ends, and
-/// the store's record then names the slot. A start reads the slot that the record names and the journal from the
-/// record's cut on.
+/// Checkpoint passes that publish behind their units' write ends and behind the read of none, the last or all of those
+/// units. An owner keeps its index in memory. A pass writes the rows of its cut into the two units of a free slot, each
+/// write ends, and the store's record then names the slot. A start reads the slot that the record names and the journal
+/// from the record's cut on.
 ///
 /// The instance is two slots of two units and two keys. Unit `k` of a slot holds the row of key `k`, and the versions
 /// of a key rise. Its steps:
@@ -16,13 +16,18 @@
 /// - `drop` clears the record behind a load that found a failing unit and no row.
 ///
 /// Three faults of the device, each switched by a constant and each at any step where it can come:
-/// - `LOSES`: a write ends with success and its unit still holds what stood there before;
+/// - `LOSES`: a write ends with success and its unit still holds what stood there before. Under "unit" each write is
+///   lost or lands by itself. Under "pass" the device loses every write of a pass up to a read that differs, or none,
+///   and the same of the writes that go out again behind such a read. "none" switches the fault off;
 /// - `CHANGES`: the bytes of a unit change at rest;
 /// - `MISREADS`: both reads of a unit return the same wrong bytes at one start, and a later start can read it whole.
 ///
 /// A start admits a unit that carries the identity of the named capture and passes its sum. A failing unit loses its
 /// own row alone. Behind it the tenure holds every fill until its own Publish, or its clear of the record, commits.
 /// Behind a load with no failing unit it takes fills at once.
+///
+/// `READS_BACK` says which units a pass compares with what it wrote ahead of its Publish: "none", the "last" one or
+/// "all".
 ///
 /// Versions and captures are renumbered after each step (`ranked`). The rules compare versions of one key by order and
 /// captures by equality, and a new one differs from each one in use, so the graph is finite and holds any number of
@@ -39,11 +44,10 @@ module unread {
   const BOUND: int
   /// The most records of the journal from the record's cut on.
   const LOG: int
-  const LOSES: bool
+  const LOSES: str
   const CHANGES: bool
   const MISREADS: bool
-  /// Whether a pass compares each unit with what it wrote ahead of its Publish.
-  const READS_BACK: bool
+  const READS_BACK: str
 
   pure val KEYS = Set(0, 1)
   pure val UNITS = KEYS
@@ -59,8 +63,9 @@ module unread {
   /// A capture and its slot. `rows` are the ones of its cut, a ghost in the record, which names slot and number alone.
   type Capture = {slot: int, id: int, rows: Rows}
   /// A pass or a submitted Publish. `cut` counts the journal's records below its cut. `ended` are the units whose write
-  /// ended, and `back` the ones that read back equal.
-  type Pass = {of: Capture, cut: int, ended: Set[int], back: Set[int]}
+  /// ended, `back` the ones that read back equal, and `dead` says that the device loses each write up to the pass's next
+  /// read.
+  type Pass = {of: Capture, cut: int, ended: Set[int], back: Set[int], dead: bool}
   /// `index` is what the tenure serves. `held` refuses each fill. `cold` is a load that found no row beside a failing
   /// unit, whose clear of the record is out. `log` is the journal from the record's cut on, and its first `kept`
   /// records are on the drive for good. `units` are the drive's.
@@ -83,7 +88,7 @@ module unread {
   pure val BLANK: Unit = {id: 0, row: 0}
   pure val WRONG: Unit = {id: NONE, row: NONE}
   pure val NOWHERE: Capture = {slot: NONE, id: 0, rows: NO_ROWS}
-  pure val NO_PASS: Pass = {of: NOWHERE, cut: 0, ended: Set(), back: Set()}
+  pure val NO_PASS: Pass = {of: NOWHERE, cut: 0, ended: Set(), back: Set(), dead: false}
   pure def larger(a: int, b: int): int = if (a > b) a else b
   pure def raised(a: Rows, b: Rows): Rows = KEYS.mapBy(k => larger(a.get(k), b.get(k)))
   pure def unitOf(c: Capture, u: int): Unit = {id: c.id, row: c.rows.get(u)}
@@ -141,12 +146,12 @@ module unread {
 
   /// The slots that the record does not name and that no Publish on its way can still make it name.
   def free: Set[int] = SLOTS.exclude(Set(st.record.slot, st.asked.of.slot))
-  action startPass = {
+  action startPass(dead: bool): bool = {
     val slot = if (free.contains(0)) 0 else 1
     val capture = {slot: slot, id: captures(st).size() + 2, rows: st.index}
     all {
-      not(writing), not(st.cold), free != Set(),
-      becomes({...st, pass: {of: capture, cut: st.log.length(), ended: Set(), back: Set()}}),
+      not(writing), not(st.cold), free != Set(), dead implies LOSES == "pass",
+      becomes({...st, pass: {...NO_PASS, of: capture, cut: st.log.length(), dead: dead}}),
     }
   }
   /// The end of the write of unit `u`, which goes out behind the end of the units below it.
@@ -154,24 +159,30 @@ module unread {
     val units = if (lands) st.units.set(2 * st.pass.of.slot + u, unitOf(st.pass.of, u)) else st.units
     all {
       writing, not(st.pass.ended.contains(u)), UNITS.forall(v => v < u implies st.pass.ended.contains(v)),
-      lands or LOSES, becomes({...st, units: units, pass: {...st.pass, ended: st.pass.ended.union(Set(u))}}),
+      if (LOSES == "pass") lands != st.pass.dead else lands or LOSES == "unit",
+      becomes({...st, units: units, pass: {...st.pass, ended: st.pass.ended.union(Set(u))}}),
     }
   }
-  /// A unit that differs from the one written is written again.
-  action readBack(u: int): bool = {
+  /// The units that a pass compares.
+  def compared: Set[int] = if (READS_BACK == "all") UNITS else if (READS_BACK == "last") Set(1) else Set()
+  /// A unit that differs from the one written is written again. Where the last unit alone is compared, each unit is
+  /// written again behind it, since the read says nothing of the others. `dead` says that those writes are lost too.
+  action readBack(u: int, dead: bool): bool = {
     val equal = st.units.get(2 * st.pass.of.slot + u) == unitOf(st.pass.of, u)
+    val again = if (READS_BACK == "last") UNITS else Set(u)
     all {
-      READS_BACK, writing, st.pass.ended.contains(u), not(st.pass.back.contains(u)),
+      compared.contains(u), writing, st.pass.ended.contains(u), not(st.pass.back.contains(u)),
+      dead implies LOSES == "pass" and not(equal),
       becomes({...st, pass: if (equal) {...st.pass, back: st.pass.back.union(Set(u))}
-        else {...st.pass, ended: st.pass.ended.exclude(Set(u))}}),
+        else {...st.pass, ended: st.pass.ended.exclude(again), dead: dead}}),
     }
   }
   action endPass = all {writing, becomes({...st, pass: NO_PASS})}
   action submit = {
     val held = st.held
     all {
-      writing, st.asked == NO_PASS, st.pass.ended == UNITS, READS_BACK implies st.pass.back == UNITS,
-      becomes({...st, pass: NO_PASS, asked: {...st.pass, ended: Set(), back: Set()}, held: held}),
+      writing, st.asked == NO_PASS, st.pass.ended == UNITS, st.pass.back == compared,
+      becomes({...st, pass: NO_PASS, asked: {...NO_PASS, of: st.pass.of, cut: st.pass.cut}, held: held}),
     }
   }
 
@@ -220,16 +231,18 @@ module unread {
 
   action step = any {
     nondet k = KEYS.oneOf()
-    any { fill(k), evict(k), readBack(k) },
+    any { fill(k), evict(k) },
     nondet u = UNITS.oneOf()
-    nondet lands = Set(true, false).oneOf()
-    writeEnds(u, lands),
+    nondet lost = Set(true, false).oneOf()
+    any { writeEnds(u, not(lost)), readBack(u, lost) },
     nondet p = PLACES.oneOf()
     change(p),
     nondet misread = UNITS.powerset().oneOf()
     nondet landed = st.kept.to(st.log.length()).oneOf()
     start(misread, landed),
-    startPass, endPass, submit, commit, refuse, drop,
+    nondet dead = Set(true, false).oneOf()
+    startPass(dead),
+    endPass, submit, commit, refuse, drop,
   }
 
   /// A start installs no row that the named capture did not write, whatever stands on the unit: each version that it
@@ -256,6 +269,14 @@ module unread {
   val safety = OnlyTheNamedCut and NoOlderVersion and LossIsAccounted and DurableRowIsServedOrTold
     and NamedSlotIsNotWritten
 
-  /// The first half alone. It holds where the record names no unit that differs from what its capture wrote there.
+  /// The record names no slot that none of its capture's writes reached.
+  val LostPassIsNotNamed = st.record == NOWHERE or UNITS.exists(u => {
+    val unit = st.units.get(2 * st.record.slot + u)
+    unit == unitOf(st.record, u) or unit == WRONG
+  })
+  /// What holds with a read-back of the last unit, or of each.
+  val comparedSafety = safety and LostPassIsNotNamed
+  /// The first half of `DurableRowIsServedOrTold` alone. It holds where the record names no unit that differs from what
+  /// its capture wrote there.
   val DurableRowIsServed = st.loaded implies KEYS.forall(k => Set(0, st.index.get(k)).contains(st.owed.get(k)))
 }
