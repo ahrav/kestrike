@@ -23,9 +23,9 @@
 //!   sample.
 //! - LIMIT-IS-LOAD: a front takes its limit from the client that it is made over: the most flights that the client has
 //!   places for at its owner ([`TapeClient::places`]). The endpoint of a fixture's owner gives its one client a place for
-//!   each request that the tenure's shape keeps in flight, so that count is the load of the tenure's plan. A record of a
-//!   front's rows takes its load from the front ([`Front::flights`]), also where a case gave that front another limit
-//!   ([`Front::limited`]).
+//!   each request that the tenure's shape keeps in flight, so that count is the load of the tenure's plan. This module
+//!   writes no record of a front's rows. A writer of one has to take the load from the front that played them
+//!   ([`Front::flights`]) and not from the plan, since a case can give a front another limit ([`Front::limited`]).
 //! - ENDS-AT-READ: a sample's end is the reading of the front's clock that stands directly behind the client's poll in
 //!   which it read the request's end. One reading ends each request of that poll, and each start of a step has a reading of
 //!   its own directly ahead of it. Where the front is stepped in both calls of the watch, a request is timed from its
@@ -56,11 +56,12 @@
 //!   not whose the flights are, so a client goes from one front to the next once the first has answered that it is done, and
 //!   a front that its caller left is stepped no more. The first cut ends a front: each later step answers it again and does
 //!   nothing else. In the step that cuts it over its own client the front withdraws the flights that stand
-//!   ([`TapeClient::withdraw`]), so a
-//!   caller that turns the client on until it holds no flight sends no request that had not left. It withdraws another
-//!   front's flights of that client among them, which then read as errors there. So two fronts that are stepped over one
-//!   client in turns cost each other their requests, and nothing here keeps the two apart. A caller that leaves a
-//!   front ahead of its end with no cut withdraws them itself where it wants the same.
+//!   ([`TapeClient::withdraw`]), so a caller that turns the client on until it holds no flight sends no request that had not
+//!   left. It withdraws another front's flights of that client among them, and each ends there as that function states: not
+//!   each as an error, since the owner can have published a fill ahead of the cancel, and a get that had handed out a byte
+//!   of another object ends `Mismatched`. No such end says that the front which withdrew succeeded. So two fronts that are
+//!   stepped over one client in turns cost each other their requests, and nothing here keeps the two apart. A caller that
+//!   leaves a front ahead of its end with no cut withdraws them itself where it wants the same.
 
 use std::collections::VecDeque;
 
@@ -193,8 +194,7 @@ impl<'r> Front<'r> {
         })
     }
 
-    /// This front over `flights` flights in the place of its client's places, for a case. A measure plays no such front, and a
-    /// record of its rows states `flights`.
+    /// This front over `flights` flights in the place of its client's places, for a case. A measure plays no such front.
     ///
     /// # Panics
     ///
@@ -205,7 +205,8 @@ impl<'r> Front<'r> {
         Self { flights, ..self }
     }
 
-    /// The most flights that this front lets stand at once, which a record of its rows states as the load.
+    /// The most flights that this front lets stand at once, which a record of its rows has to state as the load. This module
+    /// writes no such record.
     pub(super) fn flights(&self) -> u32 {
         self.flights
     }

@@ -818,7 +818,8 @@ fn a_row_that_comes_due_while_a_step_sends_starts_in_that_step() {
 /// A front starts one flight and as many as the client has places for at the owner, where one row more is due, and the client
 /// has a slot for each of them. None and one past that count are each a cut that starts nothing. The count is the client's
 /// share of the places of a fixture's endpoint: all eight of them, one for each request of the shape's concurrency. Each
-/// front states the limit that it ran at, which a record of its rows takes as its load, and not the eight of the client.
+/// front states the limit that it ran at, which a record of its rows has to state as its load, and not the eight of the
+/// client.
 #[test]
 fn a_front_starts_as_many_flights_as_the_client_has_places_for_and_no_more() {
     let plan = planned(&mixed(4));

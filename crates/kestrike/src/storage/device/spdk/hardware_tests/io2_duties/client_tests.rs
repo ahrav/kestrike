@@ -417,7 +417,7 @@ fn a_request_is_held_to_the_longest_wait_of_its_own_owner_s_endpoint() {
 /// and one more is refused. Three slots are configured at the longest window of the wire, 4,096 fragments, and refused at one
 /// more, at one whose boxes pass 32 bits, at one whose boxes leave no batch under them, and at a window of none. A client of
 /// no slot is refused. So is one whose slots and window are each taken and whose boxes, three, leave no room for its batch
-/// in 32 bits, where a batch of three fewer is configured: the refusal is of the sum and of no member.
+/// in 32 bits, where a batch of one fewer is configured: the refusal is of the sum and of no member.
 #[test]
 fn a_client_with_more_buffers_than_it_can_number_is_refused_ahead_of_its_arenas() {
     let endpoint = endpoint(&planned(&mixed(4)));

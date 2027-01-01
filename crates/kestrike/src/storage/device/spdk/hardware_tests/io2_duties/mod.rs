@@ -14,19 +14,20 @@
 //! owner's thread, where the watch steps the front in each of its two calls a serving turn. The module holds no timed span
 //! of a measure.
 //!
-//! The module's files are laid over the tree of the start commit that the kind's baseline is built from, so they call
-//! only what that tree and this one hold with one signature. One file is the exception and has two forms:
-//! `host_form.rs`, which the `mod` line names, holds each call whose form differs between the two trees in this
-//! tree's form, and `host_form.start.rs`, which no `mod` line names, holds the same functions with the same
-//! signatures in the start commit's form. The lay is by hand, beside the one of `io2`'s recipe: it adds this directory
-//! and its `mod` line to the start commit's tree, copies the second form over the first and every other file unchanged.
-//! No `cfg`, feature or environment variable selects a form.
+//! The module builds over this tree alone. It is meant to be laid over the tree of the start commit that the kind's
+//! baseline is built from as well, and that lay does not build: four files name what the start commit's tree lacks, until
+//! those calls stand in the form file. `tenure.rs` names `Endpoint::body_check_cpus`, `Release::Refused` and
+//! `Storage::stray`. `client.rs` names the wire client's `put_first` with the cut of a fill's fragments, the two classes of
+//! an endpoint's PUTs, and the cell's `Outcome::Mismatched`. `client_tests.rs` names those two classes and that outcome, and
+//! `front_tests.rs` that outcome and three members of this tree's frame header.
 //!
-//! Three files name what the start commit's tree lacks, so the module builds over this tree alone until those calls stand
-//! in the form file. `tenure.rs` names `Endpoint::body_check_cpus`, `Release::Refused` and `Storage::stray`. `client.rs`
-//! names the wire client's `put_first` with the cut of a fill's fragments, the two classes of an endpoint's PUTs, and the
-//! cell's `Outcome::Mismatched`. The case files name those members of the client too, and the front's cases three members
-//! of this tree's frame header beside them.
+//! The lay that is meant, which is also what this module's files mean where they speak of two trees: each file but one is
+//! to call only what the start commit's tree and this one hold with one signature. The one has two forms. `host_form.rs`,
+//! which the `mod` line names, holds each call whose form differs between the two trees in this tree's form, and
+//! `host_form.start.rs`, which no `mod` line names, holds the same functions with the same signatures in the start commit's
+//! form. The lay is by hand, beside the one of `io2`'s recipe: it adds this directory and its `mod` line to the start
+//! commit's tree, copies the second form over the first and every other file unchanged. No `cfg`, feature or environment
+//! variable selects a form.
 //!
 //! The cases run over the simulated rig and need no device.
 
