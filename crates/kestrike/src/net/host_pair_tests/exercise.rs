@@ -534,8 +534,11 @@
 //! or runs no more. A stop of the case's own that ends above 0 behind the kill, and a release that is
 //! refused there, print that line with the rows and ask no second stop. In the owner's case of a
 //! takeover a mask that ends above 0 sends no signal: where the unit's `LoadState` then reads, and
-//! not as `masked`, the case removes its marker, prints `kill skipped:` with what it read and
-//! fails. Neither does such a mask behind which the `LoadState` reads `masked` or does not read,
+//! not as `masked`, and the read of the runtime mask's own entry, the unit's name under
+//! `/run/systemd/system`, shows none, the case removes its marker, prints `kill skipped:` with what
+//! it read and fails. The `LoadState` alone does not show it: the service manager reads a unit as
+//! `masked` only behind the reload that follows the mask's link. Neither does such a mask behind
+//! which the `LoadState` reads `masked` or does not read, or the entry stands or does not read,
 //! a mask that ended at 0 over a unit whose `LoadState` does not read `masked`, nor a child that
 //! the look behind the mask refuses: the case then keeps its marker, since a runtime mask that was
 //! laid stands for the running boot, prints `kill skipped:` with what it read and fails. A kill of
@@ -633,7 +636,8 @@
 //!   manager start the unit again behind the kill, and it looks at the child once more. An act that
 //!   does not hold behind a mask that ended at 0 sends no signal and keeps the case's marker, since
 //!   the unit may stand masked for the boot; so does a mask that ended otherwise behind which the
-//!   `LoadState` reads `masked` or does not read. It waits 60 s
+//!   `LoadState` reads `masked` or does not read, or the entry of the runtime mask stands or does
+//!   not read. It waits 60 s
 //!   at the most for the unit to read `failed` or `inactive` and reads the record again: that child is
 //!   still the newest, with an end by signal 9 or with no end and no process that runs. It reads the
 //!   unit's control group as well, by the group's own `cgroup.events`: the group holds no process,
@@ -732,8 +736,14 @@
 //! hand, takes the lock itself and keeps it to its process's end, and is refused where another run
 //! holds it. A case that holds a file named `fis.lock` of another directory is refused: a lane then runs
 //! under another custody directory, where this case reads no marker. The custody directory holds no
-//! marker beside the one of the case's own process group, read as that group's marker of the running
-//! boot; one that stands under that name and does not read refuses the kill as a read that failed.
+//! marker beside the one of the case's own process group, and that one is the case's own only under a
+//! reservation that the case inherited from the lane: it then reads as the lane's marker of that
+//! group and of the running boot, and holds this process's id with this process's start tick among
+//! the members that the lane recorded at its write. A case that took the reservation itself laid no
+//! marker of its group, and a group's number comes again within one boot: it reads every marker of
+//! the directory as another run's, the one under its own group's number among them. Under an
+//! inherited reservation a marker that stands under that name and does not read refuses the kill as
+//! a read that failed.
 //! No instance of the owner's unit beside the
 //! case's own reads another state than `inactive` or `failed`. No other process executes the case's
 //! test executable, and outside the unit's control group, as the service manager states it, no
@@ -5196,11 +5206,13 @@ enum Sent {
 /// Why the acts ahead of a signal's command sent no signal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Unready {
-    /// A mask ended otherwise than at 0 and the unit's `LoadState` then read, and not as `masked`:
-    /// nothing is laid on the host. With the mask's words.
+    /// A mask ended otherwise than at 0, the unit's `LoadState` then read, and not as `masked`, and
+    /// the read of the runtime mask's own entry showed none: nothing is laid on the host. With the
+    /// mask's words.
     Bare(String),
     /// An act did not hold behind a mask that may stand: one that ended at 0, or one that ended
-    /// otherwise behind which the unit's `LoadState` reads `masked` or does not read. With its words:
+    /// otherwise behind which the unit's `LoadState` reads `masked` or does not read, or the runtime
+    /// mask's entry stands or does not read. With its words:
     /// the mask may stand for the
     /// running boot, so the host is not as a case that ends ahead of its kill leaves it.
     Masked(String),
@@ -5825,17 +5837,25 @@ type Managed = (Option<i32>, String);
 /// laid, where each act held: the kill of the unit's processes follows ([`takeover_kill`]).
 /// The `LoadState` is read behind a mask that ended otherwise than at 0 as well: such a mask may
 /// have laid its link ahead of its end, and its status alone does not say that nothing was laid.
+/// Neither does the `LoadState` alone: the service manager reads a unit as `masked` only behind
+/// the reload that follows the link, so a mask that laid its link and failed at that reload leaves
+/// a unit that reads `loaded` beside a mask of the running boot. So behind such a mask `entry`
+/// reads the runtime mask's own entry ([`mask_entry`]): `Some(false)` where none stands,
+/// `Some(true)` where one does, and `None` where that did not read.
 ///
 /// # Errors
 ///
 /// [`Unready::Bare`] with the words of a mask that ended otherwise than at 0, where the unit's
-/// `LoadState` then read, and not as `masked`. [`Unready::Masked`] with the words of such a mask
-/// behind which the `LoadState` reads `masked` or does not read, and with the words of an act behind
+/// `LoadState` then read, and not as `masked`, and the read of the mask's entry showed none.
+/// [`Unready::Masked`] with the words of such a mask
+/// behind which the `LoadState` reads `masked` or does not read, or the entry stands or does not
+/// read, and with the words of an act behind
 /// a mask that ended at 0: each says that the case takes no mask back ([`MASK_KEPT`]). No signal
 /// follows either.
 fn takeover_ahead(
     unit: &str,
     manager: &mut dyn FnMut(&[&str]) -> Managed,
+    entry: &mut dyn FnMut() -> Option<bool>,
     look: &mut dyn FnMut() -> Result<(), String>,
 ) -> Result<bool, Unready> {
     let (status, out) = manager(&["mask", "--runtime", unit]);
@@ -5843,11 +5863,20 @@ fn takeover_ahead(
     let load = load.trim_end();
     if status != Some(0) {
         let ended = format!("the mask of {unit} ended at {status:?}: {}", out.trim_end());
-        return Err(match shown {
-            Some(0) if load != "masked" => Unready::Bare(ended),
-            _ => Unready::Masked(format!(
-                "{ended}, and the unit's LoadState reads {load:?} at status {shown:?}; {MASK_KEPT}"
-            )),
+        let stands = entry();
+        return Err(match (shown, stands) {
+            (Some(0), Some(false)) if load != "masked" => Unready::Bare(ended),
+            _ => {
+                let stands = match stands {
+                    Some(true) => "stands",
+                    Some(false) => "is absent",
+                    None => "does not read",
+                };
+                Unready::Masked(format!(
+                    "{ended}, and the unit's LoadState reads {load:?} at status {shown:?} and the \
+                     entry of its runtime mask {stands}; {MASK_KEPT}"
+                ))
+            }
         });
     }
     if shown != Some(0) || load != "masked" {
@@ -5858,6 +5887,22 @@ fn takeover_ahead(
     }
     look().map_err(|other| Unready::Masked(format!("{other}; {MASK_KEPT}")))?;
     Ok(true)
+}
+
+/// The directory in which the service manager keeps the runtime masks of the system's units: `mask
+/// --runtime` lays a link at the unit's name there, which stands to the host's next boot.
+const RUNTIME_UNITS: &str = "/run/systemd/system";
+
+/// Whether an entry stands at the name of `unit` in `units`, the directory of the runtime masks, by
+/// one read of that name with no link followed: `Some(true)` for an entry of any kind, which may be
+/// a mask of the running boot, `Some(false)` where none stands, and `None` where the name did not
+/// read.
+fn mask_entry(units: &std::path::Path, unit: &str) -> Option<bool> {
+    match units.join(unit).symlink_metadata() {
+        Ok(_) => Some(true),
+        Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
 }
 
 /// The signal's command of a takeover's owner: the service manager's kill of every process of
@@ -6203,6 +6248,14 @@ fn group_of(stat: &str) -> Option<u32> {
     behind.split_whitespace().nth(2)?.parse().ok()
 }
 
+/// The clock tick since boot in which the process whose `stat` record is `stat` started: the
+/// record's twenty-second field, which the lane's writer of a marker records for each member of a
+/// group.
+fn start_tick_of(stat: &str) -> Option<u64> {
+    let behind = stat.rsplit_once(')')?.1;
+    behind.split_whitespace().nth(19)?.parse().ok()
+}
+
 /// Whether `fdinfo`, the text of a descriptor's `fdinfo` entry, shows an exclusive `flock` held through
 /// the descriptor's open file description.
 fn flocked(fdinfo: &str) -> bool {
@@ -6296,9 +6349,12 @@ struct Exclusive<'x> {
     reserved: Result<&'x Reserved, &'x str>,
     /// The entries of the custody directory, and the case's own process group.
     markers: (&'x [String], Option<u32>),
-    /// Whether the marker under the name of the case's own process group reads as that group's
-    /// marker of the running boot ([`group_marker`]): `Some(false)` where it reads otherwise and where
-    /// none stands, and `None` where one stands and did not read, or the boot's id did not read.
+    /// Whether the marker under the name of the case's own process group reads as the marker that
+    /// the lane wrote for that group in the running boot, with this process among its members
+    /// ([`group_marker`]): `Some(false)` where it reads otherwise and where none stands, and `None`
+    /// where one stands and did not read, or the boot's id or this process's start tick did not
+    /// read. It is the case's own only under a reservation that the case inherited from the lane
+    /// ([`Exclusive::own_marker`]).
     mine: Option<bool>,
     /// The service manager's listing of the instances of the owner's unit, as
     /// `systemctl list-units --all --plain --no-legend` prints it, and the case's own unit.
@@ -6314,9 +6370,24 @@ struct Exclusive<'x> {
 }
 
 impl Exclusive<'_> {
+    /// Whether the marker under the name of the case's own process group is the case's own: `None`
+    /// where it stands and did not read. Only a case that the lane started holds a marker that the
+    /// lane wrote for it, and such a case holds the lane's reservation through the lane's
+    /// descriptor ([`Reserved::Inherited`]). A case that took the reservation itself, a run by
+    /// hand, laid no marker of its group: a group's number comes again within one boot, so a
+    /// marker under that number is an older run's, whatever it reads as, and so is every other
+    /// marker of the directory.
+    fn own_marker(&self) -> Option<bool> {
+        match self.reserved {
+            Ok(Reserved::Inherited) => self.mine,
+            _ => Some(false),
+        }
+    }
     /// What the custody directory holds: [`Place::ThisCycle`] where it holds no marker beside the one
-    /// of the case's own process group, which counts as the case's own only where it reads as that
-    /// group's marker of the running boot; [`Place::Other`] where it holds another's, and
+    /// of the case's own process group, which counts as the case's own only under a reservation
+    /// that the case inherited and where it reads as the lane's marker of that group, of the running
+    /// boot and of this process ([`Exclusive::own_marker`]); [`Place::Other`] where it holds
+    /// another's, and
     /// [`Place::Unread`] where the reservation is not shown, behind which the directory is not
     /// listed, or the case's group did not read.
     fn custody(&self) -> Place {
@@ -6325,10 +6396,10 @@ impl Exclusive<'_> {
             return Place::Unread;
         };
         let own = format!("{group}.json");
-        if entries.contains(&own) && self.mine.is_none() {
-            return Place::Unread;
-        }
-        let mine = self.mine == Some(true);
+        let mine = match self.own_marker() {
+            None if entries.contains(&own) => return Place::Unread,
+            mine => mine == Some(true),
+        };
         let foreign = |name: &String| name.ends_with(".json") && (*name != own || !mine);
         match entries.iter().any(foreign) {
             true => Place::Other,
@@ -6339,7 +6410,8 @@ impl Exclusive<'_> {
     /// The line of a check that shows exclusive use of the host, by its reads in their order. The case
     /// holds the
     /// lane's reservation. The custody directory holds no marker beside the one of the case's own
-    /// process group. No instance of the owner's unit beside the case's own stands in another state
+    /// process group, and that one only where it is the case's own ([`Exclusive::own_marker`]): a
+    /// case that took the reservation itself reads every marker as another run's. No instance of the owner's unit beside the case's own stands in another state
     /// than `inactive` or `failed`. No other process executes the case's test executable, and outside
     /// the unit's control group no process executes the owner program, holds a node under `/dev/vfio`
     /// or holds a file of the hugepage directory. That directory holds no held directory of another
@@ -6356,12 +6428,14 @@ impl Exclusive<'_> {
         let (entries, group) = self.markers;
         let group = group.ok_or("this process's group does not read")?;
         let own = format!("{group}.json");
-        if entries.contains(&own) && self.mine.is_none() {
-            return Err(format!(
-                "the marker {own} of this case's group does not read"
-            ));
-        }
-        let mine = self.mine == Some(true);
+        let mine = match self.own_marker() {
+            None if entries.contains(&own) => {
+                return Err(format!(
+                    "the marker {own} of this case's group does not read"
+                ));
+            }
+            mine => mine == Some(true),
+        };
         let foreign = |name: &&String| name.ends_with(".json") && (**name != own || !mine);
         if let Some(marker) = entries.iter().find(foreign) {
             return Err(format!(
@@ -7299,12 +7373,18 @@ fn marker_bytes(custody: &std::path::Path, name: &str) -> Option<Vec<u8>> {
 }
 
 /// Whether `marker`, a marker's bytes, read as the marker that the lane wrote for the process group
-/// `group` in the boot `boot`: one JSON object whose `pgid` is the group and whose `boot` is that
-/// boot's id. A marker of the same name that reads otherwise is another run's.
-fn group_marker(marker: &[u8], group: u32, boot: &str) -> bool {
+/// `group` in the boot `boot` while the process `member` stood in it: one JSON object whose `pgid`
+/// is the group, whose `boot` is that boot's id, and whose `members` hold the process's id with the
+/// clock tick since boot that the process started in, as the lane's writer records each member of
+/// the group at its write (`mark_custody` of the tools crate's `hardware_host`). A marker of the same
+/// name that reads otherwise is another run's: a group's number comes again within one boot, and
+/// the member holds the marker to this process.
+fn group_marker(marker: &[u8], group: u32, boot: &str, (pid, tick): (u32, u64)) -> bool {
     let held = serde_json::from_slice::<Value>(marker).ok();
     held.is_some_and(|held| {
-        held["pgid"].as_u64() == Some(u64::from(group)) && held["boot"].as_str() == Some(boot)
+        held["pgid"].as_u64() == Some(u64::from(group))
+            && held["boot"].as_str() == Some(boot)
+            && held["members"][pid.to_string()].as_u64() == Some(tick)
     })
 }
 
@@ -7477,10 +7557,12 @@ fn sole(binary: &str, config: &str) -> Result<Sole, String> {
     };
     let program = std::path::Path::new(binary).file_name();
     let program = program.ok_or("KESTRIKE_OWNER_BINARY names no file")?;
+    let tick = group.as_deref().and_then(start_tick_of);
     let group = group.as_deref().and_then(group_of);
     let boot = crate::bind::Host::system().shown_instance_and_boot();
-    // The marker under this group's name: none, one that reads as the group's or as another run's, or
-    // one that did not read, which no read holds to be either.
+    // The marker under this group's name: none, one that reads as the lane's marker of this group,
+    // boot and process or as another run's, or one that did not read, which no read holds to be
+    // either.
     let mine = group.map_or(Some(false), |group| {
         let name = format!("{group}.json");
         if !markers.contains(&name) {
@@ -7488,7 +7570,7 @@ fn sole(binary: &str, config: &str) -> Result<Sole, String> {
         }
         let held = marker_bytes(custody, &name)?;
         let (_, boot) = boot.as_ref()?;
-        Some(group_marker(&held, group, boot))
+        Some(group_marker(&held, group, boot, (pid, tick?)))
     });
     let check = Exclusive {
         reserved: reserved.as_ref().map_err(String::as_str),
@@ -7840,7 +7922,8 @@ fn succeeded(side: Side) {
                     })?;
                     killed_child(&runs, serving, false, &crate::bind::supervise::running)
                 };
-                takeover_ahead(&unit, &mut manager, &mut look)
+                let mut entry = || mask_entry(std::path::Path::new(RUNTIME_UNITS), &unit);
+                takeover_ahead(&unit, &mut manager, &mut entry, &mut look)
             };
             let mut signal = || takeover_kill(&unit, &mut |words: &[&str]| ran("systemctl", words));
             let minute = minute.expect("the owner's minute, read ahead of the start");
@@ -8430,31 +8513,38 @@ fn the_kill_of_a_takeover_is_held_to_the_newest_child_of_the_supervisor_s_record
     // its whole words: a mask without `--runtime` outlives the boot, and a kill without
     // `--signal=SIGKILL` sends another signal.
     let unit = "kestrike-owner@lab.service";
-    let acts = |answers: [(Option<i32>, &str); 3], child: Result<(), String>| {
-        let done = std::cell::RefCell::new(Vec::new());
-        let mut manager = |words: &[&str]| {
-            done.borrow_mut().push(words[0].to_owned());
-            let at = ["mask", "show", "kill"]
-                .iter()
-                .position(|word| *word == words[0]);
-            let at = at.expect("a word of the signal's acts");
-            let whole: [&[&str]; 3] = [
-                &["mask", "--runtime", unit],
-                &["show", "--property=LoadState", "--value", unit],
-                &["kill", "--signal=SIGKILL", unit],
-            ];
-            assert_eq!(words, whole[at]);
-            let (status, out) = answers[at];
-            (status, out.to_owned())
+    let taken =
+        |answers: [(Option<i32>, &str); 3], entry: Option<bool>, child: Result<(), String>| {
+            let done = std::cell::RefCell::new(Vec::new());
+            let mut manager = |words: &[&str]| {
+                done.borrow_mut().push(words[0].to_owned());
+                let at = ["mask", "show", "kill"]
+                    .iter()
+                    .position(|word| *word == words[0]);
+                let at = at.expect("a word of the signal's acts");
+                let whole: [&[&str]; 3] = [
+                    &["mask", "--runtime", unit],
+                    &["show", "--property=LoadState", "--value", unit],
+                    &["kill", "--signal=SIGKILL", unit],
+                ];
+                assert_eq!(words, whole[at]);
+                let (status, out) = answers[at];
+                (status, out.to_owned())
+            };
+            let mut stands = || {
+                done.borrow_mut().push("entry".to_owned());
+                entry
+            };
+            let mut look = || {
+                done.borrow_mut().push("look".to_owned());
+                child.clone()
+            };
+            let ahead = takeover_ahead(unit, &mut manager, &mut stands, &mut look);
+            let sent = ahead.map(|laid| (laid, takeover_kill(unit, &mut manager)));
+            (sent, done.into_inner().join(", "))
         };
-        let mut look = || {
-            done.borrow_mut().push("look".to_owned());
-            child.clone()
-        };
-        let ahead = takeover_ahead(unit, &mut manager, &mut look);
-        let sent = ahead.map(|laid| (laid, takeover_kill(unit, &mut manager)));
-        (sent, done.into_inner().join(", "))
-    };
+    // The rows below read no entry of a runtime mask, or read none standing.
+    let acts = |answers, child| taken(answers, Some(false), child);
     let (ok, masked) = ((Some(0), ""), (Some(0), "masked\n"));
     assert_eq!(
         acts([ok, masked, ok], Ok(())),
@@ -8482,8 +8572,9 @@ fn the_kill_of_a_takeover_is_held_to_the_newest_child_of_the_supervisor_s_record
         acts([ok, (Some(1), ""), ok], Ok(())),
         (unheld("", 1), "mask, show".to_owned())
     );
-    // A mask that ended otherwise than at 0 is read by the unit's `LoadState` as well: where that
-    // reads, and not as `masked`, nothing was laid; where it reads `masked`, or does not read, a
+    // A mask that ended otherwise than at 0 is read by the unit's `LoadState` as well, and by the
+    // runtime mask's own entry: where the `LoadState` reads, and not as `masked`, and no entry
+    // stands, nothing was laid; where it reads `masked`, or does not read, a
     // mask may stand, and the end is one under a mask. A sender that took such a mask's status for
     // nothing laid removes its marker beside a unit that is masked for the boot.
     let refused = "the mask of kestrike-owner@lab.service ended at Some(1): refused";
@@ -8491,23 +8582,67 @@ fn the_kill_of_a_takeover_is_held_to_the_newest_child_of_the_supervisor_s_record
         acts([(Some(1), "refused\n"), (Some(0), "loaded\n"), ok], Ok(())),
         (
             Err(Unready::Bare(refused.to_owned())),
-            "mask, show".to_owned()
+            "mask, show, entry".to_owned()
         )
     );
-    let laid = |load: &str, status: i32| {
+    let laid = |load: &str, status: i32, entry: &str| {
         Err(Unready::Masked(format!(
-            "{refused}, and the unit's LoadState reads {load:?} at status Some({status}); \
-             {kept}"
+            "{refused}, and the unit's LoadState reads {load:?} at status Some({status}) and the \
+             entry of its runtime mask {entry}; {kept}"
         )))
     };
     assert_eq!(
         acts([(Some(1), "refused\n"), masked, ok], Ok(())),
-        (laid("masked", 0), "mask, show".to_owned())
+        (
+            laid("masked", 0, "is absent"),
+            "mask, show, entry".to_owned()
+        )
     );
     assert_eq!(
         acts([(Some(1), "refused\n"), (Some(1), ""), ok], Ok(())),
-        (laid("", 1), "mask, show".to_owned())
+        (laid("", 1, "is absent"), "mask, show, entry".to_owned())
     );
+    // The `LoadState` alone does not show that no mask stands: the service manager reads a unit as
+    // `masked` only behind the reload that follows the mask's link, so a mask that laid its link and
+    // failed at that reload leaves a unit that reads `loaded` beside a mask of the running boot.
+    // So the marker's end behind a mask that failed over a unit that reads `loaded`, through the
+    // sender of a kill form ([`signal_in`]): it is removed only where the read shows no entry of a
+    // runtime mask. A sender that took the `LoadState` alone removes the marker beside a mask's
+    // entry that stands.
+    let unmarked = |entry: Option<bool>| {
+        let removed = std::cell::Cell::new(false);
+        let mut manager = |words: &[&str]| match words[0] {
+            "mask" => (Some(1), "refused\n".to_owned()),
+            _ => (Some(0), "loaded\n".to_owned()),
+        };
+        let mut ahead = || takeover_ahead(unit, &mut manager, &mut || entry, &mut || Ok(()));
+        let minute = 1_798_761_600;
+        let sent = signal_in(
+            minute,
+            &mut || minute + 1,
+            &mut |_| {},
+            &mut || Ok(()),
+            &mut || removed.set(true),
+            &mut ahead,
+            &mut || panic!("no signal's command follows a mask that failed"),
+        );
+        assert!(matches!(sent, Err(Unsent::Skipped(_))), "{sent:?}");
+        removed.get()
+    };
+    assert_eq!(
+        [Some(false), Some(true), None].map(unmarked),
+        [true, false, false],
+        "the marker is removed only where no entry of a runtime mask stands"
+    );
+    // Where the entry stands, or does not read, the end is one under a mask, and its line says what
+    // the entry read.
+    let loaded = [(Some(1), "refused\n"), (Some(0), "loaded\n"), ok];
+    for (entry, word) in [(Some(true), "stands"), (None, "does not read")] {
+        assert_eq!(
+            taken(loaded, entry, Ok(())),
+            (laid("loaded", 0, word), "mask, show, entry".to_owned())
+        );
+    }
     let gone =
         format!("the child of the readiness line ended ahead of the kill, exit=3: {serving}");
     assert_eq!(
@@ -8933,18 +9068,88 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
     let unread = "the marker 4242.json of this case's group does not read";
     assert_eq!(dark.shown(), Err(unread.to_owned()));
     assert_eq!(dark.custody(), Place::Unread);
-    let lane = |pgid: &str, boot: &str| format!("{{\"pgid\": {pgid}, \"boot\": \"{boot}\"}}\n");
-    let other = "6f2a9a1c-0000-4000-8000-000000000002";
-    assert!(group_marker(lane("4242", boot).as_bytes(), 4_242, boot));
-    for (marker, why) in [
-        (lane("4242", other), "another boot"),
-        (lane("17", boot), "another group"),
-        (lane("null", boot), "no group"),
-        (lane("4242", boot)[..12].to_owned(), "cut short"),
-        (String::new(), "empty"),
-    ] {
-        assert!(!group_marker(marker.as_bytes(), 4_242, boot), "{why}");
+    // Only under a reservation that the case inherited from the lane is a marker of its group its
+    // own. A case that took the reservation itself, a run by hand, laid no such marker, and a
+    // group's number comes again within one boot: the marker under its group's number, which reads
+    // as that group's of the running boot, is an older run's, and the kill is skipped with the
+    // custody directory read as another run's. A check that took the marker by what it reads shows
+    // exclusive use over a host that is still marked. So is one that did not read; and with no
+    // marker in the directory a run by hand shows exclusive use.
+    let by_hand = Reserved::Taken(std::fs::File::open("/dev/null").expect("a file"));
+    let another = "the custody directory holds the marker 4242.json of another run";
+    for mine in [Some(true), Some(false), None] {
+        let taken = Exclusive {
+            reserved: Ok(&by_hand),
+            mine,
+            ..shown
+        };
+        assert_eq!(
+            (taken.shown(), taken.custody()),
+            (Err(another.to_owned()), Place::Other),
+            "a reservation that the case took, over a marker of its group that reads {mine:?}"
+        );
     }
+    let unmarked = names(&["fis.lock"]);
+    let bare = Exclusive {
+        reserved: Ok(&by_hand),
+        markers: (&unmarked, Some(4_242)),
+        mine: Some(false),
+        ..shown
+    };
+    let line = bare.shown().expect("a run by hand over no marker");
+    let opening = "observe: exclusive use: the lane's reservation taken by this case";
+    assert!(line.starts_with(opening), "{line}");
+    assert_eq!(bare.custody(), Place::ThisCycle);
+    // The lane's marker of a group names the group, the boot and each member of the group with its
+    // start tick ([`group_marker`]): it is this case's only where it holds this process's id with
+    // this process's start tick.
+    let lane = |pgid: &str, boot: &str, members: &str| {
+        format!("{{\"pgid\": {pgid}, \"members\": {members}, \"boot\": \"{boot}\"}}\n")
+    };
+    let other = "6f2a9a1c-0000-4000-8000-000000000002";
+    let (own, member) = ("{\"4242\": 9000, \"4300\": 9001}", (4_300, 9_001));
+    assert!(group_marker(
+        lane("4242", boot, own).as_bytes(),
+        4_242,
+        boot,
+        member
+    ));
+    for (marker, why) in [
+        (lane("4242", other, own), "another boot"),
+        (lane("17", boot, own), "another group"),
+        (lane("null", boot, own), "no group"),
+        (lane("4242", boot, own)[..12].to_owned(), "cut short"),
+        (String::new(), "empty"),
+        (
+            lane("4242", boot, "{\"4300\": 9002}"),
+            "this process's id at another start tick",
+        ),
+        (
+            lane("4242", boot, "{\"4242\": 9000}"),
+            "no member of this process's id",
+        ),
+        (
+            lane("4242", boot, "{\"4300\": \"9001\"}"),
+            "a start tick that is no number",
+        ),
+        (lane("4242", boot, "[4300, 9001]"), "members of no object"),
+        (
+            format!("{{\"pgid\": 4242, \"boot\": \"{boot}\"}}\n"),
+            "no members",
+        ),
+    ] {
+        assert!(
+            !group_marker(marker.as_bytes(), 4_242, boot, member),
+            "{why}"
+        );
+    }
+    assert_eq!(
+        start_tick_of(
+            "4300 (kestrike (owner)) S 1 4242 4242 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 1 0 9001 2 3"
+        ),
+        Some(9_001)
+    );
+    assert_eq!(start_tick_of("4300 (owner) S 1 4242"), None);
     let unreserved = Exclusive {
         reserved: Err(held),
         ..shown
