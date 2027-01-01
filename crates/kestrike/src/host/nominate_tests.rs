@@ -37,7 +37,7 @@ use crate::host::{Exit, Rerun, role};
 use crate::storage::gate_fixture::{bounds_of, limits};
 use crate::storage::store::sim::{Arm, MemLog, Point, Recorder, Request, Shared, hooked};
 use crate::storage::store::{
-    Client, Item, Key, Outcome, Store, StoreError, Unavailable, Version, Write,
+    Client, Item, Key, Outcome, Store, StoreError, Unavailable, Version, WatermarkLog, Write,
 };
 use crate::storage::store_tests::{client, shard};
 
@@ -1775,14 +1775,14 @@ fn the_mark_is_refused_over_another_ended_entry_of_the_owner_than_the_one_the_fe
 ///
 /// OWN-LOG over a log that stands. The first session's client reads the shard's record, and its log then
 /// holds what it read, as a `FileLog` over the same file loads it. A second session over that state
-/// directory records the log empty again: the file loads the empty watermark and the session's client
-/// opens at it. A session that recorded its log only where none stood opens the second client at the
-/// first's watermark.
+/// directory keeps the log: the file loads what the first read, and the session's client opens at it. A
+/// session that recorded its log empty at each start opens the second client at the empty watermark,
+/// under which a record that reads older than the first read it passes.
 #[test]
 fn a_nomination_s_session_in_another_time_namespace_ends_ahead_of_its_log_s_record() {
     use crate::host::config::tests::Scratch;
     use crate::host::time_namespace::Source;
-    use crate::storage::store::{FileLog, Watermark, WatermarkLog};
+    use crate::storage::store::{FileLog, Watermark};
     use std::os::fd::AsFd;
     let state = Scratch::new("nominate-time");
     let entries = || std::fs::read_dir(state.path("")).unwrap().count();
@@ -1812,8 +1812,145 @@ fn a_nomination_s_session_in_another_time_namespace_ends_ahead_of_its_log_s_reco
     drop(first);
     let second = super::session(&state.path(""), served(), &Source::INITIAL);
     let second = second.expect("a session over a log that stands");
-    assert_eq!(loaded(), Watermark::default());
-    assert_eq!(second.watermark(), &Watermark::default());
+    assert_eq!(loaded(), stood, "the log is kept");
+    assert_eq!(second.watermark(), &stood);
+}
+
+/// One nomination of D through `client` that is cut at its first wait: the wait gives an error, so a
+/// nomination that reaches it ends there, behind its attach record and ahead of the pair.
+fn cut_at_the_pair<S: Store, L: WatermarkLog>(
+    client: Client<S, L>,
+) -> Result<Option<Revalidated>, Unnominated> {
+    let (gate, bounds) = (StandbyGate::qualified(), bounds_of(limits()));
+    let mut reconciler = Reconciler::new(client);
+    let ended = nominate(
+        &gate,
+        &mut reconciler,
+        &standby(&bounds),
+        Beside {
+            now_us: &mut || Some(START_US),
+            pause: &mut || Err(std::io::Error::other("the case cuts the nomination here")),
+            listed: &mut || panic!("no listing is stated ahead of the pair"),
+            witness: &mut |_| panic!("no witness is written ahead of the pair"),
+            serves: &mut || panic!("no service is looked for ahead of the pair"),
+        },
+    );
+    ended.map(|(witness, _)| witness)
+}
+
+/// OWN-LOG across two nominations of one cycle. Two nominations run over one state directory and one
+/// store, each through a session of its own and each cut at its first wait. The first writes its attach
+/// record, whose step writes the shard's record back, so its log holds that record above its first
+/// version. The store then answers the second nomination's first request, its read of the shard's
+/// record, with the version ahead of that write-back, as a store does that lost a write. The second
+/// nomination is refused by its client at that read, as a record that reads older than it was read
+/// before, and its requests hold no write. A session that laid its log empty at each start takes the
+/// older record for the current one: the second nomination goes on to its attach record's step and
+/// writes the shard's record back.
+#[test]
+fn a_second_nomination_of_a_cycle_is_refused_a_record_that_reads_older_than_the_first_read_it() {
+    use crate::host::config::tests::Scratch;
+    use crate::host::time_namespace::Source;
+    let state = Scratch::new("nominate-twice");
+    let store = served();
+    let first = super::session(&state.path(""), store.clone(), &Source::INITIAL);
+    let ended = cut_at_the_pair(first.expect("the first nomination's session"));
+    assert!(matches!(ended, Err(Unnominated::Look(_))), "{ended:?}");
+    assert!(volume_now(&store).attach_key(d_host()).is_some());
+    let traced = Recorder::new(&store);
+    let second = super::session(&state.path(""), traced.clone(), &Source::INITIAL);
+    let second = second.expect("the second nomination's session");
+    store.schedule(Arm::StaleCurrentRead);
+    let ended = cut_at_the_pair(second);
+    let wrote = writes(&traced);
+    assert!(
+        matches!(&ended, Err(Unnominated::Records(StoreError::Regression(_)))),
+        "{ended:?}, behind the writes {wrote:?}"
+    );
+    assert_eq!(wrote, [], "no write of the table behind the refusal");
+}
+
+/// OWN-LOG across a cycle's reset. A first cycle's nomination leaves its log with the shard's record
+/// above its first version. The reset that starts the next cycle removes the volume's local records
+/// under the owner lock, the nomination's log among them. The next cycle's table starts again, with the
+/// shard's record at its first version, and a nomination over it lays a log of its own and goes on to
+/// its attach record. A reset that left the nomination's log has that nomination turned down at its
+/// first read, as a record that reads older than the log holds it, and so every nomination behind a
+/// first cycle.
+#[test]
+fn a_reset_removes_a_nomination_s_log_and_the_next_cycle_s_nomination_goes_on() {
+    use crate::bind::OwnerLock;
+    use crate::host::config::tests::Scratch;
+    use crate::host::time_namespace::Source;
+    let state = Scratch::new("nominate-reset");
+    let mappings = crate::bind::mappings_tests::sample(None);
+    mappings.write(&state.path("mappings")).unwrap();
+    let first = super::session(&state.path(""), served(), &Source::INITIAL);
+    let ended = cut_at_the_pair(first.expect("the first cycle's session"));
+    assert!(matches!(ended, Err(Unnominated::Look(_))), "{ended:?}");
+    assert!(state.path(super::NOMINATE_LOG).exists());
+    let mut lock = OwnerLock::acquire(&state.path("")).expect("the owner lock");
+    let removed = crate::soak::store::emptied(&mut lock, &[]);
+    let next = served();
+    let traced = Recorder::new(&next);
+    let second = super::session(&state.path(""), traced.clone(), &Source::INITIAL);
+    let ended = cut_at_the_pair(second.expect("the next cycle's session"));
+    let wrote = writes(&traced);
+    assert!(
+        matches!(ended, Err(Unnominated::Look(_))),
+        "{ended:?}, behind a reset that removed {removed:?} and the writes {wrote:?}"
+    );
+    assert_eq!(removed, Ok(1), "the nomination's log");
+    assert_eq!(wrote, ordered()[..2], "the attach record");
+    assert!(state.path(super::NOMINATE_LOG).exists());
+}
+
+/// The reset's removal of a nomination's log, by the names `log_entry` tells. A reset removes the log,
+/// its staging entry, the entry a converting record displaces it to and a spelling of each in another
+/// ASCII case, and it leaves the witness file, a name that only begins with the log's and the mappings.
+/// A second reset over that directory, which holds no entry of the log, removes nothing and ends as a
+/// reset did ahead of this rule. Where an entry under one of the log's names is no regular file, a
+/// directory here, the reset ends by name with nothing removed, as for each other local record: the
+/// log's staging entry beside it stands. A reset that told the log by its one exact name leaves the
+/// staging entry and the other spellings, and one that removed what it found ahead of its read of
+/// every entry removes the staging entry in the last row.
+#[test]
+fn a_reset_removes_each_entry_of_a_nomination_s_log_and_nothing_beside_one_that_is_no_file() {
+    use crate::bind::OwnerLock;
+    use crate::host::config::tests::Scratch;
+    let state = Scratch::new("nominate-entries");
+    let mappings = crate::bind::mappings_tests::sample(None);
+    mappings.write(&state.path("mappings")).unwrap();
+    let stands = |name: &str| std::fs::exists(state.path(name)).unwrap();
+    // One lock for the case's three resets, as a reset's caller holds it.
+    let mut lock = OwnerLock::acquire(&state.path("")).expect("the owner lock");
+    let mut reset = || crate::soak::store::emptied(&mut lock, &[]);
+    let entries = [
+        "nominate-watermark",
+        "nominate-watermark.tmp",
+        "nominate-watermark.displaced",
+        "Nominate-Watermark",
+        "NOMINATE-WATERMARK.TMP",
+    ];
+    let kept = ["witness", "nominate-watermarks", "mappings"];
+    for name in entries.iter().chain(&kept[..2]) {
+        std::fs::write(state.path(name), b"an entry").unwrap();
+    }
+    assert!(entries.iter().all(|name| super::log_entry(name.as_bytes())));
+    assert!(!kept.iter().any(|name| super::log_entry(name.as_bytes())));
+    assert_eq!(reset(), Ok(entries.len()));
+    assert_eq!(entries.map(stands), [false; 5]);
+    assert_eq!(kept.map(stands), [true; 3]);
+    assert_eq!(reset(), Ok(0), "a reset with no log of a nomination");
+    assert_eq!(kept.map(stands), [true; 3]);
+
+    std::fs::create_dir(state.path("nominate-watermark")).unwrap();
+    std::fs::write(state.path("nominate-watermark.tmp"), b"a staged log").unwrap();
+    let refused = reset().expect_err("an entry that is no regular file");
+    let named = "local records: the entry \"nominate-watermark\" of the state directory is no regular \
+                 file, and a reset removes records alone; nothing is removed";
+    assert_eq!(refused, named);
+    assert!(stands("nominate-watermark.tmp"), "nothing is removed");
 }
 
 /// Records host C's attach over `store` through the reconciler, as a zone loop records a third host's.

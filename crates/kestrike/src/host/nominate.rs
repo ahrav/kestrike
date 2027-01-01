@@ -128,11 +128,18 @@
 //!   (`time_namespace::check`), ahead of the log's record and of every reading of the clock: a
 //!   nomination in another one ends by name with nothing written.
 //! - OWN-LOG: the store client of a nomination works under a watermark log of its own, the file
-//!   [`NOMINATE_LOG`] of the standby's state directory, which [`session`] records empty at each
-//!   nomination's start: a nomination uses no value that an earlier one read. One nomination runs at a
-//!   time over a state directory, as its caller owes: a second replaces the first's log, and the first
-//!   then ends on a log error behind whatever it wrote. It takes no owner lock and
-//!   opens no file of the store session's log, which the standby's owner holds under its lock.
+//!   [`NOMINATE_LOG`] of the standby's state directory, which lives for one lab cycle. [`session`] opens
+//!   the client over the log that stands and lays a log empty only where none stands, as the store
+//!   client asks of a log: a first record ahead of the first open, and only then. A second nomination
+//!   of a cycle so reads against what the first read, and a record that reads older than the first
+//!   read it is refused. The cycle's reset removes the log's entries among the volume's local records
+//!   (`soak::store`), so the first nomination behind a reset lays its own log. Two limits stand. A log
+//!   that another hand removed inside a cycle is not told from a cycle's first nomination. And a reset
+//!   that was cut behind the log's removal is not told from one that ran to its end. One nomination runs
+//!   at a time over a state directory, as its caller owes: a second beside a first writes the log the
+//!   first works under, and either can then end on a log error behind whatever it wrote or go on under
+//!   marks the other raised. It takes no owner
+//!   lock and opens no file of the store session's log, which the standby's owner holds under its lock.
 
 use std::io;
 use std::os::fd::AsFd;
@@ -161,7 +168,7 @@ use crate::failover::standbys::{Population, Zone};
 use crate::failover::zone_loop::config::DETACH_SETTLE_US;
 use crate::net::ownership::Shard;
 use crate::storage::store::{
-    Client, FileLog, Key, RecordClass, Refusal, Store, StoreError, Tallied, Watermark, WatermarkLog,
+    Client, FileLog, Key, RecordClass, Refusal, Store, StoreError, Tallied, WatermarkLog,
 };
 
 /// The name of a nomination's watermark log in the standby's state directory (OWN-LOG).
@@ -699,14 +706,16 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
 }
 
 /// The store client of one nomination over `store`, under the watermark log [`NOMINATE_LOG`] of the state
-/// directory `state`, recorded empty by this call (OWN-LOG). It takes no lock. Ahead of that record it
-/// holds the process to the host's initial time namespace, read from `time` (ONE-CLOCK).
+/// directory `state` (OWN-LOG): the log that stands there, and one this call lays empty only where none
+/// stands. It takes no lock. Ahead of its look at the log it holds the process to the host's initial
+/// time namespace, read from `time` (ONE-CLOCK).
 ///
 /// # Errors
 ///
 /// Each as the text its caller prints to its operator: the time namespace's refusal, the state
 /// directory's open, a staging entry of the
-/// log that its sweep kept, and the log's record or the client's open over it.
+/// log that its sweep kept, and the log's first record or the client's open over the log, a log that
+/// does not load among its causes.
 pub(crate) fn session<S: Store>(
     state: &Path,
     store: S,
@@ -722,7 +731,12 @@ pub(crate) fn session<S: Store>(
         let kept = KeptStaging::joined(&kept, state, KEPT_ACT);
         return Err(format!("nominate: the watermark log: {kept}"));
     }
-    log.record(&Watermark::default()).map_err(failed)?;
+    // OWN-LOG: a log that stands is the cycle's, and the client opens over what it holds.
+    match log.seed() {
+        Ok(()) => {}
+        Err(stands) if stands.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(failed(error)),
+    }
     Client::open(store, log).map_err(failed)
 }
 

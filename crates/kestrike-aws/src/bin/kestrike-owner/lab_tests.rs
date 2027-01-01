@@ -2819,8 +2819,9 @@ fn nominate_refuses_another_command_line_and_a_refused_configuration_at_status_2
     let sentences = [
         "A nomination that writes the mark so takes 600 s at the least, and no option, configuration \
          member or environment value shortens it.",
-        "One nominate runs at a time over a state directory: a second replaces the watermark log of \
-         the first, which then ends on that log behind whatever it had written.",
+        "One nominate runs at a time over a state directory: a second beside a first writes the \
+         watermark log the first works under, and either can then end on that log behind whatever it \
+         had written.",
         "A mark that committed behind an unknown answer starts the takeover all the same, so behind \
          such a nominate the standby's supervisor can have started its next child by itself, and \
          nothing holds that start: the operator stops the standby's unit, discards the cycle and \

@@ -54,8 +54,9 @@
 //!   go to standard error in one write that the stream took whole and then flushed: where the stream
 //!   refuses either, the word ends at status 1 with no nomination started and nothing written. That shows
 //!   that the stream accepted the lines, and not that a record or a reader holds them.
-//! - REFUSAL-WRITES-A-LOG: a nomination that started records its own watermark log empty in the state
-//!   directory (`host::nominate::session`) and then reads the records. It ends by name, with that log as
+//! - REFUSAL-WRITES-A-LOG: a nomination that started opens its own watermark log in the state
+//!   directory, which it lays empty only where none stands (`host::nominate::session`), and then reads
+//!   the records. It ends by name, with that log as
 //!   its one write, no record of the table written and no witness, where the shard's record holds another
 //!   active volume than this host's, where its owner is not the other owner host the configuration lists,
 //!   where the volume's record holds an entry of a third host that no fence closed, or where this host's
@@ -151,8 +152,9 @@ read beside it and init alone writes the two files, each only where absent. It h
 the host it runs on, or ends at status 1 by name with no table opened: the running host's instance, \
 the state directory's mappings of that instance from the running boot and the volume they map are \
 the assignment's. It then opens the configuration's table, writes the three lines below to standard \
-error, records its own watermark log, the file `nominate-watermark` of the state directory, empty, and \
-reads the shard's record and the volume's. It ends at status 1 by name, with that log recorded and with \
+error, opens its own watermark log, the file `nominate-watermark` of the state directory, which it lays \
+empty only where none stands, and \
+reads the shard's record and the volume's. It ends at status 1 by name, with that log standing and with \
 no record of the table and no witness written, \
 where the shard's record holds another active volume than this host's, where its owner is not the other \
 owner host the configuration lists, where the volume's record holds an entry of a third host that no \
@@ -188,8 +190,14 @@ much as the end of the owner's attach entry. The line does not say which read pr
 volume's or the incarnation's line a cycle is untouched only where the volume's record holds no \
 attach entry of this host, and is discarded otherwise as behind a nominate that stops.
 A cycle counts only where the former owner's processes are ended and its unit is held stopped ahead of \
-nominate and through the cycle's release. One nominate runs at a time over a state directory: a \
-second replaces the watermark log of the first, which then ends on that log behind whatever it had \
+nominate and through the cycle's release. The watermark log lives for one lab cycle: a second \
+nominate of a cycle reads against what the first read and is refused a record that reads older than \
+the first read it, and the reset that starts the next cycle removes the log. Two limits stand: a log \
+that another hand removed inside a cycle is not told from a cycle's first nominate, and a reset that \
+was cut behind the log's removal is not told from one that ran to its end. \
+One nominate runs at a time over a state directory: a \
+second beside a first writes the watermark log the first works under, and either can then end on that \
+log behind whatever it had \
 written. A nominate that stops behind the end of the owner's attach \
 entry, or whose write ends unknown, ends the cycle. A mark that committed behind an unknown answer \
 starts the takeover all the same, so behind such a nominate the standby's supervisor can have started \
