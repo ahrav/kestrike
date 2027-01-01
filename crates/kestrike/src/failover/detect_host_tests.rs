@@ -935,6 +935,7 @@ fn publishes_nomination_only() {
     let _: fn(&Watch) -> &[Nominated] = Watch::published;
 
     let mut records: Vec<_> = (1..=6).map(|s| record(s, 11, s + 1)).collect();
+    records[4].attempts = records[0].attempts;
     records.push(ShardRecord {
         standby: Some(host(14)),
         ..record(7, 12, 1)
@@ -956,6 +957,11 @@ fn publishes_nomination_only() {
     tick(&mut w, 40);
     let first = w.published().to_vec();
     assert_eq!(w.census().nominations, 4, "the first capped batch");
+    // A published shard and a pending shard have the same target and exchange places.
+    let mut reordered = records.clone();
+    reordered.swap(0, 4);
+    w.sync(&reordered, &placement(), 40).unwrap();
+    assert!(valid(&w, &first[0], 40), "publication follows the shard");
     answer(&mut w, 40, SILENT);
     tick(&mut w, 50);
     let second = w.published().to_vec();

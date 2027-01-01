@@ -724,9 +724,15 @@ impl Watch {
         self.placement.clear();
         self.placement.extend_from_slice(placement);
         self.scratch.clear();
+        // A sync can repeat the previous shard order. Only a matching shard carries its state forward.
+        let mut previous = self.targets.iter();
         for r in records.iter().filter(|r| r.standby == Some(own)) {
             let target = Target::of(r);
-            let prior = self.targets.iter().find(|t| t.shard == r.shard);
+            let same_shard = |t: &&StandbyTarget| t.shard == r.shard;
+            let prior = previous.next().filter(same_shard).or_else(|| {
+                previous = self.targets.iter();
+                previous.find(same_shard)
+            });
             let kept = prior
                 .filter(|t| t.target == target)
                 .filter(|_| !beats.contains(&r.owner));
