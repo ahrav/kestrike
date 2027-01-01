@@ -2804,5 +2804,207 @@ fn an_owner_whose_reports_renew_its_window_views_by_the_period_behind_a_failed_v
     assert!(views.closed.is_empty(), "a failed view closes no window");
 }
 
+/// The serving window of the histories behind a port's recovery, sixty rounds: the window the authority's
+/// deferrals, its lapse judgment and the age of a stored Report count on.
+const REPORT_WINDOW: u64 = 60 * ROUND_US;
+
+/// One history of a view sent behind a recovery of the owner's port.
+#[derive(Clone, Copy)]
+struct PortRecovery {
+    /// Whether the tenure's store reads fail from the foreign pair's Register until the recovery, so its deferral
+    /// of the pair lapses and it withdraws with `Cause::Unverified` ahead of the recovery.
+    lapsed: bool,
+    /// Whether the last Report stored ahead of the recovery lists the foreign pair. A listed pair leaves the table
+    /// inside the recovery's hold. An unlisted pair left the table at the tenure's withdrawal and registers again
+    /// inside the hold.
+    listed: bool,
+    /// The microseconds the recovery holds the owner's thread inside the turn's reclaim.
+    hold_us: u64,
+}
+
+/// What a [`PortRecovery`] history showed.
+struct Behind {
+    exit: Exit,
+    /// The tenure's own `(g, owner, E)`, read before the history.
+    target: Target,
+    /// The turns on which the authority's report went from no flip request to one.
+    flips: u32,
+    /// Behind the turn that adopted the view sent on the recovery's turn: whether a flip request stood, and whether
+    /// the lapse read verified.
+    adopted: Option<(bool, bool)>,
+    /// The premises the history did not meet.
+    unmet: Vec<&'static str>,
+}
+
+/// Where a [`PortRecovery`] history stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum At {
+    /// Ahead of the foreign pair's Register.
+    Open,
+    /// Ahead of the withdrawal of a tenure whose reads fail.
+    Lapse,
+    /// From this turn time on, the turn ahead of the next due view arms the recovery.
+    Wait(u64),
+    Recovery,
+    Adoption,
+    Rest,
+}
+
+/// Serves the stage's tenure through one view sent behind a recovery of its port. A pair no record names registers
+/// behind a view's submission, so no snapshot ahead of the recovery's turn judges it against a volume record. The
+/// turn on which the next view is due recovers its port at its reclaim: the owner's poll ends there, ahead of its
+/// deadline sample, and the serving clock stands `hold_us` later when the duties run, as it does where the recovery
+/// held the thread inside the reclaim. The table changes inside the hold as [`PortRecovery::listed`] states, the
+/// store answers from then on, and the duties send the view on that turn. The history ends four view periods
+/// behind that view's adoption, or at the tenure's exit.
+fn sent_behind_a_recovery(history: PortRecovery) -> Behind {
+    use super::lapse_tests::{register, stranger};
+    use crate::net::owner_tests::RECLAIM_RECOVERS;
+    staged(|mut stage| {
+        let (mut duties, store) = view_duties(&stage, None);
+        let (registry, clock) = (stage.registry.clone(), Rc::clone(&stage.rounds.now));
+        let target = Target::of(&shard_now(&stage.store));
+        let leaves = || {
+            let mut table = registry.borrow_mut();
+            table.entries.retain(|entry| entry.pair != stranger());
+        };
+        let held = Cell::new(0);
+        let mut at = At::Open;
+        let (mut windowed, mut flipped) = (false, false);
+        let (mut flips, mut until) = (0, u64::MAX);
+        let (mut adopted, mut unmet) = (None, Vec::new());
+        let (served, _) = stage.serve_until(
+            |rounds, _, _| rounds.skip.set(rounds.skip.get() + held.take()),
+            |owner, now| {
+                if now >= until {
+                    return Some(Exit::Stopped);
+                }
+                if !std::mem::replace(&mut windowed, true) {
+                    owner.set_deferral_window(REPORT_WINDOW);
+                }
+                let exit = if at == At::Recovery {
+                    let stored = owner.poll_report().is_ok_and(|polled| {
+                        let report = polled.report();
+                        let age = owner.serving_sample().checked_sub(report.submitted_at);
+                        let lists = report.entries.iter().any(|entry| entry.pair == stranger());
+                        age.is_some_and(|age| age < REPORT_WINDOW) && lists == history.listed
+                    });
+                    if !stored {
+                        unmet.push(
+                            "the stored Report lies inside its window at the last deadline sample",
+                        );
+                    }
+                    if owner.serving_sample() >= now {
+                        unmet.push("the owner's poll ended ahead of its deadline sample");
+                    }
+                    clock.set(now + history.hold_us);
+                    held.set(history.hold_us);
+                    store.fail.set(false);
+                    match history.listed {
+                        true => leaves(),
+                        false => register(&registry, stranger()),
+                    }
+                    let exit = duties.turn_reading(owner, now, &mut || now + history.hold_us);
+                    if duties.viewing.is_none() {
+                        unmet.push("the duties sent a view on the recovery's turn");
+                    }
+                    exit
+                } else {
+                    duties.turn(owner, now)
+                };
+                let flip = owner.authority_report().flip.is_some();
+                flips += u32::from(flip && !flipped);
+                flipped = flip;
+                match at {
+                    At::Open if duties.open == Open::Opened && duties.viewing.is_some() => {
+                        register(&registry, stranger());
+                        store.fail.set(history.lapsed);
+                        at = match history.lapsed {
+                            true => At::Lapse,
+                            false => At::Wait(now),
+                        };
+                    }
+                    At::Lapse if owner.authority_report().withdrawal == Some(Cause::Unverified) => {
+                        if !history.listed {
+                            leaves();
+                        }
+                        // The Reports in flight at the withdrawal end ahead of the recovery.
+                        at = At::Wait(now + 5 * ROUND_US);
+                    }
+                    At::Wait(from)
+                        if now >= from
+                            && duties.viewing.is_none()
+                            && now + ROUND_US >= duties.view_at =>
+                    {
+                        RECLAIM_RECOVERS.set(true);
+                        at = At::Recovery;
+                    }
+                    At::Recovery => at = At::Adoption,
+                    At::Adoption => {
+                        adopted = Some((flip, owner.lapse_verified()));
+                        until = now + 4 * TEST_VIEW_US;
+                        at = At::Rest;
+                    }
+                    _ => {}
+                }
+                exit
+            },
+        );
+        if RECLAIM_RECOVERS.replace(false) {
+            unmet.push("a reclaim took the recovery");
+        }
+        Behind {
+            exit: served.exit,
+            target,
+            flips,
+            adopted,
+            unmet,
+        }
+    })
+}
+
+/// The runs of one history behind a hold of no length and behind a hold of two windows, each with its premises
+/// met.
+fn inside_and_past(lapsed: bool, listed: bool) -> (Behind, Behind) {
+    let [inside, past] = [0, 2 * REPORT_WINDOW].map(|hold_us| {
+        let run = sent_behind_a_recovery(PortRecovery {
+            lapsed,
+            listed,
+            hold_us,
+        });
+        assert!(
+            run.unmet.is_empty(),
+            "premises behind a hold of {hold_us} us: {:?}",
+            run.unmet
+        );
+        run
+    });
+    (inside, past)
+}
+
+/// A view judges the stored Report, and stamps its reads, at a deadline sample taken behind every hold of the
+/// thread that precedes its submission. A serving owner whose Reports renew its window stores a Report that lists
+/// a registrant no record knows, and its next view is due on a turn whose reclaim recovers the port: the owner's
+/// poll ends there and takes no deadline sample, and the duties send the view. The registrant leaves the table
+/// inside the recovery's hold. Behind a hold of no length the Report lies inside its window at the send, and the
+/// view's poll retires the volume on it at the tenure's own target. Behind a hold of two windows the Report is
+/// past its window at the send: the view's poll takes no Report and requests no flip, and the tenure serves on
+/// until the history stops it. A view that judged the Report at the deadline sample of the turn before would read
+/// it inside its window and retire the volume.
+#[test]
+fn a_view_sent_behind_a_port_s_recovery_judges_its_report_at_a_sample_taken_behind_the_hold() {
+    let (inside, past) = inside_and_past(false, true);
+    assert_eq!(
+        (inside.adopted, inside.exit, inside.flips),
+        (Some((true, false)), Exit::Retire(inside.target), 1),
+        "control: a Report inside its window at the send retires the volume"
+    );
+    assert_eq!(
+        (past.adopted, past.exit, past.flips),
+        (Some((false, false)), Exit::Stopped, 0),
+        "a Report past its window at the send gives no verdict to retire, and the tenure stays"
+    );
+}
+
 #[path = "duties_view_exposure_tests.rs"]
 mod exposure_tests;

@@ -1085,7 +1085,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     #[inline(never)]
     fn view<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
-        owner: &Owner<'_, 'a, '_, P, D, T>,
+        owner: &mut Owner<'_, 'a, '_, P, D, T>,
         now: u64,
         clock: &mut dyn FnMut() -> u64,
     ) {
@@ -1098,11 +1098,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             .map(|(listed, _, stamp)| (listed.clone(), self.listed_sent_on_serving_clock, *stamp));
         let unlisted = listed.is_none() && self.listing_returned;
         let stamp = self.stamp + 1;
+        // STEP-READING: the stored Report's age is judged, and the reads are stamped, at a deadline sample of the
+        // serving clock taken here, at the view's submission, behind every hold of the thread that precedes it. A
+        // turn whose poll ended behind a recovery of the owner's port took none, and the sample of the turn before
+        // dates the send early by the recovery's hold.
+        let sent_at = owner.serving_now(now);
         let snapshot = (owner.poll_report(), listed, stamp);
         let job = Job::View {
             volume: self.records.holder.volume,
             shard: owner.tenure().shard(),
-            sent_at: owner.serving_sample(),
+            sent_at,
             paired: self.viewed_whole,
         };
         if self.lane.submit(job).is_ok() {
