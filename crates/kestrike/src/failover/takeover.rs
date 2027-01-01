@@ -36,7 +36,8 @@
 //!    `VolumeRecord::admitted`, so the tenure starts with the recorded pairs and those ended-key registrants.
 //! 9. Fence every coverage page under the new session (`Fencing::fenced`),
 //!    so the acknowledged invalidations precede the tenure's service; the final shard read names the checkpoint, cut
-//!    and ancestry the tenure's warm bootstrap reads ([`WarmSource`](crate::storage::WarmSource)).
+//!    and ancestry the tenure's warm bootstrap reads ([`WarmSource`](crate::storage::WarmSource)). The successor
+//!    rule holds that read's record to the record the CAS committed (LAST-READ-JUDGED).
 //!
 //! `Takeover::nominated` builds the takeover sequence from a witness that this standby's detector minted by
 //! revalidating a published nomination. The witness must name this shard, and `now` must precede its expiry.
@@ -140,6 +141,20 @@
 //!   releases the reservation Report #2 showed this host's pair holding, and the refusal recurs on each such
 //!   restart as `restart::Check::Named` and `restart::Check::Coverage` state for its step 2. The sequence drops the
 //!   record that the shard read ahead of the preempt returns and checks that read's tenure and active volume alone.
+//!   Behind those two checks the takeover holds the final read's record to the record its own CAS committed
+//!   (`restart::succeeds_own`): it fences the pages and reads the warm source only of a record that
+//!   [`Record::succeeds`](crate::failover::records::Record::succeeds) admits as a successor of the committed one,
+//!   with the committed standby in the place of the read's. The standby is set aside because the reconciler's
+//!   designation names one under an unchanged `(g, owner, E)` (STANDBY-WRITERS), the one write of the product at
+//!   this tenure that the rule alone refuses; a spare named or dropped and a write-back of an equal value pass the
+//!   rule as they are, since it reads no spare and compares values. A record that breaks the tenure rule there, by
+//!   its reach, its label or its binding, refuses `Superseded`, and one that breaks any other rule, a lowered page
+//!   count among them, refuses `Records` of `StoreError::Successor`, each with the own tenure as the recovery
+//!   hint, no page fenced and no warm source. No writer of the product writes such a record over the committed
+//!   one, so the refusal shows a write from outside it. The comparison reaches one run: the same-host restart
+//!   that follows reads the replaced record as its first and has no other. A page count below the shard's is then
+//!   refused where that restart sizes its coverage (PAGE-COUNT in `storage::cache::coverage`), behind its bump
+//!   and its self preempt, and a record of another reach at its step 1 (`restart::Check::Reach`).
 //! - STANDBY-WRITERS: the reconciler's shard creation refuses a record naming a standby, and
 //!   [`Record::succeeds`](crate::failover::records::Record::succeeds) refuses a standby change in a replacement; the
 //!   reconciler's designation ([`Reconciler::designate`]) names the standby, and the flip, the takeover CAS and the
@@ -154,10 +169,12 @@ use crate::failover::detect::host::Revalidated;
 use crate::failover::evidence::{NotSole, Pair, Registrant};
 use crate::failover::identity::Exhid;
 use crate::failover::poll::{Contradiction, contradiction};
-use crate::failover::records::{Layout, PastLimit, ShardRecord, VolumeId, VolumeRecord};
+use crate::failover::records::{
+    Layout, PastLimit, ShardRecord, SuccessorRule, VolumeId, VolumeRecord,
+};
 use crate::failover::restart::{
     Driver, Failed, Local, LocalSource, Restart, Restarted, bound, enrolled, exhausted,
-    layout_holds, parse,
+    layout_holds, parse, succeeds_own,
 };
 use crate::failover::retire::{Role, Target, Trigger};
 use crate::storage::page_coverage::{FenceRefused, Fencing};
@@ -249,7 +266,9 @@ pub trait Device {
 /// The check that refused. No variant requests a retirement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Check {
-    /// A record read failed: step 1, a volume reread after a Report, or a shard read of a tenure check.
+    /// A record read failed: step 1, a volume reread after a Report, or a shard read of a tenure check. The final
+    /// shard read also refuses so, with `StoreError::Successor`, a record that breaks a successor rule other than
+    /// the tenure's against the record the CAS committed (LAST-READ-JUDGED).
     Records(StoreError),
     /// Step 1: the record names another standby, `(g, owner, E)` or active volume than this takeover's, or holds
     /// `E = 0`, a generation whose fresh first acquisition has not run.
@@ -291,7 +310,8 @@ pub enum Check {
     NotSole(NotSole),
     /// Report #2 failed structural decoding.
     SecondUnparsed(NotSole),
-    /// The record has moved past the acknowledged CAS.
+    /// The record has moved past the acknowledged CAS. The final shard read also refuses so a record at the own
+    /// tenure whose reach, label or binding is not the one the CAS committed (LAST-READ-JUDGED).
     Superseded,
     /// Step 1: the shard record's `C_page` lies below the encoded empty page (`Fencing::page_bytes`); the takeover
     /// refuses before its compare-and-swap with no recovery tenure and the record unchanged, so the standby goes
@@ -478,6 +498,7 @@ impl<'a> Takeover<'a> {
                 recovery: error.may_commit().then_some(own_target),
                 check: Check::TakeOver(error),
             })?;
+        let committed = *taken.committed().value();
         let session = Session::activate(taken)
             .expect("step 1 refused an exhausted generation or attempt counter");
         let refuse = |check| Refused {
@@ -537,6 +558,12 @@ impl<'a> Takeover<'a> {
         let current = self.current(client, &session).map_err(refuse)?;
         // LAST-READ-JUDGED: the completion fences this record's pages and reads its warm source.
         completable(current.value(), &volume.value().layout).map_err(refuse)?;
+        succeeds_own(current.value(), &committed).map_err(|rule| {
+            refuse(match rule {
+                SuccessorRule::Tenure => Check::Superseded,
+                rule => Check::Records(StoreError::Successor(rule)),
+            })
+        })?;
         Restarted::complete(
             client,
             (&current, volume.value()),

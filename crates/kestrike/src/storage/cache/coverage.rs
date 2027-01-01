@@ -27,6 +27,24 @@
 //!   re-read builds no [`KeyIndex`] of such a page and refuses it when the reply is applied, as a regression where
 //!   its fence is below the tenure's session and by the same check otherwise. The in-memory coverage applies the same
 //!   hull and page bounds, so the entries it holds for a page encode within `C_page` whatever the store's outcomes.
+//! - PAGE-COUNT: a tenure sizes its coverage only from a page count past which the store holds no page that a
+//!   tenure fenced. A shard record keeps its count from creation, and a key's page follows from the count, so a
+//!   count below the shard's leaves the invalidations that stand on the pages above it outside every coverage
+//!   sized from it. [`Fencing::fenced`], the one place a tenure's coverage is sized, reads the key one past the
+//!   record's count behind its last page write and hands the coverage out only where that key is absent or holds
+//!   the empty page at its first version, by the store client's judgment of a page that a creation finds
+//!   (`Client::unwritten`); any other page there withdraws [`Withdraw::Malformed`] at that page. The rule rests on
+//!   three facts: a tenure hands its coverage out only with every page fenced and sends the write that
+//!   acknowledges an INVALIDATE only behind that, each fence is a write of its page, and the store has no delete.
+//!   So on a shard where any invalidation was ever acknowledged, every page below the shard's count stands above
+//!   its first version. The empty page at its first version passes because a shard's creation can leave one past
+//!   a rightful count: a creation makes its pages ahead of its record, so one that was cut under a higher count
+//!   and run again under a lower one, and one under a higher count whose record's create was refused, leave
+//!   pages that no tenure fenced. A count lowered on a shard that no tenure ever fenced passes as well: no
+//!   acknowledged invalidation stands there. The read stands behind the last page write, so the pages below a
+//!   refused count carry the refused tenure's fence, which a later tenure's fence carries forward as any
+//!   predecessor's. A count above the shard's pages refuses ahead of it, at the absent page the fence reads. At
+//!   the largest count a record holds, 65,535, the key one past it is the last index a page key holds.
 //! - A page read showing a fence above the tenure's session withdraws the tenure ([`Withdraw::NewerFence`]). After
 //!   withdrawal, [`Fencing::fence`], [`Fencing::fence_all`], [`Fencing::cover_page`] and [`Fencing::cover_begin`]
 //!   return the withdrawal error before issuing a request, [`Fencing::cover_end`] returns it for the reply it awaits
@@ -1860,13 +1878,14 @@ pub enum FencingRefusal {
     PageCap,
 }
 
-/// [`Fencing::fenced`] refuses if construction fails, a step withdraws, or a coverage page remains unfenced when its
-/// passes end.
+/// [`Fencing::fenced`] refuses if construction fails, a step withdraws, a coverage page remains unfenced when its
+/// passes end, or the key one past the record's page count stays unread behind them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FenceRefused {
     Fencing(FencingRefusal),
     Fence(Withdraw),
-    /// Page `page` remains unfenced when the passes end.
+    /// Page `page` remains unfenced when the passes end; or, with every page fenced, each read of the key one past
+    /// the record's count, which `page` then names, returned no value (PAGE-COUNT).
     Unresolved {
         page: u16,
     },
@@ -1886,7 +1905,9 @@ pub enum Withdraw {
     /// Page `page` holds entry bytes that do not decode, an entry whose key lies on another page, an encoding longer
     /// than `C_page`, more intervals of one key than the tenure's interval bound, or a set saturation flag beside
     /// entries; or the fence step read it under a fence below the tenure's session whose epoch is not zero and that
-    /// is no activated session ([`Session::is_activated`]): neither a tenure's fence nor a seal.
+    /// is no activated session ([`Session::is_activated`]): neither a tenure's fence nor a seal. [`Fencing::fenced`]
+    /// also returns it for the key one past the record's page count, which `page` then names, where the store
+    /// holds a page there that is not the empty page at its first version (PAGE-COUNT).
     Malformed { page: u16 },
     /// Page `page` is stored in format 1 and would mean something else under format 2, by which the tenure places
     /// every key ([`keeps_meaning`]): the shard has more than one page, and the page holds an entry or is
@@ -2331,7 +2352,8 @@ impl Fencing {
     /// # Errors
     ///
     /// [`FenceRefused`]: the construction's refusal, the first withdrawing step, or the lowest page still unfenced
-    /// when the loop ends.
+    /// when the loop ends; and, behind the last page write, the refusal of the key one past the record's page
+    /// count (PAGE-COUNT), with the pages below that count fenced under `session`.
     pub fn fenced<S: Store, L: WatermarkLog>(
         client: &mut Client<S, L>,
         record: &ShardRecord,
@@ -2378,6 +2400,7 @@ impl Fencing {
             let passed =
                 (fencing.fence_pages(client, &carried, width)).map_err(FenceRefused::Fence)?;
             if fencing.complete() {
+                fencing.past_count(client, rounds)?;
                 return Ok(fencing);
             }
             // `whole` as the pass began it: the pass then paid a read of every unfenced page.
@@ -2456,6 +2479,36 @@ impl Fencing {
         let page = (0..record.pages.get())
             .find(|&page| fencing.known(page).is_none())
             .expect("an unresolved fencing leaves a page unfenced");
+        Err(FenceRefused::Unresolved { page })
+    }
+
+    /// PAGE-COUNT: asks the store what stands under the key one past the fencing's page count, once every page is
+    /// fenced. An absent key and the empty page at its first version pass. A read that returns no value is asked
+    /// again behind a pause of [`FENCE_WAIT_US`], `rounds` times at most.
+    ///
+    /// # Errors
+    ///
+    /// [`Withdraw::Malformed`] at that key's page for any other page there, [`Withdraw::Store`] for a client
+    /// error other than an unavailable read, and [`FenceRefused::Unresolved`] at that page when no read returned
+    /// a value.
+    fn past_count<S: Store, L: WatermarkLog>(
+        &self,
+        client: &mut Client<S, L>,
+        rounds: usize,
+    ) -> Result<(), FenceRefused> {
+        let page = self.coverage.pages.get();
+        for _ in 0..rounds.max(1) {
+            match client.unwritten(Key::Page(self.shard, page)) {
+                Ok(None | Some(true)) => return Ok(()),
+                Ok(Some(false)) => {
+                    return Err(FenceRefused::Fence(Withdraw::Malformed { page }));
+                }
+                Err(StoreError::Unavailable) => {
+                    client.pause(FENCE_WAIT_US);
+                }
+                Err(error) => return Err(FenceRefused::Fence(Withdraw::Store(error))),
+            }
+        }
         Err(FenceRefused::Unresolved { page })
     }
 

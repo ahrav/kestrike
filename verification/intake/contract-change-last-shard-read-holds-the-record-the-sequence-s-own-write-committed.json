@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-last-shard-read-holds-the-record-the-sequence-s-own-write-committed",
+  "kind": "contract-change",
+  "changed": "verification/obligations.json gains the record last-shard-read-holds-the-record-the-sequence-s-own-write-committed, with the takeover and the shared-reach restart in crates/kestrike/src/failover/ and the coverage fence in crates/kestrike/src/storage/cache/coverage.rs. The last shard read of a takeover and of a restart's lineage arm, which judged the named checkpoint and the page cap of the record it returned, now also holds that record to the successor rule against the record the sequence's own write committed, with the committed standby in the place of the read's, and refuses a record that breaks the rule. The fence, which sized a tenure's coverage from the page count of the record it was handed, now reads the key one past that count behind its last page write and withdraws where the store holds a page there that is not the empty page at its first version. No record the catalog held before changes its invariant.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "last-shard-read-holds-the-record-the-sequence-s-own-write-committed",
+    "reason": "The record states both halves of the invariant and lists the cases that refuse a record with a lowered page count and one of single-reach form at each sequence's last read, the cases of the restart that follows each, the fence's case of a count below a page that a tenure fenced, and the controls that complete on each rightful successor and fence past an absent key and an empty first-version page."
+  }
+}

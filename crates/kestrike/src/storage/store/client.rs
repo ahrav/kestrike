@@ -1470,7 +1470,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             match self.submit(&key, &empty) {
                 Ok(_) => {}
                 Err(StoreError::Refused(Refusal::Condition)) => {
-                    if !self.unwritten(key)? {
+                    if self.unwritten(key)? != Some(true) {
                         return Err(StoreError::Refused(Refusal::Condition));
                     }
                 }
@@ -1489,31 +1489,41 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             .map_err(StoreError::Codec)
     }
 
-    /// Whether the store holds the page of `key` empty at [`Version::FIRST`]. The page is checked against the
+    /// What the store holds under the page key `key`: `None` for no record, `Some(true)` for the page empty at
+    /// [`Version::FIRST`] and `Some(false)` for any other record. A creation passes a page it finds by this
+    /// answer, and a fence judges by it the key one past its record's page count (PAGE-COUNT in
+    /// `storage::cache::coverage`), so both hold one rule of a page that no tenure wrote. The read raises no
+    /// mark and writes no log. The page is checked against the
     /// watermark first, without raising it: a regression withdraws the client (WATERMARK). A page that decodes is
     /// checked as a read checks it, an absent page regresses under any mark, and a page that does not decode
     /// regresses at or below the mark's version, since every mark was raised over bytes that decoded.
-    fn unwritten(&mut self, key: Key) -> Result<bool, StoreError> {
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Withdrawn`] before any request once the client is withdrawn, [`StoreError::Unavailable`] for
+    /// a read that returned no value, and [`StoreError::Regression`], which withdraws the client.
+    pub(crate) fn unwritten(&mut self, key: Key) -> Result<Option<bool>, StoreError> {
+        self.admit()?;
         let held = self.read_store(&key, &mut Resends::none())?;
         let Some(Item { version, value }) = held else {
             self.mark
                 .absent(key)
                 .map_err(|regression| self.regress(regression))?;
-            return Ok(false);
+            return Ok(None);
         };
         let Ok(page) = CoveragePage::decoded(value) else {
             let regressed = self.mark.held(&key).is_some_and(|held| version <= held);
             if regressed {
                 return Err(self.regress(Regression::Value(key)));
             }
-            return Ok(false);
+            return Ok(Some(false));
         };
         self.mark
             .check(key, (version, (page.fence, 0)))
             .map_err(|regression| self.regress(regression))?;
         // The empty page a build of the earlier format created blocks nothing under either format, so it counts as
         // unwritten as this build's does.
-        Ok(version == Version::FIRST && page.blank())
+        Ok(Some(version == Version::FIRST && page.blank()))
     }
 
     /// Writes `next` over `read` by an exact-version compare-and-swap on `read`'s version, after the caller checked

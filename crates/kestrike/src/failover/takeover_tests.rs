@@ -4831,9 +4831,9 @@ fn control_the_same_takeover_over_a_record_the_layout_holds_completes() {
 /// so the next step is C's same-host restart, follows Report #2 with no further command and leaves both pages
 /// with the bytes they were seeded with.
 ///
-/// A last read that judges the layout and the cap alone completes over one page and fails the `expect_err`. One
-/// that compares against the record step 1 read refuses the tenure rule, since that record names the predecessor
-/// at the earlier `E`, and fails the check's assertion.
+/// A last read that judges the layout and the cap alone goes on to its fence over the replaced record. It fails
+/// the check's assertion, which then reads `Coverage` where the fence refuses the count, and the `expect_err`
+/// where the fence sizes its coverage from whatever count it is handed.
 #[test]
 fn a_takeover_refuses_a_record_with_a_page_fewer_put_behind_its_compare_and_swap() {
     use crate::failover::records::SuccessorRule;
@@ -5003,7 +5003,8 @@ fn the_restart_behind_a_takeover_over_a_record_of_single_reach_form_refuses_the_
 /// same commands, with every page fenced under its session and the last read's record as the returned read.
 ///
 /// A last read that turns every changed record down fails rows 0, 1 and 3. One that compares versions fails
-/// row 2. One that holds the read to the bare successor rule fails row 0.
+/// row 2. One that holds the read to the bare successor rule fails row 0. One that compares against the record
+/// step 1 read fails every row, since that record holds the tenure ahead of the sequence's own write.
 #[test]
 fn control_a_takeover_completes_on_each_rightful_successor_of_the_record_its_compare_and_swap_committed()
  {
