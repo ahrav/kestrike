@@ -13,6 +13,7 @@ use super::super::bringup_tests::{
     Hooks, Plant, Process, hosted_native, hosted_started, process_latch, run_in_scratch,
 };
 use super::super::dataplane_tests::{BOOT, COVERS, MOUNTS, OTHER_BOOT, host, host_at, mappings};
+use super::super::ena::PortError;
 use super::super::hosted::runtime::HELD_IN_REACH;
 use super::super::hosted::{Given, HEARD, HELD_CONTAINED, Kind, Start, Streams};
 use super::{
@@ -24,7 +25,6 @@ use crate::bind::{Host, OwnerLock};
 #[cfg(all(debug_assertions, not(loom)))]
 use {
     super::super::bringup_tests::Steps,
-    super::super::ena::PortError,
     super::super::env::EnvError,
     super::LIVE,
     std::sync::OnceLock,
@@ -504,8 +504,11 @@ enum Thread {
 /// What one thread of a start showed where it parked: the park's notice, and the mark there.
 type Park = (String, Option<Vec<u8>>);
 
-/// One `start-fail` on a site of its own, whose environment's initialization fails over a function whose clear is not shown, with `fault` as what the script plants. Each thread's park is told by a witness that names its thread. Returns the site, which the parked threads keep to the end of their process; the polling thread's park and the starter's; and the arenas the start's release had given back where the function answered the start's asking, by the stages' count of the releases whose unmap was taken. Asserts that the state directory holds no `end` record behind both parks.
-fn parked_in_reach(fault: Option<Plant>) -> (Arc<Site>, [Park; 2], usize) {
+/// One `start-fail` on a site of its own that is contained with its network function in reach, with `script` as the stage that refuses and what the script plants. The function reads `function` where the case gives a value; where it gives none, no port of the start's environment holds the function, which reads bus mastering on. Each thread's park is told by a witness that names its thread. Returns the site, which the parked threads keep to the end of their process; the polling thread's park and the starter's; and the arenas the start's release had given back where the function answered the start's asking, by the stages' count of the releases whose unmap was taken. Asserts that the state directory holds no `end` record behind both parks.
+fn parked_in_reach(
+    script: (Stage, Option<Plant>),
+    function: Option<u16>,
+) -> (Arc<Site>, [Park; 2], usize) {
     use crate::storage::device::connect::HELD as PARK;
     let site = Arc::new(Site::new());
     let (told, parked) = mpsc::channel();
@@ -522,6 +525,7 @@ fn parked_in_reach(fault: Option<Plant>) -> (Arc<Site>, [Park; 2], usize) {
         PARK.set(Some(witness(Thread::Starter, told, given.entry())));
         let built = move |process: &Process| {
             PARK.set(Some(polling));
+            process.script.unheld.set(function.is_none());
             let steps = Arc::clone(&process.script.counted);
             let at_answer = Box::new(move || {
                 let _ = answered.send(steps.given_back());
@@ -529,11 +533,10 @@ fn parked_in_reach(fault: Option<Plant>) -> (Arc<Site>, [Park; 2], usize) {
             process.script.at_answer.replace(Some(at_answer));
         };
         let unshown = Scene {
-            function: Some(0),
+            function,
             built: Mutex::new(Some(Box::new(built))),
             ..Scene::default()
         };
-        let script = (Stage::Environment, fault);
         started_over(&given, &given.client.start, unshown, script, Vec::new());
     });
     let parks = [(); 2].map(|()| parked.recv_timeout(DEADLINE).expect("a thread parks"));
@@ -575,7 +578,7 @@ fn parked_with_the_mark() -> [Park; 2] {
 fn a_start_that_parks_with_its_function_in_reach_keeps_its_mark_behind_a_release_that_ran_to_its_end()
  {
     run_in_scratch(PARKED, DEADLINE, || {
-        let (_, parks, given_back) = parked_in_reach(None);
+        let (_, parks, given_back) = parked_in_reach((Stage::Environment, None), Some(0));
         assert_eq!(
             parks,
             parked_with_the_mark(),
@@ -598,7 +601,8 @@ fn a_start_that_parks_with_its_function_in_reach_keeps_its_mark_behind_a_release
 #[test]
 fn a_start_that_parks_with_its_function_in_reach_behind_a_held_unmap_shows_no_arena_given_back() {
     run_in_scratch(PARKED_HELD, DEADLINE, || {
-        let (_, parks, given_back) = parked_in_reach(Some(Plant::Unmappable));
+        let unmappable = (Stage::Environment, Some(Plant::Unmappable));
+        let (_, parks, given_back) = parked_in_reach(unmappable, Some(0));
         assert_eq!(
             parks,
             parked_with_the_mark(),
@@ -608,10 +612,12 @@ fn a_start_that_parks_with_its_function_in_reach_behind_a_held_unmap_shows_no_ar
     });
 }
 
-/// The process of a contained start, for the case of a start behind its end: a `start-fail` whose environment's initialization fails over a function whose clear is not shown is contained and parks both its threads. The process then reports the two roots of its site and stays until its parent ends it by a signal, as a service manager's stop timeout ends a parked client.
+/// The process of a contained start, for the case of a start behind its end: a `start-fail` whose port's attach is refused, over a function that no port of the start holds and that reads bus mastering on. Its release asks the function inside its port's stop stage and is held there, so the start gives no arena back, is contained and parks both its threads. The process then reports the two roots of its site and stays until its parent ends it by a signal, as a service manager's stop timeout ends a parked client.
 fn contained_until_ended() {
-    let (site, parks, _) = parked_in_reach(None);
+    let identity = Some(Plant::Attach(PortError::Identity));
+    let (site, parks, given_back) = parked_in_reach((Stage::PortAttach, identity), None);
     assert_eq!(parks, parked_with_the_mark(), "the start is contained");
+    assert_eq!(given_back, 0, "the release is held at the port's stop");
     crate::exact_child::report(&format!("client {}", site.client.root.display()));
     crate::exact_child::report(&format!("host {}", site.root.display()));
     loop {
@@ -653,13 +659,13 @@ fn left_by_a_contained_start() -> Site {
     site
 }
 
-/// Behind the end of a contained start's process, the mark of the boot alone holds a later start off, and only over the same mappings' directory in the same boot. A start that did not come up and whose function is not shown stopped is contained and publishes no `end` record, so once its process is gone, by a signal or by its unit's timeouts, nothing in its state directory refuses a start. Each row runs such a start in a process of its own, which is ended by `SIGKILL` behind both parks, and then a second `start-fail` through the program's own admission:
+/// Behind the end of a contained start's process, the mark of the boot alone holds a later start off, and only over the same mappings' directory in the same boot. A start that did not come up and whose function is not shown stopped is contained and publishes no `end` record, so once its process is gone, by a signal or by its unit's timeouts, nothing in its state directory refuses a start. The first start of each row is one whose port's attach is refused and whose release is held at its port's stop, the stage `PortStop`: the stage its `end` record would name as held, were one published. Each row runs that start in a process of its own, which is ended by `SIGKILL` behind both parks, and then a second `start-fail` through the program's own admission:
 ///
 /// - over the same mappings' directory in the same boot, the second start is refused by the mark, ahead of its records, its counts and its stages;
 /// - over the same state directory and another mappings' directory in the same boot, it is admitted: it calls its stages and ends at 0, with the first start's mark standing in the first directory throughout;
 /// - over the same two directories on a host that shows another boot's ID, it is admitted: it removes the first start's mark as stale, lays and lifts its own, and ends at 0.
 ///
-/// THE TWO ADMISSIONS ARE A KNOWN LOSS. The first start's network function was not shown stopped, and no stop of it was proven since. In the same boot it can still write the memory it was given, and the second admitted start takes memory on that host. A later boot that a platform reset began finds the device reset, and loses only the record's word of the run and the stage; a later boot that a kexec began resets no device, and the mark reads stale there all the same. An `end` record that names the held stop would refuse both rows, whichever boot wrote it. That bar is owed: a writer of the record that asks the allocator for nothing publishes it where the start is contained, and turns these two rows to refusals. Until it lands, the operator's rule of the bind runbook stands alone in the bar's place: nothing is started on a host whose client parked, whatever the program admits.
+/// THE TWO ADMISSIONS ARE A KNOWN LOSS. The first start's network function was not shown stopped, and no stop of it was proven since. In the same boot it can still write the memory it was given, and the second admitted start takes memory on that host. A later boot that a platform reset began finds the device reset, and loses only the record's word of the run and the stage; a later boot that a kexec began resets no device, and the mark reads stale there all the same. An `end` record that names `PortStop` as held would refuse both rows, whichever boot wrote it. That bar is owed: a writer of the record that asks the allocator for nothing publishes it where the start is contained, and turns these two rows to refusals by their expected values alone. Until it lands, the operator's rule of the bind runbook stands alone in the bar's place: nothing is started on a host whose client parked, whatever the program admits.
 ///
 /// The case rejects an admission that ignores the mark, whose first row is admitted. Its second and third rows pin the loss as it is: a change that turns either without the record's bar, as a mark read across mappings' directories or across boots would, changes what the mark promises and is to be ruled first.
 #[cfg_attr(

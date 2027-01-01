@@ -202,7 +202,9 @@ function is not shown stopped. Where the loss falls:
 The case
 `native::hosted_tests::boot_mark::a_start_behind_the_end_of_a_contained_start_s_process_is_held_off_by_the_mark_of_its_mappings_and_its_boot_alone`
 holds the three admissions behind the end of a contained start's
-process, each in a process of its own that a signal ends: the same
+process, each in a process of its own that a signal ends. The contained
+start is one whose port's attach is refused and whose release is held
+at `PortStop`, the stage its record would name: the same
 mappings' directory in the same boot is refused by the mark; the same
 state directory over another mappings' directory is admitted; the same
 directories behind another boot's ID are admitted. Its text calls the
