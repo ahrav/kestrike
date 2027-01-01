@@ -1972,7 +1972,9 @@ pub(crate) fn answering(
 /// the response `answer` gives, and then one unit to the returned receiver. `answer` takes the
 /// call's index and the kernel's notice of it, which holds the call's number and arguments, each as
 /// the whole register, and the id of the thread that made it. The listener answers as long as a
-/// filtered thread lives.
+/// filtered thread lives. The index counts the calls given to `answer`: a call that its thread left
+/// ahead of the answer, killed or interrupted, keeps the index it was given and takes no answer and
+/// no unit.
 pub(crate) fn hearing(
     calls: &[libc::c_long],
     mut answer: impl FnMut(usize, &libc::seccomp_notif) -> libc::seccomp_notif_resp + Send + 'static,
@@ -1983,14 +1985,17 @@ pub(crate) fn hearing(
         let Ok(listener) = taken.recv() else {
             return;
         };
-        for index in 0.. {
+        let mut index = 0;
+        loop {
             let mut reported = libc::pollfd {
                 fd: listener.as_raw_fd(),
                 events: libc::POLLIN,
                 revents: 0,
             };
             // SAFETY: `reported` is one initialized `pollfd` that outlives the call.
-            if unsafe { libc::poll(&raw mut reported, 1, -1) } != 1 {
+            let polled = unsafe { libc::poll(&raw mut reported, 1, -1) };
+            // The end of the last filtered thread shows as a hang-up with no call to read.
+            if polled != 1 || reported.revents & libc::POLLIN == 0 {
                 return;
             }
             // SAFETY: `seccomp_notif` holds integers alone, so all-zero bytes are a value of it.
@@ -1999,15 +2004,23 @@ pub(crate) fn hearing(
                 libc::SECCOMP_IOCTL_NOTIF_RECV,
                 libc::SECCOMP_IOCTL_NOTIF_SEND,
             );
+            // The kernel refuses a receive or a send with `ENOENT` where the call's thread has left
+            // the call.
+            let gone = || io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT);
             // SAFETY: the `ioctl` writes `notice`, storage for one `seccomp_notif`.
-            if unsafe { libc::ioctl(listener.as_raw_fd(), receive, &raw mut notice) } != 0 {
-                return;
+            match unsafe { libc::ioctl(listener.as_raw_fd(), receive, &raw mut notice) } {
+                0 => {}
+                _ if gone() => continue,
+                _ => return,
             }
             let mut response = answer(index, &notice);
+            index += 1;
             response.id = notice.id;
             // SAFETY: the `ioctl` reads `response`, which lives through the call.
-            if unsafe { libc::ioctl(listener.as_raw_fd(), send, &raw mut response) } != 0 {
-                return;
+            match unsafe { libc::ioctl(listener.as_raw_fd(), send, &raw mut response) } {
+                0 => {}
+                _ if gone() => continue,
+                _ => return,
             }
             let _ = told.send(());
         }
@@ -2284,6 +2297,68 @@ fn a_keeper_is_polled_and_collected_through_its_handle_alone() {
         by_number.map(|(call, words)| (call, words[0].cast_unsigned())),
         "the case's own calls by a number"
     );
+}
+
+/// A call whose process ends ahead of the call's answer takes no answer: the kernel refuses it. Here a
+/// child is killed inside a reported call, and the answer is sent once the child has ended. A listener
+/// that ended at that refusal would close its descriptor, and the kernel fails each later reported call
+/// with `ENOSYS`, so the filtered thread's own call behind it has to read its session. The one unit is
+/// of that call, and the two calls take the indexes 0 and 1. Behind the filtered thread's end the
+/// channel ends, which is the listener's end: a listener that went on behind the last filtered thread
+/// would hold the channel open.
+///
+/// The kill and the poll by a number are of a child that is inside its call, in a leg.
+#[test]
+fn a_listener_outlives_a_call_whose_process_was_killed_and_ends_with_the_last_filtered_thread() {
+    use rustix::process::{Pid, Signal, getsid, kill_process};
+    own_leg!();
+    let filtered = std::thread::spawn(|| {
+        let ahead = getsid(None);
+        // SAFETY: `gettid` has no precondition.
+        let own = u32::try_from(unsafe { libc::gettid() }).expect("a thread's id is positive");
+        let (tell, indexes) = std::sync::mpsc::channel();
+        let answers = hearing(&[libc::SYS_getsid], move |index, notice| {
+            let _ = tell.send(index);
+            if notice.pid != own {
+                let child = Pid::from_raw(notice.pid.cast_signed()).expect("a positive id");
+                kill_process(child, Signal::KILL).expect("premise: the child takes the signal");
+                let ended = libc::WEXITED | libc::WNOWAIT;
+                while matches!(waitid(libc::P_PID, notice.pid, ended), Ok(None)) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            continued()
+        });
+        let mut child = Command::new("true");
+        // SAFETY: between fork and exec the child makes the one `getsid` call, which is
+        // async-signal-safe and touches no memory.
+        unsafe { child.pre_exec(|| Ok(getsid(None).map(drop)?)) };
+        let ended = child.status().expect("premise: the child starts");
+        (answers, indexes, ended, ahead, getsid(None))
+    });
+    let (answers, indexes, ended, ahead, behind) =
+        filtered.join().expect("the filtered thread ends");
+    let killed = std::os::unix::process::ExitStatusExt::signal(&ended) == Some(libc::SIGKILL);
+    assert!(
+        killed,
+        "premise: the child is killed inside its call: {ended}"
+    );
+    assert_eq!(behind, ahead, "the call behind the one that took no answer");
+    let mut units = 0;
+    let end = loop {
+        match answers.recv_timeout(Duration::from_secs(10)) {
+            Ok(()) => units += 1,
+            Err(end) => break end,
+        }
+    };
+    let disconnected = std::sync::mpsc::RecvTimeoutError::Disconnected;
+    assert_eq!(
+        (units, end),
+        (1, disconnected),
+        "the units and the channel's end"
+    );
+    let indexes: Vec<usize> = indexes.try_iter().collect();
+    assert_eq!(indexes, [0, 1], "the indexes of the two calls");
 }
 
 /// A listener answers the open of `/proc`, or of a record, with the number of a pipe the case
