@@ -1480,6 +1480,21 @@ fn verify<'a>(
     let folded = *fed;
     // `fold` returns the CRC once it consumes all of `range`. For `payload = None`, it treats the header CRC field as zero. For `Some(start)`, `start` is the chunk's starting offset in the object payload; `folds.fold` receives each piece's starting offset in that payload.
     let mut fold = |folds: &mut dyn ChunkFold, range: Range<usize>, payload: Option<u64>| {
+        // When `*fed == 0` and a nonempty range fits in `*budget`, `fold` computes the range's CRC while preserving `running` and `*fed`.
+        if *fed == 0 && !range.is_empty() && range.len() <= *budget {
+            debug_assert_eq!(
+                running.finish(),
+                crc.start().finish(),
+                "a register between two ranges stands at its start"
+            );
+            let mut whole = crc.start();
+            match payload {
+                None => feed_header(&mut whole, &bytes[..range.end], range.clone()),
+                Some(start) => folds.fold(op, start, true, &bytes[range.clone()], &mut whole),
+            }
+            *budget -= range.len();
+            return Some(whole.finish());
+        }
         let take = (range.len() - *fed).min(*budget);
         let piece = range.start + *fed..range.start + *fed + take;
         match payload {
