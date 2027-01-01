@@ -688,19 +688,24 @@ fn idle_queue(context: &Context) -> Vec<Signal> {
     if running {
         return Vec::new();
     }
+    // A finish dated past the observation is recent only where the attempt
+    // can have ended while the snapshot was read. One dated further ahead was
+    // written before the host's clock stepped back.
+    let now = context.snapshot.observed_ms;
     let last = jobs
         .iter()
         .flat_map(|job| job.attempts.iter())
         .filter_map(|row| row.finished_ms)
+        .filter(|&finished| finished <= now.saturating_add(IDLE_MS))
         .max();
-    let now = context.snapshot.observed_ms;
     let idle = last.map(|last| now.saturating_sub(last));
     if idle.is_some_and(|idle| idle < IDLE_MS) {
         return Vec::new();
     }
-    let since = idle.map_or("no attempt has finished".to_owned(), |idle| {
-        format!("no attempt finished in {}", duration(idle))
-    });
+    let since = idle.map_or(
+        "no finish is dated before this snapshot".to_owned(),
+        |idle| format!("no attempt finished in {}", duration(idle)),
+    );
     let advice = if matches!(controller, Some(Controller::Running(_))) {
         "a controller holds the state directory, so check that it is making progress"
     } else {

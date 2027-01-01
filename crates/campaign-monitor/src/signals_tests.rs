@@ -515,16 +515,37 @@ fn an_attempt_running_past_the_wall_limit_is_critical_and_one_at_the_limit_is_no
     );
 }
 
+/// A finish is dated by the clock of the campaign host, so one written ahead
+/// of a step back lies after the observation. Rejects an idle time of 0 for
+/// such a finish, and a rule that passes over each finish of an attempt that
+/// ended while the snapshot was read.
 #[test]
 fn a_queue_with_nothing_running_warns_once_ten_minutes_pass_without_a_finish() {
     let queued = json!({"id": "q", "profile": "get", "campaign": "c", "run": 0, "state": "queued"});
-    let mut finished = job("f", "get", 0, "pass", None);
-    finished["attempts"][0]["finished_ms"] = json!(10_000_000 - IDLE_MS + 1);
-    let recent = snapshot(json!({"jobs": [queued.clone(), finished.clone()]}));
-    assert!(!detectors(&detect(&recent, &[])).contains(&"idle-queue"));
-    finished["attempts"][0]["finished_ms"] = json!(10_000_000 - IDLE_MS);
-    let idle = snapshot(json!({"jobs": [queued, finished]}));
-    assert!(detectors(&detect(&idle, &[])).contains(&"idle-queue"));
+    let finished_at = |ms: u64| {
+        let mut finished = job("f", "get", 0, "pass", None);
+        finished["attempts"][0]["finished_ms"] = json!(ms);
+        finished
+    };
+    let detail = |finishes: &[u64]| {
+        let mut jobs = vec![queued.clone()];
+        jobs.extend(finishes.iter().map(|ms| finished_at(*ms)));
+        let signals = detect(&snapshot(json!({"jobs": jobs})), &[]);
+        of(&signals, "idle-queue")
+            .first()
+            .map(|signal| signal.detail.clone())
+    };
+    let (now, hour) = (10_000_000, 3_600_000);
+    assert_eq!(detail(&[now - IDLE_MS + 1]), None);
+    let window = "check that a dispatch window is running.";
+    let quiet = Some(format!("no attempt finished in 10m00s; {window}"));
+    assert_eq!(detail(&[now - IDLE_MS]), quiet);
+    assert_eq!(detail(&[now - IDLE_MS, now + 5 * hour]), quiet);
+    assert_eq!(
+        detail(&[now + 5 * hour]),
+        Some(format!("no finish is dated before this snapshot; {window}"))
+    );
+    assert_eq!(detail(&[now - IDLE_MS, now + IDLE_MS]), None);
 }
 
 #[test]

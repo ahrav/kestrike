@@ -92,7 +92,10 @@ The warning that jobs are unsettled and no controller runs reads the same
 for a queue that nobody started and for one that a limit of `dispatch`
 stopped, where a new start ends at once. The monitor does not tell the two
 apart: the warning's detail says where the report of `dispatch` names the
-limit.
+limit. Where a controller runs, or the snapshot does not know, the warning
+that jobs wait and nothing runs comes ten minutes behind the last finish. A
+finish dated more than ten minutes past the snapshot, as a clock that
+stepped back leaves it, does not count.
 
 `campaign status` joins findings that hold no failure identity into one
 failure group where their records name one build: `panic` findings at one
