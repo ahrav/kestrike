@@ -59,7 +59,7 @@
 //! tell which unit either read. A row unit is a unit of its cut's checkpoint:
 //! a restore from another cut read another unit, whatever its number. A cut
 //! that captured the entry on two units leaves open which of them was read.
-//! Of two row units the restore read one, so the captures are judged
+//! Of two row units or more the restore read one, so the captures are judged
 //! together: it retires nothing where it may have read one whose captures
 //! all stay excused. Of two payload units a delivery retires nothing.
 //!
@@ -714,15 +714,18 @@ fn damaged_before_serving(
 ///   responded before the activation and whose lookup comes after the row,
 ///   where each copy that can have supplied the answer stands on the unit.
 ///
-/// Captures on two row units leave open which of them the restore read, so
-/// they are judged together, against `bounded`, the damage rows that can
-/// excuse a loss at the activation. Were a row unit the one that it read, a
-/// capture on that unit would stay excused only by a row behind the capture
-/// that names the row unit behind the restore's start, or the payload unit
-/// with no delivery to retire it. Where every capture on one of the row units
-/// stays excused so, the restore may have read that unit, and it retires
-/// nothing. Where each of the row units has a capture that loses its excuse,
-/// the entry is lost whichever the restore read.
+/// Captures on more than one row unit leave open which of them the restore
+/// read, so they are judged together, against `bounded`, the damage rows that
+/// can excuse a loss at the activation. Were a row unit the one that the
+/// restore read, a capture on that unit would stay excused only by a row
+/// behind the capture that names the row unit behind the restore's start, or
+/// the payload unit with no delivery to retire it. Where every capture on one
+/// of the row units stays excused so, the restore may have read that unit, and
+/// it retires nothing. Where each of the row units has a capture that loses
+/// its excuse, the entry is lost whichever the restore read. Each capture of
+/// the entry by the cut ahead of the judged activation is asked, also one that
+/// an eviction ended ahead of the restore, since that restore put the entry
+/// back.
 ///
 /// Two copies can have supplied an answer. The restored copy can have unless
 /// the lookup comes before each restore of the entry in its tenure; the
@@ -758,6 +761,12 @@ fn damaged_before_serving(
 /// returned retires nothing. Where one cut captured the entry on two payload
 /// units, its captures are not judged together against a delivery, though it
 /// read one of the two whole: one cut names two only if the entry moved.
+///
+/// For row-unit damage, the judge counts every matching capture of the judged
+/// cut as a witness, including one the activation no longer owes after ends
+/// and restores are placed in tenure order. If those extra witnesses rule out
+/// the last possible restore source that would leave the omission excused, the
+/// judge can wrongly report it as lost; no history passes by this limit.
 ///
 /// Evidence from after the activation, in a later tenure, judges only later
 /// activations.
