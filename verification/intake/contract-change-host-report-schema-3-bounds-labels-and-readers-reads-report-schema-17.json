@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-host-report-schema-3-bounds-labels-and-readers-reads-report-schema-17",
+  "kind": "contract-change",
+  "changed": "Two records of verification/obligations.json. The invariant of host-report-schema-3-bounds-labels-and-readers spoke of a reader of report schemas 9 to 16, of a longest report of 93,163 bytes and of schema 17 as the refused example. The reader takes schema 17 as well, and the build still writes 16. A schema-17 report is the schema-16 report with 17 bytes more at the end of its host part, the gauge detector.declared, so its host part is 300 bytes and a report of 128 entries 93,180 bytes, 1,028 within the bound of 94,208, which stands. Its entry and its label tables are those of schema 16. A report of each earlier schema reads the gauge as unavailable, and a host part that states it seals as schema 16 without it. The refused example is schema 18. No producer states the gauge. The link's versions stand. The invariant of alarm-catalog-controls-and-reference-evaluator names schema 18 in the place of 17 as the one that the reader refuses, and its clause on the byte rows sets a report of schema 17 aside beside 13, 14, 15 and 16. Its sentence on that case names the schemas 13 to 17.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "host-report-schema-3-bounds-labels-and-readers",
+    "reason": "A build that writes schema 16 reads the later form, so a wave between it and its writer stands. Five listed cases hold the form: the 17 bytes written by hand behind a schema-16 host part, the refusal by length, each earlier schema with the gauge unavailable and the writer at schema 16, each one-bit edit of the host part against a second decoder, and the contract's sealed report, whose bytes and tag were formed outside the codec. a_maximum_report_seals_and_accepts_at_max_len holds the longest report, landed::this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_a_build_that_reads_no_report_of_its_schema the builds on both sides of the step, and a_report_of_schema_13_or_14_fires_the_wide_row_once_a_rise_past_254_and_no_byte_row that at schema 17 a rise fires the wide row once and no byte row fires."
+  }
+}
