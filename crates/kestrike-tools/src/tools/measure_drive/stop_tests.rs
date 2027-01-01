@@ -9,6 +9,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::span_tests::tape;
+use super::support_tests::{Case, File, Rig};
 use super::{Admission, Client, Decided, Decision, Phase, StandIn, Stop, drive};
 
 /// The stand-in with a count of the driver's calls and the tokens it holds admitted. While
@@ -158,4 +159,49 @@ fn control_a_clock_read_past_the_client_s_bound_with_no_offer_and_no_turn_fails_
     for _ in 0..=CALLS {
         client.now_us();
     }
+}
+
+/// A client's name of what asks the run to stop ends the run ahead of the next turn. The rig
+/// names itself from its third turn on, and the run stops with that name, in the driver's
+/// sentence for it, behind three turns of the rig and no fourth. The file holds the load's
+/// opening line as its one phase line and neither last line. Behind that line stand the rows
+/// of the nine fills that had ended, by the keys of the tape's first nine fills in the tape's
+/// order, and no row of the three fills that the rig held admitted at the stop. A driver that
+/// asked behind a phase alone, that took the turn it had asked ahead of, that wrote a last
+/// line, that left the ended rows out behind this stop or that wrote a row for a request in
+/// flight fails.
+#[test]
+fn a_client_s_name_of_what_asks_the_run_to_stop_ends_the_run_ahead_of_the_next_turn() {
+    let case = Case::new();
+    let mut rig = Rig::default();
+    rig.asks = Some(3);
+    let mut file = Vec::new();
+    let ended = drive(&mut rig, &case.tape, false, None, &mut file);
+    let said = ended.as_ref().map_err(ToString::to_string);
+    assert_eq!(said, Err("the run was asked to stop: the rig".to_owned()));
+    assert!(matches!(ended, Err(Stop::Asked("the rig"))), "{ended:?}");
+    assert_eq!(rig.turns().len(), 3);
+    let file = String::from_utf8(file).expect("the samples file is UTF-8");
+    let opens = |line: &&str, opening: &str| line.starts_with(opening);
+    let phases: Vec<&str> = (file.lines())
+        .filter(|line| opens(line, "{\"phase\":"))
+        .collect();
+    assert!(
+        matches!(phases[..], [load] if load.starts_with("{\"phase\":\"load\",\"begin_us\":")),
+        "{phases:?}"
+    );
+    let last = file.lines().last().expect("the file holds a line");
+    assert!(
+        !opens(&last, "{\"closed\":") && !opens(&last, "{\"failed\":"),
+        "{last}"
+    );
+    // The rig admitted the tape's first twelve fills, and the last three were in flight.
+    let admitted: Vec<u64> = rig.admissions.iter().map(|(_, key, _)| *key).collect();
+    let planned: Vec<u64> = case.load.iter().map(|asked| asked.key).collect();
+    assert_eq!(admitted, planned[..12]);
+    let read = File::read(&file);
+    let written: Vec<u64> = (read.span("load").rows.iter()).map(|row| row.key).collect();
+    assert_eq!(written, planned[..9]);
+    let in_flight = planned[9..12].iter().any(|key| written.contains(key));
+    assert!(!in_flight, "{written:?}");
 }
