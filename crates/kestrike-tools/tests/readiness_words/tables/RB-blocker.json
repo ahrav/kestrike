@@ -1360,7 +1360,7 @@
   {"case": "a_period_at_or_below_its_floor_reads_report_period_ahead_of_tick",
    "document": "docs/agents/reconciler.md",
    "region": [{"line": "| `report_period_us` |"}],
-   "in": ["The check stands ahead of the check of `Tick`, so such a file reads this line also where it states no `tick_us`, whose default of 10 s is above the period."]},
+   "in": ["The check stands ahead of the check of `Tick`, so such a file reads this line also where it states no `tick_us`, whose default is above such a period."]},
   {"case": "a_period_at_or_below_its_floor_reads_report_period_ahead_of_tick",
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"step": "3", "field": "Action"}, {"flat": true}],
