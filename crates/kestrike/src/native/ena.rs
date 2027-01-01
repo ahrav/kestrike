@@ -1020,6 +1020,12 @@ impl<'e> EnaPort<'e> {
         self.pci.command()
     }
 
+    /// Whether the function's Transactions Pending reads set now, as [`Function::request_pending`] reads it, for the line a case prints ahead of this port's stop: `None` where the bit cannot be read.
+    #[cfg(test)]
+    pub(crate) fn request_pending(&self) -> Option<bool> {
+        self.pci.request_pending()
+    }
+
     /// The ENI's allowance-exceeded counters, in [`ALLOWANCES`]' order,
     /// where the driver exposes them. A read that holds all five IDs
     /// fetches them by one command on the device's admin queue, and a
@@ -1615,6 +1621,12 @@ impl EnaPort<'_> {
 
     pub(crate) fn leased(mut self, lease: DeviceLease) -> Self {
         self.lease = Some(lease);
+        self
+    }
+
+    /// Gives the port `ring` as its effective receive ring, which a started port reports from its configuration. A detached port's ring is otherwise zero.
+    pub(crate) fn ringed(mut self, ring: u16) -> Self {
+        self.report.rx_ring = ring;
         self
     }
 
