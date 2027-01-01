@@ -5151,3 +5151,166 @@ fn a_driver_that_is_not_gcc_is_refused_by_the_name_it_gives_itself() {
     );
     assert_eq!(step.stdout, "", "{}", step.stderr);
 }
+
+/// `listed_through` starts the scratch crate's digest script over the include root `root` with
+/// `directory` as the one search directory of its flags.
+fn listed_through(lane: &Lane, krate: &Path, root: &Path, directory: &Path) -> Run {
+    let mut command = lane.command("bash");
+    command
+        .arg(krate.join("native/header-digest.sh"))
+        .arg(root)
+        .arg(format!("-I{}", directory.display()))
+        .arg("-march=native");
+    lane.run(command)
+}
+
+/// The refusal of a line that stands behind the listing's last, ahead of the line itself.
+const BEHIND: &str = "header-digest.sh: the dependency listing of cc holds a line behind the one that ends its rule in no continuation (rows L3 and L4): ";
+
+/// The digest script reads the listing as the one rule it is, and each line of the rule but its
+/// last ends in GCC's continuation. GCC writes a line feed that a name holds as it stands. The
+/// install's `spdk/version.h` is found through a search directory whose name holds one, so the
+/// header's name falls on two lines, and a file stands at each of the two cut names: `sub` in the
+/// include root and `spdk/version.h` under it. A script that tested the listing's last line alone
+/// for a missing continuation would print the digest of those two files in the header's place.
+/// The script exits 1, prints no digest and names the rows and the line behind the rule's end.
+/// Through the root itself the header under it has the digest computed here.
+#[test]
+fn a_name_that_holds_a_line_feed_is_refused_and_no_file_at_a_cut_name_is_hashed() {
+    let lane = Lane::new();
+    let krate = digest_crate(&lane);
+    let root = plain_install(&lane.path("first"));
+    let spelled = shown(&root);
+    let broken = PathBuf::from(format!("{spelled}/sub\n{spelled}"));
+    made(&broken.join("spdk"));
+    written(
+        &broken.join("spdk/version.h"),
+        "#define SPDK_VERSION_MAJOR 27\n",
+    );
+    written(&root.join("sub"), "#define CUT 1\n");
+    let step = listed_through(&lane, &krate, &root, &broken);
+    refused(&step, &format!("{BEHIND}{spelled}/spdk/version.h\n"));
+    assert_eq!(step.stdout, "", "{}", step.stderr);
+    let step = listed_through(&lane, &krate, &root, &root);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let listed = stream_of(&root, &["spdk/version.h"]);
+    assert_eq!(step.stdout, format!("{listed}\n"));
+}
+
+/// The digest script reads the prerequisites of the listing's one rule and no other word. With
+/// `-MP` among the flags GCC writes a phony target for each prerequisite behind the rule, and a
+/// file stands in the include root under each such target's name, a header's name and a colon.
+/// With two `-MT` words among the flags GCC writes their targets ahead of the script's own, and
+/// the first is a file of the root that nothing includes. A script that read every word of
+/// every line would hash those files. The script exits 1 and prints no digest: it names the line
+/// behind the rule's end, and the rule that does not open with its one target. Without those
+/// flags the digest is the one computed here from the install's three headers, with the files
+/// in place.
+#[test]
+fn a_phony_target_and_a_second_target_are_refused_and_no_file_under_their_names_is_hashed() {
+    let lane = Lane::new();
+    let krate = digest_crate(&lane);
+    let install = lane.path("first");
+    let root = plain_install(&install);
+    for name in HEADERS {
+        written(&root.join(format!("{name}:")), "#define PHONY 1\n");
+    }
+    written(&root.join("unread.h"), "#define UNREAD 1\n");
+    let unread = format!("{}/unread.h", shown(&root));
+    let with = |words: &[&str]| {
+        let mut command = lane.command("bash");
+        command
+            .arg(krate.join("native/header-digest.sh"))
+            .arg(&root)
+            .arg(format!("-I{}", root.display()))
+            .args(RELOCATABLE_FLAGS.split(' '))
+            .args(words);
+        lane.run(command)
+    };
+    let step = with(&["-MP"]);
+    refused(&step, BEHIND);
+    assert_eq!(step.stdout, "", "{}", step.stderr);
+    let step = with(&["-MT", &unread, "-MT", "y"]);
+    let reason = format!(
+        "header-digest.sh: the dependency listing of cc does not open with its one target `x: ` (row L2): {unread} "
+    );
+    refused(&step, &reason);
+    assert_eq!(step.stdout, "", "{}", step.stderr);
+    assert_eq!(
+        digest(&lane, &krate, None, &install),
+        summed(&install, None)
+    );
+}
+
+/// `padded` is a listing of exactly `length` bytes in GCC's form: the rule's first line, lines
+/// that each name `header` once more behind a continuation, and a last line that names one file
+/// outside every root, as long as the count needs.
+fn padded(header: &str, length: usize) -> String {
+    let first = "x: native/bindings.h \\\n";
+    let line = format!(" {header} \\\n");
+    let lines = (length - first.len() - 4) / line.len();
+    let fill = length - first.len() - lines * line.len() - 3;
+    let listing = format!("{first}{} /{}\n", line.repeat(lines), "f".repeat(fill));
+    assert_eq!(listing.len(), length, "the listing holds the bytes asked");
+    listing
+}
+
+/// The digest script reads a listing of at most one mebibyte. The stand-in driver prints a
+/// listing in GCC's form of one byte more, which names one header of the root many times: the
+/// script exits 1, prints no digest and names the bound and its row, where a script that read
+/// the listing whole would print the header's digest. A listing of exactly the bound is read
+/// and gives the digest computed here.
+#[test]
+fn a_listing_above_one_mebibyte_is_refused_and_one_of_the_bound_is_read() {
+    const LISTING_BYTES_MAX: usize = 1 << 20;
+    let lane = Lane::new();
+    let krate = digest_crate(&lane);
+    let install = lane.path("first");
+    let root = plain_install(&install);
+    stand_in_driver(&lane, GCC_BANNER);
+    let header = format!("{}/spdk/version.h", shown(&root));
+    written(
+        &lane.path("listing"),
+        padded(&header, LISTING_BYTES_MAX + 1),
+    );
+    let step = digested(&lane, &krate, None, &install);
+    refused(
+        &step,
+        "header-digest.sh: the dependency listing of cc holds more than 1048576 bytes (row L1)\n",
+    );
+    assert_eq!(step.stdout, "", "{}", step.stderr);
+    written(&lane.path("listing"), padded(&header, LISTING_BYTES_MAX));
+    let step = digested(&lane, &krate, None, &install);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let listed = stream_of(&root, &["spdk/version.h"]);
+    assert_eq!(step.stdout, format!("{listed}\n"));
+}
+
+/// The listing ends with its rule's last line. The stand-in driver prints the rule and behind
+/// it a blank line, and then a second rule whose prerequisite is a file of the root that
+/// nothing includes: the script exits 1 for each, prints no digest and names the rows and the
+/// line, where a script that read every line would pass the first over and hash the second's
+/// file. The rule alone gives the digest computed here.
+#[test]
+fn a_line_behind_the_end_of_the_listing_s_rule_is_refused() {
+    let lane = Lane::new();
+    let krate = digest_crate(&lane);
+    let install = lane.path("first");
+    let root = plain_install(&install);
+    stand_in_driver(&lane, GCC_BANNER);
+    written(&root.join("unread.h"), "#define UNREAD 1\n");
+    let spelled = shown(&root);
+    let rule = format!("x: native/bindings.h \\\n {spelled}/spdk/version.h\n");
+    let second = format!("y: {spelled}/unread.h\n");
+    for behind in ["\n", second.as_str()] {
+        written(&lane.path("listing"), format!("{rule}{behind}"));
+        let step = digested(&lane, &krate, None, &install);
+        refused(&step, &format!("{BEHIND}{behind}"));
+        assert_eq!(step.stdout, "", "{behind:?}: {}", step.stderr);
+    }
+    written(&lane.path("listing"), &rule);
+    let step = digested(&lane, &krate, None, &install);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let listed = stream_of(&root, &["spdk/version.h"]);
+    assert_eq!(step.stdout, format!("{listed}\n"));
+}

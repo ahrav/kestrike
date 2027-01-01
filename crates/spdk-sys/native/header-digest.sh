@@ -24,9 +24,10 @@
 # alone. The two then resolve a name to one file, a forced include that GCC looks up in its working
 # directory among them.
 #
-# Of what the script reads and does not write, two take a form it must hold them to: its caller's words and
-# what its compiler says of itself. This table states the one form of each that the script reads. It refuses
-# every other form by a line that names the word or the driver and the row.
+# Of what the script reads and does not write, three take a form it must hold them to: its caller's words,
+# what its compiler says of itself, and the dependency listing the compiler prints. This table states the
+# one form of each that the script reads. It refuses every other form ahead of any read of a header, by a
+# line that names the word, the driver or the listing and the row.
 #
 # Of its caller's words:
 #
@@ -44,9 +45,32 @@
 # Of the driver:
 #
 #   D1  `cc -v` exits 0 and writes on standard error a line that opens with `gcc version `, which GCC's
-#       driver writes of itself. The script reads a dependency listing as GCC writes one. Another driver
-#       is refused by the first line it wrote there: Clang writes a slash in the place of a name's
-#       backslash, which the refusal of an escaped name cannot see.
+#       driver writes of itself. The rows L1 to L5 are GCC's form of a listing. Another driver is
+#       refused by the first line it wrote there: Clang writes a slash in the place of a name's
+#       backslash, which row L5 cannot see.
+#
+# Of the listing, which `cc -M -MT x` prints as one Make rule:
+#
+#   L1  It holds at most LISTING_BYTES_MAX bytes, a working value: the listing of a pinned install
+#       holds about 14,000. The read ends one byte past the bound.
+#   L2  It opens with the rule's one target, its colon and a space, `x: `. The script names its target
+#       behind the install's flags, and GCC writes a target of the flags ahead of it.
+#   L3  Each line but the last ends in a space and a backslash, GCC's continuation, and each line behind
+#       the first opens with a space. GCC writes a line feed that a name holds as it stands, so such a
+#       name falls on two lines and is refused here.
+#   L4  The first line that ends in no backslash is the rule's last, and the listing ends with it: a blank
+#       line, a second rule and the phony targets of `-MP` are lines behind the rule's end.
+#   L5  No line holds a dollar sign, or a backslash anywhere but at its end. GCC writes a backslash
+#       ahead of a space, a tab or a `#` that a name holds, and two dollar signs for one; split at its
+#       spaces, such a name falls into parts or reads as another name, and a file that stands at a
+#       part's name or at the doubled name would be hashed in the header's place. The line is refused
+#       by the name that holds the byte. A last line that ends in a backslash ends in a name's own.
+#   L6  The names are the words behind the target, parted by spaces. The install's headers are the
+#       names that open with the include root as spelled, or with its physical path, and a slash: cc
+#       names a header under the path it opened, and GCC shortens a system header's path to its
+#       physical one. Each is kept by its path below the root. awk compares a name with either root as
+#       strings of bytes, in the C locale this script sets, so no byte of a root is read as syntax. A
+#       listing with no such name fails.
 #
 # One pipe carries each header's name record and then the header's bytes to
 # sha256sum, so the script keeps no file between its compiler and its digest.
@@ -80,6 +104,8 @@ fi
 # bindings of the checkout it was started in. The directory is the crate's, where the build script compiles the
 # shim.
 cd -P -- "$(dirname -- "$0")/.."
+# Row L1.
+LISTING_BYTES_MAX=1048576
 from='' to=''
 if [ "${1:-}" = --prefixes ]; then
   [ $# -ge 4 ] && [[ $2$3 != *$'\n'* ]] \
@@ -119,47 +145,43 @@ banner=$(env -i "${kept[@]}" cc -v 2>&1 > /dev/null) \
   echo "header-digest.sh: cc is not GCC, whose dependency listing alone the digest reads (row D1); \`cc -v\` wrote: ${banner%%$'\n'*}" >&2
   exit 1
 }
-# cc writes its listing as a Make rule: names between spaces, a backslash at the end of each line but the last,
-# a backslash ahead of a space, a tab or a `#` that a name holds, and two dollar signs for one. Split at its
-# spaces, a name with such a backslash, or with a backslash of its own, falls into parts, and a name with a dollar
-# sign reads as another name; a file that stands at a part's name or at the doubled name would be hashed in the
-# header's place. So a line that holds a dollar sign, or a backslash anywhere but at its end, is refused by the
-# name that holds it. The listing's last line ends in no backslash of cc's, so one that does ends in a name's own
-# and is refused by that name. The program keeps the first name it refuses and prints the one refusal at its
-# end. Of every other line, the install's headers are the names that open with the include root as spelled, or
-# with its physical path, and a slash: cc names a header under the path it opened, and GCC shortens a system
-# header's path to its physical one. Each is kept by its path below the root. awk compares a name with either
-# root as strings of bytes, in the C locale this script sets, so no byte of a root is read as syntax: a `.` or a
-# `[` in the root stands for itself. A name outside both roots that is a forced file, or ends in a slash and a
-# forced file, is refused by row C3. A listing with no file under a root fails.
-relative=$(env -i "${kept[@]}" cc -Inative "$@" -M -MT x native/bindings.h \
-  | ROOT="$includedir/" PHYSICAL="$physical/" FORCED="$forced" awk -F'[ ]' '
-  BEGIN { files = split(ENVIRON["FORCED"], file, "\n") }
-  match($0, /([^ \\]|\\.)*(\\.|[$])([^ \\]|\\.)*/) { unread = substr($0, RSTART, RLENGTH); exit }
+# Rows C3 and L1 to L6. The one awk program holds the whole listing to the rows, keeps the first line it refuses
+# and reads no further; it prints a name only at its end, where it refused nothing.
+relative=$(env -i "${kept[@]}" cc -Inative "$@" -M -MT x native/bindings.h | head -c "$((LISTING_BYTES_MAX + 1))" \
+  | ROOT="$includedir/" PHYSICAL="$physical/" FORCED="$forced" MAX="$LISTING_BYTES_MAX" awk -F'[ ]' '
   {
-    last = $0
-    sub(/\\$/, "")
-    for (i = 1; i <= NF; i++)
-      if (index($i, ENVIRON["ROOT"]) == 1) print substr($i, length(ENVIRON["ROOT"]) + 1)
-      else if (index($i, ENVIRON["PHYSICAL"]) == 1) print substr($i, length(ENVIRON["PHYSICAL"]) + 1)
-      else for (j = 1; j <= files; j++)
-        if (file[j] != "" && ($i == file[j] || substr($i, length($i) - length(file[j])) == "/" file[j])) {
-          outside = file[j] " at " $i
-          exit
-        }
+    bytes += length($0) + 1
+    if (bytes > ENVIRON["MAX"] + 0) { refusal = "holds more than " ENVIRON["MAX"] " bytes (row L1)"; exit }
+    if (ended) { refusal = "holds a line behind the one that ends its rule in no continuation (rows L3 and L4): " $0; exit }
+    if (NR == 1 && $0 !~ /^x: /) { refusal = "does not open with its one target `x: ` (row L2): " $0; exit }
+    if (NR > 1 && $0 !~ /^ /) { refusal = "holds a line that opens with no space (row L3): " $0; exit }
+    if (match($0, /([^ \\]|\\.)*(\\.|[$])([^ \\]|\\.)*/)) { unread = substr($0, RSTART, RLENGTH); exit }
+    if ($0 ~ / \\$/) sub(/ \\$/, "")
+    else if ($0 ~ /\\$/) { unread = $0; sub(/^.* /, "", unread); exit }
+    else ended = 1
+    for (i = (NR == 1 ? 2 : 1); i <= NF; i++) if ($i != "") names[++count] = $i
   }
   END {
-    if (outside != "") {
-      print "header-digest.sh: the compiler reads the forced file " outside ", outside the include root " \
-        substr(ENVIRON["ROOT"], 1, length(ENVIRON["ROOT"]) - 1) " (row C3)" >"/dev/stderr"
-      exit 1
-    }
-    if (unread == "" && last ~ /\\$/) { unread = last; sub(/^.* /, "", unread) }
     if (unread != "") {
       print "header-digest.sh: cc lists a file whose name holds a space, a tab, a number sign, a backslash or a dollar sign, which the digest does not read: " \
         unread >"/dev/stderr"
       exit 1
     }
+    if (refusal == "" && NR == 0) refusal = "is empty (row L2)"
+    if (refusal == "" && !ended) refusal = "ends in a continuation, so its one rule has no end (row L4)"
+    if (refusal != "") { print "header-digest.sh: the dependency listing of cc " refusal >"/dev/stderr"; exit 1 }
+    files = split(ENVIRON["FORCED"], file, "\n")
+    for (i = 1; i <= count; i++) {
+      if (index(names[i], ENVIRON["ROOT"]) == 1) below[i] = substr(names[i], length(ENVIRON["ROOT"]) + 1)
+      else if (index(names[i], ENVIRON["PHYSICAL"]) == 1) below[i] = substr(names[i], length(ENVIRON["PHYSICAL"]) + 1)
+      else for (j = 1; j <= files; j++)
+        if (file[j] != "" && (names[i] == file[j] || substr(names[i], length(names[i]) - length(file[j])) == "/" file[j])) {
+          print "header-digest.sh: the compiler reads the forced file " file[j] " at " names[i] ", outside the include root " \
+            substr(ENVIRON["ROOT"], 1, length(ENVIRON["ROOT"]) - 1) " (row C3)" >"/dev/stderr"
+          exit 1
+        }
+    }
+    for (i = 1; i <= count; i++) if (below[i] != "") print below[i]
   }')
 [ -n "$relative" ] || {
   echo "header-digest.sh: the compiler names no header of native/bindings.h under $includedir or $physical" >&2
