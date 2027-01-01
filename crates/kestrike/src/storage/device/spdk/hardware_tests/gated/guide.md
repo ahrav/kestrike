@@ -2127,7 +2127,11 @@ What a verdict of `check` rests on, beside the rules above:
   last start and right ahead of its first request, so only a pass that sends spends the attempt. A `reuse`
   that ends ahead of its reservation, at a refusal, at a dial that fails or at a later start that stands,
   publishes no reuse record, exits 1 or 2 as its end has it, and can be started again behind the same
-  start. Each order of commands in this guide calls `reuse` once behind a start. A pass that a
+  start. A `reuse` over a ledger with no filled key sends nothing either: it dials no owner, reserves
+  nothing, publishes no record and exits as a pass that read no key did. A pass whose
+  connection says that it wrote no request whole takes its reservation away under the ledger's lock,
+  publishes no record and exits 1. An ending behind a written request, and one that the connection does
+  not tell from it, keeps the reservation and publishes the record. Each order of commands in this guide calls `reuse` once behind a start. A pass that a
   signal cut leaves its reservation and no reuse record. `check` then gives no result (`start N holds the
   reservation of a reuse and no reuse record`), where the pass ran at the judged start and where it ran at
   a start below it, unless a failure stands, which reads with those words under `refused`. Only an absent

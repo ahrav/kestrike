@@ -51,7 +51,12 @@
 //!   stands ends the attempt in the reservation's words, whatever it names. It reserves its attempt on disk
 //!   ([`attempted`]) under the ledger's lock, behind its dial and its second look at the last start and
 //!   right ahead of its first request. A pass that ends ahead of its reservation sent nothing: it publishes
-//!   no reuse record, and the same start can be asked again. A pass that a signal cut leaves its reservation and no reuse record, and `check`
+//!   no reuse record, and the same start can be asked again. A pass over no filled key sends nothing either:
+//!   it dials no owner, reserves nothing and publishes no record. A pass whose connection says that it wrote
+//!   no request whole takes
+//!   its reservation away under the ledger's lock and publishes no record. An ending behind a written request, and one that the
+//!   connection does not tell from it, keeps the reservation and publishes the record. A pass that a signal
+//!   cut leaves its reservation and no reuse record, and `check`
 //!   says so ([`cut_short`]): at whichever start up to the judged one the pass ran, the cycle is no result
 //!   unless a failure stands, which then reads with those words under `refused`. Only an absent entry at the
 //!   reuse record's name reads as no record: a lookup of that name that fails otherwise is the refusal of
@@ -521,6 +526,23 @@ impl<C: Call> Call for Relay<'_, C> {
             }
         }
         reply
+    }
+}
+
+/// `Written` is the connection of one pass of `reuse` with one note: whether the connection wrote a request
+/// of the pass whole. It sends each call through [`Call::called`], whose hook the cell's connection runs once
+/// behind a request that it wrote whole and ahead of that request's reply, and not at all for a call that
+/// ended ahead of its request or inside its write. A connection that does not tell the two apart runs the
+/// hook ahead of each call, so its pass reads as one that wrote.
+struct Written<C> {
+    call: C,
+    whole: bool,
+}
+
+impl<C: Call> Call for Written<C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        let whole = &mut self.whole;
+        self.call.called(request, &mut || *whole = true)
     }
 }
 
@@ -2024,6 +2046,10 @@ pub(super) fn reusing_with<C: Call>(
     let Some((ledger, mut book)) = ledger else {
         return failed("the cycle holds no ledger: reuse refills what a fill wrote");
     };
+    // A pass over no filled key sends no request: it dials no owner, reserves nothing and publishes no reuse
+    // record, and it ends below as a pass that read no key ends.
+    let keys = filled(&ledger);
+    let sends = !keys.is_empty();
     let mut tally = Reused {
         form: FORM,
         run: base.run.clone(),
@@ -2057,12 +2083,21 @@ pub(super) fn reusing_with<C: Call>(
         )),
         Err(error) => Err(format!("the state directory: {:?}", error.kind())),
     };
-    let dialed = another().and_then(|()| connect(exercise, &pattern, &opening));
+    let dialed = match sends {
+        true => another()
+            .and_then(|()| connect(exercise, &pattern, &opening))
+            .map(Some),
+        false => Ok(None),
+    };
     // The attempt is reserved under the ledger's lock, behind the dial and the second look at the last start
     // and right ahead of the first request: only a pass that sends spends it. `twice` holds the refusal of
-    // an entry that took the reservation's name behind the command's first look.
-    let (mut reserved, mut twice) = (false, None);
-    let passed = dialed.and_then(|mut call| {
+    // an entry that took the reservation's name behind the command's first look. `unsent` is whether the
+    // pass ended in an error with no request of it written whole, as its connection says.
+    let (mut reserved, mut twice, mut unsent) = (false, None, false);
+    let passed = dialed.and_then(|call| {
+        let Some(call) = call else {
+            return Ok(());
+        };
         another()?;
         if let Err(why) = attempted(dir, base, last) {
             twice = Some(why.clone());
@@ -2077,31 +2112,53 @@ pub(super) fn reusing_with<C: Call>(
                 None,
             ),
         };
-        let keys = filled(&ledger);
         let over = (&pattern, keys.as_slice(), session);
-        tried(
+        let mut call = Written { call, whole: false };
+        let passed = tried(
             (&mut call, &mut book),
             over,
             &mut tally,
             late,
             covering,
             taking,
-        )
+        );
+        unsent = passed.is_err() && !call.whole;
+        passed
     });
     // A pass that ended ahead of its reservation sent no request. It publishes no reuse record, so the same
     // start can be asked again.
-    if !reserved {
+    if sends && !reserved {
         let why = passed.err().unwrap_or_default();
         return match twice {
             Some(why) => usage(&why),
             None => failed(&why),
         };
     }
+    // A pass whose connection wrote no request whole read no key and left the owner no request to answer.
+    // It takes its reservation away, under the ledger's lock that its book still holds, and publishes no
+    // reuse record, so the same start can be asked again. A removal that fails leaves the reservation, which
+    // `check` reads as a pass that left no record.
+    if unsent {
+        let name = record_name(ATTEMPT, last);
+        let released =
+            std::fs::remove_file(dir.join(&name)).and_then(|()| state::sync_directory(dir));
+        let why = passed.err().unwrap_or_default();
+        return match released {
+            Ok(()) => failed(&format!(
+                "{why}: the connection wrote no request of the pass, which leaves neither its \
+                 reservation nor a reuse record"
+            )),
+            Err(error) => failed(&format!("{why}; {name}: {:?}", error.kind())),
+        };
+    }
     // The kill ends the channel, so the call that it cut ends with the channel's report of a channel that ended
     // or broke. A call that ended at its limit ended beside an owner that still held the channel.
     let cut = channel_ended;
     let name = record_name("reuse", last);
-    let published = state::publish(dir, &name, instants::line(&tally).as_bytes());
+    let published = match sends {
+        true => state::publish(dir, &name, instants::line(&tally).as_bytes()),
+        false => Ok(()),
+    };
     // The settle record stands only over a taken record, behind a cut and behind the reuse record. A fault
     // between the two publications then leaves a reuse record with no settle record. The missing settle
     // record keeps `check` from passing the cycle, and a hit that fails the cycle still reads `check:1` or

@@ -4291,6 +4291,114 @@ fn a_reuse_whose_dial_fails_leaves_neither_record_and_a_second_reuse_behind_the_
     );
 }
 
+/// A pass whose connection wrote no request spends no attempt. The `reuse` behind start 2 dials, reserves its
+/// attempt and sends its first read over a channel that ended behind the dial: the connection says that it
+/// wrote no byte of that request. The pass takes its reservation away and publishes no reuse record, and it
+/// exits 1 with every entry of the state directory as it stood. The same start is asked again, and that
+/// `reuse` runs its pass and writes its record.
+#[test]
+fn a_reuse_whose_channel_ends_ahead_of_its_first_request_leaves_neither_record_and_a_second_reuse_serves()
+ {
+    let cycle = Cycle::new();
+    let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+    let (unsent, served) = behind_a_kill(&cycle, || {
+        let stood = entries(dir);
+        // An owner's end under the session of start 2, in a directory beside the state directory: it
+        // answers the dial's session check and leaves ahead of the pass's first request.
+        let (session, beside) = (second_session(dir), dir.with_file_name("o"));
+        let mut private = std::fs::DirBuilder::new();
+        private.mode(0o700).create(&beside).unwrap();
+        let (taken, closed) = (AtomicU64::new(0), AtomicBool::new(false));
+        let first = std::cell::OnceCell::new();
+        let exit = std::thread::scope(|threads| {
+            let _closed = Raised(&closed);
+            let (taken, closed, state) = (&taken, &closed, &beside);
+            let owner =
+                threads.spawn(move || standing_in(state, session, taken, &|| false, closed));
+            let ahead = || {
+                closed.store(true, Ordering::Release);
+                while !owner.is_finished() {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            };
+            let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                let mut exercise = exercise.clone();
+                exercise.base.state = beside.clone();
+                Ok(Noting {
+                    call: commands::remote(&exercise, acts, opening)?,
+                    ahead: &ahead,
+                    first: &first,
+                })
+            };
+            reusing(exercise, own_euid(), connect, &mut clock_us)
+        });
+        let unsent = (
+            exit,
+            first.into_inner(),
+            taken.into_inner(),
+            entries(dir) == stood,
+        );
+        let served = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
+        let reserved = entries(dir).contains_key(&record_name("reuse-attempt", 2));
+        let tally: Option<Reused> = recorded(dir, "reuse", 2, base).unwrap();
+        (unsent, (served, reserved, tally))
+    });
+    assert_eq!(
+        unsent,
+        (
+            1,
+            Some((false, Some("the channel ended".to_owned()))),
+            0,
+            true
+        ),
+        "the channel ended ahead of the first byte of the pass's first request: the reuse exits 1 and \
+         leaves no reservation, no reuse record and no other change"
+    );
+    let (exit, reserved, tally) = served;
+    let tally = tally.expect("the reuse record of the second reuse");
+    assert_eq!(
+        (exit, reserved, tally.exact > 0, tally.other.len()),
+        (0, true, true, 0),
+        "the same start asked again: the reuse runs its pass, reserves its attempt and writes its record: \
+         {tally:?}"
+    );
+}
+
+/// A `reuse` over a ledger with no filled key sends no request: it dials no owner, reserves nothing and
+/// publishes no reuse record. The first tenure holds the cycle's pattern record and a ledger of no row. Its
+/// `reuse` exits 0, as a pass that read no key and owed no range did, and changes no entry.
+#[test]
+fn a_reuse_over_a_ledger_with_no_filled_key_dials_no_owner_and_leaves_neither_record() {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (first, (exit, dialed, kept), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
+            let workload = exercise.snapshot().unwrap();
+            let (pattern, _) = commands::patterned(exercise, &workload).unwrap();
+            state::publish(dir, commands::PATTERN, pattern.as_bytes()).unwrap();
+            drop(Book::create(dir, &exercise.header()).unwrap());
+            let stood = entries(dir);
+            let dialed = Cell::new(0);
+            let noting = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                dialed.set(dialed.get() + 1);
+                commands::remote(exercise, acts, opening)
+            };
+            let exit = reusing(exercise, own_euid(), noting, &mut clock_us);
+            (exit, dialed.get(), entries(dir) == stood)
+        });
+    assert_eq!(first.open, Opened::Cold, "{first:?}");
+    assert_eq!(
+        (exit, dialed, kept),
+        (0, 0, true),
+        "a pass over no filled key reads none: the reuse exits 0 with no dial, no reservation, no reuse \
+         record and no other change"
+    );
+}
+
 /// A second `reuse` is refused at its head, ahead of the ledger's opening. The first `reuse` behind start 2
 /// runs its pass. Bytes with no line feed then stand behind the ledger's last row, a torn tail, which the
 /// opening of the ledger cuts. The second `reuse` exits 2 and changes no entry: the tail stays as it was.

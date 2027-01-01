@@ -53,13 +53,20 @@ attempt whatever it names. `reuse` reserves its attempt on disk under
 the ledger's lock, behind its dial and right ahead of its first
 request, so only a pass that sends spends the attempt, and a `reuse`
 that ends ahead of it publishes no reuse record and can be started
-again. Reason: the check places a session's ledger rows by position and
+again. A `reuse` over a ledger with no filled key dials no owner,
+reserves nothing and publishes no record. A pass whose connection says that it wrote no request whole takes
+its reservation away under the ledger's lock and publishes no record;
+an ending behind a written request, and one that the connection does
+not tell from it, keeps both. Reason: the check places a session's ledger rows by position and
 reads the refills of one session as one pass's, so a second pass could
 turn a cycle that lost a key into a pass, and no rule told such a
 cycle. A reservation made ahead of the dial spent the attempt of a
 `reuse` that sent nothing and left a record of no read, and a pass
 that ran over a standing record and was cut left the older record in
-the place of its own. The reservation is the mark that a second `fill`
+the place of its own. A channel that ended between the dial and the
+first request spent the start as well, with a record of one key read
+that no owner was asked for, and the coverage that the start owed was
+lost with it. The reservation is the mark that a second `fill`
 lodges, with
 one more kind. It is a record that a crash exercise alone writes, so
 the reading exercise's check, which refuses a crash exercise's cycle by
