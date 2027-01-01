@@ -5959,17 +5959,20 @@ fn record_refuses_an_install_whose_core_no_install_record_holds() {
 /// instruction than the build's refusal of the same install. Each record keeps its bytes.
 ///
 /// The crate is a copy that holds the two shipped records, and a stand-in `uname` names the
-/// machine. The case's own tree holds the prefix and the copy under a directory whose name
-/// holds a blank. The metadata and `record` name the prefix through a link in the crate's
-/// copy, by the spelling `/proc/self/cwd/linked`: the script enters its crate, and the reader
-/// and `pkg-config` start there, so that one spelling of no blank leads each of them to the
+/// machine. The label of the case's tree holds a blank, so the tree's own directory, which
+/// the scratch helper makes at mode 0700, holds the blank and is the scratch directory of
+/// each row. The metadata and `record` name the prefix through a link in the crate's copy,
+/// by the spelling `/proc/self/cwd/linked`: the script enters its crate, and the reader and
+/// `pkg-config` start there, so that one spelling of no blank leads each of them to the
 /// prefix, `pkg-config` answers with words the reader takes, and each row reaches its line.
-/// The case makes no entry outside its tree. A case that named the prefix by its own path
-/// gets an answer that the blank parts, and neither row reaches its line.
+/// The link and the prefix stand inside the case's guarded tree. A case that named the
+/// prefix by its own path gets an answer that the blank parts, and neither row reaches its
+/// line. One that held the blank in a directory it made below the tree gives the script a
+/// scratch directory of the umask's mode, which the script refuses under a umask of 002.
 #[test]
 fn record_sends_a_portable_install_of_other_flags_to_the_regeneration_and_to_no_build() {
-    let tree = Tree::new("install-record-flags");
-    let root = &tree.0.join("a blank");
+    let tree = Tree::new("install-record flags");
+    let root = &tree.0;
     let (stub, prefix) = (root.join("stub"), root.join("prefix"));
     let (pc, share) = (prefix.join("lib/pkgconfig"), prefix.join("share/spdk-sys"));
     for directory in [&pc, &share, &prefix.join("include"), &stub] {
