@@ -1315,7 +1315,7 @@ fn a_start_behind_any_other_end_a_part_of_a_line_or_no_end_goes_on() {
             ];
             for (row, record) in rows {
                 let stage = Stage::new("supervise-other-ends");
-                fs::write(stage.state.join(RECORD_NAME), &record).unwrap();
+                private(&stage.state.join(RECORD_NAME), record.as_bytes());
                 let (ended, said, asked) = first_start(&stage, &refusing);
                 assert!(matches!(ended, Ok(Stopped::Requested)), "{row}: {ended:?}");
                 assert_eq!((said.as_str(), asked), (NO_AGENT, 1), "{row}");
