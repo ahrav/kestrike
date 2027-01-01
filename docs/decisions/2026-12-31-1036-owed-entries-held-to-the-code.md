@@ -15,15 +15,19 @@ page and the one sentence that the same landing added to an older entry:
 the additions and the one changed line of the merge `13c312f9238e`
 against its first parent `88a830839aea`. It held them against the tree
 of the commit it started from, `bd5f80dd4148`. That commit's page holds
-owed entries that the reading did not take. An earlier landing, the
-merge `569c7e8223` against its first parent `1b194a5072c3` on
-30 December 2026, put twenty-nine entries on the page and changed one
-older entry, by three commits: `f14147ee81` with twenty-two entries,
-`7cd4e634c9` with five and the one changed, and `d3739f1ac6` with two.
-The reading read none of them; the entry that opens "A measuring
-driver's samples file of form 2" is one. Neither did it read the owed
-entries that came onto the page afterwards, by another landing of
-31 December 2026.
+owed entries that the reading did not take. Two things are told apart
+here. By the first-parent history of the base branch: an earlier
+landing, the merge `569c7e8223` against its first parent `1b194a5072c3`
+on 30 December 2026, put twenty-nine entries on the page and changed one
+older entry, by three commits, `f14147ee81` with twenty-two entries,
+`7cd4e634c9` with five and the one changed, and `d3739f1ac6` with two;
+and a later landing of 31 December 2026 put further owed entries on the
+page. By what each reading covered: this reading read none of either
+landing's entries, and the entry that opens "A measuring driver's
+samples file of form 2" is one of the earlier landing's; the reading of
+the later landing, whose file names what it took, read of the earlier
+landing's entries only the words that the later landing changed in the
+entry of 2026-12-29 that opens "The binder's tool runner".
 
 Reason: an entry is dated and the reviews of its change read it, so it
 is not written anew; a clause that says more than the code misleads the
