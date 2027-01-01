@@ -1,7 +1,8 @@
 //! Replays the committed traces of one projection of the joins, `captureSuffix` of `quint/joins.qnt`, against one
 //! storage: its capture pass, its suffix log and the store's record, driven through the capture model's and the suffix
 //! model's drivers together. The child module `pass` replays those of a second projection, `passPublication`, over the same
-//! world and through the prefix model's driver as well.
+//! world and through the prefix model's driver as well. The child module `closed` replays two runs of `suffixClosed` of
+//! `quint/suffix.qnt` over the same world.
 //!
 //! Each trace under `join_replay_fixtures` is one directed run, from the initial state to the first state at which its
 //! witness holds: five runs, 82 steps together. The storage is the capture replay's, three slots over four payload
@@ -126,6 +127,8 @@ macro_rules! runs {
     };
 }
 
+#[path = "closed_replay_tests.rs"]
+mod closed;
 #[path = "join_pass_replay_tests.rs"]
 mod pass;
 
@@ -1365,34 +1368,45 @@ fn a_joint_trace_of_another_model_text_step_count_or_recipe_is_refused() {
     assert_eq!(failed, "state 10: the storage took scan");
 }
 
-/// Quint makes each witness's trace again; the committed fixture must equal it byte for byte, so the workspace replay of
-/// the committed fixtures replays the models' traces.
-#[test]
-#[ignore = "generated join traces; the quint lane runs it with Quint on PATH"]
-fn generated_join_traces_replay() {
+/// Has the trace writer `tool` make the traces of `runs` again with Quint, under `args` and in a scratch directory named for
+/// `family`, holds each to its committed bytes, and replays it by `replay`, which returns the action of each step.
+fn regenerated(
+    runs: &[Run],
+    (family, tool, args): (&str, &str, &[&str]),
+    replay: impl Fn(&str) -> Result<Vec<String>, String>,
+) {
     use crate::bind::fixture::ReplayScratch;
 
-    let traces = ReplayScratch::tool("join", "joins_fixtures", &["--timeout", "0"]);
-    let declared = RUNS.iter().map(|run| run.witness.to_owned()).collect();
+    let traces = ReplayScratch::tool(family, tool, args);
+    let declared = runs.iter().map(|run| run.witness.to_owned()).collect();
     assert_eq!(
         crate::replay_trace::written(traces.path()),
         declared,
         "regenerated trace names differ from the declaration"
     );
     let mut steps = 0;
-    for run in &RUNS {
+    for run in runs {
         let generated = traces.trace(run.witness);
         assert!(
             generated == run.json,
             "{}: the committed trace differs from the model's",
             run.witness
         );
-        let taken = replay(&generated, Driver::Faithful);
+        let taken = replay(&generated);
         let taken = taken.unwrap_or_else(|error| panic!("{}: {error}", run.witness));
         steps += taken.len();
     }
     println!(
         "core replay: traces={} actions={steps} agreement=all",
-        RUNS.len()
+        runs.len()
     );
+}
+
+/// Quint makes each witness's trace again; the committed fixture must equal it byte for byte, so the workspace replay of
+/// the committed fixtures replays the models' traces.
+#[test]
+#[ignore = "generated join traces; the quint lane runs it with Quint on PATH"]
+fn generated_join_traces_replay() {
+    let tool = ("join", "joins_fixtures", &["--timeout", "0"][..]);
+    regenerated(&RUNS, tool, |json| replay(json, Driver::Faithful));
 }

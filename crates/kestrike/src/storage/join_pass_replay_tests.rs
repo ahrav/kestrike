@@ -893,30 +893,7 @@ fn a_pass_trace_of_another_model_text_step_count_or_recipe_is_refused() {
 #[test]
 #[ignore = "generated pass traces; the quint lane runs it with Quint on PATH"]
 fn generated_pass_traces_replay() {
-    use crate::bind::fixture::ReplayScratch;
-
     let mode = ["--pass-publication", "--timeout", "0"];
-    let traces = ReplayScratch::tool("join", "joins_fixtures", &mode);
-    let declared = RUNS.iter().map(|run| run.witness.to_owned()).collect();
-    assert_eq!(
-        crate::replay_trace::written(traces.path()),
-        declared,
-        "regenerated trace names differ from the declaration"
-    );
-    let mut steps = 0;
-    for run in &RUNS {
-        let generated = traces.trace(run.witness);
-        assert!(
-            generated == run.json,
-            "{}: the committed trace differs from the model's",
-            run.witness
-        );
-        let taken = replay(&generated, Driver::Faithful);
-        let taken = taken.unwrap_or_else(|error| panic!("{}: {error}", run.witness));
-        steps += taken.len();
-    }
-    println!(
-        "core replay: traces={} actions={steps} agreement=all",
-        RUNS.len()
-    );
+    let tool = ("join", "joins_fixtures", &mode[..]);
+    regenerated(&RUNS, tool, |json| replay(json, Driver::Faithful));
 }

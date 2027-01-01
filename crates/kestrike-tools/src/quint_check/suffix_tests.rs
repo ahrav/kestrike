@@ -523,7 +523,7 @@ fn the_closed_cases_check_the_second_module_of_the_whole_file_and_no_other_case_
     let whole = source_text(&source(), "suffix.qnt");
     let pinned = "module suffixClosed {\n  pure val BOUND = 12\n  import suffix(BOUND = BOUND, UNCERTIFIED = 4) as S\n";
     assert_eq!(whole.matches(pinned).count(), 1);
-    let found = further(|name| name.starts_with("suffix-closed-"));
+    let found = further(|name| name.starts_with("suffix-closed-") && name != CLOSED_REPLAY);
     assert_eq!(found.len(), CLOSED_CASES.len());
     for ((f, texts, argv, states), &(name, invariant, count, lines)) in
         found.iter().zip(CLOSED_CASES)
@@ -1424,19 +1424,77 @@ fn the_dispatch_registers_the_suffix_defaults_without_witness_text_and_with_boun
     ));
 }
 
-/// The family's last case, its one replay, with the fields a replay has and the argv that runs its test by name.
-fn replay() -> Case {
+/// The family's two replays, the closed one ahead of the other, which is the family's last case, with the fields that a
+/// replay has.
+fn replays() -> [Case; 2] {
     let listed = cases(None).unwrap();
     let replays = |case: &&Case| case.fields().command == Command::Replay;
-    assert_eq!(listed.iter().filter(replays).count(), 1);
-    let replay = listed.last().unwrap().clone();
-    let fields = CaseFields {
-        command: Command::Replay,
-        family: "suffix".into(),
-        ..CaseFields::new("suffix-replay")
-    };
-    assert_eq!(replay.fields(), &fields);
+    let found: Vec<Case> = listed.iter().filter(replays).cloned().collect();
+    assert_eq!(found.last(), listed.last());
+    for (replay, name) in found.iter().zip([CLOSED_REPLAY, "suffix-replay"]) {
+        let fields = CaseFields {
+            command: Command::Replay,
+            family: "suffix".into(),
+            ..CaseFields::new(name)
+        };
+        assert_eq!(replay.fields(), &fields);
+    }
+    found.try_into().unwrap()
+}
+
+fn replay() -> Case {
+    let [_, replay] = replays();
     replay
+}
+
+/// The replay of the closed runs names its own test, its case text imports the second module of the whole file, and its
+/// result and receipt state the bounds that the module binds and the steps driven, all of them.
+#[test]
+fn the_closed_replay_names_its_test_reads_the_whole_file_and_states_the_module_s_bounds() {
+    let [replay, _] = replays();
+    let test = "storage::join_replay_tests::closed::generated_closed_traces_replay";
+    assert_eq!(argv(&replay), Ok(argv_text(forms::replay_argv(test))));
+    let texts = DISPATCH.inputs(&replay, &source()).unwrap();
+    let case = "module suffixCase {\n  import suffixClosed.* from \"./suffix\"\n}\n";
+    let whole = source_text(&source(), "suffix.qnt");
+    let wanted = [("suffix.qnt", &*whole), ("case.qnt", case)];
+    assert_eq!(texts, wanted.map(|(file, text)| (file.into(), text.into())));
+    let (member, stated) = DISPATCH.stated(&replay).unwrap();
+    assert_eq!(member, "trace_bounds");
+    assert_eq!(
+        crate::json::line_sorted(&Value::Object(stated)),
+        "{\"witnessClosedReleaseRecovered\": {\"BOUND\": 12, \"UNCERTIFIED\": 4, \"driven\": 8}, \
+         \"witnessDrainedReleaseRecovered\": {\"BOUND\": 12, \"UNCERTIFIED\": 4, \"driven\": 8}}"
+    );
+}
+
+#[test]
+fn the_closed_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_declaration() {
+    let [replay, _] = replays();
+    bound(
+        &replay,
+        ("witnessClosedReleaseRecovered", FAMILY, super::MODEL),
+        &["suffix.qnt", "case.qnt"],
+    );
+    // A trace of the closed runs pins the whole file, where one of the other replay pins the first module alone.
+    let scratch = Scratch::new("closed-whole");
+    let directory = scratch.0.join(CLOSED_FIXTURES);
+    fs::create_dir_all(&directory).unwrap();
+    fs::create_dir(scratch.0.join("quint")).unwrap();
+    for (name, _) in CLOSED_RUNS {
+        let leaf = format!("{name}.itf.json");
+        let from = source().join("..").join(CLOSED_FIXTURES).join(&leaf);
+        fs::copy(from, directory.join(&leaf)).unwrap();
+    }
+    let whole = source_text(&source(), "suffix.qnt");
+    let changed = whole.replacen("closed or covered,", "covered,", 1);
+    assert_ne!(changed, whole);
+    fs::write(scratch.0.join("quint/suffix.qnt"), changed).unwrap();
+    let refused = DISPATCH.inputs(&replay, &scratch.0.join("quint"));
+    assert_eq!(
+        refused.unwrap_err().to_string(),
+        "witnessClosedReleaseRecovered: fixture model, recipe or bounds drifted"
+    );
 }
 
 #[test]

@@ -47,6 +47,8 @@ pub struct Trace {
     name: String,
     model: String,
     sources: &'static [Source],
+    /// The trace pins its model by the whole file, and by the file's first module otherwise.
+    whole: bool,
     metadata: Object,
     steps: Integer,
     /// The leading steps the replay drives and compares.
@@ -93,6 +95,7 @@ impl Trace {
             name,
             model: model.into(),
             sources: &[],
+            whole: false,
             metadata,
             driven: steps.clone(),
             steps,
@@ -102,7 +105,7 @@ impl Trace {
     /// Each member of the trace's record that holds a digest, with the pinned file and whether the digest is of the
     /// whole file.
     fn pins(&self) -> impl Iterator<Item = (&str, (&str, bool))> {
-        let model = ("model_sha256", (&*self.model, !self.sources.is_empty()));
+        let model = ("model_sha256", (&*self.model, self.whole));
         let sources = self.sources.iter();
         std::iter::once(model).chain(sources.map(|source| (source.member, (source.file, true))))
     }
@@ -171,11 +174,11 @@ impl Declaration {
         })
     }
 
-    /// Has each trace pin each of `sources` beside its model. Such a trace pins its model by the whole file as well, and
-    /// every other trace by the file's first module.
+    /// Has each trace pin each of `sources` beside its model, which it pins by the whole file as well. Every other trace
+    /// pins its model by the file's first module.
     pub(super) fn beside(mut self, sources: &'static [Source]) -> Self {
         for trace in &mut self.traces {
-            trace.sources = sources;
+            (trace.sources, trace.whole) = (sources, true);
         }
         self
     }
@@ -322,7 +325,7 @@ pub(super) fn declares_more_than_agreement(case: &Case) -> bool {
 /// each declared member other than `model_sha256` equals, by Python's `==`, the recorded member of that
 /// name, an absent recorded member reading as null; when the recorded `model_sha256` equals the SHA-256
 /// of the model byte prefix ending at the exclusive offset returned by `forms::opening_end`, or of the whole model
-/// for a trace that pins sources beside it; when each source's recorded member equals the SHA-256 of the whole
+/// for a trace declared through [`Declaration::beside`]; when each source's recorded member equals the SHA-256 of the whole
 /// source; and when the length of `states` is the declared steps plus one. `verify_fixtures` accepts additional recorded members.
 ///
 /// # Errors

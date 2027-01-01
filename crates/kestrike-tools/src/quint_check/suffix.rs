@@ -10,7 +10,8 @@
 //!
 //! The replay case comes last and binds one committed trace for each run of [`RUNS`] and [`HANDOFF_RUNS`], the
 //! recipe as the unchanged model takes it under the run's settings. The replay against the suffix log and its store
-//! steps drives each trace's leading steps.
+//! steps drives each trace's leading steps. A second replay binds one committed trace for each run of [`CLOSED_RUNS`],
+//! over the module `suffixClosed` of the whole file, and drives every step of both against one storage.
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
@@ -791,6 +792,17 @@ const CLOSED_BARRED: &[(&str, (&str, &str))] = &[
     ("grant-unread-writes-nothing", GRANT_UNREAD),
 ];
 const CLOSED_BOUND: (&str, &str) = ("pure val BOUND = 12", "pure val BOUND = 10");
+const CLOSED_REPLAY: &str = "suffix-closed-replay";
+const CLOSED_FIXTURES: &str = "crates/kestrike/src/storage/closed_replay_fixtures";
+const CLOSED_REPLAY_TEST: &str =
+    "storage::join_replay_tests::closed::generated_closed_traces_replay";
+/// Each run that a trace replays, by its witness: its recipe, whose last step brings the first state at which the witness
+/// holds.
+#[rustfmt::skip]
+const CLOSED_RUNS: &[(&str, Recipe)] = &[
+    ("witnessClosedReleaseRecovered", &[REMOVED_X, &["close", "service(1)", "lose", "recover"]]),
+    ("witnessDrainedReleaseRecovered", &[DURABLE_X, &["close", "drain(1)", "service(1)", "lose", "recover"]]),
+];
 
 pub(super) const SUFFIX: Family = Family {
     constants: CONSTANTS,
@@ -800,7 +812,10 @@ pub(super) const SUFFIX: Family = Family {
     },
     inputs,
     argv: command,
-    binds_traces: Traces::Bound(|_| declaration()),
+    binds_traces: Traces::Bound(|case| match case.fields().name.as_str() {
+        CLOSED_REPLAY => closed_declaration(),
+        _ => declaration(),
+    }),
 };
 
 /// A run that a trace replays: its name, its recipe and the settings its case binds.
@@ -821,13 +836,15 @@ fn replayed() -> Result<Vec<Replayed>, Refusal> {
 /// The model's `UNCERTIFIED` under a run's `settings`, the value its case text binds. A trace records it beside its
 /// recipe, and the replay opens its log under that limit.
 fn uncertified(settings: &Settings) -> Value {
+    constant(settings, "UNCERTIFIED")
+}
+
+/// The value of the family's constant `name` under `settings`.
+fn constant(settings: &Settings, name: &str) -> Value {
     let bound = Settings::overlaid(CONSTANTS, settings);
-    let limit = bound
-        .entries()
-        .iter()
-        .find(|(name, _)| name == "UNCERTIFIED");
-    let (_, value) = limit.expect("the constants bind UNCERTIFIED");
-    Value::Integer(Integer::from_digits(false, value).expect("a limit is a count of blocks"))
+    let held = bound.entries().iter().find(|(held, _)| held == name);
+    let (_, value) = held.expect("the constants bind the name");
+    Value::Integer(Integer::from_digits(false, value).expect("a constant is a count"))
 }
 
 /// # Panics
@@ -860,15 +877,17 @@ fn driven(name: &str, recipe: &[&str]) -> usize {
     recipe.iter().take(most).take_while(taken).count()
 }
 
-/// What each trace of `declared` ran under, by its name: the bound its case text binds, which is its recipe's length,
-/// and its uncertified limit, beside the count of `driven` that the replay drives of it.
+/// What each trace of `declared` ran under, by its name: the bound its case text binds, which is its recipe's length where
+/// the trace records no bound, and its uncertified limit, beside the count of `driven` that the replay drives of it.
 pub(super) fn trace_bounds(declared: &Declaration, driven: &[Integer]) -> Object {
     let mut bounds = Object::new();
     for (trace, driven) in declared.traces().iter().zip(driven) {
+        let bound = trace.metadata().get("bound").cloned();
+        let bound = bound.unwrap_or_else(|| Value::Integer(trace.steps().clone()));
         let limit = trace.metadata().get("uncertified");
         let limit = limit.expect("the declaration gives each trace its limit");
         let mut own = Object::new();
-        own.insert("BOUND", Value::Integer(trace.steps().clone()));
+        own.insert("BOUND", bound);
         own.insert("UNCERTIFIED", limit.clone());
         own.insert("driven", Value::Integer(driven.clone()));
         bounds.insert(trace.name(), Value::Object(own));
@@ -882,11 +901,6 @@ fn declaration() -> Result<Declaration, Refusal> {
     let traces = replayed()?
         .into_iter()
         .map(|(name, recipe, settings)| {
-            let actions = recipe.iter().map(|&action| Value::String(action.into()));
-            let mut metadata = Object::new();
-            metadata.insert("recipe", Value::Array(actions.collect()));
-            metadata.insert("steps", Value::Integer(Integer::from(recipe.len())));
-            metadata.insert("uncertified", uncertified(&settings));
             let steps = match name {
                 "handoffSealed"
                 | "handoffOnEarlierPublish"
@@ -894,10 +908,70 @@ fn declaration() -> Result<Declaration, Refusal> {
                 | "appenderWrap" => recipe.len(),
                 _ => driven(name, &recipe),
             };
-            Trace::new(name, MODEL, metadata)?.driven(steps)
+            let limit = [("uncertified", uncertified(&settings))];
+            recorded(name, &recipe, limit)?.driven(steps)
         })
         .collect::<Result<Vec<_>, _>>()?;
     Declaration::new(FIXTURES, FAMILY, traces)
+}
+
+/// The declaration of the trace `name`, which records `recipe`, its count of steps and `bounds`.
+fn recorded(
+    name: &str,
+    recipe: &[&str],
+    bounds: impl IntoIterator<Item = (&'static str, Value)>,
+) -> Result<Trace, Refusal> {
+    let actions = recipe.iter().map(|&action| Value::String(action.into()));
+    let mut metadata = Object::new();
+    metadata.insert("recipe", Value::Array(actions.collect()));
+    metadata.insert("steps", Value::Integer(Integer::from(recipe.len())));
+    for (name, bound) in bounds {
+        metadata.insert(name, bound);
+    }
+    Trace::new(name, MODEL, metadata)
+}
+
+/// What `suffixClosed` binds for itself, under the names that each of its traces records them by. They are the family's
+/// own constants, and no recipe's length.
+fn closed_bounds() -> [(&'static str, Value); 2] {
+    let own = Settings::default();
+    [
+        ("bound", constant(&own, "BOUND")),
+        ("uncertified", uncertified(&own)),
+    ]
+}
+
+/// The writer's traces of [`CLOSED_RUNS`], each over the whole text of the model.
+pub(crate) fn closed_writer_traces() -> Vec<fixtures::Trace> {
+    let trace = |&(witness, recipe): &(&str, Recipe)| {
+        let recipe = recipe.concat();
+        let case = closed_text("", &recipe);
+        let recipe = recipe.into_iter().map(String::from).collect();
+        fixtures::Trace::directed(
+            witness.into(),
+            REPLAY_SEED,
+            recipe,
+            case,
+            closed_bounds().into(),
+        )
+    };
+    CLOSED_RUNS.iter().map(trace).collect()
+}
+
+/// What Quint checks in every state of the run of `trace`, one of [`closed_writer_traces`]: the module's safety, and that
+/// the witness the trace is named for holds at the last state and at no earlier one.
+pub(crate) fn closed_reached(trace: &fixtures::Trace) -> String {
+    let steps = trace.recipe().map_or(0, <[String]>::len);
+    format!("closedSafety and ({} iff turn == {steps})", trace.name())
+}
+
+/// Each trace binds by its recipe, its count of steps, the module's two bounds and the digest of the whole model file.
+fn closed_declaration() -> Result<Declaration, Refusal> {
+    let traces = CLOSED_RUNS
+        .iter()
+        .map(|&(witness, recipe)| recorded(witness, &recipe.concat(), closed_bounds()));
+    let traces = traces.collect::<Result<Vec<_>, _>>()?;
+    Ok(Declaration::new(CLOSED_FIXTURES, FAMILY, traces)?.beside(&[]))
 }
 
 fn settings(bound: usize, more: &[(&str, &str)]) -> Settings {
@@ -1306,6 +1380,10 @@ fn closed_cases(cases: &mut Vec<Case>) -> Result<(), Refusal> {
             ..named(name)
         })?);
     }
+    cases.push(Case::try_from(CaseFields {
+        command: Command::Replay,
+        ..forms::declaration(FAMILY, CLOSED_REPLAY.into())
+    })?);
     Ok(())
 }
 
@@ -1364,7 +1442,11 @@ fn command(
         return Ok(forms::typecheck_argv(quint, model));
     }
     if f.command == Command::Replay {
-        return Ok(forms::replay_argv(REPLAY_TEST));
+        let test = match f.name.as_str() {
+            CLOSED_REPLAY => CLOSED_REPLAY_TEST,
+            _ => REPLAY_TEST,
+        };
+        return Ok(forms::replay_argv(test));
     }
     let Some(invariant) = f.invariant.as_deref() else {
         return Err(Refusal(format!(

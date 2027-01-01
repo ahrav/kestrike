@@ -1,4 +1,5 @@
-//! Holds the joins' trace writer to its committed traces over a stand-in Quint, and to the text of every file it lays.
+//! Holds the trace writers that lay whole model files, the joins' and that of `suffixClosed`, to their committed traces over
+//! a stand-in Quint, and to the text of every file they lay.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -10,8 +11,45 @@ use kestrike_tools::json::{self, Value};
 use crate::fixture_writers::{BINARY, top, write_script};
 use crate::paths::tests::Scratch;
 
-/// One projection that the writer makes traces of.
+/// A writer and what its calls of Quint name.
+struct Writer {
+    tool: &'static str,
+    /// The member of a trace's `#meta` that holds its record, and the stem of its case text's module.
+    model: &'static str,
+    /// The invariant of the run of a witness with a count of steps.
+    invariant: fn(&str, usize) -> String,
+    seed: &'static str,
+}
+
+const JOINS: Writer = Writer {
+    tool: "joins_fixtures",
+    model: "joins",
+    invariant: |witness, steps| {
+        format!("safety and (BOUND == {steps}) and ({witness} iff turn == {steps})")
+    },
+    seed: "0x1015",
+};
+
+/// The runs of `suffixClosed`, which binds its own bound.
+const CLOSED: Projection = Projection {
+    writer: &Writer {
+        tool: "suffix_closed_fixtures",
+        model: "suffix",
+        invariant: |witness, steps| format!("closedSafety and ({witness} iff turn == {steps})"),
+        seed: "0x5f00",
+    },
+    mode: &[],
+    fixtures: "crates/kestrike/src/storage/closed_replay_fixtures",
+    witnesses: &[
+        ("witnessClosedReleaseRecovered", 8),
+        ("witnessDrainedReleaseRecovered", 8),
+    ],
+    files: &["suffix.qnt"],
+};
+
+/// One projection that a writer makes traces of.
 struct Projection {
+    writer: &'static Writer,
     /// The words that select it.
     mode: &'static [&'static str],
     fixtures: &'static str,
@@ -21,6 +59,7 @@ struct Projection {
 }
 
 const CAPTURE_SUFFIX: Projection = Projection {
+    writer: &JOINS,
     mode: &[],
     fixtures: "crates/kestrike/src/storage/join_replay_fixtures",
     witnesses: &[
@@ -34,6 +73,7 @@ const CAPTURE_SUFFIX: Projection = Projection {
 };
 
 const COVERAGE_PRESERVE: Projection = Projection {
+    writer: &JOINS,
     mode: &["--coverage-preserve"],
     fixtures: "crates/kestrike/src/net/takeover_history_tests/join_replay_fixtures",
     witnesses: &[
@@ -46,6 +86,7 @@ const COVERAGE_PRESERVE: Projection = Projection {
 };
 
 const PASS_PUBLICATION: Projection = Projection {
+    writer: &JOINS,
     mode: &["--pass-publication"],
     fixtures: "crates/kestrike/src/storage/join_pass_replay_fixtures",
     witnesses: &[
@@ -89,7 +130,8 @@ cat "$root/${PWD##*/}.reply" > quint.itf.json
 
 fn write(top: &Path, projection: &Projection, quint: &OsStr, output: &Path) -> Output {
     let mut command = Command::new(BINARY);
-    command.arg(top).arg("joins_fixtures").args(projection.mode);
+    let writer = projection.writer;
+    command.arg(top).arg(writer.tool).args(projection.mode);
     command.arg("--quint").arg(quint);
     command.arg("--output").arg(output);
     command
@@ -104,14 +146,14 @@ fn committed(projection: &Projection, witness: &str) -> String {
 }
 
 /// `text`, a committed trace, as Quint wrote it: its `#meta` holds the format and a member the writer drops.
-fn raw(text: &str) -> String {
+fn raw(text: &str, model: &str) -> String {
     let Value::Object(mut trace) = json::parse_unique(text).unwrap() else {
         panic!("a trace is an object")
     };
     let Some(Value::Object(meta)) = trace.get_mut("#meta") else {
         panic!("a trace holds its #meta")
     };
-    assert!(meta.remove("joins").is_some());
+    assert!(meta.remove(model).is_some());
     meta.insert("description", Value::Bool(true));
     json::dump(&Value::Object(trace))
 }
@@ -126,7 +168,8 @@ fn answered(projection: &Projection, reply: impl Fn(String, usize) -> String) ->
         &STAND_IN.replace("FILES", &projection.files.join(" ")),
     );
     for (witness, steps) in projection.witnesses {
-        let told = reply(raw(&committed(projection, witness)), *steps);
+        let raw = raw(&committed(projection, witness), projection.writer.model);
+        let told = reply(raw, *steps);
         fs::write(scratch.0.join(format!("{witness}.reply")), told).unwrap();
     }
     let done = write(&top(), projection, quint.as_os_str(), &output);
@@ -163,15 +206,24 @@ fn written(projection: &Projection) -> Scratch {
             .lines()
             .filter(|line| line.contains("val BOUND ="))
             .collect();
-        assert_eq!(bound, [format!("  pure val BOUND = {steps}")], "{witness}");
+        let own =
+            (projection.writer.model == "joins").then(|| format!("  pure val BOUND = {steps}"));
+        assert_eq!(bound, Vec::from_iter(own.as_deref()), "{witness}");
     }
     let calls = fs::read_to_string(scratch.0.join("calls")).unwrap();
     // Each argument stands on a line of its own.
     let wanted = projection.witnesses.iter().map(|(witness, steps)| {
+        let Writer {
+            model,
+            invariant,
+            seed,
+            ..
+        } = projection.writer;
+        let invariant = invariant(witness, *steps);
         format!(
-            "{witness}\nrun\ncase.qnt\n--main\njoinsCase\n--step\nrecipe\n--backend\ntypescript\n--mbt\n\
-             --invariant\nsafety and (BOUND == {steps}) and ({witness} iff turn == {steps})\n\
-             --seed\n0x1015\n--max-samples\n1\n--max-steps\n{steps}\n--n-traces\n1\n\
+            "{witness}\nrun\ncase.qnt\n--main\n{model}Case\n--step\nrecipe\n--backend\ntypescript\n--mbt\n\
+             --invariant\n{invariant}\n\
+             --seed\n{seed}\n--max-samples\n1\n--max-steps\n{steps}\n--n-traces\n1\n\
              --out-itf\nquint.itf.json\n"
         )
     });
@@ -202,6 +254,30 @@ fn each_committed_joint_trace_is_written_byte_for_byte_beside_its_models() {
         .replacen("  const BOUND: int\n", "  pure val BOUND = 11\n", 1);
     let case = fs::read_to_string(output.join("witnessLostMidPass/case.qnt")).unwrap();
     assert!(case == module + LOST_MID_PASS, "{case}");
+}
+
+/// The writer of the closed runs gives each the module `suffixClosed` of the one whole file that it lays, with the recipe.
+#[test]
+fn each_committed_closed_trace_is_written_byte_for_byte_beside_the_whole_model() {
+    let scratch = written(&CLOSED);
+    let case = scratch
+        .0
+        .join("out/witnessDrainedReleaseRecovered/case.qnt");
+    let wanted = "module suffixCase {
+  import suffixClosed.* from \"./suffix\"
+  action recipe = any {
+    all { Set(0).contains(turn), fill(1, 1, false) },
+    all { Set(1).contains(turn), seal },
+    all { Set(2).contains(turn), complete },
+    all { Set(3).contains(turn), close },
+    all { Set(4).contains(turn), drain(1) },
+    all { Set(5).contains(turn), service(1) },
+    all { Set(6).contains(turn), lose },
+    all { Set(7).contains(turn), recover },
+  }
+}
+";
+    assert_eq!(fs::read_to_string(case).unwrap(), wanted);
 }
 
 /// A run of full length whose last state repeats the turn ahead of it ends the writer, and no trace is published.
