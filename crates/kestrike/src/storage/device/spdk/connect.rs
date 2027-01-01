@@ -496,8 +496,9 @@ impl<'l, N: Native> Inspected<'l, N> {
     }
 
     /// Asks `deadline` ahead of the disconnect and behind each stage: an expired one parks the thread. An answer says
-    /// that the clock was clear as it was asked, and no more: where it expires behind the first one, the disconnect
-    /// goes out while the watchdog contains, and the question behind the proven disable parks the thread.
+    /// that the clock was clear as it was asked, and no more: where it expires behind an answer, the stage that the
+    /// answer let through runs while the watchdog contains, and the next question parks the thread. No question
+    /// follows the one ahead of the detach.
     ///
     /// # Errors
     ///

@@ -48,8 +48,10 @@
 //! can succeed at the next step, and rests past one that ended otherwise;
 //! `Corrupt` poisons the shard gate. So an index of several shards has a
 //! limit: while a thread holds a shard's gate, the eviction that the hand
-//! leads takes no member of any shard once the hand stands on one of that
-//! shard.
+//! leads can stand still for every shard, since each step chooses the same
+//! candidate of that shard again. A hit on that candidate, the units that a
+//! call may still retire or a member past its age can let another one be
+//! chosen.
 //! A found commit records the retirement through the ordinary path with
 //! `record_evicted`. When that path takes the pool gate, the same hold
 //! calls `mark_evicted_with`, which detaches the member;
