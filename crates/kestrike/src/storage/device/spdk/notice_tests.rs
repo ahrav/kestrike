@@ -225,12 +225,15 @@ fn a_change_told_while_the_queue_pairs_are_made_ends_the_driver_at_its_first_adm
     let mut registration = registration_tests::ready(&env, &arena);
     let mut disk = attach(&setup, &mut registration).unwrap();
     assert_eq!(count(&calls(), Call::Admin), 0, "the notice waits");
-    let mut page = [0u64; 512];
-    let memory = DmaRange::new(NonNull::from(&mut page).cast(), 0, 4096);
-    disk.mark_verified(memory);
-    let device = DeviceRange::new(0, 4096).unwrap();
-    let write = |disk: &mut SpdkDisk<'_, Scripted>, token| {
-        // SAFETY: the page outlives the driver, and the scripted layer reads no byte of it.
+    let mut pages = [[0u64; 512]; 2];
+    let whole = NonNull::from(&mut pages).cast::<u8>();
+    disk.mark_verified(DmaRange::new(whole, 0, 8192));
+    let write = |disk: &mut SpdkDisk<'_, Scripted>, token: u64| {
+        let at = token as usize * 4096;
+        // SAFETY: each token has a page of its own inside `pages`.
+        let memory = DmaRange::new(unsafe { whole.add(at) }, at, 4096);
+        let device = DeviceRange::new(token * 4096, 4096).unwrap();
+        // SAFETY: both pages outlive the driver, and nothing reads or writes them ahead of its stop.
         let taken = unsafe { disk.submit_write(CommandToken::from_raw(token), device, memory) };
         taken.map_err(|refusal| refusal.reason)
     };
