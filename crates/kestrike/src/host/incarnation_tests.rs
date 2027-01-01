@@ -10916,14 +10916,17 @@ fn agent_turn(
     assert!(out.refused.is_empty(), "{:?}", out.refused);
 }
 
-/// One reading of the turn clock in [`stalled_restart`]: whether the device stood halted at it, the phase of each
-/// status the agent took and whether it names a tenure, and the health bit behind the agent's turn.
+/// One reading of the turn clock in [`stalled_restart`]: whether the commands that the device held at the reading
+/// before, one or more, stand unmoved at this one, the phase of each status the agent took and whether it names a
+/// tenure, and the health bit behind the agent's turn.
 type Stalled = (bool, Vec<(Phase, bool)>, bool);
 
 /// One restart of the warm volume to a tenure that serves and stops, under a record that names `standby`. The
-/// device stands halted through readings 2 to 6 of the turn clock, inside the bring-up; reading 1 dates the
+/// device stands halted from reading 2 of the turn clock to reading 6, inside the bring-up; reading 1 dates the
 /// incarnation's start. This host's agent turns in every reading over the status the link's cell holds and the
-/// stored record, and its clock advances `step_us` at a halted reading and one microsecond at every other.
+/// stored record. Its clock is its own: it advances `step_us` at a halted reading and one microsecond at every
+/// other, and the incarnation's turn clock advances as in every case. So the age is the one that the agent reads,
+/// and no reading times the bring-up by the incarnation's clock.
 /// Returns the readings, the incarnation, and the record ahead of it and behind it.
 fn stalled_restart(standby: Option<Host>, step_us: u64) -> (Vec<Stalled>, Ran, [ShardRecord; 2]) {
     let world = World::warm(false);
@@ -10932,8 +10935,11 @@ fn stalled_restart(standby: Option<Host>, step_us: u64) -> (Vec<Stalled>, Ran, [
     let ahead = shard_now(&world.store);
     let (mut agent, placement) = agent_of(&world);
     let (store, read) = (world.store.clone(), Rc::new(RefCell::new(Vec::new())));
-    let (readings, mut now) = (Rc::clone(&read), 0);
+    let (readings, mut now, mut before) = (Rc::clone(&read), 0, Vec::new());
     let turn = move |reading: u32, device: &SimControl, _: &AtomicBool| {
+        let held = device.held();
+        let stands = !before.is_empty() && before.iter().all(|command| held.contains(command));
+        before = held;
         let halted = (2..=6).contains(&reading);
         device.set_halted(halted);
         now += if halted { step_us } else { 1 };
@@ -10943,7 +10949,7 @@ fn stalled_restart(standby: Option<Host>, step_us: u64) -> (Vec<Stalled>, Ran, [
         let took = statuses
             .iter()
             .map(|status| (status.phase, status.tenure.is_some()));
-        let row = (halted, took.collect(), agent.healthy(now));
+        let row = (stands, took.collect(), agent.healthy(now));
         readings.borrow_mut().push(row);
     };
     let drive = Drive {
@@ -10957,12 +10963,13 @@ fn stalled_restart(standby: Option<Host>, step_us: u64) -> (Vec<Stalled>, Ran, [
 }
 
 /// A restart publishes its `Starting` status ahead of its role read and nothing more until its duties' first turn,
-/// so this host's agent holds that one status through the whole bring-up. Where the bring-up outlasts the restart
-/// grace and the record names a standby on another host, the host reads unhealthy from the first reading past the
-/// grace to the one that takes the tenure's first status, while its process lives and brings the volume up; it reads
-/// healthy exactly one grace behind the receipt, and again with that first status. The two controls read healthy
-/// throughout: the same record with a bring-up inside the grace, and the same bring-up under a record that names no
-/// standby. The restart serves in each, bumps its record once and keeps the standby it names.
+/// so this host's agent holds that one status through the whole bring-up. Where that status is older than the restart
+/// grace by the agent's clock and the record names a standby on another host, the host reads unhealthy from the first
+/// reading past the grace to the one that takes the tenure's first status, while its process lives and brings the
+/// volume up; it reads healthy exactly one grace behind the receipt, and again with that first status. The bring-up's
+/// first command of the device stands unmoved from its submit, behind reading 4, to the end of the halt. The two controls
+/// read healthy throughout: the same record with an agent's clock inside the grace, and the same clock under a record
+/// that names no standby. The restart serves in each, bumps its record once and keeps the standby it names.
 #[test]
 fn a_restart_that_loads_past_the_grace_reads_unhealthy_to_its_own_agent_until_its_tenure_s_first_status()
  {
@@ -11000,7 +11007,8 @@ fn a_restart_that_loads_past_the_grace_reads_unhealthy_to_its_own_agent_until_it
                 _ => Vec::new(),
             };
             let silent = at < tenured && silent_from.is_some_and(|from| reading >= from);
-            let expected = ((2..=6).contains(&reading), took, !silent);
+            // The command submitted behind reading 4 stands unmoved through the ticks of readings 5 and 6.
+            let expected = ((6..=7).contains(&reading), took, !silent);
             assert_eq!(*row, expected, "{name}: reading {reading}");
         }
     }
