@@ -2342,6 +2342,7 @@ fn watch(scene: Scene) -> Seen {
                 exit
             },
         );
+        assert!(served.teardown.is_ok(), "the owner drained and shut down");
         let mut ledger = ledger.into_inner();
         for _ in 0..DRAIN_ROUNDS {
             stage.rounds.round();
