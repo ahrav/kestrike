@@ -116,8 +116,16 @@ thread_local! {
     static EXPOSED: RefCell<Option<Vec<Exposed>>> = const { RefCell::new(None) };
     /// The buffer's place of each get whose step took a fragment on this thread, once a case has asked for the marks and until the case takes the get's mark.
     static HANDED: RefCell<Option<Vec<(usize, usize)>>> = const { RefCell::new(None) };
-    /// The outcome an engine gave each get on this thread, beside the place of the get's buffer, once a case has asked for the marks and until the case takes the get's outcome.
-    static DECIDED: RefCell<Option<Vec<((usize, usize), super::fetch::Outcome)>>> = const { RefCell::new(None) };
+    /// The outcome an engine gave each get on this thread, once a case has asked for the marks and until the case takes the get's outcome.
+    static DECIDED: RefCell<Option<Vec<Decided>>> = const { RefCell::new(None) };
+}
+
+/// The outcome an engine gave one get, as the get's step read it from the engine's terminal.
+#[cfg(test)]
+struct Decided {
+    /// The place of the get's buffer, its address and its length, which names the get while its operation or its terminal holds the buffer.
+    buffer: (usize, usize),
+    outcome: super::fetch::Outcome,
 }
 
 /// What an engine handed one get, as the get's steps took it: the bytes a terminal other than `Complete` never carries.
@@ -166,10 +174,10 @@ fn note_decided(buffer: &[u8], outcome: super::fetch::Outcome) {
         let Some(record) = record else {
             return;
         };
-        let place = operation::place_of(buffer);
+        let buffer = operation::place_of(buffer);
         crate::instrument::unmeasured(|| {
-            record.retain(|(held, _)| *held != place);
-            record.push((place, outcome));
+            record.retain(|get| get.buffer != buffer);
+            record.push(Decided { buffer, outcome });
         });
     });
 }
@@ -227,8 +235,8 @@ pub(super) fn take_exposed(terminal: &Terminal) -> Option<Exposed> {
 pub(super) fn take_decided(terminal: &Terminal) -> Option<super::fetch::Outcome> {
     DECIDED.with_borrow_mut(|record| {
         let record = record.as_mut()?;
-        let at = (record.iter()).position(|(place, _)| terminal.stands_at(*place))?;
-        Some(record.swap_remove(at).1)
+        let at = (record.iter()).position(|get| terminal.stands_at(get.buffer))?;
+        Some(record.swap_remove(at).outcome)
     })
 }
 
