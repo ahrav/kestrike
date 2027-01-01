@@ -877,3 +877,17 @@ fn damage_of_a_left_out_members_row_unit_behind_the_commit_excuses_no_other_memb
     assert_eq!(world.credited(), BTreeSet::new());
     assert_eq!(violated(world.judged_history()), LOST);
 }
+
+/// An INVALIDATE behind a load's commit changes nothing of the load's credit. Both objects stand on saturated pages,
+/// the load left object 1 out and lost object 2, its row and its report state one, and the tenure acknowledges an
+/// INVALIDATE of object 1 behind the commit, which takes object 1 out of the members. The report's counts are one
+/// entry short of the cut's two, so object 2 is lost, though it stands alone against the count of one.
+#[test]
+fn an_invalidate_of_a_left_out_member_behind_the_commit_excuses_no_other_member() {
+    let mut world = on_saturated_pages(2);
+    commits_by_hand(&mut world, 1);
+    let tenure = Some(C);
+    world.events.push(Event::Invalidate { n: 1, tenure });
+    assert_eq!(world.credited(), BTreeSet::new());
+    assert_eq!(violated(world.judged_history()), LOST);
+}
