@@ -71,7 +71,8 @@ struct Laid {
     reads: Reads,
     /// The seconds from the first nomination that B's agent sends to the fence of A, and none for no fence.
     fence: Option<u64>,
-    /// The seconds in which A's connect is answered. A start of A that falls on one serves to the last of them.
+    /// The seconds in which A's connect is answered. A start of A that falls on one serves, and the last of them is the
+    /// second that the end of its tenure is given.
     answers: Range<u64>,
     /// The second ahead of whose turn A's agent starts again, alone on its host.
     again: Option<u64>,
@@ -322,9 +323,11 @@ impl Seconds {
 
     /// The start of A that falls on this second. The first behind the take-back meets Reservation Conflict at its
     /// own preempt, behind its bump, unless A's connect refuses from the take-back on. A start on a second of
-    /// `answers` serves, says that it serves one second on, and publishes up to the last of them, where a serving turn
-    /// ends it in a fault. Each other start calls its connector once, meets the attach error there, writes no bump
-    /// and holds within its second. Behind each of these ends the supervisor's core gives the next start.
+    /// `answers` serves and says that it serves one second on. Its first serving turn with an entry returns a fault.
+    /// The feed then repeats the last status each second to the last of `answers`, and that second is given as the
+    /// end's: both lay the tenure's length, and the incarnation does not run through those seconds. Each other start
+    /// calls its connector once, meets the attach error there, writes no bump and holds within its second. Behind each
+    /// of these ends the supervisor's core gives the next start.
     ///
     /// A start that finds the record naming another host leaves the stored item at its version and its bytes, issues
     /// no reservation command, though its connect would be answered, and ends waiting. The core is given nothing of it,
@@ -837,7 +840,9 @@ fn a_host_that_reads_its_take_back_ahead_of_the_next_bump_keeps_the_shard_and_th
 /// B's agent nominates. It reads the same where the mark ends at a later status of that tenure than the first.
 ///
 /// The inputs are those of the case of the late read, less the fence: no second fences A, so B takes nothing over.
-/// A's connect is answered from 88 to 102. A serving turn returns a fault, and the tenure's last status falls on 102.
+/// A's connect is answered from 88 to 102. The start of 96 serves, and its first serving turn with an entry returns a
+/// fault. A's agent is fed that entry on 98 and the same status again on each second from 99 to 102, and 102 is the
+/// second that the tenure's end is given.
 ///
 /// The seconds that the case asserts, by the rules that state them:
 ///
