@@ -1148,6 +1148,50 @@ fn detail_panes_count_the_attempts_subjects_and_findings_they_cannot_show() {
     }
 }
 
+/// A paused screen shows a signal of 40 jobs while the source already gives
+/// 40 others under the same title. A `check` reads the source anew, so it
+/// lists the others. Rejects a hint that promises the rest of this signal
+/// there, and a `y` that copies what the screen does not show.
+#[test]
+fn a_short_signal_pane_says_where_the_rest_of_this_signal_is() {
+    let failed = |from: usize| -> Vec<Value> {
+        let jobs = from..from + 40;
+        jobs.map(|n| job(n, "a-profile-with-a-long-name", "unsuccessful"))
+            .collect()
+    };
+    let mut app = app(failed(0), json!({}));
+    app.tab = Tab::Signals;
+    key(&mut app, KeyCode::Char('p').into());
+    let later = json!({"observed_ms": 5_015_000, "jobs": failed(40)});
+    app.feed(parsed(later), Duration::ZERO);
+    for (height, hint) in [
+        (24, " more; y copies all 40"),
+        (MIN_HEIGHT, "more than fits here; enlarge the pane"),
+    ] {
+        let shown = screen(&app, MIN_WIDTH, height);
+        assert!(shown.contains(hint), "{height}: {shown}");
+        assert!(!shown.contains("check"), "{height}: {shown}");
+    }
+    let crate::state::Effect::Yank(copied) = key(&mut app, KeyCode::Char('y').into()) else {
+        panic!("y copies the subjects");
+    };
+    let shown: Vec<String> = (0..40).map(|n| format!("{n:064x}")).collect();
+    assert_eq!(copied, shown.join(" "));
+    // A forecast rests on the samples of this watch, which no `check` of the
+    // same file has.
+    let free = |observed_ms: u64, free_gib: u64| {
+        let space = json!({"free_bytes": free_gib << 30, "free_inodes": 1_000_000});
+        parsed(json!({"observed_ms": observed_ms, "space": space}))
+    };
+    let mut app = Monitor::new();
+    app.feed(free(3_600_000, 110), Duration::ZERO);
+    app.feed(free(7_200_000, 100), Duration::ZERO);
+    app.tab = Tab::Signals;
+    let shown = screen(&app, MIN_WIDTH, MIN_HEIGHT);
+    assert!(shown.contains("fills in about 10h00m"), "{shown}");
+    assert!(shown.contains("; enlarge the pane"), "{shown}");
+}
+
 #[test]
 fn the_minimum_size_overview_keeps_whole_fact_counts() {
     let mut jobs: Vec<Value> = (0..12).map(|n| job(n, "get", "pass")).collect();

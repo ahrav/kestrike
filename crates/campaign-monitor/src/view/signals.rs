@@ -108,19 +108,18 @@ pub(super) fn signals(
                 let shown = fill(&mut lines, blocks, total, height, width);
                 if shown < total {
                     lines.push(
-                        Line::from(format!(
-                            "  {} more; `campaign-monitor check --json` lists all",
-                            total - shown
-                        ))
-                        .style(t.muted),
+                        Line::from(format!("  {} more; y copies all {total}", total - shown))
+                            .style(t.muted),
                     );
                 }
             }
+            // A `check` reads the source anew and can find other subjects, or
+            // no such signal, so neither hint points there.
             Text::from(bound(
                 lines,
                 height,
                 width,
-                "more in `campaign-monitor check --json`",
+                "more than fits here; enlarge the pane",
                 t,
             ))
         }
