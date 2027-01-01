@@ -25,7 +25,7 @@ use crate::acceptance::{self, QUINT};
 use crate::environ::{get, set};
 use crate::fixtures::tests::script;
 use crate::hardware_lane;
-use crate::hit_gate::test_support::{UNFIT_BUFFER, UNFIT_LIMIT, top};
+use crate::hit_gate::test_support::{UNFIT_BUFFER, UNFIT_LIMIT, fitting, top};
 use crate::hit_gate::{self, Form, MANIFEST, OBLIGATIONS};
 use crate::json::{self, Object, Value};
 use crate::judges;
@@ -3346,21 +3346,18 @@ fn a_record_whose_value_finds_no_room_is_refused_with_an_empty_sentence() {
 /// `admits` panics where a case under `limit` could not reach its writer. The command under test
 /// reads its twin's copy of the committed catalog into one buffer of the copy's length and one byte;
 /// `admits` takes that length from the checkout's own catalog and reads neither file. A write of the
-/// fixture's copy of the catalog or of a file of `longest` bytes past the soft file size limit
-/// would end the test process by SIGXFSZ.
-fn admits(limit: usize, longest: usize) {
+/// fixture's copy of the catalog past the soft file size limit would end the test process by SIGXFSZ.
+fn admits(limit: usize) {
     let catalog = fs::metadata(top().join(OBLIGATIONS))
         .expect("the committed catalog stands")
         .len();
+    let catalog = usize::try_from(catalog).expect("the catalog's length fits");
     assert!(
-        usize::try_from(catalog).is_ok_and(|catalog| catalog < limit),
+        catalog < limit,
         "the committed catalog holds {catalog} bytes, which no longer fit under the limit of \
          {limit} bytes: raise UNFIT_LIMIT, which the texts of the case follow"
     );
-    let longest = longest.max(usize::try_from(catalog).expect("the catalog's length fits"));
-    if let Err(error) = crate::fixtures::fits(longest) {
-        panic!("a file of {longest} bytes needs a higher soft file size limit: {error}");
-    }
+    fitting(Path::new(OBLIGATIONS), catalog);
 }
 
 /// The report holds the waived item's id five times and writes each U+007F of it as the six-byte
@@ -3380,10 +3377,7 @@ fn admits(limit: usize, longest: usize) {
 fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
     const WAIVED: &str = "rollback-refusal-retention";
     let limit = UNFIT_LIMIT;
-    admits(
-        limit,
-        usize::try_from(RECORD_LIMIT).expect("the limit fits"),
-    );
+    admits(limit);
     let mut twin = twin();
     let scratch = Scratch::new("readiness-report-unfit");
     let record = String::from_utf8(twin.record.clone()).expect("the twin's record is UTF-8");
@@ -3444,14 +3438,14 @@ fn a_report_whose_text_finds_no_room_is_refused_with_an_empty_sentence() {
 /// acceptance evidence and in each delegated class's verdict. It writes each `é` (U+00E9) as the
 /// six-byte escape `\u00e9`, so a path of as many as pass the limit in those copies gives a receipt
 /// longer than the limit from an inputs file under it, where the same count of bytes in ASCII gives
-/// a receipt that fits. That longer receipt, of 16,883,539 bytes, is the longest file that the case
-/// writes. A refused `judge` leaves the output directory unchanged, and a file at `--output` keeps
-/// its bytes.
+/// a receipt that fits. A refused `judge` leaves the output directory unchanged, and a file at
+/// `--output` keeps its bytes. `judge` prints each inputs file's receipt ahead of the first run that
+/// writes it, with no limit and no file, so the soft file size limit is asked for the length that the
+/// file takes, and each receipt's file holds the printed text.
 #[test]
 fn a_receipt_whose_text_finds_no_room_is_refused_and_no_receipt_is_written_or_replaced() {
     let limit = UNFIT_LIMIT;
-    let longest = limit + (1 << 17);
-    admits(limit, longest);
+    admits(limit);
     let mut judging = judging(Rows::Agree);
     let case = Case::new();
     let head = judging.head.clone();
@@ -3466,14 +3460,19 @@ fn a_receipt_whose_text_finds_no_room_is_refused_and_no_receipt_is_written_or_re
     let (ascii, accented) = ("e".repeat(2 * count), "\u{e9}".repeat(count));
     let plain = named("plain.json", &ascii);
     let wide = named("wide.json", &accented);
+    let [small_text, plain_text, wide_text] = [&small, &plain, &wide].map(|inputs| {
+        let (_, text, _) = ran(&["judge", "--inputs", inputs], &mut judging.sources);
+        fitting(&case.scratch.0, text.len());
+        text
+    });
+    let held = |text: &str| Some(text.as_bytes().to_vec());
     let mut judge = |limit: usize, inputs: &str, output: &str| {
         let output = case.path(output);
         let args = ["judge", "--inputs", inputs, "--output", &output];
         let ran = ran_within(limit, &args, &mut judging.sources);
         (ran, fs::read(&output).ok())
     };
-    let fitting = judge(limit, &small, "small-receipt.json");
-    let lifted = judge(usize::MAX, &small, "lifted-receipt.json");
+    let small_run = judge(limit, &small, "small-receipt.json");
     let narrow = judge(limit, &plain, "plain-receipt.json");
     let before = listing(&case.scratch.0);
     let refused = judge(limit, &wide, "wide-receipt.json");
@@ -3486,24 +3485,15 @@ fn a_receipt_whose_text_finds_no_room_is_refused_and_no_receipt_is_written_or_re
     let whole = judge(usize::MAX, &wide, "wide-receipt.json");
     let done = (1, String::new(), String::new());
     let refusing = (2, String::new(), refusal(""));
-    assert_eq!(fitting.0, done, "the inputs without the path");
-    assert!(fitting.1.is_some(), "the receipt is written");
-    assert_eq!(
-        fitting, lifted,
+    assert_eq!(small_run.0, done, "the inputs without the path");
+    assert!(
+        small_run.1 == held(&small_text),
         "the limit changes no byte of a receipt that fits"
     );
     assert_eq!(narrow.0, done, "the path in ASCII");
-    let narrow_receipt = String::from_utf8(narrow.1.expect("the receipt is written"));
-    let narrow_receipt = narrow_receipt.expect("UTF-8");
-    assert!(
-        narrow_receipt.len() < limit,
-        "{} bytes",
-        narrow_receipt.len()
-    );
-    assert!(
-        narrow_receipt.contains(&ascii),
-        "the receipt holds the path"
-    );
+    assert!(narrow.1 == held(&plain_text), "the receipt is written");
+    assert!(plain_text.len() < limit, "{} bytes", plain_text.len());
+    assert!(plain_text.contains(&ascii), "the receipt holds the path");
     assert_eq!(refused, (refusing.clone(), None));
     assert_eq!(
         unwritten, before,
@@ -3518,23 +3508,14 @@ fn a_receipt_whose_text_finds_no_room_is_refused_and_no_receipt_is_written_or_re
     assert_eq!((code, out.as_str()), (2, ""));
     assert!(err.ends_with(&format!("{EXISTING}\n")), "{err}");
     assert_eq!(whole.0, done, "the limit lifted");
-    let text = String::from_utf8(whole.1.expect("the receipt is written")).expect("UTF-8");
-    assert!(text.len() > limit, "{} bytes", text.len());
-    let members = Value::Object(receipt(&text));
+    assert!(whole.1 == held(&wide_text), "the receipt is written");
+    assert!(wide_text.len() > limit, "{} bytes", wide_text.len());
+    let members = Value::Object(receipt(&wide_text));
     let unfit = crate::heap::limited(limit, || {
         rendered(&members).map_err(|fault| fault.is_unfit())
     });
     assert_eq!(unfit, Err(true));
-    assert_eq!(rendered(&members).expect("a layout"), text);
-    for entry in fs::read_dir(&case.scratch.0).expect("the directory lists") {
-        let at = entry.expect("the entry reads").path();
-        let length = fs::metadata(&at).expect("the entry's status reads").len();
-        assert!(
-            usize::try_from(length).is_ok_and(|length| length <= longest),
-            "{} holds {length} bytes, more than the {longest} that the case asks for",
-            at.display()
-        );
-    }
+    assert!(rendered(&members).expect("a layout") == wide_text);
 }
 
 /// `rendered` names the first NaN or infinity in the order of the sorted layout, the float the
