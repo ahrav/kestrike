@@ -391,7 +391,11 @@ fn the_regression_row_fires_once_a_run_of_withdrawn_reports_across_tenures() {
     let excluded = [withdrawn(2), marked(4, Watermark::Log), withdrawn(6)];
     let (on, at) = firing_times(&regression, &excluded);
     assert_eq!(on, [at[0], at[2]], "a watermark outside the filter ends it");
-    let within = [withdrawn(2), marked(4, Watermark::Unavailable)];
+    let within = [
+        withdrawn(2),
+        marked(4, Watermark::Unavailable),
+        withdrawn(6),
+    ];
     let (on, at) = firing_times(&regression, &within);
     assert_eq!(on, [at[0]], "another watermark of the filter continues it");
 }
