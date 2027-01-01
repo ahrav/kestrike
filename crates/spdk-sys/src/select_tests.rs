@@ -1013,9 +1013,10 @@ fn a_file_is_opened_beneath_the_held_prefix_and_no_link_is_followed_behind_its_r
 const ASKED_FILE: &str = "SPDK_SYS_ASKED_FILE";
 
 /// A library for `LD_PRELOAD` whose `open64` and `mkdir` hand each call on to the C library. Ahead
-/// of each `mkdir` and of an open that creates a file exclusively, it adds a line to the file that
-/// [`ASKED_FILE`] names: the mode that the call asks for, in octal, a space and the path. The
-/// standard library creates a file through `open64` on glibc and a directory through `mkdir`.
+/// of each `mkdir` and of an open that creates a file exclusively, it adds a record to the file
+/// that [`ASKED_FILE`] names, which [`records`] reads: the mode that the call asks for, in octal,
+/// and the path. The standard library creates a file through `open64` on glibc and a directory
+/// through `mkdir`.
 const ASKED: &str = r#"
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::io::Write;
@@ -1025,9 +1026,9 @@ unsafe extern "C" {
 fn asked(path: *const c_char, mode: u32) {
     let file = std::env::var_os("SPDK_SYS_ASKED_FILE").unwrap();
     let path = unsafe { CStr::from_ptr(path) }.to_bytes();
-    let line = [format!("{mode:o} ").as_bytes(), path, b"\n"].concat();
+    let record = [format!("{mode:o} ").as_bytes(), path, b"\0"].concat();
     let mut file = std::fs::File::options().append(true).open(file).unwrap();
-    file.write_all(&line).unwrap();
+    file.write_all(&record).unwrap();
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn open64(path: *const c_char, flags: c_int, mode: u32) -> c_int {
@@ -1050,15 +1051,35 @@ pub unsafe extern "C" fn mkdir(path: *const c_char, mode: u32) -> c_int {
 }
 "#;
 
-/// The modes that the lines of `file`, which the library [`ASKED`] wrote, hold for `path`, each in
-/// the order of the calls.
+/// The records of `file` in the order in which they were written, each an operation and a path. A
+/// record is the operation, one space, the path's bytes and a NUL byte, which no path holds, so a
+/// path reads back as it was written, whatever other bytes it has.
+///
+/// # Panics
+///
+/// `records` panics where the last record ends with no NUL byte, where a record holds no space and
+/// where its operation is no UTF-8.
+pub(crate) fn records(file: &Path) -> Vec<(String, PathBuf)> {
+    let split = |record: &[u8]| {
+        let record = record.strip_suffix(b"\0").expect("a whole record");
+        let space = record.iter().position(|&byte| byte == b' ');
+        let (operation, path) = record.split_at(space.expect("an operation"));
+        let path: &OsStr = std::os::unix::ffi::OsStrExt::from_bytes(&path[1..]);
+        let operation = std::str::from_utf8(operation).unwrap();
+        (operation.to_string(), PathBuf::from(path))
+    };
+    let written = std::fs::read(file).unwrap();
+    let written = written.split_inclusive(|&byte| byte == 0);
+    written.map(split).collect()
+}
+
+/// The modes that the records of `file`, which the library [`ASKED`] wrote, hold for `path`, each
+/// in the order of the calls. Two paths are one where their bytes are.
 fn asked_for(file: &Path, path: &Path) -> Vec<u32> {
-    let lines = std::fs::read(file).unwrap();
-    let lines = String::from_utf8_lossy(&lines);
-    let lines = lines.lines().map(|line| line.split_once(' ').unwrap());
-    lines
-        .filter(|(_, asked)| Path::new(asked) == path)
-        .map(|(mode, _)| u32::from_str_radix(mode, 8).unwrap())
+    let asked = records(file).into_iter();
+    asked
+        .filter(|(_, asked)| asked.as_os_str() == path.as_os_str())
+        .map(|(mode, _)| u32::from_str_radix(&mode, 8).unwrap())
         .collect()
 }
 
@@ -1074,12 +1095,18 @@ fn asked_for(file: &Path, path: &Path) -> Vec<u32> {
 /// whatever narrows it later. A file made with mode 0666 and then set to 0600 shows that the mode
 /// which the library writes down is the one of the creation. The child's umask is 077, under which
 /// the bits of 0644 stand only where they are set behind the creation.
+///
+/// The files stand in a directory whose name holds a line feed, a space and the byte 0xff, which is
+/// no UTF-8, so a record of a path that loses or splits one of them gives the child no mode.
 #[test]
 fn a_copy_is_created_once_under_its_archive_s_bits_and_its_owner_s_read_bit() {
     use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
     let asked = std::env::var_os(ASKED_FILE).map(PathBuf::from);
     let tree = Tree::new("created-copy");
-    let (wide, like) = (tree.0.join("wide"), tree.0.join("like"));
+    let name: &OsStr = std::os::unix::ffi::OsStrExt::from_bytes(&b"line\nbyte \xff"[..]);
+    let dir = tree.0.join(name);
+    std::fs::create_dir(&dir).unwrap();
+    let (wide, like) = (dir.join("wide"), dir.join("like"));
     let mut options = std::fs::File::options();
     let made = options.write(true).create_new(true).mode(0o666).open(&wide);
     let narrowed = made
@@ -1101,7 +1128,7 @@ fn a_copy_is_created_once_under_its_archive_s_bits_and_its_owner_s_read_bit() {
     ] {
         set_mode(&like, bits);
         let archive = std::fs::metadata(&like).unwrap();
-        let copy = tree.0.join(std::format!("copy-{bits:o}"));
+        let copy = dir.join(std::format!("copy-{bits:o}"));
         let mut made = created(&copy, &archive).unwrap();
         assert_eq!(mode_of(&copy), given, "like a file of mode {bits:o}");
         std::io::Write::write_all(&mut made, b"copied").unwrap();
