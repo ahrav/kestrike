@@ -776,10 +776,15 @@ impl Arm {
         let (stage, shown, _) = self.judged();
         let warm = shown.warm;
         let disputed = u64::from(self.state == State::Disputed);
-        let (unread, blocks) = (warm.suffix_unread, 1.max(self.buffer / IO_UNIT as u32));
+        let closed = self.recorded().len() > 1;
+        let blocks = match closed {
+            true => 1,
+            false => 1.max(u64::from(self.buffer) / IO_UNIT as u64),
+        };
         let passes = shown.outcome == MetadataOutcome::Unloadable(LoadRefusal::Unreadable)
-            && (1..=u64::from(blocks)).contains(&unread)
-            && (warm.suffix_missed, warm.disputed_blocks) == (unread, disputed)
+            && (warm.suffix_unread, warm.suffix_missed) == (blocks, blocks)
+            && warm.disputed_blocks == disputed
+            && (!closed || shown.above == 0)
             && (warm.cause, shown.droppable) == (None, false)
             && (warm.omitted, warm.installed) == (0, 0)
             && shown.manifests[0] == shown.manifests[1]

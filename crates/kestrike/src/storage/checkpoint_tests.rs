@@ -9493,6 +9493,27 @@ fn a_reader_issues_no_command_over_a_block_at_or_above_a_closed_end() {
     assert_eq!(stops, [(first.start + 1, BlockHole::Closed)]);
     assert_eq!(slot.suffix.unread, Vec::<u64>::new());
     assert!(slot.installable(), "{:?}", slot.suffix);
+    let mut paired = SlotReader::with_read_len(
+        (Crc32c::detect(), BlockWrite::Atomic),
+        &layout,
+        shard(),
+        (ck, 0, &ancestry),
+        SUFFIX_READER,
+        (limits, &EngineBudget::unlimited()),
+        routing(4),
+        (2 * unit, WINDOWS),
+    )
+    .unwrap();
+    let issued = drive(&mut paired, &bytes, |len| len - 1);
+    let suffix = (issued.iter()).filter(|(range, _)| range.start() >= delta);
+    let suffix: Vec<(u64, u32)> = suffix
+        .map(|(range, _)| (range.start() - delta, range.byte_len()))
+        .collect();
+    assert_eq!(
+        suffix,
+        [(first.start % region * unit, IO_UNIT as u32)],
+        "a window of two units holds the blocks below and at the certified end, and the command the first alone"
+    );
 }
 
 #[test]
