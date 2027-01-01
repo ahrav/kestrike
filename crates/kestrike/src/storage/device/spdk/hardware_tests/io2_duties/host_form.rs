@@ -200,11 +200,13 @@ mod deployed {
 ///   At the rates of the kind's workload the host starts one such thread. Over a CPU pair it stands on the CPU that a start
 ///   takes on a host with no other owner, the highest one on the owner's node where the pair has one there beside the
 ///   helpers'.
+/// - The share of the volume's bytes that the recovery of its storage takes.
 ///
 /// The storage of a tenure stays the module's own: its layout holds a checkpoint slot for each pass and a journal block for
 /// each fill, its watermarks stand at the floor of the owner's places, where the host's stand above it, and its metadata cap
 /// is the largest of the shape's classes. A class that the storage of the host's plan does not admit is refused, so a fill
-/// of this tenure is one that the deployed owner's storage takes too.
+/// of this tenure is one that the deployed owner's storage takes too. The limits of its recovery but the CPUs and that share
+/// are the fixture's.
 ///
 /// The host lays the arena on the memory node of the owner's CPU. The start commit's owner has its arena on node 0 whatever
 /// that CPU is, so over a CPU on another node the two trees would not run one comparison, and the form takes no such pair. A
@@ -267,6 +269,7 @@ pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
         reserve: data.reserve,
         requests: owner.request_slots,
         helpers: storage.recovery.cpus,
+        recovery_io: Some(storage.recovery.io),
         checks: plan.body_check_cpus().to_vec(),
         rates: Some(asked.rates),
         write_join: Some(shape.values().write_join),
@@ -497,7 +500,8 @@ mod deployed_tests {
     }
 
     /// A plan runs the attach that the host plans at the same rates: the rig's shape and storage poll, the pools of its
-    /// arena, and the join of its storage. The case takes each value from the host's own plan and states none, so a form
+    /// arena, the join of its storage and the share of the volume's bytes that its storage's recovery takes. The case takes
+    /// each value from the host's own plan and states none, so a form
     /// that keeps the case's record or leaves the join out fails here. The two rules by which the kind places a fill, the
     /// best fit and the hold of a full volume, are the kind's row's at the volume that the form makes. The storage states
     /// the second of them alone, so the first one is read at that volume.
@@ -525,6 +529,7 @@ mod deployed_tests {
         assert_eq!(plan.shape().tick(), host.tick());
         assert_eq!(Ok(plan.host.arena), host.dataplane().arena.validate());
         assert_eq!(plan.storage().unwrap().write_join, ran.write_join);
+        assert_eq!(plan.storage().unwrap().recovery.io, host.recovery_share());
         let row = AttachShape::named(super::KIND.name()).unwrap();
         assert!(row.best_fit && row.hold_full, "premise: the kind's rules");
         let cpus = CpuSet::current().unwrap();

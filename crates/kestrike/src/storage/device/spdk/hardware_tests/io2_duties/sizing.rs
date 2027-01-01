@@ -33,8 +33,8 @@ use crate::storage::layout::ObjectGeometry;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::{
-    BufferArena, CaptureConfig, CapturePolicy, CpuSet, EXTENT_PAYLOAD, EngineBudget, IO_UNIT,
-    PlacementConfig, PoolKind, RecordConfig, ReservationLimits, ServingAuthority, Storage,
+    BufferArena, CaptureConfig, CapturePolicy, CpuSet, EXTENT_PAYLOAD, EngineBudget, HostShare,
+    IO_UNIT, PlacementConfig, PoolKind, RecordConfig, ReservationLimits, ServingAuthority, Storage,
     StorageConfig, TickConfig, ValidatedBufferConfig, Volume,
 };
 
@@ -248,6 +248,9 @@ pub(super) struct Host {
     pub(super) requests: u32,
     /// The CPUs of the storage's recovery helpers and of the store lane.
     pub(super) helpers: CpuSet,
+    /// The share of the volume's bytes that the recovery of this owner's storage takes, the units of its checkpoints among
+    /// them, and none on a tree whose host plans no owner.
+    pub(super) recovery_io: Option<HostShare>,
     /// The CPUs on which this owner checks the bodies of fills and the bytes of hits apart from its own thread, one thread
     /// each. None of them is among `helpers`.
     pub(super) checks: Vec<usize>,
@@ -554,7 +557,8 @@ impl Plan {
     }
 
     /// The storage of one tenure. Its watermarks keep the free units that the owner's start asks for the PUTs in flight
-    /// beside the retired allowance. Its recovery helpers take the CPUs that the host's side of the plan leaves them.
+    /// beside the retired allowance. Its recovery helpers take the CPUs that the host's side of the plan leaves them, and its
+    /// recovery that side's share of the volume's bytes.
     ///
     /// # Errors
     ///
@@ -569,6 +573,9 @@ impl Plan {
         volume.reserve_units = RESERVE_UNITS;
         let (low, retired) = (self.low_units, self.retired_units);
         volume.maintenance = Some(host_form::watermarks(low, retired));
+        if let Some(share) = self.host.recovery_io {
+            volume.recovery.io = share;
+        }
         volume.read_ops = values.read_ops;
         volume.read_commands = values.read_commands;
         volume.read_ahead = values.read_ahead;

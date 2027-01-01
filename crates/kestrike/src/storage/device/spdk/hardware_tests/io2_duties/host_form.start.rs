@@ -124,6 +124,7 @@ pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
         reserve: owner.batch,
         requests: puts,
         helpers: beside(shape)?,
+        recovery_io: None,
         checks: Vec::new(),
         rates: None,
         write_join: None,
