@@ -4627,6 +4627,39 @@ fn a_mark_of_this_boot_that_a_removal_set_aside_refuses_as_it_does_at_the_mark_s
     assert_eq!(std::fs::read(dir.join(ASIDE)).unwrap(), LATER.as_bytes());
 }
 
+/// A stale mark at the mark's own name does not end the check: the directory's judgment is asked behind it, so
+/// a mark of the running boot at a name aside refuses each read as it does with the mark's own name free, by
+/// the standing words behind the aside entry's path. No tenure begins, so none unlinks the stale mark: both
+/// entries stay with their bytes.
+#[test]
+fn a_stale_mark_at_the_mark_s_own_name_does_not_end_the_check_ahead_of_a_mark_of_this_boot_aside() {
+    if start_form() {
+        return;
+    }
+    let scratch = Scratch::new();
+    let standing = standing(&scratch);
+    let (dir, entry) = set_aside(&scratch, |entry| std::fs::write(entry, LATER).unwrap());
+    std::fs::write(dir.join("cell-unstopped"), EARLIER).unwrap();
+    let line = format!("{}: {standing}", entry.display());
+    let read = (
+        marked(&dir, LATER),
+        carried(&dir, LATER),
+        marked_now(&dir, LATER),
+        [false, true].map(|early| custody_begun(&dir, LATER, early)),
+    );
+    let refused = Err(Untenured::marked(line.clone()));
+    let expected = (
+        Err(line.clone()),
+        Ok(Some(line)),
+        true,
+        [refused.clone(), refused],
+    );
+    assert_eq!(read, expected);
+    assert_eq!(entries(&dir), ["cell-unstopped", ASIDE]);
+    let held = ["cell-unstopped", ASIDE].map(|name| std::fs::read(dir.join(name)).unwrap());
+    assert_eq!(held, [EARLIER.as_bytes(), LATER.as_bytes()]);
+}
+
 /// Under the owner lock the judged directory is the locked one, since the caller hands the check the path of
 /// the lock's own descriptor. A mark of this boot that a removal set aside in the locked directory refuses
 /// there, by a line that names the entry where the directory stands, also once another directory, which holds
