@@ -150,8 +150,9 @@ fn the_stand_s_arena_and_the_gated_limits_carry_the_plan_of_the_most_passes() {
 }
 
 /// A run of the module's own parts over the simulated rig plays the span whole: the tenure takes the host-local record
-/// that the module wrote, and the span plays the tape's steady rows of loaded keys. The passes used are fewer than the
-/// ones planned. A run whose time ends ahead of its span's end is cut there, and the tenure stops clean.
+/// that the module wrote, and the span plays the tape's steady rows of loaded keys. The capture that the report named
+/// last stays under the slots planned. A run whose time ends ahead of its span's end is cut there, and the tenure stops
+/// clean.
 #[test]
 fn a_run_plays_its_span_under_the_record_it_wrote_and_ends_at_its_limit() {
     let (cell, tape) = small();
@@ -166,7 +167,11 @@ fn a_run_plays_its_span_under_the_record_it_wrote_and_ends_at_its_limit() {
     let left = over_the_rig(&asked);
     assert_eq!(left.span.withheld(), None, "{:?}", left.span);
     assert_eq!(left.span.counts.hits, asked.hits.len() as u64);
-    assert!(left.used < asked.plan.layout.slots, "{} used", left.used);
+    assert!(
+        left.used < asked.plan.layout.slots,
+        "capture {} named",
+        left.used
+    );
     asked.limit_us = now_us() + 3_000_000;
     let left = over_the_rig(&asked);
     assert_eq!(left.span.withheld(), Some("cut"), "{:?}", left.span);

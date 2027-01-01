@@ -350,7 +350,7 @@ fn a_span_that_a_condition_fails_prints_no_line_and_its_record_keeps_the_counts(
 }
 
 /// `RECORD` states a printed span with its share and the parts it is computed from, and the working values of the run: the
-/// policy of the plan that the tenure ran, its passes planned and used, the poll of the helpers' pools, and the test
+/// policy of the plan that the tenure ran, its passes planned and the capture named last, the poll of the helpers' pools, and the test
 /// build's three constants with the commit whose files ran. The pace is the plan's own, here one that a case set. Of the
 /// judge's output it states the digest, worked here by another program over the two lines, and the one line that was
 /// relayed. A judge that refused leaves its words, and no digest.
@@ -428,7 +428,7 @@ fn the_record_states_a_span_s_bound_and_the_values_that_it_ran_under() {
                 "paced_unit_us": 2_000,
             },
             "passes_planned": 8,
-            "passes_used": 5,
+            "last_named_capture": 5,
             "helpers_wait": false,
             "test_build": {
                 "commit": "0123456789abcdef0123456789abcdef01234567",

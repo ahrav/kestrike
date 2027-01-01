@@ -351,7 +351,7 @@ const LATE_US: u64 = u64::MAX;
 /// capture, which its paced writes take. The judge
 /// runs once, over the workload file and the bytes that the run published as its samples, and is handed no targets file
 /// in a candidate's run. The row's line holds the judge's figures under the row's own id, and no other line of the judge
-/// is printed. `RECORD` states the samples' digest, the passes planned and used, and the pace. The samples are the run's
+/// is printed. `RECORD` states the samples' digest, the passes planned, the capture named last and the pace. The samples are the run's
 /// own: their header and `RECORD` state one run, kind, seed and workload. The judge here is a stand-in that prints its
 /// lines whatever it reads, so this case holds nothing of what the tools' judge takes.
 #[test]
@@ -433,7 +433,8 @@ fn a_run_over_the_rig_ends_with_its_row_and_its_record_by_one_judge_run() {
     assert_eq!(spanned["samples_sha256"], sha256_of(samples.as_bytes()));
     let working = &record["duties"]["working"];
     assert_eq!(working["passes_planned"], plan.layout.slots);
-    assert_eq!(working["passes_used"], used);
+    assert_eq!(working["last_named_capture"], used);
+    assert_eq!(working.get("passes_used"), None);
     assert_eq!(record["commit"], "0123456789".repeat(4));
     assert_eq!(record["shape"]["read_ops"], 16);
     // One run's name, kind, seed and workload stand in the samples' header and in `RECORD`.

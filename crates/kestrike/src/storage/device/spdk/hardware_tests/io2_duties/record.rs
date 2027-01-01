@@ -34,8 +34,10 @@ pub(super) struct Built<'b> {
 }
 
 /// The measure's member of `RECORD`: `spans`, each as [`Spanned::json`](super::span::Spanned::json) gives it, and
-/// `working`. `used` is the capture that the owner's report named last, of the captures that the plan holds a checkpoint
-/// slot for. `waits` is the switch by which a poll of a helpers' pool waits for a running job, as the thread read it up
+/// `working`. `used` is the id of the capture that the owner's report named last, of the captures that the plan holds a
+/// checkpoint slot for. It is stated as `last_named_capture`, and it is no count of passes: a pass that started and was
+/// not named moves no id, and an id counts no slot that a tree uses a second time. `waits` is the switch by which a poll
+/// of a helpers' pool waits for a running job, as the thread read it up
 /// to the span's opening, and none where no call of the watch read it.
 pub(super) fn record(
     spans: Vec<Value>,
@@ -59,7 +61,7 @@ pub(super) fn record(
                 "paced_unit_us": plan.paced_unit_ns / 1_000,
             },
             "passes_planned": plan.layout.slots,
-            "passes_used": used,
+            "last_named_capture": used,
             "helpers_wait": waits,
             "admission": {
                 "small_puts": small_puts,
