@@ -511,11 +511,11 @@ fn listed_express(config: &File) -> io::Result<Option<u64>> {
 /// The shape of a function as the proof of a quiet controller reads it, which opens the function's device file only behind a function-level-reset bit that reads clear: a read of its own beside [`Command::flr`], so that every other reader of the walk makes the reads it makes.
 #[cfg(any(test, feature = "measure", kestrike_lab))]
 impl Command {
-    /// Whether the function advertises function-level reset: the answer of [`Command::flr`], held to one sample of the status word and to a bound on the capability's place. `Ok(false)` stands behind these reads alone, each of which succeeded: one sample of the status word that does not read all ones and has its capabilities bit set; the first pointer and each entry's id and next pointer, as [`pci_express`] walks them, up to the id of the PCI Express capability; that capability at an offset that leaves its Device Capabilities whole below `0x100`; and Device Capabilities with bit 28 clear. The list is followed on that one sample: the status word is not read again. A word of all ones sets the capabilities bit and is refused all the same, since it is the value a read returns that did not reach the function. A capability at `0xfc` is refused since its Device Capabilities would begin at `0x100`, past the 256 bytes that a capability list spans, where a dword is no field of the capability. The reads show these values at these offsets; nothing here shows that a read reached the function.
+    /// Whether the function advertises function-level reset: the answer of [`Command::flr`], held to one sample of the status word and to a bound on the capability's place. `Ok(false)` stands behind these reads alone, each of which succeeded: one sample of the status word that does not read all ones and has its capabilities bit set; the first pointer and each entry's id and next pointer, as [`pci_express`] walks them, up to the id of the PCI Express capability; that capability at an offset that leaves the two registers the proof reads of it, Device Capabilities and Device Status, whole below `0x100`; and Device Capabilities with bit 28 clear. The list is followed on that one sample: the status word is not read again. A word of all ones sets the capabilities bit and is refused all the same, since it is the value a read returns that did not reach the function. A capability at `0xf4`, whose Device Status lies at `0xfe` to `0xff`, is the last that is read. One at `0xf8` is refused since its Device Status, the word in which [`Command::no_request_pending`] reads Transactions Pending for the proof's certificate, would lie at `0x102`, and one at `0xfc` since its Device Capabilities would begin at `0x100`: both past the 256 bytes that a capability list spans, where a word or a dword is no field of the capability. The reads show these values at these offsets; nothing here shows that a read reached the function.
     ///
     /// # Errors
     ///
-    /// The I/O error of a read of `config` that fails. `InvalidData` where each read made succeeded and the function shows neither answer: the status word reads all ones or its capabilities bit reads clear, the list reaches no PCI Express capability, each case of which the doc of [`flr_capable`] names, or that capability's Device Capabilities would not lie whole below `0x100`.
+    /// The I/O error of a read of `config` that fails. `InvalidData` where each read made succeeded and the function shows neither answer: the status word reads all ones or its capabilities bit reads clear, the list reaches no PCI Express capability, each case of which the doc of [`flr_capable`] names, or that capability's Device Capabilities or its Device Status would not lie whole below `0x100`.
     pub(crate) fn flr_shown(&self) -> io::Result<bool> {
         /// The end of the configuration space that a capability list spans.
         const LISTED: u64 = 0x100;
@@ -527,7 +527,8 @@ impl Command {
         let Some(express) = listed_express(&self.config)? else {
             return Err(unshown());
         };
-        if express + DEVICE_CAPABILITIES + 4 > LISTED {
+        // Device Status ends behind Device Capabilities in the capability, so its end bounds both registers.
+        if express + DEVICE_STATUS + 2 > LISTED {
             return Err(unshown());
         }
         let mut caps = [0; 4];

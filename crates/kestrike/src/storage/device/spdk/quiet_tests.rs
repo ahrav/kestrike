@@ -695,9 +695,9 @@ fn a_first_pointer_that_reads_all_ones_is_refused_at_its_shape_over_an_entry_tha
     refuses_at_an_unread_shape(unpointed, LEFT);
 }
 
-/// Step 2: a PCI Express capability at `0xfc` leaves its Device Capabilities no place below `0x100`, the end of the 256 bytes a capability list spans: the dword at `0x100` is no field of the capability. The list leads to such a capability here, and the image is lengthened with zeroes so that the dword at `0x100` reads, with its bit 28 clear, and Transactions Pending reads clear behind it: a walk that read Device Capabilities there would take it for "no function-level reset", and the proof would go on to the device file's open and lift the mark. A capability at `0xf8` is the last whose Device Capabilities lie whole below `0x100`, at `0xfc` to `0xff`: with the bit clear there the proof goes on as for any clear bit, to the mark's removal. Its image is lengthened as well, so that Transactions Pending, which step 7 reads at `0x102`, reads clear.
+/// Step 2: a PCI Express capability whose Device Capabilities or whose Device Status would not lie whole below `0x100`, the end of the 256 bytes a capability list spans, is refused at the shape. A capability at `0xfc` leaves its Device Capabilities no place there: the dword at `0x100` is no field of the capability. A capability at `0xf8` holds its Device Capabilities at `0xfc` to `0xff` and leaves its Device Status no place: the word at `0x102`, where step 7 would read Transactions Pending, is no field of it either. The list leads to each such capability here, and the image is lengthened with zeroes so that every read past `0x100` succeeds, with bit 28 and Transactions Pending clear: a step that bounded neither register, or Device Capabilities alone, would take the function for "no function-level reset", and the proof would go on to the device file's open and lift the mark. A capability at `0xf4` is the last whose two registers lie whole below `0x100`, its Device Status at `0xfe` to `0xff`, the last word of the fixture's 256 bytes: with bit 28 and Transactions Pending clear there the proof goes on as for any clear bit, to the mark's removal, and a bound one place tighter would refuse it.
 #[test]
-fn a_pci_express_capability_whose_device_capabilities_pass_the_first_256_bytes_is_refused_at_its_shape()
+fn a_pci_express_capability_whose_device_capabilities_or_device_status_pass_the_first_256_bytes_is_refused_at_its_shape()
  {
     let displaced: fn(&mut Vec<u8>) = |config| {
         config[0x41] = 0xfc;
@@ -705,17 +705,23 @@ fn a_pci_express_capability_whose_device_capabilities_pass_the_first_256_bytes_i
         config.resize(0x108, 0);
     };
     refuses_at_an_unread_shape(displaced, LEFT);
-    let last: fn(&mut Vec<u8>) = |config| {
+    let straddling: fn(&mut Vec<u8>) = |config| {
         config[0x41] = 0xf8;
         config[0xf8..0xfa].copy_from_slice(&[0x10, 0x00]);
         config.resize(0x104, 0);
+    };
+    refuses_at_an_unread_shape(straddling, LEFT);
+    let last: fn(&mut Vec<u8>) = |config| {
+        assert_eq!(config.len(), 0x100, "the fixture's image");
+        config[0x41] = 0xf4;
+        config[0xf4..0xf6].copy_from_slice(&[0x10, 0x00]);
     };
     let scene = Scene {
         relisted: Some(last),
         ..Scene::killed()
     };
     let left = left_by(scene, proved);
-    assert_eq!(left.refused, None, "a capability at 0xf8");
+    assert_eq!(left.refused, None, "a capability at 0xf4");
     assert_eq!(left.log, ORDER);
 }
 
