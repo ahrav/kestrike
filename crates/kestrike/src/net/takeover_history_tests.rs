@@ -85,8 +85,10 @@ const METADATA: u32 = 4;
 const BODY: u64 = 40;
 const ACK: Outcome = Outcome::Acknowledged;
 /// The object number of the event that shows a tenure's acknowledgment and names no object
-/// ([`World::note_acknowledged`]). Objects are numbered from 1, so no world lists it and no key group's history holds
-/// the event's row; [`World::used_drops`] and the client judgment read it in the whole history.
+/// ([`World::note_acknowledged`]). Objects are numbered from 1, so no key group's history holds the event's row;
+/// [`World::used_drops`] and the client judgment read it in the whole history. The number is kept free for that row:
+/// a fill of object 0 is refused at its publication (`Serving::stream`), and a history of a world that lists object
+/// 0 is refused ([`World::history`]).
 const NO_OBJECT: u8 = 0;
 /// The microseconds one round of a tenure lasts: each round advances the tenure's true-time cell by this much, and
 /// the tenure's client and owner poll at its round number times this.
@@ -1980,7 +1982,8 @@ impl World {
     /// When the world still lists a lie, which no bootstrap armed, so that the history would read as an honest run,
     /// and when it holds an armed lie that no activation checked spent, whose damage row the history lacks. When a row
     /// contradicts a removal that an INVALIDATE by interval states ([`World::removals_stand`]), when the rows of use
-    /// and the tenures whose acknowledgments the world counted disagree ([`World::uses_stand`]), and when a row by
+    /// and the tenures whose acknowledgments the world counted disagree ([`World::uses_stand`]), when the world lists
+    /// object 0 ([`NO_OBJECT`]), and when a row by
     /// interval and its label's publication state two versions ([`World::record_event`]).
     fn history(&self, group: Option<&[u8]>) -> crate::oracle::History {
         assert!(
@@ -1996,6 +1999,11 @@ impl World {
         );
         self.removals_stand();
         self.uses_stand();
+        assert!(
+            self.objects.iter().all(|object| object.n != NO_OBJECT),
+            "the world lists object {NO_OBJECT}, whose number is the row's of a tenure's acknowledgment and names no \
+             object"
+        );
         let mut used = self.used_drops().into_iter();
         let mut script = Script::new();
         for (at, event) in self.events.iter().enumerate() {
@@ -2676,6 +2684,49 @@ fn a_crash_joins_a_fill_behind_damage_that_its_replay_does_not_meet() {
     for damage in [on_the_journal, Event::VolumeLost] {
         assert_eq!(crashed(damage).0, 0);
     }
+}
+
+/// Object 0 names no object: its number is the row's of a tenure's acknowledgment ([`NO_OBJECT`]), which the oracle
+/// reads as an INVALIDATE of key 0. C publishes an object 0, the cut captures it, and C acknowledges an INVALIDATE of
+/// some other key. The row of that acknowledgment then stands as an INVALIDATE of object 0's own key, and D's loss
+/// of object 0 passes as the omission of an invalidated member. A world that lists object 0 is refused.
+#[test]
+#[should_panic(expected = "the world lists object 0")]
+fn a_history_of_a_world_that_lists_object_0_is_refused() {
+    let (c, d) = (Tenure { g: 3, a: 10 }, Tenure { g: 3, a: 12 });
+    let mut world = World::new(4, false);
+    let (n, cut) = (NO_OBJECT, Some(CUT));
+    world.objects.push(Object {
+        n,
+        units: None,
+        later: None,
+    });
+    world.events.push(Event::Activate { tenure: c, cut });
+    world.events.push(Event::Publish {
+        n,
+        label: first(n),
+        tenure: Some(c),
+    });
+    world.join_unit(n, crate::storage::warm_sim::block_unit(0) - 1, CUT);
+    world.note_acknowledged(c, &[([0xEE; 32], interval())]);
+    world.events.push(Event::Activate { tenure: d, cut });
+    world.events.push(missed(n, d));
+    let _ = world.judged_group(&[n]);
+}
+
+/// The publication boundary refuses object 0 as well: a tenure's fill of it stops the history where it is published.
+#[test]
+#[should_panic(expected = "object 0 names no object")]
+fn a_fill_of_object_0_is_refused_at_its_publication() {
+    let mut world = World::new(4, false);
+    serve_taken(&mut world, c_host(), |world, serving, outcome| {
+        assert_eq!(outcome, MetadataOutcome::Open, "premise: C loads warm");
+        assert!(
+            serving.open_suffix(&world.records),
+            "premise: C's suffix opens"
+        );
+        serving.fill(world, NO_OBJECT);
+    });
 }
 
 /// The grouped judgment's premise refuses a tenure that reads one object and then meets a damage row: the objects it
@@ -4020,6 +4071,10 @@ impl<'w> Serving<'w> {
         ),
         mut step: impl FnMut(&mut Self, &mut World),
     ) -> bool {
+        assert_ne!(
+            n, NO_OBJECT,
+            "object {NO_OBJECT} names no object: its number is the row's of a tenure's acknowledgment"
+        );
         let payload = content(n, label);
         let mut taken = 0;
         for _ in 0..400 {
