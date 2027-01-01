@@ -14531,8 +14531,8 @@ conditions.
   lost, and an attach record starts only for a host with no live attach.
 
 The checker's server reads at most 20,000,000 characters of one string (see
-[Reclaim schedule](#reclaim-schedule)). Of this family's searches of `safety`
-the longest string is that of `standbys-cross-both-safety`, 19,951,657
+[Reclaim schedule](#reclaim-schedule)). Of this family's 29 searches of
+`safety` the longest string is that of `standbys-fenced-safety`, 19,973,048
 characters.
 
 On a 16-vCPU Graviton4 host (aarch64, a share of the socket) with Quint
