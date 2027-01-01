@@ -1957,10 +1957,10 @@ fn a_replacement_listed_with_enough_capacity_is_attached_and_flipped_under_a_cha
 }
 
 /// LAYOUT-LISTED's three refusals of a created replacement that holds no attach event: a listed capacity that
-/// leaves the layout fewer than two payload units, a row with no layout tag and a row whose tag states another
-/// layout. Each raises its `Layout` alarm on the ticks it stands, with no attach record, attach request, naming
-/// or flip, and the same loop flips once to the replacement after its row lists a capacity and a tag that hold
-/// the layout.
+/// leaves the layout fewer than two payload units, a row that states no layout, with no layout tag or with a tag
+/// that states none, and a row whose tag states another layout. Each raises its `Layout` alarm on the ticks it
+/// stands, with no attach record, attach request, naming or flip, and the same loop flips once to the replacement
+/// after its row lists a capacity and a tag that hold the layout.
 #[test]
 fn a_replacement_listed_too_small_or_under_another_layout_tag_is_refused_with_its_alarm() {
     use crate::failover::records::LayoutRefusal;
@@ -1975,11 +1975,12 @@ fn a_replacement_listed_too_small_or_under_another_layout_tag_is_refused_with_it
         max: held.units - 1,
     };
     let cases = [
-        (floor - 1, Some(held), too_wide),
+        (floor - 1, Some(Some(held)), too_wide),
         (UNITS, None, LayoutRefusal::Tag { listed: None }),
+        (UNITS, Some(None), LayoutRefusal::Tag { listed: None }),
         (
             UNITS,
-            Some(other),
+            Some(Some(other)),
             LayoutRefusal::Tag {
                 listed: Some(other),
             },
@@ -1989,7 +1990,9 @@ fn a_replacement_listed_too_small_or_under_another_layout_tag_is_refused_with_it
         let (mut cell, lost) = lost_zone();
         cell.fixture.waiting = true;
         let replacement = created(&mut cell);
-        cell.fixture.world.shape(replacement, units, tag);
+        let mut rows = cell.fixture.world.volumes.iter_mut();
+        let row = rows.find(|row| row.volume == replacement).unwrap();
+        (row.units, row.layout) = (units, tag);
         let refused = Verdict::Alarm(Reason::Step(ReconcileError::Layout(clause)));
         let attaches = cell.attach_calls().len();
         let mut alarmed = 0;

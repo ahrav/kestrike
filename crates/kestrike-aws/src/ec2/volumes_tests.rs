@@ -642,18 +642,43 @@ fn a_zone_listing_joins_every_volume_page_with_its_status_as_reported() {
 /// such a text list every other row as reported and that volume with
 /// `insufficient-data`. The volume is in turn the one that reads `ok`,
 /// `warning` and `impaired`. The texts are a word of no meaning to the
-/// adapter and the known word in upper case, with a space ahead of it and
-/// with a line end behind it.
+/// adapter and the known word in upper case, with a capital letter, with a
+/// space ahead of it or behind it and with a line end behind it.
+///
+/// The adapter reads such a row and does not drop it, which a listing of the
+/// one row cannot show, since a volume with no status row reads
+/// `insufficient-data` as well. A volume that the authored status pages
+/// leave out lists with the known word of one added row, and with a second
+/// added row of such a text, ahead of the first or behind it, the zone is
+/// unlisted.
 #[test]
 fn a_status_outside_the_known_words_reads_insufficient_data_beside_every_other_row() {
-    for (volume, word) in ["ok", "warning", "impaired"].into_iter().enumerate() {
+    use VolumeStatus::{Impaired, InsufficientData as Unvalued, Ok as Passed, Warning};
+    for (word, statuses) in [
+        (
+            "ok",
+            [Unvalued, Warning, Impaired, Unvalued, Unvalued, Passed],
+        ),
+        (
+            "warning",
+            [Passed, Unvalued, Impaired, Unvalued, Unvalued, Passed],
+        ),
+        (
+            "impaired",
+            [Passed, Warning, Unvalued, Unvalued, Unvalued, Passed],
+        ),
+    ] {
         let mut expected = authored();
-        expected[volume].condition.status = VolumeStatus::InsufficientData;
+        for (row, status) in expected.iter_mut().zip(statuses) {
+            row.condition.status = status;
+        }
         let from = format!("<status>{word}<");
         for text in [
             "throttled".to_owned(),
             word.to_uppercase(),
+            word[..1].to_uppercase() + &word[1..],
             format!(" {word}"),
+            format!("{word} "),
             format!("{word}\n"),
         ] {
             let to = format!("<status>{text}<");
@@ -661,6 +686,18 @@ fn a_status_outside_the_known_words_reads_insufficient_data_beside_every_other_r
             assert_eq!(view.as_ref(), Ok(&expected), "{text:?}");
             assert_eq!(replay.sent().len(), 5, "{text:?}");
         }
+    }
+    let added = |texts: &[&str]| {
+        let row = |text: &&str| status_row("vol-00000000000000a05", text);
+        let mut bodies = zone_bodies();
+        let rows: String = texts.iter().map(row).collect();
+        bodies[4] = prepended(&bodies[4], "volumeStatusSet", &rows);
+        let view = zone(answers(&bodies), 3).0;
+        view.map(|view| view[4].condition.status)
+    };
+    assert_eq!(added(&["warning"]), Ok(Warning), "the control row");
+    for texts in [["throttled", "warning"], ["warning", "throttled"]] {
+        assert_eq!(added(&texts), Err(Unlisted), "{texts:?}");
     }
 }
 
@@ -2588,8 +2625,8 @@ fn a_refused_row_is_held_with_its_action_and_its_place_in_reply_order() {
 /// A refused row's line ends with the ID the row holds, behind the action and the place: of a volume row in an
 /// undocumented state, of a volume row whose ID `VolumeId` refuses, and of a status row with no status. The ID is
 /// outside text, so a line holds one of at most 64 ASCII letters, digits and hyphens. A longer one, one with a
-/// space, a line end, an escape character or a letter outside ASCII, an empty one, and a row with no ID element or
-/// with two each leave the line with the action and the place alone.
+/// period, a space, a line end, an escape character or a letter outside ASCII, an empty one, and a row with no ID
+/// element or with two each leave the line with the action and the place alone.
 #[test]
 fn a_refused_row_s_line_names_its_id_only_as_64_letters_digits_and_hyphens() {
     let line = |answers: Vec<Answer>| refused(answers, 3).unwrap().to_string();
@@ -2615,6 +2652,7 @@ fn a_refused_row_s_line_names_its_id_only_as_64_letters_digits_and_hyphens() {
     let longer = format!("{longest}b");
     for id in [
         longer.as_str(),
+        "vol-b01.2",
         "vol-b01 ",
         "vol-b01&#10;item",
         "vol-b01\u{9b}31m",

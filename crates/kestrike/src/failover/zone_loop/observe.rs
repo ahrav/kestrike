@@ -1599,10 +1599,12 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
     /// `Issued` and the volume's row of `rows` shows the layout tag or tags that cannot be read: the receipt's create
     /// may have made that volume before writing its record, so the volume's membership is
     /// unknown ([`Lookup::unknown`]) for every shard but the issuer of a later-generation receipt, until the receipt
-    /// leaves `Issued`. The provider can list a new volume late, or ahead of its tags. Until the listing shows the
-    /// volume with its tag, no judgement accounts for it, whether the listing omits it or shows it with no tag. An
-    /// isolated loss waits for its run of complete views, and each later step of its replacement reads that run
-    /// again (`plan::complete_loss`), so a tag that shows inside the run or between two steps holds what is left.
+    /// leaves `Issued`. Two issuers leave it unknown for both. The provider can list a new volume late, or ahead of
+    /// its tags. Until the listing shows the volume with its tag, no judgement accounts for it, whether the listing
+    /// omits it or shows it with no tag: for that time another shard's loss can be confirmed and its whole
+    /// replacement taken while two volumes are lost. An isolated loss waits for its run of complete views, and each
+    /// later step of its replacement reads that run again (`plan::complete_loss`), so a tag that shows inside the run
+    /// or between two steps holds what is left. It takes no earlier step back.
     /// The receipts are those of the call's read `Shared` shards and, by one read each, those of the
     /// shards in `issuers` outside `listed`, the call's directory shards. A listed shard whose own read failed keeps its
     /// membership and costs no read here. A delisted shard stays in `issuers` while its receipt reads `Open` or
@@ -1633,6 +1635,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .filter(|volume| !self.uncounted.contains(volume))
             .collect();
         let (mut recordless, mut undecoded, mut answered) = (false, false, true);
+        let tagged = rows.iter().filter(|row| row.layout.is_some());
+        let possible: BTreeSet<VolumeId> = tagged.map(|row| row.volume).collect();
         let mut owned: BTreeMap<Shard, BTreeSet<VolumeId>> = BTreeMap::new();
         let mut provisioning = Vec::new();
         let mut orphans = 0u32;
@@ -1671,10 +1675,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                 Ok(Some(_)) => {
                     self.uncounted.insert(volume);
                 }
-                Ok(None) => {
-                    let mut own = rows.iter().filter(|row| row.volume == volume);
-                    recordless |= own.any(|row| row.layout.is_some());
-                }
+                Ok(None) => recordless |= possible.contains(&volume),
                 Err(Source::Store(StoreError::Codec(error))) => {
                     undecoded = true;
                     self.undecoded.push((Key::Volume(volume), error));

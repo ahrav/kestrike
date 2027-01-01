@@ -1980,17 +1980,18 @@ fn volume_rows_that_differ_in_capacity_or_layout_tag_are_two_forms() {
     }
 }
 
-/// The tick's volume completeness on nine listings: a failed listing reads incomplete, a listing that repeats a
+/// The tick's volume completeness on ten listings: a failed listing reads incomplete, a listing that repeats a
 /// row in one form, its attachment entries in the same order or in another, reads complete, and a listing that
 /// names a volume in two forms by its state, its status, its attachments (one entry more, or another entry at
-/// the same count), its capacity or its layout tag reads incomplete. `volume_read` is the one function that
-/// feeds a listing to a volume memory, for the tick and for a reader of one listing outside the loop, so each
-/// listing reads the same for both. A listing that names one volume with two conditions is refused by the form test and, behind it, by the
+/// the same count), its capacity or its layout tag, a tag that states no layout beside a row with no tag
+/// included, reads incomplete. `volume_read` is the one function that feeds a listing to a volume memory, for the
+/// tick and for a reader of one listing outside the loop, so each listing reads the same for both. A listing that
+/// names one volume with two conditions is refused by the form test and, behind it, by the
 /// volume memory, so each listing the source returns is held on [`one_form`] itself as well.
 #[test]
 fn a_tick_reads_its_volumes_complete_only_where_the_listing_names_each_volume_in_one_form() {
     type Change = fn(&mut ListedVolume, &mut ListedVolume);
-    let cases: [(&str, bool, Option<Change>); 9] = [
+    let cases: [(&str, bool, Option<Change>); 10] = [
         ("a failed listing", false, None),
         ("a row repeated in one form", true, Some(|_, _| {})),
         (
@@ -2030,6 +2031,11 @@ fn a_tick_reads_its_volumes_complete_only_where_the_listing_names_each_volume_in
             "the layout tag",
             false,
             Some(|_, row| row.layout = Some(Some(layout()))),
+        ),
+        (
+            "a layout tag that states no layout",
+            false,
+            Some(|_, row| row.layout = Some(None)),
         ),
     ];
     for (case, expected, change) in cases {

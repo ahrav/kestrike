@@ -164,21 +164,59 @@ fn a_zone_listing_holds_every_instance_page_as_reported() {
 /// with `insufficient-data`, the instance's other check as the reply gives
 /// it. The check is in turn the system check of one instance and the
 /// instance check of another. The texts are a word of no meaning to the
-/// adapter and the known word in upper case, with a space ahead of it and
-/// with a line end behind it.
+/// adapter and the known word in upper case, with a capital letter, with a
+/// space ahead of it or behind it and with a line end behind it.
+///
+/// Each check reads its own text: beside such a text in one check, the other
+/// keeps its known value, `ok` or `impaired`, in both places. Two rows of one
+/// instance, one with a known word and one with such a text in the same
+/// check, leave the listing unlisted in both orders.
 #[test]
 fn a_check_outside_the_known_words_reads_insufficient_data_beside_every_other_row() {
-    use StatusCheck::{InsufficientData, Ok as Passed};
+    use StatusCheck::{Impaired, InsufficientData, Ok as Passed};
     let (mut system, mut own) = (authored(), authored());
     (system[1].system_check, system[1].instance_check) = (InsufficientData, Passed);
     (own[5].system_check, own[5].instance_check) = (InsufficientData, InsufficientData);
     let bodies = bodies();
     for (page, expected) in [(0, system), (1, own)] {
-        for text in ["degraded", "IMPAIRED", " impaired", "impaired\n"] {
+        for text in [
+            "degraded",
+            "IMPAIRED",
+            "Impaired",
+            " impaired",
+            "impaired ",
+            "impaired\n",
+        ] {
             let to = format!("<status>{text}<");
             let (view, replay) = read(edited(&bodies, page, "<status>impaired<", &to), 3);
             assert_eq!(view.as_ref(), Ok(&expected), "{text:?} on page {page}");
             assert_eq!(replay.sent().len(), 3, "{text:?} on page {page}");
+        }
+    }
+    let listed = |rows: &[(&str, &str)]| {
+        let row = |&(system, own): &(&str, &str)| {
+            row(
+                "i-1a2b3c4d",
+                (16, "running"),
+                (system, "failed"),
+                (own, "failed"),
+            )
+        };
+        let rows: String = rows.iter().map(row).collect();
+        let view = read(vec![ok(&single(&rows))], 1).0;
+        view.map(|view| (view.len(), view[0].system_check, view[0].instance_check))
+    };
+    for (texts, system, own) in [
+        (("ok", "degraded"), Passed, InsufficientData),
+        (("impaired", "degraded"), Impaired, InsufficientData),
+        (("degraded", "impaired"), InsufficientData, Impaired),
+    ] {
+        assert_eq!(listed(&[texts]), Ok((1, system, own)), "{texts:?}");
+    }
+    let known = ("ok", "ok");
+    for unknown in [("degraded", "ok"), ("ok", "degraded")] {
+        for rows in [[known, unknown], [unknown, known]] {
+            assert_eq!(listed(&rows), Err(Unlisted), "{rows:?}");
         }
     }
 }

@@ -1,7 +1,7 @@
 //! CORRELATED-HOLD uses the observer's count of other impaired volumes. LOSS-NEEDS-EVIDENCE uses its run of
 //! consecutive complete views for the shard and its confirmation of the loss.
 
-use crate::failover::loss::{Health, Phase, Receipt};
+use crate::failover::loss::{Decision, Health, Phase, Receipt};
 use crate::failover::reconcile::{Reconciler, StandbyGate};
 use crate::failover::records::{ERA, Layout, ShardRecord, VolumeId, VolumeRecord, VolumeState};
 use crate::failover::retire::Target;
@@ -13,7 +13,8 @@ use crate::failover::zone_loop::evidence::{
 };
 use crate::failover::zone_loop::observe::{ShardRecords, Source};
 use crate::failover::zone_loop::plan::{Survey, hold_due};
-use crate::failover::zone_loop::sources::Unreachable;
+use crate::failover::zone_loop::replace::Replaced;
+use crate::failover::zone_loop::sources::{AttachReply, DetachReply, Unreachable};
 use crate::failover::zone_loop::status::{Blocker, ShardState};
 use crate::failover::zone_loop::tests::world::{Event, Provisioner, Recording, UNITS, World};
 use crate::net::ownership::Shard;
@@ -21,11 +22,13 @@ use crate::storage::store::StoreError;
 use crate::storage::store::sim::{Arm, AsProvisioner, AsReconciler, MemLog, Shared};
 use crate::storage::store::{Client, Key, Outcome, Store, Write};
 
+use super::actuate::Cell;
 use super::config::config_of;
 use super::observe::{
     Fixture, S, START, ZONE, condition, error, id, in_use, owner, owner_of, reconciler, unvalued,
     volume,
 };
+use super::replace::{FLIP_TICKS, receipt};
 use super::survey::{reserves, roomy_fixture, state_of, surveyed};
 
 fn enrolls(survey: &Survey, number: u32) -> bool {
@@ -656,10 +659,11 @@ fn a_record_less_volume_beside_an_issued_receipt_leaves_an_isolated_loss_unconfi
 /// unconfirmed only where its row can be that create's product: a create sends its layout tag with the request, so
 /// such a row holds the tag, or tags that cannot be read and can hide it. A volume of another workload with no
 /// layout tag, in creation, impaired, in `error` or with no status value yet, leaves the loss decided, as a listing
-/// without that volume does.
+/// without that volume does. The tag counts on that volume's own row alone: a healthy volume with no record and
+/// with the tag beside it changes nothing, and with the two rows' tags exchanged the loss stays unconfirmed.
 #[test]
 fn beside_an_issued_receipt_a_volume_with_no_layout_tag_leaves_an_isolated_loss_decided() {
-    let beside = |row: Option<(VolumeCondition, Option<Option<Layout>>)>| {
+    let beside = |rows: &[(VolumeId, VolumeCondition, Option<Option<Layout>>)]| {
         let mut fixture = roomy_fixture(6, 2);
         let mut reconciler = reconciler(&fixture.store);
         let gate = StandbyGate::qualified();
@@ -673,25 +677,112 @@ fn beside_an_issued_receipt_a_volume_with_no_layout_tag_leaves_an_isolated_loss_
         };
         let created = reconciler.create_replacement(&gate, id(1), 0, &mut provider);
         assert!(created.is_err());
-        if let Some((condition, tag)) = row {
-            fixture.world.volume(orphan(), condition);
+        for &(row, condition, tag) in rows {
+            fixture.world.volume(row, condition);
             fixture.world.volumes.last_mut().unwrap().layout = tag;
         }
         fixture.world.volume(volume(2), error());
         let survey = warmed(&mut fixture);
         (judgement(&survey, 2).complete, state(&survey, 2))
     };
-    assert_eq!(beside(None), (true, replacing()), "no further volume");
+    let (decided, waits) = ((true, replacing()), (false, unconfirmed()));
+    let (bare, tagged) = (None, Some(Some(layout())));
+    assert_eq!(beside(&[]), decided, "no further volume");
     for condition in [creating(), impaired(), error(), unvalued()] {
-        for (tag, read) in [
-            (None, (true, replacing())),
-            (Some(Some(layout())), (false, unconfirmed())),
-            (Some(None), (false, unconfirmed())),
-        ] {
-            let beside = beside(Some((condition, tag)));
+        for (tag, read) in [(bare, decided), (tagged, waits), (Some(None), waits)] {
+            let beside = beside(&[(orphan(), condition, tag)]);
             assert_eq!(beside, read, "{condition:?} with the tag {tag:?}");
         }
     }
+    let healthy = VolumeId::new("vol-0f").unwrap();
+    for (troubled, sound, read) in [(bare, tagged, decided), (tagged, bare, waits)] {
+        let rows = [(orphan(), error(), troubled), (healthy, in_use(), sound)];
+        assert_eq!(beside(&rows), read, "{troubled:?} beside {sound:?}");
+    }
+}
+
+/// The volume that a create with no answer made, over the two listings of its row: first with no tag, then with
+/// the tag that the create gave it. Each survey asks shard 2 for the next step of its own replacement, in a zone that
+/// may run two replacements at once. While the row shows no tag, no judgement accounts for the volume, so shard 2's
+/// loss is decided beside it and its replacement takes its steps. From the first survey whose listing shows the tag,
+/// shard 2's view is incomplete and it takes no further step. The steps before that survey stand: the receipt records
+/// the volume that shard 2's create made. A history whose listing never shows the tag takes the whole replacement up
+/// to its flip. In a zone that may run one replacement at once, shard 1's issued receipt holds that one unit, and
+/// shard 2 takes no step beside the volume with no tag either.
+#[test]
+fn a_tag_that_shows_behind_a_step_holds_the_steps_that_are_left_and_takes_none_back() {
+    let history = |units: u32, shows: bool| {
+        let mut config = config_of(8);
+        config.replacements_inflight_max = units;
+        let mut cell = Cell::with(6, 2, true, config.validate().unwrap());
+        cell.run_until(80, Cell::designated);
+        let mut reconciler = reconciler(cell.store());
+        let gate = StandbyGate::qualified();
+        let evidence = (volume(1), Health::Lost);
+        reconciler
+            .replacement(&gate, id(1), evidence, 0, layout())
+            .unwrap();
+        cell.fixture.world.provider.lose = 1;
+        let provider = &mut cell.fixture.world.provider;
+        let created = reconciler.create_replacement(&gate, id(1), 0, provider);
+        assert!(created.is_err());
+        let made = cell.fixture.world.provider.created[0].1;
+        cell.fixture.world.volume(made, error());
+        cell.fixture.world.volume(volume(2), error());
+        let mut steps = [Vec::new(), Vec::new()];
+        let mut reads = Vec::new();
+        let mut decided = None;
+        for _ in 0..FLIP_TICKS {
+            let held = receipt(&cell, 2).filter(|held| held.phase.volume().is_some());
+            let behind = held.is_some();
+            if behind && shows {
+                cell.fixture.world.shape(made, UNITS, Some(layout()));
+            }
+            let (survey, outcomes) = cell.tick();
+            let own = outcomes
+                .iter()
+                .filter(|outcome| outcome.step.shard() == id(2));
+            steps[usize::from(behind)].extend(own.filter_map(|outcome| outcome.replaced));
+            if behind {
+                reads.push(judgement(&survey, 2).complete);
+                decided = decided.or(held);
+            }
+        }
+        cell.clean();
+        assert_eq!(receipt(&cell, 1).unwrap().phase, Phase::Issued);
+        (steps, reads, decided, receipt(&cell, 2))
+    };
+    let (steps, reads, decided, stands) = history(2, true);
+    let [before, behind] = &steps;
+    assert!(
+        matches!(
+            before[..],
+            [
+                Replaced::Decided(Decision::Provision(_)),
+                Replaced::Created(Ok(()))
+            ]
+        ),
+        "ahead of the tag: {before:?}"
+    );
+    assert_eq!(behind[..], [], "behind the tag");
+    assert!(reads.iter().all(|&complete| !complete), "{reads:?}");
+    assert!(decided.is_some() && stands == decided, "{stands:?}");
+    let (steps, reads, ..) = history(2, false);
+    assert_eq!(steps[0], *before, "the twin up to its create");
+    assert_eq!(
+        steps[1],
+        [
+            Replaced::Recorded,
+            Replaced::Requested(AttachReply::Accepted),
+            Replaced::Named,
+            Replaced::Fenced(DetachReply::Accepted),
+            Replaced::Flipped,
+        ],
+        "the twin behind its create"
+    );
+    assert!(reads.iter().all(|&complete| complete), "{reads:?}");
+    let (steps, ..) = history(1, false);
+    assert_eq!(steps, [vec![], vec![]], "one replacement at once");
 }
 
 /// A lookup that fails leaves every judgement incomplete and the tick's store source incomplete.
