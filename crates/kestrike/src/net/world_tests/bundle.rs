@@ -1015,7 +1015,10 @@ fn read_or_unpublished(world: &Mixed<'_, '_, '_>) -> bool {
 /// `warm-covered-entry` runs the warm-load script whose successor's load is
 /// offered an entry its coverage covers
 /// ([`covered_entry`](super::histories::warm_loads::covered_entry)), until
-/// the script completes.
+/// the script completes. The script records no action, so the run's summary
+/// prints `operations: 0` and `witnesses: 0`. Those zeros say nothing of the
+/// run; the summary's `counts` line does, and is true only when every step
+/// ran and no check failed.
 pub(super) fn named(name: &str, root: u64) -> Option<Scenario> {
     std::hint::black_box(CONTROL_MARK);
     if !super::catalog::listed(name) {
