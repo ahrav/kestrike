@@ -50,7 +50,7 @@ Generated from `verification/ledger.json`. Edit the ledger and render again.
 - the statement texts of verification/recovery-and-handoff/ledger.json
 - the Rust compiler the repository pins
 - the simulated device, the store double, the driver doubles, the scripted reservation tables and the fleet's directory, which stand for the device, the store, the driver, the reservation and the directory below their seams
-- the committed traces under the fixture directories of frozen_paths, and the models under quint/ that they were drawn from, which are written by hand
+- the committed traces under the fixture directories of frozen_paths, and the three models of frozen_paths that they were drawn from, which are written by hand
 - the row judge and the tool launcher
 - the grader that runs the row judge, writes the receipts and sets status
 - each standing check that an excluded entry cites, with the tools its lane pins

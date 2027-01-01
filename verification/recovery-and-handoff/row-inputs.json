@@ -1,0 +1,364 @@
+{
+  "schema": 1,
+  "rows": {
+    "a-admits-refuses-an-identity-of-another-key": {
+      "tests": [
+        "crates/kestrike/src/storage/record/key_bits_tests.rs"
+      ]
+    },
+    "a-capture-trace-correspondence": {
+      "tests": [
+        "crates/kestrike/src/storage/capture_replay_tests.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/storage/recovery/capture_tests.rs",
+        "crates/kestrike/src/storage/writable_tests.rs"
+      ],
+      "texts": [
+        "crates/kestrike/src/storage/capture_replay_fixtures/",
+        "quint/capture.qnt"
+      ]
+    },
+    "a-capture-trace-correspondence-cursor": {
+      "tests": [
+        "crates/kestrike/src/storage/capture_replay_tests.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/storage/recovery/capture_tests.rs",
+        "crates/kestrike/src/storage/writable_tests.rs"
+      ],
+      "texts": [
+        "crates/kestrike/src/storage/capture_replay_fixtures/",
+        "quint/capture.qnt"
+      ]
+    },
+    "a-marklog-trace-correspondence": {
+      "tests": [
+        "crates/kestrike/src/storage/marklog_replay_tests.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/storage/store_tests.rs"
+      ],
+      "texts": [
+        "crates/kestrike/src/storage/marklog_replay_fixtures/",
+        "quint/marklog.qnt"
+      ]
+    },
+    "a-shard-record-writes-across-a-crash-adopt-once-and-flip-once": {
+      "tests": [
+        "crates/kestrike/src/storage/store_crash_tests.rs",
+        "crates/kestrike/src/storage/store_tests.rs"
+      ]
+    },
+    "a-takeover-history-deposed-commands-precede-the-fence": {
+      "tests": [
+        "crates/kestrike/src/net/takeover_history_tests/deposed_commands.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/host/duties_capture_tests.rs",
+        "crates/kestrike/src/net/takeover_history_tests.rs",
+        "crates/kestrike/src/storage/volume/warm_sim_tests.rs"
+      ]
+    },
+    "a-takeover-history-preserves-the-retained-set": {
+      "tests": [
+        "crates/kestrike/src/host/agent_composed_tests.rs",
+        "crates/kestrike/src/net/takeover_history_tests.rs",
+        "crates/kestrike/src/net/takeover_history_tests/fleet/fallback_tests.rs",
+        "crates/kestrike/src/oracle/drop_tests.rs",
+        "crates/kestrike/src/storage/device/sim_tests.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/host/serve_tests.rs",
+        "crates/kestrike/src/storage/publication_tests.rs",
+        "crates/kestrike/src/storage/volume/warm_sim_tests.rs"
+      ]
+    },
+    "a-tenure-fencer-trace-correspondence": {
+      "tests": [
+        "crates/kestrike/src/failover/tenure_replay_tests.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/failover/replay_driver_tests.rs"
+      ],
+      "texts": [
+        "crates/kestrike/src/failover/tenure_replay_fixtures/",
+        "quint/tenure.qnt"
+      ]
+    },
+    "b-a-fill-acknowledged-under-a-store-fault-is-served-where-its-block-landed-and-is-the-tail-where-it-did-not": {
+      "tests": [
+        "crates/kestrike/src/net/takeover_history_tests/store_fault.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/net/takeover_history_tests.rs",
+        "crates/kestrike/src/storage/checkpoint_tests.rs",
+        "crates/kestrike/src/storage/volume/warm_sim_tests.rs"
+      ]
+    },
+    "b-a-warm-load-handed-a-saturated-coverage-page-omits-its-members": {
+      "tests": [
+        "crates/kestrike/src/storage/volume/warm_tests.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/storage/publication_tests.rs"
+      ]
+    },
+    "b-a-warm-load-omits-a-covered-live-entry": {
+      "tests": [
+        "crates/kestrike/src/net/world_tests/histories/warm_loads.rs",
+        "crates/kestrike/src/net/world_tests/histories/warm_loads/tests/planted.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/storage/store_tests.rs",
+        "crates/kestrike/src/storage/volume/warm_sim_tests.rs"
+      ]
+    },
+    "b-recovery-history-saturation-witnesses": {
+      "tests": [
+        "crates/kestrike/src/failover/report/tests.rs",
+        "crates/kestrike/src/host/plan_tests.rs",
+        "crates/kestrike/src/storage/recovery/io_share_tests.rs",
+        "crates/kestrike/src/storage/saturation_tests.rs",
+        "crates/kestrike/src/storage/volume/helpers_tests.rs",
+        "crates/kestrike/src/storage/volume/placement_tests.rs",
+        "crates/kestrike/src/storage/volume/warm_read_tests.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/storage/checkpoint_tests.rs",
+        "crates/kestrike/src/storage/publication_tests.rs",
+        "crates/kestrike/src/storage/recovery/checkpoint_tests.rs",
+        "crates/kestrike/src/storage/volume/bootstrap_tests.rs",
+        "crates/kestrike/src/storage/volume/journal_tests.rs"
+      ],
+      "texts": [
+        "crates/kestrike/src/failover/report/contract.json"
+      ]
+    },
+    "b-recovery-history-saturation-witnesses-late-named-cut": {
+      "tests": [
+        "crates/kestrike/src/failover/report/tests.rs",
+        "crates/kestrike/src/host/plan_tests.rs",
+        "crates/kestrike/src/storage/recovery/io_share_tests.rs",
+        "crates/kestrike/src/storage/saturation_tests.rs",
+        "crates/kestrike/src/storage/volume/helpers_tests.rs",
+        "crates/kestrike/src/storage/volume/placement_tests.rs",
+        "crates/kestrike/src/storage/volume/warm_read_tests.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/storage/checkpoint_tests.rs",
+        "crates/kestrike/src/storage/recovery/checkpoint_tests.rs",
+        "crates/kestrike/src/storage/volume/bootstrap_tests.rs"
+      ],
+      "texts": [
+        "crates/kestrike/src/failover/report/contract.json"
+      ]
+    },
+    "b-recovery-history-saturation-witnesses-owner-exit-load": {
+      "tests": [
+        "crates/kestrike/src/storage/volume/placement_tests.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/storage/checkpoint_tests.rs",
+        "crates/kestrike/src/storage/publication_tests.rs",
+        "crates/kestrike/src/storage/recovery/checkpoint_tests.rs",
+        "crates/kestrike/src/storage/volume/bootstrap_tests.rs",
+        "crates/kestrike/src/storage/volume/journal_tests.rs"
+      ]
+    },
+    "c-damaged-removal-block-above-certified-end-serves-no-refill-byte": {
+      "tests": [
+        "crates/kestrike/src/storage/volume/suffix_sim_tests.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/storage/publication_tests.rs",
+        "crates/kestrike/src/storage/volume/warm_sim_tests.rs"
+      ],
+      "code": [
+        "crates/kestrike/src/storage/release.rs"
+      ]
+    },
+    "c-failed-read-at-each-position-of-a-warm-attach-installs-nothing": {
+      "tests": [
+        "crates/kestrike/src/storage/volume/warm_read_tests.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/storage/publication_tests.rs",
+        "crates/kestrike/src/storage/volume/bootstrap_tests.rs",
+        "crates/kestrike/src/storage/volume/journal_tests.rs"
+      ]
+    },
+    "c-misread-uncertified-suffix-block-serves-every-judged-key": {
+      "tests": [
+        "crates/kestrike/src/storage/volume/suffix_entry_cap_tests.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/storage/publication_tests.rs",
+        "crates/kestrike/src/storage/volume/warm_sim_tests.rs"
+      ]
+    },
+    "c-second-load-installs-a-lost-entry-over-a-unit-another-tenure-wrote": {
+      "tests": [
+        "crates/kestrike/src/net/takeover_history_tests/second_load.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/net/takeover_history_tests.rs",
+        "crates/kestrike/src/storage/owner_fixture.rs",
+        "crates/kestrike/src/storage/volume/warm_sim_tests.rs"
+      ]
+    },
+    "c-suffix-replay-keeps-the-untouched-set-under-a-hole-at-each-position": {
+      "tests": [
+        "crates/kestrike/src/storage/recovery/delta_replay_tests.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/storage/recovery/delta_replay_oracle.rs",
+        "crates/kestrike/src/storage/recovery/delta_tests.rs"
+      ]
+    },
+    "c-takeover-history-lying-read-loses-within-its-damage-set-or-refuses": {
+      "tests": [
+        "crates/kestrike/src/net/takeover_history_tests.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/storage/volume/warm_sim_tests.rs"
+      ]
+    },
+    "c-warm-attach-counts-what-each-corruption-row-installs-and-gives-up": {
+      "tests": [
+        "crates/kestrike/src/storage/volume/warm_read_tests.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/storage/publication_tests.rs",
+        "crates/kestrike/src/storage/recovery/delta_tests.rs",
+        "crates/kestrike/src/storage/volume/bootstrap_tests.rs",
+        "crates/kestrike/src/storage/volume/warm_sim_tests.rs"
+      ],
+      "texts": [
+        "crates/kestrike/src/storage/recovery/mod.rs"
+      ]
+    },
+    "c-whole-replace-excludes-its-old-identity-at-a-failed-new-entry": {
+      "tests": [
+        "crates/kestrike/src/storage/recovery/delta_replay_tests.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/storage/recovery/delta_replay_oracle.rs",
+        "crates/kestrike/src/storage/recovery/delta_tests.rs"
+      ]
+    },
+    "d-a-takeover-reads-the-same-checkpoint-and-journal-behind-a-write-held-at-the-owners-kill": {
+      "tests": [
+        "crates/kestrike/src/net/takeover_history_tests/held_write.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/net/takeover_history_tests.rs",
+        "crates/kestrike/src/storage/volume/warm_sim_tests.rs"
+      ]
+    },
+    "d-a-takeover-reads-the-same-checkpoint-and-journal-behind-a-write-held-at-the-owners-kill-load-ends-open": {
+      "tests": [
+        "crates/kestrike/src/net/takeover_history_tests/held_write.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/net/takeover_history_tests.rs",
+        "crates/kestrike/src/storage/volume/warm_sim_tests.rs"
+      ]
+    },
+    "d-placement-behind-a-close-writes-no-returned-unit": {
+      "tests": [
+        "crates/kestrike/src/storage/volume/suffix_entry_cap_tests.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/storage/attempt_tests.rs",
+        "crates/kestrike/src/storage/owner_fixture.rs",
+        "crates/kestrike/src/storage/publication_tests.rs",
+        "crates/kestrike/src/storage/volume/warm_sim_tests.rs",
+        "crates/kestrike/src/storage/volume_fixture.rs"
+      ],
+      "code": [
+        "crates/kestrike/src/storage/release.rs"
+      ]
+    },
+    "d-suffix-codec-replay-appender-witnesses": {
+      "tests": [
+        "crates/kestrike/src/storage/recovery/suffix_tests.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/storage/recovery/delta_replay_oracle.rs",
+        "crates/kestrike/src/storage/recovery/delta_tests.rs"
+      ]
+    },
+    "e-owner-admission-stages-stop-fills-then-mutations-and-resume-before-withdrawal": {
+      "tests": [
+        "crates/kestrike/src/failover/report/tests.rs",
+        "crates/kestrike/src/host/duties_cover_tests.rs",
+        "crates/kestrike/src/net/owner_drain_tests.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/net/put_tests.rs"
+      ],
+      "code": [
+        "crates/kestrike/src/net/put.rs"
+      ]
+    },
+    "e-planned-exit-machine-orders-the-drain-and-resumes-only-before-the-withdrawal": {
+      "tests": [
+        "crates/kestrike/src/failover/planned/machine_tests.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/storage/store_tests.rs"
+      ]
+    },
+    "e-planned-handoff-driver-transfers-or-restarts-once": {
+      "tests": [
+        "crates/kestrike/src/host/duties_transfer_tests.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/host/duties_step_tests.rs",
+        "crates/kestrike/src/host/serve_tests.rs"
+      ]
+    },
+    "e-planned-handoff-successor-excludes-an-invalidate-held-at-the-stop-of-mutations": {
+      "tests": [
+        "crates/kestrike/src/host/duties_transfer_tests.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/host/duties_cover_tests.rs",
+        "crates/kestrike/src/host/duties_step_tests.rs",
+        "crates/kestrike/src/host/serve_tests.rs"
+      ]
+    },
+    "e-planned-handoff-to-a-draining-target-is-admitted-and-the-target-serves-exactly-the-acknowledged-membership": {
+      "tests": [
+        "crates/kestrike/src/net/takeover_history_tests/fleet/planned_handoff_tests.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/net/takeover_history_tests.rs",
+        "crates/kestrike/src/net/takeover_history_tests/fleet.rs",
+        "crates/kestrike/src/net/takeover_history_tests/fleet/oracles.rs"
+      ]
+    },
+    "e-planned-handoff-to-a-target-of-equal-slots-and-a-larger-reserve-resumes-ahead-of-the-withdrawal": {
+      "tests": [
+        "crates/kestrike/src/host/duties_transfer_target_tests.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/host/duties_step_tests.rs",
+        "crates/kestrike/src/host/duties_transfer_tests.rs",
+        "crates/kestrike/src/storage/volume/warm_sim_tests.rs"
+      ]
+    },
+    "e-planned-handoff-to-a-target-of-one-pool-slot-fewer-resumes-ahead-of-the-withdrawal": {
+      "tests": [
+        "crates/kestrike/src/host/duties_transfer_target_tests.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/host/duties_step_tests.rs",
+        "crates/kestrike/src/host/duties_transfer_tests.rs",
+        "crates/kestrike/src/host/serve_tests.rs",
+        "crates/kestrike/src/storage/volume/warm_sim_tests.rs"
+      ]
+    }
+  }
+}
