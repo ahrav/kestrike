@@ -14,10 +14,12 @@ fuzz target under libFuzzer from a corpus that stays on disk.
 
 `campaign` runs on 64-bit Linux only.
 
-`campaign --help` prints the command list, and `campaign <command> --help`
-prints the options of one command: a line `usage: campaign <command>`
-with each key its parser takes, or a written text for `corpus`, `admit`,
-`triage` and `sim`. `campaign` with no command prints the list on standard
+`campaign --help` prints the command list. Each command that the list's line
+`commands:` names prints its options for `campaign <command> --help`, and so do
+`sim` and `hardware`; no other command has a help. The help is a line
+`usage: campaign <command>` with each key the command's parser takes, or a
+written text for `corpus`, `admit`, `triage`, `sim` and `hardware`. `campaign`
+with no command prints the list on standard
 error and exits 2. A count of `sweep` or `fuzz` that parses and lies
 outside its option's range is refused with a line that names the option
 and the value, as in

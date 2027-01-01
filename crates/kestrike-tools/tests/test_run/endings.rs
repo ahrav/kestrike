@@ -27,8 +27,8 @@ use kestrike_tools::test_run::{Reproduction, Run, Stop, finish, release_settings
 use kestrike_tools::text::Text;
 
 use super::fixture::{self, FALLBACK, State};
-use super::recorded::{array, artifact, bounded_step, object, string};
-use super::support::{GRACE, LIMIT, ends, guide, names_in, spelled, wanted, watched};
+use super::recorded::{array, artifact, bounded_step, limited_open, object, string};
+use super::support::{GRACE, LIMIT, ends, guide, names_in, role_failed, spelled, wanted, watched};
 use crate::pre_push_checks::file_size;
 use crate::restart::{Start, bounded, started_again};
 
@@ -432,8 +432,7 @@ fn every_recorded_ending_gives_the_scripts_outcomes_record_and_streams() {
 ///
 /// # Errors
 ///
-/// A role that failed, as the text it printed and a last line with the case that repeats it: the
-/// printed text names the role alone, which returns ahead of its checks where nothing starts it.
+/// A role that failed, as [`role_failed`] words it.
 fn limited(state: &State, size: u64) -> Result<(), String> {
     let mut command = Command::new(std::env::current_exe().expect("the test executable is named"));
     command
@@ -449,10 +448,7 @@ fn limited(state: &State, size: u64) -> Result<(), String> {
         String::from_utf8_lossy(&output.stderr)
     );
     if !output.status.success() {
-        return Err(format!(
-            "{shown}\nrepeat it with --test {LIMITED_CASE}: {LIMITED_ROLE} started alone checks \
-             nothing and passes"
-        ));
+        return Err(role_failed(&shown, LIMITED_CASE, LIMITED_ROLE));
     }
     assert!(start.taken(), "the role claimed its start");
     assert!(
@@ -488,41 +484,59 @@ fn an_unwritable_record_ends_as_a_rejected_input_with_no_record_named() {
     assert_eq!(names_in(&dir), files);
 }
 
-/// The role fails where no save of it meets the limit. It rejects a parent that hands on the role's
-/// text alone: the one test ID in that text passes alone with no check made.
+/// The first role fails where no save of it meets the limit, the second where a directory stands at the file
+/// that it writes. It rejects a parent that hands on the role's text alone, whose one test ID passes alone with
+/// no check made, and one that names that ID as the case to repeat.
 #[test]
 fn a_failed_limited_role_names_the_case_that_repeats_it() {
     let row = row_named(LIMITED_ROW);
-    let failed = limited(&state_of(row), 1 << 20).expect_err("the role's saves succeed");
-    assert!(
-        failed.contains(&format!("test {LIMITED_ROLE} ... FAILED\n")),
-        "{failed}"
-    );
-    let last = failed.lines().next_back().expect("a line");
-    assert!(
-        last.contains(&format!("--test {LIMITED_CASE}:")),
-        "the last line names the case to repeat: {failed}"
-    );
+    let ending = limited(&state_of(row), 1 << 20).expect_err("the role's saves succeed");
+    let state = state_of(row);
+    fs::create_dir(state.path.join("limited.outcome")).expect("the directory is made");
+    let open = limited_open(&state.path).expect_err("the role's outcome is not written");
     let run = |words: &[&str]| {
         let mut command = Command::new(std::env::current_exe().expect("the test executable"));
-        command
-            .args(words)
-            .env_remove(ENDING)
-            .env_remove(ENDING_STARTED);
+        command.args(words);
         String::from_utf8(bounded(command, LIMIT).stdout).expect("UTF-8")
     };
-    let alone = run(&["--exact", LIMITED_ROLE]);
-    assert!(
-        alone.contains("test result: ok. 1 passed; 0 failed;"),
-        "premise: the role passes alone: {alone}"
-    );
-    let listed = run(&["--list", "--exact", LIMITED_CASE]);
-    assert!(
-        listed.contains(&format!("{LIMITED_CASE}: test\n")),
-        "the named case is listed: {listed}"
-    );
-    let every = "the ID that a child's quoted output names repeats no failure";
-    assert!(guide().contains(every), "the guide says: {every}");
+    for (failed, role, case) in [
+        (
+            ending,
+            "test_run::endings::role_of_the_limited_ending",
+            "test_run::endings::an_unwritable_record_ends_as_a_rejected_input_with_no_record_named",
+        ),
+        (
+            open,
+            "test_run::recorded::role_of_the_limited_open",
+            "test_run::recorded::an_unwritable_artifact_is_a_tool_failure_not_a_reproduction",
+        ),
+    ] {
+        assert!(
+            failed.contains(&format!("test {role} ... FAILED\n")),
+            "{failed}"
+        );
+        let last = failed.lines().next_back().expect("a line");
+        assert!(
+            last.contains(&format!("reproduce-test --test {case}:")),
+            "the last line names the case to repeat: {failed}"
+        );
+        let alone = run(&["--exact", role]);
+        assert!(
+            alone.contains("test result: ok. 1 passed; 0 failed;"),
+            "premise: the role passes alone: {alone}"
+        );
+        let listed = run(&["--list", "--exact", case]);
+        assert!(
+            listed.contains(&format!("{case}: test\n")),
+            "the named case is listed: {listed}"
+        );
+    }
+    for words in [
+        "Give it the ID that the run's own list of failures names.",
+        "passes alone only where it is a role that returns without its parent's setup",
+    ] {
+        assert!(guide().contains(words), "the guide says: {words}");
+    }
 }
 
 fn dispositions() -> Vec<String> {

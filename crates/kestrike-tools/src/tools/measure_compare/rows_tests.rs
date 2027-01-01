@@ -246,15 +246,14 @@ fn a_refused_number_of_a_line_is_named_by_its_path_and_its_reason() {
     }
 }
 
-/// A line whose run states no patches of its owner is compared as any other and has a note. It
-/// rejects a comparison that drops the mark, whose two reports are then one and the same.
+/// A line whose run states no patches of its owner is compared as any other and has a note, each
+/// marked line one of its own and beside the note of a row that the record lacks. It rejects a
+/// comparison that drops the mark, one that notes the first marked line alone, and one that gives a
+/// line no more than one note.
 #[test]
 fn a_clear_row_of_a_run_that_states_no_patches_of_its_owner_has_a_note() {
     let [lines, record, targets] = files("latency below 0.3,0.3,0.3,0.3,0.3 0.3 0 0.1 0.4 clear");
-    let marked = lines.replace(
-        "\"value\": 0.4}",
-        "\"value\": 0.4, \"members\": {\"owner_unstated\": 1}}",
-    );
+    let marked = lines.replace("}\n", ", \"members\": {\"owner_unstated\": 1}}\n");
     let [plain, marked] = [lines, marked].map(|lines| {
         let report = compared(lines.as_bytes(), record.as_bytes(), targets.as_bytes());
         report.expect("premise: the three files are judged")
@@ -266,15 +265,13 @@ fn a_clear_row_of_a_run_that_states_no_patches_of_its_owner_has_a_note() {
         "the mark changes no row and no status"
     );
     assert_eq!(plain.notes, ["the record holds no row for k.extra"]);
-    let noted = |note: &&String| note.contains("k.latency") && note.contains("owner_unstated");
     assert_eq!(
-        (
-            marked.notes.iter().filter(noted).count(),
-            marked.notes.len()
-        ),
-        (1, 2),
-        "{:?}",
-        marked.notes
+        marked.notes,
+        [
+            "the record holds no row for k.extra",
+            "the line of k.extra carries the mark owner_unstated: its run states no patches of the owner",
+            "the line of k.latency carries the mark owner_unstated: its run states no patches of the owner",
+        ]
     );
 }
 

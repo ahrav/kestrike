@@ -8794,21 +8794,24 @@ prints and a nonempty reason:
 Weakens-Test: CLASS:PATH: REASON
 ```
 
-The length of a row's list `members` in the inventory is a declared budget,
-as the row's numbers are. A list that grows shorter, or leaves a row that
-stays, is `budget-lowered`. A member that is added is no finding, and
+The length of the list `members` of a qualified row in the inventory is a
+declared budget, as the row's numbers are. A list that grows shorter, or leaves
+a row that stays, is `budget-lowered`. A member that is added is no finding, and
 neither is one that is renamed with the count kept: the scan compares no
-name, so read what a renamed member ran.
+name, so read what a renamed member ran. The count does not see a row that
+moves to another lane or takes another ID. Nor does it see an empty list that
+goes.
 
-The scan reads no range, as `1..=16` turned to `1..=2` in a constant or in the
-line of a `for`, and no bound that is an argument of a call. It prints no line
-where one falls. The reviewer reads each range of seeds or roots and each such
-bound in the diff.
+The scan reads `preemption_bound = Some(3)`, but neither the ends of a literal
+range, as `1..=16` turned to `1..=2` in a constant or in the line of a `for`,
+nor an ordinary argument of a call, as the 3 of `model_bounded(3, run)`. Where
+such a change cuts a run, it prints no line for it. The reviewer reads each
+range of seeds or roots and each such argument in the diff.
 
-The scan compares a budget within one path and one hunk, and it reads a
-renamed file as an old path and a new one. A budget that falls in a file that
-moves therefore prints no line. The reviewer reads the budgets of a moved file
-beside the file that it was moved from.
+The scan reads a renamed file as an old path and a new one, and compares no
+budget across the two paths. Other lines about the move can still appear, as
+`assertions-removed` for the old path. The reviewer reads the budgets of a
+moved file beside the file that it was moved from.
 
 The report, the hint and each refusal line write each code point of the table
 of unprintable code points that `Text::repr` in
@@ -9230,11 +9233,11 @@ pull request that cites a mutation report, follow
   the workspace lab step described below. For any other doc test, run
   `cargo test --locked --doc` on the same packages with the original
   features, filters and lane settings. For other cases run
-  `bash scripts/tool.sh reproduce-test`. Give it the ID that the target's own
-  list of failures names. A test that another case starts again in a child,
-  as the tools' `role_of_` tests are, checks nothing and passes where it is
-  started alone, so the ID that a child's quoted output names repeats no
-  failure. Use a separate Cargo target
+  `bash scripts/tool.sh reproduce-test`. Give it the ID that the run's own
+  list of failures names. The ID that a child's quoted output names passes
+  alone only where it is a role that returns without its parent's setup, as
+  the tools' `role_of_` tests are, and such a pass checks nothing. Use a
+  separate Cargo target
   directory. Finish the run before the next merge that touches the same
   Cargo package, with three exceptions.
 
@@ -9327,10 +9330,13 @@ pull request that cites a mutation report, follow
   count of processors online and the CPU model, and it spells
   `package_root`, `executable.path` and the first word of each recorded
   `command` from the tree's top where the path lies below it and by its
-  last name otherwise. Each attempt ran in the package's root, from where
-  such a path leads nowhere: to run an attempt again, start the file that
-  the first word of its `command` names from the tree's top, with the words
-  behind it, in `package_root`. Cite neither the record's own path nor a value that
+  last name otherwise. To run an attempt again, start the file that the first
+  word of its `command` names, with the words behind it, in `package_root`, the
+  package's root, where each attempt ran. A path inside the tree is found from
+  the tree's top. Of a path outside it the record holds the file's name alone:
+  take the file from the place where the run's build wrote it, and check that
+  its digest is the recorded `sha256` of the executable. Cite neither the
+  record's own path nor a value that
   names the checkout's place or a user's directory, as the result line does
   where a refusal quotes a path and as a recorded `environment` value or a
   failed probe's words can; a lane's own setting, such as

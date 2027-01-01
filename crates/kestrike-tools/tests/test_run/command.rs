@@ -758,9 +758,14 @@ fn the_record_names_no_host_and_spells_a_path_below_the_top_from_it_and_another_
     }
     // A guide that gives this word and `package_root` one base is wrong: from there the word leads nowhere.
     assert!(top.join(built).is_file() && !top.join("crates/kestrike").join(built).exists());
-    let again = "start the file that the first word of its `command` names from the tree's top, with the \
-                 words behind it, in `package_root`";
-    assert!(guide().contains(again), "the guide says: {again}");
+    for words in [
+        "with the words behind it, in `package_root`, the package's root, where each attempt ran.",
+        "A path inside the tree is found from the tree's top.",
+        "Of a path outside it the record holds the file's name alone",
+        "check that its digest is the recorded `sha256` of the executable.",
+    ] {
+        assert!(guide().contains(words), "the guide says: {words}");
+    }
     let host = object(record.get("host"));
     let members: Vec<String> = host.iter().map(|(name, _)| name.to_string()).collect();
     assert_eq!(members, ["architecture", "cpu", "kernel", "processors"]);

@@ -1,6 +1,6 @@
 //! The helpers that the cases of `recorded`, `signals`, `endings` and `command` share: the outcome a
-//! row records for a step, the names of a run directory, the watch of a stand-in that hangs, and the
-//! text of the guide on a run.
+//! row records for a step, the names of a run directory, the watch of a stand-in that hangs, the
+//! failure of a role, and the text of the guide on a run.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -22,6 +22,15 @@ use crate::process_support::{Pinned, marker};
 pub(super) const GRACE: Duration = Duration::from_secs(10);
 /// The bound of each wait of a case for a marker or for a process's end.
 pub(super) const LIMIT: Duration = Duration::from_secs(120);
+
+/// The failure of `case` over `role`, the test that it started and that printed `shown`: the text and a last line
+/// with the case that repeats it, since the text names the role alone, which returns ahead of its checks where
+/// nothing starts it.
+pub(super) fn role_failed(shown: &str, case: &str, role: &str) -> String {
+    format!(
+        "{shown}\nrepeat it with reproduce-test --test {case}: {role} started alone checks nothing and passes"
+    )
+}
 
 /// The guide on a run of `reproduce-test` and its record, with one space for each line break and its indent.
 pub(super) fn guide() -> String {

@@ -19,8 +19,6 @@ use crate::python::isdigit as is_digits;
 pub const INVENTORY: &str = "scripts/test-inventory.json";
 const BUDGETS: [&str; 3] = ["seeds", "seconds", "executions"];
 const TEXTS: [&str; 2] = ["bound", "member"];
-/// The list whose length is the count of runs of its row.
-const MEMBERS: &str = "members";
 const TIMEOUTS: [&str; 2] = ["deadline_seconds", "member_drain_seconds"];
 
 #[derive(Default)]
@@ -28,8 +26,15 @@ struct Document<'v> {
     leaves: Vec<(Text, &'v Value)>,
     index: HashMap<Text, usize>,
     owners: HashSet<Text>,
-    /// The path and the length of each list named [`MEMBERS`].
+    /// The path and the length of each list that [`states_runs`] takes.
     members: Vec<(Text, usize)>,
+}
+
+/// Whether `path` is the list `members` of a qualified row, `qualified.LANE.rows[ROW].members`, whose length is
+/// the row's count of runs. No key and no `id` holds a `.`, so each part of the path is one key.
+fn states_runs(path: &Text) -> bool {
+    let parts: Vec<&[u8]> = path.as_bytes().split(|byte| *byte == b'.').collect();
+    matches!(parts[..], [b"qualified", _, row, b"members"] if row.starts_with(b"rows["))
 }
 
 impl<'v> Document<'v> {
@@ -62,7 +67,7 @@ impl<'v> Document<'v> {
                 }
             }
             Value::Array(items) => {
-                if path.rpartition(b'.').1.to_str() == Some(MEMBERS) {
+                if states_runs(path) {
                     self.members.push((path.clone(), items.len()));
                 }
                 for (position, value) in items.iter().enumerate() {
@@ -123,8 +128,8 @@ fn count(value: Option<&Value>) -> Option<&json::Integer> {
 
 /// `inventory_changes` returns each inventory budget that fell or went absent and each timeout that rose. A
 /// budget counts as absent when its owner remains but loses the budget field, or when a string field in
-/// `TEXTS` loses the count or disappears from an owner that remains. The length of a list named [`MEMBERS`]
-/// is a budget of an owner that remains; the names in the list are not compared. An integer budget or timeout
+/// `TEXTS` loses the count or disappears from an owner that remains. The length of a list that [`states_runs`]
+/// takes is a budget of a row that remains; the names in the list are not compared. An integer budget or timeout
 /// whose new value is a scalar of another type, and a `TEXTS` field whose new value is a scalar other than a
 /// text, is refused.
 pub fn inventory_changes(old_text: &str, new_text: &str) -> Result<Vec<Change>, Failure> {

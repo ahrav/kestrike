@@ -23,7 +23,7 @@ use kestrike_tools::text::Text;
 
 use super::fixture::{self, FALLBACK, State};
 use super::standins::raw;
-use super::support::{names_in, spelled, wanted};
+use super::support::{names_in, role_failed, spelled, wanted};
 use crate::restart::{Start, bounded, started_again};
 
 const LIMITED: &str = "TEST_RUN_LIMITED_STATE";
@@ -310,6 +310,34 @@ fn every_recorded_row_gives_the_scripts_files_and_bytes() {
 }
 
 const LIMITED_ROW: &str = "an_unwritable_artifact_is_a_tool_failure_not_a_reproduction";
+const LIMITED_CASE: &str =
+    "test_run::recorded::an_unwritable_artifact_is_a_tool_failure_not_a_reproduction";
+const LIMITED_ROLE: &str = "test_run::recorded::role_of_the_limited_open";
+
+/// `limited_open` starts [`LIMITED_ROLE`] over the state at `path`.
+///
+/// # Errors
+///
+/// A role that failed, as [`role_failed`] words it.
+pub(super) fn limited_open(path: &Path) -> Result<(), String> {
+    let mut command = Command::new(std::env::current_exe().expect("the test executable is named"));
+    command
+        .args(["--exact", LIMITED_ROLE, "--test-threads=1"])
+        .env(LIMITED, path)
+        .stdin(Stdio::null());
+    let start = Start::of(&mut command, LIMITED_STARTED);
+    let output = bounded(command, ROLE_LIMIT);
+    if !output.status.success() {
+        let shown = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return Err(role_failed(&shown, LIMITED_CASE, LIMITED_ROLE));
+    }
+    assert!(start.taken(), "the role claimed its start");
+    Ok(())
+}
 
 /// The row's open runs in a child of the test executable under a soft file size limit of
 /// [`FILE_SIZE`] bytes with SIGXFSZ ignored, so the save's write fails with `EFBIG` and leaves the bytes
@@ -318,24 +346,7 @@ const LIMITED_ROW: &str = "an_unwritable_artifact_is_a_tool_failure_not_a_reprod
 fn an_unwritable_artifact_is_a_tool_failure_not_a_reproduction() {
     let row = row_named(LIMITED_ROW);
     let state = state_of(row);
-    let mut command = Command::new(std::env::current_exe().expect("the test executable is named"));
-    command
-        .args([
-            "--exact",
-            "test_run::recorded::role_of_the_limited_open",
-            "--test-threads=1",
-        ])
-        .env(LIMITED, &state.path)
-        .stdin(Stdio::null());
-    let start = Start::of(&mut command, LIMITED_STARTED);
-    let output = bounded(command, ROLE_LIMIT);
-    assert!(
-        output.status.success(),
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(start.taken(), "the role claimed its start");
+    limited_open(&state.path).unwrap_or_else(|failed| panic!("{failed}"));
     let recorded_run = object(array(row.get("runs")).first());
     let [recorded_step] = array(recorded_run.get("done")) else {
         panic!("the row records one step");

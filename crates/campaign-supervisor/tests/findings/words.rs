@@ -113,22 +113,39 @@ fn the_command_list_answers_help_at_exit_0_and_no_command_at_exit_2() {
 }
 
 /// It rejects a `sim` that reads `--help` as one of its verbs: the usage then stands on standard error alone,
-/// behind exit 2, and a file that the answer is sent to stays empty.
+/// behind exit 2, and a file that the answer is sent to stays empty. It rejects a usage that lost a form too,
+/// which both streams would print alike.
 #[test]
 fn sim_answers_help_at_exit_0_and_refuses_a_word_beside_it() {
     let help = campaign(&["sim", "--help"]);
     assert_eq!((help.status.code(), text(&help.stderr)), (Some(0), ""));
     let usage = text(&help.stdout);
-    for form in [
-        "usage: campaign sim archive --output DIR",
-        "campaign sim run --archive DIR --manifest PATH",
-    ] {
-        assert!(usage.contains(form), "{form}: {usage}");
+    let forms = [
+        "archive --output DIR",
+        "run --archive DIR --manifest PATH",
+        "inspect BUNDLE --archive DIR",
+        "capabilities --archive DIR",
+        "replay BUNDLE --archive DIR",
+        "replay --from-run DIR",
+        "reduce --from-run DIR --output DIR",
+        "reduce BUNDLE --archive DIR --output DIR",
+        "branch BUNDLE --archive DIR --milestone NAME --suffixes N",
+        "explore BUNDLE --archive DIR --milestone NAME",
+        "session --archive DIR --manifest PATH",
+        "replay-session SESSION --archive DIR",
+    ];
+    assert_eq!(usage.lines().count(), forms.len(), "{usage}");
+    for (line, form) in usage.lines().zip(forms) {
+        assert!(
+            line.contains(&format!(" campaign sim {form} [--")),
+            "{form}: {line}"
+        );
     }
     for refused in [
         &["sim"][..],
         &["sim", "help"],
-        &["sim", "--help", "extra"],
+        &["sim", "-h"],
+        &["sim", "--help", "run"],
         &["sim", "archive", "--help"],
     ] {
         let ended = campaign(refused);

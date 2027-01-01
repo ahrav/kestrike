@@ -988,7 +988,8 @@ fn guide_s_classes() -> String {
     classes.replace('\n', " ")
 }
 
-/// It rejects a guide that leaves a reader to take a range for a budget that the scan reads.
+/// It rejects a guide that leaves a reader to take a literal range for a budget that the scan reads, and one
+/// that denies the argument of `Some` which the scan does read.
 #[test]
 fn a_lowered_range_of_seeds_passes_and_the_guide_gives_it_to_the_reviewer() {
     let repo = Repo::new("ranges");
@@ -1007,8 +1008,9 @@ fn a_lowered_range_of_seeds_passes_and_the_guide_gives_it_to_the_reviewer() {
     }
     let guide = guide_s_classes();
     for words in [
-        "no range, as `1..=16` turned to `1..=2`",
-        "no bound that is an argument of a call",
+        "reads `preemption_bound = Some(3)`, but neither the ends of a literal range",
+        "nor an ordinary argument of a call",
+        "Where such a change cuts a run, it prints no line for it.",
         "The reviewer reads each range of seeds or roots",
     ] {
         assert!(guide.contains(words), "{words}: {guide}");
@@ -1029,7 +1031,8 @@ fn a_budget_lowered_in_a_file_that_moves_passes_and_the_guide_gives_it_to_the_re
     }
     let guide = guide_s_classes();
     for words in [
-        "falls in a file that moves",
+        "compares no budget across the two paths",
+        "Other lines about the move can still appear",
         "The reviewer reads the budgets of a moved file",
     ] {
         assert!(guide.contains(words), "{words}: {guide}");
@@ -1579,37 +1582,48 @@ fn a_count_or_a_field_that_leaves_an_object_that_remains_blocks() {
     }
 }
 
-/// It rejects a scan that reads a row's numbers and texts alone: the row then loses 2 of its 3 runs unseen.
+/// The row that loses runs holds no number of them beside its list, and each change cuts a list `members` at the
+/// root and one inside another row as well. It rejects a scan that reads a row's numbers and texts alone, one that
+/// counts a list only beside `executions`, and one that takes each list of this name for a row's runs.
 #[test]
 fn a_row_that_remains_and_loses_members_blocks() {
     let repo = Repo::new("members");
-    let [a, b, f] = rows();
-    let listed = |names: &[&str]| {
-        let names = J::A(names.iter().copied().map(s).collect());
-        inventory(&[a.clone(), b.clone(), f.with("members", names)])
+    let [a, b, _] = rows();
+    let list = |names: &[&str]| J::A(names.iter().copied().map(s).collect());
+    let held = |runs: Option<&[&str]>, others: &[&str]| {
+        let note = object(&[("members", list(others))]);
+        let g = object(&[("id", s("g")), ("deadline_seconds", J::N(30))]);
+        let g = runs.map_or(g.clone(), |runs| g.with("members", list(runs)));
+        document(&[a.clone(), b.with("note", note.clone()), g], 10)
+            .with("note", note)
+            .dump(Some(0))
+            + "\n"
     };
-    let three = listed(&["seed 1", "seed 2", "seed 3"]);
-    let full = repo.change(&[(INVENTORY, &three)]);
-    let unlisted = inventory(&rows());
-    for (text, line) in [
-        (&listed(&["seed 1"]), "3 -> 1"),
-        (&listed(&[]), "3 -> 0"),
-        (&unlisted, "3 -> absent"),
+    let (three, others) = (["seed 1", "seed 2", "seed 3"], ["editor", "reader"]);
+    let full = repo.change(&[(INVENTORY, &held(Some(&three), &others))]);
+    for (runs, line) in [
+        (Some(&three[..1]), "3 -> 1"),
+        (Some(&[][..]), "3 -> 0"),
+        (None, "3 -> absent"),
     ] {
-        let head = repo.change(&[(INVENTORY, text)]);
-        assert_blocks(
-            &repo.scan_parent(&head),
-            &format!("budget-lowered:{INVENTORY} qualified.lane.rows[f].members: {line}"),
-        );
+        let head = repo.change(&[(INVENTORY, &held(runs, &others[..1]))]);
+        let run = repo.scan_parent(&head);
+        let line =
+            format!("blocks budget-lowered:{INVENTORY} qualified.lane.rows[g].members: {line}\n");
+        assert_eq!(run.outcome(), (Some(1), &*line), "{}", run.stderr);
         repo.reset(&full);
     }
     for (text, kept) in [
         (
-            listed(&["seed 1", "seed 2", "seed 3", "seed 4"]),
+            held(Some(&three), &others[..1]),
+            "the two other lists alone are cut",
+        ),
+        (
+            held(Some(&["seed 1", "seed 2", "seed 3", "seed 4"]), &others),
             "a member is added",
         ),
         (
-            listed(&["seed 1", "seed 2", "seed 9"]),
+            held(Some(&["seed 1", "seed 2", "seed 9"]), &others),
             "a member is renamed",
         ),
         (inventory(&[a.clone(), b.clone()]), "the row leaves whole"),
