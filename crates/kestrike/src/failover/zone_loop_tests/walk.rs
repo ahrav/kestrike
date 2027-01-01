@@ -26,6 +26,7 @@ use crate::host::time_namespace::Source;
 use super::actuate::{Cell, take_over};
 use super::moves::{BOUND, Row, enrolls, row, zone};
 use super::observe::S;
+use super::returned_owner::raise;
 use super::takeover_fence::{detach_calls, marked, nominating};
 
 const HOSTS: u64 = 6;
@@ -117,6 +118,10 @@ struct Walk {
     load_us: u64,
     serves: bool,
     progresses: bool,
+    /// `bumps` raises the record once more in the turn of each takeover's write, as the successor's next start
+    /// does, so the first sync that names the successor owner reads the record two attempts above the one it
+    /// was taken over at.
+    bumps: bool,
     lost: Option<Host>,
     sealed: Vec<Vec<VolumeEntry>>,
     waits: Option<(Host, u32)>,
@@ -125,6 +130,8 @@ struct Walk {
     nominated: Vec<(u64, Host, bool)>,
     named: Vec<Host>,
     moves: Vec<Move>,
+    /// Each record the turns handed the agents, by its target, with the time of the first turn that handed it.
+    synced: Vec<(u64, Target)>,
     reads: Vec<Read>,
     parts: Vec<ZonePart>,
 }
@@ -170,6 +177,7 @@ impl Walk {
             load_us,
             serves: false,
             progresses: false,
+            bumps: false,
             lost: None,
             sealed: vec![Vec::new(); HOSTS as usize],
             waits: None,
@@ -178,6 +186,7 @@ impl Walk {
             nominated: Vec::new(),
             named: Vec::new(),
             moves: Vec::new(),
+            synced: Vec::new(),
             reads: Vec::new(),
             parts: Vec::new(),
             cell,
@@ -246,6 +255,10 @@ impl Walk {
         let now = self.now;
         let statuses = self.published();
         let records = [self.cell.shard(1)];
+        let read = Target::of(&records[0]);
+        if self.synced.last().is_none_or(|&(_, last)| last != read) {
+            self.synced.push((now, read));
+        }
         let mut next = vec![Mail::default(); HOSTS as usize];
         let mut nominations: Vec<(Host, VolumeId, Revalidated, bool)> = Vec::new();
         for (at, agent) in self.agents.iter_mut().enumerate() {
@@ -319,6 +332,9 @@ impl Walk {
             return;
         }
         let to = take_over(&self.cell, 1);
+        if self.bumps {
+            raise(&self.cell);
+        }
         self.moves.push(Move {
             at: self.now,
             from: record.owner,
@@ -513,6 +529,58 @@ fn a_successor_whose_first_load_outlasts_the_loop_s_ticks_keeps_the_shard_beside
     assert_eq!(fired_on_parts("moved-unserved", &walk.parts), 1);
 }
 
+/// One takeover beside a loop and agents that `Walk` builds once and never starts again. The record is raised
+/// once more in the turn of the takeover's write, so the successor's agent, which synced the first owner's
+/// record in that turn, reads its host as owner for the first time one turn later and two attempts above its
+/// nomination. That gap between its two syncs, `TURN`, is an input of the case.
+#[test]
+fn a_successor_whose_agent_first_reads_its_takeover_behind_a_bump_keeps_the_shard_beside_its_named_standby()
+ {
+    let bumped = Walk {
+        bumps: true,
+        ..Walk::new(LOAD)
+    };
+    let (start, aimed) = (bumped.now, Target::of(&bumped.cell.shard(1)));
+    let Moved1 {
+        mut walk,
+        first,
+        second,
+        one,
+        last_us,
+    } = one_move_of(bumped);
+    while walk.now < last_us + MOVE_WINDOW_US {
+        walk.tick();
+    }
+    let gained = Target {
+        owner: second,
+        attempts: aimed.attempts + 2,
+        ..aimed
+    };
+    assert_eq!(
+        walk.synced,
+        [(start, aimed), (one.at + TURN, gained)],
+        "the agents read the takeover behind the bump alone"
+    );
+    let third = walk
+        .cell
+        .shard(1)
+        .standby
+        .expect("the first load's standby");
+    assert_eq!(walk.named, [third]);
+    assert!(third != first && third != second);
+    let began = one.at + TURN + LOAD;
+    let named = (walk.reads.iter()).find(|read| read.standby == Some(third));
+    let named = named.expect("a read behind the designation").at;
+    assert!(named < began, "named at {named}, the load ends at {began}");
+    let moved = Some(Moved { count: 1, last_us });
+    for read in walk.reads.iter().filter(|read| read.at >= last_us) {
+        let at = read.at;
+        assert_eq!((read.owner, read.moved), (second, moved), "at {at}");
+    }
+    assert_eq!(walk.moves, [one]);
+    assert_eq!(walk.fell[index(second)], None);
+}
+
 const LONG_LOAD: u64 = 600 * S;
 
 #[test]
@@ -585,31 +653,41 @@ fn a_successor_lost_behind_a_first_load_of_ten_minutes_is_taken_over_by_the_stan
 
 #[test]
 fn the_control_that_reads_no_takeover_mark_moves_the_shard_a_second_time_inside_the_hour() {
-    let (moves, fired) = planted("unmarked", || {
-        let Moved1 {
-            mut walk,
-            second,
-            one,
-            last_us,
-            ..
-        } = one_move(LOAD);
-        while walk.moves.len() < 2 && walk.now < last_us + MOVE_WINDOW_US {
-            walk.tick();
-        }
+    for bumps in [false, true] {
+        let (moves, fired) = planted("unmarked", || {
+            let walk = Walk {
+                bumps,
+                ..Walk::new(LOAD)
+            };
+            let Moved1 {
+                mut walk,
+                second,
+                one,
+                last_us,
+                ..
+            } = one_move_of(walk);
+            while walk.moves.len() < 2 && walk.now < last_us + MOVE_WINDOW_US {
+                walk.tick();
+            }
+            assert!(
+                walk.fell[index(second)].is_some_and(|fell| fell < one.at + TURN + LOAD),
+                "the successor's host reads unhealthy inside its first load: {:?}",
+                walk.fell[index(second)]
+            );
+            (walk.moves, crate::host::agent::tests::fired())
+        });
+        let violation =
+            "with the takeover's mark unread the shard moves a second time inside the hour";
+        let [one, two] = moves[..] else {
+            panic!("{violation}, bumps {bumps}: {moves:?}")
+        };
+        assert_eq!(two.from, one.to, "{violation}, bumps {bumps}");
         assert!(
-            walk.fell[index(second)].is_some_and(|fell| fell < one.at + TURN + LOAD),
-            "the successor's host reads unhealthy inside its first load: {:?}",
-            walk.fell[index(second)]
+            two.at - one.at < MOVE_WINDOW_US,
+            "{violation}, bumps {bumps}"
         );
-        (walk.moves, crate::host::agent::tests::fired())
-    });
-    let violation = "with the takeover's mark unread the shard moves a second time inside the hour";
-    let [one, two] = moves[..] else {
-        panic!("{violation}: {moves:?}")
-    };
-    assert_eq!(two.from, one.to, "{violation}");
-    assert!(two.at - one.at < MOVE_WINDOW_US, "{violation}");
-    assert!(fired);
+        assert!(fired, "the plant changed a read of the mark, bumps {bumps}");
+    }
 }
 
 #[test]

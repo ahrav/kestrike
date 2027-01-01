@@ -527,14 +527,19 @@ pub(super) fn dead_votes(agent: &Agent) -> Vec<Vec<u8>> {
 
 pub(super) fn nominated(records: &[ShardRecord], statuses: &[Status]) -> (Agent, Outputs) {
     let mut agent = synced(records, statuses);
-    for t in [10, 20, 30] {
-        at(&mut agent, t, &[]);
-    }
-    let votes = dead_votes(&agent);
-    at(&mut agent, 30, &votes);
-    let votes = dead_votes(&agent);
-    let out = at(&mut agent, 40, &votes);
+    let out = nominate(&mut agent);
     (agent, out)
+}
+
+/// Turns `agent` at 10, 20, 30 and 40 with the DEAD replies of its probers, which sends its nominations at 40.
+pub(super) fn nominate(agent: &mut Agent) -> Outputs {
+    for t in [10, 20, 30] {
+        at(agent, t, &[]);
+    }
+    let votes = dead_votes(agent);
+    at(agent, 30, &votes);
+    let votes = dead_votes(agent);
+    at(agent, 40, &votes)
 }
 
 #[test]

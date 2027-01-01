@@ -97,7 +97,7 @@ fn an_owner_that_stays_silent_is_ended_on_the_nomination_s_tick_and_behind_a_lat
     }
 }
 
-fn raise(cell: &Cell) {
+pub(super) fn raise(cell: &Cell) {
     let mut client = super::actuate::owner(cell.store());
     let key = Key::Shard(cell.shard(1).shard);
     let read = client.read::<ShardRecord>(key).unwrap();

@@ -1,15 +1,16 @@
 use super::tests::{
-    OWN, agent, agent_reporting_each, beat_to, directory, fired, nominated, placement, planted,
-    reader_key, record, status,
+    OWN, agent, agent_reporting_each, beat_to, directory, fired, nominate, nominated, nominations,
+    placement, planted, reader_key, record, status,
 };
-use super::{Agent, HostSample, Inputs, RESTART_GRACE_US, STALE_US, Synced};
+use super::{Agent, HostSample, Inputs, Outputs, RESTART_GRACE_US, STALE_US, Synced};
 use crate::failover::detect::host::WatchRefusal;
 use crate::failover::detect::tests::clock;
 use crate::failover::records::{ShardRecord, VolumeId};
 use crate::failover::report::{
     Ended, Gauge, Health, HostState, Members, Metadata, Phase, Reader, RecordedRole, VolumeEntry,
-    Withdrawal,
+    Withdrawal, held_tenure,
 };
+use crate::failover::retire::Target;
 use crate::failover::serving::State;
 use crate::host::link::{Incarnation, Status, StatusCell};
 use crate::host::supervise::{
@@ -22,7 +23,12 @@ const S: u64 = 1_000_000;
 const GRACE: u64 = 60 * S;
 const _: () = assert!(RESTART_GRACE_US == GRACE && STALE_US == 3 * S);
 
-fn turn(agent: &mut Agent, now: u64, records: Option<&[ShardRecord]>, statuses: &[Status]) {
+fn turn(
+    agent: &mut Agent,
+    now: u64,
+    records: Option<&[ShardRecord]>,
+    statuses: &[Status],
+) -> Outputs {
     let placement = placement();
     let listed = directory(1, &placement);
     let sync = records.map(|records| Synced {
@@ -37,6 +43,7 @@ fn turn(agent: &mut Agent, now: u64, records: Option<&[ShardRecord]>, statuses: 
     };
     let out = agent.turn(now, inputs);
     assert!(out.refused.is_empty(), "{:?}", out.refused);
+    out
 }
 
 fn named() -> [ShardRecord; 1] {
@@ -1111,23 +1118,58 @@ fn a_park_that_publishes_3_7_s_apart_reads_healthy_between_its_publications() {
     assert!(!agent.healthy(60 * gap + GRACE + 1));
 }
 
-fn taken_over(witnessed: bool, attempts: u32) -> Agent {
-    let prior = [record(1, 11, Some(OWN))];
+/// The record of shard 1 under host 11 at attempt 2, with this host its standby: the tenure that a nomination of
+/// `gains` aims at.
+fn prior() -> ShardRecord {
+    record(1, 11, Some(OWN))
+}
+
+/// The record that names this host owner `attempts` attempts above `prior`, with its standby on host 12.
+fn above(attempts: u32) -> ShardRecord {
+    ShardRecord {
+        attempts: prior().attempts + attempts,
+        ..record(1, OWN, Some(12))
+    }
+}
+
+/// The tenure of the attempt `attempts` above `prior`, in its generation.
+fn tenure_above(attempts: u32) -> (ShardGeneration, ActivatedEpoch) {
+    let prior = prior();
+    let target = Target {
+        attempts: prior.attempts + attempts,
+        ..Target::of(&prior)
+    };
+    held_tenure(target).unwrap()
+}
+
+/// An agent whose host stands by under `prior`, with its nomination of that tenure sent where `witnessed`. It
+/// takes each status of `ahead` in a turn of its own and reads `gained` at the sync behind them.
+fn gains(witnessed: bool, ahead: &[Status], gained: ShardRecord) -> Agent {
     let waiting = [status(1, Phase::Standby)];
     let mut agent = match witnessed {
-        true => nominated(&prior, &waiting).0,
+        true => nominated(&[prior()], &waiting).0,
         false => {
             let mut agent = agent();
-            turn(&mut agent, 0, Some(&prior), &waiting);
+            turn(&mut agent, 0, Some(&[prior()]), &waiting);
             agent
         }
     };
-    let taken = [ShardRecord {
-        attempts: prior[0].attempts + attempts,
-        ..record(1, OWN, Some(12))
-    }];
-    turn(&mut agent, 50, Some(&taken), &[]);
+    for (at, status) in (41..).zip(ahead) {
+        turn(&mut agent, at, None, std::slice::from_ref(status));
+    }
+    turn(&mut agent, 50, Some(&[gained]), &[]);
     agent
+}
+
+fn taken_over(witnessed: bool, attempts: u32) -> Agent {
+    gains(witnessed, &[], above(attempts))
+}
+
+/// The health bit at the hold of the start `number`, which the agent takes at 60.
+fn healthy_at_a_hold(agent: &mut Agent, number: u64) -> bool {
+    let held = start(number, Phase::Starting, Some(Ended::Held));
+    turn(agent, 60, None, &[held]);
+    agent.healthy(60)
 }
 
 #[test]
@@ -1162,15 +1204,142 @@ fn a_host_that_took_a_shard_over_at_its_own_nomination_reads_healthy_over_it_unt
 
 #[test]
 fn a_host_named_owner_with_no_nomination_of_its_own_for_that_tenure_is_read_as_any_owner() {
-    for (witnessed, attempts) in [(false, 1), (true, 2)] {
-        let mut agent = taken_over(witnessed, attempts);
-        let held = start(1, Phase::Starting, Some(Ended::Held));
-        turn(&mut agent, 60, None, &[held]);
+    let next = ShardRecord {
+        generation: ShardGeneration::new(prior().generation.get() + 1).unwrap(),
+        ..above(2)
+    };
+    for (witnessed, gained) in [(false, above(1)), (false, above(2)), (true, next)] {
+        let (generation, attempts) = (gained.generation.get(), gained.attempts);
+        let mut agent = gains(witnessed, &[], gained);
         assert!(
-            !agent.healthy(60),
-            "nominated {witnessed}, {attempts} attempts above the nominated tenure"
+            !healthy_at_a_hold(&mut agent, 1),
+            "nominated {witnessed} at generation 3 and attempt 2, gained at {generation} and {attempts}"
         );
     }
+}
+
+/// The takeover's write and each later start's bump raise the attempt by one, so an agent that first reads its
+/// host as owner behind one bump or two reads the record two or three attempts above its nomination.
+#[test]
+fn a_host_that_first_reads_its_takeover_two_or_three_attempts_above_its_nomination_reads_healthy_until_it_serves()
+ {
+    let read = [2, 3].map(|attempts| {
+        let mut agent = taken_over(true, attempts);
+        let held = healthy_at_a_hold(&mut agent, 1);
+        let silent = agent.healthy(60 + 10 * GRACE);
+        let served = Status {
+            tenure: Some(tenure_above(attempts)),
+            ..start(2, Phase::Serving, Some(Ended::Held))
+        };
+        turn(&mut agent, 70, None, &[served]);
+        let again = start(3, Phase::Starting, Some(Ended::Held));
+        turn(&mut agent, 80, None, &[again]);
+        (held, silent, agent.healthy(80))
+    });
+    assert_eq!(
+        read,
+        [(true, true, false); 2],
+        "at a hold that has not served, ten graces behind it, and at a hold behind a served tenure"
+    );
+}
+
+/// A turn takes its sync ahead of its statuses, so the `Serving` status arrives in a turn ahead of the first
+/// read.
+#[test]
+fn a_host_that_served_its_takeover_ahead_of_its_agent_s_first_read_is_read_as_any_owner() {
+    let read = [1, 2].map(|attempts| {
+        let served = Status {
+            tenure: Some(tenure_above(1)),
+            ..status(1, Phase::Serving)
+        };
+        let mut agent = gains(true, &[served], above(attempts));
+        healthy_at_a_hold(&mut agent, 1)
+    });
+    assert_eq!(
+        read,
+        [false, false],
+        "the first read one and two attempts above the nomination"
+    );
+}
+
+#[test]
+fn a_takeover_that_published_its_tenure_while_recovering_and_never_served_keeps_its_mark() {
+    let recovering = Status {
+        tenure: Some(tenure_above(1)),
+        ..status(1, Phase::Recovering)
+    };
+    let mut agent = gains(true, &[recovering], above(2));
+    assert!(
+        healthy_at_a_hold(&mut agent, 1),
+        "a hold behind a takeover whose tenure a Recovering status named"
+    );
+}
+
+/// The host serves at attempt 2, whose tenure names epoch 4, and nominates the tenure of attempt 3: the served
+/// tenure is below the nomination's, and its epoch is above the nomination's attempt.
+#[test]
+fn a_host_that_served_the_shard_below_its_nomination_s_target_and_took_it_back_carries_the_mark() {
+    let mut agent = agent();
+    let owned = [record(1, OWN, Some(11))];
+    turn(&mut agent, 0, Some(&owned), &[status(1, Phase::Serving)]);
+    let transferred = [ShardRecord {
+        attempts: 3,
+        ..prior()
+    }];
+    let waiting = [start(1, Phase::Standby, None)];
+    turn(&mut agent, 0, Some(&transferred), &waiting);
+    let sent: Vec<u32> = (nominations(&nominate(&mut agent)).iter())
+        .map(|(_, target, _)| target.attempts)
+        .collect();
+    assert_eq!(sent, [3], "premise: the nomination of attempt 3 is sent");
+    turn(&mut agent, 50, Some(&[above(3)]), &[]);
+    assert!(
+        healthy_at_a_hold(&mut agent, 2),
+        "a hold behind a takeover read at attempt 5, with attempt 2 served ahead of the nomination"
+    );
+}
+
+#[test]
+fn a_served_tenure_outlasts_the_status_of_a_later_start_at_a_later_tenure() {
+    let served = Status {
+        tenure: Some(tenure_above(1)),
+        ..status(1, Phase::Serving)
+    };
+    let recovering = Status {
+        tenure: Some(tenure_above(2)),
+        ..start(1, Phase::Recovering, Some(Ended::Fault))
+    };
+    let mut agent = gains(true, &[served, recovering], above(2));
+    assert!(
+        !healthy_at_a_hold(&mut agent, 2),
+        "a hold behind a served takeover whose next start published a later tenure"
+    );
+}
+
+/// The owner bumps its record and then hands the shard to this host by a planned transfer, which leaves the
+/// record two attempts above the nomination. The agent reads the record and cannot tell that transfer from a
+/// takeover behind a bump, so it marks the role where it still holds the nomination.
+#[test]
+fn a_transfer_behind_the_owner_s_bump_is_marked_only_while_the_agent_holds_its_nomination() {
+    let mut unread = gains(true, &[], above(2));
+
+    let (mut read, _) = nominated(&[prior()], &[status(1, Phase::Standby)]);
+    let bumped = [ShardRecord {
+        attempts: 3,
+        ..prior()
+    }];
+    let sent = nominations(&turn(&mut read, 45, Some(&bumped), &[]));
+    assert!(sent.is_empty(), "premise: no new nomination is sent");
+    turn(&mut read, 50, Some(&[above(2)]), &[]);
+
+    assert_eq!(
+        [
+            healthy_at_a_hold(&mut unread, 1),
+            healthy_at_a_hold(&mut read, 1)
+        ],
+        [true, false],
+        "with the gain the first sync behind the nomination, and with the bumped record read in between"
+    );
 }
 
 #[test]
