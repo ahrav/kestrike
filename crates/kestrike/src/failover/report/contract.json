@@ -2888,6 +2888,83 @@
           "host": 72623859790382856
         }
       }
+    },
+    "three-declarations": {
+      "bytes": "48525054001101020304050607085a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a00000000000000050006379da05b6000000000000002013c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c01000000018000000000000004000000000100000000000000960000000000000320010000000000002ee0000000000000fa00010000000019000000000000004000000001000000000000000300000000000000800100000000000000020000000000000008010000000000000001000000000000000202010000000000000001000000000000000c0100000000000000000100000000000000020100000000000000000000000000000001010000000000100000000000000800000013692d30313233343536373839616263646566300201000000000000000101000000000000000701000000000000000401000000000000000201000000000000000300000000000000036abc5f668f5e0dce2e46f0f5b3ffdf1510956d1e10a4f54d6c996ea20a477bb1",
+      "report": {
+        "build": {
+          "digest": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c",
+          "era": 2
+        },
+        "detector": {
+          "clock": "untrusted",
+          "declared": {
+            "limit": 3,
+            "used": 3
+          },
+          "nominations": 2,
+          "peers": {
+            "limit": 12,
+            "used": 1
+          },
+          "self_suspect_us": 0
+        },
+        "entries": [],
+        "entries_refused": 1,
+        "headroom": {
+          "attachments": {
+            "limit": 128,
+            "used": 3
+          },
+          "bandwidth": {
+            "limit": 1073741824,
+            "used": 419430400
+          },
+          "cpu_load": {
+            "limit": 800,
+            "used": 150
+          },
+          "iops": {
+            "limit": 64000,
+            "used": 12000
+          },
+          "ram": {
+            "limit": 17179869184,
+            "used": 6442450944
+          },
+          "recovery": {
+            "limit": 2,
+            "used": 1
+          },
+          "workers": {
+            "limit": 8,
+            "used": 2
+          }
+        },
+        "health": "unhealthy",
+        "instance": "i-0123456789abcdef0",
+        "other_version_frames": 7,
+        "other_version_statuses": 4,
+        "producer": {
+          "missing": {
+            "limit": 1,
+            "used": 0
+          }
+        },
+        "recovery_io": {
+          "limit": 134217728,
+          "used": 1048576
+        },
+        "schema": 17,
+        "sealed_at_us": 1750000000000000,
+        "second_owners": [],
+        "sequence": 5,
+        "unstarted_owners": 2,
+        "writer": {
+          "boot": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+          "host": 72623859790382856
+        }
+      }
     }
   }
 }

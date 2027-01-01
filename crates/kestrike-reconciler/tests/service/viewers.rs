@@ -625,7 +625,7 @@ mod report {
         let key = contract["report_key"].as_str().unwrap();
         let config = configured(&scratch, writer(&contract), key);
         let cases = contract["cases"].as_object().unwrap();
-        assert_eq!(cases.len(), 4);
+        assert_eq!(cases.len(), 5);
         for (name, case) in cases {
             let file = report_file(&scratch, &sealed_bytes(case));
             let (code, printed, errors) = ended(&report(&scratch, &config, &file));

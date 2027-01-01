@@ -1,9 +1,9 @@
 use kestrike::failover::records::VolumeState;
 use kestrike::failover::report::{
     ClockClass, ClockTrust, Damage, Ended, EndedExit, Enumeration, Exit, ExitOperation, ExitStatus,
-    Health, Hold, HostReport, Metadata, Phase, Reader, RecordedRole, RecoveryCheck, RecoveryKind,
-    RecoveryNext, RecoveryOutcome, Refusal, Registrants, ReportKey, Restart, Resume, StoreClass,
-    VolumeEntry, Watermark, Withdrawal,
+    Gauge, Health, Hold, HostReport, Metadata, Phase, Reader, RecordedRole, RecoveryCheck,
+    RecoveryKind, RecoveryNext, RecoveryOutcome, Refusal, Registrants, ReportKey, Restart, Resume,
+    StoreClass, VolumeEntry, Watermark, Withdrawal,
 };
 use kestrike::failover::retire::Stale;
 use kestrike::failover::serving;
@@ -105,6 +105,20 @@ fn a_volume_of_two_owners_prints_both_readings_with_their_refused_gets_as_the_co
     }
     let alone = view(&accepted(&contract, "owner-serving"));
     assert_eq!(alone["second_owners"], json!([]));
+}
+
+/// A report of schema 17 prints the gauge's two numbers, and the word of a gauge with no reading where its writer
+/// states none. A report of schema 16 has no place for the gauge and prints no member for it.
+#[test]
+fn a_report_of_schema_17_prints_the_declared_gauge_and_one_of_schema_16_no_member_for_it() {
+    let contract: Value = serde_json::from_str(CONTRACT).unwrap();
+    let mut report = accepted(&contract, "three-declarations");
+    assert_eq!(report.schema, 17);
+    let declared = |report: &HostReport| view(report)["detector"].get("declared").cloned();
+    assert_eq!(declared(&report), Some(json!({ "used": 3, "limit": 3 })));
+    report.host.detector.declared = Gauge::Unavailable;
+    assert_eq!(declared(&report), Some(json!("unavailable")));
+    assert_eq!(declared(&accepted(&contract, "owner-serving")), None);
 }
 
 /// Each label field, set to each variant its table holds, prints the label the contract's table lists at that

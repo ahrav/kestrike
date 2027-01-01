@@ -1437,6 +1437,40 @@ fn the_contract_s_volume_of_two_owners_reads_as_its_view_and_reseals_to_its_byte
     assert_eq!(resealed.unwrap(), bytes);
 }
 
+/// The contract's sealed report of schema 17, whose bytes and tag were formed outside this codec from the header and
+/// the host part of the case `owner-serving`, reads as its value and as its view with the gauge's two numbers, reads
+/// at the gauge's row behind the host rows, and reseals to its bytes.
+#[test]
+fn the_contract_s_report_of_schema_17_reads_with_the_gauge_s_two_numbers_and_reseals_to_its_bytes()
+{
+    let contract = contract();
+    let case = &contract["cases"]["three-declarations"];
+    let bytes = unhex(case["bytes"].as_str().unwrap());
+    let report = Reader::default().accept(&bytes, key_of).unwrap();
+    let mut host = owner_serving().0;
+    host.detector.declared = known(3, 3);
+    let expected = HostReport {
+        schema: 17,
+        writer: writer(5).envelope.id,
+        sequence: 5,
+        sealed_at_us: SEALED,
+        host,
+        entries: Vec::new(),
+        second_owners: Vec::new(),
+    };
+    assert_eq!(report, expected);
+    assert_eq!(view(&report), case["report"]);
+    assert_eq!(
+        case["report"]["detector"]["declared"],
+        json!({ "used": 3, "limit": 3 })
+    );
+    assert_wire_report(&contract, &bytes, &case["report"], "three-declarations");
+    let id = (report.writer.host, &KEY, report.writer.boot);
+    let slot = (report.sequence, report.sealed_at_us);
+    let resealed = super::form_tests::sealed_as::<ENTRY_16>(17, id, &host, &[], slot);
+    assert_eq!(resealed, bytes);
+}
+
 /// The decoder refuses a volume field whose length byte counts the digits alone, so the contract's identity rule
 /// must give the length with `vol-` included.
 fn assert_volume_rule(contract: &Value) {
@@ -1545,6 +1579,10 @@ fn assert_wire_report(contract: &Value, bytes: &[u8], view: &Value, name: &str) 
     };
     read(&rows("header"), view);
     read(&rows("host"), view);
+    if view["schema"] == 17 {
+        let gauge = json!({ "field": "detector.declared", "bytes": 17, "encoding": "gauge" });
+        read(&[gauge], view);
+    }
     let entry_rows = rows("entry");
     for entry in view["entries"].as_array().unwrap() {
         read(&entry_rows, entry);

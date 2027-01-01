@@ -254,7 +254,7 @@ pub fn view(report: &HostReport) -> Value {
             "reading": reading(&second.reading),
         })
     });
-    json!({
+    let mut view = json!({
         "schema": report.schema,
         "writer": { "host": writer.host.get(), "boot": hex(&writer.boot) },
         "sequence": report.sequence,
@@ -288,7 +288,11 @@ pub fn view(report: &HostReport) -> Value {
         "unstarted_owners": host.unstarted_owners,
         "entries": entries.collect::<Vec<_>>(),
         "second_owners": second_owners.collect::<Vec<_>>(),
-    })
+    });
+    if report.schema >= 17 {
+        view["detector"]["declared"] = gauge(detector.declared);
+    }
+    view
 }
 
 #[cfg(test)]
