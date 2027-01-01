@@ -12,12 +12,12 @@ use super::action::ActionKind;
 use super::bounds::{MAX_LABELS_PER_KEY, SEARCH_BOUND, SearchBudget};
 use super::candidates::constraints;
 use super::coverage::Cover;
-use super::ids::{CutId, KeyId, Label, OpId, Ordinal, Tenure};
+use super::ids::{ClockSample, CutId, KeyId, Label, OpId, Ordinal, Tenure};
 use super::key_model::{KeyState, Transition};
 use super::ledger::EXCLUSION_REVIVED;
 use super::obligation::Obligation;
 use super::outcome::Outcome;
-use super::retention::excused;
+use super::retention::{excused, precedes};
 use super::row::Row;
 use super::search::{Constraint, Mapping, REGRESSED, can_land, explore};
 use super::tenure::{ActivationLog, Place};
@@ -113,6 +113,9 @@ struct Order {
     /// of a dropped cut alone.
     supplied: [bool; LABELS],
     carried: u128,
+    /// The settled invalidations that landed ahead of a publication which they would cover
+    /// ([`Spared`]).
+    settled: u128,
     /// The labels that a landing or any restore made resident in the tenure since
     /// their last end, and the ends and expired lookups of a label of a dropped cut
     /// that the tenure held by no row.
@@ -204,7 +207,8 @@ struct Word {
     /// The members in every order that breaks no rule but by a loss, and those in some,
     /// and whether each such order has a capture that holds nothing.
     members: Option<(bool, Vec<u128>, Vec<u128>)>,
-    /// The publications whose entry an order loses that breaks no other rule.
+    /// The publications whose entry an order loses that breaks no other rule. A capture
+    /// that stands ahead of every landing holds no publication's entry.
     lost: Vec<(u8, Fault)>,
     /// The last first fault of an order that the key model admits, and the last
     /// refusal. Of two refusals at one row, the one whose label landed counts as the
@@ -231,6 +235,36 @@ impl Word {
     }
 }
 
+/// What the counted drops of the cuts that hold a label say of it. Each of them asks
+/// anew where a later tenure has the label from.
+#[derive(Debug, Clone, Copy)]
+struct GivenUp {
+    /// The tenure of the first drop: the label is given up in each one above it.
+    tenure: Tenure,
+    /// The label's captures ahead of every drop.
+    ahead: u128,
+    /// The captures behind a drop in a tenure that does not stand above it. What such a
+    /// tenure holds it got ahead of that drop, so its capture hands nothing on.
+    behind: u128,
+}
+
+/// An end by expiry at a second that it can have read.
+#[derive(Debug, Clone)]
+struct Reading {
+    /// The operations that come ahead of the row that read the second, and that row
+    /// where it is one: the end reads it behind them alone.
+    ahead: u128,
+    end: Row,
+}
+
+/// The entry of `label`, which no effect of `settled` covered: each of those may have
+/// landed for the key's other versions.
+#[derive(Debug, Clone, Copy)]
+struct Spared {
+    label: usize,
+    settled: u128,
+}
+
 /// What one activation reads of the key's operations.
 struct Bounds<'r> {
     claims: Vec<Placed<'r>>,
@@ -249,9 +283,16 @@ pub(super) struct Orders<'r, 'l> {
     labels: Vec<Label>,
     /// The captures of each label.
     captures: [u128; LABELS],
-    /// For a label of a dropped cut, the tenure that dropped it and the label's
-    /// captures ahead of the drop.
-    given_up: [Option<(Tenure, u128)>; LABELS],
+    /// For a label of a dropped cut, what its counted drops say of it.
+    given_up: [Option<GivenUp>; LABELS],
+    /// For each end by expiry, the seconds that it can have read, the latest first, and
+    /// behind them the end with none.
+    readings: Vec<Vec<Reading>>,
+    /// The entry that a fact row says was left alone, where the orders are read for it.
+    spared: Option<Spared>,
+    /// For each operation and each activation, the latest second that a row of that
+    /// activation's tenure, of whichever key, read and answered ahead of the operation.
+    read_ahead: Vec<Vec<u64>>,
     /// For each operation, the later activations that it stands behind, itself among
     /// them where it is one.
     passed: Vec<u128>,
@@ -306,6 +347,9 @@ impl<'r, 'l> Orders<'r, 'l> {
     /// The transition of `step`'s operation from `state`, behind the end of each
     /// tenure below it. An order that breaks a rule of a retained set ends there, or
     /// goes on where `all`. `refused` takes what the key model refuses.
+    ///
+    /// An end by expiry takes the least second that explains it. The order's clock stands
+    /// at no less behind it, since the end read that second.
     fn step(
         &self,
         state: &Order,
@@ -316,12 +360,33 @@ impl<'r, 'l> Orders<'r, 'l> {
         let mut from = self.entered(state, step.at, all).ok_or(None)?;
         from.passed |= self.passed[step.i];
         let later = self.constraints[step.i].published_later;
-        let key = from.key.step(self.ops[step.i], step.at, later);
+        let taken = |row: &Row| {
+            let second = match row.clock {
+                Some(ClockSample::Seconds(second)) => second,
+                _ => 0,
+            };
+            (second, from.key.step(row, step.at, later))
+        };
+        let mut dated = self.dated(step);
+        let least = dated.clone().rev().map(taken).find(|of| of.1.is_ok());
+        let latest = || taken(dated.next().unwrap_or(self.ops[step.i]));
+        let (second, key) = least.unwrap_or_else(latest);
         let key = key.map_err(|failure| {
             refused(&from, failure);
             None
         })?;
+        let read = self.read_ahead[step.i][self.index(step.at)].max(second);
+        let key = key.map(&from.key, |key| key.past(read));
         self.take(&from, step, key, all).ok_or(None)
+    }
+
+    /// `step`'s operation at each second that an end by expiry can have read in this order,
+    /// the latest first: one whose row stands behind no operation that the order has yet to
+    /// take. None for an operation of another kind.
+    fn dated(&self, step: Step) -> impl DoubleEndedIterator<Item = &Row> + Clone {
+        let readings = self.readings.get(step.i).into_iter().flatten();
+        let read = readings.filter(move |of| of.ahead & !step.done == 0);
+        read.map(|of| &of.end)
     }
 
     /// What `key`, the key's transition at `step`, makes of `from`.
@@ -343,6 +408,9 @@ impl<'r, 'l> Orders<'r, 'l> {
                     landed.accounted[label] |= self.names(from, row, label);
                 }
             }
+            if let Some(spared) = self.spared.filter(|of| of.settled & (1 << i) != 0) {
+                return Some(self.spare(from, (next, landed), i, key, spared));
+            }
             return Some(effect(row, &from.key, key, next, landed));
         }
         let Some(label) = self.reads(row) else {
@@ -357,7 +425,7 @@ impl<'r, 'l> Orders<'r, 'l> {
             && self.log.activations()[index].cut.is_some();
         // A drop speaks of the tenures above the one that dropped the cut, and no row
         // ahead of it reads otherwise for it.
-        let dropped = given_up.is_some_and(|of| at > of.0);
+        let dropped = given_up.is_some_and(|of| at > of.tenure);
         let unheld = !from.resident[label] && dropped;
         let mut broken = None;
         match row.kind {
@@ -365,7 +433,10 @@ impl<'r, 'l> Orders<'r, 'l> {
                 if from.landed[label].is_none() {
                     next.hollow |= 1 << i;
                 }
-                if from.supplied[label] || given_up.is_some_and(|of| of.1 & (1 << i) != 0) {
+                let holds = |captures: fn(&GivenUp) -> u128| {
+                    given_up.is_some_and(|of| captures(&of) & (1 << i) != 0)
+                };
+                if holds(|of| of.ahead) || (from.supplied[label] && !holds(|of| of.behind)) {
                     next.carried |= 1 << i;
                 }
             }
@@ -376,8 +447,14 @@ impl<'r, 'l> Orders<'r, 'l> {
                 landed.supplied[label] = dropped;
                 landed.resident[label] = dropped;
                 let barred = !dropped && self.captures[label] & done != 0;
+                let covered = self.covered_ahead(from, label, row);
                 return Some(match key {
-                    Transition::Open { refused, .. } if barred => {
+                    Transition::Next(_)
+                        if row.outcome == Some(Outcome::Acknowledged) && covered =>
+                    {
+                        return None;
+                    }
+                    Transition::Open { refused, .. } if barred || covered => {
                         Transition::Next(next.with_key(refused))
                     }
                     key => effect(row, &from.key, key, next, landed),
@@ -387,7 +464,7 @@ impl<'r, 'l> Orders<'r, 'l> {
                 let claims = self.bounds[index].claims.iter();
                 let mut captures = claims.filter(|of| of.label == label).map(|of| of.capture);
                 let landed_here = from.key.published_in(here) >= Some(at);
-                if captures.clone().next().is_none() || (landed_here && !dropped) {
+                if captures.clone().next().is_none() || landed_here {
                     broken = Some(Broken::Uncaptured);
                 } else if live_only {
                     broken = Some(Broken::LiveOnly);
@@ -440,12 +517,54 @@ impl<'r, 'l> Orders<'r, 'l> {
         Some(key.map(&from.key, |key| next.clone().with_key(key)))
     }
 
+    /// What the settled invalidation `i` makes of `from`. It lands nowhere where it would
+    /// cover the spared entry. Ahead of a publication of that entry which it would cover,
+    /// it bars the publication ([`Orders::covered_ahead`]).
+    fn spare(
+        &self,
+        from: &Order,
+        (next, landed): (Order, Order),
+        i: usize,
+        key: Transition,
+        spared: Spared,
+    ) -> Transition<Order> {
+        let label = self.labels[spared.label];
+        let (refused, with) = match key {
+            Transition::Open { refused, landed } => (refused, landed),
+            key => return key.map(&from.key, |key| next.clone().with_key(key)),
+        };
+        let refused = next.with_key(refused);
+        if with.covers(label) && !from.key.covers(label) {
+            return Transition::Next(refused);
+        }
+        let covers = |row: &Row| {
+            let of = self.ops[i].covers;
+            row.label == Some(label) && of.is_some_and(|of| of.contains(row.version))
+        };
+        let mut landed = landed.with_key(with);
+        if from.landed[spared.label].is_none() && self.ops.iter().any(|row| covers(row)) {
+            landed.settled |= 1 << i;
+        }
+        Transition::Open { refused, landed }
+    }
+
+    /// Whether a settled invalidation that landed in the order covers the publication `row`
+    /// of the spared entry.
+    fn covered_ahead(&self, from: &Order, label: usize, row: &Row) -> bool {
+        let of_it = self.spared.is_some_and(|of| of.label == label);
+        of_it
+            && self.ops.iter().enumerate().any(|(op, settled)| {
+                let covers = settled.covers;
+                from.settled & (1 << op) != 0 && covers.is_some_and(|of| of.contains(row.version))
+            })
+    }
+
     /// Whether `step`'s operation is a hit of a label that an earlier tenure dropped
     /// with its cut, and that no row supplied in the tenure since.
     fn revived(&self, from: &Order, label: usize, step: Step) -> bool {
         self.ops[step.i].outcome == Some(Outcome::Hit)
             && !from.supplied[label]
-            && self.given_up[label].is_some_and(|of| step.at > of.0)
+            && self.given_up[label].is_some_and(|of| step.at > of.tenure)
     }
 
     /// The place of `row`'s label where `row` changes what an order keeps beside
@@ -580,6 +699,9 @@ impl<'r, 'l> Orders<'r, 'l> {
         }
         for (of, fault) in losses {
             state.breaks(fault);
+            if self.hollow(state, of) {
+                continue;
+            }
             let refused = state.refused[of.label].map(|_| Broken::Stale);
             let lost = (fault.0, fault.1, refused.unwrap_or(fault.2));
             state.lost[of.label] = state.lost[of.label].or(Some(lost));
@@ -851,8 +973,7 @@ impl<'r, 'l> Orders<'r, 'l> {
         })
     }
 
-    /// Refuses a key with more operations or more activations than a search has places
-    /// for, which no history that admission takes has.
+    /// Refuses a key with more operations or more activations than a search has places for.
     fn bounded(&self, limit: u32) -> Result<(), Inconclusive> {
         if self.ops.len().max(self.bounds.len()) > WIDTH {
             return Err(Inconclusive::SearchBound { limit });
@@ -860,18 +981,69 @@ impl<'r, 'l> Orders<'r, 'l> {
         Ok(())
     }
 
-    /// The claims of the key with each effect of unknown outcome that `refuses` picks
-    /// refused.
-    pub(super) fn refusing(
+    /// The claims of the key over the orders in which no effect of unknown outcome that
+    /// `settled` picks covers the entry of `label`, and none where the rows admit no such
+    /// order with a landing ahead of each capture.
+    pub(super) fn sparing(
         &mut self,
-        refuses: &dyn Fn(&Row) -> bool,
+        label: Option<Label>,
+        settled: &dyn Fn(&Row) -> bool,
     ) -> Result<Result<Kept, Failure>, Inconclusive> {
         self.bounded(SEARCH_BOUND)?;
-        self.refuse(refuses);
+        let label = self.labels.iter().position(|&of| Some(of) == label);
+        let picked = self.ops.iter().enumerate().filter(|(_, row)| settled(row));
+        let settled = picked.fold(0_u128, |picked, (op, _)| picked | 1 << op);
+        self.spared = label.map(|label| Spared { label, settled });
         let word = self.word(&mut SearchBudget::per_key())?;
-        let (_, always, ever) = word.members.unwrap_or_default();
-        let claims = self.members(&always, &ever);
-        Ok(Ok(Kept { members: 0, claims }))
+        let members = word.members.iter().filter(|(hollow, ..)| !hollow);
+        let claims = members.flat_map(|(_, always, ever)| self.members(always, ever));
+        Ok(Ok(Kept {
+            members: 0,
+            claims: claims.collect(),
+        }))
+    }
+
+    /// Gives each end by expiry the seconds of the rows of `live` that it `reads`, each with
+    /// the operations that come ahead of that row in the end's tenure. An end that stands
+    /// ahead of one of them stands ahead of the row, and has not read it.
+    pub(super) fn date(&mut self, live: &[&Row], reads: &dyn Fn(&Row, &Row) -> bool) {
+        let ends = self.ops.iter().enumerate().map(|(at, end)| {
+            if !end.ends_by_expiry() {
+                return Vec::new();
+            }
+            let tenure = self.log.tag(end);
+            let ahead = |read: &Row| {
+                let ops = self
+                    .ops
+                    .iter()
+                    .zip(&self.constraints)
+                    .enumerate()
+                    .take(WIDTH);
+                let ahead = ops.filter(|&(op, (row, constraint))| {
+                    op != at
+                        && constraint.place == Place::In(tenure)
+                        && row.interval().1 > end.interval().0
+                        && ((row.op, row.kind) == (read.op, read.kind)
+                            || precedes(live, row, read, tenure, self.log))
+                });
+                ahead.fold(0_u128, |ahead, (op, _)| ahead | 1 << op)
+            };
+            let read = live.iter().filter(|row| reads(row, end));
+            let mut read: Vec<(u64, &Row)> =
+                read.filter_map(|row| Some((row.sample()?, *row))).collect();
+            read.sort_by_key(|of| std::cmp::Reverse(of.0));
+            let mut readings = Vec::<Reading>::new();
+            let latest = read
+                .into_iter()
+                .map(|(second, row)| (Some(second), ahead(row)));
+            for (second, ahead) in latest.chain([(None, 0)]) {
+                let mut end = (*end).clone();
+                end.clock = second.map(ClockSample::Seconds);
+                readings.push(Reading { ahead, end });
+            }
+            readings
+        });
+        self.readings = ends.collect();
     }
 
     /// Refuses each effect of unknown outcome that `refuses` picks.
@@ -977,6 +1149,22 @@ pub(super) fn orders<'r, 'l>(
             placements: Vec::new(),
         });
     }
+    let read_ahead = ops.iter().map(|row| {
+        let ahead = live
+            .iter()
+            .filter(|read| read.interval().1 < row.interval().0);
+        let of = |tenure| {
+            let read = ahead
+                .clone()
+                .filter(|read| log.clock_domain(read) == Some(tenure));
+            read.filter_map(|read| read.sample()).max().unwrap_or(0)
+        };
+        activations
+            .iter()
+            .map(|activation| of(activation.tenure))
+            .collect()
+    });
+    let read_ahead = read_ahead.collect();
     let mask = |picked: &dyn Fn(&Row) -> bool| {
         let ops = ops.iter().enumerate().take(WIDTH);
         let picked = ops.filter(|(_, row)| picked(row));
@@ -987,13 +1175,19 @@ pub(super) fn orders<'r, 'l>(
     for (at, &label) in labels.iter().enumerate().take(LABELS) {
         let of_label = |row: &Row| row.kind == ActionKind::Captured && row.label == Some(label);
         captures[at] = mask(&of_label);
-        let ahead = |of: &Dropped, cut: Option<CutId>| {
-            mask(&|row| {
-                of_label(row) && row.responded < Some(of.at) && (cut.is_none() || row.cut == cut)
-            })
-        };
-        let first = drops.iter().find(|of| ahead(of, Some(of.cut)) != 0);
-        given_up[at] = first.map(|of| (of.tenure, ahead(of, None)));
+        let mut of_it = drops.iter().filter(|of| {
+            mask(&|row| of_label(row) && row.responded < Some(of.at) && row.cut == Some(of.cut))
+                != 0
+        });
+        let behind = of_it.clone().fold(0, |behind, of| {
+            let below = |row: &Row| row.responded > Some(of.at) && log.tag(row) <= of.tenure;
+            behind | mask(&|row| of_label(row) && below(row))
+        });
+        given_up[at] = of_it.next().map(|of| GivenUp {
+            tenure: of.tenure,
+            ahead: mask(&|row| of_label(row) && row.responded < Some(of.at)),
+            behind,
+        });
     }
     let mut idle = mask(&|row| {
         row.kind == ActionKind::Lookup
@@ -1044,6 +1238,9 @@ pub(super) fn orders<'r, 'l>(
         labels,
         captures,
         given_up,
+        readings: Vec::new(),
+        spared: None,
+        read_ahead,
         passed,
         bounds,
         idle,

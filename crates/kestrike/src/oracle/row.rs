@@ -415,6 +415,11 @@ impl Row {
                 && self.cause == Some(VisibilityCause::Eviction))
     }
 
+    /// An end that reports an entry's expiry. Its row carries no clock sample of its own.
+    pub(crate) fn ends_by_expiry(&self) -> bool {
+        self.kind == ActionKind::VisibilityEnded && self.cause == Some(VisibilityCause::Expiry)
+    }
+
     pub(crate) fn may_land(&self) -> bool {
         self.pending_effect() && self.clock != Some(ClockSample::Unavailable)
     }

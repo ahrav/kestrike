@@ -15,7 +15,9 @@ struct Ahead {
     version: u64,
     captured: [bool; 2],
     activated: bool,
-    /// The samples of the current tenure that passed a deadline.
+    earlier_lapsed: u64,
+    /// The samples of the current tenure that passed a deadline, and those of the first
+    /// one where an activation stands behind it.
     lapsed: u64,
 }
 
@@ -45,12 +47,24 @@ impl Ahead {
     /// Each history that one more operation makes of this one. A tenure's clock
     /// stands at second 1, a publication's deadline is second 5, and an expiry
     /// or a lookup past the deadline samples second 9; behind that sample the
-    /// tenure's next seconds are 11, 15 and 19.
+    /// tenure's next seconds are 11, 15 and 19. A miss reads either second, and the
+    /// earlier tenure answers one past the deadline behind the activation.
     fn next(&self, visit: &mut impl FnMut(Self)) {
         let base = 10 * self.lapsed;
         let mut miss = plain(Act::Miss, 0);
         miss.clock = Some(ClockSample::Seconds(base + 1));
         visit(self.with(miss));
+        miss.clock = Some(ClockSample::Seconds(base + 9));
+        let mut next = self.with(miss);
+        next.lapsed += 1;
+        visit(next);
+        if self.activated {
+            miss.clock = Some(ClockSample::Seconds(10 * self.earlier_lapsed + 9));
+            miss.tenure = Some(0);
+            let mut next = self.with(miss);
+            next.earlier_lapsed += 1;
+            visit(next);
+        }
         for label in 0..2 {
             if label == 1 && !self.published[0] {
                 break;
@@ -148,6 +162,7 @@ impl Ahead {
         } else if !self.activated {
             let mut next = self.with(plain(Act::Activate, 0));
             next.activated = true;
+            next.earlier_lapsed = next.lapsed;
             next.lapsed = 0;
             next.extend(left - 1, visit);
         }
@@ -159,7 +174,8 @@ impl Ahead {
 
 /// Visits each history of one takeover in `operations` operations: with none open
 /// across another, and with each one that has an interval open across the step
-/// behind it. A publication, an invalidation, an end, a lookup, a restore, a
+/// behind it. An end is open across the two behind it as well. A publication, an
+/// invalidation, an end, a lookup, a restore, a
 /// damage row and the activation count, and a capture does not.
 ///
 /// The alphabet leaves out these shapes, which named histories hold:
@@ -171,8 +187,9 @@ impl Ahead {
 /// - a capture that timed out, a lookup that got no reply or a refusal, a request
 ///   that was refused, and a clock that read unavailable;
 /// - a fill apart from its publication, a request with no recorded target, and a row
-///   that a tenure records behind a later activation;
-/// - two operations open at once, and one open across more than one step;
+///   other than that one miss that a tenure records behind a later activation;
+/// - two operations open at once, and one open across more steps than these;
+/// - a drop of a cut, a refused load and a start from no cut;
 /// - a label of the other key, and a label's second pair of units;
 /// - a publication with no deadline;
 /// - an operation that begins between two captures of one cut;
@@ -183,17 +200,21 @@ pub(super) fn each(operations: usize, visit: &mut impl FnMut(&[Step])) {
 }
 
 /// Visits `steps` with each one operation of an interval open across the step
-/// behind it.
+/// behind it, and with each end open across the two behind it.
 fn each_open(steps: &[Step], visit: &mut impl FnMut(&[Step])) {
     for at in 0..steps.len().saturating_sub(1) {
         let Step::Whole(op) = steps[at] else { continue };
         if op.act.is_instant() {
             continue;
         }
-        let mut open = steps.to_vec();
-        open[at] = Step::Open(1, op);
-        open.insert(at + 2, Step::Shut(1));
-        visit(&open);
+        let ends = matches!(op.act, Act::Ended(_) | Act::Evict | Act::Expire);
+        let last = at + 2 + usize::from(ends);
+        for shut in at + 2..=last.min(steps.len()) {
+            let mut open = steps.to_vec();
+            open[at] = Step::Open(1, op);
+            open.insert(shut, Step::Shut(1));
+            visit(&open);
+        }
     }
 }
 
@@ -201,12 +222,22 @@ fn each_open(steps: &[Step], visit: &mut impl FnMut(&[Step])) {
 /// out, one doubled, one step past its neighbour, one witness turned or one
 /// outcome of a publication, an invalidation or a miss. A capture moves and is
 /// neither left out nor doubled. An edit that leaves an activation ahead of every
-/// capture of its cut is passed over. One edit can change nothing, and two can
+/// capture of its cut, or a row ahead of the activation of the tenure that its mark
+/// names, is passed over. One edit can change nothing, and two can
 /// give one history.
 pub(super) fn each_edit(steps: &[Step], visit: &mut impl FnMut(&[Step])) {
     let visit = &mut |edited: &[Step]| {
         let recorded = edited.iter().enumerate().all(|(at, step)| {
-            let Step::Whole(op) = step else { return true };
+            let (Step::Whole(op) | Step::Open(_, op)) = step else {
+                return true;
+            };
+            let starts = |ahead: &&Step| {
+                matches!(ahead, Step::Whole(other) if matches!(other.act, Act::Activate | Act::ColdStart))
+            };
+            let started = edited[..at].iter().filter(starts).count() as u64;
+            if op.tenure.is_some_and(|tenure| tenure > started) {
+                return false;
+            }
             let captures = |ahead: &Step| {
                 matches!(ahead, Step::Whole(other) if other.act == Act::Capture
                     && other.said == Said::Acknowledged

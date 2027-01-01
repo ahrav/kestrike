@@ -1833,6 +1833,33 @@ impl World {
         }
     }
 
+    /// Asserts that each receipt of the owner's ERROR stands behind the read that it ended, a GET of one object in one
+    /// tenure that had surfaced a frame ([`GetRecord::end`]). A receipt alone answers a lookup of its key, which
+    /// bounds a damage row for every key of the tenure, and [`World::damage_outside_reads`] and the key groups that
+    /// lack the object would not see it.
+    fn receipts_end_a_surfaced_read(&self) {
+        let mut open: Vec<(Tenure, u8)> = Vec::new();
+        for event in &self.events {
+            let Event::Read {
+                n, tenure, answer, ..
+            } = event
+            else {
+                continue;
+            };
+            match answer {
+                Answer::Cut(..) | Answer::Failed(..) => open.push((*tenure, *n)),
+                Answer::Receipt => {
+                    let ended = open.iter().position(|of| *of == (*tenure, *n));
+                    let ended = ended.unwrap_or_else(|| {
+                        panic!("a receipt of object {n} in tenure {tenure:?} ends no surfaced read")
+                    });
+                    open.remove(ended);
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Asserts the premise under which the key groups hold every row the judgment reads for an object: an event
     /// names an object the world does not list only as a read that missed or was refused. The groups are cut from
     /// the listed objects, so no group's history holds a row of an unlisted object: the summed accounts would lack
@@ -1975,7 +2002,8 @@ impl World {
     }
 
     /// The pairs of objects that the key groups part and one rule reads together. An activated tenure evicted the
-    /// first object behind a restore from the cut that its activation names, and the object's own group holds no such
+    /// first object, in a row that records the eviction, behind a restore from the cut that its activation names, and
+    /// the object's own group holds no such
     /// restore ahead of the eviction. The second object is the one that the tenure restored first. The oracle reads an eviction ahead of the tenure's
     /// first restore as the recovery's refusal of the entry, and one behind it as the end of an entry that the
     /// tenure held.
@@ -1993,7 +2021,9 @@ impl World {
                 Event::Restore { n, tenure, cut, .. } if activated == Some((tenure, cut)) => {
                     restored.push(n);
                 }
-                Event::Evict { n, .. } => {
+                Event::Evict {
+                    n, durable: true, ..
+                } => {
                     let own = groups.iter().find(|group| group.contains(&n));
                     let apart = |of: &u8| own.is_none_or(|group| !group.contains(of));
                     let pair = restored.first().map(|&first| [n, first]);
@@ -2019,12 +2049,14 @@ impl World {
     /// In the order the checks run. When an event other than a read names an object the world does not list, or a
     /// read of such an object found a label ([`World::only_missed_or_refused_reads_name_unlisted_objects`]); a
     /// read of an unlisted object that missed or was refused passes, and no key group's history holds its row.
+    /// When a receipt ends no surfaced read ([`World::receipts_end_a_surfaced_read`]).
     /// When a damage row breaks the premise of the grouped judgment ([`World::damage_outside_reads`]). When the
     /// world still lists a lie, or holds an armed lie that no activation checked spent ([`World::history`]). Behind
     /// the client judgment, when the world lists one object number more than once ([`World::key_groups`]). When
     /// two groups' accounts of one activation name different tenures ([`add_account`]).
     fn judged_history(&self) -> Result<Vec<Preserved>, Verdict> {
         self.only_missed_or_refused_reads_name_unlisted_objects();
+        self.receipts_end_a_surfaced_read();
         self.damage_outside_reads();
         check_clients(&self.history(None))?;
         let groups = self.key_groups();
@@ -2267,6 +2299,34 @@ fn record_of(n: u8, tenure: Tenure, bytes: Vec<u8>) -> GetRecord {
         polls: 0,
         surfaced: None,
         ended: None,
+    }
+}
+
+/// A receipt with no surfaced read ahead of it answers a lookup that only the whole history holds: object 200 is of no
+/// key group, so object 1's group would excuse its loss by the damage row behind that answer. The judgment refuses
+/// such a world. The control holds the read that the receipt ended.
+#[test]
+fn a_receipt_that_ends_no_surfaced_read_is_refused() {
+    let tenure = Tenure { g: 3, a: 10 };
+    for alone in [true, false] {
+        let mut world = World::new(4, false);
+        let read = |answer| Event::Read {
+            n: 200,
+            tenure,
+            high_water: Some(tenure),
+            answer,
+        };
+        if !alone {
+            world.events.push(read(Answer::Cut(first(200), Vec::new())));
+        }
+        world.events.push(read(Answer::Receipt));
+        world.events.push(Event::Damaged { unit: 7 });
+        let asked = std::panic::AssertUnwindSafe(|| world.receipts_end_a_surfaced_read());
+        let refused = std::panic::catch_unwind(asked).err();
+        let said = refused.and_then(|refused| refused.downcast::<String>().ok());
+        let due = alone
+            .then(|| format!("a receipt of object 200 in tenure {tenure:?} ends no surfaced read"));
+        assert_eq!(said.map(|said| *said), due);
     }
 }
 

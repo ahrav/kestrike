@@ -12,9 +12,11 @@
 //! | `hA`, `oA`, `m` | a lookup that hits A, one that finds A past its deadline, one that misses |
 //! | `jA` | a lookup of the other key that acquires A as its colliding candidate |
 //! | `0<A` | cut 0 captures A |
-//! | `T<0` | the next tenure activates from cut 0 |
+//! | `T<0`, `T` | the next tenure activates from cut 0, or from none |
+//! | `D0`, `L0` | the last tenure gives up cut 0, which its load refused; its load of cut 0 refuses whole and names the unit of a journal block |
 //! | `rA` | the tenure restores A from its cut |
-//! | `uA`, `qA` | damage of A's payload unit, of its row unit |
+//! | `uA`, `qA`, `J` | damage of A's payload unit, of its row unit, of that journal block's unit |
+//! | `bA` | a fact row that binds A: no invalidation ahead of it took A out |
 //!
 //! Behind an operation stand its marks:
 //!
@@ -40,10 +42,11 @@
 
 use super::action::ActionKind;
 use super::coverage::Cover;
+use super::evidence::DurableFact;
 use super::golden::{A, ACK, B, BODY, C, CONTENDED, J, K, MISSING, RECOVERED, REFUSED};
 use super::history::History;
 use super::ids::{ClockSample, CutId, KeyId, Label, OpId, Tenure};
-use super::outcome::{NoInformation, Outcome, VisibilityCause};
+use super::outcome::{LoadCause, NoInformation, Outcome, VisibilityCause};
 use super::row::Row;
 use super::script::{Open, Script};
 use super::tenure::Place;
@@ -65,9 +68,14 @@ pub(super) enum Act {
     Collide,
     Capture,
     Activate,
+    ColdStart,
+    Drop,
+    RefuseLoad,
     Restore,
     PayloadDamage,
     RowDamage,
+    JournalDamage,
+    Bind,
 }
 
 impl Act {
@@ -75,7 +83,16 @@ impl Act {
     pub(super) const fn is_instant(self) -> bool {
         matches!(
             self,
-            Self::Fill | Self::Capture | Self::Activate | Self::PayloadDamage | Self::RowDamage
+            Self::Fill
+                | Self::Capture
+                | Self::Activate
+                | Self::ColdStart
+                | Self::Drop
+                | Self::RefuseLoad
+                | Self::PayloadDamage
+                | Self::RowDamage
+                | Self::JournalDamage
+                | Self::Bind
         )
     }
 }
@@ -226,11 +243,22 @@ fn head(rest: &mut Rest<'_>) -> Op {
         ('r', Act::Restore),
         ('u', Act::PayloadDamage),
         ('q', Act::RowDamage),
+        ('b', Act::Bind),
     ];
     if rest.take('T') {
-        assert!(rest.take('<'), "no cut at {:?}", rest.0);
-        op.act = Act::Activate;
-        op.cut = rest.number().expect("an activation names its cut");
+        op.act = Act::ColdStart;
+        if rest.take('<') {
+            op.act = Act::Activate;
+            op.cut = rest.number().expect("an activation names its cut");
+        }
+    } else if rest.take('D') {
+        op.act = Act::Drop;
+        op.cut = rest.number().expect("a drop names its cut");
+    } else if rest.take('L') {
+        op.act = Act::RefuseLoad;
+        op.cut = rest.number().expect("a refused load names its cut");
+    } else if rest.take('J') {
+        op.act = Act::JournalDamage;
     } else if rest.take('x') {
         op.act = Act::CoverPresent;
         if !rest.take('*') {
@@ -348,9 +376,14 @@ fn shown(op: &Op) -> String {
         Act::Collide => format!("j{label}"),
         Act::Capture => format!("{}<{label}", op.cut),
         Act::Activate => format!("T<{}", op.cut),
+        Act::ColdStart => "T".to_string(),
+        Act::Drop => format!("D{}", op.cut),
+        Act::RefuseLoad => format!("L{}", op.cut),
+        Act::JournalDamage => "J".to_string(),
         Act::Restore => format!("r{label}"),
         Act::PayloadDamage => format!("u{label}"),
         Act::RowDamage => format!("q{label}"),
+        Act::Bind => format!("b{label}"),
     };
     let tenure = op
         .tenure
@@ -374,6 +407,9 @@ fn shown(op: &Op) -> String {
     format!("{tenure}{head}{units}{witness}{said}{unplaced}{clock}{deadline}")
 }
 
+/// The unit of the journal block that each refused load names.
+const JOURNAL: u32 = 90;
+
 const TIMED_OUT: Outcome = Outcome::NoInformation(NoInformation::TimedOut);
 
 const fn tenure(g: u64) -> Tenure {
@@ -390,8 +426,8 @@ struct Recording {
     script: Script,
     /// The last fill of each label that no publication has taken.
     fills: [Option<OpId>; 3],
-    /// The cut of each activated tenure, in order.
-    cuts: Vec<CutId>,
+    /// The cut of each activated tenure, in order, and none where no cut started it.
+    cuts: Vec<Option<CutId>>,
     /// The cut of each restore, which the script's own opening leaves out.
     restores: Vec<(OpId, CutId)>,
     /// The captures that timed out, whose outcome the script's own row leaves out.
@@ -411,13 +447,24 @@ impl Recording {
                     self.uncaptured.push(id);
                 }
             }
-            Act::Activate => {
-                self.cuts.push(CutId(op.cut));
+            Act::Activate | Act::ColdStart => {
+                let cut = (op.act == Act::Activate).then_some(CutId(op.cut));
+                self.cuts.push(cut);
                 let next = tenure(self.cuts.len() as u64);
-                s.activate(RECOVERED, Some(next), Some(CutId(op.cut)));
+                s.activate(RECOVERED, Some(next), cut);
             }
+            Act::Drop => {
+                let last = (tenure(self.cuts.len() as u64), CutId(op.cut));
+                s.dropped(RECOVERED, last, LoadCause::Saved);
+            }
+            Act::RefuseLoad => {
+                let last = (tenure(self.cuts.len() as u64), CutId(op.cut));
+                s.load_refused(RECOVERED, last, JOURNAL);
+            }
+            Act::JournalDamage => s.damaged(RECOVERED, Some(JOURNAL)),
             Act::RowDamage => s.damaged(RECOVERED, Some(units(op).0)),
             Act::PayloadDamage => s.damaged(RECOVERED, Some(units(op).1)),
+            Act::Bind => s.fact(RECOVERED, key, label, DurableFact::Binding),
             _ => return false,
         }
         true
@@ -455,7 +502,7 @@ impl Recording {
             Act::Collide => s.begin_lookup(J, clock),
             Act::Restore => {
                 let at = op.tenure.unwrap_or(self.cuts.len() as u64);
-                let cut = *self.cuts.get(usize::try_from(at).ok()?.checked_sub(1)?)?;
+                let cut = (*self.cuts.get(usize::try_from(at).ok()?.checked_sub(1)?)?)?;
                 let id = OpId(1_000 + self.restores.len() as u32);
                 self.restores.push((id, cut));
                 s.open(id, ActionKind::Restore, key, Some(label))

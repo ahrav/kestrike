@@ -58,10 +58,13 @@
 //! lookup. `check` speaks ahead of this rule: an entry that the tenure owed and
 //! restored nowhere, and that a lookup or an end of the tenure shows it held, fails
 //! there, as lost or as a stale refusal, unless damage accounts for it. A `Binding`
-//! row states that neither holds for the invalidations
-//! invoked ahead of the row: with no exclusion beside it, an entry that the
-//! retained set holds once those of them that can take hold below its fence
-//! alone are left out is a member. A binding that speaks of such an invalidation, read
+//! row states that neither holds for the invalidations invoked
+//! ahead of the row: with no exclusion beside it, an entry is a member where the
+//! retained set holds it in each order in which none of those of them that can take
+//! hold below its fence alone covers it. Such an
+//! invalidation may have landed for another version of the key. Where the key's
+//! other rows admit no such order, they contradict the binding, and the entry is
+//! an unknown exclusion. A binding that speaks of an unanswered invalidation, read
 //! at the exclusion's fence or at a later one, disputes the exclusion, and an entry that
 //! at least one order keeps is then
 //! unknown, also where no interval holds its version. One of an earlier fence
@@ -140,7 +143,7 @@ use super::ids::{KeyId, Label, Ordinal, Tenure};
 use super::ledger::{EXCLUSION_REVIVED, judge_ledger};
 use super::obligation::Obligation;
 use super::outcome::Outcome;
-use super::retention::{captured_in, damaged_before, damages, dropped_count, refusals, refusing};
+use super::retention::{captured_in, damaged_before, damages, dropped_count, refusals, sparing};
 use super::retention_order::Member;
 use super::row::Row;
 use super::tenure::{Activation, ActivationLog};
@@ -214,14 +217,16 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             continue;
         };
         let mut members = Vec::new();
-        for entry in captured_in(&rows, activation, cut) {
+        let dropped = dropped_count(&rows, &log, activation);
+        let captured = captured_in(&rows, activation, cut).into_iter();
+        for entry in captured.filter(|_| dropped == 0) {
             let observed = |fact| observed(&rows, &counted, &log, activation, entry, fact);
             let speaks = |at| !unanswered(&live, entry, at).is_empty();
             let bound_by = observed(DurableFact::Binding);
             let removed_by = removed(&rows, &counted, &live, &log, activation, entry);
             let mut forbids = facts(&rows, activation, entry, DurableFact::RecoveryExclusion);
             let named = |of: &&Member| (of.activation, of.capture) == (index, entry.responded);
-            let of = joined.claims().find(named);
+            let of = joined.retained_set().find(named);
             let (always, ever) = of.map_or((false, false), |of| (of.always, of.ever));
             let doubt = (ever && !always).then_some(entry.op);
             if forbids.next().is_some()
@@ -239,12 +244,14 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
                 if bound_by.is_some_and(disputes) {
                     unknown = unknown.or(ever.then_some(entry.op));
                 }
-            } else if always
-                || bound_by.is_some_and(|read| bound(&rows, &live, &log, index, entry, read))
-            {
+            } else if always {
                 members.push(entry);
             } else {
-                unknown = unknown.or(doubt);
+                match bound_by.map(|read| bound(&rows, &live, &log, index, entry, read)) {
+                    Some(Bound::Member) => members.push(entry),
+                    Some(Bound::NoOrder) => unknown = unknown.or(Some(entry.op)),
+                    Some(Bound::Left) | None => unknown = unknown.or(doubt),
+                }
             }
         }
         let mut account = Preserved {
@@ -253,7 +260,7 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             served: 0,
             served_bytes: 0,
             excused: Vec::new(),
-            dropped: dropped_count(&rows, &log, activation),
+            dropped,
         };
         let refused = refusals(&rows, &log, activation);
         let mut counted = HashSet::new();
@@ -381,9 +388,21 @@ fn unanswered<'r>(live: &[&'r Row], entry: &Row, at: Ordinal) -> Vec<&'r Row> {
     of_key.filter(|row| row.invoked < Some(at)).collect()
 }
 
+/// What a binding of a captured entry says of it at an activation.
+enum Bound {
+    /// The retained set holds the entry in each order that leaves it alone.
+    Member,
+    /// It does not in some such order, or the binding settles nothing.
+    Left,
+    /// The key's other rows admit no order that leaves the entry alone, so they
+    /// contradict the binding, which no recorder's rows do, or the search of those
+    /// orders stopped at its bound.
+    NoOrder,
+}
+
 /// Whether the binding `read` of captured `entry` makes it a
-/// member at `activation`: the retained set holds the entry once the
-/// invalidations that the binding settles are left out of the rows. It
+/// member at `activation`: the retained set holds the entry in each order in
+/// which none of the invalidations that the binding settles covers it. It
 /// settles those invoked ahead of it that can take hold only below its fence. One
 /// that may take hold there or above may have removed the entry behind the
 /// read, so its row stays. A publication of another label whose own clock
@@ -396,15 +415,19 @@ fn bound(
     index: usize,
     entry: &Row,
     read: Observed,
-) -> bool {
+) -> Bound {
     let mut settled = unanswered(live, entry, read.at);
     settled.retain(|row| landings(live, row, log).last().copied() < Some(read.fence));
     if settled.is_empty() {
-        return false;
+        return Bound::Left;
     }
-    let known = refusing(rows, log, entry.key(), &|row| among(&settled, row));
-    let held = |of: &Member| (of.activation, of.capture) == (index, entry.responded) && of.always;
-    known.iter().any(held)
+    let known = sparing(rows, log, entry, &|row| among(&settled, row));
+    let named = |of: &&Member| (of.activation, of.capture) == (index, entry.responded);
+    match known.iter().find(named) {
+        None => Bound::NoOrder,
+        Some(of) if of.always => Bound::Member,
+        Some(_) => Bound::Left,
+    }
 }
 
 /// The first row of `activation`'s tenure that shows captured `entry` held
