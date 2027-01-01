@@ -1239,6 +1239,35 @@ fn visible_members_include_the_replay_targets_updated_triage() {
     }
 }
 
+/// A failed run that two signals name, its outcome and the seed change of its
+/// workload, with one attempt. At 120x18 the pane has two rows behind the
+/// identity, and at 60x16 none. Rejects a pane that drops a signal and the
+/// attempt and speaks of the attempts alone, and one that counts none for a
+/// history that is unavailable.
+#[test]
+fn a_short_jobs_pane_counts_both_lists_it_cannot_show() {
+    let mut failed = job(1, "get", "unsuccessful");
+    let passed = job(2, "get", "pass");
+    let detail = |failed: &Value, width: u16, height: u16| {
+        let mut app = app(vec![failed.clone(), passed.clone()], json!({}));
+        app.tab = Tab::Jobs;
+        let shown = screen(&app, width, height);
+        shown[shown.find(" job · paths under").unwrap()..].to_owned()
+    };
+    let whole = detail(&failed, 120, 20);
+    assert_eq!(whole.matches("warning: ").count(), 2, "{whole}");
+    assert!(whole.contains("  1 more attempts"), "{whole}");
+    let counted = "the job has 2 signal(s), 1 attempt(s); enlarge the pane";
+    for (width, height) in [(120, 18), (MIN_WIDTH, MIN_HEIGHT)] {
+        let short = detail(&failed, width, height);
+        assert!(short.contains(counted), "{width}x{height}: {short}");
+    }
+    failed["attempts"] = json!([]);
+    failed["attempts_held"] = json!({"held": "attempt history cannot be listed"});
+    let held = detail(&failed, MIN_WIDTH, MIN_HEIGHT);
+    assert!(held.contains(" ? attempt(s); "), "{held}");
+}
+
 #[test]
 fn the_minimum_size_overview_keeps_whole_fact_counts() {
     let mut jobs: Vec<Value> = (0..12).map(|n| job(n, "get", "pass")).collect();

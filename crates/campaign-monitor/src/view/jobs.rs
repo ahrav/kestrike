@@ -141,11 +141,7 @@ impl JobColumn {
                 }
             }
             Self::Attempts => {
-                let run = match &job.attempts_held {
-                    Some(_) if job.attempts.is_empty() => "?".to_owned(),
-                    _ => job.attempts.len().to_string(),
-                };
-                Cell::from(format!("{run}/{}", job.attempts_allowed))
+                Cell::from(format!("{}/{}", attempts_text(job), job.attempts_allowed))
             }
             Self::Id => Cell::from(prefix(&job.id, 12).to_owned()).style(t.muted),
         }
@@ -155,6 +151,14 @@ impl JobColumn {
 fn run_text(job: &Job) -> String {
     job.run
         .map_or_else(|| "-".to_owned(), |run| run.to_string())
+}
+
+/// How many attempts `job` has, `?` where its history is held and lists none.
+fn attempts_text(job: &Job) -> String {
+    match &job.attempts_held {
+        Some(_) if job.attempts.is_empty() => "?".to_owned(),
+        _ => job.attempts.len().to_string(),
+    }
 }
 
 pub(super) fn jobs(
@@ -268,8 +272,9 @@ pub(super) fn jobs(
 
 /// The detail of `job` in `height` rows of `width` columns: its identity,
 /// as many of the `naming` signals and then of the attempts as fit, each
-/// list with a count of the rest. A held job shows its reason and record
-/// path before its id.
+/// list with a count of the rest. Where the two counts do not fit either,
+/// the last row counts both lists whole. A held job shows its reason and
+/// record path before its id.
 pub(super) fn job_detail<'a>(
     job: &Job,
     naming: impl Iterator<Item = &'a Signal>,
@@ -390,5 +395,9 @@ pub(super) fn job_detail<'a>(
             None => Line::from("  no attempts yet").style(t.muted),
         });
     }
-    bound(lines, height, width, "enlarge the pane for the attempts", t)
+    let notice = format!(
+        "the job has {signals} signal(s), {} attempt(s); enlarge the pane",
+        attempts_text(job)
+    );
+    bound(lines, height, width, &notice, t)
 }
