@@ -13,16 +13,44 @@ binding ask under the owner lock. It
 refuses as well where that name does not read. Reason: a discard parks
 the mappings record at `cell-discard`, and the cell's taking of the owner
 lock returns it to `mappings` only where it decodes. Over every other
-entry there the wipe found no `mappings`, passed, and removed the last
-trace of a record that can name a device the host still holds bound.
+entry there the wipe, where `mappings` was absent and the other checks
+passed, removed the last trace of a record that can name a device the
+host still holds bound.
+
+The device of an earlier cycle is confirmed handed back by a `stop` of the
+cell that ended with 0, or by a state directory that holds neither a
+mappings record nor an entry at `cell-discard`. Beside an entry at
+`cell-discard` the wipe tells a sentence of its own, in the place of the
+cell's sentence for that entry, which tells its reader to move the entry
+to a free name and to run the command again. The wipe's sentence names
+the entry and says that the device of an earlier cycle is not confirmed
+handed back; that the entry is evidence and is kept; that the cell's
+`stop` confirms nothing beside it, since it ends with 1 there whatever
+its read of the volume's block node gives; that the handback is read on
+the host ahead of a retry and ahead of a detach of the volume, by the
+volume's controller on the kernel's `nvme` driver and by the volume's
+block node with its serial; and that behind that reading alone the
+operator sets the entry aside outside the state directory and keeps it.
+Reason: behind a moved entry both names were free, the wipe passed, and
+nothing was shown of the device. No `stop` of the cell ends with 0 beside
+the entry: its read of a standing binding refuses at that name, and the
+`stop` tells that refusal and ends with 1 whatever its read of the
+volume's block node gives. `QUIET` of
+`crates/kestrike/src/storage/device/spdk/hardware_tests/gated/authority.rs`,
+the words that each reason naming a wipe prints for what a wipe waits
+for, and `at_rest` of `gated/replace.rs` beside it, the look of the
+gated commands at a cell at rest, still name the mappings record alone,
+and both are left to a change of their own.
 
 The wipe takes the owner lock as every command of the cell does, and no
 taking of another kind is written. Each taking sweeps the staging files of
-an owner's records, and the cell's lock returns a record parked at
+an owner's records, and the cell's lock tries to return a record parked at
 `cell-discard` to `mappings` where the record decodes and no entry stands
-at `mappings`. The wipe takes the
+at `mappings`; where the directory's sync behind that rename fails, the
+name has changed and the taking returns the error. The wipe takes the
 lock ahead of its checks, so a wipe that then refuses can have removed
-such a staging file and moved that record. The words
+such a staging file and moved that record, and it names an active unit
+ahead of either answer on the two names. The words
 `wipe removed nothing`, and "removes nothing" in the entry of 2026-12-26,
 are of the wipe's own removal. `removed` of the line `WIPED` counts the
 entries that left the directory by the wipe, those that its removal took

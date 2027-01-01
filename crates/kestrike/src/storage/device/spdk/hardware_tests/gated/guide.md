@@ -80,14 +80,24 @@ the cache's own owner.
   checks and does what it does for every command of the cell: it sweeps the staging files of an owner's
   records, a file at `mappings.tmp`, `authority.tmp`, `authority-refused-<digest>.tmp` or
   `authority-unconfirmed-<digest>.tmp` that the sweep reads as an owner's staging file, and the cell's lock
-  returns a record parked at `cell-discard` to the name `mappings` where that record decodes and no entry
-  stands at `mappings`. Behind a wipe
-  that is turned down, a staging file that its taking swept is gone and no line of the wipe names it, and a
-  record that came back refuses the wipe as a mappings record.
+  tries to return a record parked at `cell-discard` to the name `mappings` where that record decodes and no
+  entry stands at `mappings`. The return is an attempt. Where the sync of the directory behind the rename
+  fails, the record stands at `mappings`, the taking ends with that error, and the wipe refuses by
+  `the owner lock: ` and the error's kind. Behind a wipe
+  that is turned down, a staging file that its taking swept is gone and no line of the wipe names it. A
+  record that came back refuses the wipe as a mappings record where no unit of the cycle is active: the look
+  at the units stands ahead of the wipe's looks at both names, and beside an active unit the wipe names the
+  unit.
   Every other entry at `cell-discard`, a record that does not decode, a link and a directory among them,
-  stays where it stands and refuses the wipe by `wipe removed nothing: the mappings file: ` and the cell's
-  own sentence for that entry, which opens `cell-discard holds an entry: ` and says what to do with it; the
-  cell does as that sentence says. Where a mappings record stands as well, the wipe names that record
+  stays where it stands and refuses the wipe by a sentence of the wipe's own, which opens
+  `an entry stands at cell-discard, so the device of an earlier cycle is not confirmed handed back`. The
+  entry is evidence of an earlier cycle's binding, and the wipe keeps it. No `stop` of the cell ends with 0
+  beside it: the cell's `stop` tells the cell's refusal at that name and ends with 1, whatever its read of the
+  volume's block node gives. The
+  cell reads the handback on the host ahead of another wipe and ahead of a detach of the volume: the volume's
+  controller stands on the kernel's `nvme` driver, and the volume's block node reads its serial. Behind that
+  reading alone the operator sets the entry aside outside the state directory and keeps it.
+  Where a mappings record stands as well, the wipe names that record
   first. Where the name does not read, the reason is
   `the mappings file: cell-discard is unread: ` and the kind of the system's error.
   For the custody mark the case asks the judgment of an owner's
@@ -442,8 +452,8 @@ volume's attachments; `successor_start`; that listing once more; `successor`, `o
 host; and `late` on the former's host. A `pending` that printed no line gives no store to copy: it may be asked again
 while the same start serves, and else the cycle ends with `stop`. In the teardown each host's `stop` runs, the caller
 clears the volume's reservation, and the former's `stop` runs once more, as behind the cut's `takeover`. The displaced
-former left a failed end record, so its `stop` ends with 1 each time: the absent mappings record shows that its device
-went back.
+former left a failed end record, so its `stop` ends with 1 each time: a state directory that then holds neither a
+mappings record nor an entry at `cell-discard` shows that its device went back.
 
 **The former's store is not held quiet.** It serves behind the line of `pending`, and a capture of its checkpoint can
 still publish there. So three members list the store, each as `{"name", "sha256"}` for each file in the order of the
@@ -2009,7 +2019,8 @@ refuses. The start's release, or the cell's `stop`, hands the device back, as be
 So a record passes with `handed_back` false, and the owner's own exit is 1 there. An exit of 0 of
 `returned_start` judges the record alone. A `stop` behind a returned start exits 1, as behind any refused
 open: the last start's end record reads failed and an open record of the cycle stands. The caller confirms
-the hand-back by a state directory that holds no mappings record, as the step `wipe` states, before
+the hand-back by a state directory that holds neither a mappings record nor an entry at `cell-discard`, as
+the step `wipe` states, before
 it detaches the volume or wipes the state directory. The owner's end record reads failed, as behind any
 refused open, whatever the owner's exit.
 

@@ -2203,9 +2203,10 @@ pub(crate) fn unused(
         }
     })?;
     let boot = boot.ok_or("the host's boot id is unreadable")?;
-    // `emptied` removes every entry but the lock files unread, so the wipe asks an owner's admission for its
-    // judgment under the owner lock: it judges the entry at the mark's own name and each entry at a name that a
-    // removal set the mark aside to, holds every entry it judges to the directory's mount, and changes no entry.
+    // `emptied` removes unread every entry but those at the three names of `KEPT`, each in its exact spelling,
+    // so the wipe asks an owner's admission for its judgment under the owner lock: it judges the entry at the
+    // mark's own name and each entry at a name that a removal set the mark aside to, holds every entry it
+    // judges to the directory's mount, and changes no entry.
     (lock.0.unmarked_boot(Some(boot)))
         .map_err(|refusal| format!("a custody mark stands: {refusal}"))?;
     Ok((cycle, lock))
