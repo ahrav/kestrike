@@ -245,6 +245,15 @@ Do not run the vendor's daemon beside this one on a host. The two share no file,
 each start of either resets chronyd's sources, and one restart behind such a start took 37 s to read
 synchronized, past the 30 s of a start's wait. A host of an owner runs this daemon and no other.
 
+chronyd alone sets the clock of a host with an owner. A clock that root or a second time service moves is wrong
+until chronyd measures its sources again, and a reader trusts it in that time: the daemon publishes what chronyd
+measured last. An object that the host stores then keeps a wrong expiry in its saved state, and a later start can
+serve it past its lifetime by as much as the clock was moved ahead. So no other time service runs on the host:
+`systemctl is-active systemd-timesyncd.service ntpd.service ntpsec.service openntpd.service` prints `active` for
+none of the four. Where root has to set the clock by hand, stop each owner of the host first, set the clock, run
+`systemctl restart chronyd`, and start the owners only once `chronyc waitsync 60 0.01` has exited 0 and
+`kestrike-inspect clock-probe` reads trusted.
+
 ## Laying the build on a host
 
 On a host that runs the vendor's daemon, stop it first and keep it stopped:

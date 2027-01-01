@@ -297,6 +297,31 @@ fn a_synchronized_snapshot_grows_its_bound_from_as_of_by_the_drift() {
     assert_eq!(reader(fine).read().latest, REAL + 500_001);
 }
 
+/// The reader compares the system clock with no earlier reading, so a move of the system clock behind the daemon's
+/// last update reads trusted and leaves the true time out. A host with an owner leaves its clock to chronyd alone.
+#[test]
+fn a_system_clock_that_another_program_moves_reads_trusted_until_the_daemon_measures_again() {
+    for (moved, later) in [
+        (60_000 * MS as i64, 10 * MS),
+        (-1_000 * MS as i64, 100 * MS),
+    ] {
+        let mut reader = reader(SYNCED);
+        assert_eq!(reader.read().trust, Trust::Trusted, "premise");
+        let (truth, mono) = (REAL + later, MONO + later);
+        let shown = truth.checked_add_signed(moved).expect("a time");
+        let host = reader.host_mut();
+        host.at(mono);
+        host.bracketed(mono, mono);
+        host.clock_queue(ClockId::Realtime, &[shown]);
+        host.clock_queue(ClockId::Boottime, &[mono + BOOT_OFFSET]);
+        let reading = reader.read();
+        let span = reading.earliest..=reading.latest;
+        assert_eq!(reading.trust, Trust::Trusted, "{moved}");
+        assert!(span.contains(&shown), "{moved}: {reading:?}");
+        assert!(!span.contains(&truth), "{moved}: {reading:?}");
+    }
+}
+
 #[test]
 fn a_free_running_snapshot_is_trusted() {
     let read = reader(Fields {
