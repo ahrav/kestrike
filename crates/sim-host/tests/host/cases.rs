@@ -2527,72 +2527,150 @@ fn a_missing_or_other_archive_blocks_the_stint() {
     );
 }
 
+/// The place in `log` of the line that the fake sweep `index` logged as its
+/// `event`.
+fn sweep_line(log: &[Value], event: &str, index: usize) -> usize {
+    log.iter()
+        .position(|entry| {
+            entry["command"] == "sweep" && entry["event"] == event && entry["index"] == index
+        })
+        .unwrap_or_else(|| panic!("the {event} line of sweep {index}: {log:#?}"))
+}
+
+/// The runner's local record at each stint it began between the exit of
+/// sweep `index` and the start of the next sweep, with the root and the
+/// stint number of sweep `index`: the `stint` lines the fake `aws` logged
+/// between those two lines of `log` while the control `aws.stints` stood.
+/// The runner writes a pause's phase and reason into its record before
+/// it waits, and the record keeps both until the next sweep starts; the
+/// runner then reads its documents as its next stint begins and waits for
+/// that read. So the record of such a line states what the runner decided
+/// behind the exit, read while the runner stood still.
+///
+/// The lines' places give the order, so the next sweep's start line must
+/// stand behind the exit line. The runner waits for its documents for 15
+/// seconds and then goes on, so a fake `aws` that is started later than
+/// that logs its line behind the next sweep's start: the case then holds
+/// no record of the decision and fails in those words.
+fn stints_behind(log: &[Value], index: usize) -> (String, u64, Vec<&Value>) {
+    let (exit, next) = (
+        sweep_line(log, "exit", index),
+        sweep_line(log, "start", index + 1),
+    );
+    assert!(
+        exit < next,
+        "the start of sweep {} stands ahead of the exit of sweep {index} in the log",
+        index + 1
+    );
+    let root = arg(&log[sweep_line(log, "start", index)], "--campaign");
+    let stint = (0..=index)
+        .filter(|earlier| arg(&log[sweep_line(log, "start", *earlier)], "--campaign") == root)
+        .count() as u64;
+    let begun: Vec<&Value> = log[exit..next]
+        .iter()
+        .filter(|entry| entry["command"] == "aws" && entry["event"] == "stint")
+        .collect();
+    assert!(
+        !begun.is_empty(),
+        "the log holds no read of the assignment between the exit of sweep {index} and the \
+         next sweep's start, so the runner's wait for its documents ran out ahead of the \
+         read and the case holds no record of what the runner decided"
+    );
+    (root, stint, begun)
+}
+
+/// Holds that the runner went from the exit of sweep `index` to the next
+/// sweep with no pause: each stint it began between the two found its
+/// record at `sweeping` with no reason, on the root and the stint of that
+/// sweep. The time between the exit and the next start is not held: the
+/// runner saves, observes and reads the store in it.
+fn assert_no_pause_behind(log: &[Value], index: usize) {
+    let (root, stint, begun) = stints_behind(log, index);
+    for line in begun {
+        let record = &line["record"];
+        assert_eq!(
+            (
+                &record["root"],
+                &record["stint"],
+                &record["phase"],
+                &record["reason"]
+            ),
+            (
+                &json!(root),
+                &json!(stint),
+                &json!("sweeping"),
+                &Value::Null
+            ),
+            "the runner's record as it began a stint behind the exit of sweep {index}: it \
+             paused or left the sweep's root and stint where it goes on at once: {line}"
+        );
+    }
+}
+
 fn each_sweep_exit_sets_the_next_step_and_failures_wait() {
     let case = Case::new("exits");
     let build = case.build("one");
     case.assign(&build, &["a"], 4);
     case.script("sweep.codes", "0 1 2 3 4 0");
+    case.script("aws.stints", "");
     let runner = case.start();
-    // Each poll of this wait reads the runner's local record once and
-    // keeps its phase where the record's stint equals the count of sweep
-    // exits logged. The first five sweeps run on one root, whose stint the
-    // runner raises as each sweep starts, so such a record is one the
-    // runner wrote between the start of the last sweep that exited and the
-    // start of the next: the phase belongs to that exit's gap, or is the
-    // `sweeping` of the sweep itself. The wait sleeps 50 milliseconds
-    // behind each poll, and the runner holds `waiting` for the stint behind
-    // a failed sweep, four seconds here. A phase that no poll read is not
-    // in the set, so an empty reading proves no wait and no absence of one.
-    let phases = std::cell::RefCell::new(BTreeSet::new());
-    case.wait_for("six sweeps", |case| {
-        let exits = case.events("sweep", "exit").len();
-        let health = case.health_now();
-        if let (Some(stint), Some(phase)) = (health["stint"].as_u64(), health["phase"].as_str())
-            && (1..=5).contains(&exits)
-            && stint == exits as u64
-        {
-            phases.borrow_mut().insert((exits - 1, phase.to_owned()));
-        }
-        exits >= 6
-    });
+    case.wait_for("six sweeps", |case| case.events("sweep", "exit").len() >= 6);
     stop(runner);
-    let phases = phases.into_inner();
+    let log = case.log();
     let starts = case.events("sweep", "start");
     let exits = case.events("sweep", "exit");
     let codes = codes(&exits);
     assert_eq!(codes[..6], [0, 1, 2, 3, 4, 0]);
     for index in 0..5 {
-        let (exited, next) = (time(&exits[index]), time(&starts[index + 1]));
-        assert!(
-            next >= exited,
-            "sweep {} started {} ms ahead of the exit of sweep {index}",
-            index + 1,
-            exited - next
+        if codes[index] < 2 {
+            assert_no_pause_behind(&log, index);
+            continue;
+        }
+        // Behind a failed sweep the runner pauses in `waiting` for the
+        // stint, four seconds, and begins its next stint when the pause
+        // has ended. The fake reads the boot clock as the sweep exits and
+        // as that stint's read of the assignment starts.
+        let (root, stint, begun) = stints_behind(&log, index);
+        let reason = format!(
+            "campaign sweep exited {code}: campaign sweep: a scripted failure with code {code}",
+            code = codes[index]
         );
-        let read: Vec<&str> = phases
-            .iter()
-            .filter(|(exit, _)| *exit == index)
-            .map(|(_, phase)| phase.as_str())
-            .collect();
-        if codes[index] >= 2 {
-            assert!(
-                next - exited >= 4_000,
-                "sweep {index} exited {} and the next started {} ms later",
-                codes[index],
-                next - exited
-            );
-            assert!(
-                read.contains(&"waiting"),
-                "sweep {index} exited {} and no poll read the runner's wait: {read:?}",
-                codes[index]
-            );
-        } else {
-            assert!(
-                read.iter().all(|phase| *phase == "sweeping"),
-                "sweep {index} exited {} and the runner's record read {read:?} ahead of the next sweep",
+        for line in &begun {
+            let record = &line["record"];
+            assert_eq!(
+                (&record["root"], &record["stint"], &record["phase"]),
+                (&json!(root), &json!(stint), &json!("waiting")),
+                "the runner's record as it began a stint behind sweep {index}, which exited \
+                 {}: {line}",
                 codes[index]
             );
         }
+        assert_eq!(
+            begun[0]["record"]["reason"],
+            json!(reason),
+            "the pause behind sweep {index} names the sweep's exit: {}",
+            begun[0]
+        );
+        let (exited, resumed) = (
+            exits[index]["boot_ms"]
+                .as_u64()
+                .expect("the exit's boot ms"),
+            begun[0]["boot_ms"].as_u64().expect("the read's boot ms"),
+        );
+        assert!(
+            resumed >= exited + 4_000,
+            "sweep {index} exited {} and the runner began its next stint {} ms later, ahead \
+             of the end of a wait of the stint's 4,000 ms",
+            codes[index],
+            resumed.saturating_sub(exited)
+        );
+        let (exited, next) = (time(&exits[index]), time(&starts[index + 1]));
+        assert!(
+            next >= exited + 4_000,
+            "sweep {index} exited {} and the next started {} ms later",
+            codes[index],
+            next.saturating_sub(exited)
+        );
     }
     let campaigns = campaigns(&starts);
     assert!(
@@ -2820,6 +2898,7 @@ fn a_backlog_hold_lets_the_sweep_continue_and_confirm_waits() {
     case.assign(&build, &["a"], 3);
     case.script("sweep.suspects", "1 1 1 1 1");
     case.script("confirm.codes", "4 0");
+    case.script("aws.stints", "");
     case.script("confirm.backlog", "1 0");
     case.script("confirm.findings_bytes", "200000");
     let runner = case.start();
@@ -2855,16 +2934,16 @@ fn a_backlog_hold_lets_the_sweep_continue_and_confirm_waits() {
         "the retry waited a stint"
     );
     let starts = case.events("sweep", "start");
-    let exits = case.events("sweep", "exit");
     assert!(
         time(&starts[1]) <= time(&retry[1]),
         "the next sweep starts before the confirm retry"
     );
+    // The held confirm puts no pause between two sweeps: behind each of
+    // the first two exits the runner began its next stint with its record
+    // at the sweep's own phase.
+    let log = case.log();
     for index in 0..2 {
-        assert!(
-            time(&starts[index + 1]) - time(&exits[index]) < 1_800,
-            "sweep {index} was followed at once"
-        );
+        assert_no_pause_behind(&log, index);
     }
 }
 

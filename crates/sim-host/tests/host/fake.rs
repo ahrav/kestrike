@@ -639,6 +639,24 @@ fn aws(case: &Path, args: &[String]) -> u64 {
                 "prefix": flag(args, "--prefix"), "if_match": flag(args, "--if-match"),
                 "token": flag(args, "--starting-token")}),
     );
+    // A runner reads `assignment.json` as each of its stints begins and
+    // waits for that read before it goes on. While the control
+    // `aws.stints` stands, the read logs a `stint` event with the local
+    // record of the case's runner as it stands then: the phase, the
+    // reason, the root and the stint that the runner's last decision left.
+    // The line is written while the runner waits, so a case reads that
+    // decision from the log and takes no reading of its own between two
+    // of the runner's writes.
+    if op == "get-object" && key == "assignment.json" && case.join("aws.stints").exists() {
+        let record = fs::read(case.join("state/health.json"))
+            .ok()
+            .and_then(|record| serde_json::from_slice::<Value>(&record).ok());
+        log(
+            case,
+            &json!({"event": "stint", "command": "aws", "t": now_ms(), "boot_ms": boot_ms(),
+                    "record": record}),
+        );
+    }
     // `aws.hang.prefix` and `aws.fail.prefix` hold a key prefix whose
     // calls hang or fail while every other key answers, and
     // `aws.hang.list-prefix` and `aws.fail.list-prefix` do the same for the
