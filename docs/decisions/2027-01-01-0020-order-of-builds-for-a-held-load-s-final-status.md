@@ -22,9 +22,10 @@ agent seals report schema 16.
 - An agent of such a tree refuses every status of this build's owner at the
   version check of the link's decoder, and a zone loop of such a tree refuses
   every report of this build's agent at the schema check of the report's.
-- This build's deploy gate refuses the `Start` and the `Rollback` that would
-  set the two builds side by side: its format rule between two host builds,
-  `compatible`, refuses the pair by the link and asks the report both ways.
+- This build's deploy gate refuses the `Start` and the `Rollback` whose target
+  and a build that a fresh host report names are two such builds: its format
+  rule, `compatible`, refuses the pair by the link and asks the report both
+  ways.
 - For the zone loop, `own_build` reads the build that runs the gate, and
   refuses a target whose reports that build does not read. A rollback takes
   the same rule.
@@ -36,7 +37,8 @@ What that rests on:
 - The relation of this build's numbers to them. At that commit it reads link
   versions from 10 and report schemas from 9, both above 8, and writes one
   version of each. A later step of what it writes leaves the relation as it
-  is, and a floor lowered to 8 ends it.
+  is. A floor lowered to 8 ends it for that floor alone: a build that reads 8
+  at most still refuses what this build writes.
 - The format sets that a release lists, each build's own. The format
   comparison record that step 1 of `docs/runbooks/failover/RB-wave.md` reads
   ties each set to its artifact. The gate compares the sets as they are
@@ -51,12 +53,15 @@ What is not held:
   matter of the link version and for a zone loop of the report schema, so the
   span is no one pair of numbers. Trees with the readers and trees without
   them wrote the same numbers there, and the numbers do not tell them apart.
+  Where an agent without the readers runs there beside an owner that hands
+  such a status over, the one reading that errs toward an admission, which
+  the entry of 2026-12-20 states, is still open.
 - The restart order inside a host, and an owner started outside a wave. The
-  gate reads the build that a host's agent reports and no build of an owner
-  process, so step 1 of `docs/runbooks/failover/RB-wave.md` and of
+  gate reads the build that a fresh report of a host's agent names, and no
+  build of an owner process or of a host without such a report, so step 1 of
+  `docs/runbooks/failover/RB-wave.md` and of
   `docs/runbooks/failover/RB-rollback.md` ask for the order, and no code
-  holds it. The one reading that errs toward an admission, which the entry
-  of 2026-12-20 states, stands there. To hold that restart order and an owner
-  started outside a wave is left to a later change.
+  holds it. To hold that restart order and an owner started outside a wave is
+  left to a later change.
 - The reconciler service's running build ahead of a release's first `Start`.
   The wave's runbook asks for it, and no code holds it.
