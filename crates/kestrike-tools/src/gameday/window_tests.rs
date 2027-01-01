@@ -1,5 +1,9 @@
 //! Each expected value is the script's rule function on the same evidence under Python 3.9.25, written
-//! as Python's `repr` of its `(result, detail, guardrail met)`.
+//! as Python's `repr` of its `(result, detail, guardrail met)`, but where the library differs from the
+//! script. The highest interval that ends the `held` sentence of `origin-load`, and the `held` sentence of
+//! `no-origin-before-hit`, are the library's alone and are worked by hand. The script counts no part of the
+//! baseline window as missing, so the case on the uncounted parts holds the library to its own findings over
+//! the whole window.
 
 use std::collections::BTreeSet;
 
@@ -92,7 +96,7 @@ const HELD: [(&str, &str); 6] = [
     ),
     (
         "no-origin-before-hit",
-        r#"('held', ['by send order, no origin request for a witness key is stamped between the stop and the client send time of its first hit; delivery order is unobserved'], False)"#,
+        r#"('held', ['by send order, no origin request for a witness key is stamped between the stop and the client send time of its first hit, or the end of observation if no hit was seen; delivery order is unobserved'], False)"#,
     ),
     (
         "no-replacement-receipt",
@@ -427,7 +431,7 @@ fn states() -> Vec<State> {
             "no stop and no origin request of a requested key",
             vec![NO_STOP, Edit::Remove("origin.jsonl", "14"), Edit::Remove("origin.jsonl", "2")],
             &[
-                ("no-origin-before-hit", r#"('held', ['by send order, no origin request for a witness key is stamped between the stop and the client send time of its first hit; delivery order is unobserved'], False)"#),
+                ("no-origin-before-hit", r#"('held', ['by send order, no origin request for a witness key is stamped between the stop and the client send time of its first hit, or the end of observation if no hit was seen; delivery order is unobserved'], False)"#),
             ],
         ),
         state(
@@ -480,7 +484,7 @@ fn states() -> Vec<State> {
             [&[ERROR][..], &K1_GONE[..], &[Edit::Insert("witness.jsonl", "", 1, r#"{"key": "img/k1", "host": "h2", "time": 124, "outcome": "hit", "sha256": "2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a"}"#)][..]].concat(),
             &[
                 ("witness-first-hit", r#"('unobserved', ["img/k1 is first hit within the clock error of its shard's takeover write"], False)"#),
-                ("no-origin-before-hit", r#"('held', ['by send order, no origin request for a witness key is stamped between the stop and the client send time of its first hit; delivery order is unobserved'], False)"#),
+                ("no-origin-before-hit", r#"('held', ['by send order, no origin request for a witness key is stamped between the stop and the client send time of its first hit, or the end of observation if no hit was seen; delivery order is unobserved'], False)"#),
             ],
         ),
         state(
@@ -488,7 +492,7 @@ fn states() -> Vec<State> {
             [&[ERROR][..], &K1_GONE[..], &[Edit::Insert("witness.jsonl", "", 1, r#"{"key": "img/k1", "host": "h2", "time": 126, "outcome": "hit", "sha256": "2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a"}"#)][..]].concat(),
             &[
                 ("witness-first-hit", r#"('unobserved', ["img/k1 is first hit within the clock error of its shard's takeover write"], False)"#),
-                ("no-origin-before-hit", r#"('held', ['by send order, no origin request for a witness key is stamped between the stop and the client send time of its first hit; delivery order is unobserved'], False)"#),
+                ("no-origin-before-hit", r#"('held', ['by send order, no origin request for a witness key is stamped between the stop and the client send time of its first hit, or the end of observation if no hit was seen; delivery order is unobserved'], False)"#),
             ],
         ),
         state(
@@ -496,7 +500,7 @@ fn states() -> Vec<State> {
             [&[ERROR][..], &K1_GONE[..], &[Edit::Insert("witness.jsonl", "", 1, r#"{"key": "img/k1", "host": "h2", "time": 123.5, "outcome": "hit", "sha256": "2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a"}"#)][..]].concat(),
             &[
                 ("witness-first-hit", r#"('disproven', ["img/k1 is first hit at 123.5, before its shard's takeover write"], False)"#),
-                ("no-origin-before-hit", r#"('held', ['by send order, no origin request for a witness key is stamped between the stop and the client send time of its first hit; delivery order is unobserved'], False)"#),
+                ("no-origin-before-hit", r#"('held', ['by send order, no origin request for a witness key is stamped between the stop and the client send time of its first hit, or the end of observation if no hit was seen; delivery order is unobserved'], False)"#),
             ],
         ),
         state(
@@ -556,7 +560,7 @@ fn states() -> Vec<State> {
             "an origin request at its key's first hit",
             vec![Edit::Insert("origin.jsonl", "", 13, r#"{"time": 141, "key": "img/k2"}"#)],
             &[
-                ("no-origin-before-hit", r#"('held', ['by send order, no origin request for a witness key is stamped between the stop and the client send time of its first hit; delivery order is unobserved'], False)"#),
+                ("no-origin-before-hit", r#"('held', ['by send order, no origin request for a witness key is stamped between the stop and the client send time of its first hit, or the end of observation if no hit was seen; delivery order is unobserved'], False)"#),
             ],
         ),
         state(

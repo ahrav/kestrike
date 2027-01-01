@@ -387,7 +387,9 @@ pub fn unverified_excess(observed: &Observed<'_>, facts: &Facts) -> Option<Text>
 /// rate computed from `base_n - blur`, even when `more` is zero. Each sentence states the baseline's
 /// whole count and, where some rows of the baseline window are undecided, their count. The sentence of a
 /// rule that holds ends with the graded interval whose rows, the undecided ones included, are the most for
-/// its length, the earliest of equals, or says that no interval holds a row.
+/// its length, the earliest of equals, or says that no interval holds a row. Intervals are ranked by their
+/// exact lengths. A sentence writes an edge through [`shown`], which rounds one that is no whole number to
+/// its nearest double, so a short interval at a large time can read with two equal edges.
 fn origin_rates(
     base: &Baseline<'_>,
     run: &Value,
@@ -739,7 +741,8 @@ pub fn no_origin_before_hit(observed: &Observed<'_>, facts: &Facts) -> RuleResul
     unknown.extend(unsure);
     let held = said!(
         "by send order, no origin request for a witness key is stamped between the stop and the client \
-         send time of its first hit; delivery order is unobserved"
+         send time of its first hit, or the end of observation if no hit was seen; delivery order is \
+         unobserved"
     );
     found_or_held(early, held, false, unknown)
 }

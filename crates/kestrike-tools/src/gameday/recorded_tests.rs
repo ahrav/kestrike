@@ -149,7 +149,8 @@ const PEAKS: [(&str, &[usize]); 7] = [
 const BEFORE_HIT: (&str, &str) = (
     "no witness key is requested from the origin between the stop and its first hit",
     "by send order, no origin request for a witness key is stamped between the stop and the client \
-     send time of its first hit; delivery order is unobserved",
+     send time of its first hit, or the end of observation if no hit was seen; delivery order is \
+     unobserved",
 );
 
 /// `reworded` gives the reference's `record` of row `at` the library's words where it holds one of the two

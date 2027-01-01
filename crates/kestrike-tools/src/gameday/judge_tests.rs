@@ -1013,7 +1013,7 @@ fn the_held_record_names_its_package_catalog_and_seal_in_the_scripts_bytes() {
   }},
   "no-origin-before-hit": {{
    "detail": [
-    "by send order, no origin request for a witness key is stamped between the stop and the client send time of its first hit; delivery order is unobserved"
+    "by send order, no origin request for a witness key is stamped between the stop and the client send time of its first hit, or the end of observation if no hit was seen; delivery order is unobserved"
    ],
    "guardrail": null,
    "past_stop_condition": false,
