@@ -913,6 +913,76 @@ fn every_refused_command_line_exits_two_with_the_usage_before_any_effect() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A refusal names the word at fault, for one line of each of three kinds: a `--page` whose value was left out ahead of `--node 0`, a start that gives `--state` alone, and a `--pool` whose length the arena's validator refuses. Each run ends at 2 with its one sentence ahead of the usage line, prints nothing on standard output and leaves its state directory as it was: the records an earlier start left there stand byte for byte, and no lock file is made. Each line has a state directory of its own, so a run that got past its words changes no other line's directory, and the case names every line that reads otherwise.
+///
+/// The case rejects a reader that takes the argument behind a word as its value whatever it reads, which names the rightly given `0` as the word at fault; a reader that names the first missing word alone; and a program that holds its `--pool` words to the arena's validator inside its start alone, which takes its locks and removes the earlier start's records ahead of its end at 1.
+#[test]
+fn a_refused_line_names_the_word_at_fault_and_ends_at_two_with_its_state_directory_as_it_stood() {
+    fn page_unvalued<'a>(mut line: Vec<&'a OsStr>) -> Vec<&'a OsStr> {
+        let at = line.iter().position(|word| *word == "--page").unwrap();
+        line.remove(at + 1);
+        line
+    }
+    fn state_alone<'a>(mut line: Vec<&'a OsStr>) -> Vec<&'a OsStr> {
+        line.truncate(3);
+        line
+    }
+    fn pool_misaligned<'a>(mut line: Vec<&'a OsStr>) -> Vec<&'a OsStr> {
+        let at = line.iter().rposition(|word| *word == "--pool").unwrap();
+        line[at + 1] = "read-response:1x12288".as_ref();
+        line
+    }
+    type Changed = for<'a> fn(Vec<&'a OsStr>) -> Vec<&'a OsStr>;
+    let rows: [(&str, Changed, &str); 3] = [
+        (
+            "a --page with no value ahead of --node 0",
+            page_unvalued,
+            "--page takes a value, not the word --node",
+        ),
+        (
+            "a start that gives --state alone",
+            state_alone,
+            "--mappings, --peer, --shard, --principal, --endpoint, --key-file, --slots, --idle-sleep-us, --pool, --page, --node, --reserve, --descriptors, --batch, --port, --hugepage-dir, --engine-bytes, --recovery-ms, --teardown-ms and --no-iommu are required",
+        ),
+        (
+            "a read-response pool of 12,288 bytes",
+            pool_misaligned,
+            "--pool: the `ReadResponse` pool's buffers of 12288 bytes are no power of two of at least 4096 bytes that divides the page size, `dataplane.page`",
+        ),
+    ];
+    let mut faults = Vec::new();
+    for (row, changed, sentence) in rows {
+        let dir = scratch("named");
+        written(
+            &dir.join("ready"),
+            &format!("format=1\nword=serve\nrun={A}\n"),
+        );
+        let ten = "2048kB:10";
+        end_record(
+            &dir.join("end"),
+            ("serve", A),
+            [ten, "2048kB:6", ten],
+            "none",
+            true,
+        );
+        let stood = files(&dir);
+        let mappings = dir.join("mappings");
+        let output = client(&changed(start("serve", &dir, &mappings)));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let opens = format!("kestrike-client: {sentence}\nusage: kestrike-client serve|start-fail");
+        let (status, left) = (output.status.code(), entries(&dir));
+        let untouched = left == ["end", "ready"] && files(&dir) == stood;
+        let silent = output.stdout.is_empty();
+        if status != Some(2) || !stderr.starts_with(&opens) || !silent || !untouched {
+            faults.push(format!(
+                "{row}: status {status:?}, entries {left:?}, the records as they stood: {untouched}, no standard output: {silent}, and the error stream reads: {stderr}"
+            ));
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
 /// `kestrike-client format-set` prints the set the program's build declares, under the SHA-256 of its own
 /// file, and exits 0, and the inspector's `format-compare` reads the set. The word addresses no client: the
 /// run is given no state directory and no mappings file, so it reads none and takes no lock. A copy that may

@@ -640,7 +640,8 @@ fn run_scene(
 /// for each under the identifier given for its peer and alike in every
 /// other value, and a slot that lists both from 0: a start that gives both
 /// clients the first identifier, that swaps the two, or whose slot lists
-/// the first client alone fails here. A third `--endpoint` is refused.
+/// the first client alone fails here. A third `--endpoint` is refused. A
+/// refusal names the word at fault, by the rows of [`named_by_word`].
 #[test]
 fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
     let state = Path::new("/var/lib/kestrike/client/state");
@@ -822,6 +823,170 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
     assert_eq!(stop, Ok(stopped));
     let state = PathBuf::from("/s");
     assert_eq!(line(&["check", "--state", "/s"]), Ok(Step::Check { state }));
+    named_by_word(parse);
+}
+
+/// The rows of the parse's table that hold a refusal to the name of the word at fault, each a line with its one sentence, judged over `parse`. A word whose value was left out ahead of another word of its step, at the head of a start's line, in its middle and ahead of its last word, and in a request word's line, is named itself, with the word that stands in the value's place. A line names every word it lacks in one sentence, in the usage's order: one word, three, every word of a start but `--state`, and the words of a request word and of a `check requests`, whose `--arm` may be left out. A line that lacks a word and holds another outside its grammar is refused for the word it lacks, whichever of the two stands first. And each refusal of the arena's validator that a word can cause names `--pool` ahead of the validator's own sentence: a kind given twice, a count of zero, a length of zero, a length that is no power of two, one below 4,096 bytes and one that does not divide the page size, five pools whose bytes overflow, and three whose backing passes one mapping's largest extent. A length of two pages of 2 MiB is refused under those pages and taken under pages of 1 GiB, which it divides: the last row reads `a start`. The sentences are written out here, the validator's in the words the hosted module gives its refusals, and none is read from the parse.
+///
+/// The check rejects a reader that takes the argument behind a word as its value whatever it reads, which names a rightly given value, or the word behind it, as the one at fault; a reader that names the first missing word alone; a parse that holds the words' buffer configuration to no validator, which takes each line of a refused pool as a start; and a parse with a bound of its own for a pool's length, which knows no page size but one.
+///
+/// # Panics
+///
+/// With every row whose line reads otherwise, each by its name, what the line read and the sentence it is held to.
+fn named_by_word(parse: impl Fn(Vec<OsString>) -> Result<Step, String>) {
+    let state = Path::new("/var/lib/kestrike/client/state");
+    let good = words("serve", state, ROUTED);
+    let unvalued = |name: &str| {
+        let mut words = good.clone();
+        let at = words.iter().position(|word| word == name).unwrap();
+        words.remove(at + 1);
+        words
+    };
+    let without = |names: &[&str]| {
+        let mut words = good.clone();
+        for name in names {
+            while let Some(at) = words.iter().position(|word| word == name) {
+                words.drain(at..at + 2);
+            }
+        }
+        words
+    };
+    let line = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
+    let over = |pools: &[&str], page: &str| {
+        let mut words = words_over("serve", state, ROUTED, pools);
+        let at = words.iter().position(|word| word == "--page").unwrap();
+        words[at + 1] = page.into();
+        words
+    };
+    // The largest pool the words spell: 2^32 - 1 buffers of one 1 GiB page each.
+    let huge = [
+        "read-response",
+        "receive-write",
+        "maintenance",
+        "packet-receive",
+        "packet-header",
+    ]
+    .map(|kind| format!("{kind}:4294967295x1073741824"));
+    let huge = huge.each_ref().map(String::as_str);
+    let misaligned = |bytes: &str| {
+        format!(
+            "--pool: the `ReadResponse` pool's buffers of {bytes} bytes are no power of two of at least 4096 bytes that divides the page size, `dataplane.page`"
+        )
+    };
+    let rows: [(&str, Vec<OsString>, String); 19] = [
+        (
+            "a value left out at the head of a start's line",
+            unvalued("--state"),
+            "--state takes a value, not the word --mappings".to_owned(),
+        ),
+        (
+            "a value left out in the middle of a start's line",
+            unvalued("--page"),
+            "--page takes a value, not the word --node".to_owned(),
+        ),
+        (
+            "a value left out ahead of the last word of a start's line",
+            unvalued("--teardown-ms"),
+            "--teardown-ms takes a value, not the word --no-iommu".to_owned(),
+        ),
+        (
+            "a value left out in a request word's line",
+            line(&["fill", "--state", "/s", "--seed", "--limit-ms", "1000"]),
+            "--seed takes a value, not the word --limit-ms".to_owned(),
+        ),
+        (
+            "the line that lacks one word of a start",
+            without(&["--page"]),
+            "--page is required".to_owned(),
+        ),
+        (
+            "the line that lacks three words of a start",
+            without(&["--no-iommu", "--pool", "--mappings"]),
+            "--mappings, --pool and --no-iommu are required".to_owned(),
+        ),
+        (
+            "the line that lacks every word of a start but --state",
+            line(&["serve", "--state", "/s"]),
+            "--mappings, --peer, --shard, --principal, --endpoint, --key-file, --slots, --idle-sleep-us, --pool, --page, --node, --reserve, --descriptors, --batch, --port, --hugepage-dir, --engine-bytes, --recovery-ms, --teardown-ms and --no-iommu are required".to_owned(),
+        ),
+        (
+            "the line that lacks every word of a request word",
+            line(&["put"]),
+            "--state, --seed, --cycle, --place and --limit-ms are required".to_owned(),
+        ),
+        (
+            "the line that lacks the words of a check requests, whose --arm may be left out",
+            line(&["check", "requests", "--state", "/s"]),
+            "--seed, --cycle, --threads and --gets are required".to_owned(),
+        ),
+        (
+            "the line that lacks a word behind a word outside its grammar",
+            {
+                let mut words = without(&["--no-iommu"]);
+                let at = words.iter().position(|word| word == "--page").unwrap();
+                words[at + 1] = "4K".into();
+                words
+            },
+            "--no-iommu is required".to_owned(),
+        ),
+        (
+            "a pool's kind given twice",
+            over(&[POOLS[0], POOLS[0]], "2M"),
+            "--pool: the list holds the `ReadResponse` pool more than once".to_owned(),
+        ),
+        (
+            "a pool of no buffer",
+            over(&["packet-receive:0x16384"], "2M"),
+            "--pool: the `PacketReceive` pool holds no buffer".to_owned(),
+        ),
+        (
+            "a pool whose buffers hold no byte",
+            over(&["read-response:8x0"], "2M"),
+            "--pool: the `ReadResponse` pool's buffers hold no byte".to_owned(),
+        ),
+        (
+            "a pool's length that is no power of two",
+            over(&["read-response:8x12288"], "2M"),
+            misaligned("12288"),
+        ),
+        (
+            "a pool's length below 4,096 bytes",
+            over(&["read-response:8x2048"], "2M"),
+            misaligned("2048"),
+        ),
+        (
+            "a pool's length of two pages of 2 MiB",
+            over(&["read-response:1x4194304"], "2M"),
+            misaligned("4194304"),
+        ),
+        (
+            "five pools whose bytes pass a count of bytes",
+            over(&huge, "1G"),
+            "--pool: the pools' bytes, with their padding and rounded up to the page size, `dataplane.page`, overflow".to_owned(),
+        ),
+        (
+            "three pools whose backing passes one mapping's largest extent",
+            over(&huge[..3], "1G"),
+            "--pool: the pools' backing of 13835058052060938240 bytes passes the largest extent of one mapping, 9223372036854775807 bytes".to_owned(),
+        ),
+        (
+            "a length that divides 1 GiB and not 2 MiB, under pages of 1 GiB",
+            over(&["read-response:1x4194304"], "1G"),
+            "a start".to_owned(),
+        ),
+    ];
+    let mut faults = Vec::new();
+    for (row, words, sentence) in rows {
+        let read = match parse(words) {
+            Ok(Step::Start(..)) => "a start".to_owned(),
+            Ok(step) => format!("{step:?}"),
+            Err(refused) => refused,
+        };
+        if read != sentence {
+            faults.push(format!("{row}: reads `{read}`, not `{sentence}`"));
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
 fn parsed_with(name: &str, value: &str) -> Result<Step, String> {
