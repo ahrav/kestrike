@@ -755,12 +755,17 @@ fn damaged_before_serving(
 /// restore that a script leaves open, and it could raise a doubt where a move
 /// follows the restore.
 ///
-/// Three limits keep an excuse that a read behind the damage makes false. A
+/// Four limits keep an excuse that a read behind the damage makes false. A
 /// restore of another entry that the same row unit holds retires nothing. A
 /// read that began again behind the damage on a lease that a refused read
 /// returned retires nothing. Where one cut captured the entry on two payload
 /// units, its captures are not judged together against a delivery, though it
-/// read one of the two whole: one cut names two only if the entry moved.
+/// read one of the two whole: one cut names two only if the entry moved. A
+/// delivery whose lookup comes after no restore of its tenure retires nothing
+/// where no capture says where the tenure's own copy stands, also in a tenure
+/// that never published the label, whose answer the restored copy alone can have
+/// supplied; the [definition](super::retention_definition) judges no delivery,
+/// so no comparison with it shows this one.
 ///
 /// For row-unit damage, the judge counts every matching capture of the judged
 /// cut as a witness, including one the activation no longer owes after ends

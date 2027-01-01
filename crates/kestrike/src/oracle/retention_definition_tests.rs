@@ -145,7 +145,7 @@ fn hold(named: &[Named]) -> usize {
 
 #[test]
 fn the_definition_gives_each_named_history_the_word_that_is_due() {
-    assert_eq!(hold(NAMED), 22);
+    assert_eq!(hold(NAMED), 21);
 }
 
 #[test]
@@ -242,13 +242,13 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
     }
     let registered = Counts {
         histories: 5_138,
-        wrong_passes: 1_269,
-        wrong_failures: 381,
+        wrong_passes: 1_270,
+        wrong_failures: 316,
         other_rule: 312,
-        other_row: 172,
+        other_row: 159,
         other_key_rule: 155,
         orders_part: 0,
-        orders_differ: 108,
+        orders_differ: 96,
     };
     assert_eq!(counts, registered);
 }
@@ -566,7 +566,7 @@ const NAMED: &[Named] = &[
     // only a capture behind the restoring tenure's activation names.
     ("A1 0<A qA T<0 rA T<0", LOST, 2, SAME),
     ("A1 0<A uA T<0 rA T<0", PASS, 0, SAME),
-    ("A1 0<A T<0 (1rA qA )1 T<0", PASS, 0, PARTS),
+    ("A1 0<A T<0 (1rA qA )1 T<0", PASS, 0, SAME),
     ("A1 0<A T<0 qA rA T<0", LOST, 2, SAME),
     // A restore that is open across the later activation retires nothing for it. Each
     // stands with the same restore answered ahead of that activation.
@@ -576,15 +576,15 @@ const NAMED: &[Named] = &[
     ("A1 0<A qA T<0 (1rA m )1 T<0", LOST, 2, SAME),
     ("A1 0<A qA T<0 rA T<0 m qA", LOST, 2, SAME),
     ("A1 0<A 0<A+ qA qA+ T<0 rA T<0", LOST, 2, OTHER),
-    ("A1 0<A 0<A+ qA T<0 rA qA+ T<0", PASS, 0, PARTS),
-    ("A1 0<A uA T<0 0<A+ qA+ rA T<0", PASS, 0, PARTS),
-    ("A1 0<A uA T<0 0<A+ qA+ 0<A rA T<0", LOST, 7, OTHER),
+    ("A1 0<A 0<A+ qA T<0 rA qA+ T<0", PASS, 0, SAME),
+    ("A1 0<A uA T<0 0<A+ qA+ rA T<0", PASS, 0, SAME),
+    ("A1 0<A uA T<0 0<A+ qA+ 0<A rA T<0", LOST, 7, SAME),
     // A unit whose captures all stay excused leaves a doubt: the restore may have read
     // that one, and then it says nothing of the other.
-    ("A1 0<A uA 0<A+ T<0 qA+ rA T<0", PASS, 0, PARTS),
-    ("A1 0<A 0<A+ T<0 qA+ rA uA T<0", PASS, 0, PARTS),
+    ("A1 0<A uA 0<A+ T<0 qA+ rA T<0", PASS, 0, SAME),
+    ("A1 0<A 0<A+ T<0 qA+ rA uA T<0", PASS, 0, SAME),
     // The restore undid the eviction, so the later activation is held to both captures.
-    ("A1 0<A eA 0<A+ qA+ T<0 rA qA T<0", PASS, 0, PARTS),
+    ("A1 0<A eA 0<A+ qA+ T<0 rA qA T<0", PASS, 0, SAME),
     ("A1 0<A eA 0<A+ qA+ T<0 rA T<0", LOST, 2, OTHER),
     // An earlier tenure's restore stands ahead of a later tenure's eviction, also where
     // it answered behind that one. So the eviction ended the first two captures for good,
@@ -598,7 +598,7 @@ const NAMED: &[Named] = &[
     ("A1 0<A 0<A+ qA+ T<0 rA qA 0<A T<0", LOST, 3, OTHER),
     // The restore has to name the judged cut: the one from cut 1 retires nothing of
     // cut 0.
-    ("A1 0<A qA 1<A T<1 rA T<0", PASS, 0, PARTS),
+    ("A1 0<A qA 1<A T<1 rA T<0", PASS, 0, SAME),
     ("A3 (1eA fB 0<A )1 pB5! T<0", LOST, 4, PARTS),
     ("A3 (1eA fB 0<A pB5! )1 T<0", PASS, 0, SAME),
     ("A1 eA (1neA 0<A )1 T<0", LOST, 4, PARTS),
