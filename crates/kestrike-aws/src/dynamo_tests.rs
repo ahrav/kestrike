@@ -1891,8 +1891,6 @@ fn an_error_code_passes_whole_at_4xx_and_is_a_transport_fault_at_every_other_sta
             };
             let replay = Replay::new(status, &body);
             let mut table = table_at(&replay, "fake", DEADLINE);
-            // Behind a shown name one of the codes is `Fault::Gone`.
-            table.stood = None;
             assert_eq!(
                 table.get("shard#7").map(drop),
                 expected,

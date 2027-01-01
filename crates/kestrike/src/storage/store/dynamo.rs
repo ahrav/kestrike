@@ -37,8 +37,8 @@ pub enum Fault {
     /// exchange returns `Unsent` on evidence that it wrote no request byte, and `Transport` for every other call
     /// fault.
     Unsent,
-    /// The name that the exchange addresses stands for the table it opened no longer. What a write stored can stand on
-    /// another table.
+    /// The name that the exchange addresses stands for another table than the one it opened. What a write stored can
+    /// stand there.
     Gone,
 }
 

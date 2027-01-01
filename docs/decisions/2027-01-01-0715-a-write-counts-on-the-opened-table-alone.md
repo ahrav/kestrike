@@ -7,11 +7,12 @@ has written, since a holder can find a write of unknown outcome in what it
 reads. A success counts where its reply ends within 5 seconds (`STANDS`)
 of the start of the last call that the opened table is known to have
 served, or where a `DescribeTable` asked behind the reply names that
-table. Another id, and a `ResourceNotFoundException` behind a shown call,
-end the call `Fault::Gone`: the store client withdraws under the alarm
-`Namespace`, and a write reads unknown, since it can stand on the other
-table. A description that fails leaves the call without an answer and the
-client admitted.
+table. Another id ends the call `Fault::Gone`: the store client withdraws
+under the alarm `Namespace`, and a write reads unknown, since it can stand
+on the other table. A description that fails leaves the call without an
+answer and the client admitted. So does a `ResourceNotFoundException`: a
+table can be away and come back as itself, and the next success then asks
+for a description, however soon it comes.
 
 Reason: no reply of a read or a write names the table that served it, and a
 record in the table goes back with the table's rows. A description behind

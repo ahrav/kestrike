@@ -24,7 +24,7 @@
 //!   reads. Every [`Read`] carries the [`Store::instance`] of the store its client read or wrote it at, whatever
 //!   its record kind, and an exact-version write through a client whose store reports another instance withdraws
 //!   that client before any request. A read or a write that ends [`ReadFailure::Gone`] or [`Outcome::Gone`], where
-//!   the store's name stands for the opened instance no longer, withdraws the client too: the read returns
+//!   the store's name stands for another instance than the opened one, withdraws the client too: the read returns
 //!   [`StoreError::Namespace`], and the write [`StoreError::Unknown`], since it may stand on the other instance.
 //! - MONITORS-OBSERVE: the client counts the outcome of each store request that returns [`StoreError::Unknown`],
 //!   [`StoreError::Unavailable`] or [`StoreError::Refused`], and each result that its failed watermark log write
@@ -123,8 +123,8 @@ pub enum StoreError {
     /// [`Client::alarm`] names the first withdrawal cause.
     Withdrawn,
     /// The shard record or replacement receipt names another store instance than the store's, the read an
-    /// exact-version write conditions on came from another store instance, or a read found the store's name on the
-    /// opened instance no longer; the client is withdrawn.
+    /// exact-version write conditions on came from another store instance, or a read found the store's name on
+    /// another instance than the opened one; the client is withdrawn.
     Namespace,
     /// The log failed to record the raised watermark, and the client is withdrawn. On a write the store may hold
     /// the written value, and the call returns no value or witness.
@@ -261,8 +261,8 @@ pub enum Alarm {
     /// The log failed to record a raised watermark, or a batch unwound.
     Log,
     /// A shard record or replacement receipt named another store instance than the store's, the read an exact-version
-    /// write conditioned on came from another store instance, or the store's name stood for the opened instance no
-    /// longer.
+    /// write conditioned on came from another store instance, or the store's name stood for another instance than the
+    /// opened one.
     Namespace,
 }
 

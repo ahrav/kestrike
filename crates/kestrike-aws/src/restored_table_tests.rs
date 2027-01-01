@@ -13,7 +13,7 @@ use super::{DEADLINE, Log, NAME, coded, lost, metadata_address, record};
 use crate::clock::Clock;
 use crate::config::Config;
 use crate::dynamo::Table;
-use crate::fake_table::{Backup, Described, FakeTable, TABLE_ID};
+use crate::fake_table::{Backup, Described, FakeTable, Plant, TABLE_ID};
 use crate::loopback::{Manual, origin, service, warmed};
 
 const RESTORED_ID: &str = "3f6e1b52-0c7d-4a89-8e21-5b9d7c4a6f10";
@@ -171,24 +171,63 @@ fn a_write_left_unknown_is_not_read_back_from_the_restored_table() {
 }
 
 #[test]
-fn a_handle_that_asks_while_no_table_has_the_name_stops_at_that_answer() {
+fn a_table_that_is_away_for_a_minute_and_comes_back_as_another_stops_a_handle_that_asked_meanwhile()
+{
     let site = Site::new();
     let mut former = site.open(&Log::default());
     bump(&mut former, 7).unwrap();
     let held = read(&mut former, 8).unwrap();
-    let mut second = site.open(&Log::default());
-    bump(&mut second, 8).unwrap();
+    let backup = site.name.backup();
+    site.name.delete();
+    for _ in 0..6 {
+        assert_eq!(former.bump(&held).err(), Some(StoreError::Unknown));
+        assert_eq!(read(&mut former, 8).err(), Some(StoreError::Unavailable));
+        site.pass(MINUTE / 6);
+    }
+    site.name.restore(&backup, RESTORED_ID);
+    assert_eq!(former.bump(&held).err(), Some(StoreError::Unknown));
+    stopped(&site, &mut former);
+}
+
+#[test]
+fn a_handle_that_was_told_of_no_table_trusts_no_earlier_reply() {
+    let site = Site::new();
+    let mut former = site.open(&Log::default());
+    bump(&mut former, 7).unwrap();
+    let held = read(&mut former, 8).unwrap();
     let backup = site.name.backup();
     site.name.delete();
     assert_eq!(former.bump(&held).err(), Some(StoreError::Unknown));
-    assert_eq!(read(&mut second, 8).err(), Some(StoreError::Namespace));
-    site.pass(MINUTE);
+    site.pass(Duration::from_secs(1));
     site.name.restore(&backup, RESTORED_ID);
-    // The stop needs no description: one that lags behind the whole restore changes nothing.
-    site.name
-        .describe(Described::Lagging(Some(TABLE_ID.to_owned())));
+    assert_eq!(former.bump(&held).err(), Some(StoreError::Unknown));
     stopped(&site, &mut former);
-    stopped(&site, &mut second);
+}
+
+#[test]
+fn a_table_that_is_away_for_a_minute_and_comes_back_as_itself_stops_no_handle() {
+    let site = Site::new();
+    let mut owner = site.open(&Log::default());
+    bump(&mut owner, 7).unwrap();
+    // First no reply comes back, and then the table is not active: every call reads that no table has the name.
+    for _ in 0..6 {
+        site.name.plant(Plant::Lose { apply: false });
+        assert_eq!(read(&mut owner, 7).err(), Some(StoreError::Unavailable));
+        site.pass(MINUTE / 6);
+    }
+    let second = bump(&mut owner, 7).unwrap();
+    assert_eq!(second.attempt(), 1);
+    let rows = site.name.backup();
+    site.name.delete();
+    for _ in 0..6 {
+        let written = owner.bump(second.committed()).err();
+        assert_eq!(written, Some(StoreError::Unknown));
+        assert_eq!(read(&mut owner, 7).err(), Some(StoreError::Unavailable));
+        site.pass(MINUTE / 6);
+    }
+    site.name.restore(&rows, TABLE_ID);
+    assert_eq!(bump(&mut owner, 7).unwrap().attempt(), 2);
+    assert_eq!(owner.alarm(), Alarm::Clear);
 }
 
 #[test]
@@ -329,7 +368,7 @@ fn random_histories_of_one_name_acknowledge_writes_on_the_opened_table_alone() {
         let site = Site::new();
         let now = || site.clock.boot().unwrap();
         let mut names = Names(vec![(Duration::ZERO, site.name.bound())]);
-        let mut backup = site.name.backup();
+        let (mut backup, mut rows) = (site.name.backup(), site.name.backup());
         // A handle, the table it opened and whether it has written.
         let open = || (site.open(&Log::default()), site.name.bound(), false);
         let mut handles = [open(), open()];
@@ -363,6 +402,7 @@ fn random_histories_of_one_name_acknowledge_writes_on_the_opened_table_alone() {
                 }
                 7 if site.name.bound().is_some() => backup = site.name.backup(),
                 8 if site.name.bound().is_some() => {
+                    rows = site.name.backup();
                     site.name.delete();
                     names.0.push((now(), None));
                 }
@@ -373,10 +413,21 @@ fn random_histories_of_one_name_acknowledge_writes_on_the_opened_table_alone() {
                     site.name.restore(&backup, &table);
                     names.0.push((now(), Some(table)));
                 }
+                // The table comes back as itself, with its rows.
+                10 if site.name.bound().is_none() => {
+                    let itself = names.0[names.0.len() - 2].1.clone();
+                    site.name.restore(&rows, itself.as_deref().unwrap());
+                    names.0.push((now(), itself));
+                }
                 _ => site.pass(Duration::from_millis(draw(4_000))),
             }
             let (handle, opened, _) = &handles[at];
-            if names.0.len() == 1 {
+            if names
+                .0
+                .iter()
+                .flat_map(|(_, table)| table)
+                .all(|table| table == TABLE_ID)
+            {
                 assert_eq!(handle.alarm(), Alarm::Clear, "seed {seed}, step {step}");
             }
             if handle.alarm() != Alarm::Clear && site.name.bound().is_some() {

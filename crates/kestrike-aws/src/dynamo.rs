@@ -57,14 +57,13 @@
 //!   of the start of the last call known to be served by the opened table: a
 //!   name whose table is deleted answers `ResourceNotFoundException` until
 //!   another table is made under it, which takes longer than `STANDS`. And
-//!   behind a longer silence, or at the first write, one `DescribeTable`
-//!   sent behind the call's reply that names the opened table. DynamoDB
-//!   answers it with an eventually consistent query, so it may lag, by less
-//!   than that same time. A reply that names another table, and a
-//!   `ResourceNotFoundException` behind a shown call, are `Fault::Gone`. A
-//!   description that fails or names no table makes the success a
-//!   `Fault::Transport`, so a write may have committed. Both calls run under
-//!   the deadline of the first.
+//!   behind a longer silence, at the first write, and behind such an answer,
+//!   one `DescribeTable` sent behind the call's reply that names the opened
+//!   table. DynamoDB answers it with an eventually consistent query, so it
+//!   may lag, by less than that same time. A description that names another
+//!   table makes the success `Fault::Gone`. One that fails or names no table
+//!   makes it `Fault::Transport`, so a write may have committed. Both calls
+//!   run under the deadline of the first.
 
 use std::fmt;
 use std::io;
@@ -123,7 +122,7 @@ const ABSENT: &str = "ResourceNotFoundException";
 /// `Table` provides the store exchange for one DynamoDB table. Its
 /// namespace is the `TableId` that `open` read, for the value's whole
 /// life, and its requests address the table by name. Once the name stands
-/// for another table or for none, a write ends `Fault::Gone` (ONE-TABLE).
+/// for another table, a write ends `Fault::Gone` (ONE-TABLE).
 pub struct Table<W, C = SystemClock> {
     client: Client<W, C>,
     name: String,
@@ -531,8 +530,8 @@ impl<W: Wire, C: Clock> Table<W, C> {
         deadline: Instant,
         results: &mut [Result<T, Fault>],
     ) {
-        if self.stood.is_some() && results.iter().any(absent) {
-            return self.gone(results);
+        if results.iter().any(absent) {
+            self.stood = None;
         }
         if !results.iter().any(Result::is_ok) {
             return;
@@ -552,21 +551,11 @@ impl<W: Wire, C: Clock> Table<W, C> {
         self.ended(start);
         match described.map(|reply| reply.get("Table").and_then(table_id)) {
             Ok(Some(named)) if named == self.namespace => self.stood = boot,
-            Ok(Some(_)) => self.gone(results),
-            Ok(None) => doubt(results),
+            Ok(Some(_)) => unmade(results, &Fault::Gone),
+            Ok(None) => unmade(results, &Fault::Transport),
             Err(failure) => {
                 self.faults.noted(failure);
-                doubt(results);
-            }
-        }
-    }
-
-    /// The name stands for the opened table no longer, so what the call stored or read can be another table's.
-    fn gone<T>(&mut self, results: &mut [Result<T, Fault>]) {
-        self.stood = None;
-        for result in results.iter_mut() {
-            if result.is_ok() || absent(result) {
-                *result = Err(Fault::Gone);
+                unmade(results, &Fault::Transport);
             }
         }
     }
@@ -766,18 +755,13 @@ fn charged(
 }
 
 fn absent<T>(result: &Result<T, Fault>) -> bool {
-    let Err(Fault::Error(code)) = result else {
-        return false;
-    };
-    code.rsplit_once('#')
-        .map_or(code.as_str(), |(_, bare)| bare)
-        == ABSENT
+    matches!(result, Err(Fault::Error(code)) if code.rsplit('#').next() == Some(ABSENT))
 }
 
-/// Turns each success into a reply that the exchange could not use.
-fn doubt<T>(results: &mut [Result<T, Fault>]) {
+/// Turns each success into `fault`.
+fn unmade<T>(results: &mut [Result<T, Fault>], fault: &Fault) {
     for result in results.iter_mut().filter(|result| result.is_ok()) {
-        *result = Err(Fault::Transport);
+        *result = Err(fault.clone());
     }
 }
 

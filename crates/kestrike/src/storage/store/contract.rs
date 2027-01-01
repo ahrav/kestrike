@@ -85,8 +85,8 @@ pub enum Outcome {
     Unknown,
     /// The store replied that the request exceeds its rate limit. The write may have committed.
     Throttled,
-    /// The store's name stands for the opened instance no longer (ONE-INSTANCE). The write may have committed on
-    /// another one.
+    /// The store's name stands for another instance than the opened one (ONE-INSTANCE). The write may have committed
+    /// there.
     Gone,
 }
 
@@ -125,7 +125,7 @@ pub enum ReadFailure {
     Lost,
     /// The store refused the request, or the class gives no cause.
     Other,
-    /// The store's name stands for the opened instance no longer (ONE-INSTANCE).
+    /// The store's name stands for another instance than the opened one (ONE-INSTANCE).
     Gone,
 }
 
