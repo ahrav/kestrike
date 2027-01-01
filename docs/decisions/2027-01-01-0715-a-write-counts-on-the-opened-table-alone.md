@@ -29,7 +29,9 @@ row ONE-TABLE of `docs/storage-assumptions.md`.
 
 Not chosen: an outcome of its own in the store contract for a write on
 another table. The client's rule NAMESPACE already refuses a store that
-reports another instance. Not chosen either: a write that counts once its record stands on the table's
+reports another instance.
+
+Not chosen: a write that counts once its record stands on the table's
 stream as read at the open. It rests on neither time. Each host would read
 the stream, where a shard of a stream takes two readers, and each write of
 the shard record would wait for the stream.
