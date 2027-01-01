@@ -22,7 +22,7 @@ use crate::tools::record_places::top::Launch;
 use crate::tools::tracker_references::{commit, shown};
 
 use pages::Kind;
-pub(crate) use pages::marks;
+pub use pages::marks;
 use scan::{Compared, Free, PLACEHOLDERS, Verdict, compared};
 
 const USAGE: &str = "usage: scan-document-figures [-h] [--base BASE] [--head HEAD] [--at COMMIT]";
@@ -58,11 +58,6 @@ const OPTIONS: [Opt; 4] = [
     },
 ];
 
-/// Whether `line` is one of the marks that free a figure, with nothing ahead of it and nothing behind it.
-pub fn is_mark(line: &str) -> bool {
-    Kind::read(line).is_some()
-}
-
 fn help() -> String {
     let kinds: Vec<String> = Kind::ALL.into_iter().map(Kind::mark).collect();
     format!(
@@ -84,10 +79,12 @@ fn help() -> String {
          opens with a number. A number with no unit beside percentile, median, ratio, fraction, hit\n\
          rate or miss rate is one too, where it counts nothing. Code spans, link targets, dates,\n\
          ordinals and versions hold no number; a unit alone in a code span is read as a unit.\n\n\
-         A mark frees a figure that no run read. It stands on a line of its own directly ahead of a\n\
-         paragraph, a table, a heading or a fenced block. It holds for that one heading or fenced\n\
-         block, and ahead of a paragraph or a table to the next blank line, heading or fenced block.\n\
-         An underline, a rule and a change of a quote's depth end it too. It is one of\n  \
+         A mark frees a figure that no run read. It stands alone on its line, with a blank line or\n\
+         the page's start above it, at most three columns in, outside a quote and a fenced block. It\n\
+         covers the one block directly below it, at its own column: the lines up to the next blank\n\
+         line, or a fenced block up to its closing line. Where another block begins inside that one,\n\
+         as a list item, a heading or a quote does, and where a mark stands in any other place, the\n\
+         mark is refused and frees nothing. It is one of\n  \
          {}\n\
          and says that the figure is\n  \
          bound          a number that the code or a stated configuration fixes\n  \
@@ -98,7 +95,9 @@ fn help() -> String {
          each start, with no drive and no host read\n\
          The tool cannot check a mark, so it lists each sentence and row that passes by one.\n\n\
          {} and {} are refused outside a code\n\
-         span, and no mark frees them.\n\n\
+         span, and no mark frees them. A fenced block ends at a line left of its opening line, and\n\
+         that line is judged as text. A block that the page's end leaves open is refused, and so is\n\
+         one that opens behind the sign of a list item.\n\n\
          The tool misses a figure in words, a figure in a code span, a figure whose sentence tells\n\
          of no run by the words the tool knows, a count that a run read, a figure in a picture, and a\n\
          unit that a page stores in another encoding than UTF-8.\n\n\
@@ -183,9 +182,9 @@ fn cures(read: &Compared, passing: bool) -> Vec<String> {
     if refused(Verdict::Reading) {
         cures.push(format!(
             "take each figure that a run read out of the page and say what holds without it; for a \
-             figure that no run read, set one of {} on a line of its own directly ahead of the \
-             paragraph, the table, the heading or the fenced block; simulated names the committed case \
-             that gives the figure again, digit for digit, at each start",
+             figure that no run read, set one of {} directly above its paragraph, its table or its \
+             fenced block; simulated names the committed case that gives the figure again, digit for \
+             digit, at each start",
             kinds.join(", ")
         ));
     }
@@ -197,10 +196,17 @@ fn cures(read: &Compared, passing: bool) -> Vec<String> {
     }
     if refused(Verdict::Untaken) {
         cures.push(format!(
-            "write a mark as one of {}, on a line of its own directly ahead of a paragraph, a table, a \
-             heading or a fenced block",
+            "write a mark as one of {}; it stands alone on its line, with a blank line or the page's \
+             start above it, at most three columns in, outside a quote and a fenced block, and covers \
+             the one block directly below it, at its own column",
             kinds.join(", ")
         ));
+    }
+    if refused(Verdict::Unclosed) {
+        cures.push(
+            "open each fenced block on a line of its own, and close it with a line at the same column"
+                .to_owned(),
+        );
     }
     if read.unread.iter().any(|path| !picture(path)) {
         cures.push("store each page as UTF-8 text".to_owned());
@@ -223,6 +229,7 @@ fn report(read: &Compared, passing: bool, lines: BorrowedFd<'_>) -> u8 {
             Verdict::Reading => "refused figure".to_owned(),
             Verdict::Placeholder => "refused placeholder".to_owned(),
             Verdict::Untaken => "refused mark".to_owned(),
+            Verdict::Unclosed => "refused fence".to_owned(),
         };
         text.push_str(&format!(
             "{said} {}:{}: {}\n",

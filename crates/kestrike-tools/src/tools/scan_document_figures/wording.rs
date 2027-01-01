@@ -126,6 +126,12 @@ pub fn bare(text: &str) -> String {
     out
 }
 
+/// `comments` returns each HTML comment of the line `text` that stands in no code span.
+pub fn comments(text: &str) -> impl Iterator<Item = &str> {
+    let found = CODE.find_iter(text).map(|found| found.as_str());
+    found.filter(|found| found.starts_with("<!--"))
+}
+
 /// `plain` replaces each sign of emphasis in `bare` with a space.
 pub fn plain(bare: &str) -> String {
     let named = |sign: Option<char>| sign.is_some_and(char::is_alphanumeric);

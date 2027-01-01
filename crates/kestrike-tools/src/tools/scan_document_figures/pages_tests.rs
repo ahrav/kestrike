@@ -38,6 +38,9 @@ fn a_sentence_broken_over_lines_is_judged_whole_at_the_line_where_it_begins() {
             (4, "A pass holds 22 blocks.", false),
         ]
     );
+    // A quoted paragraph goes on in a line with no quote sign, and a quote ends the paragraph above it.
+    assert_eq!(readings("> Our drive took\n11 ms.\n"), [1]);
+    assert_eq!(readings("It is so\n> our drive took 11 ms.\n"), [2]);
 }
 
 #[test]
@@ -185,131 +188,183 @@ fn a_cell_of_prose_is_judged_sentence_by_sentence() {
 fn a_fenced_line_is_judged_alone_and_a_longer_fence_holds_a_shorter_one() {
     let text = "````text\n```\nthe pass took\n11 ms\nit took 22 ms\n````\nIt took 33 ms.\n";
     assert_eq!(readings(text), [5, 7]);
-    let marked = "```\n<!-- figures: bound -->\nit took 22 ms\n```\n";
-    let read = page(marked);
-    assert_eq!(marks(&read), [(2, None), (3, None)]);
-    assert!(read.untaken.is_empty());
 }
 
 #[test]
-fn a_mark_holds_to_the_next_blank_line() {
+fn a_fenced_block_ends_left_of_its_opening_line_and_that_line_is_judged_as_text() {
+    for (text, held, unclosed) in [
+        (
+            "- Fixture\n\n  ~~~text\n  The timeout was 10 ms.\n\nOur drive took\n22 ms.\n",
+            vec![4, 6],
+            vec![],
+        ),
+        (
+            " ~~~text\n The timeout was 10 ms.\n    ~~~\n ~~~\nOur drive took\n22 ms.\n",
+            vec![2, 5],
+            vec![],
+        ),
+        (
+            "> ~~~text\n> The timeout was 10 ms.\n\nOur drive took\n22 ms.\n",
+            vec![2, 4],
+            vec![],
+        ),
+        (
+            "- One.\n\n  ~~~\n> Our drive took\n> 22 ms.\n",
+            vec![4],
+            vec![],
+        ),
+        (
+            "~~~\n    ~~~\n> ~~~\nit took\n22 ms\n~~~\nOur drive took\n22 ms.\n",
+            vec![7],
+            vec![],
+        ),
+        (
+            "  ~~~\n  so\n~~~\nOur drive took\n22 ms.\n",
+            vec![4],
+            vec![1],
+        ),
+        ("One.\n\n~~~text\nOur drive took\n22 ms.\n", vec![], vec![3]),
+        (
+            "- ~~~text\n  so\n  ~~~\n  Our drive took\n  22 ms.\n\nNext.\n",
+            vec![],
+            vec![1],
+        ),
+        ("1. > ~~~\n   > so\n\nNext.\n", vec![], vec![1]),
+    ] {
+        assert_eq!(readings(text), held, "{text}");
+        let open: Vec<usize> = page(text).unclosed.iter().map(|(line, _)| *line).collect();
+        assert_eq!(open, unclosed, "{text}");
+    }
+}
+
+#[test]
+fn a_mark_covers_the_one_block_below_it_at_its_column_and_nothing_behind() {
     let bound = Some(Kind::Bound);
-    let text = "First.\n\n<!-- figures: bound -->\nIt was 11. It was\n22.\n\nIt was 33.\n\n\
-                <!-- figures: input -->\n| A |\n| --- |\n| 1 |\n";
-    let with_pipes = text.replace("| --- |", "| --- | --- |");
-    for text in [text, with_pipes.as_str()] {
+    let covered = |text: &str| {
         let read = page(text);
-        assert_eq!(
-            marks(&read),
-            [
-                (1, None),
-                (4, bound),
-                (4, bound),
-                (7, None),
-                (10, Some(Kind::Input)),
-                (12, Some(Kind::Input)),
-            ]
+        assert!(
+            read.untaken.is_empty() && read.unclosed.is_empty(),
+            "{text}"
         );
-        assert!(read.untaken.is_empty());
-    }
-}
-
-#[test]
-fn a_mark_directly_ahead_of_a_fenced_block_or_a_heading_holds_to_its_end_alone() {
-    let bound = Some(Kind::Bound);
-    for (text, held) in [
-        (
-            "```\nit took 11 ms\n\nit took 22 ms\n```\nIt took 33 ms.\n",
-            vec![(3, bound), (5, bound), (7, None)],
-        ),
-        (
-            "~~~text\nit took 11 ms\n~~~\n```\nit took 22 ms\n```\n",
-            vec![(3, bound), (6, None)],
-        ),
-        (
-            "## It took 11 ms\nIt took 22 ms.\n",
-            vec![(2, bound), (3, None)],
-        ),
-        (
-            "## It took 11 ms\n## It took 22 ms\n",
-            vec![(2, bound), (3, None)],
-        ),
-    ] {
-        let read = page(&format!("<!-- figures: bound -->\n{text}"));
-        assert_eq!(marks(&read), held, "{text}");
-        assert!(read.untaken.is_empty(), "{text}");
-    }
-}
-
-#[test]
-fn a_marked_fenced_block_ends_with_its_quote_and_at_no_sign_of_another_depth_or_indent() {
-    let bound = Some(Kind::Bound);
-    for (text, held) in [
-        (
-            "> <!-- figures: bound -->\n> ~~~text\n> It was 10 ms.\n\nThe drive took\n22 ms.\n",
-            vec![(3, bound), (5, None)],
-        ),
-        (
-            "> <!-- figures: bound -->\n> ~~~text\n> It was 10 ms.\nIt took 22 ms.\n",
-            vec![(3, bound), (4, None)],
-        ),
-        (
-            "<!-- figures: bound -->\n~~~\n    ~~~\n> ~~~\nIt was 10 ms.\n~~~\nIt took 22 ms.\n",
-            vec![(3, bound), (4, bound), (5, bound), (7, None)],
-        ),
-        (
-            "- One.\n  <!-- figures: bound -->\n\n  <!-- figures: bound -->\n  ~~~\n  It was 10 ms.\n\nIt took 22 ms.\n",
-            vec![(1, None), (6, bound), (8, None)],
-        ),
-    ] {
-        assert_eq!(marks(&page(text)), held, "{text}");
-    }
-}
-
-#[test]
-fn a_mark_ends_at_an_underline_a_rule_and_a_change_of_the_quote_s_depth() {
-    let bound = Some(Kind::Bound);
-    for (text, held) in [
-        (
-            "It was 10 ms\n===\nIt took 22 ms.\n",
-            vec![(2, bound), (4, None)],
-        ),
-        (
-            "It was 10 ms\n---\nIt took 22 ms.\n",
-            vec![(2, bound), (4, None)],
-        ),
-        (
-            "It was 10 ms.\n* * *\nIt took 22 ms.\n",
-            vec![(2, bound), (4, None)],
-        ),
-        (
-            "It was 10 ms.\n> It took 22 ms.\n",
-            vec![(2, bound), (3, None)],
-        ),
-    ] {
-        let read = page(&format!("<!-- figures: bound -->\n{text}"));
-        assert_eq!(marks(&read), held, "{text}");
-        assert_eq!(read.parts.iter().filter(|part| part.reading).count(), 2);
-    }
-    // The line behind the quote goes on with its paragraph, so no sentence of that paragraph is freed.
-    let read = page("> <!-- figures: bound -->\n> The drive took\n22 ms.\n");
-    assert_eq!(marks(&read), [(2, None)]);
-    assert!(read.parts[0].reading);
-    let apart = page("> <!-- figures: bound -->\nIt took 22 ms.\n");
-    assert_eq!((marks(&apart), apart.untaken.len()), (vec![(2, None)], 1));
-}
-
-#[test]
-fn a_mark_ahead_of_a_paragraph_or_a_table_frees_no_fenced_block_or_heading_behind_it() {
-    let table = "| A | B |\n| --- | --- |\n| a | b |\n";
-    for block in ["It was so.\n", table] {
-        for behind in ["```\nit took 11 ms\n```\n", "## It took 11 ms\n"] {
-            let text = format!("<!-- figures: bound -->\n{block}{behind}");
-            let read = page(&text);
-            assert!(read.untaken.is_empty(), "{text}");
-            let reading = read.parts.iter().find(|part| part.reading);
-            assert_eq!(reading.map(|part| part.mark), Some(None), "{text}");
+        marks(&read)
+    };
+    for lead in ["", " ", "  ", "   "] {
+        for (block, held) in [
+            ("It was 11. It was\n  22.\n", vec![(2, bound), (2, bound)]),
+            (
+                "| A | B |\n| --- | --- |\n| 1 | 2 |\n",
+                vec![(2, bound), (4, bound)],
+            ),
+            (
+                "~~~text\nit took 11 ms\n\n- it took 22 ms\n~~~\n",
+                vec![(3, bound), (5, bound)],
+            ),
+        ] {
+            let text = format!("<!-- figures: bound -->\n{block}");
+            let lines: Vec<String> = text.lines().map(|line| format!("{lead}{line}\n")).collect();
+            let text = lines.concat();
+            assert_eq!(covered(&text), held, "{text}");
+            let behind = lines.len() + 2;
+            let text = format!("{text}\nIt took 33 ms.\n");
+            let held = [held, vec![(behind, None)]].concat();
+            assert_eq!(covered(&text), held, "{text}");
         }
+    }
+    let item = "- One.\n\n  <!-- figures: bound -->\n  It was 11.\n\n- It took 22 ms.\n";
+    assert_eq!(covered(item), [(1, None), (4, bound), (6, None)]);
+    let fence = "<!-- figures: bound -->\n~~~\nit took 11 ms\n~~~\nIt took 22 ms.\n";
+    assert_eq!(covered(fence), [(3, bound), (5, None)]);
+    assert_eq!(super::marks(fence), [0]);
+    assert_eq!(super::marks(item), [2]);
+}
+
+/// Each page with the line of its refused mark and the lines of its readings.
+#[test]
+fn a_mark_in_another_place_or_above_a_block_in_which_another_begins_is_refused_and_frees_nothing() {
+    const MARK: &str = "<!-- figures: bound -->";
+    for (text, line, held) in [
+        ("    MARK\nOur drive took 22 ms.\n", 1, vec![2]),
+        ("    MARK\n    Our drive took 22 ms.\n", 1, vec![2]),
+        ("It is so.\nMARK\nIt took 11 ms.\n", 2, vec![3]),
+        ("## Head\nMARK\nIt took 11 ms.\n", 2, vec![3]),
+        ("> MARK\n> It took 11 ms.\n", 1, vec![2]),
+        (">\nMARK\nIt took 11 ms.\n", 2, vec![3]),
+        ("~~~\n\nMARK\nit took 11 ms\n~~~\n", 3, vec![4]),
+        ("It is so. MARK\nIt took 11 ms.\n", 1, vec![1]),
+        ("- MARK\n  It took 11 ms.\n", 1, vec![1]),
+        (
+            "| A | MARK |\n| --- | --- |\n| it took 11 ms | 2 |\n",
+            1,
+            vec![3],
+        ),
+        ("MARK\n\nIt took 11 ms.\n", 1, vec![3]),
+        ("MARK\n  It took 11 ms.\n", 1, vec![2]),
+        ("  MARK\nIt took 11 ms.\n", 1, vec![2]),
+        ("MARK\n- It took 11 ms.\n", 1, vec![2]),
+        ("MARK\n## It took 11 ms\n", 1, vec![2]),
+        ("MARK\n> It took 11 ms.\n", 1, vec![2]),
+        (
+            "- One.\n\n  MARK\n  It was 10 ms.\n- It took 22 ms.\n",
+            3,
+            vec![4, 5],
+        ),
+        (
+            "- One.\n\n  MARK\n  It was 10 ms.\nIt took 22 ms.\n",
+            3,
+            vec![4, 5],
+        ),
+        ("MARK\nIt was 10 ms.\n1. It took 22 ms.\n", 1, vec![2, 3]),
+        (
+            "MARK\n| A | B |\n| --- | --- |\n| a | it was 10 ms |\n<!-- end -->\nIt took 22 ms.\n",
+            1,
+            vec![4, 5],
+        ),
+        ("MARK\nIt was 10 ms\n===\nIt took 22 ms.\n", 1, vec![2, 4]),
+        (
+            "MARK\nIt was 10 ms.\n* * *\nIt took 22 ms.\n",
+            1,
+            vec![2, 4],
+        ),
+        (
+            "MARK\nIt was 10 ms.\n## Head\nIt took 22 ms.\n",
+            1,
+            vec![2, 4],
+        ),
+        ("MARK\nIt was 10 ms.\n> It took 22 ms.\n", 1, vec![2, 3]),
+        (
+            "MARK\nIt was 10 ms.\n~~~\nit took 22 ms\n~~~\n",
+            1,
+            vec![2, 4],
+        ),
+        (
+            "MARK\n ~~~text\n It was 10 ms.\n    ~~~\n ~~~\nOur drive took\n22 ms.\n",
+            1,
+            vec![3, 6],
+        ),
+        (
+            "MARK\n~~~\nit was 10 ms\n  ~~~\nIt took 22 ms.\n",
+            1,
+            vec![3, 5],
+        ),
+        (
+            "- One.\n\n  MARK\n  ~~~\n  it was 10 ms\n\nOur drive took\n22 ms.\n",
+            3,
+            vec![5, 7],
+        ),
+        ("MARK\n~~~\nit took 11 ms\n", 1, vec![3]),
+        (
+            "- One.\n\n  MARK\n  ~~~\n  it was 10 ms\nOur drive took\n22 ms.\n  ~~~\n  so\n  ~~~\n",
+            3,
+            vec![5, 6],
+        ),
+        ("~~~\n\nMARK\nit took 11 ms\n\n~~~\n", 3, vec![4]),
+    ] {
+        let text = text.replace("MARK", MARK);
+        let read = page(&text);
+        let untaken: Vec<usize> = read.untaken.iter().map(|(line, _)| *line).collect();
+        assert_eq!(untaken, [line], "{text}");
+        assert!(read.parts.iter().all(|part| part.mark.is_none()), "{text}");
+        assert_eq!(readings(&text), held, "{text}");
     }
 }
 
@@ -330,21 +385,7 @@ fn a_comment_that_speaks_of_figures_is_no_mark() {
 }
 
 #[test]
-fn a_mark_stands_directly_ahead_of_a_block_in_a_list_a_quotation_or_under_a_heading() {
-    for text in [
-        "- One.\n\n  <!-- figures: simulated host::a_case -->\n  It was 11.\n",
-        "> <!-- figures: simulated host::a_case -->\n> It was 11.\n",
-        "## Head\n<!-- figures: simulated host::a_case -->\nIt was 11.\n",
-    ] {
-        let read = page(text);
-        let last = read.parts.last().expect("the page holds a sentence");
-        assert_eq!(last.mark, Some(Kind::Simulated), "{text}");
-        assert!(read.untaken.is_empty(), "{text}");
-    }
-}
-
-#[test]
-fn a_mark_of_another_form_or_place_is_untaken_and_frees_nothing() {
+fn a_mark_of_another_form_is_untaken_and_frees_nothing() {
     for (text, line) in [
         ("<!-- figures: measured -->\nIt was 11.\n", 1),
         ("<!-- figures: Bound -->\nIt was 11.\n", 1),
@@ -361,8 +402,7 @@ fn a_mark_of_another_form_or_place_is_untaken_and_frees_nothing() {
             1,
         ),
         ("<!-- figures: bound --> It was 11.\n", 1),
-        ("<!-- figures: bound -->\n\nIt was 11.\n", 1),
-        ("So it is.\n<!-- figures: bound -->\nIt was 11.\n", 2),
+        ("<!-- figures: bound\n-->\nIt was 11.\n", 1),
     ] {
         let read = page(text);
         let untaken: Vec<usize> = read.untaken.iter().map(|(line, _)| *line).collect();
@@ -370,9 +410,13 @@ fn a_mark_of_another_form_or_place_is_untaken_and_frees_nothing() {
         assert!(read.parts.iter().all(|part| part.mark.is_none()), "{text}");
     }
     let twice = page("<!-- figures: bound -->\n<!-- figures: input -->\nIt was 11.\n");
-    assert_eq!(twice.untaken.len(), 1);
-    let named = page("A page sets `<!-- figures: bound -->` ahead of it.\n");
-    assert!(named.untaken.is_empty());
+    assert_eq!(twice.untaken.len(), 2);
+    for named in [
+        "A page sets `<!-- figures: bound -->` ahead of it.\n",
+        "| Mark | So |\n| --- | --- |\n| `<!-- figures: bound -->` | a bound |\n",
+    ] {
+        assert!(page(named).untaken.is_empty(), "{named}");
+    }
 }
 
 const FREE: [(Kind, bool, &str); 25] = [

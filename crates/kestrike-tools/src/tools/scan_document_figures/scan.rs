@@ -20,6 +20,7 @@ pub enum Verdict {
     Reading,
     Placeholder,
     Untaken,
+    Unclosed,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -57,6 +58,14 @@ fn placeholder(text: &str) -> bool {
     PLACEHOLDERS.iter().any(|word| read.contains(word))
 }
 
+/// `faults` takes out of `page` the marks that it refuses and its fenced blocks with no end.
+fn faults(page: &mut Page) -> Vec<(usize, Verdict, String)> {
+    let (untaken, unclosed) = (page.untaken.drain(..), page.unclosed.drain(..));
+    let untaken = untaken.map(|(line, text)| (line, Verdict::Untaken, text));
+    let unclosed = unclosed.map(|(line, text)| (line, Verdict::Unclosed, text));
+    untaken.chain(unclosed).collect()
+}
+
 /// The verdict of `part`, where it has one.
 fn verdict(part: &Part) -> Option<Verdict> {
     match part.mark {
@@ -90,19 +99,19 @@ fn freed(
     let paged = |entry: &&Entry| entry.path.starts_with(PAGES);
     let texted = |entry: &&Entry| paged(entry) || entry.path.ends_with(b".md");
     let mut words: HashSet<String> = HashSet::new();
-    pages_of(start, fork.iter().filter(texted), &mut |page| {
+    pages_of(start, fork.iter().filter(texted), &mut |mut page| {
+        words.extend(faults(&mut page).into_iter().map(|(.., text)| text));
         words.extend(page.parts.into_iter().map(|part| part.text));
-        words.extend(page.untaken.into_iter().map(|(_, text)| text));
     })?;
     // Each text by its place, with the verdicts under which it is free: of a parent its own, of the tip each.
     let mut held: HashMap<Rc<str>, HashMap<String, Vec<Option<Verdict>>>> = HashMap::new();
     for (listed, parent) in [(parents, true), (tip, false)] {
-        pages_of(start, listed.iter().filter(paged), &mut |page| {
+        pages_of(start, listed.iter().filter(paged), &mut |mut page| {
+            let faults = (faults(&mut page).into_iter())
+                .map(|(_, verdict, text)| (verdict, Rc::default(), text));
             let parts = (page.parts.into_iter())
                 .filter_map(|part| Some((verdict(&part)?, part.under, part.text)));
-            let untaken =
-                (page.untaken.into_iter()).map(|(_, text)| (Verdict::Untaken, Rc::default(), text));
-            for (verdict, under, text) in parts.chain(untaken) {
+            for (verdict, under, text) in faults.chain(parts) {
                 let texts = held.entry(under).or_default();
                 texts
                     .entry(text)
@@ -147,7 +156,7 @@ pub fn compared(start: Start<'_>, free: &Free, head: &str) -> Result<Compared, S
     texts(start, &ids, &mut |at, bytes| {
         read[at] = true;
         let path = &changed[at].path;
-        let page = page(&String::from_utf8_lossy(bytes));
+        let mut page = page(&String::from_utf8_lossy(bytes));
         let mut found: Vec<Line> = Vec::new();
         let mut push = |line, verdict, under, text| {
             found.push(Line {
@@ -158,8 +167,8 @@ pub fn compared(start: Start<'_>, free: &Free, head: &str) -> Result<Compared, S
                 text,
             });
         };
-        for (line, text) in page.untaken {
-            push(line, Verdict::Untaken, Rc::default(), text);
+        for (line, verdict, text) in faults(&mut page) {
+            push(line, verdict, Rc::default(), text);
         }
         for part in page.parts {
             if let Some(verdict) = verdict(&part) {

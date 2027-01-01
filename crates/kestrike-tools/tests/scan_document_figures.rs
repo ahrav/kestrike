@@ -141,6 +141,30 @@ fn a_mark_of_an_unknown_word_is_refused_and_so_is_the_figure_behind_it() {
 }
 
 #[test]
+fn a_mark_in_another_place_and_a_fenced_block_with_no_end_are_refused_each_with_its_cure() {
+    let repo = Repo::new("figures-place");
+    let base = repo.commit(&[("docs/held.md", "~~~sh\nset -e\n")]);
+    repo.commit(&[
+        (
+            PAGE,
+            "- One.\n- <!-- figures: bound -->\n\n~~~text\nIt took\n11 ms.\n",
+        ),
+        ("docs/held.md", "Two.\n\n~~~sh\nset -e\n"),
+    ]);
+    let cure = refuses(
+        &repo,
+        &base,
+        "refused mark docs/page.md:2: - <!-- figures: bound -->\nrefused fence docs/page.md:4: ~~~text\n",
+    );
+    for words in [
+        "it stands alone on its line, with a blank line or the page's start above it, at most three columns in",
+        "open each fenced block on a line of its own, and close it",
+    ] {
+        assert!(cure.contains(words), "{words}: {cure}");
+    }
+}
+
+#[test]
 fn a_placeholder_in_the_place_of_a_number_is_refused_under_a_mark_and_free_as_plain_words() {
     let repo = Repo::new("figures-held");
     let free =

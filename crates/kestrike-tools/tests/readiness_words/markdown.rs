@@ -8,7 +8,7 @@
 use std::ops::Range;
 
 use kestrike_tools::readiness;
-use kestrike_tools::tools::scan_document_figures::is_mark;
+use kestrike_tools::tools::scan_document_figures::marks;
 
 /// The bytes between a line's start and its container's content: indentation, a quote mark, a
 /// bullet and an ordered item's number.
@@ -247,27 +247,19 @@ impl Items {
 ///
 /// The error is `line {n} holds {form}`, where `n` counts the first refused line from 1 and `form`
 /// is the refusal's constant. `shown` reports the first line containing `<!--` before checking
-/// other forms, but for a [`figure_mark`]. A page shows nothing of one that stands outside a code
-/// block, and the range of its line is among those that `shown` returns. One inside a fenced or an
-/// indented code block is text that the page shows, and `shown` refuses it as it refuses every other
-/// comment there. `shown` checks for a leading byte order mark next.
+/// other forms, but for one of the [`marks`] of a figure: a page shows nothing of it, and the range
+/// of its line is among those that `shown` returns. `shown` checks for a leading byte order mark
+/// next.
 pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
-    let hides = |line: &str| line.contains("<!--") && !figure_mark(line);
-    let commented = |at: usize| {
-        format!(
+    let marks = marks(text);
+    let hides = |(at, line): (usize, &str)| line.contains("<!--") && !marks.contains(&at);
+    if let Some(at) = text.split('\n').enumerate().position(hides) {
+        return Err(format!(
             "line {} holds `<!--`; a Markdown document that the word tables read holds no HTML \
              comment and no comment opener, inside a fenced block or outside one, so the writer \
              takes it out of the document",
             at + 1
-        )
-    };
-    if let Some(at) = text.split('\n').position(hides) {
-        // A mark in a code block above this line is the first opener that the document shows.
-        let above = text.split('\n').take(at).collect::<Vec<_>>().join("\n");
-        let first = shown(&above)
-            .err()
-            .filter(|error| error.contains(" holds `<!--`"));
-        return Err(first.unwrap_or_else(|| commented(at)));
+        ));
     }
     if text.starts_with('\u{feff}') {
         return Err(format!("line 1 holds {BOM}"));
@@ -284,19 +276,13 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
         let offset = start;
         start += line.len() + 1;
         if let Some(open) = &fence {
-            if figure_mark(line) {
-                return Err(commented(index));
-            }
             if closes(line, open).map_err(refused)? {
                 fence = None;
             }
             continue;
         }
         let coded = items.coded(line);
-        if figure_mark(line) {
-            if coded {
-                return Err(commented(index));
-            }
+        if marks.contains(&index) {
             veils.push(offset..offset + line.len());
             width = None;
             brackets = Brackets::default();
@@ -378,12 +364,6 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
         }
     }
     Ok(veils)
-}
-
-/// Whether `line` holds a mark of the tool `scan-document-figures` behind blanks alone, and nothing
-/// behind it.
-fn figure_mark(line: &str) -> bool {
-    is_mark(line.trim_start_matches([' ', '\t']))
 }
 
 fn run(bytes: &[u8], mark: u8) -> usize {

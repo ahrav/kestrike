@@ -1,6 +1,6 @@
 //! For a path that ends in `.md`, `document` checks the text for `<!--`. It reports the 1-based
-//! line number of the first `<!--`, including one inside a fenced block, but for a line that
-//! holds a figure mark alone, which it reads and hides from each row. `document` normalizes
+//! line number of the first `<!--`, including one inside a fenced block, but for a figure mark
+//! in its place, which it reads and hides from each row. `document` normalizes
 //! CRLF and CR to LF in accepted Markdown and in files it reads as plain text, including
 //! suffixless files.
 
@@ -84,10 +84,9 @@ fn a_markdown_document_that_holds_a_comment_opener_is_refused_with_the_opener_s_
 /// The guide on writing frees an input or a bound by one of five marks on a line of its own, and a
 /// page shows nothing of it. So a row finds the sentences around each mark and no word of the mark:
 /// a row whose sentence is the mark's own words fails. Every other comment refuses its document,
-/// also where it stands beside a mark, runs on over a second line or holds other words than the five.
-/// So does a mark in a fenced or an indented code block, which the page shows as an example.
-/// A reader that passed the line and kept its words in the text would pass that row, and one that
-/// knew a mark by its words alone would hide the two examples.
+/// also where it stands beside a mark, runs on over a second line or holds other words than the five,
+/// and so does a mark that the tool refuses for its place.
+/// A reader that passed the line and kept its words in the text would pass that row.
 #[test]
 fn a_figure_mark_alone_on_its_line_passes_and_no_row_finds_a_word_of_it() {
     let tree = Tree::new();
@@ -137,9 +136,10 @@ fn a_figure_mark_alone_on_its_line_passes_and_no_row_finds_a_word_of_it() {
         ("two", "<!-- figures: input --><!-- a note -->"),
         ("broken", "<!-- figures: input\n-->"),
         ("parted", "<!-- figures:\ninput -->"),
-        ("indented", "    <!-- figures: input -->"),
+        ("deep", "    <!-- figures: input -->"),
         ("tabbed", "\t<!-- figures: input -->"),
         ("first", "    <!-- figures: input -->\n\n<!-- a note -->"),
+        ("item", "<!-- figures: input -->\n- It is so."),
     ] {
         let name = format!("{name}.md");
         let text = format!("It ran.\n\n{line}\nThe gate holds.\n");

@@ -44,10 +44,11 @@ add "measured" with the SHA-256 of the record's file, as
 bracket in the place of a number tells a reader nothing, so write none.
 
 Five kinds of figure are free. Where the tool `scan-document-figures` refuses
-one of them, set its mark on a line of its own directly ahead of the paragraph,
-the table, the heading or the fenced block. The mark holds to the next blank
-line, and for a heading or a fenced block to its end. It holds no further than
-the quote it stands in.
+one of them, set its mark. A mark stands alone on its line, with a blank line or
+the page's start above it, at most three columns in, outside a quote and a
+fence. It covers the one block directly below it: the lines up to the next blank
+line, or, where the next line opens a fence, up to that fence's own closing line.
+The block stands at the mark's column.
 
 | Mark | The figure is |
 | --- | --- |
