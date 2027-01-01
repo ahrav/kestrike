@@ -297,7 +297,10 @@ is the count of puts since its own, and one get in 1,024 finds an object older
 than the age that the volume keeps. In simulation gets of the newest objects then
 found them all while the list was shorter than the objects at rest, where a volume
 that goes by the marks alone missed some of them. A list as long as the volume's
-objects missed under both.
+objects missed under both. An object that is older than a filling and takes more
+than one get in 1,024 holds that age at its own, and gets of the newest objects
+can then miss as under the marks alone, so put such an object again within each
+filling or keep it in the client.
 
 How long a list the volume keeps hangs on its size, since the count of the
 objects at rest moves with their sizes: the list and a 64th of it have to stay
@@ -646,7 +649,10 @@ charge these bytes already, so no budget and no largest `keys_max` moves with
 them. What moves is the memory in use, which stands at its most from the
 start, on a waiting standby as well: 232,848 bytes at 1,024 keys,
 177,391,280 at 1,000,000 and 320,189,320 at 1,817,671, of which the copy
-takes 160,228,640. An owner of an earlier build allocated the copy as
+takes 160,228,640. The first pass of a tenure adds the units that it encodes,
+4,105 bytes for each, and the tenure keeps them from pass to pass: 44,335
+units and 181,995,175 bytes at 1,817,671 objects of one extent. An owner of an
+earlier build allocated the copy as
 its residents grew, and the side list at each pass for the residents of that
 pass.
 
@@ -1454,7 +1460,10 @@ operations. This volume's 64,000 operations are 4 for each 262,144 of its
 4,194,304,000 bytes, so its 64 MiB of read buffers are 1,024 of 65,536 bytes
 and a read holds 3 commands ahead of its first: the record of the largest
 object leaves in four commands at once, and a record of
-65,536 bytes or fewer in one. A volume of 32,000 operations and the same
+65,536 bytes or fewer in one. A record holds a header and its metadata beside
+the body: with 48 bytes of metadata a body of up to 65,344 bytes leaves in one
+command there, and a body of 65,536 in two, the second for 196 bytes. A volume
+of 32,000 operations and the same
 bytes reads it in two commands of 131,072 bytes. A volume of 16,000
 operations and 4,000,000,000 bytes has 1.05 operations for each 262,144
 bytes and reads it in one command, as an owner with no stated rate does. The
@@ -1475,7 +1484,9 @@ receipt, and a command that fails its check is read a second time only where a
 buffer is free. Hits of 8,076, 8,192, 15,743 and 241,011 bytes in equal
 parts at nine tenths of that volume ask 151,300 read commands a second, so the
 128 carry them while a command takes 0.84 ms in the mean. Cut in four they ask
-96,200, and 1.32 ms. Where commands take longer, waiting gets fill the 128
+96,200, and 1.32 ms. No field of an owner's report states this time; the
+volume's own metrics at its provider do. Where commands take longer, waiting
+gets fill the 128
 places and a further get ends `Pressure`; the program that asked may submit it
 again.
 
@@ -2936,7 +2947,8 @@ every reach:
   and of 64 in the smallest region. A start reads those blocks beside
   its replay: 2,048 blocks are 8,388,608 bytes, read at the device's
   pace, and in 42 ms under a part of 200 MB a second where owners divide a
-  drive. A step that certifies raises the reserved end to the plan's step past
+  drive. Where they hold no record, the start reads them once more behind its
+  replay. A step that certifies raises the reserved end to the plan's step past
   the head of its sample, 2,048 blocks, or 256 and 64 in the smaller regions,
   where four such steps and four margins of half a step lie between that head
   and the capacity. A start behind a crash or a clean stop reads at most the

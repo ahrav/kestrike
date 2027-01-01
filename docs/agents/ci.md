@@ -10108,6 +10108,10 @@ records with `"outcome": "timeout"`, without a class:
   native AArch64 Linux machine and has no fallback registration. The barrier
   job is disabled with no coverage credit until this runner is provisioned.
 
+`.github/actionlint.yaml` also lists `kestrike-native` and `kestrike-ci`. No
+workflow asks for either, so a new job takes the role that the list above gives
+its kind.
+
 The review workflow uses the `pull_request_target` trigger, so each review runs
 the workflow as the default branch holds it, and it runs for pull requests into
 `main` from branches of this repository. The pinned action runs the review for

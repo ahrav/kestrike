@@ -73,7 +73,7 @@ impl Pool {
         let mut claim = claim.expect("premise: a free slot for each fill");
         claim.mark_written();
         let completed = claim.complete(named(n), u64::MAX, &mut generous());
-        let published = completed.ok().unwrap().publish(RETRIES, &mut generous());
+        let published = completed.ok().unwrap().replace(RETRIES, &mut generous());
         published.unwrap();
         self.ages.insert(n, self.written.len() as u64);
         self.written.push(n);
@@ -238,6 +238,42 @@ fn a_reader_of_the_newest_97_in_100_keeps_its_keys_behind_two_restarts() {
         "restarts stand ahead of the third and the fourth half round, of 190,000 reads each: {missed:?} missed. A load \
          that links its members by slot puts keys of the list at the tail. A rule that is silent for a sixteenth of a \
          round leaves the hand alone for 1,250 fills, and it takes over 700 keys of the list"
+    );
+}
+
+/// One key that is older than a filling of the pool and takes more than one read in 1,024 lowers the horizon faster than
+/// the other reads raise it: a read below it takes one part in 256 of its age, and any other gives one in 262,144. So it
+/// names no member, the hand alone selects, and the readers of the newest keys miss. `docs/sizing.md` states this limit
+/// with its two ways out. A key with one read in 256 does this here. One with a read in 4,096 is evicted instead, and
+/// one put again within each filling of 20,000 puts is never the oldest for long, and the readers miss nothing.
+#[test]
+fn an_old_key_with_more_than_one_read_in_1_024_holds_the_age_rule_off_until_it_is_put_again() {
+    let keys = [(4_096, None), (256, None), (256, Some(19_000))];
+    let missed = keys.map(|(share, again)| {
+        let mut pool = Pool::full(false);
+        assert!(!pool.misses(0), "premise: the oldest key stands");
+        let (mut missed, mut reads) = (0, 0);
+        for fill in 0..2 * RESIDENTS {
+            if again.is_some_and(|fills| fill % fills == 0) {
+                pool.put(0);
+            }
+            pool.fill();
+            for _ in 0..19 {
+                reads += 1;
+                if reads % share == 0 {
+                    pool.misses(0);
+                } else {
+                    missed += u32::from(pool.misses_of_newest(19_400));
+                }
+            }
+        }
+        pool.audit();
+        missed
+    });
+    assert!(
+        missed[0] == 0 && missed[1] > 0 && missed[2] == 0,
+        "of 760,000 reads beside 40,000 fills, missed of the newest 97 in 100: {missed:?}, beside an old key that takes one \
+         read in 4,096, beside one that takes one in 256, and beside that one put again each 19,000 fills"
     );
 }
 

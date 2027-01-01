@@ -898,6 +898,17 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(most_keys(64 * GIB, 1_024)),
         grouped(taken[2].0 as u64)
     ));
+    let rows = most_keys(64 * GIB, 1_024);
+    let encoded = crate::failover::records::slot_units(rows);
+    let each = crate::storage::checkpoint::PER_UNIT as u64;
+    page.states(&format!(
+        "The first pass of a tenure adds the units that it encodes, {} bytes for each, and the tenure keeps them \
+         from pass to pass: {} units and {} bytes at {} objects of one extent.",
+        grouped(each),
+        grouped(encoded),
+        grouped(encoded * each),
+        grouped(rows)
+    ));
     let (many, raised) = (20_000_000_u64, 4 * GIB);
     let refused = standing_within(128 * GIB, many, 1024, ENGINE_BYTES).unwrap_err();
     assert_eq!(refused.keys, ENGINE);
@@ -5663,6 +5674,15 @@ fn the_sizing_page_states_the_plan_s_figures() {
             ],
             "the stated operations for each transfer of the stated bytes, and the fast rate"
         );
+        let plan = new_plan(&configured(GIB, 1024, 253_888, ENGINE_BYTES).unwrap());
+        let record = |body: u64| plan.storage.record().layout(48, body as u32).record_len();
+        page.states(&format!(
+            "with 48 bytes of metadata a body of up to {} bytes leaves in one command there, and a body of {} in two, \
+             the second for {} bytes.",
+            grouped(largest(|body| record(body) <= part, 1, part)),
+            grouped(part),
+            record(part) - part
+        ));
         page.states(&format!(
         "| `ebs` with no rate stated, or under 2 stated operations for each {whole} stated bytes | 1 | 1 | \
          | `ebs`, from 2 of them on | 1 up to {half} bytes, 2 above | 1 up to {half} bytes, 2 above | \
