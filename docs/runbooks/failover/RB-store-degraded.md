@@ -641,8 +641,9 @@
 A restored or recreated table gets a new `TableId`. A store client reads the `TableId` at its open, as its
 namespace, addresses the table by name from then on, and counts a write as committed only where the name is shown
 to stand for that table still (`crates/kestrike-aws/src/dynamo.rs`, `Table::open` and ONE-TABLE). That showing
-rests on two premises that the provider does not promise: more than 5 seconds pass between the last success on the
-one table and the first on the other, and a description names the former table for less than that gap (ONE-TABLE in
+rests on two premises that the provider does not promise: the gap from the old table's last possible success to
+its replacement's first possible success exceeds 5 seconds, and the lag of a description that still names the old
+table after its last possible success is shorter than that gap (ONE-TABLE in
 `docs/storage-assumptions.md`). Every shard record keeps the namespace it was created under. Two kinds of process
 follow:
 
@@ -655,7 +656,7 @@ follow:
   restored shard records name that same namespace, so its `Namespace` check passes. `Regression` withdraws it only
   at a record that reads below a mark it holds, differs from the mark at the mark's version, or is absent under a
   mark (`storage/store/watermark.rs`), and it does not say which table answered. That lasts until its client finds
-  the other table (ONE-TABLE), which takes a description that comes back with the other `TableId`. The client asks
+  the other table (ONE-TABLE), which takes a description that comes back with the other `TableId`. On those premises it asks
   for one behind the first write that the restored table acknowledges to it, a takeover compare-and-swap and a
   coverage page included, and behind its first successful read there once the process has built a write or had an
   answer that no table has the name. A write whose reply is lost, and a description that is throttled, fails or
@@ -1174,10 +1175,9 @@ them.
   made in answer to it: the copy ends nothing on the source.
 - **Target proof:** the list of owner and standby processes to stop, each with its host, incarnation and start
   time. Where the table went back in place: every one that has the name open. Where a rebind is shown: those that
-  started before `CreationDateTime`. DynamoDB binds a table name when it creates the
-  table under it, so that time is the time of the rebind. A process that started after it can still hold the old
-  `TableId`, since a description can lag by a time that the provider does not bound: take it off the list only where
-  a line of its own shows the new one.
+  started before `CreationDateTime`, and every other opener unless a line of its own shows the new `TableId`.
+  DynamoDB binds the name when it creates the table under it. A start at the recorded time or later does not
+  identify the table the process opened: the provider does not bound the lag of a description.
   `TBD - BLOCKS EXECUTION` (no owner process, host agent or host report ships on this tree; see
   [RB-activation](RB-activation.md)).
 - **Action:** stop each listed process and hold it stopped until the reopen step: `TBD - BLOCKS EXECUTION`. The
@@ -1225,8 +1225,8 @@ them.
     withdrew or stayed admitted. A `TableId` that step R1 read after the event shows nothing about a rebind.
 
   Where step R1 ran, give its `describe-table` command once more and send the `TableId` that it shows for
-  `{store_table}` with the read time. That is the identity at that moment: where it agrees with the `opened` lines, it
-  does not show that the name was never bound anew.
+  `{store_table}` with the read time. A lagging reply can give the old `TableId` while the name points at another
+  table; where it agrees with the `opened` lines, it does not show that the name was never bound anew.
 
   The destination of a planned restore has a statement of its own in the escalation. It is apart by its name where
   `{escalation_store}` gave each part that [Store restore](#store-restore) asks for and no process seen in this run
