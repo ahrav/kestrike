@@ -1322,7 +1322,8 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   count of it begins: for a new action at the first post-admission tick within inventory bounds on which the gate
   stands rebuilt with no halt and no zone hold, and for an action that the gate restored from the controller's log at
   the rebuild, also under a hold. So the operator keeps a limit of his own, `{wave_progress_us}` from the admission
-  that step 2 recorded, of the action or of its retry, and escalates at it as the Deviation states. The gate's bound
+  that step 2 recorded, of the action, or of its retry where a record gives the time of that admission; where none
+  does, the action's holds. He escalates at it as the Deviation states. The gate's bound
   does not replace a standing halt. Past that bound, on an observed tick that evaluates the progress bound, a seeded gate with no halt can latch
   `progress-unverified` for this action if it is still unverified with no resume recorded and neither an earlier
   watched action nor this action's own grade gives a halt (`Gate::action_halt` and `Gate::latch` in

@@ -1801,5 +1801,9 @@
   {"case": "a_first_copy_a_hold_delays_starts_the_progress_bound_of_its_action",
    "document": "docs/runbooks/failover/RB-handoff.md",
    "region": [{"step": "4", "field": "Expected invariant"}],
-   "in": ["the first tick behind the admission on which the gate stands rebuilt with no halt and no zone hold, or the rebuild itself for an action that it restored from the controller's log ([RB-wave](RB-wave.md) step 3);"]}
+   "in": ["the first tick behind the admission on which the gate stands rebuilt with no halt and no zone hold, or the rebuild itself for an action that it restored from the controller's log ([RB-wave](RB-wave.md) step 3);"]},
+  {"case": "a_first_copy_a_hold_delays_starts_the_progress_bound_of_its_action",
+   "document": "docs/runbooks/failover/RB-handoff.md",
+   "region": [{"step": "4", "field": "Timeout"}],
+   "in": ["from the admission that step 2 recorded, of the action, or of its retry where a record gives the time of that admission; where none does, the action's holds. He escalates at it as the Deviation states."]}
 ]}
