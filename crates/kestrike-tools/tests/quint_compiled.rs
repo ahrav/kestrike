@@ -253,14 +253,15 @@ fn a_relative_quint_home_or_quint_path_is_refused_ahead_of_each_start() {
     }
 }
 
-/// A child that cannot be given the file for its output does not start, and the line names that file. Under
-/// one of these limits on descriptors the tool opens the file and has none left for the child's copy; under
-/// each other one it ends ahead of that, behind it or as without a limit, and never by a text that no child
-/// wrote.
+/// A child that cannot be given the file for its output does not start, and the line names that file. The
+/// limit on descriptors rises by one a run until a run passes. Under one of these limits the tool opens the
+/// file and has none left for the child's copy; under each other one it ends ahead of that or behind it, and
+/// never by a text that no child wrote. A descriptor that the tool inherits counts as well, so the case fixes
+/// no limit: the test process opens its own files close-on-exec, and what its caller left open stays open.
 #[test]
 fn a_child_with_no_copy_of_its_output_file_is_no_start_and_the_line_names_the_file() {
     let mut lines = Vec::new();
-    for limit in 4..12 {
+    for limit in 4..1024 {
         let limited = |tool: &mut Command| {
             // SAFETY: the hook calls `setrlimit` alone, which a forked child can call before `execve`.
             unsafe {
@@ -287,6 +288,9 @@ fn a_child_with_no_copy_of_its_output_file_is_no_start_and_the_line_names_the_fi
             code == Some(0) || err.contains("Too many open files"),
             "{limit}: {code:?} {err}"
         );
+        if code == Some(0) {
+            break;
+        }
         lines.push(err);
     }
     let uncopied = "/bin/quint did not start: MADE/suffixClosed/quint.txt: Too many open files (os error 24)\n";

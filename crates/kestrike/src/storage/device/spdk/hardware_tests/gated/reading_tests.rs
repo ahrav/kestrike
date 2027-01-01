@@ -5554,7 +5554,8 @@ fn admission_child(dir: &Path) {
     );
     if role == "earlier" {
         // The case can wait long ahead of its next start, so this process stays with no bound of its own. The case ends
-        // it, and so does the end of the case's process.
+        // it, by its word or by the drop of its handle, which kills it where the case unwinds ahead of the word. The end
+        // of the case's process ends it too.
         let (case, exit) = (parent_id(), marks.join(format!("exit.{name}")));
         while !exit.exists() && parent_id() == case {
             std::thread::sleep(Duration::from_millis(10));

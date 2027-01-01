@@ -253,14 +253,15 @@ pub fn declared_versions(top: &Path) -> Result<[Text; 2], Error> {
 ///
 /// # Errors
 ///
-/// The errors of [`read_json`], and one for a tool with no version that is a string.
+/// The errors of [`read_json`], and one for a tool with no version that is a string, or with one
+/// that holds a surrogate.
 pub fn declared_version(top: &Path, tool: &str) -> Result<Text, Error> {
     version(&read_json(top, Path::new(REGISTRY))?.0, tool)
 }
 
 fn version(registry: &Object, tool: &str) -> Result<Text, Error> {
     match registry.get(tool).map(|row| lookup(row, "version")) {
-        Some(Ok(Some(Value::String(version)))) => Ok(version.clone()),
+        Some(Ok(Some(Value::String(version)))) if version.to_str().is_some() => Ok(version.clone()),
         _ => Err(tool_failure(format!(
             "{REGISTRY} declares no version of {tool} as a string"
         ))),
