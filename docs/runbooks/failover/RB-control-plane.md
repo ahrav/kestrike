@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 123 |
+| Revision | 124 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1439,8 +1439,12 @@
         ``missing field `volume` at line L column C``, the loader refused the list's shape and no read shows which
         entry the line names: take the whole list out, and of the list read the places alone, in the place of the
         first read below, with
-        `sudo -u {reconciler_user} jq -r 'if type == "object" and (.disks | type) == "array" then .disks | keys[] | "disks[\(.)]" else "disks: withheld" end' -- {directory_file} 2> /dev/null; echo "exit $?"`,
-        which prints `disks[N]` for each entry and no member of one.
+        `sudo -u {reconciler_user} jq -r 'if type != "object" then "disks: withheld" elif has("disks") | not then empty elif (.disks | type) != "array" then "disks: withheld" else .disks | keys[] | "disks[\(.)]" end' -- {directory_file} 2> /dev/null; echo "exit $?"`,
+        which prints `disks[N]` for each entry and no member of one. This read gives no volume and so no
+        record's name: the reads by volume, shard and receipt below cannot be made and are not asked for here.
+        Take the whole list out and escalate to `{escalation_owner}` with the line and the places; a read of the
+        places that ends other than 0 takes the same end. A later edit lists an entry again only where that
+        entry was corrected from a source other than this file.
         No build that the service runs actuates, and there a removal changes no shard. A zone loop that actuates takes
         the disk of a shard's next generation from the list, and there the removal of one entry can give that disk up
         for good while its shard does not name it active yet. Where the list still holds the shard's own lost disk, the
@@ -1450,17 +1454,20 @@
         - the entries of the list, each by its place and with no key of the file, a value only where it has its
           field's whole form and the fixed word `withheld` in every other place, with standard error kept off the
           terminal, since a message of `jq` can quote a value of the file:
-          `sudo -u {reconciler_user} jq -r 'def whole: if type == "number" then (tojson | if test("\\A(0|[1-9][0-9]{0,18})\\z") or (test("\\A[1-9][0-9]{19}\\z") and . <= "18446744073709551615") then . else "withheld" end) else "withheld" end; def volume: if type == "string" and test("\\Avol-[0-9a-f]{1,17}\\z") then . else "withheld" end; def reach: if . == "instance" or . == "attached" or . == "shared" then . else "withheld" end; (if type == "object" then .disks else "withheld" end) | if . == null then empty elif type != "array" then "disks: withheld" else to_entries[] | "disks[\(.key)]: " + (.value | if type != "object" then "withheld" else "host \(.host | whole) volume \(.volume | volume) reach \(.reach | reach) units \(.units | whole) other members \(keys_unsorted - ["host", "volume", "reach", "units"] | length)" end) end' -- {directory_file} 2> /dev/null; echo "exit $?"`.
+          `sudo -u {reconciler_user} jq -r 'def exact: (9007199254740993 | tojson) == "9007199254740993"; def whole: if type == "number" then (tojson | if test("\\A(0|[1-9][0-9]{0,18})\\z") or (test("\\A[1-9][0-9]{19}\\z") and . <= "18446744073709551615") then (if length < 16 or (length == 16 and . < "9007199254740992") or exact then . else "withheld" end) else "withheld" end) else "withheld" end; def volume: if type == "string" and test("\\Avol-[0-9a-f]{1,17}\\z") then . else "withheld" end; def reach: if . == "instance" or . == "attached" or . == "shared" then . else "withheld" end; if type != "object" then "disks: withheld" elif has("disks") | not then empty else .disks | if type != "array" then "disks: withheld" else to_entries[] | "disks[\(.key)]: " + (.value | if type != "object" then "withheld" else "host \(.host | whole) volume \(.volume | volume) reach \(.reach | reach) units \(.units | whole) other members \(keys_unsorted - ["host", "volume", "reach", "units"] | length)" end) end end' -- {directory_file} 2> /dev/null; echo "exit $?"`.
           For the entry at `.disks[N]`, counted from 0 as `jq` counts, it prints
           `disks[N]: host <n> volume <id> reach <word> units <n> other members <count>`: a `host` and a count of
           `units` only as a whole number from 0 to 18446744073709551615, a `volume` only as `vol-` and 1 to 17
           lowercase hexadecimal digits, a `reach` only as `instance`, `attached` or `shared`, each matched against
           the whole value, and of every other member the count alone. An entry that is no object prints
-          `disks[N]: withheld`, and a `disks` that is no list prints `disks: withheld`. Name an entry that leaves
-          by its place. Print the entries in no other way, in this step and in its record: a value in a wrong
-          member is a value that the loader's line does not quote. An exit other than 0 is a read that failed.
-          A `jq` older than 1.7 prints a number above 9007199254740992 rounded: there, take a host's number
-          from the loader's line;
+          `disks[N]: withheld`, a `disks` that is no list, a null among them, prints `disks: withheld`, and a
+          file with no `disks` prints nothing. A number at or above 9007199254740992 prints only where this
+          `jq` reads a number exactly, which the program tests on a number of its own; where it does not, the
+          number prints `withheld`, since two hosts can then read as one. The number in the loader's line is a
+          host's and no place in the list: name an entry that leaves by the place whose printed `host` is that
+          number, and where a `host` or a count of `units` of the list prints `withheld`, take the whole list
+          out. Print the entries in no other way, in this step and in its record: a value in a wrong
+          member is a value that the loader's line does not quote. An exit other than 0 is a read that failed;
         - `kestrike-record 'volume#<volume id>'` for each volume that leaves
           ([reading a store record](README.md#reading-a-store-record));
         - for the shard that its `shard:` line names, `kestrike-record 'shard#<shard>'` and
