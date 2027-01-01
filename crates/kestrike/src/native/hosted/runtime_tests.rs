@@ -1134,31 +1134,34 @@ fn a_start_returns_with_no_owner_reachable_and_its_request_ends_owner_unavailabl
     assert_eq!(scene.reached.load(Ordering::SeqCst), 1);
 }
 
-/// A stage's time holds what the stage took: it runs to the stage's completion from the completion of the stage before it. The case pauses its polling thread for 20 milliseconds at the scripted step of the stage that maps the registration, which stands behind the registration's completion and ahead of the map's own, and the time the start gives for the map is at least that pause. The bound is from below alone, so a host that holds the thread longer fails nothing.
+/// A stage's time holds what the stage took: it runs to the stage's completion from the completion of the stage before it. The case pauses its polling thread for 20 milliseconds at the scripted step of the stage that maps the registration, which stands behind the registration's completion and ahead of the map's own, and the time the start gives for the map is at least that pause. The bound is from below alone, so a host that holds the thread longer fails nothing. The case runs in a child of the test executable, under a time bound, so a stop that does not return fails the case and does not hang its suite.
 ///
 /// The case rejects a start that gives every stage a time of zero, which the cases that read a start's stages by their names pass.
 #[cfg_attr(
     miri,
-    ignore = "the packet layout comes from a native size computation"
+    ignore = "reads the test executable's path to start its child, which Miri's isolation refuses"
 )]
 #[test]
 fn a_stage_s_time_holds_a_pause_made_between_the_completion_before_it_and_its_own() {
+    const ID: &str = "native::hosted::runtime_tests::a_stage_s_time_holds_a_pause_made_between_the_completion_before_it_and_its_own";
     const PAUSE: Duration = Duration::from_millis(20);
-    let paused = bringup::Stage::Map;
-    let scene = Scripted {
-        paused: Some((paused, PAUSE)),
-        ..Scripted::new()
-    };
-    let runtime = dark_start(&scene, None);
-    let stages = runtime.stages();
-    let at = stages.iter().position(|(stage, _)| *stage == paused);
-    let at = at.expect("the start completed the map");
-    assert!(at > 0, "a stage completed ahead of the map: {stages:?}");
-    assert!(
-        u128::from(stages[at].1) >= PAUSE.as_micros(),
-        "the map's time holds the pause made inside it: {stages:?}"
-    );
-    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+    crate::exact_child::run(ID, 4 * PROMPT, || {
+        let paused = bringup::Stage::Map;
+        let scene = Scripted {
+            paused: Some((paused, PAUSE)),
+            ..Scripted::new()
+        };
+        let runtime = dark_start(&scene, None);
+        let stages = runtime.stages();
+        let at = stages.iter().position(|(stage, _)| *stage == paused);
+        let at = at.expect("the start completed the map");
+        assert!(at > 0, "a stage completed ahead of the map: {stages:?}");
+        assert!(
+            u128::from(stages[at].1) >= PAUSE.as_micros(),
+            "the map's time holds the pause made inside it: {stages:?}"
+        );
+        assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+    });
 }
 
 /// The control of `b-start-needs-no-owner-and-runs-once`: a start that waits for its first READY gives no runtime while every owner is dark.
@@ -4365,7 +4368,9 @@ const CHECK_SERVICES: u32 = 64;
 
 /// An idle runtime services its device at a period of its own: with the session up and no request, each turn returns a time for the thread to wait to that is at most the turn's own time plus `idle_sleep_us`. The case reads the runtime's clock in the hook behind each turn, so at or behind the turn's own reading: a returned time more than the period above that read is more than the period above the turn's time. At a period of zero no turn asks for a wait. The bound is on what the thread asks of its timed wait: a wake ahead of that time is no fault, and no gap between two turns is held from below. A turn that returns its time plus twice its period fails the case at its first idle service.
 ///
-/// The port's check runs on a turn's first service and on every 64th behind it, so two checks are asked for at most 64 idle periods apart: 320 milliseconds at a period of five, 1.28 seconds at a period of twenty. The case reads the checks from a port of its own: a start on the public start's path, whose scripted port has a mock port behind it and whose frame lends that port to the driver. Each turn services the port once, and the port's service reaches the mock port only where the port's cadence checks. Behind each turn, from the first, the case counts those checks, the mock port's calls that are no receive, no cleanup and no send, and holds the count behind each of 129 services: one from the first service on, two from the 65th and three at the last.
+/// The port's check runs on a turn's first service and on every 64th behind it, so two checks are asked for at most 64 idle periods apart: 320 milliseconds at a period of five, 1.28 seconds at a period of twenty. The case reads the checks from a port of its own: a start on the public start's path, whose scripted port has a mock port behind it and whose frame lends that port to the driver. Each turn services the port once, and the port's service reaches the mock port only where the port's cadence checks. Behind each turn, from the first, the case counts those checks, the mock port's calls that are no receive, no cleanup and no send, and holds the count behind each of 129 services: one from the first service on, two from the 65th and three at the last. The collection ends with the 129th service.
+///
+/// The case runs in a child of the test executable, under a time bound. Its runtimes' stops have no bound of their own, so a close that does not end a runtime's body fails the case at the child's bound and does not hang its suite.
 ///
 /// The case rejects a port that checks its device at each service, and one that checks it at none behind its first.
 #[cfg_attr(
@@ -4374,6 +4379,12 @@ const CHECK_SERVICES: u32 = 64;
 )]
 #[test]
 fn an_idle_polling_thread_spaces_its_device_s_checks_by_sixty_four_idle_periods() {
+    const ID: &str = "native::hosted::runtime_tests::an_idle_polling_thread_spaces_its_device_s_checks_by_sixty_four_idle_periods";
+    crate::exact_child::run(ID, 4 * PROMPT, idle_checks_spaced);
+}
+
+/// The body of the case of an idle polling thread's checks, which runs in that case's child.
+fn idle_checks_spaced() {
     for period_us in [0, 5_000, 20_000] {
         let gate: Arc<Gate> = Arc::default();
         let runtime = settled(period_us, &gate);
@@ -4392,6 +4403,7 @@ fn an_idle_polling_thread_spaces_its_device_s_checks_by_sixty_four_idle_periods(
     // A child another case forks while a lock's file is open here would hold the lock until it executes.
     let _live = Live::enter();
     let bound = Bound::new("port-checks");
+    let services = 2 * CHECK_SERVICES as usize + 1;
     let checked: Arc<Mutex<Vec<u32>>> = Arc::default();
     let runtime = wired_public_start(&bound, {
         let checked = Arc::clone(&checked);
@@ -4411,17 +4423,20 @@ fn an_idle_polling_thread_spaces_its_device_s_checks_by_sixty_four_idle_periods(
             Box::new(move |_| {
                 let port = port.borrow();
                 let checks = port.calls - met.get() - port.prepares - port.bursts;
-                checked.lock().unwrap().push(checks);
+                // The collection ends with the services the case reads: a turn behind them adds nothing.
+                let mut checked = checked.lock().unwrap();
+                if checked.len() < services {
+                    checked.push(checks);
+                }
             })
         }
     });
-    let services = 2 * CHECK_SERVICES as usize + 1;
     let began = Instant::now();
     while checked.lock().unwrap().len() < services {
         assert!(began.elapsed() < PROMPT, "the polling thread turns");
         thread::sleep(Duration::from_micros(200));
     }
-    let checked = checked.lock().unwrap()[..services].to_vec();
+    let checked = checked.lock().unwrap().clone();
     let expected: Vec<u32> = (0..=2 * CHECK_SERVICES)
         .map(|service| 1 + service / CHECK_SERVICES)
         .collect();
