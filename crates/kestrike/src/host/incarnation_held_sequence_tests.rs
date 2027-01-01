@@ -568,6 +568,7 @@ fn a_restart_refused_at_a_full_registrant_table_reaches_every_reader_of_its_repo
     };
     let blocker = Some(Blocker::DeviceFailureHold);
     let held = (ShardState::Protected, blocker, Class::Blocked);
+    assert_eq!(planned(behind), held);
     assert_eq!(planned(&reports), held);
     let silent = (ShardState::Protected, None, Class::Silent);
     assert_eq!(planned(ahead), silent);

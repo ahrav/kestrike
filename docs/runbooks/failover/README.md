@@ -1074,7 +1074,10 @@ A step that asks whether the owner of a shard serves asks it by this check:
    selects a tenure says nothing of that tenure.
 5. Both reports are fresh: a bound on the time from each seal to the act that rests on the check, the
    delivery in it, lies inside the age that the deployment admits. Where one act rests on the check of
-   several shards, that holds for each pair. No age and no read of that time are specified:
+   several shards, that holds for each pair. Ahead of the start or the act whose proof this check is, the site
+   shows that the oldest seal the check needs can still be inside that age at the act, behind the later seal, the
+   last read of the record and the checks of the other shards: where it cannot, the policy is infeasible and no
+   recovery has failed. No age and no read of that time are specified:
    `TBD - BLOCKS EXECUTION`, and the check is unproven without them. A recent read, the rise of `sequence`
    and the stamp `sealed_at_us` bound no age, on a lab build's own host either: the stamp is the later of
    the writer's wall clock and its previous stamp, so behind a clock that stepped back an old report can carry a

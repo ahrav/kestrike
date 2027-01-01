@@ -769,7 +769,9 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   Use a pair only if the report source establishes that its boot is the host's current writer at the decision.
   Acceptance, arrival order and seal time do not establish that. If the changed read is from that writer,
   start a new comparison from it within the same deadline; otherwise stay pending for a pair from the current writer.
-  After a nonadvancing pair from the current writer, read again two sealing periods later, which asks for progress alone and makes no pair; if that writer's
+  After a nonadvancing pair from the current writer, read again two sealing periods later. An advance on that further
+  read alone is not enough. That read can be the later one of a pair: where an earlier read and it meet every
+  condition of a pair, take the entry from it. If that writer's
   post-event report still shows no advance, follow the applicable Deviation without inferring that reporting stopped.
   This step looks for an advance after the host's start, and step 5 after the last batch is verified, by reads
   each made behind that event; neither the advance nor the stated time establishes issue after the event:
