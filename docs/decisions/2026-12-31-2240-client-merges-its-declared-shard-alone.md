@@ -10,10 +10,10 @@ its session, and the client's observer still gives the shard it named,
 so the driver's READY check sets the slot's fault as before. That
 session takes no place of the table and raises no route. It is withheld
 from that READY on and for its whole life, whatever tenure the table
-binds for the shard: its responses are dropped and counted, and it sends
-no request. An ownership frame that names another shard is dropped and
-counted. A client built with no declaration, as `Client::initialize`
-builds one, merges as before.
+binds for the shard: each response that the session table admits on it
+is dropped and counted, and it sends no request. An ownership frame
+that names another shard is dropped and counted. A client built with no
+declaration, as `Client::initialize` builds one, merges as before.
 
 The line numbers below are those of commit `187d3fa3d6b7`, ahead of the
 change.
@@ -198,8 +198,10 @@ neither needs to.
   fields of the engine's poll (`client.rs:239` to `242`), as the frame
   of a shard the full table does not hold counts there
   (`client.rs:1996`). It counts as no HOLDER and as no refusal of the
-  table. A response under a session of another shard counts in the same
-  two fields (`client.rs:1872` to `1874`). The text of both fields
+  table. A response that the session table admits under a session of
+  another shard counts in the same two fields (`client.rs:1872` to
+  `1874`); one that the session table turns away, as a duplicate or as
+  stale, returns ahead of that count. The text of both fields
   gains the frame of another shard than the declared one. The driver's
   counters give no sum of either field over its turns, and gain none.
 - The route table keeps its rule: it merges each frame it is handed, and
@@ -221,7 +223,9 @@ neither needs to.
   (`client.rs:1927`). The poll's route check could clear it again in
   the same poll, where the table binds the session's tenure
   (`client.rs:1058` to `1065`); for such a session it keeps the mark.
-  The check adds no lock, no allocation and no pass over a table.
+  The check adds no lock, no allocation and no pass over a table. Each
+  receive batch that is not empty copies the client's declared shard
+  into its inbox once, and nothing was measured.
 
 ## What this changes of earlier entries
 
