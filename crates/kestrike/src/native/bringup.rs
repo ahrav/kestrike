@@ -91,10 +91,25 @@
 //!   a hosted start's does, is given no stop of the allowed functions:
 //!   at the same stage, on the same three refusals, its release asks the
 //!   claim's own stop of that function ([`Stages::stop_function`]), once,
-//!   ahead of the undo, the environment's finish and the arena's release.
-//!   Where that stop is shown the release names the stage and goes on;
-//!   where it is not, the release is held there as unproven, with nothing
+//!   and behind a stop that is shown the function's own reset through the
+//!   port of its environment that holds it, read back
+//!   ([`Stages::reset_function`]), both ahead of the undo, the
+//!   environment's finish and the arena's release. NO MEMORY THAT A DEVICE
+//!   CAN STILL WRITE IS GIVEN BACK: bus mastering that reads off does not
+//!   show that the device writes no more, and its reset read back does.
+//!   Where the stop and the reset are shown the release names the stage
+//!   and goes on; where either is not, the release is held there as
+//!   unproven, with nothing
 //!   undone, finished or unmapped, as for a start that claimed nothing.
+//!   THE THREE SHAPES of that reset, on each of the four refusals that
+//!   reach the stage, the three above and an environment that a refused
+//!   page hold left live and not ready: a function that a port of the
+//!   start's environment holds is reset through that port; one that no
+//!   such port holds and that the environment's log shows probed, or whose
+//!   log is empty, has no reset to show, so the release is held, also
+//!   where its bus mastering reads off; and one that no such port holds
+//!   and whose log shows no probe of it was never called by this
+//!   environment, so no reset is asked and the claim's stop decides.
 //!   Under a claim the stage speaks of the network function alone, and a
 //!   controller such a start records beside it is left to its caller's
 //!   stage. The caller shows the claimed function stopped itself at every
@@ -228,6 +243,7 @@ use super::ena::{
     EnaPort, PortError, PortReading, Unclosed, identified, registers_at, unkept, unmarked,
     unported, unreset, unstopped,
 };
+use super::ena_reset::DeviceRegisters;
 use super::env::{
     EnvConfig, EnvError, Environment, Lcore, PciAddress, Registrations, Reservation, Unfinished,
     echo, probe_words, probed,
@@ -387,7 +403,9 @@ pub enum ReleaseStage {
     /// nothing opened. A start whose caller claimed its network function,
     /// refused the same way, asks here the claim's own stop of that
     /// function in the place of that stop
-    /// ([`Stages::stop_function`]): under a claim the stage speaks of the
+    /// ([`Stages::stop_function`]) and, behind a stop that is shown, the
+    /// function's reset through the port that holds it, read back
+    /// ([`Stages::reset_function`]): under a claim the stage speaks of the
     /// network function alone.
     PortStop,
     ReceivePool,
@@ -478,7 +496,11 @@ pub enum StartError<E> {
     /// environment was allowed, at [`ReleaseStage::PortStop`], or is held
     /// there as unproven; for a start whose caller claimed its network
     /// function it asks the claim's own stop of that function at that
-    /// stage, or is held there the same way. What
+    /// stage and then the function's reset, read back, or is held there
+    /// the same way. A claimed function that the environment probed and
+    /// that no port of the environment holds has no reset to show: its
+    /// start's release ends held there also where the function's bus
+    /// mastering reads off, and the start's caller reads that hold. What
     /// [`Environment`](Self::Environment) says of a
     /// direct caller's exit holds behind such a hold.
     Registration(RegistrationError),
@@ -582,8 +604,9 @@ pub enum Cause<E> {
     /// still reach memory, and nothing was asked. Where the start's caller
     /// claimed its network function and the start attached no port, the
     /// claim's own stop of that function gave no proof, by the error of
-    /// [`Stages::stop_function`]; the function may still reach memory, and
-    /// nothing was asked.
+    /// [`Stages::stop_function`], or the function's reset behind that stop
+    /// was not shown, by the error of [`Stages::reset_function`]; the
+    /// function may still reach memory, and nothing was asked.
     Unproven,
     Unported,
     /// A pool came back from its release with this report. `outstanding` is
@@ -1010,14 +1033,16 @@ pub(crate) trait Stages<P: Platform> {
     /// release calls it for no start
     /// whose stages hold a claim ([`claims`](Self::claims)): the claimed
     /// function's stop is its claim's, which the release asks in this
-    /// stop's place ([`stop_function`](Self::stop_function)).
+    /// stop's place ([`stop_function`](Self::stop_function)), with the
+    /// function's reset behind it ([`reset_function`](Self::reset_function)).
     fn stop_allowed(&mut self, env: &Environment, mappings: &Mappings) -> Result<(), Unstopped>;
     /// Whether the stages hold a claim of the network function
     /// ([`claim`](Self::claim)). The start's caller then claimed that
     /// function, as a hosted start does: its
     /// release makes no stop of the
     /// functions the environment was allowed and asks the claim's own stop
-    /// in that stop's place, and the caller shows the
+    /// in that stop's place, with the function's reset behind it
+    /// ([`reset_function`](Self::reset_function)), and the caller shows the
     /// claimed function stopped at every end that stage does not cover
     /// ([`stop_function`](Self::stop_function)).
     fn claims(&self) -> bool;
@@ -1062,12 +1087,20 @@ pub(crate) trait Stages<P: Platform> {
     fn shown(&mut self, env: &Environment);
     /// Keeps what `reading`, the attach's own reading of its port, shows of the start's control of the function its caller claimed, as the two readings of [`shown`](Self::shown) are kept. The bring-up calls this behind the port's attach, whatever the attach answered.
     fn attached(&mut self, reading: PortReading);
-    /// Shows the claimed function stopped, its bus mastering off and no request of its own pending, for a start whose caller claimed the function and that ends with no stop of a port proven. Where the start's environment holds a port at the claimed address, which shows the start to control the function, this clears its bus mastering, reads the clear back and waits until the function has no request pending. Where it holds none, this writes nothing and passes only where the function's command register reads bus mastering off and the function then shows no request pending. The bring-up calls this at one place, for stages that hold a claim: the port's stop stage of a release that attached no port, behind a refused registration, caller's attach or port's attach, ahead of the undo, the environment's finish and the arena's release ([`ReleaseStage::PortStop`]), where an error holds the release as unproven. The start's caller calls it for every other end, and, where the bring-up returned, for none whose release made the call, so the function is asked once a start whose bring-up returns. For a start that claimed nothing the release clears a function's bus mastering through an attached port's stop and, refused behind its environment with no port attached, through the stop of the functions the environment was allowed.
+    /// Shows the claimed function stopped, its bus mastering off and no request of its own pending, for a start whose caller claimed the function and that ends with no stop of a port proven. Where the start's environment holds a port at the claimed address, which shows the start to control the function, this clears its bus mastering, reads the clear back and waits until the function has no request pending. Where it holds none, this writes nothing and passes only where the function's command register reads bus mastering off and the function then shows no request pending. The bring-up calls this at one place, for stages that hold a claim: the port's stop stage of a release that attached no port, behind a refused registration, caller's attach or port's attach, ahead of the undo, the environment's finish and the arena's release ([`ReleaseStage::PortStop`]), where an error holds the release as unproven and an `Ok` is followed by the function's reset ([`reset_function`](Self::reset_function)). The start's caller calls it for every other end, and, where the bring-up returned, for none whose release made the call, so the function is asked once a start whose bring-up returns. For a start that claimed nothing the release clears a function's bus mastering through an attached port's stop and, refused behind its environment with no port attached, through the stop of the functions the environment was allowed.
     ///
     /// # Errors
     ///
     /// `NotFound` where nothing was claimed, and the error of the claim's `stop`.
     fn stop_function(&mut self) -> std::io::Result<()>;
+    /// The reset that the release of a start that attached no port owes a claimed function behind the claim's stop, by what shows of the function in `env`, the start's environment. The bring-up calls this at one place, for stages that hold a claim: the port's stop stage of such a release ([`ReleaseStage::PortStop`]), behind a [`stop_function`](Self::stop_function) that returned `Ok` and ahead of the undo, the caller's detach, the environment's finish and the arena's release, where an error holds the release as unproven. The start's caller does not call it: its own asks at the ends that stage does not cover stay the claim's stop alone.
+    ///
+    /// THE THREE SHAPES, as [`Custody::reset`] judges them: a function that a port of `env` holds is reset through that port, and the reset is read back. A function that no port of `env` holds and that the environment's log shows probed, or whose log is empty, has no reset to show, and the call fails with nothing written, also where its bus mastering reads off. A function that no port of `env` holds and whose log shows no probe of it was never called by this environment: no reset is asked, and the claim's stop has decided.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` where nothing was claimed; `Other` where no port of `env` is shown to hold a function its log shows probed, with nothing written; the error of the open of the port's device registers; and the error of the claim's `reset`.
+    fn reset_function(&mut self, env: &Environment) -> std::io::Result<()>;
     /// The environment's native log of initialization, with each line the
     /// stages noted behind it, taken once, where
     /// the stages kept it for their caller in place of its echo to the
@@ -1080,7 +1113,7 @@ pub(crate) trait Stages<P: Platform> {
 
 /// The claim a start's caller made of the start's network function ahead of the bring-up, as a hosted start makes it, with what shows the start to control that function.
 ///
-/// SHOWN CONTROL: the start writes the clear only to a function it is shown to control. Control is shown once the start has read its own recorded port in this environment: a port at the claimed address that reports the ENA driver's name and the recorded MAC. It lasts until a reading shows another port there, a reading finds no port there, which is the port having left the environment, the port is closed, or the environment's finish returns `Ok`: a finished environment holds no port, also where the start attached none, and a finish that failed shows nothing of it. A reading that fails shows nothing either way, so it changes nothing. The bring-up has the port read three times: where the environment's initialization returned, again ahead of the port's attach, and by the attach itself, whose own reading it records whatever the attach then answers. So a start refused at its registration has the answer, and so has one whose attach read its port and then refused at a later step. A start that claimed nothing reads no port and is shown to control none.
+/// SHOWN CONTROL: the start writes the clear, and the reset its release asks behind the clear, only to a function it is shown to control. Control is shown once the start has read its own recorded port in this environment: a port at the claimed address that reports the ENA driver's name and the recorded MAC. It lasts until a reading shows another port there, a reading finds no port there, which is the port having left the environment, the port is closed, or the environment's finish returns `Ok`: a finished environment holds no port, also where the start attached none, and a finish that failed shows nothing of it. A reading that fails shows nothing either way, so it changes nothing. The bring-up has the port read three times: where the environment's initialization returned, again ahead of the port's attach, and by the attach itself, whose own reading it records whatever the attach then answers. So a start refused at its registration has the answer, and so has one whose attach read its port and then refused at a later step. A start that claimed nothing reads no port and is shown to control none.
 #[derive(Debug, Default)]
 pub(crate) struct Custody {
     claimed: Option<Claimed>,
@@ -1116,7 +1149,7 @@ impl Custody {
         }
     }
 
-    /// Whether the stages hold a claim of the network function: the start's caller then claimed it, as a hosted start does, and the start's release makes no stop of the functions the environment was allowed ([`Stages::stop_allowed`]) and asks this claim's stop in that stop's place.
+    /// Whether the stages hold a claim of the network function: the start's caller then claimed it, as a hosted start does, and the start's release makes no stop of the functions the environment was allowed ([`Stages::stop_allowed`]) and asks this claim's stop in that stop's place, with the function's reset behind it.
     pub(crate) fn claims(&self) -> bool {
         self.claimed.is_some()
     }
@@ -1142,6 +1175,33 @@ impl Custody {
     pub(crate) fn stop(&self) -> std::io::Result<()> {
         let claimed = self.claimed.as_ref();
         claimed.ok_or(std::io::ErrorKind::NotFound)?.stop(self.held)
+    }
+
+    /// The reset a release owes the claimed function behind the claim's stop, by what the readings of the port and `probed` show. `registers` opens the device registers of the port at the claimed address; `probed` says whether the log of the start's environment shows a probe of the function at that address, with an empty log counted as one that does ([`probed`](super::env::probed)).
+    ///
+    /// - Control shown: [`Claimed::reset`] through those registers, read back.
+    /// - No control shown and a probe shown: the environment called a driver for the function and holds no port of it, so nothing resets it. This writes nothing, does not call `registers` and fails, also over a function whose bus mastering reads off: a probed function's bus mastering that reads off does not show that it writes no more.
+    /// - No control shown and no probe shown: the environment never called the function, so no reset is asked of it, and this returns `Ok` with nothing written. The claim's stop, which read its bus mastering off, has decided.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` where nothing was claimed; `Other` where no control is shown of a function the environment probed; the error of `registers`; and the error of the claim's `reset`.
+    pub(crate) fn reset<R: DeviceRegisters>(
+        &self,
+        registers: impl FnOnce(&str) -> std::io::Result<R>,
+        probed: impl FnOnce(&str) -> bool,
+    ) -> std::io::Result<()> {
+        let claimed = self.claimed.as_ref();
+        let claimed = claimed.ok_or(std::io::ErrorKind::NotFound)?;
+        if self.held {
+            return claimed.reset(&registers(claimed.bdf())?);
+        }
+        if probed(claimed.bdf()) {
+            let unported =
+                "the environment probed the function and holds no port that can reset it";
+            return Err(std::io::Error::other(unported));
+        }
+        Ok(())
     }
 }
 
@@ -1566,6 +1626,12 @@ impl<P: Platform> Stages<P> for Native {
         self.custody.stop()
     }
 
+    fn reset_function(&mut self, env: &Environment) -> std::io::Result<()> {
+        // The fact the stop of a start that claimed nothing reads for a function with no port: whether this environment's log shows a probe of it.
+        let probed = |bdf: &str| probed(env.probe_log(), bdf);
+        self.custody.reset(registers_at, probed)
+    }
+
     fn native_log(&mut self) -> Option<String> {
         self.log.as_ref().and_then(KeptLog::take)
     }
@@ -1584,7 +1650,8 @@ impl<P: Platform> Stages<P> for Native {
 /// start that claimed no function, attached no port and could not prove
 /// the stop of a function its environment was allowed, and one whose
 /// caller claimed its network function, that attached no port and whose
-/// claim's stop of that function was not shown. The stages
+/// claim's stop of that function, or the function's reset behind that
+/// stop, was not shown. The stages
 /// charge `budget`, which the body then gets. `caller` is the role's own
 /// stage, `()` for a client, and the body gets it too. The environment's
 /// core is the calling thread's.
@@ -1670,7 +1737,8 @@ impl<P: Platform> Stages<P> for Native {
 /// behind its environment with no port attached, at
 /// [`ReleaseStage::PortStop`]: through its stop of the allowed functions
 /// where its caller claimed nothing, and through the claim's own stop of
-/// the network function where its caller claimed that function, each of
+/// the network function, with the function's reset read back behind it,
+/// where its caller claimed that function, each of
 /// which holds the release where it gives
 /// no proof. So a start that ends at or
 /// behind that initialization with neither stop proven, a release
@@ -1682,7 +1750,8 @@ impl<P: Platform> Stages<P> for Native {
 /// outside. A hosted start ([`hosted`](super::hosted)) is the example for
 /// a call that returns: it claims the function ahead of this call, so a
 /// start refused at its registration or its port's attach shows the
-/// function stopped inside its release, ahead of everything the release
+/// function stopped and its reset read back inside its release, ahead
+/// of everything the release
 /// gives back, or is held there; and it reads the function's stop behind
 /// the return for every other end, whether the start was refused or
 /// stopped and whether the release ran
@@ -2136,7 +2205,8 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
     /// registration runs one release stage here, the port's stop stage,
     /// which stands ahead of the environment's
     /// finish: the stop of the functions the environment was allowed for a
-    /// start that claimed no function, and the claim's own stop for one
+    /// start that claimed no function, and the claim's own stop, with the
+    /// function's reset behind it, for one
     /// whose caller claimed its network function.
     #[expect(
         clippy::type_complexity,
@@ -2257,7 +2327,8 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
     /// functions the environment was allowed in its place, for a start that
     /// claimed none, with `env` as the environment whose port shows the
     /// start's control of its network function, and asks the claim's own
-    /// stop for a start whose caller claimed that function. Returns the
+    /// stop, and behind it the function's reset, for a start whose caller
+    /// claimed that function. Returns the
     /// teardown watchdog,
     /// armed ahead of the undo, which also covers the port's close, the
     /// caller's detach and the environment's finish: a stage the watchdog
@@ -2367,14 +2438,28 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
     /// decided here, once, for every set of stages. Under a claim the stage
     /// speaks of the network function alone: it asks the claim's own stop
     /// ([`Stages::stop_function`]), which the start's caller then asks no
-    /// second time where the bring-up returns, and makes no stop of the allowed
-    /// functions. For a start
+    /// second time where the bring-up returns, and behind a stop that is
+    /// shown the function's reset through the port that holds it
+    /// ([`Stages::reset_function`]), whose two waits each end inside the
+    /// reset timeout the device states, and makes no stop of the allowed
+    /// functions. A reset that is not shown holds the release here as a
+    /// stop that is not shown does, and so does a function that no port of
+    /// the environment holds and that its log shows probed, which nothing
+    /// resets: a start of that shape ends held here also where the
+    /// function's bus mastering reads off, and its caller reads the hold,
+    /// as a hosted start's does, which then contains. A function that no
+    /// port holds and that the environment's log shows no probe of is
+    /// asked no reset. Each of the four refusals that reach this stage
+    /// can meet each of the three shapes. For a start
     /// that claimed nothing the stage hands that stop what shows the start's control: the
     /// environment, whose port at the recorded address the stop reads.
     fn stop_allowed<E>(&mut self, env: &Environment, leased: bool) -> Result<(), Refused<E>> {
         let stage = ReleaseStage::PortStop;
         let cause = if self.stages.claims() {
-            self.stages.stop_function().err().map(|_| Cause::Unproven)
+            // NO MEMORY THAT A DEVICE CAN STILL WRITE IS GIVEN BACK: the claim's stop shows the function's bus mastering off, which does not show that the device writes no more, so the function's own reset, read back, stands behind it and ahead of every stage that gives memory back. A reset that is not shown holds the release here as a stop that is not shown does.
+            let stopped = self.stages.stop_function();
+            let reset = stopped.and_then(|()| self.stages.reset_function(env));
+            reset.err().map(|_| Cause::Unproven)
         } else {
             match self.stages.stop_allowed(env, self.mappings) {
                 Ok(()) => None,

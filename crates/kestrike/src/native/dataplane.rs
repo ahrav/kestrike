@@ -12,6 +12,10 @@
 //!   no request of its own pending, where the start ends with no stop of its
 //!   port proven, and writes its register only where a port of the start's
 //!   environment holds the function.
+//!   [`Claimed::reset`] resets that function through the port that holds it
+//!   and reads the reset back, which the release of a refused start owes
+//!   ahead of everything it gives back: a function whose bus mastering
+//!   reads off is not thereby shown to write no more.
 //! - [`attach_port_in`] refuses an inventory from another instance or boot or
 //!   without an ENI, then attaches the PMD's port at the recorded address,
 //!   which must report the recorded MAC, and leases it from the
@@ -340,7 +344,7 @@ pub fn marked_eni(host: &Host, mappings: &Mappings) -> Result<(), DataplaneError
 
 /// The recorded network function as a hosted start claims it ahead of its environment's native initialization: its address, the MAC the inventory records for it, and the checked access to its command register.
 ///
-/// A claim is no control of the function. It shows that the inventory is this host's, from this boot, that the function stood on `vfio-pci` when its driver link was read and showed an ENA's PCI id, and that its `config` opened: enough to refuse a start over a record that no completed bind left, ahead of any native step, and to hold the access a later [`stop`](Self::stop) needs. Control is shown by a port of the start's own environment at this address, which `stop` is told.
+/// A claim is no control of the function. It shows that the inventory is this host's, from this boot, that the function stood on `vfio-pci` when its driver link was read and showed an ENA's PCI id, and that its `config` opened: enough to refuse a start over a record that no completed bind left, ahead of any native step, and to hold the access a later [`stop`](Self::stop) and a later [`reset`](Self::reset) need. Control is shown by a port of the start's own environment at this address, which `stop` is told and through which `reset` writes.
 #[derive(Debug)]
 pub(crate) struct Claimed {
     bdf: String,
@@ -401,6 +405,17 @@ impl Claimed {
     /// Where `held`, the error of [`Command::set_bus_master`]. Where not, the error of [`Command::command`], an all-zero read among them, `Other` for a register that reads bus mastering on, and the error of [`Command::no_request_pending`].
     pub(crate) fn stop(&self, held: bool) -> io::Result<()> {
         shown_stopped(&self.command, held)
+    }
+
+    /// Resets the function through `registers`, the device registers of the port of the start's environment that shows the start to control it, and reads the reset back, as the stop of a start that claimed nothing resets a function it controls ([`Stop::Reset`]): by [`reset_behind`], over the access the claim holds to the function's command register. The caller asks it behind a [`stop`](Self::stop) that cleared the function's bus mastering, which the reset requires to read clear ahead of its write and again behind it.
+    ///
+    /// NO MEMORY THAT A DEVICE CAN STILL WRITE IS GIVEN BACK: a function's bus mastering that reads off does not show that the device writes no more, and its own reset, read back, does. The release of a refused start asks this ahead of everything it gives back.
+    ///
+    /// # Errors
+    ///
+    /// The error of [`reset_behind`]: a command register or a device register that does not read fit for the reset, with nothing written; a reset that the device does not show begun or ended inside the timeout it states; and a read-back that does not show the device ready, its queue addresses gone, its bus mastering off and no request of its own pending.
+    pub(crate) fn reset(&self, registers: &impl DeviceRegisters) -> io::Result<()> {
+        reset_behind(&self.command, registers)
     }
 }
 
