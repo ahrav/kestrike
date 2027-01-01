@@ -154,7 +154,19 @@ impl Entry {
     pub(super) fn read(var: Var<'_>) -> Result<Self, String> {
         let serial = named(var)?;
         let first = var("KESTRIKE_CELL_WORKLOAD").and_then(|path| regular(Path::new(&path)).ok());
-        let checked = checked(var)?;
+        Self::over((serial, first), checked(var)?)
+    }
+
+    /// The entry of a run whose variables passed the cell's input check as `checked`. `first` is the workload file as it read
+    /// ahead of that check.
+    ///
+    /// # Errors
+    ///
+    /// The first refusal of this entry's own, by its variable's name.
+    pub(super) fn over(
+        (serial, first): (OsString, Option<Vec<u8>>),
+        checked: Checked,
+    ) -> Result<Self, String> {
         class_admitted(&checked.inputs.class)?;
         let workload = reread(&checked.inputs, &checked.workload, first.as_deref())?;
         if let Some(targets) = &checked.inputs.targets {
@@ -267,6 +279,36 @@ pub(super) fn vacant(lock: &OwnerLock, line: &str) -> bool {
 pub(super) fn retired(held: &Path) -> Result<(), String> {
     let removed = state::remove(held, FILL_SAMPLES);
     removed.map_err(|error| format!("{FILL_SAMPLES}: {:?}", error.kind()))
+}
+
+/// Why a run ends ahead of its tenure, with what stands of its bind.
+type Unbound = (String, Standing);
+/// A clock with the run's limit on it.
+type Limited<'c> = (&'c mut dyn FnMut() -> Option<u64>, u64);
+
+/// Takes an admitted run to its bind: the sweep of an earlier run's outputs from the state directory that `lock` holds, the
+/// limit, the tools and the manifest, and behind all of them the call of `bind` under that lock. A run that one of them
+/// refuses makes no such call.
+///
+/// # Errors
+///
+/// The first refusal, or `bind`'s own.
+pub(super) fn to_the_bind<'t, B>(
+    (device, left, lock): (&Device, Option<String>, OwnerLock),
+    (tools, manifest): (&'t Result<Tools, String>, &Result<Manifest, String>),
+    (now, limit_us): Limited<'_>,
+    bind: impl FnOnce(&Manifest, OwnerLock, Limited<'_>) -> Result<B, Unbound>,
+) -> Result<(B, &'t Tools), Unbound> {
+    let held = binding::held_state(&lock);
+    begun(&held, device, left)
+        .and_then(|()| retired(&held).map_err(|why| (why, standing_of(device.step))))
+        .and_then(|()| timely(&mut *now, limit_us, device, lock))
+        .and_then(|lock| {
+            let tools = runnable(tools, device.step)?;
+            let manifest = approved(manifest, device.step)?;
+            let binding = bind(manifest, lock, (now, limit_us))?;
+            Ok((binding, tools))
+        })
 }
 
 /// The two spans that a run timed with the plan of their tenure, or why it timed none.
@@ -559,17 +601,12 @@ fn measured(var: Var<'_>) -> i32 {
     };
     let mut now = clock_us;
     let mut custody = None;
-    let held = binding::held_state(&lock);
-    let bound = begun(&held, &device, left)
-        .and_then(|()| retired(&held).map_err(|why| (why, standing_of(device.step))))
-        .and_then(|()| timely(&mut now, limit_us, &device, lock))
-        .and_then(|lock| {
-            let tools = runnable(&tools, device.step)?;
-            let manifest = approved(&manifest, device.step)?;
-            let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, limit_us);
-            let binding = bind(&device, manifest, &steps, lock, clock, &inputs.base())?;
-            Ok((binding, tools))
-        });
+    let bound = to_the_bind(
+        (&device, left, lock),
+        (&tools, &manifest),
+        (&mut now, limit_us),
+        |manifest, lock, clock| bind(&device, manifest, &steps, lock, clock, &inputs.base()),
+    );
     let release = |standing| unwound(&device, standing, (&steps, &guard), limit_us);
     let behind = match bound {
         Ok((binding, tools)) => {
