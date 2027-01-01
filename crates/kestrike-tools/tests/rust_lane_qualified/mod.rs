@@ -8,7 +8,6 @@ use std::collections::BTreeSet;
 
 use kestrike_tools::json::Value;
 use kestrike_tools::text::Text;
-use rustix::fs::{Access, AtFlags, CWD, accessat};
 
 use self::fixture::{Fixture, Output, witness_lines};
 use crate::restart::executable;
@@ -309,7 +308,9 @@ fn the_long_run_lane_refuses_a_home_no_search_path_entry_can_hold_ahead_of_its_f
 /// A search path passes over a file that its user cannot execute, so another `node` behind the pinned
 /// one would start the pinned Quint. The mode keeps an execute bit, as the comparison of the installed
 /// tree asks, and denies it to the file's owner. A process that may pass over modes, as root mostly may,
-/// executes the file all the same, and the case holds nothing there.
+/// executes the file all the same, and the case holds nothing there. The case asks it of a shell that it
+/// starts as it starts the lane, since an `exec` can take that right away. The stand-in answers a start
+/// with no word by the exit 1 and says nothing.
 #[test]
 fn the_long_run_lane_refuses_a_pinned_node_that_it_cannot_execute() {
     let fixture = Fixture::new("long-run");
@@ -317,10 +318,19 @@ fn the_long_run_lane_refuses_a_pinned_node_that_it_cannot_execute() {
     let node = tree.join("node/bin/node");
     let mode = std::os::unix::fs::PermissionsExt::from_mode(0o610);
     std::fs::set_permissions(&node, mode).expect("the pinned node's mode");
-    if accessat(CWD, &node, Access::EXEC_OK, AtFlags::EACCESS).is_ok() {
-        eprintln!("skipped: this process executes a file of mode 0610 that it owns");
+    let mut probe = fixture.lane.command("bash");
+    probe.args(["-c", "\"$1\"", "bash"]).arg(&node);
+    probe.env("LC_ALL", "C");
+    let probed = fixture.lane.run(probe);
+    if (probed.code, probed.stderr.as_str()) == (Some(1), "") {
+        eprintln!("skipped: a child of this process executes a file of mode 0610 that it owns");
         return;
     }
+    let denied = format!("{}: Permission denied\n", node.display());
+    assert!(
+        probed.code == Some(126) && probed.stderr.ends_with(&denied),
+        "the child shell is denied the node: {probed:?}"
+    );
     executable(
         &fixture.lane.bin().join("node"),
         "#!/bin/bash\necho another\n",
