@@ -132,6 +132,9 @@ struct Read {
     standby: Option<Host>,
 }
 
+/// A heartbeat of one sender by the nonce of its boot and its sequence.
+type Beat = ([u8; 16], u64);
+
 struct Walk {
     cell: Cell,
     agents: Vec<Agent>,
@@ -161,11 +164,10 @@ struct Walk {
     sent: Vec<(u64, Host, Target)>,
     /// Each target that an agent's sync takes in place of its last: the turn, the agent's host and the target.
     synced: Vec<(u64, Host, Target)>,
-    /// Each heartbeat of the owner to the standby its record names: the time it left, its sequence and its health bit.
-    beats: Vec<(u64, u64, bool)>,
-    /// Each heartbeat of that standby to the owner: the time it left, and whether it acknowledges the last of `beats` that
-    /// left on an earlier turn.
-    acks: Vec<(u64, bool)>,
+    /// Each heartbeat of the owner to the standby its record names: the time it left, which it is, and its health bit.
+    beats: Vec<(u64, Beat, bool)>,
+    /// Each heartbeat of that standby to the owner: the time it left, and the owner's heartbeat that it acknowledges.
+    acks: Vec<(u64, Beat)>,
     named: Vec<Host>,
     moves: Vec<Move>,
     reads: Vec<Read>,
@@ -382,13 +384,12 @@ impl Walk {
             for (to, bytes) in out.heartbeats {
                 if (own, Some(to)) == (records[0].owner, records[0].standby) {
                     let (header, _) = beat::decode(&bytes, to, beat_key).unwrap();
-                    self.beats.push((now, header.sequence, header.healthy));
+                    let beat = (header.boot, header.sequence);
+                    self.beats.push((now, beat, header.healthy));
                 }
                 if (to, Some(own)) == (records[0].owner, records[0].standby) {
                     let (header, _) = beat::decode(&bytes, to, beat_key).unwrap();
-                    let last = self.beats.iter().rfind(|&&(at, ..)| at < now);
-                    let taken = last.is_some_and(|&(_, sequence, _)| header.ack == sequence);
-                    self.acks.push((now, taken));
+                    self.acks.push((now, (header.ack_boot, header.ack)));
                 }
                 next[index(to)].beats.push(bytes);
                 next[index(to)].senders.push(own);
@@ -1083,12 +1084,12 @@ fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_na
     let starts = matches!(state, ShardState::Enrolling { host, .. } if host == third);
     assert!(starts && enrolls(&survey), "{state:?}");
 
-    let [marked, unread] = [false, true].map(new_loop);
+    let [mut marked, unread] = [false, true].map(new_loop);
     let end = last_us + HOUR;
     let history = |new: &NewLoop| {
         let walk = &new.back.walk;
         let ahead = walk.beats.iter().filter(|&&(at, ..)| at < end - TICK);
-        let beats: Vec<(u64, u64, bool)> = ahead.copied().collect();
+        let beats: Vec<(u64, Beat, bool)> = ahead.copied().collect();
         (walk.now, walk.moves.clone(), new.named_us, beats)
     };
     assert_eq!(history(&marked), history(&unread));
@@ -1098,18 +1099,24 @@ fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_na
         sent.filter(|&&(_, by, _)| by == third).count()
     };
     assert_eq!((sends(&marked), marked.fired), (0, false));
-    let beats: Vec<(u64, bool)> = (marked.back.walk.beats.iter())
-        .filter(|&&(at, ..)| at >= marked.named_us)
-        .map(|&(at, _, healthy)| (at / WINDOW, healthy))
+    // The reply to the hour's last heartbeat leaves one window later.
+    for _ in 0..WINDOW / TURN {
+        marked.back.walk.turn();
+    }
+    let beats: Vec<(u64, Beat, bool)> = (marked.back.walk.beats.iter())
+        .filter(|&&(at, ..)| (marked.named_us..end).contains(&at))
+        .map(|&(at, beat, healthy)| (at / WINDOW, beat, healthy))
         .collect();
     let windows = marked.named_us / WINDOW..end / WINDOW;
     let each = windows.map(|window| (window, true));
-    assert_eq!(beats, Vec::from_iter(each.clone()));
-    let acks: Vec<(u64, bool)> = (marked.back.walk.acks.iter())
-        .filter(|&&(at, _)| at >= marked.named_us + WINDOW)
-        .map(|&(at, taken)| (at / WINDOW, taken))
+    let healthy = beats.iter().map(|&(window, _, healthy)| (window, healthy));
+    assert_eq!(Vec::from_iter(healthy), Vec::from_iter(each));
+    let acks: Vec<(u64, Beat)> = (marked.back.walk.acks.iter())
+        .filter(|&&(at, _)| (marked.named_us + WINDOW..end + WINDOW).contains(&at))
+        .map(|&(at, beat)| (at / WINDOW, beat))
         .collect();
-    assert_eq!(acks, Vec::from_iter(each.skip(1)));
+    let replies = beats.iter().map(|&(window, beat, _)| (window + 1, beat));
+    assert_eq!(acks, Vec::from_iter(replies));
 
     let nominated = unread.back.walk.nominated.iter();
     let by_third = nominated.filter(|&&(_, by, _)| by == third).count();
