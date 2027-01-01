@@ -133,7 +133,7 @@ pub(super) const WAIT: Duration = Duration::from_secs(30);
 const PAST: u64 = 11_000_000;
 
 /// The shape of a small rig: 24 keys of the workload's largest class on 64 MiB.
-pub(super) fn shape() -> Shape {
+fn shape() -> Shape {
     small(24, &[(48, 241_011)], RECORD).unwrap()
 }
 
