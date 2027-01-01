@@ -504,6 +504,7 @@ fn a_fill_that_a_miss_asks_for_starts_ahead_of_a_row_that_is_due() {
 
 /// Two gets that miss are due at once, and the front is stepped again once the frames that end both stand in the link. One
 /// poll reads both, so both samples end at the one reading behind it, whatever the first of them costs the front's caller.
+/// The two samples are of the two keys, one of each, and so are the fills that the two misses ask for.
 /// That reading is the step's second, behind the one that opens the turn, so no start of the step stands ahead of it. The
 /// fills that the two misses ask for start behind it and leave in the same step. Both gets start at the reading that opened
 /// the turn which sent them, by the clock's own list of its readings: the step that sends them reads twice for its first
@@ -549,7 +550,7 @@ fn two_ends_that_one_poll_reads_share_the_reading_behind_it() {
         let take = &mut |sample: Sample| {
             let count = readings.borrow().len();
             assert_eq!(count, 2, "a start ahead of the read of {sample:?}");
-            read.push((sample.start_us, sample.end_us));
+            read.push((sample.key, sample.start_us, sample.end_us));
             clock.last_us.set(clock.last_us.get() + 1_000);
             Ok(())
         };
@@ -567,11 +568,16 @@ fn two_ends_that_one_poll_reads_share_the_reading_behind_it() {
             stands => assert_eq!(stands, (0, 0, 0), "ahead of the session"),
         }
         let sent = frames(&client.net, 1).into_iter();
-        let fills = sent.filter(|frame| frame.kind == Kind::PutBegin).count();
-        assert_eq!(fills, read.len(), "the fills that left");
+        let fills = sent.filter(|frame| frame.kind == Kind::PutBegin);
+        let mut fills: Vec<_> = fills.map(|frame| frame.key).collect();
+        fills.sort_unstable();
+        let mut missed: Vec<_> = read.iter().map(|&(key, ..)| key_bytes(key)).collect();
+        missed.sort_unstable();
+        assert_eq!(fills, missed, "the fills that left");
         false
     });
-    assert_eq!(read, [(sent_us, read_us); 2]);
+    read.sort_unstable();
+    assert_eq!(read, [0, 1].map(|key| (key, sent_us, read_us)));
 }
 
 /// A tape whose rows stand in the order of their times is taken, two rows of one time among them. One whose second row is
