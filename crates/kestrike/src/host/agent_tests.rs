@@ -11376,6 +11376,30 @@ fn a_parked_store_alarm_leaves_the_final_status_of_the_start_ahead_to_its_report
     assert_eq!(reports, expected);
 }
 
+/// The report of 10 s holds the final status of a start that ended held short of service, and that of 20 s the one
+/// of the next such start, which names a device of another form. The store alarm of the tenure ahead of both waits
+/// for the report behind them.
+#[test]
+fn two_final_statuses_around_a_seal_stand_each_in_its_report_ahead_of_a_kept_store_alarm() {
+    let ended = ended_under(None, Watermark::Namespace);
+    let unsupported = changed(ended_short(3), |entry| {
+        entry.metadata = Some(crate::failover::report::Metadata::Unsupported);
+    });
+    let received = [
+        (3, serving(1)),
+        (4, ended),
+        (5, starting(2)),
+        (8, ended_short(2)),
+        (9, starting(3)),
+        (13, unsupported),
+        (14, starting(4)),
+    ];
+    let finals = [ended_short(2), unsupported].map(|last| [reported(&last)]);
+    let expected: [&[_]; 3] = [&finals[0], &finals[1], &[kept_alarm(&ended)]];
+    let fired = [("metadata-unsupported", 1), ("store-instance-change", 1)];
+    assert_reports("two finals", 10, &received, &expected, &fired);
+}
+
 fn declared_owner_s_listing_and_nominations(
     records: &[ShardRecord],
     owned: &[Status],
