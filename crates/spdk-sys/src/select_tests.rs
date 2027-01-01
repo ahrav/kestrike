@@ -7876,10 +7876,14 @@ fn a_link_under_a_handed_digest_takes_no_archive_of_the_libdir_that_the_script_d
 /// and again under one of 077, which takes bits from a copy's creation that a later step has to
 /// give back. Behind each the published directory has the access bits 0700 and each copy that the
 /// link takes has the mode of its archive without the sticky bit and the write bits of the group
-/// and of others, 0600, 0755 and 0640: the library's line names the one copy beside the plan's in
-/// a build that hands the digest on and no copy in the other. A build that gives a copy its
-/// archive's bits whole or one mode for every archive fails, and so does one that leaves a copy
-/// the mode of its creation.
+/// and of others, 0600, 0755 and 0640. A build that gives a copy its archive's bits whole or one
+/// mode for every archive fails, and so does one that leaves a copy the mode of its creation.
+///
+/// The library has one link line. In a build that hands the digest on, it names the library's copy
+/// by the library's own name and the SHA-256 of its archive, as `sha256sum` gives it, and that copy
+/// alone carries the library's name beside the plan's copies. In the other build it names the
+/// library itself, and no copy carries the name. The case reads no copy of another library that
+/// the host's install names bare.
 ///
 /// The two builds under 022 run under the library [`ASKED`]: the script asks for mode 0700 at the
 /// one creation of `archives.staged` and, in the build that hands the digest on, of
@@ -7919,13 +7923,19 @@ fn a_published_copy_takes_no_write_of_another_account_whatever_bits_its_archive_
         let handed = std::format!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={digest}");
         assert!(lines.lines().any(|line| line == handed), "{lines}");
         let published = script.out.join("archives");
-        let line = script.libs.iter().find(|lib| lib.contains("_open_row"));
-        let named = line
-            .expect("the library's line")
-            .strip_prefix("static:-bundle=");
-        assert_eq!(named.is_some(), measure.is_none(), "{:?}", script.libs);
-        let bare = named.map(|name| published.join(std::format!("lib{name}.a")));
-        assert_eq!(beside_the_plan(&script), Vec::from_iter(bare.clone()));
+        let copied = std::format!("spdk_sys_bare_kestrike_open_row_{}", sha256(&own));
+        let line = match measure {
+            None => std::format!("static:-bundle={copied}"),
+            Some(_) => "dylib=kestrike_open_row".to_string(),
+        };
+        let bare = measure.is_none();
+        let bare = bare.then(|| published.join(std::format!("lib{copied}.a")));
+        let of_the_library = |name: &str| name.contains("kestrike_open_row");
+        let lines = script.libs.iter().filter(|lib| of_the_library(lib));
+        assert_eq!(Vec::from_iter(lines), [&line]);
+        let beside = beside_the_plan(&script).into_iter();
+        let beside = beside.filter(|copy| of_the_library(copy.to_str().unwrap()));
+        assert_eq!(Vec::from_iter(beside), Vec::from_iter(bare.clone()));
         let planned = [("libspdk_nvme.a", 0o600), ("libspdk_env_dpdk.a", 0o755)];
         let planned = planned.map(|(archive, mode)| (script.copy(archive), mode));
         for (copy, mode) in planned.into_iter().chain(bare.map(|copy| (copy, 0o640))) {
