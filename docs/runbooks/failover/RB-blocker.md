@@ -74,8 +74,8 @@ A restart refusal requests a retirement, holds, or does neither (`fn disposition
   health bit true while the park publishes; that park also leaves at a read of the restart role over a record
   that passes the checks of `completable` in `failover/restart.rs`
   ([A record that no host can complete on](#a-record-that-no-host-can-complete-on)).
-- A **stop** (`next = stop`) carries no recovery hint: `Records`, `Deposed`, `Fresh`, `SuffixOnly` ahead of the
-  sequence's first write, and the host-local refusals but `Retained`.
+- A **stop** (`next = stop`) carries no recovery hint: `Records`, `Deposed`, `Fresh`, `SuffixOnly` at the
+  restart's first shard read, and the host-local refusals but `Retained`.
 
 A takeover refusal never reads `next = hold`: it reads `next = restart` if its check is `Check::Restart` or the
 refusal carries a recovery target. Otherwise (`takeover::Next::Stop`), the standby wait records the `takeover`
@@ -976,15 +976,23 @@ are the only signal: follow [RB-route-telemetry](RB-route-telemetry.md) from the
 
 ## A suffix-only record
 
-Alarm `suffix-only` (slug `RB-suffix-only`). The shard record names suffixes and no checkpoint. A restart or a
-takeover whose first shard read returns such a record refuses before any write, with no flip and no recovery hint.
+Alarm `suffix-only` (slug `RB-suffix-only`). The shard record names suffixes and no checkpoint. Where a
+restart or a takeover refuses by this check at its first shard read, it refuses before any write, with no flip and no
+recovery hint. A check that stands ahead of it there refuses first and gives its own answer: where the earlier checks
+pass and the active volume's `modification:` reads `in-progress` or `completed`, the restart refuses
+`Volume(Modification)`, which requests a flip.
 A takeover whose final shard read returns one refuses it behind its compare-and-swap, with no coverage page fenced
 and its own tenure as the recovery hint, and a restart's lineage arm refuses one on its reread as its
 confirmation; the next start over the same record refuses at its first read. The shard stays unavailable until an
 operator rewrites the record or its volume is replaced
 (`Check::SuffixOnly`, `failover/restart.rs`). The owner's restart cannot fire the row yet: it parks, publishing
-nothing behind its `Starting` status, so it reports no X1 entry. This page comes from the standby host's entry;
-the owner host holds no entry for the shard.
+nothing behind its `Starting` status, so it reports no X1 entry. On shared reach this page comes from
+the standby host's entry: a takeover that this check refuses at its first shard read leaves that host waiting, and a
+later entry of that standby can report the refusal. A refusal at the final shard read ends the wait. Neither that
+refusal nor the park of the same host's next restart on the unchanged record reports the check, so the row does not
+fire for it. The `starting` entry of that restart, where a report holds one, has no recovery part, and the held entry
+behind a refusal of the lineage arm's reread reads `recorded-holder`
+([A recorded-holder hold](#a-recorded-holder-hold)).
 
 That is a shard of shared reach. Read the shard record's `reach:` line first
 ([reading a store record](README.md#reading-a-store-record)). Where the record states single reach, the page is a
