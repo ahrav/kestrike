@@ -1173,10 +1173,12 @@ pub(super) struct Case {
     /// `scripts/part.sh`, which the stand-in lane sources where it stands as a link:
     /// `absolute-link` to the absolute path of a file in the work directory, `leaving-link`
     /// to that file by parent components that leave the tree, and `held-link` to a file of
-    /// the commit. Three leave a file in the checkout that no commit holds, behind the commit:
+    /// the commit. Seven leave a file in the checkout that no commit holds, behind the commit:
     /// `untracked-source` a source under the package's `src` that the committed census names,
-    /// `ignored-source` the same file under a rule by which Git ignores it, and
-    /// `untracked-beside` a file in the package's directory beside `src`. Under
+    /// `untracked-beside` a file in the package's directory under no name that Cargo builds it
+    /// from, and, under a rule by which Git ignores them, `ignored-source` and `ignored-beside`
+    /// the same two, `ignored-test` an integration test, `ignored-manifest` the manifest of a
+    /// second package and `ignored-build-script` the package's build script. Under
     /// `move-receipts-inside` the lane moves the receipts' directory into a new directory of
     /// the checkout and leaves a link to it at its old name. Under `configured-trace` the
     /// caller's own Git configuration, in the home directory, names a file of the receipts'
@@ -1509,16 +1511,23 @@ fn built(
     }
     write(LATER, "unit one holds\n");
     // A file that no commit holds, behind the commit: a source under the package's `src`,
-    // which the committed census of [`LATER_SOURCE`] names, the same file where a rule of the
-    // repository's own has Git ignore it, or a file in the package's directory beside `src`.
+    // which the committed census of [`LATER_SOURCE`] names, another file that Cargo builds
+    // the package from, or a file beside those. Under a name that opens with `ignored-` a rule
+    // of the repository's own has Git ignore it.
     match case.standin {
         "untracked-source" | "ignored-source" => write(SOURCE, SUPPLIED),
-        "untracked-beside" => write("crates/replay/later.rs", SUPPLIED),
+        "ignored-test" => write("crates/replay/tests/later.rs", SUPPLIED),
+        "ignored-manifest" => write(
+            "crates/later/Cargo.toml",
+            "[package]\nname = \"later\"\nversion = \"0.0.0\"\nedition = \"2024\"\n",
+        ),
+        "ignored-build-script" => write("crates/replay/build.rs", "fn main() {}\n"),
+        "untracked-beside" | "ignored-beside" => write("crates/replay/later.rs", SUPPLIED),
         _ => {}
     }
-    if case.standin == "ignored-source" {
+    if case.standin.starts_with("ignored-") {
         fs::create_dir_all(git_directory.join("info")).expect("the directory of the rules");
-        fs::write(git_directory.join("info/exclude"), "later.rs\n").expect("the rule");
+        fs::write(git_directory.join("info/exclude"), "/crates/\n").expect("the rule");
     }
     run(&["rev-parse", "HEAD"])
 }
@@ -2841,9 +2850,24 @@ const CASES: &[Case] = &[
         shows: "one full commit: the census opens a file whatever Git's rules say of it, so an ignored file among a package's sources is refused as any other that no commit names; exit 2",
         committed: LATER_SOURCE, standin: "ignored-source",
         said: "the checkout holds crates/replay/src/later.rs, which Git does not track", ..REFUSED },
-    Case { name: "a file of the checkout that no commit names, beside a package's sources",
-        shows: "the twin of the two rows above: a file that Git does not track in a package's directory beside its src, which no reader of the admission opens, refuses nothing; exit 0 as before",
+    Case { name: "an ignored integration test that the judged commit lacks, over a stored lane run",
+        shows: "one full commit: a credit for a test that no commit holds: the lane that made the stored run built the package's tests from the checkout, a file that Git ignores among them; exit 2, by the file's name",
+        standin: "ignored-test",
+        said: "the checkout holds crates/replay/tests/later.rs, which Git does not track", ..REFUSED },
+    Case { name: "an ignored package with its manifest, which the judged commit lacks, over a stored lane run",
+        shows: "one full commit: a directory of crates with a manifest can be a member of the workspace, whose features the lane's build joins, so a run beside one that no commit holds shows nothing of the commit; exit 2, by the file's name",
+        standin: "ignored-manifest",
+        said: "the checkout holds crates/later/Cargo.toml, which Git does not track", ..REFUSED },
+    Case { name: "an ignored build script of a package that the judged commit lacks, over a stored lane run",
+        shows: "one full commit: Cargo builds and runs a build script that stands beside the manifest, whatever Git's rules say of it, and the script shapes the package's build; exit 2, by the file's name",
+        standin: "ignored-build-script",
+        said: "the checkout holds crates/replay/build.rs, which Git does not track", ..REFUSED },
+    Case { name: "a file of the checkout that no commit names, beside a package's inputs",
+        shows: "the twin of the rows above: a file that Git does not track in a package's directory, under no name that Cargo builds from by default and that no reader of the admission opens, refuses nothing; exit 0 as before",
         standin: "untracked-beside", said: CREDITED, ..GOOD },
+    Case { name: "such a file under a rule by which Git ignores it",
+        shows: "the twin of the three rows above: an ignored file that is none of a package's inputs, as a build's output is, refuses nothing; exit 0",
+        standin: "ignored-beside", said: CREDITED, ..GOOD },
     Case { name: "a link of the judged commit that leaves the tree by parent components",
         shows: "one full commit: a credit over a file outside the commit: a copy and each comparison hold a link by its own text and never by what it leads to, so a link whose target leaves the tree names bytes that the caller supplies; exit 2 ahead of a credit on a stored lane run",
         standin: "leaving-link",

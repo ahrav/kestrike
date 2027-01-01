@@ -345,7 +345,7 @@ fn the_long_run_lane_refuses_a_checkout_that_changes_during_its_quint_steps() {
         std::fs::write(&tracked, "kept\n").expect("the tracked file");
         for words in [
             &["init", "--quiet", "--template="][..],
-            &["add", "Cargo.lock", "tracked"],
+            &["add", "Cargo.lock", "crates", "tracked"],
             &["commit", "--quiet", "-m", "start"],
         ] {
             let mut git = lane.command("git");

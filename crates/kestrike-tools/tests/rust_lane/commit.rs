@@ -72,6 +72,17 @@ fn a_lane_in_a_checkout_at_one_commit_records_that_commit_and_passes_its_check()
     fs::write(root.join("notes.txt"), "untracked\n").expect("an untracked file");
     made(&root.join("evidence/.cargo"));
     fs::write(root.join("evidence/.cargo/config.toml"), "").expect("an ignored file");
+    made(&root.join(".git/info"));
+    fs::write(root.join(".git/info/exclude"), "/crates/\n").expect("the rule");
+    for beside in [
+        "part/notes.rs",
+        "part/target/src/made.rs",
+        "gone/target/made",
+    ] {
+        let beside = root.join("crates").join(beside);
+        fs::create_dir_all(beside.parent().expect("a directory")).expect("the directory");
+        fs::write(beside, "").expect("an ignored file");
+    }
     let step = ran(&lane, &root, ":");
     assert_eq!(
         (step.code, step.stdout.as_str(), step.stderr.as_str()),
@@ -207,7 +218,7 @@ fn each_git_read_of_the_lane_s_commit_runs_under_a_deadline() {
     assert_eq!((step.code, step.stderr.as_str()), (Some(0), ""), "{step:?}");
     assert_eq!(record(&held), Some(format!("{head}\n")));
     let limits = fs::read_to_string(held.join("evidence/held")).expect("the reads are noted");
-    assert_eq!(limits, "60s\n".repeat(9));
+    assert_eq!(limits, "60s\n".repeat(11));
 
     let stalled = checkout(&lane, "stalled-start");
     let step = started(
@@ -338,6 +349,26 @@ fn a_change_that_git_s_status_leaves_out_records_no_commit_and_fails_the_check()
             "source",
             "mkdir -p crates/part/tests && echo > crates/part/tests/extra.rs",
             "git ls-files marks an entry as other than a plain tracked file, ? crates/part/tests/extra.rs",
+        ),
+        (
+            "ignored-source",
+            "mkdir -p .git/info crates/part/src && echo /crates/ > .git/info/exclude && echo > crates/part/src/extra.rs",
+            "git ls-files marks an entry as other than a plain tracked file, ? crates/part/src/extra.rs",
+        ),
+        (
+            "ignored-test",
+            "mkdir -p .git/info crates/part/tests && echo extra.rs > .git/info/exclude && echo > crates/part/tests/extra.rs",
+            "git ls-files marks an entry as other than a plain tracked file, ? crates/part/tests/extra.rs",
+        ),
+        (
+            "ignored-manifest",
+            "mkdir -p .git/info crates/part && echo Cargo.toml > .git/info/exclude && echo > crates/part/Cargo.toml",
+            "git ls-files marks an entry as other than a plain tracked file, ? crates/part/Cargo.toml",
+        ),
+        (
+            "ignored-build-script",
+            "mkdir -p .git/info crates/part && echo build.rs > .git/info/exclude && echo > crates/part/build.rs",
+            "git ls-files marks an entry as other than a plain tracked file, ? crates/part/build.rs",
         ),
         (
             "ignore",

@@ -59,10 +59,11 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     HEAD holds the root manifest, the lock file,\n\
     the census's declaration and the lane's declared inputs as regular files, and for a row\n\
     of every lane each file of the declaration that the admission reads for a checker job that\n\
-    a record of its catalog names or that its workflow credits by profiles. The admission\n\
-    reads a package's sources in the checkout, so an entry that Git does not track, an\n\
-    ignored one among them, under crates/NAME/src, or at that path's own name or a name above\n\
-    it, is exit 2. So is a link of HEAD whose target is absolute, passes above the top or\n\
+    a record of its catalog names or that its workflow credits by profiles. A lane builds\n\
+    from a package's files in the checkout and the admission reads them there, so an entry that\n\
+    Git does not track, an ignored one among them, at or under crates/NAME/src,\n\
+    crates/NAME/tests, crates/NAME/Cargo.toml or crates/NAME/build.rs, or at a name above\n\
+    them, is exit 2. So is a link of HEAD whose target is absolute, passes above the top or\n\
     names no regular file or directory of HEAD. An exact test is held to an ok outcome in the\n\
     lane's receipt and under the judge's own target in the lane's run, the library's for lib; a\n\
     target that HEAD's package does not hold, or whose test executable's name a second tested\n\

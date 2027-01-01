@@ -16,8 +16,8 @@
 //!
 //! Invariants: exit 0 rests on a run that judged the selection with no refusal standing; the
 //! head, the evidence and each scratch copy name one commit, the checkout holds no tracked
-//! change and, among the sources of a package that the admission reads there, no entry that
-//! Git does not track, and the ledger, the project file and the row's two files are read as that commit
+//! change and, among the sources, the integration tests, the manifest and the build script of a
+//! package, no entry that Git does not track, and the ledger, the project file and the row's two files are read as that commit
 //! holds them; each declared input that the run reads by its path in the checkout, the
 //! command's six and each file the lane's arm names beside them by [`Arm::declared`], is a
 //! regular file of that commit, and so are the manifest at its top, the census's
@@ -100,9 +100,11 @@ const MANIFEST: &str = "Cargo.toml";
 /// The census's declaration, which the admission's census reads by its path in the checkout.
 const CENSUS: &str = "verification/atomics/census.json";
 /// The directory of the packages whose sources the admission reads by their paths in the
-/// checkout, and the name of a package's directory of sources.
+/// checkout, and the names in a package's directory that Cargo builds the package from by
+/// default: its sources, its integration tests, its manifest and its build script.
+/// `commit_changes` of the lane script holds the same four.
 const PACKAGES: &str = "crates";
-const SOURCES: &str = "src";
+const INPUTS: [&str; 4] = ["src", "tests", "Cargo.toml", "build.rs"];
 /// The opening of each variable by which a caller has Git write a trace: `GIT_TRACE`, the
 /// variables of its kinds (`GIT_TRACE_SETUP`, `GIT_TRACE_PACKET`, `GIT_TRACE_PERFORMANCE`
 /// and the others) and those of the second trace library (`GIT_TRACE2`, `GIT_TRACE2_EVENT`,
@@ -465,14 +467,15 @@ fn commit(top: &Path, environ: &Environ) -> Result<String, Fault> {
     }
 }
 
-/// `unnamed` refuses a checkout that holds, among the sources of a package, an entry that Git
-/// does not track. The admission runs on the checkout. Its census and the catalog's reading
+/// `unnamed` refuses a checkout that holds, among the [`INPUTS`] of a package, an entry that
+/// Git does not track. A lane that ran in the checkout built its tests from them. The
+/// admission runs on the checkout too: its census and the catalog's reading
 /// of a control's text open the sources of the packages under [`PACKAGES`] by their paths
 /// there: a source that the census names, each `*.rs` file that the census lists under a
-/// package's [`SOURCES`], and the roots `lib.rs` and `main.rs` of that directory with the
+/// package's `src`, and the roots `lib.rs` and `main.rs` of that directory with the
 /// modules and the sibling files that they declare and include. [`commit`] holds each entry
 /// of the judged commit to the checkout's file and passes over a file that the commit does
-/// not name, so such a file among those sources is one that the admission judges and no
+/// not name, so such a file among those inputs is one that a verdict rests on and no
 /// commit holds.
 ///
 /// Git is asked once for the entries it does not track under [`PACKAGES`], with no rule of
@@ -486,17 +489,18 @@ fn commit(top: &Path, environ: &Environ) -> Result<String, Fault> {
 /// entries from Git, and a reader that is given a file's name there still opens the file. So
 /// the listing's child writes no trace of Git to its error stream, and a listing with a line
 /// there is refused by that line. The first
-/// listed entry is refused that stands under the [`SOURCES`] of a package's directory, or
-/// at that directory's name, at the package's own name or at the name of [`PACKAGES`]: Git
+/// listed entry is refused that stands at or under one of the [`INPUTS`] of a package's
+/// directory, at the package's own name or at the name of [`PACKAGES`]: Git
 /// lists a link, and a directory that holds a repository of its own, as one entry, so an
-/// entry at one of those names can stand for every source below it. The listing is read
+/// entry at one of those names can stand for every input below it. The listing is read
 /// against the index, which [`commit`] has held to the judged commit. Behind a listing that
 /// names no such entry, [`kinds`] refuses an entry of a kind that Git lists in no form.
 ///
-/// An entry elsewhere refuses nothing: a file beside a package's [`SOURCES`], a build's
+/// An entry elsewhere refuses nothing: a file beside a package's [`INPUTS`], a build's
 /// output among them, is none that the listed readers open. What still passes is a file
-/// outside those directories that the judged commit's own text leads a reader to: a source
-/// that the census names by a path outside a package's [`SOURCES`], a module that a tracked
+/// outside those names that the judged commit's own text leads a build or a reader to: a
+/// target that a manifest places elsewhere, a file that a build script reads, a source
+/// that the census names by a path outside a package's `src`, a module that a tracked
 /// source places elsewhere by a `path` attribute, a model under `quint/` that the listing of
 /// the Quint runner's cases reads for the admission, where the judged commit lacks it and
 /// the checkout holds a copy that Git does not track, and an entry named `.git`, which no
@@ -551,33 +555,32 @@ fn unnamed(top: &Path, environ: &Environ) -> Result<(), Fault> {
             .strip_prefix('"')
             .and_then(|name| name.strip_suffix('"'));
         let mut parts = quoted.unwrap_or(entry).trim_end_matches('/').split('/');
-        let (packages, package, sources) = (parts.next(), parts.next(), parts.next());
+        let (packages, package, input) = (parts.next(), parts.next(), parts.next());
         packages == Some(PACKAGES)
-            && (package.is_none() || sources.is_none_or(|own| own == SOURCES))
+            && (package.is_none() || input.is_none_or(|own| INPUTS.contains(&own)))
     };
     match listed.lines().find(read) {
         None => kinds(top),
         Some(entry) => Err(refusal(format!(
-            "the checkout holds {entry}, which Git does not track, among the sources of a package under {PACKAGES}, which the admission reads by their paths in the checkout: the admission would judge a file that the judged commit does not hold; commit it or take it out of the checkout"
+            "the checkout holds {entry}, which Git does not track, among the inputs of a package under {PACKAGES}, which a lane builds from and the admission reads by their paths in the checkout: the verdict would rest on a file that the judged commit does not hold; commit it or take it out of the checkout"
         ))),
     }
 }
 
-/// `kinds` refuses a checkout that holds, under the [`SOURCES`] of a package's directory, an
-/// entry that is neither a regular file, a directory nor a link: a FIFO, a socket or a
+/// `kinds` refuses a checkout that holds, at or under one of the [`INPUTS`] of a package's
+/// directory, an entry that is neither a regular file, a directory nor a link: a FIFO, a socket or a
 /// device. Git lists no such entry, tracked or not, so the listing of [`unnamed`] is silent
 /// on it, and a reader that is given its name opens it. The walk reads each entry's kind
 /// from the directory that holds it and opens directories alone, so it waits on no FIFO. It
-/// passes through no link, which Git lists as one entry, and reads the [`SOURCES`] of the
+/// passes through no link, which Git lists as one entry, and reads the [`INPUTS`] of the
 /// directories directly under [`PACKAGES`], as the listing does. Of several such entries
 /// the refusal names the least by its path.
 ///
 /// # Errors
 ///
 /// The checkout holds such an entry, which the refusal names by its path below the top; or
-/// a directory among the sources cannot be listed.
+/// a directory among the inputs cannot be listed.
 fn kinds(top: &Path) -> Result<(), Fault> {
-    let directory = |path: &Path| fs::symlink_metadata(path).is_ok_and(|found| found.is_dir());
     let listed = |path: &Path| {
         let entries =
             fs::read_dir(path).and_then(|entries| entries.collect::<io::Result<Vec<_>>>());
@@ -589,22 +592,25 @@ fn kinds(top: &Path) -> Result<(), Fault> {
     };
     let packages = top.join(PACKAGES);
     let mut pending = Vec::new();
-    if directory(&packages) {
+    if fs::symlink_metadata(&packages).is_ok_and(|found| found.is_dir()) {
         for package in listed(&packages)? {
-            let sources = package.path().join(SOURCES);
-            if kind(&package)?.is_dir() && directory(&sources) {
-                pending.push(sources);
+            if kind(&package)?.is_dir() {
+                let inputs = INPUTS.map(|input| package.path().join(input));
+                pending.extend(inputs.into_iter().filter_map(|input| {
+                    let found = fs::symlink_metadata(&input).ok()?;
+                    Some((input, found.file_type()))
+                }));
             }
         }
     }
     let mut other = Vec::new();
-    while let Some(path) = pending.pop() {
-        for entry in listed(&path)? {
-            match kind(&entry)? {
-                kind if kind.is_dir() => pending.push(entry.path()),
-                kind if kind.is_file() || kind.is_symlink() => {}
-                _ => other.push(entry.path()),
+    while let Some((path, found)) = pending.pop() {
+        if found.is_dir() {
+            for entry in listed(&path)? {
+                pending.push((entry.path(), kind(&entry)?));
             }
+        } else if !found.is_file() && !found.is_symlink() {
+            other.push(path);
         }
     }
     match other.into_iter().min() {
@@ -612,7 +618,7 @@ fn kinds(top: &Path) -> Result<(), Fault> {
         Some(entry) => {
             let entry = entry.strip_prefix(top).unwrap_or(&entry).display();
             Err(refusal(format!(
-                "the checkout holds {entry}, which is neither a regular file, a directory nor a link, among the sources of a package under {PACKAGES}: Git lists no such entry, tracked or not, and a reader that is given its name opens it; take it out of the checkout"
+                "the checkout holds {entry}, which is neither a regular file, a directory nor a link, among the inputs of a package under {PACKAGES}: Git lists no such entry, tracked or not, and a reader that is given its name opens it; take it out of the checkout"
             )))
         }
     }
@@ -1128,7 +1134,7 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// `ran` runs the steps of one row's judgment in this order: Git's trace variables, the command's
 /// words, the receipt's place, the one commit, the row of the named ledger, the digests of the row's two files, the
 /// files that the judged commit holds as regular files and the entries among a package's
-/// sources that Git does not track, the
+/// inputs that Git does not track, the
 /// run's one temporary directory, by [`temporary`], the project file, under `--mutant` the
 /// mutant's request, the stored evidence's directory, the files of the checker jobs'
 /// declarations that the admission reads, the catalog's admission, the judge's record, the arm's plan, which reads the target of exact
@@ -1191,7 +1197,7 @@ fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option
 /// the commit lacks as a regular file; a file that the admission reads by its path in the
 /// checkout for a checker job that a record of the catalog names or that the workflow
 /// credits by profiles, by [`Checkout::checker_files`], that the commit lacks as a regular
-/// file, for a row of every lane; an entry among the sources of a package that Git does
+/// file, for a row of every lane; an entry among the inputs of a package that Git does
 /// not track, by [`unnamed`], ahead of the admission and again at the run's end; a link of the
 /// judged commit whose target leads or can lead outside that commit, by [`tethered`] for a run
 /// on a stored lane run and at the copy's making for every other; a temporary directory that the
@@ -1274,7 +1280,7 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     }
     // Every run holds the handlers from here, ahead of its read of the commit that `HEAD`
     // names and of every read of the checkout's files behind it: the
-    // opening comparison of the checkout with its commit, the listing of the sources that Git
+    // opening comparison of the checkout with its commit, the listing of the inputs that Git
     // does not track and the admission's census each take the time in which a signal can
     // arrive, as the closing comparison does. The census holds a guard of its own over its
     // child and hands a signal that it recorded on to these handlers at its end.
@@ -1326,8 +1332,9 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     for declared in six.into_iter().chain(further).chain(arm.declared()) {
         filed(declared, declared)?;
     }
-    // The sources that the admission reads by their paths in the checkout are the judged
-    // commit's alone: an entry among them that Git does not track ends the run ahead of the
+    // The files that a stored run was built from and that the admission reads by their paths
+    // in the checkout are the judged commit's alone: an entry among them that Git does not
+    // track ends the run ahead of the
     // admission, with no receipt and no child of the lane.
     unnamed(top, environ)?;
     // A link is compared by its own text and never by what it leads to. A run from a clean
@@ -1484,7 +1491,7 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     // A signal recorded by now ends the run as incomplete and not as the verdict it
     // interrupted. The record is read twice: ahead of the closing comparison, and behind it,
     // since that comparison reads the checkout's every entry and takes the time in which a
-    // signal can arrive. Beside it the sources that the admission read are asked once more
+    // signal can arrive. Beside it the packages' inputs are asked once more
     // for an entry that Git does not track: one that entered during the run and stands at its
     // end gives no receipt. Where the comparison or that listing fails and a signal is
     // recorded, the run ends as incomplete, with the failure beside the signal: a signal that

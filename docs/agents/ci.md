@@ -6082,9 +6082,13 @@ with another commit, is exit 2. Each of the three lanes writes the record
 ahead of its main build, where its starting directory is the top of a
 repository at a commit where Git's status shows no tracked change and the
 index marks each entry as a plain tracked file, where every path under
-`crates/` that Git does not track is one it ignores, and where no untracked
+`crates/` that Git does not track is one it ignores and is no input of a
+package, and where no untracked
 `.cargo`, `.gitattributes` or `.gitignore` stands, an ignored one among them.
-An ignored directory is read by its own name and not for what it holds. It reads `HEAD`,
+The inputs of a package are `src`, `tests`, `Cargo.toml` and `build.rs` of its
+directory `crates/<name>`, each with what stands below it, and a path at that
+directory's name or at `crates` stands for them.
+An ignored directory elsewhere is read by its own name and not for what it holds. It reads `HEAD`,
 the status and the marks again behind the suite and ahead of the selection's judgment
 for the `workspace` and the `loom` lane, ahead of its judge for the `tlc`
 lane, and at the script's end for all three. Each of these
@@ -6182,12 +6186,15 @@ evidence and each scratch copy name one commit, the checkout holds no
 tracked change, and the ledger, the project file and the row's two files
 are read as that commit holds them. The judged commit holds the root
 manifest, the lock file, the census's declaration and the lane's declared
-inputs as regular files. The admission runs on the checkout and reads the
-sources of each package there, so a checkout that holds an entry Git does
-not track, an ignored one among them, under `crates/<name>/src`, or at
-that directory's name, at the package's or at `crates`, is exit 2: commit
+inputs as regular files. A lane builds from a package's inputs in the checkout
+and the admission reads its sources there, so a checkout that holds an entry Git does
+not track, an ignored one among them, at or under `crates/<name>/src`,
+`crates/<name>/tests`, `crates/<name>/Cargo.toml` or `crates/<name>/build.rs`, or at
+the package's name or at `crates`, is exit 2: commit
 the entry or take it out of the checkout. This check refuses no untracked
-entry elsewhere. The judge of a lane that lists its models by their names
+entry elsewhere, so two kinds of file that no commit holds still reach a stored run
+unseen: the source of a target that a manifest places outside `src` and `tests`, and a
+file that a build script reads. The judge of a lane that lists its models by their names
 in the checkout still does: a model under `tla/` on a row of the TLC lane,
 as that lane's paragraph below states, and a `.qnt` or `.py` entry directly
 under `quint/` on a row of the Quint lane, where the row says that the saved

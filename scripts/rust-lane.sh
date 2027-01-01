@@ -842,13 +842,19 @@ unmounted() {
   done
 }
 
+# `package_inputs` holds the names of a package's directory that Cargo builds it from by default, as INPUTS of
+# crates/kestrike-tools/src/verify_receipts/row.rs does. A path there that Git does not track counts also where a rule
+# has Git ignore it: the build reads it and no commit holds it.
 commit_changes() {
-  local status marks hidden
+  local status marks hidden others named package_inputs=(src tests Cargo.toml build.rs)
   status=$(deadline 60s git -C "$1" -c core.fsmonitor=false -c core.fileMode=true --no-optional-locks status --porcelain --untracked-files=no 2> /dev/null) \
     && marks=$(deadline 60s git -C "$1" ls-files -v --cached --others --exclude-standard 2> /dev/null) \
-    && hidden=$(deadline 60s git -C "$1" ls-files -v --others --ignored --exclude-standard --directory 2> /dev/null) || return 1
+    && hidden=$(deadline 60s git -C "$1" ls-files -v --others --ignored --exclude-standard --directory 2> /dev/null) \
+    && others=$(deadline 60s git -C "$1" ls-files -v --others -- crates 2> /dev/null) || return 1
+  named=$(IFS="|"; printf %s "${package_inputs[*]//./[.]}")
   marks=$({ grep -E -e '^[^H?]' -e '^\? "?crates/' <<< "$marks"
-    grep -E '^\? "?(.*/)?\.(cargo|gitattributes|gitignore)(/|"?$)' <<< "$marks"$'\n'"$hidden"; } || true)
+    grep -E '^\? "?(.*/)?\.(cargo|gitattributes|gitignore)(/|"?$)' <<< "$marks"$'\n'"$hidden"
+    grep -E "^\? \"?crates(/[^/]+(/($named)(/.*)?)?)?/?\"?$" <<< "$others"; } || true)
   if [ -n "$status" ]; then
     printf 'git status shows %s' "${status%%$'\n'*}"
   elif [ -n "$marks" ]; then
