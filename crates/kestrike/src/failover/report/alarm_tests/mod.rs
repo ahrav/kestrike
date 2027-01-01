@@ -3716,13 +3716,19 @@ fn a_report_of_schema_13_or_14_fires_the_wide_row_once_a_rise_past_254_and_no_by
 }
 
 /// `declared-brake` over accepted bytes. A host whose reports read 2 of 3, 3 of 3, 3 of 3, 2 of 3 and 3 of 3 pages
-/// twice: on the first report of each run of full ones. The full count in a host part that is sealed at schema 16,
-/// which has no place for it, and a report of schema 17 whose producer states no count raise nothing: neither
-/// reads as a count. A row that read a missing gauge as full or as 0 of its limit, and one that paged on each
-/// full report, fail here.
+/// twice: on the first report of each run of full ones. A host whose reports read 3 of 3, no count and 3 of 3
+/// pages twice as well: the report that states no count ends the run, and the full one behind it opens the next.
+/// Each firing is a page on the one series of the host's boot, at the receive time of its report. The full count
+/// in a host part that is sealed at schema 16, which has no place for it, and a report of schema 17 whose producer
+/// states no count raise nothing: neither reads as a count. The view of the first holds no count, the view of the
+/// second prints `unavailable`, and a stated 0 of 3 prints its two numbers, so the three are told apart where the
+/// row's firings alone do not tell an unstated count from 0 of its limit. A row that read a missing gauge as full,
+/// one that passed over a report with no count and kept its latch, one that raised a ticket and one that paged on
+/// each full report fail here.
 #[test]
 fn the_brake_row_pages_once_a_run_of_full_reports_and_an_old_or_an_unstated_gauge_raises_nothing() {
     use crate::failover::report::Gauge;
+    use serde_json::json;
     let row = row(&catalog(), "declared-brake");
     let stated = |declared: Gauge| {
         let mut state = controls::host_state();
@@ -3741,19 +3747,38 @@ fn the_brake_row_pages_once_a_run_of_full_reports_and_an_old_or_an_unstated_gaug
         entries: Vec::new(),
     };
     let (full, two) = (Gauge::known(3, 3), Gauge::known(2, 3));
-    let runs = [two, full, full, two, full].map(written);
-    let (on, received) = firing_times(&row, &runs);
-    assert_eq!(on, [received[1], received[4]]);
-    assert_eq!(firing_times(&row, &[old(full), old(full)]).0, [0; 0]);
-    let unstated = [Gauge::Unavailable; 2].map(written);
-    assert_eq!(firing_times(&row, &unstated).0, [0; 0]);
-    let schema = |step: controls::Step| match &controls::sealed(&[step]).0[..] {
-        [Input::Record { view, .. }] => view["schema"].clone(),
+    let page = |at_us: u64| Fired {
+        row: "declared-brake".to_owned(),
+        series: r#"1/"01010101010101010101010101010101""#.to_owned(),
+        at_us,
+        severity: "page",
+        matched: None,
+    };
+    let judged = |steps: &[controls::Step]| {
+        let inputs = accepted("declared-brake", steps);
+        let received: Vec<u64> = inputs.iter().map(at).collect();
+        (evaluate(&row, &inputs, Deltas::ResetAware), received)
+    };
+    let (on, received) = judged(&[two, full, full, two, full].map(written));
+    assert_eq!(on, [page(received[1]), page(received[4])]);
+    let (on, received) = judged(&[full, Gauge::Unavailable, full].map(written));
+    assert_eq!(on, [page(received[0]), page(received[2])]);
+    assert_eq!(judged(&[old(full), old(full)]).0, []);
+    assert_eq!(judged(&[Gauge::Unavailable; 2].map(written)).0, []);
+    let shown = |step: controls::Step| match &controls::sealed(&[step]).0[..] {
+        [Input::Record { view, .. }] => (
+            view["schema"].clone(),
+            view["detector"].get("declared").cloned(),
+        ),
         other => panic!("one accepted report: {other:?}"),
     };
+    assert_eq!(shown(old(full)), (Value::from(16), None));
+    let unstated = shown(written(Gauge::Unavailable));
+    assert_eq!(unstated, (Value::from(17), Some(json!("unavailable"))));
+    let zero = shown(written(Gauge::known(0, 3)));
     assert_eq!(
-        (schema(old(full)), schema(written(full))),
-        (Value::from(16), Value::from(17))
+        zero,
+        (Value::from(17), Some(json!({ "used": 0, "limit": 3 })))
     );
 }
 
