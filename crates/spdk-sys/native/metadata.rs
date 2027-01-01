@@ -471,6 +471,12 @@ pub fn absent_patches(listings: &[(&str, &str)]) -> Vec<&'static str> {
     MARKED_PATCHES.iter().filter(absent).map(patch).collect()
 }
 
+/// What makes a whole install beside one that lacks a patch: `install.sh build` takes an absent or
+/// an empty prefix alone, so the prefix of the lacking install is no argument for it.
+const ANOTHER_INSTALL: &str = "build the install from this checkout with \
+                               crates/spdk-sys/native/install.sh build PREFIX, and name it by \
+                               SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig";
+
 /// Cargo's `PROFILE` value for the profile `dev` and for each profile that inherits `dev`.
 const DEBUG: &str = "debug";
 
@@ -482,9 +488,7 @@ pub fn lacking(absent: &[&str], profile: &str, prefix: &str) -> Result<Option<St
     }
     let line = std::format!(
         "the install under {prefix} lacks {} of this checkout's native/patches; a release build \
-         stops on an absent patch and a debug build goes on; build the install from this \
-         checkout with crates/spdk-sys/native/install.sh build PREFIX, and name it by \
-         SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig",
+         stops on an absent patch and a debug build goes on; {ANOTHER_INSTALL}",
         absent.join(", ")
     );
     match profile {
@@ -547,8 +551,7 @@ fn defined(
     let prefix = shown(prefix);
     Err(std::format!(
         "{} defines no {symbol}, so the install under {prefix} lacks \
-         crates/spdk-sys/native/patches/{patch} and {consequence}; rebuild it with \
-         crates/spdk-sys/native/install.sh build {prefix}, which takes an absent or empty prefix",
+         crates/spdk-sys/native/patches/{patch} and {consequence}; {ANOTHER_INSTALL}",
         archive.display()
     ))
 }
@@ -594,8 +597,7 @@ pub fn check_doorbell_request(archive: &Path, prefix: &[u8], symbols: &str) -> R
         "{} {request}, so the install under {prefix} lacks \
          crates/spdk-sys/native/patches/{DOORBELL_PATCH} and its attach gives a controller that \
          offers Doorbell Buffer Config two pages that a disconnect or a detach frees while the \
-         controller is enabled; rebuild it with crates/spdk-sys/native/install.sh build {prefix}, \
-         which takes an absent or empty prefix",
+         controller is enabled; {ANOTHER_INSTALL}",
         archive.display()
     ))
 }
@@ -695,8 +697,7 @@ pub fn check_ena_metrics_result(
          {METRICS_COPY_PATCH} returns for a count of metrics that is not the capability's, so \
          the install under {prefix} lacks crates/spdk-sys/native/patches/{METRICS_COPY_PATCH} \
          and a read of a metric by its ID behind a failed copy counts bytes of the stack as \
-         the metric; rebuild it with crates/spdk-sys/native/install.sh build {prefix}, which \
-         takes an absent or empty prefix",
+         the metric; {ANOTHER_INSTALL}",
         archive.display()
     ))
 }
