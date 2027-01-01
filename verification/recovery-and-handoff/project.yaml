@@ -34,11 +34,16 @@ frozen_paths:
   - .github/workflows/agent-checks.yml
   - Cargo.lock
   - Cargo.toml
+  - crates/kestrike-tools/src/red_green/expected.rs
   - crates/kestrike-tools/src/selector/summaries.rs
   - crates/kestrike-tools/src/test_run/
   - crates/kestrike-tools/src/tools/reproduce_test.rs
   - crates/kestrike-tools/src/tools/verify_receipts.rs
   - crates/kestrike-tools/src/verify_receipts/
+  - crates/kestrike/Cargo.toml
+  - crates/kestrike/src/entropy/syscall_tests.rs
+  - crates/kestrike/src/failover/detect_tests.rs
+  - crates/kestrike/src/failover/fresh_tests.rs
   - crates/kestrike/src/failover/planned/machine.rs
   - crates/kestrike/src/failover/planned/machine_tests.rs
   - crates/kestrike/src/failover/records.rs
@@ -46,45 +51,79 @@ frozen_paths:
   - crates/kestrike/src/failover/report/contract.json
   - crates/kestrike/src/failover/report/tests.rs
   - crates/kestrike/src/failover/restart.rs
+  - crates/kestrike/src/failover/restart_tests.rs
+  - crates/kestrike/src/failover/sim.rs
+  - crates/kestrike/src/failover/single_reach_tests.rs
+  - crates/kestrike/src/failover/takeover_tests.rs
   - crates/kestrike/src/failover/tenure_replay_fixtures/
   - crates/kestrike/src/failover/tenure_replay_tests.rs
   - crates/kestrike/src/host/agent_composed_tests.rs
+  - crates/kestrike/src/host/agent_tests.rs
   - crates/kestrike/src/host/duties_capture_tests.rs
   - crates/kestrike/src/host/duties_cover_tests.rs
+  - crates/kestrike/src/host/duties_roll_tests.rs
   - crates/kestrike/src/host/duties_step_tests.rs
+  - crates/kestrike/src/host/duties_tests.rs
   - crates/kestrike/src/host/duties_transfer_target_tests.rs
   - crates/kestrike/src/host/duties_transfer_tests.rs
+  - crates/kestrike/src/host/fallback_tests.rs
+  - crates/kestrike/src/host/fencer_tests.rs
+  - crates/kestrike/src/host/first_end_tests.rs
+  - crates/kestrike/src/host/inputs_tests.rs
+  - crates/kestrike/src/host/lane_tests.rs
+  - crates/kestrike/src/host/link_tests.rs
   - crates/kestrike/src/host/plan_tests.rs
+  - crates/kestrike/src/host/recover_reach_tests.rs
+  - crates/kestrike/src/host/recover_tests.rs
+  - crates/kestrike/src/host/serve_loop_tests.rs
   - crates/kestrike/src/host/serve_tests.rs
+  - crates/kestrike/src/net/client_tests.rs
   - crates/kestrike/src/net/owner.rs
   - crates/kestrike/src/net/owner_drain_tests.rs
+  - crates/kestrike/src/net/owner_entry_tests.rs
+  - crates/kestrike/src/net/owner_tenure_tests.rs
+  - crates/kestrike/src/net/owner_tests.rs
   - crates/kestrike/src/net/put.rs
   - crates/kestrike/src/net/put_tests.rs
   - crates/kestrike/src/net/takeover_history_tests.rs
   - crates/kestrike/src/net/takeover_history_tests/deposed_commands.rs
   - crates/kestrike/src/net/takeover_history_tests/fleet.rs
   - crates/kestrike/src/net/takeover_history_tests/fleet/fallback_tests.rs
+  - crates/kestrike/src/net/takeover_history_tests/fleet/hosts.rs
   - crates/kestrike/src/net/takeover_history_tests/fleet/oracles.rs
   - crates/kestrike/src/net/takeover_history_tests/fleet/planned_handoff_tests.rs
   - crates/kestrike/src/net/takeover_history_tests/held_write.rs
+  - crates/kestrike/src/net/takeover_history_tests/report_match.rs
   - crates/kestrike/src/net/takeover_history_tests/second_load.rs
   - crates/kestrike/src/net/takeover_history_tests/store_fault.rs
+  - crates/kestrike/src/net/world_tests/histories.rs
+  - crates/kestrike/src/net/world_tests/histories/covered_successors.rs
   - crates/kestrike/src/net/world_tests/histories/warm_loads.rs
   - crates/kestrike/src/net/world_tests/histories/warm_loads/tests/planted.rs
+  - crates/kestrike/src/oracle/
   - crates/kestrike/src/oracle/drop_tests.rs
+  - crates/kestrike/src/replay_trace.rs
   - crates/kestrike/src/storage/attempt_tests.rs
+  - crates/kestrike/src/storage/boundary_tests.rs
   - crates/kestrike/src/storage/cache/coverage.rs
   - crates/kestrike/src/storage/capture_replay_fixtures/
   - crates/kestrike/src/storage/capture_replay_tests.rs
   - crates/kestrike/src/storage/checkpoint.rs
   - crates/kestrike/src/storage/checkpoint_tests.rs
+  - crates/kestrike/src/storage/device/sim.rs
   - crates/kestrike/src/storage/device/sim_tests.rs
+  - crates/kestrike/src/storage/evict_tests.rs
+  - crates/kestrike/src/storage/failed_read_leaves_tests.rs
+  - crates/kestrike/src/storage/keyops_replay_tests.rs
+  - crates/kestrike/src/storage/lookup_tests.rs
   - crates/kestrike/src/storage/marklog_replay_fixtures/
   - crates/kestrike/src/storage/marklog_replay_tests.rs
   - crates/kestrike/src/storage/owner_fixture.rs
   - crates/kestrike/src/storage/publication_tests.rs
+  - crates/kestrike/src/storage/publish_tests.rs
   - crates/kestrike/src/storage/record/header.rs
   - crates/kestrike/src/storage/record/key_bits_tests.rs
+  - crates/kestrike/src/storage/record/predicate.rs
   - crates/kestrike/src/storage/recovery/capture.rs
   - crates/kestrike/src/storage/recovery/capture_tests.rs
   - crates/kestrike/src/storage/recovery/checkpoint.rs
@@ -94,23 +133,33 @@ frozen_paths:
   - crates/kestrike/src/storage/recovery/delta_replay_oracle.rs
   - crates/kestrike/src/storage/recovery/delta_replay_tests.rs
   - crates/kestrike/src/storage/recovery/delta_tests.rs
+  - crates/kestrike/src/storage/recovery/durable.rs
   - crates/kestrike/src/storage/recovery/io_share_tests.rs
+  - crates/kestrike/src/storage/recovery/label_pair_tests.rs
+  - crates/kestrike/src/storage/recovery/load_guard.rs
   - crates/kestrike/src/storage/recovery/mod.rs
   - crates/kestrike/src/storage/recovery/suffix.rs
   - crates/kestrike/src/storage/recovery/suffix_tests.rs
   - crates/kestrike/src/storage/release.rs
   - crates/kestrike/src/storage/saturation_tests.rs
+  - crates/kestrike/src/storage/seeded.rs
   - crates/kestrike/src/storage/store/client.rs
+  - crates/kestrike/src/storage/store/sim.rs
   - crates/kestrike/src/storage/store/watermark.rs
   - crates/kestrike/src/storage/store_crash_tests.rs
   - crates/kestrike/src/storage/store_tests.rs
+  - crates/kestrike/src/storage/volume/authority_tests.rs
   - crates/kestrike/src/storage/volume/bootstrap_tests.rs
+  - crates/kestrike/src/storage/volume/gate_fixture.rs
   - crates/kestrike/src/storage/volume/helpers_tests.rs
   - crates/kestrike/src/storage/volume/journal_tests.rs
+  - crates/kestrike/src/storage/volume/placement.rs
   - crates/kestrike/src/storage/volume/placement_tests.rs
+  - crates/kestrike/src/storage/volume/sealed_sim_tests.rs
   - crates/kestrike/src/storage/volume/suffix_entry_cap_tests.rs
   - crates/kestrike/src/storage/volume/suffix_sim_tests.rs
   - crates/kestrike/src/storage/volume/tick.rs
+  - crates/kestrike/src/storage/volume/volume_tests.rs
   - crates/kestrike/src/storage/volume/warm.rs
   - crates/kestrike/src/storage/volume/warm_read_tests.rs
   - crates/kestrike/src/storage/volume/warm_sim_tests.rs

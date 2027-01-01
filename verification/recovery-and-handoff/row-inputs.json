@@ -4,6 +4,9 @@
     "a-admits-refuses-an-identity-of-another-key": {
       "tests": [
         "crates/kestrike/src/storage/record/key_bits_tests.rs"
+      ],
+      "code": [
+        "crates/kestrike/src/storage/record/predicate.rs"
       ]
     },
     "a-capture-trace-correspondence": {
@@ -11,7 +14,12 @@
         "crates/kestrike/src/storage/capture_replay_tests.rs"
       ],
       "helpers": [
+        "crates/kestrike/src/replay_trace.rs",
+        "crates/kestrike/src/storage/keyops_replay_tests.rs",
+        "crates/kestrike/src/storage/owner_fixture.rs",
+        "crates/kestrike/src/storage/publish_tests.rs",
         "crates/kestrike/src/storage/recovery/capture_tests.rs",
+        "crates/kestrike/src/storage/volume_fixture.rs",
         "crates/kestrike/src/storage/writable_tests.rs"
       ],
       "texts": [
@@ -24,7 +32,12 @@
         "crates/kestrike/src/storage/capture_replay_tests.rs"
       ],
       "helpers": [
+        "crates/kestrike/src/replay_trace.rs",
+        "crates/kestrike/src/storage/keyops_replay_tests.rs",
+        "crates/kestrike/src/storage/owner_fixture.rs",
+        "crates/kestrike/src/storage/publish_tests.rs",
         "crates/kestrike/src/storage/recovery/capture_tests.rs",
+        "crates/kestrike/src/storage/volume_fixture.rs",
         "crates/kestrike/src/storage/writable_tests.rs"
       ],
       "texts": [
@@ -37,6 +50,7 @@
         "crates/kestrike/src/storage/marklog_replay_tests.rs"
       ],
       "helpers": [
+        "crates/kestrike/src/storage/store/sim.rs",
         "crates/kestrike/src/storage/store_tests.rs"
       ],
       "texts": [
@@ -48,6 +62,9 @@
       "tests": [
         "crates/kestrike/src/storage/store_crash_tests.rs",
         "crates/kestrike/src/storage/store_tests.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/storage/store/sim.rs"
       ]
     },
     "a-takeover-history-deposed-commands-precede-the-fence": {
@@ -57,6 +74,12 @@
       "helpers": [
         "crates/kestrike/src/host/duties_capture_tests.rs",
         "crates/kestrike/src/net/takeover_history_tests.rs",
+        "crates/kestrike/src/net/takeover_history_tests/report_match.rs",
+        "crates/kestrike/src/oracle/",
+        "crates/kestrike/src/storage/device/sim.rs",
+        "crates/kestrike/src/storage/owner_fixture.rs",
+        "crates/kestrike/src/storage/seeded.rs",
+        "crates/kestrike/src/storage/store/sim.rs",
         "crates/kestrike/src/storage/volume/warm_sim_tests.rs"
       ]
     },
@@ -69,9 +92,37 @@
         "crates/kestrike/src/storage/device/sim_tests.rs"
       ],
       "helpers": [
+        "crates/kestrike/src/entropy/syscall_tests.rs",
+        "crates/kestrike/src/failover/detect_tests.rs",
+        "crates/kestrike/src/failover/fresh_tests.rs",
+        "crates/kestrike/src/failover/restart_tests.rs",
+        "crates/kestrike/src/failover/sim.rs",
+        "crates/kestrike/src/failover/takeover_tests.rs",
+        "crates/kestrike/src/host/agent_tests.rs",
+        "crates/kestrike/src/host/duties_tests.rs",
+        "crates/kestrike/src/host/fencer_tests.rs",
+        "crates/kestrike/src/host/first_end_tests.rs",
+        "crates/kestrike/src/host/inputs_tests.rs",
+        "crates/kestrike/src/host/lane_tests.rs",
+        "crates/kestrike/src/host/link_tests.rs",
+        "crates/kestrike/src/host/serve_loop_tests.rs",
         "crates/kestrike/src/host/serve_tests.rs",
+        "crates/kestrike/src/net/client_tests.rs",
+        "crates/kestrike/src/net/owner_tests.rs",
+        "crates/kestrike/src/net/takeover_history_tests/fleet/hosts.rs",
+        "crates/kestrike/src/net/takeover_history_tests/fleet/oracles.rs",
+        "crates/kestrike/src/net/takeover_history_tests/report_match.rs",
+        "crates/kestrike/src/oracle/",
+        "crates/kestrike/src/storage/checkpoint_tests.rs",
+        "crates/kestrike/src/storage/device/sim.rs",
+        "crates/kestrike/src/storage/owner_fixture.rs",
         "crates/kestrike/src/storage/publication_tests.rs",
-        "crates/kestrike/src/storage/volume/warm_sim_tests.rs"
+        "crates/kestrike/src/storage/seeded.rs",
+        "crates/kestrike/src/storage/store/sim.rs",
+        "crates/kestrike/src/storage/store_tests.rs",
+        "crates/kestrike/src/storage/volume/gate_fixture.rs",
+        "crates/kestrike/src/storage/volume/warm_sim_tests.rs",
+        "crates/kestrike/src/storage/volume_fixture.rs"
       ]
     },
     "a-tenure-fencer-trace-correspondence": {
@@ -79,7 +130,16 @@
         "crates/kestrike/src/failover/tenure_replay_tests.rs"
       ],
       "helpers": [
-        "crates/kestrike/src/failover/replay_driver_tests.rs"
+        "crates/kestrike/src/failover/fresh_tests.rs",
+        "crates/kestrike/src/failover/replay_driver_tests.rs",
+        "crates/kestrike/src/failover/restart_tests.rs",
+        "crates/kestrike/src/failover/takeover_tests.rs",
+        "crates/kestrike/src/host/fencer_tests.rs",
+        "crates/kestrike/src/storage/owner_fixture.rs",
+        "crates/kestrike/src/storage/store/sim.rs",
+        "crates/kestrike/src/storage/store_tests.rs",
+        "crates/kestrike/src/storage/volume/gate_fixture.rs",
+        "crates/kestrike/src/storage/volume_fixture.rs"
       ],
       "texts": [
         "crates/kestrike/src/failover/tenure_replay_fixtures/",
@@ -91,8 +151,11 @@
         "crates/kestrike/src/net/takeover_history_tests/store_fault.rs"
       ],
       "helpers": [
+        "crates/kestrike/src/failover/restart_tests.rs",
         "crates/kestrike/src/net/takeover_history_tests.rs",
+        "crates/kestrike/src/oracle/",
         "crates/kestrike/src/storage/checkpoint_tests.rs",
+        "crates/kestrike/src/storage/store/sim.rs",
         "crates/kestrike/src/storage/volume/warm_sim_tests.rs"
       ]
     },
@@ -101,7 +164,17 @@
         "crates/kestrike/src/storage/volume/warm_tests.rs"
       ],
       "helpers": [
-        "crates/kestrike/src/storage/publication_tests.rs"
+        "crates/kestrike/src/storage/checkpoint_tests.rs",
+        "crates/kestrike/src/storage/device/sim.rs",
+        "crates/kestrike/src/storage/lookup_tests.rs",
+        "crates/kestrike/src/storage/publication_tests.rs",
+        "crates/kestrike/src/storage/publish_tests.rs",
+        "crates/kestrike/src/storage/recovery/capture_tests.rs",
+        "crates/kestrike/src/storage/recovery/checkpoint_tests.rs",
+        "crates/kestrike/src/storage/store_tests.rs",
+        "crates/kestrike/src/storage/volume/authority_tests.rs",
+        "crates/kestrike/src/storage/volume/journal_tests.rs",
+        "crates/kestrike/src/storage/volume_fixture.rs"
       ]
     },
     "b-a-warm-load-omits-a-covered-live-entry": {
@@ -110,6 +183,15 @@
         "crates/kestrike/src/net/world_tests/histories/warm_loads/tests/planted.rs"
       ],
       "helpers": [
+        "crates/kestrike/src/failover/restart_tests.rs",
+        "crates/kestrike/src/failover/takeover_tests.rs",
+        "crates/kestrike/src/net/owner_tenure_tests.rs",
+        "crates/kestrike/src/net/world_tests/histories.rs",
+        "crates/kestrike/src/net/world_tests/histories/covered_successors.rs",
+        "crates/kestrike/src/oracle/",
+        "crates/kestrike/src/storage/checkpoint_tests.rs",
+        "crates/kestrike/src/storage/owner_fixture.rs",
+        "crates/kestrike/src/storage/store/sim.rs",
         "crates/kestrike/src/storage/store_tests.rs",
         "crates/kestrike/src/storage/volume/warm_sim_tests.rs"
       ]
@@ -125,11 +207,39 @@
         "crates/kestrike/src/storage/volume/warm_read_tests.rs"
       ],
       "helpers": [
+        "crates/kestrike/src/failover/fresh_tests.rs",
+        "crates/kestrike/src/failover/sim.rs",
+        "crates/kestrike/src/failover/single_reach_tests.rs",
+        "crates/kestrike/src/failover/takeover_tests.rs",
+        "crates/kestrike/src/host/recover_reach_tests.rs",
+        "crates/kestrike/src/host/recover_tests.rs",
+        "crates/kestrike/src/host/serve_loop_tests.rs",
+        "crates/kestrike/src/host/serve_tests.rs",
+        "crates/kestrike/src/net/owner_tenure_tests.rs",
+        "crates/kestrike/src/net/put_tests.rs",
         "crates/kestrike/src/storage/checkpoint_tests.rs",
+        "crates/kestrike/src/storage/device/sim.rs",
+        "crates/kestrike/src/storage/owner_fixture.rs",
         "crates/kestrike/src/storage/publication_tests.rs",
+        "crates/kestrike/src/storage/publish_tests.rs",
+        "crates/kestrike/src/storage/recovery/capture_tests.rs",
         "crates/kestrike/src/storage/recovery/checkpoint_tests.rs",
+        "crates/kestrike/src/storage/recovery/delta_tests.rs",
+        "crates/kestrike/src/storage/recovery/label_pair_tests.rs",
+        "crates/kestrike/src/storage/recovery/suffix_tests.rs",
+        "crates/kestrike/src/storage/seeded.rs",
+        "crates/kestrike/src/storage/store/sim.rs",
+        "crates/kestrike/src/storage/store_tests.rs",
         "crates/kestrike/src/storage/volume/bootstrap_tests.rs",
-        "crates/kestrike/src/storage/volume/journal_tests.rs"
+        "crates/kestrike/src/storage/volume/journal_tests.rs",
+        "crates/kestrike/src/storage/volume/sealed_sim_tests.rs",
+        "crates/kestrike/src/storage/volume/volume_tests.rs",
+        "crates/kestrike/src/storage/volume/warm_sim_tests.rs",
+        "crates/kestrike/src/storage/volume/warm_tests.rs",
+        "crates/kestrike/src/storage/volume_fixture.rs"
+      ],
+      "code": [
+        "crates/kestrike/src/storage/volume/placement.rs"
       ],
       "texts": [
         "crates/kestrike/src/failover/report/contract.json"
@@ -146,9 +256,39 @@
         "crates/kestrike/src/storage/volume/warm_read_tests.rs"
       ],
       "helpers": [
+        "crates/kestrike/src/failover/fresh_tests.rs",
+        "crates/kestrike/src/failover/sim.rs",
+        "crates/kestrike/src/failover/single_reach_tests.rs",
+        "crates/kestrike/src/failover/takeover_tests.rs",
+        "crates/kestrike/src/host/recover_reach_tests.rs",
+        "crates/kestrike/src/host/recover_tests.rs",
+        "crates/kestrike/src/host/serve_loop_tests.rs",
+        "crates/kestrike/src/host/serve_tests.rs",
+        "crates/kestrike/src/net/owner_tenure_tests.rs",
+        "crates/kestrike/src/net/put_tests.rs",
         "crates/kestrike/src/storage/checkpoint_tests.rs",
+        "crates/kestrike/src/storage/device/sim.rs",
+        "crates/kestrike/src/storage/owner_fixture.rs",
+        "crates/kestrike/src/storage/publication_tests.rs",
+        "crates/kestrike/src/storage/publish_tests.rs",
+        "crates/kestrike/src/storage/recovery/capture_tests.rs",
         "crates/kestrike/src/storage/recovery/checkpoint_tests.rs",
-        "crates/kestrike/src/storage/volume/bootstrap_tests.rs"
+        "crates/kestrike/src/storage/recovery/delta_tests.rs",
+        "crates/kestrike/src/storage/recovery/label_pair_tests.rs",
+        "crates/kestrike/src/storage/recovery/suffix_tests.rs",
+        "crates/kestrike/src/storage/seeded.rs",
+        "crates/kestrike/src/storage/store/sim.rs",
+        "crates/kestrike/src/storage/store_tests.rs",
+        "crates/kestrike/src/storage/volume/bootstrap_tests.rs",
+        "crates/kestrike/src/storage/volume/journal_tests.rs",
+        "crates/kestrike/src/storage/volume/sealed_sim_tests.rs",
+        "crates/kestrike/src/storage/volume/volume_tests.rs",
+        "crates/kestrike/src/storage/volume/warm_sim_tests.rs",
+        "crates/kestrike/src/storage/volume/warm_tests.rs",
+        "crates/kestrike/src/storage/volume_fixture.rs"
+      ],
+      "code": [
+        "crates/kestrike/src/storage/volume/placement.rs"
       ],
       "texts": [
         "crates/kestrike/src/failover/report/contract.json"
@@ -159,11 +299,20 @@
         "crates/kestrike/src/storage/volume/placement_tests.rs"
       ],
       "helpers": [
+        "crates/kestrike/src/failover/takeover_tests.rs",
         "crates/kestrike/src/storage/checkpoint_tests.rs",
+        "crates/kestrike/src/storage/device/sim.rs",
+        "crates/kestrike/src/storage/owner_fixture.rs",
         "crates/kestrike/src/storage/publication_tests.rs",
         "crates/kestrike/src/storage/recovery/checkpoint_tests.rs",
+        "crates/kestrike/src/storage/store/sim.rs",
+        "crates/kestrike/src/storage/store_tests.rs",
         "crates/kestrike/src/storage/volume/bootstrap_tests.rs",
-        "crates/kestrike/src/storage/volume/journal_tests.rs"
+        "crates/kestrike/src/storage/volume/journal_tests.rs",
+        "crates/kestrike/src/storage/volume_fixture.rs"
+      ],
+      "code": [
+        "crates/kestrike/src/storage/volume/placement.rs"
       ]
     },
     "c-damaged-removal-block-above-certified-end-serves-no-refill-byte": {
@@ -171,10 +320,26 @@
         "crates/kestrike/src/storage/volume/suffix_sim_tests.rs"
       ],
       "helpers": [
+        "crates/kestrike/src/failover/restart_tests.rs",
+        "crates/kestrike/src/failover/takeover_tests.rs",
+        "crates/kestrike/src/storage/boundary_tests.rs",
+        "crates/kestrike/src/storage/device/sim.rs",
+        "crates/kestrike/src/storage/evict_tests.rs",
+        "crates/kestrike/src/storage/failed_read_leaves_tests.rs",
+        "crates/kestrike/src/storage/lookup_tests.rs",
         "crates/kestrike/src/storage/publication_tests.rs",
-        "crates/kestrike/src/storage/volume/warm_sim_tests.rs"
+        "crates/kestrike/src/storage/publish_tests.rs",
+        "crates/kestrike/src/storage/recovery/delta_replay_oracle.rs",
+        "crates/kestrike/src/storage/recovery/suffix_tests.rs",
+        "crates/kestrike/src/storage/seeded.rs",
+        "crates/kestrike/src/storage/store_tests.rs",
+        "crates/kestrike/src/storage/volume/volume_tests.rs",
+        "crates/kestrike/src/storage/volume/warm_sim_tests.rs",
+        "crates/kestrike/src/storage/volume/warm_tests.rs",
+        "crates/kestrike/src/storage/volume_fixture.rs"
       ],
       "code": [
+        "crates/kestrike/src/storage/recovery/durable.rs",
         "crates/kestrike/src/storage/release.rs"
       ]
     },
@@ -183,9 +348,24 @@
         "crates/kestrike/src/storage/volume/warm_read_tests.rs"
       ],
       "helpers": [
+        "crates/kestrike/src/storage/checkpoint_tests.rs",
+        "crates/kestrike/src/storage/device/sim.rs",
+        "crates/kestrike/src/storage/lookup_tests.rs",
+        "crates/kestrike/src/storage/owner_fixture.rs",
         "crates/kestrike/src/storage/publication_tests.rs",
+        "crates/kestrike/src/storage/publish_tests.rs",
+        "crates/kestrike/src/storage/recovery/capture_tests.rs",
+        "crates/kestrike/src/storage/recovery/delta_tests.rs",
+        "crates/kestrike/src/storage/recovery/label_pair_tests.rs",
+        "crates/kestrike/src/storage/recovery/suffix_tests.rs",
+        "crates/kestrike/src/storage/store_tests.rs",
         "crates/kestrike/src/storage/volume/bootstrap_tests.rs",
-        "crates/kestrike/src/storage/volume/journal_tests.rs"
+        "crates/kestrike/src/storage/volume/journal_tests.rs",
+        "crates/kestrike/src/storage/volume/sealed_sim_tests.rs",
+        "crates/kestrike/src/storage/volume/volume_tests.rs",
+        "crates/kestrike/src/storage/volume/warm_sim_tests.rs",
+        "crates/kestrike/src/storage/volume/warm_tests.rs",
+        "crates/kestrike/src/storage/volume_fixture.rs"
       ]
     },
     "c-misread-uncertified-suffix-block-serves-every-judged-key": {
@@ -193,8 +373,21 @@
         "crates/kestrike/src/storage/volume/suffix_entry_cap_tests.rs"
       ],
       "helpers": [
+        "crates/kestrike/src/failover/restart_tests.rs",
+        "crates/kestrike/src/failover/takeover_tests.rs",
+        "crates/kestrike/src/storage/checkpoint_tests.rs",
+        "crates/kestrike/src/storage/device/sim.rs",
+        "crates/kestrike/src/storage/evict_tests.rs",
+        "crates/kestrike/src/storage/lookup_tests.rs",
         "crates/kestrike/src/storage/publication_tests.rs",
-        "crates/kestrike/src/storage/volume/warm_sim_tests.rs"
+        "crates/kestrike/src/storage/publish_tests.rs",
+        "crates/kestrike/src/storage/recovery/capture_tests.rs",
+        "crates/kestrike/src/storage/recovery/delta_tests.rs",
+        "crates/kestrike/src/storage/store/sim.rs",
+        "crates/kestrike/src/storage/store_tests.rs",
+        "crates/kestrike/src/storage/volume/warm_sim_tests.rs",
+        "crates/kestrike/src/storage/volume/warm_tests.rs",
+        "crates/kestrike/src/storage/volume_fixture.rs"
       ]
     },
     "c-second-load-installs-a-lost-entry-over-a-unit-another-tenure-wrote": {
@@ -202,7 +395,9 @@
         "crates/kestrike/src/net/takeover_history_tests/second_load.rs"
       ],
       "helpers": [
+        "crates/kestrike/src/failover/restart_tests.rs",
         "crates/kestrike/src/net/takeover_history_tests.rs",
+        "crates/kestrike/src/storage/device/sim.rs",
         "crates/kestrike/src/storage/owner_fixture.rs",
         "crates/kestrike/src/storage/volume/warm_sim_tests.rs"
       ]
@@ -213,7 +408,12 @@
       ],
       "helpers": [
         "crates/kestrike/src/storage/recovery/delta_replay_oracle.rs",
-        "crates/kestrike/src/storage/recovery/delta_tests.rs"
+        "crates/kestrike/src/storage/recovery/delta_tests.rs",
+        "crates/kestrike/src/storage/recovery/suffix_tests.rs"
+      ],
+      "code": [
+        "crates/kestrike/src/storage/record/predicate.rs",
+        "crates/kestrike/src/storage/recovery/load_guard.rs"
       ]
     },
     "c-takeover-history-lying-read-loses-within-its-damage-set-or-refuses": {
@@ -221,7 +421,23 @@
         "crates/kestrike/src/net/takeover_history_tests.rs"
       ],
       "helpers": [
-        "crates/kestrike/src/storage/volume/warm_sim_tests.rs"
+        "crates/kestrike/src/entropy/syscall_tests.rs",
+        "crates/kestrike/src/failover/fresh_tests.rs",
+        "crates/kestrike/src/failover/restart_tests.rs",
+        "crates/kestrike/src/failover/takeover_tests.rs",
+        "crates/kestrike/src/net/client_tests.rs",
+        "crates/kestrike/src/net/owner_tests.rs",
+        "crates/kestrike/src/net/takeover_history_tests/report_match.rs",
+        "crates/kestrike/src/oracle/",
+        "crates/kestrike/src/storage/checkpoint_tests.rs",
+        "crates/kestrike/src/storage/device/sim.rs",
+        "crates/kestrike/src/storage/owner_fixture.rs",
+        "crates/kestrike/src/storage/seeded.rs",
+        "crates/kestrike/src/storage/store/sim.rs",
+        "crates/kestrike/src/storage/store_tests.rs",
+        "crates/kestrike/src/storage/volume/gate_fixture.rs",
+        "crates/kestrike/src/storage/volume/warm_sim_tests.rs",
+        "crates/kestrike/src/storage/volume_fixture.rs"
       ]
     },
     "c-warm-attach-counts-what-each-corruption-row-installs-and-gives-up": {
@@ -229,10 +445,23 @@
         "crates/kestrike/src/storage/volume/warm_read_tests.rs"
       ],
       "helpers": [
+        "crates/kestrike/src/storage/checkpoint_tests.rs",
+        "crates/kestrike/src/storage/device/sim.rs",
+        "crates/kestrike/src/storage/owner_fixture.rs",
         "crates/kestrike/src/storage/publication_tests.rs",
+        "crates/kestrike/src/storage/publish_tests.rs",
+        "crates/kestrike/src/storage/recovery/capture_tests.rs",
         "crates/kestrike/src/storage/recovery/delta_tests.rs",
+        "crates/kestrike/src/storage/recovery/label_pair_tests.rs",
+        "crates/kestrike/src/storage/recovery/suffix_tests.rs",
+        "crates/kestrike/src/storage/store_tests.rs",
         "crates/kestrike/src/storage/volume/bootstrap_tests.rs",
-        "crates/kestrike/src/storage/volume/warm_sim_tests.rs"
+        "crates/kestrike/src/storage/volume/journal_tests.rs",
+        "crates/kestrike/src/storage/volume/sealed_sim_tests.rs",
+        "crates/kestrike/src/storage/volume/volume_tests.rs",
+        "crates/kestrike/src/storage/volume/warm_sim_tests.rs",
+        "crates/kestrike/src/storage/volume/warm_tests.rs",
+        "crates/kestrike/src/storage/volume_fixture.rs"
       ],
       "texts": [
         "crates/kestrike/src/storage/recovery/mod.rs"
@@ -244,7 +473,12 @@
       ],
       "helpers": [
         "crates/kestrike/src/storage/recovery/delta_replay_oracle.rs",
-        "crates/kestrike/src/storage/recovery/delta_tests.rs"
+        "crates/kestrike/src/storage/recovery/delta_tests.rs",
+        "crates/kestrike/src/storage/recovery/suffix_tests.rs"
+      ],
+      "code": [
+        "crates/kestrike/src/storage/record/predicate.rs",
+        "crates/kestrike/src/storage/recovery/load_guard.rs"
       ]
     },
     "d-a-takeover-reads-the-same-checkpoint-and-journal-behind-a-write-held-at-the-owners-kill": {
@@ -252,7 +486,12 @@
         "crates/kestrike/src/net/takeover_history_tests/held_write.rs"
       ],
       "helpers": [
+        "crates/kestrike/src/failover/restart_tests.rs",
         "crates/kestrike/src/net/takeover_history_tests.rs",
+        "crates/kestrike/src/oracle/",
+        "crates/kestrike/src/storage/device/sim.rs",
+        "crates/kestrike/src/storage/owner_fixture.rs",
+        "crates/kestrike/src/storage/seeded.rs",
         "crates/kestrike/src/storage/volume/warm_sim_tests.rs"
       ]
     },
@@ -261,7 +500,11 @@
         "crates/kestrike/src/net/takeover_history_tests/held_write.rs"
       ],
       "helpers": [
+        "crates/kestrike/src/failover/restart_tests.rs",
         "crates/kestrike/src/net/takeover_history_tests.rs",
+        "crates/kestrike/src/storage/device/sim.rs",
+        "crates/kestrike/src/storage/owner_fixture.rs",
+        "crates/kestrike/src/storage/seeded.rs",
         "crates/kestrike/src/storage/volume/warm_sim_tests.rs"
       ]
     },
@@ -270,13 +513,27 @@
         "crates/kestrike/src/storage/volume/suffix_entry_cap_tests.rs"
       ],
       "helpers": [
+        "crates/kestrike/src/failover/restart_tests.rs",
+        "crates/kestrike/src/failover/takeover_tests.rs",
         "crates/kestrike/src/storage/attempt_tests.rs",
+        "crates/kestrike/src/storage/boundary_tests.rs",
+        "crates/kestrike/src/storage/checkpoint_tests.rs",
+        "crates/kestrike/src/storage/device/sim.rs",
+        "crates/kestrike/src/storage/lookup_tests.rs",
         "crates/kestrike/src/storage/owner_fixture.rs",
         "crates/kestrike/src/storage/publication_tests.rs",
+        "crates/kestrike/src/storage/publish_tests.rs",
+        "crates/kestrike/src/storage/recovery/capture_tests.rs",
+        "crates/kestrike/src/storage/recovery/delta_tests.rs",
+        "crates/kestrike/src/storage/store/sim.rs",
+        "crates/kestrike/src/storage/store_tests.rs",
+        "crates/kestrike/src/storage/volume/journal_tests.rs",
         "crates/kestrike/src/storage/volume/warm_sim_tests.rs",
+        "crates/kestrike/src/storage/volume/warm_tests.rs",
         "crates/kestrike/src/storage/volume_fixture.rs"
       ],
       "code": [
+        "crates/kestrike/src/storage/recovery/durable.rs",
         "crates/kestrike/src/storage/release.rs"
       ]
     },
@@ -286,7 +543,9 @@
       ],
       "helpers": [
         "crates/kestrike/src/storage/recovery/delta_replay_oracle.rs",
-        "crates/kestrike/src/storage/recovery/delta_tests.rs"
+        "crates/kestrike/src/storage/recovery/delta_replay_tests.rs",
+        "crates/kestrike/src/storage/recovery/delta_tests.rs",
+        "crates/kestrike/src/storage/seeded.rs"
       ]
     },
     "e-owner-admission-stages-stop-fills-then-mutations-and-resume-before-withdrawal": {
@@ -296,7 +555,17 @@
         "crates/kestrike/src/net/owner_drain_tests.rs"
       ],
       "helpers": [
-        "crates/kestrike/src/net/put_tests.rs"
+        "crates/kestrike/src/failover/takeover_tests.rs",
+        "crates/kestrike/src/host/duties_tests.rs",
+        "crates/kestrike/src/host/lane_tests.rs",
+        "crates/kestrike/src/host/serve_loop_tests.rs",
+        "crates/kestrike/src/net/owner_entry_tests.rs",
+        "crates/kestrike/src/net/owner_tenure_tests.rs",
+        "crates/kestrike/src/net/owner_tests.rs",
+        "crates/kestrike/src/net/put_tests.rs",
+        "crates/kestrike/src/storage/owner_fixture.rs",
+        "crates/kestrike/src/storage/store/sim.rs",
+        "crates/kestrike/src/storage/store_tests.rs"
       ],
       "code": [
         "crates/kestrike/src/net/put.rs"
@@ -307,6 +576,8 @@
         "crates/kestrike/src/failover/planned/machine_tests.rs"
       ],
       "helpers": [
+        "crates/kestrike/src/failover/sim.rs",
+        "crates/kestrike/src/host/plan_tests.rs",
         "crates/kestrike/src/storage/store_tests.rs"
       ]
     },
@@ -315,8 +586,18 @@
         "crates/kestrike/src/host/duties_transfer_tests.rs"
       ],
       "helpers": [
+        "crates/kestrike/src/failover/fresh_tests.rs",
+        "crates/kestrike/src/failover/restart_tests.rs",
+        "crates/kestrike/src/failover/takeover_tests.rs",
+        "crates/kestrike/src/host/duties_cover_tests.rs",
+        "crates/kestrike/src/host/duties_roll_tests.rs",
         "crates/kestrike/src/host/duties_step_tests.rs",
-        "crates/kestrike/src/host/serve_tests.rs"
+        "crates/kestrike/src/host/fencer_tests.rs",
+        "crates/kestrike/src/host/recover_tests.rs",
+        "crates/kestrike/src/host/serve_tests.rs",
+        "crates/kestrike/src/storage/device/sim.rs",
+        "crates/kestrike/src/storage/store/sim.rs",
+        "crates/kestrike/src/storage/volume/gate_fixture.rs"
       ]
     },
     "e-planned-handoff-successor-excludes-an-invalidate-held-at-the-stop-of-mutations": {
@@ -324,9 +605,25 @@
         "crates/kestrike/src/host/duties_transfer_tests.rs"
       ],
       "helpers": [
+        "crates/kestrike/src/failover/fresh_tests.rs",
+        "crates/kestrike/src/failover/restart_tests.rs",
+        "crates/kestrike/src/failover/takeover_tests.rs",
+        "crates/kestrike/src/host/duties_capture_tests.rs",
         "crates/kestrike/src/host/duties_cover_tests.rs",
+        "crates/kestrike/src/host/duties_roll_tests.rs",
         "crates/kestrike/src/host/duties_step_tests.rs",
-        "crates/kestrike/src/host/serve_tests.rs"
+        "crates/kestrike/src/host/duties_tests.rs",
+        "crates/kestrike/src/host/fencer_tests.rs",
+        "crates/kestrike/src/host/link_tests.rs",
+        "crates/kestrike/src/host/recover_tests.rs",
+        "crates/kestrike/src/host/serve_loop_tests.rs",
+        "crates/kestrike/src/host/serve_tests.rs",
+        "crates/kestrike/src/storage/device/sim.rs",
+        "crates/kestrike/src/storage/owner_fixture.rs",
+        "crates/kestrike/src/storage/store/sim.rs",
+        "crates/kestrike/src/storage/store_tests.rs",
+        "crates/kestrike/src/storage/volume/gate_fixture.rs",
+        "crates/kestrike/src/storage/volume/warm_sim_tests.rs"
       ]
     },
     "e-planned-handoff-to-a-draining-target-is-admitted-and-the-target-serves-exactly-the-acknowledged-membership": {
@@ -334,9 +631,12 @@
         "crates/kestrike/src/net/takeover_history_tests/fleet/planned_handoff_tests.rs"
       ],
       "helpers": [
+        "crates/kestrike/src/failover/restart_tests.rs",
         "crates/kestrike/src/net/takeover_history_tests.rs",
         "crates/kestrike/src/net/takeover_history_tests/fleet.rs",
-        "crates/kestrike/src/net/takeover_history_tests/fleet/oracles.rs"
+        "crates/kestrike/src/net/takeover_history_tests/fleet/hosts.rs",
+        "crates/kestrike/src/net/takeover_history_tests/fleet/oracles.rs",
+        "crates/kestrike/src/oracle/"
       ]
     },
     "e-planned-handoff-to-a-target-of-equal-slots-and-a-larger-reserve-resumes-ahead-of-the-withdrawal": {
@@ -344,8 +644,18 @@
         "crates/kestrike/src/host/duties_transfer_target_tests.rs"
       ],
       "helpers": [
+        "crates/kestrike/src/failover/takeover_tests.rs",
+        "crates/kestrike/src/host/duties_capture_tests.rs",
+        "crates/kestrike/src/host/duties_roll_tests.rs",
         "crates/kestrike/src/host/duties_step_tests.rs",
         "crates/kestrike/src/host/duties_transfer_tests.rs",
+        "crates/kestrike/src/host/fallback_tests.rs",
+        "crates/kestrike/src/host/recover_tests.rs",
+        "crates/kestrike/src/host/serve_loop_tests.rs",
+        "crates/kestrike/src/host/serve_tests.rs",
+        "crates/kestrike/src/storage/owner_fixture.rs",
+        "crates/kestrike/src/storage/store/sim.rs",
+        "crates/kestrike/src/storage/store_tests.rs",
         "crates/kestrike/src/storage/volume/warm_sim_tests.rs"
       ]
     },
@@ -354,9 +664,19 @@
         "crates/kestrike/src/host/duties_transfer_target_tests.rs"
       ],
       "helpers": [
+        "crates/kestrike/src/failover/takeover_tests.rs",
+        "crates/kestrike/src/host/duties_capture_tests.rs",
+        "crates/kestrike/src/host/duties_roll_tests.rs",
         "crates/kestrike/src/host/duties_step_tests.rs",
+        "crates/kestrike/src/host/duties_tests.rs",
         "crates/kestrike/src/host/duties_transfer_tests.rs",
+        "crates/kestrike/src/host/fallback_tests.rs",
+        "crates/kestrike/src/host/recover_tests.rs",
+        "crates/kestrike/src/host/serve_loop_tests.rs",
         "crates/kestrike/src/host/serve_tests.rs",
+        "crates/kestrike/src/storage/owner_fixture.rs",
+        "crates/kestrike/src/storage/store/sim.rs",
+        "crates/kestrike/src/storage/store_tests.rs",
         "crates/kestrike/src/storage/volume/warm_sim_tests.rs"
       ]
     }
