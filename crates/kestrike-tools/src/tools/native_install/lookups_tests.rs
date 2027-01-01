@@ -1,12 +1,15 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
+use std::process::ExitStatus;
 use std::time::{Duration, Instant};
 
-use super::{failed, lookups};
+use super::{LIMIT, failed, judged, lookups};
 use crate::environ::Environ;
 use crate::paths::tests::Scratch;
+use crate::process::Interrupt;
 use crate::tools::native_install::USAGE;
 
 /// The limit a case gives a probe that ends by itself: far above the time a stand-in or the
@@ -48,9 +51,23 @@ fn environ(bin: &Path, log: &Path, more: &[(&str, &str)]) -> Environ {
     environ
 }
 
+/// The failed probes of the operands on a host that starts its programs under `environ`, each
+/// probe under `limit` and with no signal recorded.
+fn unsignalled(
+    environ: &Environ,
+    file: &OsStr,
+    headers: &[OsString],
+    libraries: &[OsString],
+    packages: &[OsString],
+    limit: Duration,
+) -> Result<Vec<String>, String> {
+    let none = Interrupt::new();
+    failed(environ, file, headers, libraries, packages, limit, &none)
+}
+
 /// The host of the install records: three headers, one library, one package.
 fn answered(environ: &Environ, file: &Path) -> Result<Vec<String>, String> {
-    failed(
+    unsignalled(
         environ,
         file.as_os_str(),
         &names(&["numaif.h", "execinfo.h", "linux/userfaultfd.h"]),
@@ -269,7 +286,7 @@ fn a_header_s_bytes_reach_the_compiler_as_given_and_the_printed_name_is_the_loss
     let header = OsString::from_vec(b"a\xffb.h".to_vec());
     let environ = environ(&bin, &log, &[]);
     let file = scratch.0.join("probe");
-    let failed = failed(&environ, file.as_os_str(), &[header], &[], &[], WAIT);
+    let failed = unsignalled(&environ, file.as_os_str(), &[header], &[], &[], WAIT);
     assert_eq!(
         failed.unwrap(),
         ["the header a\u{fffd}b.h (cc exited 1 and printed nothing)"]
@@ -305,7 +322,7 @@ fn a_header_that_is_found_is_held_whatever_its_text_does_and_the_probe_of_one_of
     let environ = environ(&bin, &log, &[]);
     let headers = [stops.into_os_string(), absent.clone().into_os_string()];
     let file = scratch.0.join("probe");
-    let failed = failed(&environ, file.as_os_str(), &headers, &[], &[], WAIT).unwrap();
+    let failed = unsignalled(&environ, file.as_os_str(), &headers, &[], &[], WAIT).unwrap();
     let opening = format!("the header {} (cc exited 1: ", absent.display());
     assert!(
         matches!(failed.as_slice(), [one] if one.starts_with(&opening) && one.contains("could not be found")),
@@ -319,6 +336,10 @@ fn a_header_that_is_found_is_held_whatever_its_text_does_and_the_probe_of_one_of
 /// stream, on one line, the line feed between them as a space. A word that sent a probe's
 /// words nowhere reports a host that holds libnuma, and whose scratch directory is gone or
 /// full, as a host without libnuma; one that kept the stream whole prints all of it.
+///
+/// A second stand-in prints 600 spaces and then a line of text: its entry says that the 512
+/// kept bytes hold no visible character, where a word that read blank kept bytes as an empty
+/// stream says that a linker which named its cause printed nothing.
 ///
 /// The host's own compiler then links against the C library, which every host that compiles
 /// holds, into a FILE whose directory does not stand: that probe fails too, and its entry
@@ -335,7 +356,7 @@ fn a_failed_probe_carries_the_first_bytes_of_what_its_program_printed() {
     let file = scratch.0.join("probe");
     let stand_in = environ(&bin, &log, &[("CC", "wordy-cc")]);
     let failed_under = |environ: &Environ, file: &Path, library: &str| {
-        failed(
+        unsignalled(
             environ,
             file.as_os_str(),
             &[],
@@ -352,6 +373,16 @@ fn a_failed_probe_carries_the_first_bytes_of_what_its_program_printed() {
         "x".repeat(512 - 55)
     );
     assert_eq!(failed_under(&stand_in, &file, "numa"), [kept]);
+    let blank = "cat > /dev/null\nprintf '%600s' '' >&2\necho 'ld: no room' >&2\nexit 1\n";
+    program(&bin, "blank-cc", blank);
+    let blanks = environ(&bin, &log, &[("CC", "blank-cc")]);
+    assert_eq!(
+        failed_under(&blanks, &file, "numa"),
+        [
+            "the library numa (blank-cc exited 1 and printed no visible character in its first 512 \
+          bytes)"
+        ]
+    );
     let gone = scratch.0.join("gone").join("probe");
     let host = environ(&bin, &log, &[]);
     let unwritten = failed_under(&host, &gone, "c");
@@ -362,40 +393,199 @@ fn a_failed_probe_carries_the_first_bytes_of_what_its_program_printed() {
     );
 }
 
-/// A probe that runs past its limit has answered nothing: the word ends it, reaps it and stops
-/// with a sentence that names the program and the limit. The stand-in compiler writes its
-/// process id and sleeps for thirty seconds without a read of its standard input; the second
+/// Whether the process `id` runs: its state file stands and names another state than that of
+/// a process that has ended and waits for its reap.
+fn runs(id: &str) -> bool {
+    let stat = fs::read_to_string(Path::new("/proc").join(id).join("stat")).unwrap_or_default();
+    let behind = stat.rsplit(')').next().unwrap_or_default();
+    !matches!(behind.trim_start().chars().next(), None | Some('Z' | 'X'))
+}
+
+/// Fails where one of the processes whose ids `log` holds, parted by blanks, still runs ten
+/// seconds on: a process that SIGKILL ended leaves its state a moment behind the signal.
+fn none_runs(log: &Path) {
+    let ids = fs::read_to_string(log).unwrap();
+    let ids: Vec<&str> = ids.split_whitespace().collect();
+    assert_eq!(ids.len(), 2, "the stand-in wrote its id and its helper's");
+    let began = Instant::now();
+    while ids.iter().any(|id| runs(id)) {
+        let running: Vec<&&str> = ids.iter().filter(|id| runs(id)).collect();
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "of the probe's processes {ids:?}, {running:?} run on"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A compiler that starts a helper, writes its own process id and the helper's to `$LOG` and
+/// waits for the helper, which sleeps for thirty seconds: a wrapper that waits on the compiler
+/// it started. It reads nothing of its standard input.
+const WAITING: &str = "sleep 30 &\necho \"$$ $!\" > \"$LOG\"\nwait\n";
+
+/// A probe that runs past its limit has answered nothing: the word ends the probe's process
+/// group, reaps its program and stops with a sentence that names the program and the limit.
+/// The stand-in compiler is [`WAITING`]; the second
 /// row's header is 1,300 bytes long, so its probe's text fills most of the smallest pipe, and
-/// the word's write of it returns all the same. Each row ends within half the stand-in's
-/// sleep, and the process of that id is gone when the word returns. A word that waited for the
-/// probe's exit returns behind the sleep with a probe that passed.
+/// the word's write of it returns all the same. Each row ends within half the helper's
+/// sleep, and neither the stand-in nor its helper runs when the word has returned. A word that
+/// waited for the probe's exit returns behind the sleep with a probe that passed, and one that
+/// ended the probe's program alone leaves the helper it waited on running.
 #[test]
-fn a_probe_that_runs_past_its_limit_is_ended_and_has_answered_nothing() {
+fn a_probe_that_runs_past_its_limit_is_ended_with_its_group_and_has_answered_nothing() {
     let limit = Duration::from_secs(1);
     let scratch = Scratch::new("lookups-limit");
     let (bin, log) = (scratch.0.join("bin"), scratch.0.join("log"));
     fs::create_dir(&bin).unwrap();
-    program(&bin, "cc", "echo $$ > \"$LOG\"\nexec sleep 30\n");
+    program(&bin, "cc", WAITING);
     let file = scratch.0.join("probe");
     let environ = environ(&bin, &log, &[]);
     for header in ["numaif.h".to_owned(), "a".repeat(1300)] {
         let began = Instant::now();
         let headers = names(&[header.as_str()]);
-        let stopped = failed(&environ, file.as_os_str(), &headers, &[], &[], limit)
+        let stopped = unsignalled(&environ, file.as_os_str(), &headers, &[], &[], limit)
             .expect_err("a probe that sleeps past its limit");
         assert_eq!(
             stopped,
-            "the probe cc ran past its limit of 1s and was ended"
+            "the probe cc ran past its limit of 1s and its process group was ended"
         );
         assert!(
             began.elapsed() < Duration::from_secs(15),
             "{:?}",
             began.elapsed()
         );
-        let id = fs::read_to_string(&log).unwrap();
-        let entry = Path::new("/proc").join(id.trim());
-        assert!(!entry.exists(), "the probe {} runs on", id.trim());
+        none_runs(&log);
     }
+}
+
+/// A probe that exits leaves no process of its group behind either: the stand-in compiler
+/// starts a helper that sleeps for thirty seconds with the probe's standard error open, writes
+/// both ids and exits at once, with 0 in the first row and with 1 in the second. The first
+/// probe passes and the second fails with nothing printed, each within half the helper's
+/// sleep, and the helper does not run when the word has returned. A word that stopped a
+/// probe's group at the limit alone leaves the helper running behind each row, and waits
+/// through the helper's sleep for the end of the stream the helper holds in the second.
+#[test]
+fn a_probe_that_exits_leaves_no_process_of_its_group_behind() {
+    let scratch = Scratch::new("lookups-left");
+    let (bin, log) = (scratch.0.join("bin"), scratch.0.join("log"));
+    fs::create_dir(&bin).unwrap();
+    let leaving = |code: u8| format!("sleep 30 &\necho \"$$ $!\" > \"$LOG\"\nexit {code}\n");
+    program(&bin, "passing-cc", &leaving(0));
+    program(&bin, "failing-cc", &leaving(1));
+    let file = scratch.0.join("probe");
+    for (compiler, entries) in [
+        ("passing-cc", &[][..]),
+        (
+            "failing-cc",
+            &["the header numaif.h (failing-cc exited 1 and printed nothing)"][..],
+        ),
+    ] {
+        let environ = environ(&bin, &log, &[("CC", compiler)]);
+        let began = Instant::now();
+        let failed = unsignalled(
+            &environ,
+            file.as_os_str(),
+            &names(&["numaif.h"]),
+            &[],
+            &[],
+            WAIT,
+        );
+        assert_eq!(failed.expect("the probe answers"), entries, "{compiler}");
+        assert!(
+            began.elapsed() < Duration::from_secs(15),
+            "{compiler}: {:?}",
+            began.elapsed()
+        );
+        none_runs(&log);
+    }
+}
+
+/// An exit that the word sees behind the limit is no answer, whatever its status. The first
+/// part gives [`judged`] the readings of the clock by hand, for a probe that began under a
+/// limit of one second and whose program exited 0: seen at the limit it answers with its
+/// status, seen a nanosecond behind it or not seen at all it has run past its limit, and a
+/// program that a signal ended inside the limit has ended otherwise than by an exit. A word
+/// that took the status of each exit it saw counts the late probe as one that passed, and the
+/// build goes on behind a probe past its limit. The second part is a probe whose program
+/// closes its standard error at once and exits 0 three seconds on, under the same limit: the
+/// end of its stream comes inside the limit and its exit does not, and the word stops there.
+/// The word's own limit is one minute; each case of this file gives a probe its own.
+#[test]
+fn an_exit_seen_behind_the_limit_is_no_answer_whatever_its_status() {
+    assert_eq!(LIMIT, Duration::from_secs(60));
+    let limit = Duration::from_secs(1);
+    let began = Instant::now();
+    let passed = ExitStatus::from_raw(0);
+    let past = "the probe cc ran past its limit of 1s and its process group was ended";
+    let seen = |behind: Duration, status| judged("cc", limit, began, Some(began + behind), status);
+    assert_eq!(seen(limit, passed), Ok(0));
+    assert_eq!(seen(limit, ExitStatus::from_raw(1 << 8)), Ok(1));
+    let late = limit + Duration::from_nanos(1);
+    assert_eq!(seen(late, passed), Err(past.to_owned()));
+    assert_eq!(
+        judged("cc", limit, began, None, passed),
+        Err(past.to_owned())
+    );
+    let killed = seen(Duration::ZERO, ExitStatus::from_raw(libc::SIGKILL));
+    let opening = "the probe cc ended otherwise than by an exit: ";
+    assert!(
+        killed.as_ref().is_err_and(|why| why.starts_with(opening)),
+        "{killed:?}"
+    );
+    let scratch = Scratch::new("lookups-late");
+    let (bin, log) = (scratch.0.join("bin"), scratch.0.join("log"));
+    fs::create_dir(&bin).unwrap();
+    program(&bin, "cc", "exec 2>&-\nsleep 3\nexit 0\n");
+    let file = scratch.0.join("probe");
+    let headers = names(&["numaif.h"]);
+    let environ = environ(&bin, &log, &[]);
+    let stopped = unsignalled(&environ, file.as_os_str(), &headers, &[], &[], limit);
+    assert_eq!(stopped, Err(past.to_owned()));
+}
+
+/// A signal that the word records ends the wait for a probe and the probe's group with it: a
+/// probe leads a session of its own, which a signal to the word's process group does not
+/// reach. With a signal recorded ahead of the call the word starts no probe, and the stand-in
+/// writes no id. With SIGTERM recorded three tenths of a second into the wait for
+/// [`WAITING`], under a limit of one minute, the word stops with a sentence that names the
+/// signal and the program within half the helper's sleep, and neither the stand-in nor its
+/// helper runs when it has returned. A word that read the record at the limit alone returns
+/// behind the helper's sleep, and one that left the probe to the signal leaves both running.
+#[test]
+fn a_recorded_signal_ends_the_wait_and_the_probe_s_group() {
+    let scratch = Scratch::new("lookups-signalled");
+    let (bin, log) = (scratch.0.join("bin"), scratch.0.join("log"));
+    fs::create_dir(&bin).unwrap();
+    program(&bin, "cc", WAITING);
+    let file = scratch.0.join("probe");
+    let environ = environ(&bin, &log, &[]);
+    let headers = names(&["numaif.h"]);
+    let under = |interrupt: &Interrupt| {
+        let file = file.as_os_str();
+        failed(&environ, file, &headers, &[], &[], WAIT, interrupt)
+    };
+    let stopped = Err("signal 15 ended the wait for the probe cc".to_owned());
+    let ahead = Interrupt::new();
+    ahead.record(libc::SIGTERM);
+    assert_eq!(under(&ahead), stopped);
+    assert!(!log.exists(), "a probe started behind a recorded signal");
+    let during = Interrupt::new();
+    let began = Instant::now();
+    let answered = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(300));
+            during.record(libc::SIGTERM);
+        });
+        under(&during)
+    });
+    assert_eq!(answered, stopped);
+    assert!(
+        began.elapsed() < Duration::from_secs(15),
+        "{:?}",
+        began.elapsed()
+    );
+    none_runs(&log);
 }
 
 /// The operands part at `--libraries` and at `--packages` behind it; a call without either is
@@ -403,9 +593,12 @@ fn a_probe_that_runs_past_its_limit_is_ended_and_has_answered_nothing() {
 /// carry: a header that holds `>`, `"`, a line feed or a carriage return, each of which ends
 /// the name inside the probe's text, since the preprocessor reads a bare carriage return as
 /// the end of a line; a header of 1,400 bytes, whose probe's text is longer than the 4,096
-/// bytes the smallest pipe holds; and a package that opens with `-`, which `pkg-config` reads
+/// bytes the smallest pipe holds; a library or a package that holds a line feed or a carriage
+/// return, which would part the one line on which the word names its failed probe; and a
+/// package that opens with `-`, which `pkg-config` reads
 /// as an option. A word that handed such an operand on answers for another header, as for
 /// `a` where it was asked for `a` and `b.h` on two lines, waits on a probe that does not read,
+/// prints a failed probe of the library `nu` and a line `ma` behind it,
 /// or takes `pkg-config --exists --version` at exit 0 for a package the host holds.
 #[test]
 fn operands_without_the_two_marks_in_their_order_or_that_no_probe_can_carry_are_the_usage() {
@@ -421,6 +614,10 @@ fn operands_without_the_two_marks_in_their_order_or_that_no_probe_can_carry_are_
         &["numaif.h\n#include <other.h", "--libraries", "--packages"],
         &["a\rb.h", "--libraries", "--packages"],
         &[long.as_str(), "--libraries", "--packages"],
+        &["--libraries", "nu\nma", "--packages"],
+        &["--libraries", "numa\r", "--packages"],
+        &["--libraries", "--packages", "open\nssl"],
+        &["--libraries", "--packages", "openssl", "\rx"],
         &["--libraries", "--packages", "--version"],
         &["--libraries", "--packages", "openssl", "-x"],
     ] {

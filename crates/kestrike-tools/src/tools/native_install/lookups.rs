@@ -32,43 +32,63 @@
 //!
 //! A probe asks the host for its operand byte for byte: a HEADER's bytes stand in the probe's
 //! text as they were given, and the printed name alone is the lossy form of one that is no
-//! UTF-8. An operand that no probe can carry is the usage at exit 2, ahead of the first probe:
+//! UTF-8. An operand that no probe can carry, or that the word's one line of result cannot, is
+//! the usage at exit 2, ahead of the first probe:
 //! a HEADER that holds `>`, `"`, a line feed or a carriage return, each of which ends the name
 //! inside the probe's text, since the preprocessor reads a carriage return as the end of a line
-//! as well; a HEADER whose probe's text is longer than [`TEXT`] bytes; and a PACKAGE whose
-//! first byte is `-`, which `pkg-config` reads as an option.
+//! as well; a HEADER whose probe's text is longer than [`TEXT`] bytes; a LIBRARY or a PACKAGE
+//! that holds a line feed or a carriage return, which would part the result's line where the
+//! word names its probe; and a PACKAGE whose first byte is `-`, which `pkg-config` reads as an
+//! option.
 //!
 //! No probe holds the word. The word writes a probe's text in one write, and a text of at most
 //! [`TEXT`] bytes fits the smallest buffer Linux gives a pipe, so the write returns whether or
-//! not the probe reads. Each probe then runs under [`LIMIT`] in the crate's bounded capture,
-//! [`kept_within`]: its standard output goes nowhere, its standard error is read to its end,
-//! and the word keeps the first [`KEPT_BYTES`] bytes of it. At the limit the capture ends the
-//! probe's program with SIGKILL and reaps it; a process that program started and left behind
-//! is not the word's child.
+//! not the probe reads. Each probe's program leads a session and a process group of its own
+//! and runs under [`LIMIT`], which counts from a reading of the clock ahead of its start: its
+//! standard output goes nowhere, and a thread of the word reads its standard error to its end
+//! and keeps the first [`KEPT_BYTES`] bytes of it. The word waits for the program's exit, for
+//! the limit or for a SIGINT, SIGTERM or SIGHUP, which it records, and then ends the probe's
+//! process group through the crate's group stop, [`stop_group`], whichever of the three came:
+//! SIGTERM and then SIGKILL to the group in immediate succession, and a reap of the program
+//! bounded by [`REAP`]. The program stays unreaped until that stop, so its id names its group
+//! when the signals go out. A compiler that the probe's program started and waits on, and a
+//! process it left behind in its group, so end with the probe. The stop reaches the group's
+//! members that the word may signal: a process that moved to a session or a group of its own,
+//! or that took other credentials, can run on behind it.
 //!
 //! The word prints nothing and exits 0 where each probe exits 0. Where a probe exits
 //! otherwise, the word prints each failed probe in the operands' order, parted by `; ` and
 //! with no line feed, and exits 1 with nothing on standard error. A failed probe is named by
 //! its kind, `the header NAME`, `the library NAME` or `the pkg-config metadata of NAME`, with
 //! the program, its exit status and what it printed on standard error behind it in
-//! parentheses. A failed probe is not yet a file the host lacks: a link that cannot write FILE
+//! parentheses. Where the program printed nothing the entry says so, and where the kept bytes
+//! hold no visible character it says that of them, since the stream can hold text behind them.
+//! A failed probe is not yet a file the host lacks: a link that cannot write FILE
 //! exits as a link that finds no library does, and the program's own words tell the two apart.
-//! A probe that does not start, whose end cannot be read, that a signal ends or that runs past
-//! [`LIMIT`] has answered nothing: the word stops at it with exit 1, nothing on standard output
-//! and one line on standard error that names the program and the cause, which `build` reads as
-//! probes that did not run.
+//! A probe that does not start, whose end cannot be read, that a signal ends, that the word
+//! does not see exit within [`LIMIT`] of its start, whose group the stop does not see end, or
+//! whose wait a recorded signal ends has answered nothing: the word stops at it with exit 1,
+//! nothing on standard output and one line on standard error that names the program and the
+//! cause, which `build` reads as probes that did not run. So has a probe that exits otherwise
+//! than 0 and whose standard error a process outside its group holds open to the limit.
 
 use std::env;
 use std::ffi::{OsStr, OsString};
-use std::io::Write;
+use std::fmt::Display;
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::process::Stdio;
-use std::time::Duration;
+use std::process::{Child, ChildStderr, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use super::cleared::KEPT;
 use super::command::USAGE;
 use crate::environ::{Environ, get};
-use crate::process::{Interrupt, Overlong, kept_within, refuse_ignored_sigchld, spawned};
+use crate::process::{
+    GroupStop, GroupStopped, INTERRUPT, Interrupt, Leader, Overlong, POLL, install_handlers,
+    leader_left_by, refuse_ignored_sigchld, session, spawned_hooked, stop_group,
+};
 use crate::tools::json_field::document::Stop;
 
 /// The operand that opens the libraries.
@@ -80,6 +100,8 @@ const PROGRAM: &[u8] = b"int main(void) { return 0; }\n";
 /// The longest run of one probe. A preprocessing, a link of one empty program and a query of
 /// `pkg-config` each end within a second on a host that builds the pinned SPDK.
 const LIMIT: Duration = Duration::from_secs(60);
+/// The longest wait for the reap of a probe's program behind the SIGKILL to its group.
+const REAP: Duration = Duration::from_secs(10);
 /// The most bytes of a probe's text: one page of the smallest size Linux has, which the
 /// buffer of every pipe holds whole.
 const TEXT: usize = 4096;
@@ -113,42 +135,133 @@ fn parted(environ: &Environ, name: &str) -> Vec<OsString> {
 
 /// What a failed probe printed on standard error, as the word shows it behind the probe's exit
 /// status: the kept bytes on one line, each control character as a space and the blanks at
-/// either end cut, or the words that it printed nothing.
+/// either end cut. A stream of no byte reads as the words that the probe printed nothing, and
+/// kept bytes of no visible character as the words that say so of their count, since the
+/// stream can hold text behind them.
 fn printed(stderr: &[u8]) -> String {
     let shown = |letter: char| if letter.is_control() { ' ' } else { letter };
     let line: String = String::from_utf8_lossy(stderr).chars().map(shown).collect();
-    match line.trim() {
-        "" => " and printed nothing".to_owned(),
-        line => format!(": {line}"),
+    match (stderr.len(), line.trim()) {
+        (0, _) => " and printed nothing".to_owned(),
+        (count, "") => format!(" and printed no visible character in its first {count} bytes"),
+        (_, line) => format!(": {line}"),
     }
+}
+
+/// Reads `stream`, a probe's standard error, to its end on a thread of its own and sends its
+/// first [`KEPT_BYTES`] bytes: the bytes behind them are read and dropped, so the probe meets
+/// no full pipe and the word holds no more of the stream than those first bytes.
+///
+/// # Errors
+///
+/// `kept` returns the error of a thread that does not start.
+fn kept(stream: Option<ChildStderr>) -> io::Result<Receiver<io::Result<Vec<u8>>>> {
+    let (found, finds) = mpsc::channel();
+    thread::Builder::new().spawn(move || {
+        let mut first = Vec::new();
+        let read = stream.map_or(Ok(0), |mut stream| {
+            let bound = u64::try_from(KEPT_BYTES).unwrap_or(u64::MAX);
+            let kept = stream.by_ref().take(bound).read_to_end(&mut first);
+            kept.and_then(|_| io::copy(&mut stream, &mut io::sink()))
+        });
+        // The receiver is gone where the word took a probe's end without its text.
+        let _ = found.send(read.map(|_| first));
+    })?;
+    Ok(finds)
+}
+
+/// Ends the process group that `child` leads, through the crate's group stop: SIGTERM and then
+/// SIGKILL to the group in immediate succession, and a reap of the leader bounded by [`REAP`].
+/// The status is the reap's, which is the leader's own where it exited ahead of the stop.
+///
+/// # Errors
+///
+/// `ended` returns the sentence of a stop that did not reap the leader: the group may still
+/// hold a process.
+fn ended(child: &mut Child, named: &str) -> Result<ExitStatus, String> {
+    let stop = GroupStop::new(Duration::ZERO, None, Some(REAP), POLL);
+    let left = match stop_group(child, &stop) {
+        Ok(GroupStopped::Reaped(status)) => return Ok(status),
+        Ok(GroupStopped::Running) => {
+            format!("its program stayed unreaped {REAP:?} behind the group's SIGKILL")
+        }
+        Ok(GroupStopped::ReapedElsewhere) => "another waiter reaped its program".to_owned(),
+        Err(error) => format!("the stop failed: {error}"),
+    };
+    Err(format!(
+        "the process group of the probe {named} was not seen to end: {left}, so a process of \
+         it may still run"
+    ))
+}
+
+/// The exit status the word takes of the probe `named`, which began at `begun` under `limit`.
+/// `exited` is the clock's reading behind the wait that found the probe's program exited,
+/// `None` where the wait ended with the program running, and `status` is what the reap behind
+/// the group's stop gave. `judged` reads no clock: an exit that the word saw more than `limit`
+/// behind `begun` is no answer, whatever its status, since the group's stop has run by then
+/// and a build that went on would count a probe past its limit as one that passed.
+///
+/// # Errors
+///
+/// `judged` returns the sentence of a probe not seen to exit within `limit` of `begun`, and of
+/// one whose program a signal ended.
+fn judged(
+    named: &str,
+    limit: Duration,
+    begun: Instant,
+    exited: Option<Instant>,
+    status: ExitStatus,
+) -> Result<i32, String> {
+    if !exited.is_some_and(|seen| seen.duration_since(begun) <= limit) {
+        return Err(format!(
+            "the probe {named} ran past its limit of {limit:?} and its process group was ended"
+        ));
+    }
+    let code = status.code();
+    code.ok_or_else(|| format!("the probe {named} ended otherwise than by an exit: {status}"))
 }
 
 /// What the probe `program`, started with `arguments` under exactly the variables of `environ`,
 /// failed with, or `None` where it exits 0: the program, its exit status and what it printed on
 /// standard error, as [`printed`] shows the first [`KEPT_BYTES`] bytes of it. With a `text`, of
 /// [`TEXT`] bytes at the most, the program reads it on standard input; one that ends without
-/// reading it leaves a closed pipe, and its exit status alone counts. The probe runs under
-/// `limit`, and at the limit the capture ends it and reaps it.
+/// reading it leaves a closed pipe, and its exit status alone counts.
+///
+/// The program leads a session and a process group of its own, and `limit` counts from a
+/// reading of the clock ahead of its start. The wait ends at the program's exit, at the limit
+/// or at a signal that `interrupt` records, and every end then goes through [`ended`], with
+/// the program held unreaped until that stop so that its id names its group: no process that
+/// the program started and left in its group runs behind the probe, whichever way it ended.
 ///
 /// # Errors
 ///
 /// `probed` returns the sentence of a probe that answered nothing: one that does not start,
-/// whose end cannot be read, that runs past `limit`, or that a signal ends.
+/// whose end or whose standard error cannot be read, that [`judged`] refuses, whose group
+/// [`ended`] did not see end, or whose wait a recorded signal ended.
 fn probed(
     environ: &Environ,
     program: &OsStr,
     arguments: &[OsString],
     text: Option<&[u8]>,
     limit: Duration,
+    interrupt: &Interrupt,
 ) -> Result<Option<String>, String> {
+    let named = program.to_string_lossy();
+    let signalled = |signal: i32| format!("signal {signal} ended the wait for the probe {named}");
+    if let Some(signal) = interrupt.recorded() {
+        return Err(signalled(signal));
+    }
     let input = || match text {
         Some(_) => Stdio::piped(),
         None => Stdio::null(),
     };
-    let named = program.to_string_lossy();
-    let started = spawned(program, environ, Overlong::Skipped, &mut |command| {
+    let begun = Instant::now();
+    let cutoff = begun.checked_add(limit);
+    let cutoff = cutoff.ok_or_else(|| format!("the clock does not hold the limit {limit:?}"))?;
+    let started = spawned_hooked(program, environ, Overlong::Skipped, &mut |command| {
         command.args(arguments).stdin(input());
         command.stdout(Stdio::null()).stderr(Stdio::piped());
+        session(command);
         Ok(())
     });
     let mut child =
@@ -158,33 +271,47 @@ fn probed(
         // without it, and the pipe closes behind it.
         let _ = pipe.write_all(text);
     }
-    // The tool installs no handler that records a signal, so the capture's record stays empty
-    // and the first error below does not arise.
-    let kept = kept_within(child, limit, KEPT_BYTES, &Interrupt::new())
-        .map_err(|stop| format!("signal {} ended the wait for the probe {named}", stop.0))?
-        .map_err(|error| format!("the end of the probe {named} cannot be read: {error}"))?;
-    let Some((output, _)) = kept else {
+    let reader = kept(child.stderr.take());
+    let recorded = || interrupt.recorded().is_some();
+    let waited = leader_left_by(child.id(), Some(cutoff), POLL, &recorded);
+    let seen = Instant::now();
+    if matches!(waited, Ok(Leader::Reaped)) {
         return Err(format!(
-            "the probe {named} ran past its limit of {limit:?} and was ended"
+            "another waiter reaped the probe {named}, so a process of its group may still run"
         ));
-    };
-    match output.status.code() {
-        Some(0) => Ok(None),
-        Some(code) => Ok(Some(format!(
-            "{named} exited {code}{}",
-            printed(&output.stderr)
-        ))),
-        None => Err(format!(
-            "the probe {named} ended otherwise than by an exit: {}",
-            output.status
-        )),
     }
+    let status = ended(&mut child, &named)?;
+    let waited =
+        waited.map_err(|error| format!("the end of the probe {named} cannot be read: {error}"))?;
+    if let Some(signal) = interrupt.recorded() {
+        return Err(signalled(signal));
+    }
+    let exited = (waited == Leader::Exited).then_some(seen);
+    let code = judged(&named, limit, begun, exited, status)?;
+    if code == 0 {
+        return Ok(None);
+    }
+    let unread = |why: &dyn Display| {
+        format!("what the probe {named} printed on standard error cannot be read: {why}")
+    };
+    let reader = reader.map_err(|error| unread(&error))?;
+    // Behind the group's stop the stream ends unless a process outside the group holds it.
+    let left = cutoff.saturating_duration_since(Instant::now());
+    let first = reader
+        .recv_timeout(left)
+        .map_err(|_| {
+            unread(&format_args!(
+                "it did not end within the limit of {limit:?}"
+            ))
+        })?
+        .map_err(|error| unread(&error))?;
+    Ok(Some(format!("{named} exited {code}{}", printed(&first))))
 }
 
 /// The probes of `headers`, `libraries` and `packages` that fail on a host that starts its
 /// programs under `environ`, in that order, each by its kind and name with what [`probed`]
 /// gives for it in parentheses. A link writes its program to `file`, and each probe runs under
-/// `limit`.
+/// `limit` and ends at a signal that `interrupt` records.
 ///
 /// # Errors
 ///
@@ -197,6 +324,7 @@ pub(crate) fn failed(
     libraries: &[OsString],
     packages: &[OsString],
     limit: Duration,
+    interrupt: &Interrupt,
 ) -> Result<Vec<String>, String> {
     let mut compiler = parted(environ, "CC");
     if compiler.is_empty() {
@@ -205,7 +333,14 @@ pub(crate) fn failed(
     let compiled = |more: &[&[OsString]], text: &[u8]| {
         let mut arguments = compiler[1..].to_vec();
         arguments.extend(more.iter().flat_map(|words| words.iter().cloned()));
-        probed(environ, &compiler[0], &arguments, Some(text), limit)
+        probed(
+            environ,
+            &compiler[0],
+            &arguments,
+            Some(text),
+            limit,
+            interrupt,
+        )
     };
     let words = |words: &[&str]| -> Vec<OsString> { words.iter().map(OsString::from).collect() };
     let mut failed = Vec::new();
@@ -225,7 +360,8 @@ pub(crate) fn failed(
     }
     for package in packages {
         let asked = [OsString::from("--exists"), package.clone()];
-        if let Some(why) = probed(environ, OsStr::new("pkg-config"), &asked, None, limit)? {
+        let program = OsStr::new("pkg-config");
+        if let Some(why) = probed(environ, program, &asked, None, limit, interrupt)? {
             let package = package.to_string_lossy();
             failed.push(format!("the pkg-config metadata of {package} ({why})"));
         }
@@ -233,29 +369,41 @@ pub(crate) fn failed(
     Ok(failed)
 }
 
-/// Whether a probe can carry each of `headers` and `packages` as it was given. A header's name
+/// Whether a probe can carry each of `headers` and `packages` as it was given, and the word's
+/// one line of result each of `libraries` and `packages`. A header's name
 /// stands in the probe's text between quotes and between `<` and `>` on one line, so one that
 /// holds `>`, `"`, a line feed or a carriage return, which the preprocessor reads as the end
 /// of a line as well, asks for another file; a header whose probe's text is longer than
 /// [`TEXT`] bytes is one that a probe could leave unread with the word's write of it waiting;
+/// a library or a package that holds a line feed or a carriage return would part the line on
+/// which the word names its failed probe;
 /// and `pkg-config` takes a word that opens with `-` as an option and answers for no package.
-fn carried(headers: &[OsString], packages: &[OsString]) -> bool {
-    let ends = |byte: &u8| matches!(byte, b'>' | b'"' | b'\n' | b'\r');
+fn carried(headers: &[OsString], libraries: &[OsString], packages: &[OsString]) -> bool {
+    let parts = |byte: &u8| matches!(byte, b'\n' | b'\r');
+    let ends = |byte: &u8| matches!(byte, b'>' | b'"') || parts(byte);
     let cut = |header: &OsString| {
         let name = header.as_bytes();
         name.iter().any(ends) || presence(name).len() > TEXT
     };
+    let parted = |name: &OsString| name.as_bytes().iter().any(parts);
     let option = |package: &OsString| package.as_bytes().first() == Some(&b'-');
-    !headers.iter().any(cut) && !packages.iter().any(option)
+    !headers.iter().any(cut)
+        && !libraries.iter().chain(packages).any(parted)
+        && !packages.iter().any(option)
 }
 
-/// `lookups` answers the word for FILE and the operands behind it.
+/// `lookups` answers the word for FILE and the operands behind it. Ahead of its first probe it
+/// installs the crate's handlers of SIGINT, SIGTERM and SIGHUP, which record a signal: a probe
+/// leads a session of its own, which a signal to the word's process group does not reach, and
+/// the word ends the probe's group at the record.
 ///
 /// # Errors
 ///
 /// `lookups` returns `Stop::exit(2, USAGE)` for operands without `--libraries` or without
-/// `--packages` behind it and for an operand that no probe can carry, a refusal where SIGCHLD
-/// is ignored, since the status of no probe could be read, a refusal with the sentence of a
+/// `--packages` behind it and for an operand that no probe or no line of result can carry, a
+/// refusal where SIGCHLD
+/// is ignored, since the status of no probe could be read, or where the handlers are not
+/// installed, a refusal with the sentence of a
 /// probe that answered nothing, and exit 1 with the failed probes on standard output where one
 /// fails.
 pub fn lookups(file: &OsStr, operands: &[OsString]) -> Result<String, Stop> {
@@ -265,14 +413,19 @@ pub fn lookups(file: &OsStr, operands: &[OsString]) -> Result<String, Stop> {
     let (headers, rest) = (&operands[..libraries], &operands[libraries + 1..]);
     let packages = at(PACKAGES, rest).ok_or_else(usage)?;
     let (libraries, packages) = (&rest[..packages], &rest[packages + 1..]);
-    if !carried(headers, packages) {
+    if !carried(headers, libraries, packages) {
         return Err(usage());
     }
     refuse_ignored_sigchld().map_err(Stop::refused)?;
+    install_handlers().map_err(|error| {
+        Stop::refused(format!("the signal handlers are not installed: {error}"))
+    })?;
     let kept = |name: &&str| env::var_os(name).map(|value| (OsString::from(name), value));
     let environ: Environ = KEPT.iter().filter_map(kept).collect();
-    let failed =
-        failed(&environ, file, headers, libraries, packages, LIMIT).map_err(Stop::refused)?;
+    let failed = failed(
+        &environ, file, headers, libraries, packages, LIMIT, &INTERRUPT,
+    )
+    .map_err(Stop::refused)?;
     if failed.is_empty() {
         return Ok(String::new());
     }
