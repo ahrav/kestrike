@@ -542,8 +542,8 @@ type AtPark = Box<dyn FnOnce(&str) + Send>;
 
 /// The scene of the arms of the allocation's case that ask through the runtime's wake: `given` behind the wake of a runtime with two stages noted, whose polling thread is a stand-in that stays parked. Without `stops`, a waiter is parked on a queued get, which no polling side takes. With `stops`, a park's hook, a thread stands in that runtime's stop where the scene returns; behind the stop's return on the notice it parks as the program's starter does, with the contained notice, and its park calls that hook. Returns the supervisor that wakes ahead of `given`, and what the case reads behind the arm's parks: the waiter's request ended `Contained` and the notice names the two stages, or the stop returned the contained report with no release. The waiter and the stopping thread keep what their calls returned and stay parked for the life of the process.
 ///
-/// The wait for the waiter's park ends once the lock counts it parked; the wait for the stopping thread ends once a lend is refused `Stopped`, which the stop's close of admission gives ahead of its wait for the notice; the wait for either thread's answer ends once the thread stored it. Each fails at the cases' deadline. A wake that tells no notice leaves the notice's read, or the stop, waiting, which the child's deadline ends.
-#[cfg(debug_assertions)]
+/// The wait for the waiter's park ends once the lock counts it parked; the wait for the stopping thread ends once a lend is refused `Stopped`, which the stop's close of admission gives ahead of its wait for the notice; the wait for either thread's answer ends once the thread stored it. Each fails at the cases' deadline. A wake that tells no notice leaves the notice's read, or the stop, waiting, which the child's deadline ends. The lock's count of parked waiters is compiled for a test build without the flag `loom` alone, so the scene and the case that asks through it are compiled for such a build alone.
+#[cfg(all(debug_assertions, not(loom)))]
 fn behind_the_wake(
     given: Arc<dyn Supervisor>,
     stops: Option<AtPark>,
@@ -621,7 +621,7 @@ fn behind_the_wake(
 /// The second arm asks through the runtime's wake, as a port and a watchdog ask a hosted start's supervisor: over a shell with two stages noted and a waiter parked on a queued get, the wake contains the table, wakes the waiter and tells its notice ahead of the program's supervisor, under the same refusal. The waiter reads `Contained` and the notice names the two stages. That arm rejects a wake that copies the list of the completed stages for its notice, or allocates anywhere between the request and the park.
 ///
 /// The third arm asks through the wake while a thread stands in the runtime's stop. The notice wakes that thread, its stop returns the contained report with no release, and the thread parks as the program's starter does. The refusal holds from the request until both threads have reached their park, the asking one and the stopping one. That arm rejects a stop that allocates between the notice and its return, as one that puts the unjoined thread's handle into a list does.
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, not(loom)))]
 #[test]
 fn a_client_asked_to_contain_allocates_nothing_from_the_request_to_its_park() {
     crate::exact_child::run(UNALLOCATED, DEADLINE, || {
