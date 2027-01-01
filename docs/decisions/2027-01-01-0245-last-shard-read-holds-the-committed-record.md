@@ -292,9 +292,25 @@ The read stands behind the last page write for three reasons. The
 coverage leaves `Fencing::fenced` only with its `Ok`, so a count refused
 there is adopted by nobody. The fence's own requests keep their order, so
 a standing case that scripts a fence still shows what it showed. And the
-cases that do move are few enough to name: a case that counts or lists
-the store requests of a whole start takes one more read, and changes no
-assertion of what it shows. The price of the place: the pages below a
+standing cases that do move change no assertion of what they show. They
+are 114 in twelve files. Seventy-six are fleet histories that one oracle
+judges by its table of the requests an incarnation intends; the table
+gains one row, the key one past the page count, read at most as often as
+the fence has rounds and never written. Thirty-three count or list the
+store requests of a fence or of a whole start and take one more read in
+each count or list. One arms a fault behind the fence's last request,
+which is now that read. Three replay the committed traces of the joint
+model of the coverage and the preservation. That model holds the pages of
+the count and does not take the fence's new read: the replay's driver
+passes over a read of the key one past the count that finds no record or
+the empty page at its first version, and over no other read, and a page
+count lowered below a page that a tenure wrote is outside the model. One
+is a control whose store double commits a takeover's write without the
+predecessor's suffix. The takeover now refuses that record at its last
+read, which a case of the takeover's own shows, so the double answers the
+takeover's reads with the record as it sent it, and the control keeps
+showing what the history's reading catches behind a takeover that
+completed. The price of the place: the pages below a
 lowered count carry the refused tenure's fence, which a later tenure's
 fence carries forward as it carries any predecessor's. While the refused
 tenure is parked, a deposed predecessor that still runs can commit a

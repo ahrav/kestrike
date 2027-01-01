@@ -6,6 +6,6 @@
     "action": "added",
     "place": "obligation",
     "reference": "last-shard-read-holds-the-record-the-sequence-s-own-write-committed",
-    "reason": "The record states both halves of the invariant and lists the cases that refuse a record with a lowered page count and one of single-reach form at each sequence's last read, the cases of the restart that follows each, the fence's case of a count below a page that a tenure fenced, and the controls that complete on each rightful successor and fence past an absent key and an empty first-version page."
+    "reason": "The record states both halves of the invariant and lists the cases that refuse a record with a lowered page count and one of single-reach form at each sequence's last read, the takeover's case of a record without the predecessor's suffix, the cases of the restart that follows each, the fence's case of a count below a page that a tenure fenced, and the controls that complete on each rightful successor and fence past an absent key and an empty first-version page."
   }
 }

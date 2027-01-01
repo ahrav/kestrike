@@ -4873,6 +4873,57 @@ fn a_takeover_refuses_a_record_with_a_page_fewer_put_behind_its_compare_and_swap
     );
 }
 
+/// The loss of a suffix at the takeover's last read. A writer outside the product replaces the record at
+/// Report #2, at the takeover's own tenure, with one that holds no suffix and keeps every other member, the named
+/// checkpoint and its cut among them. The record the compare-and-swap committed holds the predecessor's suffix,
+/// which ends above that cut, and a successor keeps such a suffix. The takeover refuses `Records` of
+/// `Successor(Ancestry)` with its own tenure as the recovery hint, follows Report #2 with no further command and
+/// fences no page.
+///
+/// A last read that judges the layout and the cap alone completes on the record, with a warm source that replays
+/// no suffix, and fails the `expect_err`.
+#[test]
+fn a_takeover_refuses_a_record_without_the_predecessor_s_suffix_put_behind_its_compare_and_swap() {
+    use crate::failover::records::{Ancestry, SuccessorRule};
+    use crate::storage::store_tests::page;
+    let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
+    let seeded = [page(&store, 0), page(&store, 1)];
+    let mut card = card_after_cas(&store, c_pair(), c_host(), &a_holds_c_registered());
+    let stored = store.clone();
+    card.on_second = Some(Box::new(move || {
+        rewrite(&stored, |record| {
+            assert!(record.checkpoint.is_some(), "the record names a checkpoint");
+            let suffixes = record.ancestry.as_slice();
+            assert!(
+                suffixes.iter().any(|suffix| suffix.end > record.cut),
+                "the committed record holds a suffix that ends above its cut"
+            );
+            ShardRecord {
+                ancestry: Ancestry::default(),
+                ..record
+            }
+        });
+    }));
+    let path = takeover_of(&store, c_host());
+    let refused = path
+        .run(&mut client(&store), &stored_c(), &mut card)
+        .expect_err("the last read's record holds no suffix of the compare-and-swap's record");
+    assert_eq!(
+        (refused.check.clone(), refused.recovery),
+        (
+            Check::Records(StoreError::Successor(SuccessorRule::Ancestry)),
+            Some(own_target())
+        )
+    );
+    assert_eq!(card.log, FULL, "no command after Report #2");
+    assert_eq!(
+        [page(&store, 0), page(&store, 1)],
+        seeded,
+        "no coverage page is fenced"
+    );
+}
+
 /// The page count across a rerun. C's takeover runs over a record that a writer outside the product lowers from
 /// two pages to one at Report #2, as in the case above, and whatever that takeover returned, the record then
 /// stands at C's tenure with one page, C's pair holds, and the second page stands as the predecessor's tenure left

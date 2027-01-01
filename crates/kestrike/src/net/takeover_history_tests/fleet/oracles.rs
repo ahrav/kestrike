@@ -4038,9 +4038,10 @@ pub(crate) const RESTART_UNJUDGED: &str = "a restart cell lacks the incarnations
 /// ([`inherits`]), reads the volume record once more and the shard record three times more, after the bump and after
 /// Report #2; a takeover reads each record four times and writes the shard record once by its
 /// compare-and-swap; and the coverage fencing reads and writes each page at most
-/// `1 + (failover::restart::FENCE_ROUNDS - 1) * ceil(incarnation.pages / 16)` times.
-/// `None` for a key no incarnation touches: another volume, another shard's record, or a coverage page at or past
-/// the shard record's page count.
+/// `1 + (failover::restart::FENCE_ROUNDS - 1) * ceil(incarnation.pages / 16)` times, and reads the key one past the
+/// shard record's page count at most `failover::restart::FENCE_ROUNDS` times and never writes it.
+/// `None` for a key no incarnation touches: another volume, another shard's record, or a coverage page past the key
+/// at the shard record's page count.
 fn restart_intended(
     report: &super::Report,
     key: &crate::storage::store::Key,
@@ -4060,6 +4061,9 @@ fn restart_intended(
         Key::Shard(of) if of.get() == incarnation.shard => Some((shard, 1)),
         Key::Page(of, page) if of.get() == incarnation.shard && *page < incarnation.pages => {
             Some((fence, fence))
+        }
+        Key::Page(of, page) if of.get() == incarnation.shard && *page == incarnation.pages => {
+            Some((rounds, 0))
         }
         _ => None,
     }

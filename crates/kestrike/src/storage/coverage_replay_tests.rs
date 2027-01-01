@@ -533,11 +533,30 @@ impl Interleaving {
     }
 }
 
+/// Whether `read` found no page that a tenure wrote: no record, or the empty page at its first version, which is how
+/// `Client::unwritten` judges the key one past a record's page count.
+fn unwritten(read: &Result<Option<Item>, Unavailable>) -> bool {
+    match read {
+        Ok(None) => true,
+        Ok(Some(item)) => {
+            let page = CoveragePage::decode(&item.value);
+            item.version == Version::FIRST && page.is_ok_and(|page| page.blank())
+        }
+        Err(Unavailable) => false,
+    }
+}
+
 impl Store for Interleaving {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         let read = self.store.read(key);
         if let Key::Page(_, page) = *key {
+            // A takeover's fence reads the key one past the record's page count behind its last page write. The model holds
+            // the pages of the count, so that read is no step of it where it finds no page that a tenure wrote. It is
+            // held to the one request sent since the last look. Any other answer to it, and a read of any other key
+            // past the count, is a read that the trace does not take.
+            let past = page == PAGES && unwritten(&read);
             self.inside(|replay| match replay.unread {
+                true if past => replay.read(page).map_err(|error| replay.ahead(error)),
                 true => replay.takeover_read(page),
                 false => replay.fence_read(),
             });

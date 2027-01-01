@@ -146,7 +146,11 @@ fn an_empty_format_1_page_is_taken_and_its_fence_write_stores_format_2() {
     ];
     let (store, record) = planted(&pages);
     let (fenced, sent) = fence(&store, &record);
-    assert_eq!(sent, (2, 2), "the fence read both pages and wrote both");
+    assert_eq!(
+        sent,
+        (3, 2),
+        "the fence read both pages and the key past them and wrote both"
+    );
     let fencing = fenced.unwrap();
     for key in [MOVES, STAYS, LAST] {
         assert!(fencing.admits(&key, CacheVersion(4)), "{key:?}");
@@ -187,7 +191,11 @@ fn mixed_formats_are_taken_where_each_format_1_page_is_empty_and_refused_otherwi
     ];
     let (store, record) = planted(&pages);
     let (fenced, sent) = fence(&store, &record);
-    assert_eq!(sent, (2, 2), "the fence read both pages and wrote both");
+    assert_eq!(
+        sent,
+        (3, 2),
+        "the fence read both pages and the key past them and wrote both"
+    );
     let fencing = fenced.unwrap();
     assert!(!fencing.admits(&STAYS, CacheVersion(4)));
     assert!(fencing.admits(&STAYS, CacheVersion(6)));
@@ -226,7 +234,11 @@ fn a_one_page_shard_takes_its_format_1_page_whatever_it_holds() {
     let pages = [stored(1, earlier().get(), false, &held_entry)];
     let (store, record) = planted(&pages);
     let (fenced, sent) = fence(&store, &record);
-    assert_eq!(sent, (1, 1));
+    assert_eq!(
+        sent,
+        (2, 1),
+        "the page and the key past it read, the page written"
+    );
     let fencing = fenced.unwrap();
     assert!(!fencing.admits(&MOVES, CacheVersion(4)));
     assert!(fencing.admits(&MOVES, CacheVersion(6)));

@@ -669,7 +669,11 @@ fn a_fence_reaches_the_store_in_calls_of_sixteen_pages() {
     for (pages, calls) in [(64, 4), (256, 16), (1_024, 64)] {
         let (outcome, reads, writes) = fenced_over(pages, 0, 0);
         assert!(outcome.is_ok_and(|held| held.complete), "{pages} pages");
-        assert_eq!(*reads.borrow(), vec![16; calls], "{pages} pages: the reads");
+        assert_eq!(
+            *reads.borrow(),
+            past_count(&vec![16; calls]),
+            "{pages} pages: the reads"
+        );
         assert_eq!(
             *writes.borrow(),
             vec![16; calls],
@@ -682,7 +686,7 @@ fn a_fence_reaches_the_store_in_calls_of_sixteen_pages() {
 fn a_fence_goes_on_within_a_budget_that_grows_with_its_pages_and_asks_a_fenced_page_nothing() {
     let (outcome, reads, writes) = fenced_over(64, 7, 5);
     assert!(outcome.is_ok_and(|held| held.complete));
-    assert_eq!(*reads.borrow(), [16, 16, 16, 16, 1, 1, 1, 1, 1]);
+    assert_eq!(*reads.borrow(), [16, 16, 16, 16, 1, 1, 1, 1, 1, 1]);
     assert_eq!(*writes.borrow(), [16, 16, 16, 15, 1]);
 
     let (outcome, reads, writes) = fenced_over(64, 7, usize::MAX);
@@ -972,10 +976,10 @@ fn a_fence_with_no_write_throttled_goes_on_past_its_span_and_fences_a_page_whose
     assert_eq!((throttled, waits), (0, vec![]));
     assert_eq!(
         calls as u64,
-        fence_calls(most) + 2,
-        "page 0 is read and written again"
+        fence_calls(most) + 3,
+        "page 0 is read and written again, and the key one past the count is read"
     );
-    assert_eq!(elapsed, FENCE_SPAN_US + 2 * FENCE_CALL_US);
+    assert_eq!(elapsed, FENCE_SPAN_US + 3 * FENCE_CALL_US);
     assert_eq!(commits, vec![2; 2_400]);
 }
 
@@ -1599,11 +1603,11 @@ fn started_over(wide: Wide, record: &ShardRecord, start: u32) -> Run {
 #[test]
 fn a_fence_reaches_its_store_class_in_calls_of_the_requests_the_class_holds_in_flight() {
     let rows: [(u16, usize, Vec<usize>, u64); 5] = [
-        (64, 16, vec![16; 4], 80_000),
-        (64, 64, vec![64], 20_000),
-        (100, 64, vec![64, 36], 40_000),
-        (1_024, 16, vec![16; 64], 1_280_000),
-        (1_024, 64, vec![64; 16], 320_000),
+        (64, 16, vec![16; 4], 90_000),
+        (64, 64, vec![64], 30_000),
+        (100, 64, vec![64, 36], 50_000),
+        (1_024, 16, vec![16; 64], 1_290_000),
+        (1_024, 64, vec![64; 16], 330_000),
     ];
     for (pages, width, calls, elapsed_us) in rows {
         for seed in [1, 2] {
@@ -1616,7 +1620,11 @@ fn a_fence_reaches_its_store_class_in_calls_of_the_requests_the_class_holds_in_f
                 Ok(all_fenced(run.session, pages.into())),
                 "{row}"
             );
-            assert_eq!((&run.reads, &run.writes), (&calls, &calls), "{row}");
+            assert_eq!(
+                (&run.reads, &run.writes),
+                (&past_count(&calls), &calls),
+                "{row}"
+            );
             assert_eq!(run.elapsed_us, elapsed_us, "{row}");
             assert_eq!(commits(&store, pages), vec![2; pages.into()], "{row}");
             assert_eq!(run.waits, Vec::<usize>::new(), "{row}");
@@ -1654,6 +1662,14 @@ fn in_sixteens(pages: usize) -> Vec<usize> {
     calls
 }
 
+/// The read calls of a fence that ends fenced: `passes`, the calls of its passes, then its read of the key one
+/// past the count, which stands behind its last page write.
+fn past_count(passes: &[usize]) -> Vec<usize> {
+    let mut reads = passes.to_vec();
+    reads.push(1);
+    reads
+}
+
 /// A start over a shard of four empty format-1 pages, one of which reads no value in each of the first two passes.
 /// Each pass reads all four pages and the first two write nothing, since the page that was not read could still refuse
 /// the shard; the third reads every page and fences them all. A loop that carried fewer pages behind an unread one, as
@@ -1666,7 +1682,7 @@ fn a_start_over_format_1_pages_reads_every_page_again_behind_one_that_was_not_re
     schedule(&store, &repeated(&unread, 2));
     let run = started_wide(&store, &record, 0, (16, 5), false);
     assert_eq!(run.held(), Ok(all_fenced(run.session, 4)));
-    assert_eq!((run.reads, run.writes), (vec![4; 3], vec![4]));
+    assert_eq!((run.reads, run.writes), (vec![4, 4, 4, 1], vec![4]));
     // The write call's own pass read four pages; the reads of the two held passes are not counted to it.
     assert_eq!(run.ahead, [4]);
     assert_eq!(run.waits, [FENCE_WAIT_US as usize; 2]);
@@ -1691,7 +1707,7 @@ fn a_start_over_format_1_pages_reads_every_unfenced_page_and_writes_one_behind_t
     assert_eq!(run.held(), Ok(all_fenced(run.session, 4)));
     assert_eq!(
         (run.reads, run.writes),
-        (vec![4, 4, 3, 1], vec![4, 1, 2, 1])
+        (vec![4, 4, 3, 1, 1], vec![4, 1, 2, 1])
     );
     assert_eq!(run.ahead, [4, 4, 3, 1]);
     assert_eq!(run.waits, [FENCE_PACE_US as usize]);
@@ -1831,10 +1847,10 @@ fn a_start_that_fenced_the_last_format_1_page_of_its_shard_carries_by_its_page_l
             .collect()
     });
     assert_eq!(run.held(), Ok(all_fenced(run.session, 4)));
-    assert_eq!((run.reads, run.writes), (vec![4, 1, 2], vec![4, 1, 2]));
+    assert_eq!((run.reads, run.writes), (vec![4, 1, 2, 1], vec![4, 1, 2]));
     assert_eq!(run.ahead, [4, 1, 2]);
     assert_eq!(run.waits, [FENCE_PACE_US as usize]);
-    assert_eq!(run.elapsed_us, 6 * WIDE_CALL_US + FENCE_PACE_US);
+    assert_eq!(run.elapsed_us, 7 * WIDE_CALL_US + FENCE_PACE_US);
     assert_eq!(commits(&store, 4), [2; 4]);
 }
 
@@ -1858,12 +1874,12 @@ fn a_start_whose_first_reads_fail_offers_every_format_1_page_it_read_at_its_firs
             .collect()
     });
     assert_eq!(run.held(), Ok(all_fenced(run.session, 4)));
-    assert_eq!((run.reads, run.writes), (vec![4, 1, 4], vec![4]));
+    assert_eq!((run.reads, run.writes), (vec![4, 1, 4, 1], vec![4]));
     assert_eq!(run.ahead, [4]);
     assert_eq!(run.waits, [FENCE_WAIT_US as usize, FENCE_PACE_US as usize]);
     assert_eq!(
         run.elapsed_us,
-        4 * WIDE_CALL_US + FENCE_WAIT_US + FENCE_PACE_US
+        5 * WIDE_CALL_US + FENCE_WAIT_US + FENCE_PACE_US
     );
     assert_eq!(commits(&store, 4), [2; 4]);
 }
@@ -1901,15 +1917,16 @@ fn a_start_over_format_1_pages_at_a_store_that_commits_one_page_a_write_call_off
     let calls: Vec<usize> = unfenced.into_iter().flat_map(in_sixteens).collect();
     assert_eq!(calls.len(), 40, "one page is fenced a write call");
     assert_eq!(run.held(), Ok(all_fenced(run.session, PAGES.into())));
-    assert_eq!((&run.reads, &run.writes), (&calls, &calls));
+    assert_eq!((&run.reads, &run.writes), (&past_count(&calls), &calls));
     assert_eq!(run.waits, vec![FENCE_PACE_US as usize; 25]);
-    assert_eq!(run.elapsed_us, 80 * WIDE_CALL_US + 25 * FENCE_PACE_US);
+    assert_eq!(run.elapsed_us, 81 * WIDE_CALL_US + 25 * FENCE_PACE_US);
     assert_eq!(commits(&store, PAGES), vec![2; PAGES.into()]);
 }
 
 /// The same store under a shard of 2,400 empty format-1 pages at a store class of 64 pages a call, at 30 ms a
 /// call. A pass over `n` unfenced pages fences one page for each of its write calls, `n` divided by 64 and rounded
-/// up, so the start sends 2,400 write calls and as many read calls and ends fenced in 144 seconds of calls. A loop
+/// up, so the start sends 2,400 write calls, as many read calls and the one read past the count, and ends fenced
+/// in 144 seconds of calls. A loop
 /// that took the answered count as the next width fences one page for each read of the whole shard from its third
 /// pass on, some 38 read calls a page, and is refused at ten minutes.
 #[test]
@@ -1931,10 +1948,10 @@ fn a_start_over_2400_format_1_pages_at_a_store_that_commits_one_page_a_write_cal
         passes += 1;
     }
     assert_eq!(run.held(), Ok(all_fenced(run.session, PAGES.into())));
-    assert_eq!((run.reads.len(), run.writes.len()), (2_400, 2_400));
+    assert_eq!((run.reads.len(), run.writes.len()), (2_401, 2_400));
     assert_eq!(run.waits, vec![FENCE_PACE_US as usize; passes - 1]);
     let waited = (passes - 1) as u64 * FENCE_PACE_US;
-    assert_eq!(run.elapsed_us, 4_800 * CALL_US + waited);
+    assert_eq!(run.elapsed_us, 4_801 * CALL_US + waited);
     assert!(run.elapsed_us < FENCE_LIMIT_US / 4, "{} us", run.elapsed_us);
 }
 
@@ -1954,7 +1971,8 @@ fn a_start_whose_first_pass_is_throttled_whole_returns_to_every_page_once_a_call
         40, 40, 39, 38, 35, 32, 30, 28, 26, 24, 22, 20, 18, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6,
         5, 4, 3, 2, 1,
     ];
-    let reads: Vec<usize> = unfenced.into_iter().flat_map(in_sixteens).collect();
+    let mut reads: Vec<usize> = unfenced.into_iter().flat_map(in_sixteens).collect();
+    reads.push(1);
     let mut writes = vec![16, 16, 8, 1, 2];
     writes.extend(unfenced[3..].iter().copied().flat_map(in_sixteens));
     assert_eq!(run.held(), Ok(all_fenced(run.session, PAGES.into())));
@@ -1988,7 +2006,7 @@ fn a_start_whose_store_calls_pay_its_read_and_one_write_call_writes_the_pages_of
         vec![say; asked.pages.len()]
     });
     let mut reads = [16, 16, 8].repeat(7);
-    reads.extend([16, 8]);
+    reads.extend([16, 8, 1]);
     assert_eq!(run.held(), Ok(all_fenced(run.session, PAGES.into())));
     assert_eq!(run.reads, reads);
     assert_eq!(run.writes, [16, 16, 8, 1, 2, 4, 8, 16, 16, 16, 8]);
@@ -2023,7 +2041,7 @@ fn a_pass_under_the_whole_read_is_charged_its_read_calls_and_the_write_calls_it_
         let mut writes = vec![16, 1, 1, 2, 4, 8, 16];
         let (held, committed) = match lost {
             4 => {
-                reads.push(1);
+                reads.extend([1, 1]);
                 writes.push(1);
                 (Ok(all_fenced(run.session, PAGES.into())), 2)
             }
@@ -2123,7 +2141,7 @@ fn a_pass_that_its_width_cuts_writes_the_format_1_pages_it_read_ahead_of_the_oth
     assert_eq!(
         (run.reads, run.writes),
         (
-            vec![5, 5, 2, 1, 2, 1, 2, 1, 1],
+            vec![5, 5, 2, 1, 2, 1, 2, 1, 1, 1],
             vec![5, 1, 2, 1, 2, 1, 2, 1, 1]
         )
     );
@@ -2159,7 +2177,10 @@ fn the_whole_read_ends_only_at_a_pass_that_read_every_unfenced_page_and_left_non
     assert_eq!(run.held(), Ok(all_fenced(run.session, 5)));
     assert_eq!(
         (run.reads, run.writes),
-        (vec![5, 5, 4, 2, 1, 2, 1, 1], vec![5, 1, 1, 2, 1, 2, 1, 1])
+        (
+            vec![5, 5, 4, 2, 1, 2, 1, 1, 1],
+            vec![5, 1, 1, 2, 1, 2, 1, 1]
+        )
     );
     assert_eq!(run.ahead, [5, 4, 4, 2, 1, 2, 1, 1]);
     let (pace, wait) = (FENCE_PACE_US as usize, FENCE_WAIT_US as usize);
@@ -2189,13 +2210,13 @@ fn a_held_pass_behind_throttled_writes_writes_nothing_and_leaves_the_width_narro
     assert_eq!(run.held(), Ok(all_fenced(run.session, 4)));
     assert_eq!(
         (run.reads, run.writes),
-        (vec![4, 4, 4, 3, 1], vec![4, 1, 2, 1])
+        (vec![4, 4, 4, 3, 1, 1], vec![4, 1, 2, 1])
     );
     assert_eq!(run.ahead, [4, 4, 3, 1]);
     assert_eq!(run.waits, [FENCE_PACE_US as usize, FENCE_WAIT_US as usize]);
     assert_eq!(
         run.elapsed_us,
-        9 * WIDE_CALL_US + FENCE_PACE_US + FENCE_WAIT_US
+        10 * WIDE_CALL_US + FENCE_PACE_US + FENCE_WAIT_US
     );
     assert_eq!(commits(&store, 4), [2; 4]);
 }
@@ -2206,7 +2227,10 @@ fn a_store_class_that_states_one_request_in_flight_gets_calls_of_sixteen() {
     let store = seeded_with(record);
     let run = started_wide(&store, &record, 0, (1, 1), false);
     assert_eq!(run.held(), Ok(all_fenced(run.session, 64)));
-    assert_eq!((run.reads, run.writes), (vec![16; 4], vec![16; 4]));
+    assert_eq!(
+        (run.reads, run.writes),
+        (vec![16, 16, 16, 16, 1], vec![16; 4])
+    );
 }
 
 /// A predecessor's held coverage write of page 40 commits between the successor's reads and its first write call,
@@ -2243,7 +2267,10 @@ fn a_fence_write_refused_in_the_middle_of_a_wide_call_leaves_its_page_to_the_nex
     expected[40] = 4;
     assert_eq!(held_back, Ok(Progress::Unresolved));
     assert_eq!(run.held(), Ok(all_fenced(run.session, 128)));
-    assert_eq!((run.reads, run.writes), (vec![64, 64, 1], vec![64, 64, 1]));
+    assert_eq!(
+        (run.reads, run.writes),
+        (vec![64, 64, 1, 1], vec![64, 64, 1])
+    );
     assert_eq!(commits(&store, 128), expected);
     assert!(carried, "the entry that committed under the fence's read");
 }
@@ -2268,7 +2295,7 @@ fn a_fence_write_of_a_wide_call_whose_reply_is_lost_is_written_again_by_the_next
         );
         assert_eq!(
             (run.reads, run.writes),
-            (vec![64, 64, 1], vec![64, 64, 1]),
+            (vec![64, 64, 1, 1], vec![64, 64, 1]),
             "commit {commit}"
         );
         assert_eq!(commits, expected, "commit {commit}");
@@ -2302,7 +2329,11 @@ fn a_wide_call_the_store_throttles_leaves_the_call_behind_it_going_and_the_next_
             Ok(all_fenced(run.session, pages.into())),
             "{row}"
         );
-        assert_eq!((&run.reads, &run.writes), (&calls, &calls), "{row}");
+        assert_eq!(
+            (&run.reads, &run.writes),
+            (&past_count(&calls), &calls),
+            "{row}"
+        );
         assert_eq!(run.waits, [FENCE_PACE_US as usize], "{row}");
         assert_eq!(commits, expected, "{row}");
     }
@@ -2313,14 +2344,14 @@ fn a_start_cut_off_at_any_request_of_a_wide_fence_holds_no_coverage_and_the_next
  {
     let record = record_of(128);
     let mut apart = 0;
-    for taken in (0..=256).step_by(8).chain([129, 191, 193, 255]) {
+    for taken in (0..=256).step_by(8).chain([129, 191, 193, 255, 257]) {
         let store = seeded_with(record);
         let mut arms = vec![Arm::Pass; taken];
         arms.extend(vec![Arm::Unavailable; 8 * 128]);
         schedule(&store, &arms);
         let cut = started_wide(&store, &record, 0, (64, 6), false);
         store.0.borrow_mut().unschedule();
-        let written = taken.saturating_sub(128);
+        let written = taken.saturating_sub(128).min(128);
         let under = cut.under(cut.session);
         let next = started_wide(&store, &record, 1, (64, 7), false);
         let expected: Vec<usize> = (0..128)
@@ -2328,7 +2359,7 @@ fn a_start_cut_off_at_any_request_of_a_wide_fence_holds_no_coverage_and_the_next
             .collect();
         apart += usize::from(!under.iter().copied().eq(0..written as u16));
         assert_eq!(under.len(), written, "{taken} requests");
-        assert_eq!(cut.fenced.is_ok(), taken == 256, "{taken} requests");
+        assert_eq!(cut.fenced.is_ok(), taken == 257, "{taken} requests");
         assert_eq!(
             next.held(),
             Ok(all_fenced(next.session, 128)),
@@ -2416,7 +2447,7 @@ fn a_fence_pass_that_left_fewer_than_half_of_its_pages_unread_keeps_the_next_pas
     schedule(&store, &arms);
     let run = started_wide(&store, &record, 0, (64, 11), false);
     assert_eq!(run.held(), Ok(all_fenced(run.session, 256)));
-    assert_eq!(run.reads, [64, 64, 64, 64, 64, 64, 64, 24]);
+    assert_eq!(run.reads, [64, 64, 64, 64, 64, 64, 64, 24, 1]);
     assert_eq!(run.writes, [64, 40, 64, 64, 24]);
     assert_eq!(run.waits, [FENCE_WAIT_US as usize; 2]);
     assert_eq!(commits(&store, 256), vec![2; 256]);
@@ -2425,7 +2456,7 @@ fn a_fence_pass_that_left_fewer_than_half_of_its_pages_unread_keeps_the_next_pas
 #[test]
 fn a_fence_whose_store_answers_no_read_and_then_every_read_doubles_its_passes_from_one_page_and_ends_fenced_past_its_span()
  {
-    for (dark, elapsed_us) in [(5, 830_000), (271, FENCE_SPAN_US + 90_000)] {
+    for (dark, elapsed_us) in [(5, 840_000), (271, FENCE_SPAN_US + 100_000)] {
         let record = record_of(128);
         let store = seeded_with(record);
         schedule(&store, &vec![Arm::Unavailable; 128 + dark]);
@@ -2434,6 +2465,7 @@ fn a_fence_whose_store_answers_no_read_and_then_every_read_doubles_its_passes_fr
         let mut reads = vec![64, 64];
         reads.extend(vec![1; dark]);
         reads.extend(grown);
+        reads.push(1);
         assert_eq!(
             run.held(),
             Ok(all_fenced(run.session, 128)),
@@ -2469,7 +2501,11 @@ fn a_fence_reaches_a_store_class_that_states_the_bytes_of_a_call_in_calls_of_the
         let run = started_over(wide, &record, 0);
         let row = format!("a cap of {page_cap} at {call_bytes} bytes a call");
         assert_eq!(run.held(), Ok(all_fenced(run.session, 64)), "{row}");
-        assert_eq!((&run.reads, &run.writes), (&calls, &calls), "{row}");
+        assert_eq!(
+            (&run.reads, &run.writes),
+            (&past_count(&calls), &calls),
+            "{row}"
+        );
         assert_eq!(commits(&store, 64), vec![2; 64], "{row}");
     }
 }

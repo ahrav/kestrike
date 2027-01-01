@@ -2874,10 +2874,23 @@ fn each_restart_clause_fails_alone_and_each_restart_witness_reads_unreached_with
         );
     }
     let pages = incarnations(&outage)[last].pages;
+    // The fence reads the key at the page count behind its last page write, once where the store answers and at
+    // most `FENCE_ROUNDS` times, and never writes it. So a write of that key, a read of it past those rounds and a
+    // read of the key behind it are each past the bound, and the reads up to those rounds are inside it.
+    let rounds = crate::failover::restart::FENCE_ROUNDS as u64;
+    let at_the_count = Key::Page(shard, pages);
     let past = altered(&outage, &|r| {
-        send_more(r, last, Key::Page(shard, pages), (1, 0))
+        send_more(r, last, Key::Page(shard, pages + 1), (1, 0))
     });
     assert_eq!(judged(&past), Some(oracles::RESTART_HEAL_BOUND));
+    let written = altered(&outage, &|r| send_more(r, last, at_the_count, (0, 1)));
+    assert_eq!(judged(&written), Some(oracles::RESTART_HEAL_BOUND));
+    let again = altered(&outage, &|r| send_more(r, last, at_the_count, (rounds, 0)));
+    assert_eq!(judged(&again), Some(oracles::RESTART_HEAL_BOUND));
+    let retried = altered(&outage, &|r| {
+        send_more(r, last, at_the_count, (rounds - 1, 0))
+    });
+    assert_eq!(judged(&retried), None);
     let inside = altered(&outage, &|r| {
         send_more(r, last, Key::Page(shard, pages - 1), (1, 0))
     });

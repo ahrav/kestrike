@@ -87,11 +87,11 @@ fn started(volume: &Volume, mut start: Start) -> Ran {
     let clock = Driving::new(&control, start.faults);
     let issued = commands(&volume.registry).len();
     let mut attempts = RecoveryStatus::NO_ATTEMPT;
-    let last_page = Key::Page(shard(), 1);
+    let past_the_count = Key::Page(shard(), 2);
     let store = hooked(
         &volume.store,
-        last_page,
-        Point::AfterWrite,
+        past_the_count,
+        Point::AfterRead,
         start.behind_the_page_fences,
     );
     let recovery = recover(

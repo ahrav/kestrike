@@ -2562,6 +2562,7 @@
             "failover::takeover::tests::a_takeover_over_a_named_checkpoint_at_the_layouts_slot_count_refuses_before_its_compare_and_swap",
             "failover::takeover::tests::a_takeover_refuses_a_record_replaced_behind_its_compare_and_swap_ahead_of_its_completion",
             "failover::takeover::tests::a_takeover_refuses_a_record_with_a_page_fewer_put_behind_its_compare_and_swap",
+            "failover::takeover::tests::a_takeover_refuses_a_record_without_the_predecessor_s_suffix_put_behind_its_compare_and_swap",
             "failover::takeover::tests::the_restart_behind_a_takeover_over_a_lowered_page_count_refuses_at_its_fence",
             "failover::takeover::tests::a_takeover_refuses_a_record_of_single_reach_form_put_behind_its_compare_and_swap",
             "failover::takeover::tests::the_restart_behind_a_takeover_over_a_record_of_single_reach_form_refuses_the_reach_at_its_first_step",

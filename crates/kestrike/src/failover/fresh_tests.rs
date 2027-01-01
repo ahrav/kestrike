@@ -1165,6 +1165,7 @@ fn the_confirm_writes_on_the_bumped_version_without_a_read() {
             (false, page(1)),
             (true, page(0)),
             (true, page(1)),
+            (false, page(2)),
             (true, Key::Shard(shard())),
         ]
     );

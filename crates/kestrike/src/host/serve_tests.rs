@@ -2444,9 +2444,9 @@ fn expected_ebs_open_requests(restart: bool) -> Vec<(bool, crate::storage::store
             (false, volume),
         ],
     };
-    let pages = [false, false, true, true]
+    let pages = [false, false, true, true, false]
         .into_iter()
-        .zip([0, 1, 0, 1])
+        .zip([0, 1, 0, 1, 2])
         .map(|(write, page)| (write, Key::Page(shard, page)));
     let close = (true, record);
     recovery.into_iter().chain(pages).chain([close]).collect()
