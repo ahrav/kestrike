@@ -545,7 +545,7 @@ fn a_selection_that_gives_a_package_other_features_fails_the_lane_with_the_packa
 /// `pinned_cargo` is the `cargo` of the test process's `PATH` and the host target that
 /// `rustc -vV` names, where the pinned `stable` answers through that `PATH`. Elsewhere it prints
 /// the skip's line with `what` and returns `None`.
-pub(crate) fn pinned_cargo(stable: &str, what: &str) -> Option<(PathBuf, String)> {
+fn pinned_cargo(stable: &str, what: &str) -> Option<(PathBuf, String)> {
     let path = std::env::var_os("PATH").expect("the test process has a PATH");
     let cargo = std::env::split_paths(&path)
         .map(|directory| directory.join("cargo"))
@@ -1917,7 +1917,7 @@ fn cleared(path: &Path, tree: bool) {
 
 /// `executable_by_user` holds where `access(2)` grants the test's real user the right to execute
 /// `path`.
-fn executable_by_user(path: &Path) -> bool {
+pub(crate) fn executable_by_user(path: &Path) -> bool {
     let Ok(named) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else {
         return false;
     };

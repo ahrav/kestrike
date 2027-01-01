@@ -58,14 +58,20 @@ that macOS ships, ends with the test's line and status 126. The launcher therefo
 a host without `/proc`, macOS among them, every call ends with status 126, no tool runs, and the hooks of
 `.githooks`, which start their tools through the launcher, refuse a commit or a push there. The crate's
 library checks there all the same, `cargo check -p kestrike-tools --lib`. Of the tools whose work needs
-Linux, `clock-daemon-build` and `suffix-fixtures` say so there and exit 2, and a tool with an end of its own
+Linux, `clock-daemon-build` and `suffix_fixtures` say so there and exit 2, and a tool with an end of its own
 for that states it where it is described. The case
 `the_library_checks_for_macos_where_the_target_s_standard_library_is_installed` of
-`crates/kestrike-tools/tests/macos_library.rs` holds on Linux that the library compiles for the target, and
-nothing of what it does there. Where the pinned stable toolchain has no standard library for the target, the
-case says on standard error that it did not run and passes; no hosted job installs one. By hand on Linux, with
-the workflow's `STABLE`: `rustup target add --toolchain "$STABLE" aarch64-apple-darwin && cargo "+$STABLE" check
--p kestrike-tools --lib --target aarch64-apple-darwin`.
+`crates/kestrike-tools/tests/macos_library.rs` holds on Linux that the library compiles for the target
+`aarch64-apple-darwin`, and nothing of what it does there. It takes Cargo and `rustc` from the pinned stable
+toolchain. Where that toolchain has no `core` library for the target, the case says on standard error that it
+did not run and passes, and under a `KESTRIKE_REQUIRE_BODY` of any value it fails. No hosted job makes sure of
+that library. By hand on Linux, with `STABLE` at the workflow's value:
+
+```sh
+rustup target add --toolchain "$STABLE" aarch64-apple-darwin
+cargo "+$STABLE" check -p kestrike-tools --lib --target aarch64-apple-darwin
+```
+
 The caller's
 shell then starts the build's shell ahead of every other step: `/usr/bin/env -i`, which `exec -c` starts with
 an empty environment, starts
