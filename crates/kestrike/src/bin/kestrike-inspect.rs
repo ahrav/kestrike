@@ -2531,6 +2531,23 @@ mod clock_probe_tests {
         assert_eq!(status, 0);
     }
 
+    /// An admitted writer says who writes the segment and nothing of the time in it: beside two passing reads and each
+    /// reading that does not pass, the report ends in `writer=admitted` and the status is 1.
+    #[test]
+    fn an_admitted_writer_beside_a_reading_that_does_not_pass_ends_1() {
+        for reading in [
+            Reading::untrusted(Untrusted::Unknown),
+            Reading::untrusted(Untrusted::Disrupted),
+            trusted(WIDTH + 1),
+        ] {
+            let mut taken = once(reading);
+            taken.observed.writer = ClockWriter::Admitted;
+            let (lines, status) = report(&taken, &numeric());
+            assert!(lines.ends_with(" writer=admitted\n"), "{lines}");
+            assert_eq!(status, 1, "{lines}");
+        }
+    }
+
     #[test]
     fn a_wait_ends_at_once_behind_a_reading_that_no_wait_changes() {
         let wait = waiting(Duration::from_millis(35));
