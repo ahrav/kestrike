@@ -480,6 +480,17 @@ fn is_control(job: &Job) -> bool {
     job.class.as_deref() == Some("control")
 }
 
+/// Whether `outcome` is that of a control whose run caught nothing, under the
+/// two rules that the supervisor's `calibration/controls.rs` names for it: the
+/// plant met no check, or it took no effect.
+fn caught_nothing(outcome: &Outcome) -> bool {
+    matches!(
+        outcome.label.as_str(),
+        "unsuccessful: the control's plant met no check"
+            | "unsuccessful: the control's plant took no effect"
+    )
+}
+
 /// Emits a signal for each workload whose settled runs end in more than one
 /// outcome. A control is no such workload: under a seed where its plant takes
 /// no effect it ends otherwise, and the operator is told to calibrate again.
@@ -571,7 +582,7 @@ fn undersized_counts(context: &Context) -> Vec<Signal> {
 /// Dedicated detectors report findings minted on `job.outcome_attempt()`,
 /// violations, held outcomes, and admitted stops. A finding covers the
 /// attempt it names. A control ([`is_control`]) that ended `unsuccessful`
-/// raises nothing here.
+/// raises nothing here, unless its run [caught nothing](caught_nothing).
 fn outcomes(context: &Context) -> Vec<Signal> {
     let mut groups: BTreeMap<(Domain, &Outcome), Vec<&Job>> = BTreeMap::new();
     for (job, outcome) in settled_or_waiting(context) {
@@ -581,7 +592,7 @@ fn outcomes(context: &Context) -> Vec<Signal> {
         let found = job
             .outcome_attempt()
             .is_some_and(|row| row.finding.is_some() && row.finding == row.attempt);
-        let planted = is_control(job) && outcome.is_unsuccessful();
+        let planted = is_control(job) && outcome.is_unsuccessful() && !caught_nothing(outcome);
         let covered = found
             || planted
             || outcome.is_violation()

@@ -102,10 +102,12 @@ reads the source anew and can find others.
 
 `campaign calibrate` runs faulty controls that have to fail, and two of
 them, `cluster-late-leak` and `cluster-version-end`, end `unsuccessful`
-where their plant works. So no control that ended `unsuccessful` is a
-warning here, and a control that ends otherwise at its next run is no seed
-change. A control that ends `unsuccessful` and declares another failure is
-silent here as well: the verdict of `calibrate` alone tells of it.
+where their plant works. So a control that ended `unsuccessful` is no
+warning here, and one that ends otherwise at its next run is no seed
+change. A control whose run caught nothing keeps its warning: it ends
+`unsuccessful` because `the control's plant met no check` or `the control's
+plant took no effect`. One that ends so under any other rule than its own is
+silent here: the verdict of `calibrate` alone tells of it.
 
 The warning that jobs are unsettled and no controller runs reads the same
 for a queue that nobody started and for one that a limit of `dispatch`

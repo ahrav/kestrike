@@ -926,6 +926,30 @@ fn the_declared_failures_of_a_calibration_raise_no_service_warning() {
     assert_eq!(signals[0].title, "oom in 1 job(s)");
 }
 
+/// A control whose plant met no check, or took no effect, caught nothing: the
+/// rule of its run says so in the words of the supervisor. Rejects silence for
+/// each `unsuccessful` control, with which such a run ends a `check` at 0, and
+/// words that the supervisor does not write.
+#[test]
+fn a_control_that_caught_nothing_keeps_its_service_warning() {
+    let supervisor = include_str!("../../campaign-supervisor/src/campaign/calibration/controls.rs");
+    for rule in [
+        "the control's plant met no check",
+        "the control's plant took no effect",
+    ] {
+        assert!(supervisor.contains(&format!("= \"{rule}\";")), "{rule}");
+        let mut missed = job("v", "cluster-version-end", 1, "unsuccessful", None);
+        missed["class"] = json!("control");
+        missed["attempts"][0]["sim"]["unsuccessful"] = json!(rule);
+        let signals: Vec<_> = detect(&snapshot(json!({"jobs": [missed]})), &[])
+            .into_iter()
+            .map(|signal| (signal.severity, signal.domain, signal.title))
+            .collect();
+        let title = format!("unsuccessful: {rule} in 1 job(s)");
+        assert_eq!(signals, [(Severity::Warning, Domain::Service, title)]);
+    }
+}
+
 /// A control's plant takes no effect under the first seed, so the control
 /// ends `unsuccessful` and the operator calibrates again with another run,
 /// where it ends in its declared violation. Rejects a warning that reads the
