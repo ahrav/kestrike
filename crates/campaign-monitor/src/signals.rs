@@ -276,9 +276,12 @@ fn failure_groups(context: &Context) -> Vec<Signal> {
                 Join::Profile { build, .. } => {
                     (named(), format!("of one profile of build {build}"), true)
                 }
-                Join::Identity(_) | Join::Finding(_) => {
-                    (named(), "with one failure identity".to_owned(), false)
-                }
+                Join::Identity(_) => (named(), "with one failure identity".to_owned(), false),
+                Join::Finding(_) => (
+                    named(),
+                    "under the first one's id, with no failure identity,".to_owned(),
+                    false,
+                ),
             };
             let first = (group.reason.as_deref().filter(|_| joined))
                 .map(|reason| format!("; the first reads `{reason}`"))

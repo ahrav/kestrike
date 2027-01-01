@@ -249,6 +249,9 @@ fn a_watchdog_group_joined_by_its_build_is_keyed_by_its_build_and_profile() {
     );
 }
 
+/// Six rows with no failure identity that lack what a join needs. Rejects a
+/// shared history key for two of them, and a detail that gives such a group
+/// one failure identity.
 #[test]
 fn a_row_that_lacks_a_join_fact_or_holds_an_overlong_one_is_keyed_by_its_first_finding() {
     let one = "1".repeat(64);
@@ -301,15 +304,14 @@ fn a_row_that_lacks_a_join_fact_or_holds_an_overlong_one_is_keyed_by_its_first_f
             .collect();
         assert_eq!(new, ["b-0001"], "{kind}");
         for signal in groups {
-            assert!(
-                signal
-                    .detail
-                    .contains("finding(s) with one failure identity across"),
-                "{}",
-                signal.detail
-            );
+            let named = "finding(s) under the first one's id, with no failure identity, across";
+            assert!(signal.detail.contains(named), "{}", signal.detail);
         }
     }
+    let identified = snapshot(json!({"failure_groups": [group(Some("02aa"))]}));
+    let signals = detect(&identified, &[]);
+    let named = "finding(s) with one failure identity across";
+    assert!(signals[0].detail.contains(named), "{}", signals[0].detail);
 
     let many: Vec<Value> = (0..300)
         .map(|n| {
