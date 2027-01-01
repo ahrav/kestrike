@@ -1,8 +1,7 @@
 //! `judge_rows` returns the verdict of each row of a qualified lane from the lane's run output: the row's
 //! id and kind, whether the run credits it, and the reasons it does not.
 //!
-//! [`test_outputs`] gives each case of the run its output lines, each stripped but a digest row of the
-//! fleet's scenarios, which it gives untrimmed for the judge of that row's form. A carriage return, a
+//! [`test_outputs`] gives each case of the run its output lines, each stripped. A carriage return, a
 //! line feed and a carriage return with a line feed behind it each end a line, so no line holds
 //! either. A header line, a
 //! `test result:` line and a `running N tests` banner end the case in progress and drop the lines
@@ -20,9 +19,13 @@
 //! of the row's tests, so a row of more than one test names in `printed`, an object from a test to the
 //! patterns of the lines that test prints, which test prints which line, and [`judge_rows`] adds a
 //! reason for each test that prints a line of another's. It then adds the reasons of the
-//! row's fleet judge, for each id of [`FLEET_JUDGES`]: [`judge_fleet_scenarios`],
+//! row's fleet judge, for each id of [`FLEET_JUDGES`]:
+//! [`judge_fleet_scenarios`](super::judge_fleet_scenarios),
 //! [`judge_fleet_cycles`] or [`judge_fleet_cycle_set`]. The judge of the `fleet-scenarios` row takes
-//! each test of the row with its own lines, and the two cycle judges the row's lines. It searches a
+//! each test of the row with its own lines, and the two cycle judges the row's lines. Every rule
+//! reads the stripped lines but one: the judge of the `fleet-scenarios` row holds a digest row to its
+//! form on the run's own text of the row, with the blanks the run holds ahead of it and behind it,
+//! which [`judge_rows`] hands to that judge beside the stripped lines and to no other rule. It searches a
 //! line with [`Pattern`], and
 //! compiles a pattern when the row has a line to search, so a row with no line reports each pattern
 //! unmatched whatever its text.
@@ -55,7 +58,7 @@ use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
 use super::fleet_scenarios::{
-    Printed, closing_line, counts_of, digest_row, digits, judge_fleet_scenarios, member, member_of,
+    Printed, Untrimmed, closing_line, counts_of, digest_row, digits, judge_run, member, member_of,
     unreadable,
 };
 use super::input::{read_verbatim, refused};
@@ -65,7 +68,7 @@ use crate::classes::compiled;
 use crate::json::{self, Object, Value};
 use crate::python;
 use crate::research_artifacts::on_stack;
-use crate::text::{LONE_RETURN, Text, lone_return, strip_str, text};
+use crate::text::{LONE_RETURN, Text, is_space, lone_return, strip_str, text};
 
 /// The host rounds for which the drawn cycles' link delay holds a pair of hosts delayed. A root line
 /// of the delay set lists the rounds each of its delays held, each at least this many.
@@ -707,11 +710,16 @@ fn lane_of(declared: &Value) -> Result<&Object, Error> {
     }
 }
 
+/// A line of a case: its stripped text, and for a line that starts as a digest row of the fleet's
+/// scenarios once it is stripped ([`digest_row`]) the run's own text of it, from the row's first byte
+/// in the run to its line's end.
+type Line<'a> = (&'a str, Option<&'a str>);
+
 /// A case that printed its start line: its name, the lines printed since, and the count of those
 /// lines that stood ahead of its latest lone outcome.
 struct Started<'a> {
     name: &'a str,
-    body: Vec<&'a str>,
+    body: Vec<Line<'a>>,
     kept: Option<usize>,
 }
 
@@ -719,19 +727,29 @@ struct Started<'a> {
 #[derive(Default)]
 struct Outputs<'a> {
     cases: Vec<(Text, Vec<Text>)>,
+    /// The digest rows of each case of `cases`, in the cases' order: each with its place among the
+    /// case's lines, in rising order, and untrimmed.
+    rows: Vec<Vec<Untrimmed>>,
     /// `index` maps each case's name to its position in `cases`.
     index: HashMap<&'a str, usize>,
 }
 
 impl<'a> Outputs<'a> {
-    /// `lines` returns the lines of the case `name`, which it records at the end of `cases` on the
-    /// name's first use.
-    fn lines(&mut self, name: &'a str) -> &mut Vec<Text> {
+    /// `take` adds `taken` to the lines of the case `name`, which it records at the end of `cases`
+    /// on the name's first use.
+    fn take(&mut self, name: &'a str, taken: &[Line<'a>]) {
         let at = *self.index.entry(name).or_insert_with(|| {
             self.cases.push((Text::from(name), Vec::new()));
+            self.rows.push(Vec::new());
             self.cases.len() - 1
         });
-        &mut self.cases[at].1
+        let lines = &mut self.cases[at].1;
+        for (line, untrimmed) in taken {
+            if let Some(row) = untrimmed {
+                self.rows[at].push((lines.len(), Text::from(*row)));
+            }
+            lines.push(Text::from(*line));
+        }
     }
 
     /// `commit` gives a started case the lines ahead of its latest lone outcome. A case without such
@@ -743,16 +761,14 @@ impl<'a> Outputs<'a> {
             kept: Some(kept),
         }) = started
         {
-            self.lines(name)
-                .extend(body[..kept].iter().map(|line| Text::from(*line)));
+            self.take(name, &body[..kept]);
         }
     }
 }
 
 /// `test_outputs` returns each case of the run `text` in the order of its first record, with its
-/// output lines, each stripped. A line that starts, once stripped, as a digest row of the fleet's
-/// scenarios ([`digest_row`]) stands among a case's lines untrimmed, with the blanks the run holds
-/// ahead of it and behind it; the text behind a start line stands stripped. A line ends at a line
+/// output lines, each stripped; the text behind a start line stands as the stripped start line holds
+/// it behind `... `. A line ends at a line
 /// feed, at a carriage return and at the other breaks of [`Text::splitlines`], and a carriage return
 /// with a line feed behind it ends one line, so a run with either line ending gives the same lines.
 /// The first rule that holds decides a stripped line. A header, a
@@ -768,8 +784,31 @@ impl<'a> Outputs<'a> {
 ///
 /// [`Error::Fault`] names the first line that holds a lone surrogate, by its number from 1.
 pub fn test_outputs(text: &Text, preceding: bool) -> Result<Vec<(Text, Vec<Text>)>, Error> {
+    Ok(outputs_of(text, preceding)?.cases)
+}
+
+/// `behind` gives `line`, a line of the run, from the byte `at` of its stripped form to the line's
+/// end, with the blanks the run holds behind the stripped form.
+fn behind(line: &str, at: usize) -> &str {
+    &line.trim_start_matches(|c: char| is_space(u32::from(c)))[at..]
+}
+
+/// `row_text` gives `raw`, the run's own text of a line, where the line starts as a digest row of the
+/// fleet's scenarios once it is stripped.
+fn row_text(raw: &str) -> Option<&str> {
+    Some(raw).filter(|raw| digest_row(strip_str(raw)))
+}
+
+/// `outputs_of` reads the run `text` as [`test_outputs`] states and gives, beside each case's
+/// stripped lines, the case's digest rows untrimmed. A line that starts as a digest row of the
+/// fleet's scenarios once it is stripped ([`digest_row`]) stands among the case's `rows` with its
+/// place among the case's lines and with the run's text of it from the row's own first byte: the
+/// whole line, with the blanks ahead of it and behind it, where the row has a line of its own, and
+/// the text behind the `... ` of a start line up to that line's end, with the blanks ahead of the
+/// row and behind it, where a case prints the row on its start line.
+fn outputs_of(text: &Text, preceding: bool) -> Result<Outputs<'_>, Error> {
     let mut outputs = Outputs::default();
-    let mut pending: Vec<&str> = Vec::new();
+    let mut pending: Vec<Line<'_>> = Vec::new();
     let mut started: Option<Started<'_>> = None;
     for (at, range) in text.line_ranges().enumerate() {
         let Ok(line) = std::str::from_utf8(&text.as_bytes()[range]) else {
@@ -779,7 +818,6 @@ pub fn test_outputs(text: &Text, preceding: bool) -> Result<Vec<(Text, Vec<Text>
             ))));
         };
         let stripped = strip_str(line);
-        let kept = if digest_row(stripped) { line } else { stripped };
         if target_of(stripped).is_some()
             || stripped.starts_with("test result:")
             || BANNER.is_match(stripped)
@@ -792,10 +830,8 @@ pub fn test_outputs(text: &Text, preceding: bool) -> Result<Vec<(Text, Vec<Text>
                 .get(1)
                 .expect("an outcome line names its case")
                 .as_str();
-            let lines = outputs.lines(name);
-            if preceding {
-                lines.extend(pending.iter().map(|line| Text::from(*line)));
-            }
+            let taken: &[Line<'_>] = if preceding { &pending } else { &[] };
+            outputs.take(name, taken);
             pending.clear();
         } else if let Some(case) = started.as_mut().filter(|_| FINISHED.is_match(stripped)) {
             case.kept = Some(case.body.len());
@@ -806,28 +842,30 @@ pub fn test_outputs(text: &Text, preceding: bool) -> Result<Vec<(Text, Vec<Text>
                 name: begun.get(1).expect("a start line names its case").as_str(),
                 body: begun
                     .get(3)
-                    .map(|rest| rest.as_str())
                     .filter(|rest| !rest.is_empty())
+                    .map(|rest| (rest.as_str(), row_text(behind(line, rest.start()))))
                     .into_iter()
                     .collect(),
                 kept: None,
             });
         } else if let Some(case) = started.as_mut() {
-            case.body.push(kept);
+            case.body.push((stripped, row_text(line)));
         } else {
-            pending.push(kept);
+            pending.push((stripped, row_text(line)));
         }
     }
     outputs.commit(started.take());
-    Ok(outputs.cases)
+    Ok(outputs)
 }
 
 /// `judge_rows` returns the verdict of each row of the qualified lane `declared`, in the rows' order:
 /// an object of the row's `id` and `kind`, `credited`, which is true for a row without reasons, and
 /// `reasons`. `text` is the lane's run output and `summaries` its parsed summaries, whose `ok` names
-/// over all targets count how often each test passed. `judge_rows` reads each case's lines from
-/// [`test_outputs`], with `preceding` set for a lane whose target runs a custom harness and cleared
-/// for a lane whose target runs libtest.
+/// over all targets count how often each test passed. `judge_rows` reads each case's lines as
+/// [`test_outputs`] gives them, with `preceding` set for a lane whose target runs a custom harness
+/// and cleared for a lane whose target runs libtest. The `bound`, the witnesses, the `member` pattern
+/// and the patterns of `printed` search those stripped lines. The judge of the `fleet-scenarios` row
+/// reads them too, and holds each digest row to its form on the run's untrimmed text of the row.
 ///
 /// # Errors
 ///
@@ -845,10 +883,12 @@ pub fn judge_rows(
     text: &Text,
     summaries: &[(String, Summary)],
 ) -> Result<Vec<Value>, Error> {
-    let outputs = test_outputs(text, !libtest_lane(top, declared)?)?;
-    let outputs: HashMap<&Text, &[Text]> = outputs
+    let outputs = outputs_of(text, !libtest_lane(top, declared)?)?;
+    let outputs: HashMap<&Text, Output<'_>> = outputs
+        .cases
         .iter()
-        .map(|(name, lines)| (name, lines.as_slice()))
+        .zip(&outputs.rows)
+        .map(|((name, lines), rows)| (name, (lines.as_slice(), rows.as_slice())))
         .collect();
     let mut passed: HashMap<&str, usize> = HashMap::new();
     for name in summaries.iter().flat_map(|(_, summary)| summary.ok()) {
@@ -864,9 +904,12 @@ pub fn judge_rows(
 
 const ROW: &str = "the row";
 
+/// A case's stripped lines and its digest rows untrimmed, as [`outputs_of`] gives them.
+type Output<'a> = (&'a [Text], &'a [Untrimmed]);
+
 fn verdict(
     row: &Value,
-    outputs: &HashMap<&Text, &[Text]>,
+    outputs: &HashMap<&Text, Output<'_>>,
     passed: &HashMap<&str, usize>,
 ) -> Result<Value, Error> {
     let tests = member_of(row, "tests")?;
@@ -877,12 +920,14 @@ fn verdict(
     };
     let mut lines: Vec<&Text> = Vec::new();
     let mut printed: Vec<Printed<'_>> = Vec::new();
+    let mut rows: Vec<&[Untrimmed]> = Vec::new();
     for test in tests.iter() {
         match test {
             Value::String(name) => {
-                let own = outputs.get(name).copied().unwrap_or_default();
+                let (own, digests) = outputs.get(name).copied().unwrap_or_default();
                 lines.extend(own);
                 printed.push((name, own));
+                rows.push(digests);
             }
             Value::Array(_) | Value::Object(_) => {
                 return Err(unreadable("a test of the row", Some(test)));
@@ -945,7 +990,7 @@ fn verdict(
         Value::String(name) => {
             if let Some(judged) = name
                 .to_str()
-                .and_then(|name| fleet_reasons(name, row, &lines, &printed))
+                .and_then(|name| fleet_reasons(name, row, &lines, &printed, &rows))
             {
                 reasons.extend(judged?);
             }
@@ -1170,17 +1215,20 @@ fn member_reasons(
 /// outside [`FLEET_JUDGES`]. `lines` are the joined lines of the row's tests and `printed` each of
 /// those tests with its own lines: the judge of the `fleet-scenarios` row reads `printed`, since that
 /// row names two tests that print lines of different kinds, and every other judge reads `lines`.
+/// `rows` holds, for each test of `printed` in order, its digest rows untrimmed, which the judge of
+/// the `fleet-scenarios` row alone reads.
 fn fleet_reasons(
     id: &str,
     row: &Value,
     lines: &[&Text],
     printed: &[Printed<'_>],
+    rows: &[&[Untrimmed]],
 ) -> Option<Result<Vec<Text>, Error>> {
     if !FLEET_JUDGES.contains(&id) {
         return None;
     }
     if id == "fleet-scenarios" {
-        return Some(judge_fleet_scenarios(row, printed));
+        return Some(judge_run(row, printed, rows));
     }
     let lines: Vec<Text> = lines.iter().map(|line| (*line).clone()).collect();
     Some(match id {

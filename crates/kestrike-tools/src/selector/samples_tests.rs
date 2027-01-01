@@ -1544,6 +1544,92 @@ fn a_digest_row_outside_the_worker_s_form_or_its_order_is_refused_in_the_lane_s_
     assert_eq!(found, refused);
 }
 
+/// A run of the row's two tests in which the digest case prints its first digest row on its start
+/// line, with `ahead` between `... ` and the row and `behind` behind the row, its other rows on lines
+/// of their own and a lone `ok` behind the last; the sweep's lines stand ahead of its outcome.
+fn first_row_on_the_start_line(swept: &[Text], own: &[Text], ahead: &str, behind: &str) -> Text {
+    let mut outcomes: String = swept.iter().map(|line| format!("{line}\n")).collect();
+    outcomes.push_str(&format!("test {SWEEP_TEST} ... ok\n"));
+    let (first, rest) = own.split_first().expect("the digest case's first row");
+    outcomes.push_str(&format!("test {DIGEST_TEST} ... {ahead}{first}{behind}\n"));
+    outcomes.extend(rest.iter().map(|line| format!("{line}\n")));
+    outcomes.push_str("ok\n");
+    Text::from(format!(
+        "     Running src/worker.rs (target/debug/deps/sim_worker-0123abcd)\n\nrunning 2 tests\n{outcomes}\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.79s\n"
+    ))
+}
+
+/// A digest row that a case prints on its start line, behind `... `, holds the worker's form from
+/// the row's own first code point in the run to the line's end. The run whose digest case prints its
+/// first row there and the others on lines of their own is credited; the same run with one blank
+/// behind that first row, and the one with one blank ahead of it, is refused as a run with such a
+/// blank on a row's own line is: the row stands outside the form and the lane's process holds no row
+/// of its scenario.
+#[test]
+fn a_digest_row_on_a_start_line_holds_the_form_from_its_own_first_code_point_to_the_line_s_end() {
+    let (lane, swept, own) = scenarios_lane();
+    let name = digest_scenario(&own[0]);
+    let judged = |ahead: &str, behind: &str| {
+        fleet_verdict(
+            &lane,
+            &first_row_on_the_start_line(&swept, &own, ahead, behind),
+        )
+    };
+    assert_eq!(judged("", ""), (true, Vec::new()));
+    let outside = (
+        false,
+        vec![
+            "1 digest rows are outside the row's form".to_owned(),
+            format!("the lane's process reports no digest row of {name} root 1"),
+        ],
+    );
+    assert_eq!(judged("", " "), outside);
+    assert_eq!(judged(" ", ""), outside);
+}
+
+/// The judge decides a line it is handed by the line as it stands, with no blank taken from either
+/// end. The process prefix alone, which ends at its blank, starts as a digest row and holds no row's
+/// form, so it counts as a row outside the form. A count line with blanks ahead of it, among the
+/// digest case's lines, starts as no line the judge reads and gives no reason. A digest row with a
+/// blank ahead of it starts as no digest row, so its process holds no row of its scenario.
+#[test]
+fn a_line_handed_to_the_judge_counts_by_its_own_first_code_points() {
+    use crate::selector::judge_fleet_scenarios;
+    let (row, lines) = fleet_sample();
+    let unlabelled = Text::from(UNLABELLED);
+    let (own, swept): (Vec<Text>, Vec<Text>) = lines
+        .into_iter()
+        .partition(|line| line.starts_with(&unlabelled));
+    let judged = |swept: &[Text], own: &[Text]| -> Vec<String> {
+        let (sweep, digests) = (Text::from(SWEEP_TEST), Text::from(DIGEST_TEST));
+        let reasons = judge_fleet_scenarios(&row, &[(&sweep, swept), (&digests, own)]);
+        let reasons = reasons.expect("the judge reads the row");
+        reasons.iter().map(ToString::to_string).collect()
+    };
+    assert_eq!(judged(&swept, &own), Vec::<String>::new());
+    let mut prefixed = swept.clone();
+    prefixed.push(Text::from("fleet: process "));
+    assert_eq!(
+        judged(&prefixed, &own),
+        ["1 digest rows are outside the row's form"]
+    );
+    let count = Text::from("fleet: scenarios: ");
+    let count = swept.iter().find(|line| line.starts_with(&count));
+    let mut indented = own.clone();
+    indented.push(Text::from(format!("  {}", count.expect("the count line"))));
+    assert_eq!(judged(&swept, &indented), Vec::<String>::new());
+    let labelled = Text::from("fleet: process 1 scenario-digest ");
+    let first = swept.iter().position(|line| line.starts_with(&labelled));
+    let first = first.expect("the first process's first digest row");
+    let name = digest_scenario(&swept[first]);
+    let mut led = swept.clone();
+    led[first] = Text::from(format!(" {}", swept[first]));
+    assert_eq!(
+        judged(&led, &own),
+        [format!("process 1 reports no digest row of {name} root 1")]
+    );
+}
+
 /// A carriage return ends a line for every rule of the judge, as a line feed does, and a carriage
 /// return with a line feed behind it ends one line: no line the judge reads holds either. The row's
 /// sample run with a carriage return ahead of each line feed is read as the sample run, each digest

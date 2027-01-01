@@ -936,16 +936,22 @@ fn a_pattern_is_compiled_only_for_a_row_that_has_a_line() {
 fn each_id_of_fleet_judges_has_a_judge_and_another_id_has_none() {
     let row = Value::Object(Object::new());
     for id in FLEET_JUDGES {
-        assert!(fleet_reasons(id, &row, &[], &[]).is_some(), "{id}");
+        assert!(fleet_reasons(id, &row, &[], &[], &[]).is_some(), "{id}");
     }
     for id in ["warm-cycles", "fleet-roots", "fleet-cycles-", ""] {
-        assert!(fleet_reasons(id, &row, &[], &[]).is_none(), "{id}");
+        assert!(fleet_reasons(id, &row, &[], &[], &[]).is_none(), "{id}");
     }
     let delay = fixture("lines", "fleet-cycles-delay");
     let lines: Vec<&Text> = array(delay).iter().map(text_of).collect();
     let mut row = Object::new();
     row.insert("id", string("fleet-cycles-delay"));
-    let judged = fleet_reasons("fleet-cycles-delay", &Value::Object(row), &lines[1..], &[]);
+    let judged = fleet_reasons(
+        "fleet-cycles-delay",
+        &Value::Object(row),
+        &lines[1..],
+        &[],
+        &[],
+    );
     let reason = "the closing line names 4 runs and totals [4, 160, 480], the root lines 3 and [3, 120, 360]";
     assert_eq!(judged, Some(Ok(vec![Text::from(reason)])));
 }
@@ -1092,10 +1098,18 @@ fn the_composed_kinds_that_take_a_host_s_shards_count_at_most_six_rounds_a_run_t
 /// on a run of the worker's harness in which `one` prints `first` and `two` prints `second`: the
 /// row's reasons, or the fault's sentence.
 fn printed_verdict(printed: &str, first: &[&str], second: &[&str]) -> Result<Vec<String>, String> {
+    let members = format!(r#""witnesses": ["^w [0-9]$"], "printed": {printed}"#);
+    members_verdict(&members, first, second)
+}
+
+/// The verdict of a row of the two tests `one` and `two` that holds `members` beside its id, its kind
+/// and its tests, on a run of the worker's harness in which `one` prints `first` and `two` prints
+/// `second`, each line as it is given: the row's reasons, or the fault's sentence.
+fn members_verdict(members: &str, first: &[&str], second: &[&str]) -> Result<Vec<String>, String> {
     let top = Top::new();
     let lane = format!(
         r#"{{"crate": "kestrike", "target": "sim_worker", "rows": [{{"id": "row", "kind": "campaign",
-            "tests": ["one", "two"], "witnesses": ["^w [0-9]$"], "printed": {printed}}}]}}"#
+            "tests": ["one", "two"], {members}}}]}}"#
     );
     let lane = json::parse(&lane).expect("the lane is JSON");
     let mut run =
@@ -1190,6 +1204,59 @@ fn a_printed_member_the_judge_cannot_read_is_a_fault_once_the_row_holds_a_line()
     assert!(
         refused.starts_with("the judge cannot search with the pattern '^(w': "),
         "{refused}"
+    );
+}
+
+/// The bound, the witnesses, the member expression and the patterns of `printed` search each line
+/// stripped, whatever the line starts with. The lines below start as a digest row of the fleet's
+/// scenarios does, with the process prefix or with none, and belong to a row no fleet judge reads. A
+/// line that the run holds with a blank behind it or ahead of it meets an anchored pattern as the
+/// plain line does: alone it is the one line the rule asks, and beside the plain line it is a second.
+#[test]
+fn a_blank_at_either_end_of_a_line_reaches_no_pattern_of_a_row() {
+    const PLAIN: &str = "fleet: process ready";
+    const BEHIND: &str = "fleet: process ready ";
+    const AHEAD: &str = "  fleet: process ready";
+    let text = Text::from(format!("{BEHIND}\n{AHEAD}\ntest one ... ok\n"));
+    let outputs = test_outputs(&text, true).expect("the run reads");
+    let stripped = vec![Text::from(PLAIN), Text::from(PLAIN)];
+    assert_eq!(outputs, [(Text::from("one"), stripped)]);
+    let credited = Ok(Vec::new());
+    let reason = |words: &str| Ok(vec![words.to_owned()]);
+    let witness = r#""witnesses": ["^fleet: process ready$"]"#;
+    assert_eq!(members_verdict(witness, &[BEHIND], &[]), credited);
+    assert_eq!(members_verdict(witness, &[AHEAD], &[]), credited);
+    assert_eq!(
+        members_verdict(witness, &[PLAIN, BEHIND], &[]),
+        reason("repeated witness '^fleet: process ready$'")
+    );
+    let unlabelled = r#""witnesses": ["^fleet: scenario-digest ready$"]"#;
+    let row = "fleet: scenario-digest ready";
+    assert_eq!(
+        members_verdict(unlabelled, &[&format!("{row} ")], &[]),
+        credited
+    );
+    assert_eq!(
+        members_verdict(unlabelled, &[row, &format!(" {row}")], &[]),
+        reason("repeated witness '^fleet: scenario-digest ready$'")
+    );
+    let bound = r#""bound": "^fleet: process [a-z]+$""#;
+    assert_eq!(members_verdict(bound, &[BEHIND], &[]), credited);
+    assert_eq!(
+        members_verdict(bound, &[PLAIN, BEHIND], &[]),
+        reason("bound incomplete: 2 lines match '^fleet: process [a-z]+$'")
+    );
+    let member = r#""member": "^fleet: process ([a-z]+)$", "members": ["ready"]"#;
+    assert_eq!(members_verdict(member, &[BEHIND], &[]), credited);
+    assert_eq!(
+        members_verdict(member, &[PLAIN, BEHIND], &[]),
+        reason("repeated members ['ready']")
+    );
+    let printed = r#""printed": {"two": ["^fleet: process ready$"]}"#;
+    assert_eq!(members_verdict(printed, &[], &[BEHIND]), credited);
+    assert_eq!(
+        members_verdict(printed, &[BEHIND], &[]),
+        reason("one prints 1 lines that two prints")
     );
 }
 

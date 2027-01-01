@@ -21,10 +21,13 @@
 //! root the line names, and each fresh process's row holds the value of the lane's own, whose credit is
 //! the one its scenario requires: the `credit` of the scenario's entry in the `hostile` table, and
 //! `pass` for a scenario without an entry and for the drawn cycles. A digest row counts in the form the
-//! worker writes it in and compares it by: from the line's first code point to its last, with no blank
+//! worker writes it in and compares it by: from its first code point to its last, with no blank
 //! at either end, its label and its root in decimal digits with no leading zero, and each process's
-//! rows in the order of the row's members, the drawn cycles last. The digests line credits nothing
-//! without those rows.
+//! rows in the order of the row's members, the drawn cycles last. The judge decides what a line is by
+//! the line it is given, and holds a digest row to its form on that line; where the lane's run gives
+//! the row's own text beside its stripped line ([`judge_run`]), it holds the form on that text, so a
+//! row that the run holds with a blank at either end is outside the form. The digests line credits
+//! nothing without those rows.
 //!
 //! The row names two tests, and the judge reads each line from the one that prints it: the digest rows
 //! with no label from the case that reports the digests of the lane's own process ([`DIGEST_CASE`]),
@@ -109,11 +112,16 @@ const FLEET_DIGEST_ROW: &str = "fleet: scenario-digest ";
 const FLEET_PROCESS_ROW: &str = "fleet: process ";
 
 /// `digest_row` holds for a stripped line that starts as a digest row, with a process's label or
-/// without one. [`test_outputs`](super::test_outputs) gives such a line untrimmed, so the judge
-/// holds the row's form from the line's first code point to its last.
+/// without one. The judge of a lane's run ([`judge_run`]) holds such a line to the row's form on the
+/// run's own text of it.
 pub(super) fn digest_row(stripped: &str) -> bool {
     stripped.starts_with(FLEET_DIGEST_ROW) || stripped.starts_with(FLEET_PROCESS_ROW)
 }
+
+/// A digest row as a lane's run holds it: the place of its line among the lines of the test that
+/// printed it, and the run's text of the row from its first byte to its line's end, with the blanks
+/// the stripped line lost.
+pub(super) type Untrimmed = (usize, Text);
 
 /// The test of the row that sweeps the catalog. It prints the run lines, the count line, the situations
 /// line, each fresh process's digest rows under the process's label and the digests line.
@@ -215,6 +223,10 @@ pub type Printed<'a> = (&'a Text, &'a [Text]);
 /// run lines in the form that name it, each once for each place the line holds the name. Its reasons
 /// stand in the order of the situations' names.
 ///
+/// The judge reads each line as it is given, with no blank taken from either end: a line counts as a
+/// run line, a count line, a situations line, a digest row or a digests line by its first code
+/// points, and a digest row holds its form from its first code point to its last.
+///
 /// # Errors
 ///
 /// [`Error::Fault`] names the line that holds a lone surrogate, by its number from 1 over the tests'
@@ -230,6 +242,23 @@ pub type Printed<'a> = (&'a Text, &'a [Text]);
 /// strings where its line reads them; and `members` that are absent or no list of strings where one
 /// digests line stands.
 pub fn judge_fleet_scenarios(row: &Value, printed: &[Printed<'_>]) -> Result<Vec<Text>, Error> {
+    judge_run(row, printed, &[])
+}
+
+/// `judge_run` judges as [`judge_fleet_scenarios`] does, and holds each digest row of `rows` to the
+/// row's form on the run's own text of it. `rows` gives, for each test of `printed` in order, the
+/// digest rows among its lines untrimmed, in the order of their places; a test without an entry has
+/// none. [`digest_reasons`] alone reads `rows`, so every other rule decides on the lines of `printed`.
+///
+/// # Panics
+///
+/// `judge_run` panics for an untrimmed row that holds a lone surrogate. Its caller passes the rows
+/// of a run whose every line holds scalar values.
+pub(super) fn judge_run(
+    row: &Value,
+    printed: &[Printed<'_>],
+    rows: &[&[Untrimmed]],
+) -> Result<Vec<Text>, Error> {
     let mut every = printed.iter().flat_map(|(_, lines)| lines.iter());
     if let Some(at) = every.position(|line| line.to_str().is_none()) {
         return Err(Error::Fault(Text::from(format!(
@@ -340,9 +369,33 @@ pub fn judge_fleet_scenarios(row: &Value, printed: &[Printed<'_>]) -> Result<Vec
     if let Some(line) = closing_line(swept.clone(), FLEET_SITUATIONS, &mut reasons) {
         situation_reasons(line, &reaching, &mut reasons);
     }
-    digest_reasons(row, swept, lines_of(printed, DIGEST_CASE), &mut reasons)?;
+    let own = rows_of(printed, rows, DIGEST_CASE);
+    digest_reasons(row, rows_of(printed, rows, SWEEP), own, &mut reasons)?;
     misplaced_reasons(printed, &mut reasons);
     Ok(reasons)
+}
+
+/// A line of a test with the run's untrimmed text of it, where the line is a digest row of a lane's
+/// run.
+type Read<'a> = (&'a Text, Option<&'a Text>);
+
+/// `rows_of` gives each line that the test `case` printed, in the order of `printed`, with its
+/// untrimmed text where `rows` holds one at the line's place.
+fn rows_of<'a>(
+    printed: &'a [Printed<'a>],
+    rows: &'a [&'a [Untrimmed]],
+    case: &'static str,
+) -> impl Iterator<Item = Read<'a>> + Clone {
+    let tests = printed.iter().enumerate();
+    tests
+        .filter(move |(_, (test, _))| **test == case)
+        .flat_map(move |(entry, (_, lines))| {
+            let rows = rows.get(entry).copied().unwrap_or_default();
+            lines.iter().enumerate().map(move |(place, line)| {
+                let found = rows.binary_search_by_key(&place, |(at, _)| *at).ok();
+                (line, found.map(|at| &rows[at].1))
+            })
+        })
 }
 
 /// `lines_of` gives the lines that the test `case` printed, in the order of `printed`.
@@ -362,11 +415,9 @@ fn scalar(line: &Text) -> &str {
 }
 
 /// `printer` names the test of the row that prints `line`, a line the judge reads: [`DIGEST_CASE`]
-/// for a digest row with no label, and [`SWEEP`] for every other line. It reads the line stripped, as
-/// every rule but the digest row's form does.
+/// for a digest row with no label, and [`SWEEP`] for every other line.
 pub(super) fn printer(line: &Text) -> &'static str {
-    let stripped = line.to_str().map(strip_str);
-    if stripped.is_some_and(|line| line.starts_with(FLEET_DIGEST_ROW)) {
+    if line.as_bytes().starts_with(FLEET_DIGEST_ROW.as_bytes()) {
         DIGEST_CASE
     } else {
         SWEEP
@@ -405,7 +456,7 @@ fn misplaced_reasons(printed: &[Printed<'_>], reasons: &mut Vec<Text>) {
             let own = printed.iter().filter(|(name, _)| *name == test);
             let lines = own
                 .flat_map(|(_, lines)| lines.iter())
-                .filter(|line| read_by_the_judge(strip_str(scalar(line))) && printer(line) == owner)
+                .filter(|line| read_by_the_judge(scalar(line)) && printer(line) == owner)
                 .count();
             if lines > 0 {
                 reasons.push(text!(
@@ -426,9 +477,12 @@ fn misplaced_reasons(printed: &[Printed<'_>], reasons: &mut Vec<Text>) {
 /// The rows are the lines that start as a digest row in the output of the test that prints them: the
 /// lane's own process prints a row with no label, which counts among `own`, the digest case's lines,
 /// and each of the two fresh processes prints its rows under its label, which count among `swept`. A
-/// line that starts as such a digest row once it is stripped and does not hold the row's form from
-/// its first code point to its last, its value among it, is a row outside the form: it is counted,
-/// and it is neither held as a process's row nor compared. The worker compares a fresh process's rows
+/// line that starts as such a digest row and does not hold the row's form from its first code point
+/// to its last, its value among it, is a row outside the form: it is counted, and it is neither held
+/// as a process's row nor compared. A line that comes with the run's untrimmed text of it is a digest
+/// row of the start that text holds once it is stripped, and holds the form on that text as it
+/// stands, so a row that the run holds with a blank ahead of it or behind it is outside the form.
+/// The worker compares a fresh process's rows
 /// with its own untrimmed and in order, so a row with a blank at either end, a label or a root with a
 /// leading zero and a process's rows in another order are no rows the worker's comparison passed.
 /// For the root the digests line names, the lane's process
@@ -454,13 +508,13 @@ fn misplaced_reasons(printed: &[Printed<'_>], reasons: &mut Vec<Text>) {
 /// it is neither an object nor null or lacks `credit`.
 fn digest_reasons<'a>(
     row: &Value,
-    swept: impl Iterator<Item = &'a Text> + Clone,
-    own: impl Iterator<Item = &'a Text>,
+    swept: impl Iterator<Item = Read<'a>> + Clone,
+    own: impl Iterator<Item = Read<'a>>,
     reasons: &mut Vec<Text>,
 ) -> Result<(), Error> {
     let mut closing = swept
         .clone()
-        .filter_map(|line| FLEET_DIGESTS.captures(scalar(line)));
+        .filter_map(|(line, _)| FLEET_DIGESTS.captures(scalar(line)));
     let Some(found) = closing.next() else {
         return Ok(());
     };
@@ -499,10 +553,18 @@ fn digest_reasons<'a>(
     let mut others: BTreeMap<u32, usize> = BTreeMap::new();
     let mut outside = 0usize;
     let rows = swept
-        .map(|line| (scalar(line), FLEET_PROCESS_ROW))
-        .chain(own.map(|line| (scalar(line), FLEET_DIGEST_ROW)));
-    for (line, start) in rows {
-        if !strip_str(line).starts_with(start) {
+        .map(|read| (read, FLEET_PROCESS_ROW))
+        .chain(own.map(|read| (read, FLEET_DIGEST_ROW)));
+    for ((line, untrimmed), start) in rows {
+        // The row as its form reads it, and the text whose first code points say what the line is.
+        let (line, opens) = match untrimmed {
+            None => (scalar(line), scalar(line)),
+            Some(row) => {
+                let row = row.to_str().expect("a row of a run holds scalar values");
+                (row, strip_str(row))
+            }
+        };
+        if !opens.starts_with(start) {
             continue;
         }
         let Some(found) = FLEET_DIGEST.captures(line) else {
