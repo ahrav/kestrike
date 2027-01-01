@@ -26,7 +26,9 @@ use kestrike_tools::text::Text;
 
 use crate::pre_push_checks::push::{Run, signal, top, which};
 use crate::process_support::{Pinned, Stat};
-use crate::restart::{executable, own_proc, waitable};
+use crate::restart::{bounded, executable, own_proc, waitable};
+use crate::rust_lane::tool::supervising;
+use crate::rust_lane::tree::{EVIDENCE_LIMIT, Tree};
 use crate::rust_lane::{Lane, scanned};
 
 /// A single monotonic timeout bounds a stopped shell's run, the compile of [`threaded`],
@@ -541,6 +543,52 @@ fn present(path: &Path) -> bool {
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
+/// `logged` is what the file `name` of `tree` holds, as a wait's reason shows it: its text, its
+/// absence, or the refusal of the lane's reader. That reader takes a regular file of at most
+/// [`EVIDENCE_LIMIT`] bytes and waits on no FIFO, so a reason that calls `logged` ends.
+fn logged(tree: &Tree, name: &Path) -> String {
+    match tree.optional(name, EVIDENCE_LIMIT) {
+        Ok(Some(bytes)) => format!("the text {:?}", String::from_utf8_lossy(&bytes)),
+        Ok(None) => "no file".to_owned(),
+        Err(error) => format!("a file the lane's reader refuses: {error}"),
+    }
+}
+
+/// A FIFO at a log's name reads as the reader's refusal. The read runs in a restart of this case
+/// under [`Lane::run`], whose bound ends a read that waits for a writer.
+#[test]
+fn a_log_that_is_a_fifo_reads_as_a_refusal_in_a_wait_s_reason() {
+    if let Some(root) = std::env::var_os("LOGGED_TREE") {
+        let identity = std::env::var_os("LOGGED_TREE_ID").expect("the tree's identity");
+        let tree = Tree::from_parent_fd(Path::new(&root), &identity).expect("the tree is held");
+        println!("logged: {}", logged(&tree, Path::new("said")));
+        return;
+    }
+    let lane = Lane::new();
+    let mut fifo = lane.command("mkfifo");
+    fifo.arg(lane.path("said"));
+    assert_eq!(lane.run(fifo).code, Some(0));
+    let mut restart = lane.command(std::env::current_exe().expect("the test's own program"));
+    restart
+        .args([
+            "--exact",
+            "rust_lane_deadline::a_log_that_is_a_fifo_reads_as_a_refusal_in_a_wait_s_reason",
+            "--nocapture",
+        ])
+        .env("LOGGED_TREE", lane.tree().for_child())
+        .env(
+            "LOGGED_TREE_ID",
+            lane.tree().identity().expect("the tree's identity"),
+        );
+    let run = lane.run(restart);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    assert!(
+        run.stdout
+            .contains("logged: a file the lane's reader refuses: "),
+        "{run:?}"
+    );
+}
+
 /// A `slow/sleep 600` stand-in appears in [`tracked`]'s list under its own `Lane`'s marker with a
 /// command line ending in `/sleep 600`. A second `Lane` checks marker isolation. The case waits for `timing`, which the
 /// stand-in writes once its script runs, and requires the timer unreaped behind both scans, so
@@ -877,9 +925,10 @@ fn main() {
 "#;
 
 /// `threaded` compiles [`THREADED`] with the `rustc` beside the test run's `cargo` and returns
-/// the program's path. The compile runs under [`HANG`]: the compiler ends by its own work, so
-/// its wait takes the file's bound for a hang, which a cold compiler on a loaded runner ends
-/// well inside and a compiler that never returns does not.
+/// the program's path. The compile runs through [`bounded`], which starts the compiler at the
+/// head of a process group of its own and, past [`HANG`], kills that group, a helper of the
+/// compiler's with it. The compiler ends by its own work, so its wait takes the file's bound
+/// for a hang: a cold compiler on a loaded runner ends well inside it.
 fn threaded(lane: &Lane) -> PathBuf {
     let (source, program) = (lane.path("threaded.rs"), lane.path("threaded"));
     fs::write(&source, THREADED).expect("the source is written");
@@ -888,11 +937,13 @@ fn threaded(lane: &Lane) -> PathBuf {
     compile
         .args(["--edition", "2021", "-o"])
         .arg(&program)
-        .arg(&source)
-        .stdin(Stdio::null());
-    let reason = format!("the compile by {}", rustc.display());
-    let built = waited(compile, Streams::Piped, HANG, &reason);
-    assert_eq!(built.code, Some(0), "{}", built.stderr);
+        .arg(&source);
+    let built = bounded(compile, HANG);
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
     program
 }
 
@@ -970,7 +1021,9 @@ fn a_limit_in_another_form_than_the_tool_s_starts_no_command() {
 /// by as long as the case's thread takes to get there.
 ///
 /// The trap's action names its files through the exported `EVIDENCE`. That directory's name
-/// holds a space, and `with`, the file at the first word of its path, keeps its bytes.
+/// holds a space, and `with`, the file at the first word of its path, keeps its bytes. The
+/// case's launcher hands `lane-supervise` to Cargo's own build of the tool, so its shell starts
+/// no build of the checkout's launcher, which would carry no marker of the lane.
 ///
 /// The call of `deadline` writes to the file `said` and the command to `/dev/null`, so neither
 /// holds a pipe of the shell and [`watched`] returns at the shell's exit. The case compares the
@@ -978,12 +1031,9 @@ fn a_limit_in_another_form_than_the_tool_s_starts_no_command() {
 /// when: the tool gives the write of its limit line one second and goes on to its stop, so the
 /// file holds that line or nothing. One reading of the clock ahead of the shell's start bounds,
 /// by [`HANG`], the wait for `termed` and the wait for the shell's end, and a wait that fails
-/// shows what `said` holds by then.
+/// shows what `said` holds by then, as [`logged`] reads it.
 #[test]
 fn a_stop_inside_the_grace_of_a_command_past_its_limit_leaves_no_process_behind_the_lane() {
-    if crate::rust_lane::tool::host().is_none() {
-        return;
-    }
     let bodies = cut(&lane_script(), &["on_signal", "deadline"]);
     let rows = [
         ("a command that runs on to the tool's KILL", "", false),
@@ -998,23 +1048,26 @@ fn a_stop_inside_the_grace_of_a_command_past_its_limit_leaves_no_process_behind_
         let lane = Lane::new();
         let evidence = directory(&lane, "with space");
         fs::write(lane.path("with"), "kept\n").expect("the neighbor is written");
-        let (termed, said) = (evidence.join("termed"), evidence.join("said"));
+        let launcher = lane.path("launcher.sh");
+        fs::write(&launcher, supervising("exit 97\n")).expect("the launcher is written");
+        let termed = evidence.join("termed");
         let command = format!(
             "exec > /dev/null 2>&1; trap ': > \"$EVIDENCE/termed\"{then}' TERM; \
              while :; do sleep 0.1; done"
         );
         let text = format!(
-            "{}EVIDENCE={}\n\
+            "{}EVIDENCE={}\nLAUNCHER={}\n\
              leaving() {{ if kill -0 %?lane-supervise 2>/dev/null; then echo running; \
              else echo ended; fi > \"$EVIDENCE/leaving\"; }}\ntrap leaving EXIT\n\
              deadline 1 bash -c {} > \"$EVIDENCE/said\" 2>&1\n",
             prelude(&lane, &bodies),
             quoted_path(&evidence),
+            quoted_path(&launcher),
             quoted(&command)
         );
         let reason = fmt::from_fn(|formatter| {
-            let written = fs::read_to_string(&said);
-            write!(formatter, "{name}, with `said` read as {written:?}")
+            let held = logged(lane.tree(), Path::new("with space/said"));
+            write!(formatter, "{name}, with `said` holding {held}")
         });
         let ran = watched(
             bash(&lane, &text),
