@@ -48,8 +48,10 @@ a run that took the descriptor alone as its supervisor's word would check neithe
 record. What the unit does behind each refusal, by its restart settings: the supervisor reads status 2
 as its last end and ends with it, `RestartPreventExitStatus=2 9` bars the restart that `Restart=always`
 would make, and the unit stays stopped until an operator starts it. So a file of the other build renamed
-under a running unit stops that unit at its owner's next end, and the unit is restarted behind such a
-rename; the recovery runbook's step on the owner's file says so.
+under a running unit stops no owner that serves: each owner serves until its next end, that end stops
+its unit, and an operator starts the unit then, on the refusal's line and not on status 2 alone. The
+recovery runbook's step on the owner's file says so, stops and starts no other owner's unit for the
+rename, and makes no such rename where a unit that waits for a start cannot be borne.
 
 What stays as it was: a child under a configuration and mappings that did not change in one of the five; a
 child under a file changed in any other value, which starts and plans from the file as it stands; and a
