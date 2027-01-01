@@ -315,6 +315,7 @@ fn validate(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::restart::{Start, started_again};
     use crate::rust_lane::Lane;
 
     #[test]
@@ -492,9 +493,17 @@ mod tests {
         assert!(linked.contains("(os error 40)"), "{linked}");
     }
 
+    /// `REREAD` names the environment variable for the start's directory of the process that reads
+    /// the tree in [`evidence_reads_refuse_links_fifos_and_values_over_the_cap`].
+    const REREAD: &str = "KESTRIKE_TOOLS_RUST_LANE_EVIDENCE_READS";
+
+    /// The reads run in a restart of this case, which is the process that claims the start
+    /// [`REREAD`] names: a run that inherits a word of the tree and no such start runs the case's
+    /// own rows.
     #[test]
     fn evidence_reads_refuse_links_fifos_and_values_over_the_cap() {
-        if let Some(root) = std::env::var_os("STUB_READ_TREE") {
+        if started_again(REREAD).is_some() {
+            let root = std::env::var_os("STUB_READ_TREE").expect("the tree's place");
             let identity = std::env::var_os("STUB_READ_TREE_ID").expect("the tree's identity");
             let tree = Tree::from_parent_fd(Path::new(&root), &identity).unwrap();
             assert_eq!(tree.optional(Path::new("missing"), 4).unwrap(), None);
@@ -521,11 +530,13 @@ mod tests {
             ])
             .env("STUB_READ_TREE", tree.for_child())
             .env("STUB_READ_TREE_ID", tree.identity().unwrap());
+        let start = Start::of(&mut child, REREAD);
         // `lane.run` bounds the restart by `LIMIT`, 60 seconds on the monotonic clock from a reading
         // taken ahead of the start. The wait ends once the restart has exited and both of its streams
         // have ended; at the bound the run sends the restart's process group SIGKILL and panics.
         let run = lane.run(child);
         assert_eq!(run.code, Some(0), "{run:?}");
         assert!(run.stdout.contains("1 passed"), "{run:?}");
+        assert!(start.taken(), "the restart claimed no start: {run:?}");
     }
 }
