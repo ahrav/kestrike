@@ -375,7 +375,7 @@ the record again (`stepped` in `host/duties.rs`).
   prints no such line, as over a record that is refused, unread or none, and where no host of that instance
   stands, as behind a replaced instance over a restored disk. Where `kestrike-inspect bind-record` has not returned three minutes
   behind its start, leave that shell as it is and escalate as well. A state directory whose assignment names another instance than the host, as one carried to another host with its key and bound there anew, ends it with status 1 and `the assignment names another instance than this host`, and one whose mappings map another volume than the assignment's, or no volume, ends it with status 1 and `the mappings map another volume than the assignment's, or none`, each ahead of the table's open: run the word on the host whose `init` signed that assignment, over the volume it was signed for. A host whose
-  instance or boot does not read ends it with status 1 and `the host's instance or its boot cannot be read`: run the
+  instance or boot does not read ends `kestrike-owner retire` with status 1 and `the host's instance or its boot cannot be read`: run the
   word again in the host's own mount namespace, and escalate where the line stays. The word holds the mappings
   to no boot: behind a restart of the host it runs with no new bind. Its line gives the version at which it read
   each record and the version at which it wrote it, `not written`
