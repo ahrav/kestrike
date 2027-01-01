@@ -1475,13 +1475,15 @@ fn a_first_view_with_another_layout_than_the_warm_load_read_stops_the_open() {
 }
 
 /// LOAD-BEFORE-CHAIN: a tenure that attached cold, over a record that named no checkpoint, builds no set when its
-/// first View shows a record that names one. The record then names the warm fixture's checkpoint and holds its
-/// predecessor suffix, whose certified end no load of this tenure wrote: the open stops with no write, no log
-/// opens, and the record keeps that suffix as its last with its certified end unchanged. In the sibling arm the
-/// record stays unnamed and the same cold tenure confirms its View, so the stop is the named checkpoint's.
+/// first View shows a record that names one. In the first arm the record then names the warm fixture's checkpoint
+/// over cut 0 and an empty chain: the open stops with the set unbuilt and no write, and no log opens, so the named
+/// checkpoint alone decides. In the second arm the record also holds the fixture's cut and its predecessor suffix,
+/// whose certified end no load of this tenure wrote: the open stops the same way, and the record keeps that suffix
+/// as its last with its certified end unchanged. In the third arm the record stays unnamed and the same cold
+/// tenure confirms its View, so the stop is the named checkpoint's.
 #[test]
 fn a_cold_tenures_first_view_of_a_record_that_names_a_checkpoint_builds_no_set() {
-    for names in [true, false] {
+    for (names, chained) in [(true, false), (true, true), (false, false)] {
         let (store, media) = warm_volume_certified(1);
         let named = shard_now(&store);
         assert!(
@@ -1496,14 +1498,37 @@ fn a_cold_tenures_first_view_of_a_record_that_names_a_checkpoint_builds_no_set()
         });
         staged_over((store, media), |mut stage| {
             let (store, storage) = (stage.store.clone(), stage.storage);
-            if names {
-                rewrite::<ShardRecord>(&store, Key::Shard(shard()), |record| ShardRecord {
-                    checkpoint: named.checkpoint,
-                    cut: named.cut,
-                    ancestry: named.ancestry,
-                    ..record
-                });
+            match (names, chained) {
+                (true, true) => {
+                    rewrite::<ShardRecord>(&store, Key::Shard(shard()), |record| ShardRecord {
+                        checkpoint: named.checkpoint,
+                        cut: named.cut,
+                        ancestry: named.ancestry,
+                        ..record
+                    });
+                }
+                (true, false) => {
+                    rewrite::<ShardRecord>(&store, Key::Shard(shard()), |record| ShardRecord {
+                        checkpoint: named.checkpoint,
+                        ..record
+                    });
+                }
+                (false, _) => {}
             }
+            let shown = shard_now(&store);
+            let (cut, chain) = match chained {
+                true => (named.cut, named.ancestry),
+                false => (0, Ancestry::new(&[]).unwrap()),
+            };
+            assert_eq!(
+                (
+                    shown.checkpoint.is_some(),
+                    shown.cut,
+                    shown.ancestry.as_slice()
+                ),
+                (names, cut, chain.as_slice()),
+                "premise: names {names}, chained {chained}"
+            );
             let commits = shard_commits(&store);
             let (mut duties, calls) = duties_with(&stage, MemLog::default(), volume_id(), bounds());
             let mut cold = None;
@@ -1512,20 +1537,28 @@ fn a_cold_tenures_first_view_of_a_record_that_names_a_checkpoint_builds_no_set()
                 duties.turn(owner, now)
             });
             assert_eq!(cold, Some(true), "premise: the tenure attached cold");
-            assert_eq!(exit, Exit::Stopped, "names {names}");
+            assert_eq!(exit, Exit::Stopped, "names {names}, chained {chained}");
             let record = shard_now(&store);
             if names {
                 assert_eq!(
                     duties.open,
                     Open::Stopped,
-                    "the named checkpoint stops the open"
+                    "chained {chained}: the named checkpoint stops the open"
                 );
-                assert!(writes(&calls).is_empty(), "the View's reads alone");
-                assert_eq!(shard_commits(&store), commits);
+                assert!(
+                    writes(&calls).is_empty(),
+                    "chained {chained}: the View's reads alone"
+                );
+                assert!(
+                    matches!(duties.possible, super::Set::Unbuilt),
+                    "chained {chained}: the stop builds no set"
+                );
+                assert_eq!(shard_commits(&store), commits, "chained {chained}");
                 assert_eq!(
                     record.ancestry.as_slice(),
-                    named.ancestry.as_slice(),
-                    "no suffix of the tenure follows the predecessor's, whose certified end stands"
+                    chain.as_slice(),
+                    "chained {chained}: no suffix of the tenure enters the chain, and a predecessor's certified \
+                     end stands"
                 );
             } else {
                 assert_eq!(
@@ -1536,7 +1569,10 @@ fn a_cold_tenures_first_view_of_a_record_that_names_a_checkpoint_builds_no_set()
                 assert_eq!(writes(&calls), [Key::Shard(shard())], "the Confirm alone");
                 assert!(record.ancestry.as_slice().is_empty());
             }
-            assert!(!log_open(storage), "names {names}: no log opens");
+            assert!(
+                !log_open(storage),
+                "names {names}, chained {chained}: no log opens"
+            );
         });
     }
 }
