@@ -10,7 +10,9 @@
 //! holds each row of more than one test to its `printed` member, an object from a test of the row to
 //! the patterns of the lines that test prints: the row holds one, the `fleet-scenarios` row aside,
 //! whose judge reads each test's own lines, it names tests of the row alone, and one test prints each
-//! stored sample line. The sample run stands each such line in the output of that test.
+//! stored sample line. The sample run of a selection that names the test that prints each such line
+//! stands the line in the output of that test; a line whose printer the selection leaves out stands
+//! ahead of the first outcome.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};

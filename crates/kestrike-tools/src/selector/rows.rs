@@ -18,7 +18,8 @@
 //! names on no line, outside `members`, or on more than one line. Those rules search the joined lines
 //! of the row's tests, so a row of more than one test names in `printed`, an object from a test to the
 //! patterns of the lines that test prints, which test prints which line, and [`judge_rows`] adds a
-//! reason for each test that prints a line of another's. It then adds the reasons of the
+//! reason for each test that prints a line of another's. The `fleet-scenarios` row names two tests
+//! and holds no such map: its fleet judge reads each test's own lines. It then adds the reasons of the
 //! row's fleet judge, for each id of [`FLEET_JUDGES`]:
 //! [`judge_fleet_scenarios`](super::judge_fleet_scenarios),
 //! [`judge_fleet_cycles`] or [`judge_fleet_cycle_set`]. The judge of the `fleet-scenarios` row takes
@@ -30,8 +31,8 @@
 //! compiles a pattern when the row has a line to search, so a row with no line reports each pattern
 //! unmatched whatever its text.
 //!
-//! A row credits the lines its patterns name and repeats no comparison that a case makes itself. The
-//! row `fleet-replay` shows the limit: its member lines are the digests that the lane's own process
+//! The row `fleet-replay` credits the lines its patterns name and repeats no comparison that its
+//! case makes itself: its member lines are the digests that the lane's own process
 //! prints for its pinned runs, and its witness is the one sentence of the case that compared the
 //! digests of two fresh processes with them. The lane prints no digest of a fresh process, so the row
 //! credits the local run's digests and that sentence, and no fresh process's digest.

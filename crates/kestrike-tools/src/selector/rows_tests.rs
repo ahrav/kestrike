@@ -1073,8 +1073,9 @@ fn composed_verdict(raised: Option<&str>) -> (bool, Vec<String>) {
 }
 
 /// A round of a host's loss, pause or isolation, of a device stall and of a restart whose bump reply
-/// is unknown hands every shard of one host to its standbys, and the draw gives no host that took
-/// part in such a round to a later one. Three hosts of a zone own shards at boot, so a run draws at
+/// is unknown hands every shard of one host, the round's target, to its standbys, and the draw makes
+/// the target of such a round the target of no later one; a standby that received shards may receive
+/// again. Three hosts of a zone own shards at boot, so a run draws at
 /// most six such rounds in its two zones, and the lane's eight runs 48. A composed line that counts
 /// 48 rounds of those five kinds together is credited. One that counts 49, with one round moved to
 /// any of the five from a kind the draw leaves unbounded, is refused, though its sum stands and
