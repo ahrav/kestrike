@@ -22,9 +22,11 @@
 //! and its `mod` line to the start commit's tree, copies the second form over the first and every other file unchanged.
 //! No `cfg`, feature or environment variable selects a form.
 //!
-//! Two files name what the start commit's tree lacks, so the module builds over this tree alone until those calls stand in
-//! the form file: `tenure.rs` names `Endpoint::body_check_cpus`, `Release::Refused` and `Storage::stray`, and `client.rs`
-//! names the wire client's `put_first` and the cell's `Outcome::Mismatched`.
+//! Three files name what the start commit's tree lacks, so the module builds over this tree alone until those calls stand
+//! in the form file. `tenure.rs` names `Endpoint::body_check_cpus`, `Release::Refused` and `Storage::stray`. `client.rs`
+//! names the wire client's `put_first` with the cut of a fill's fragments, the two classes of an endpoint's PUTs, and the
+//! cell's `Outcome::Mismatched`. The cases name that outcome, and those of the front three members of this tree's frame
+//! header.
 //!
 //! The cases run over the simulated rig and need no device.
 
