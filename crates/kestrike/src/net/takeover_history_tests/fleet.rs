@@ -1608,12 +1608,13 @@ impl Config {
     }
 
     /// Under [`Plant::RestoredEntryMiss`] at cell `at`, the object that the profile's index names beside the cell
-    /// ([`restored_miss_index`]), if it names one; `None` for any other cell or profile.
+    /// ([`restored_miss_index`]), if it names one; `None` for any other cell or profile, and for an index whose upper
+    /// half is no object's number, which names no cell of the plant.
     fn restored_miss(&self, at: usize) -> Option<Option<u8>> {
         let Profile::Hostile(Plant::RestoredEntryMiss, index) = self.profile else {
             return None;
         };
-        let named = u8::try_from(index >> 16).expect("an object's number");
+        let named = u8::try_from(index >> 16).ok()?;
         ((index & 0xFFFF) as usize == at).then_some((named != 0).then_some(named))
     }
 }
@@ -1631,7 +1632,9 @@ pub(crate) fn standby_extra_index(reader: usize, read: usize) -> u32 {
 /// The profile index of [`Plant::RestoredEntryMiss`] under which the recoveries of cell `at` drop object `n`: `at` in
 /// the low 16 bits and `n` above them. Objects are numbered from 1, so an index below 65,536 names no object.
 pub(crate) fn restored_miss_index(at: usize, n: u8) -> u32 {
-    u32::try_from(at).expect("a cell index") | (u32::from(n) << 16)
+    let low = u32::try_from(at).expect("a cell index below 65,536");
+    assert!(low <= 0xFFFF, "a cell index below 65,536");
+    low | (u32::from(n) << 16)
 }
 
 /// The object whose INVALIDATE each boot tenure acknowledges in the workload (`Fleet::workload`): its first

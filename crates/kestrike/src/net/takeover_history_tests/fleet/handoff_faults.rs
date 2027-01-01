@@ -37,8 +37,12 @@
 //! [`UNREAD_ROUNDS`] rounds from the round after its loop read a report that shows the outgoing owner's exit
 //! withdrawn ([`withdrawal_read`]), so the loop reads no shard record while the outgoing owner restarts in place.
 //! The outgoing host then crashes for the rest of the run once the tenure of that restart serves
-//! ([`restarted_serves`]), and the target, which the restart's bump kept as the record's standby, takes the shard
-//! over inside the outage. The record the loop reads next names the target owner two attempts above the admitted
+//! ([`restarted_serves`]). The target, which the restart's bump kept as the record's standby, does not take the
+//! shard over inside the outage in the scheduled runs: its takeover periods behind the crash end stopped with no
+//! device command. Once the outage has ended, the loop reads the restart's tenure and ends it, detaches the
+//! outgoing host and marks its attach released, and the target takes the shard over behind that mark. The cell's
+//! own witness, a takeover that the loop has not read, stays unrun in those runs. The record the loop reads next
+//! names the target owner two attempts above the admitted
 //! tenure, as a completed transfer's record does. The target's report states a takeover as its recovery kind at
 //! that tenure, and the deploy gate, which reads a takeover above the tenure the transfer wrote from that kind
 //! alone, keeps the transfer unreleased.

@@ -291,6 +291,26 @@ fn a_takeover_serves_a_member_published_after_the_last_invalidate_of_its_key() {
     }
 }
 
+/// A plant of a thread's cell, set for the guard's lifetime. Dropping the guard puts the earlier setting back, on an
+/// unwind as on a return, so a history that panics under a plant leaves none set for the next history of its thread.
+struct Planted<T: Copy + 'static> {
+    cell: &'static std::thread::LocalKey<Cell<T>>,
+    earlier: T,
+}
+
+impl<T: Copy + 'static> Planted<T> {
+    fn set(cell: &'static std::thread::LocalKey<Cell<T>>, value: T) -> Self {
+        let earlier = cell.with(|plant| plant.replace(value));
+        Self { cell, earlier }
+    }
+}
+
+impl<T: Copy + 'static> Drop for Planted<T> {
+    fn drop(&mut self) {
+        self.cell.with(|plant| plant.set(self.earlier));
+    }
+}
+
 /// One INVALIDATE by interval of an object that C holds, and what C does behind it.
 #[derive(Debug, Clone, Copy)]
 struct Arm {
@@ -425,10 +445,11 @@ fn named(arm: Arm) -> (World, Named) {
         if arm.shrunk {
             let pages = world.stored_record().pages;
             let page = page_of(&object_key(arm.n), pages);
-            SHRINKS.with(|plant| plant.set(true));
-            hold(serving, &other_key(0, pages, page), one(1));
-            let acknowledged = acknowledge(world, serving);
-            SHRINKS.with(|plant| plant.set(false));
+            let acknowledged = {
+                let _shrinks = Planted::set(&SHRINKS, true);
+                hold(serving, &other_key(0, pages, page), one(1));
+                acknowledge(world, serving)
+            };
             assert_eq!(
                 acknowledged, 1,
                 "premise: the owner acknowledges the other key"
@@ -709,13 +730,12 @@ fn crashed_behind_a_held_invalidate(sealed: bool, dropped: bool) -> (World, (u64
     });
     world.designate_fresh();
     let plant = dropped.then_some(DeltaReplayPlant::DropInserts);
-    DELTA_REPLAY_PLANT.with(|planted| planted.set(plant));
+    let _drops = Planted::set(&DELTA_REPLAY_PLANT, plant);
     let (load, served) = serve_taken(&mut world, d_host(), |world, serving, outcome| {
         assert_eq!(outcome, MetadataOutcome::Open, "premise: D loads warm");
         let warm = serving.owner.recovery_report().warm;
         ((warm.installed, warm.omitted), serving.read_all(world))
     });
-    DELTA_REPLAY_PLANT.with(|planted| planted.set(None));
     (world, load, served)
 }
 
@@ -997,7 +1017,8 @@ const D: Tenure = Tenure { g: 3, a: 12 };
 
 /// The history in which C activates A's cut of `objects` objects, restores nothing from it and drops it, and
 /// acknowledges an INVALIDATE of each of `entries` ahead of the drop or, where `behind`, behind it. With no entry C
-/// acknowledges nothing. No owner runs it: one that drops its cut never served.
+/// acknowledges nothing. No owner runs C's steps: one that drops its cut never served. The world is the fixture's,
+/// whose build runs the cache for tenure A ([`World::new`]).
 fn dropped_beside(objects: u8, entries: &[CoverageEntry], behind: bool) -> World {
     let mut world = World::new(objects, false);
     let (tenure, cut) = (C, CUT);

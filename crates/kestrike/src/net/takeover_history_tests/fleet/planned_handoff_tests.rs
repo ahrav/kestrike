@@ -1692,6 +1692,25 @@ fn control_a_fill_dropped_behind_its_replay_from_the_journal_fails_the_retained_
     }
 }
 
+/// The index of the dropped-fill plant names one cell and one object. A cell past the index's 16 bits is refused
+/// where the index is made, since its upper bits would read as another object at another cell, and an index whose
+/// upper half is no object's number names no cell.
+#[test]
+fn the_index_of_a_missed_restored_entry_names_one_cell_and_one_object() {
+    use super::handoff_faults::HandoffFault;
+    let config = Config::handoff_fault(1, HandoffFault::UnreadTakeover);
+    let named = |index: u32, at: usize| {
+        let planted = config.hostile(Plant::RestoredEntryMiss, index);
+        planted.restored_miss(at)
+    };
+    let index = super::restored_miss_index(2, 9);
+    assert_eq!((named(index, 2), named(index, 0)), (Some(Some(9)), None));
+    assert_eq!(named(2, 2), Some(None));
+    assert_eq!(named(2 | (256 << 16), 2), None);
+    let past = std::panic::catch_unwind(|| super::restored_miss_index(1 << 16, 3));
+    assert!(past.is_err(), "cell 65,536 is refused");
+}
+
 /// The credit of a planned handoff reads a retained set that the history oracle left undecided. The fault cell whose
 /// outgoing process crashes after fills stop, and the plain planned handoff, pass on root 1 with their retained set
 /// passed. With that verdict set to the one that a shard with an undecided history gives, the credit is that

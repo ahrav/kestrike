@@ -1,5 +1,7 @@
-//! The rows of an INVALIDATE by interval ([`Event::InvalidateInterval`]), judged by the history oracle over scripted
-//! histories that run no cache code.
+//! The rows of an INVALIDATE by interval ([`Event::InvalidateInterval`]), judged by the history oracle over histories
+//! whose tenures C and D are scripted: no owner runs their steps. The world that each history starts from is the
+//! fixture's, and building it does run the cache: it attaches tenure A's storage, publishes A's objects and writes
+//! A's checkpoint ([`World::new`]).
 //!
 //! The history. C activates tenure A's cut and publishes object 9, whose capture joins that cut. C acknowledges one
 //! INVALIDATE of the object by interval and is lost. D activates the cut and either restores the object and serves it,
