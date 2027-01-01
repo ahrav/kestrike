@@ -44,7 +44,7 @@ impl Kind {
         format!("<!-- figures: {}{case} -->", self.word())
     }
 
-    fn read(line: &str) -> Option<Self> {
+    pub(super) fn read(line: &str) -> Option<Self> {
         let mark = line.strip_prefix("<!-- figures: ")?.strip_suffix(" -->")?;
         let (word, case) = mark
             .split_once(' ')

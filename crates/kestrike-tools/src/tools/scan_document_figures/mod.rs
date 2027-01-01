@@ -57,6 +57,11 @@ const OPTIONS: [Opt; 4] = [
     },
 ];
 
+/// Whether `line` is one of the marks that free a figure, with nothing ahead of it and nothing behind it.
+pub fn is_mark(line: &str) -> bool {
+    Kind::read(line).is_some()
+}
+
 fn help() -> String {
     let kinds: Vec<String> = Kind::ALL.into_iter().map(Kind::mark).collect();
     format!(
