@@ -95,14 +95,6 @@ tenth of its units is free
 `keys_max` plans another layout, which a start refuses against the volume
 record.
 
-State the same `volume_bytes`, `keys_max` and `object_bytes` in the file of
-each host that owns a shard or stands by for it. Ahead of its write of the
-shard record a takeover compares the recorded layout with the planned one, so
-it refuses there a `keys_max` that plans another, and it compares no
-`volume_bytes` and no `object_bytes`. Where the standby states a smaller one
-of those two, the warm load can meet a stored object that it refuses: the
-takeover then holds, or the cold fallback drops the checkpoint and the cache.
-
 A fourth key, `engine_bytes`, sets the engine budget that the plan judges the
 storage's memory against. A configuration that omits it plans under
 268,435,456 bytes, and the table below is for that value. On `nvme` and `hdd`
