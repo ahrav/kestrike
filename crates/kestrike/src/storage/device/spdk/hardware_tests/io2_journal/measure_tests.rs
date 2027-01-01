@@ -136,8 +136,21 @@ fn texts(ran: &Measured) -> [&str; 3] {
 }
 
 impl Judging {
-    fn workload(&self) -> PathBuf {
+    pub(super) fn workload(&self) -> PathBuf {
         self.dir.path().join("workload.json")
+    }
+
+    /// The three judge runs as the case takes them, in the order of the run's files.
+    pub(super) fn judges(&self) -> [Judged; 3] {
+        let named = [
+            (&RATE[..], JOURNAL),
+            (&TIMES[..], JOURNAL),
+            (&TIMES[..], CAPTURE),
+        ];
+        [0, 1, 2].map(|file| {
+            let (code, printed) = &self.judged[file];
+            Some(taken((*code, printed), KIND, named[file]))
+        })
     }
 
     /// The judge's run over the file `name` of the directory as a file that holds `filed`.
@@ -245,8 +258,20 @@ pub(super) fn based() -> Ended {
     }
 }
 
-/// The run's end that the case states for `ran` with a clean end and the judge runs `judges`, in the order of the run's files: the digests are those of the texts of the run's samples files whose stretch began, and the cell's own member of the digest of the file at its name states the same as the span "journal"'s.
+/// The run's end that the case states for `ran` with a clean end and the judge runs `judges`, in the order of the run's files, for a run of the golden tape's workload: three requests a second for two seconds over eight objects.
 pub(super) fn stated(ran: Option<&Measured>, judges: &[Judged; 3]) -> Ended {
+    stated_of(ran, judges, (3, 2, 8))
+}
+
+/// The rate, the steady seconds and the population of [`WORKLOAD`].
+pub(super) const WIDE: (u64, u64, u64) = (100, 8, 8);
+
+/// The run's end that the case states for `ran` with a clean end and the judge runs `judges`, in the order of the run's files, for a run of a workload of `rate` requests a second for `steady_s` seconds over `population` objects: the digests are those of the texts of the run's samples files whose stretch began, and the cell's own member of the digest of the file at its name states the same as the span "journal"'s.
+pub(super) fn stated_of(
+    ran: Option<&Measured>,
+    judges: &[Judged; 3],
+    (rate, steady_s, population): (u64, u64, u64),
+) -> Ended {
     let groups = lines(ran, KIND, true, judges.each_ref());
     let begun = |text: &str| text.lines().nth(1).map(|_| sha256_of(text.as_bytes()));
     let digests = ran.map_or([None, None, None], |ran| texts(ran).map(begun));
@@ -262,9 +287,9 @@ pub(super) fn stated(ran: Option<&Measured>, judges: &[Judged; 3]) -> Ended {
             groups: &groups,
             digests,
             judged: judges.each_ref(),
-            rate: 3,
-            steady_s: 2,
-            population: 8,
+            rate,
+            steady_s,
+            population,
             install_run: 64,
         },
     )
@@ -408,11 +433,13 @@ fn a_whole_run_prints_its_five_rows_in_their_order_under_the_ceilings_ids() {
         (&json!(5), &Value::Null)
     );
     let run = &record["journal_run"];
-    let row = |ids: &[String]| json!({"printed": true, "withheld": null, "targets": ids});
-    let all = ids(&rows);
-    assert_eq!(run["rows"]["journal"], row(&all[..2]));
-    assert_eq!(run["rows"]["capture"], row(&all[2..4]));
-    assert_eq!(run["rows"]["rate"], row(&all[4..]));
+    let row = |ids: &[String], lines: &[String]| json!({"printed": true, "withheld": null, "targets": ids, "lines": lines});
+    let (all, whole) = (ids(&rows), &ended.measures);
+    assert_eq!(run["rows"]["journal"], row(&all[..2], &whole[..2]));
+    assert_eq!(run["rows"]["capture"], row(&all[2..4], &whole[2..4]));
+    assert_eq!(run["rows"]["rate"], row(&all[4..], &whole[4..]));
+    let judged = json!({"load": true, "journal": true, "capture": true});
+    assert_eq!(run["judged"], judged, "each file's judge ran");
     let stretches = run["stretches"].as_array().expect("the stretches");
     let counts: Vec<[u64; 4]> = (stretches.iter())
         .map(|span| {
@@ -483,6 +510,9 @@ fn a_whole_run_prints_its_five_rows_in_their_order_under_the_ceilings_ids() {
         (&Value::Null, &json!(true))
     );
     assert_eq!(run["pass"]["intact"], json!(true));
+    let held = (&run["pass"]["proven"], &run["pass"]["stage_ended"]);
+    assert_eq!(held, (&json!(true), &json!(true)));
+    assert_eq!(run["pass"]["ended"], Value::Null);
 }
 
 /// A condition that fails withholds the lines of its own group, and the run prints the others. A pass that an unrecorded membership change releases inside the capture span withholds that span's two lines as `released`, a pass in flight for a microsecond less than 95 percent of the span as `share`, and a poll of the span "journal" that read a pass in flight withholds that span's two lines as `flight`; each time the three other lines are printed and the run exits 0. A run that printed whatever its judge handed it would print five lines each time.
@@ -710,7 +740,7 @@ fn a_seal_that_fails_turns_the_record_s_groups_ahead_of_the_print() {
     assert_eq!((exit, tagged_in(&out, "MEASURE").len()), (1, 0), "{out}");
     let printed = tagged_in(&out, "RECORD");
     let record: Value = serde_json::from_str(printed[0]).expect("a record");
-    let turned = json!({"printed": false, "withheld": "seal", "targets": []});
+    let turned = json!({"printed": false, "withheld": "seal", "targets": [], "lines": []});
     for group in ["journal", "capture", "rate"] {
         assert_eq!(record["journal_run"]["rows"][group], turned, "{group}");
     }
@@ -767,7 +797,7 @@ fn the_groups_turn_inside_the_seal_s_one_amendment_and_no_write_follows_it() {
     assert_eq!((sealed.exit, sealed.measures.len()), (1, 0));
     assert_eq!(on_disk, format!("{}\n", sealed.record), "as printed");
     let record: Value = serde_json::from_str(&on_disk).expect("a record");
-    let turned = json!({"printed": false, "withheld": "seal", "targets": []});
+    let turned = json!({"printed": false, "withheld": "seal", "targets": [], "lines": []});
     for group in ["journal", "capture", "rate"] {
         assert_eq!(record["journal_run"]["rows"][group], turned, "{group}");
     }
@@ -915,7 +945,7 @@ fn the_words_the_run_refuses_are_refused_ahead_of_the_input_check() {
 }
 
 /// The tools binary that the cases' program runs: the one that `KESTRIKE_REPLAY_TOOLS` names, or the one that the checkout's launcher built under `target/tools` for the host's triple.
-fn tools_binary() -> PathBuf {
+pub(super) fn tools_binary() -> PathBuf {
     if let Some(named) = std::env::var_os("KESTRIKE_REPLAY_TOOLS") {
         return std::path::absolute(named).expect("the named binary's path");
     }

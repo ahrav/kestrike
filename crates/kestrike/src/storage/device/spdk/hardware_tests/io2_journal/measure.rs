@@ -464,7 +464,7 @@ pub(super) struct Stated<'s> {
 
 /// The run's end: `ended`, the cell's end of a run that its five phases did not make, which states the cell's members of the build, the inputs and the workload, with the case's own members set over it and the members of the cell's own phases left out ([`UNOBSERVED`]). The run exits 0 where it prints a line; its lines are the groups' lines in their order, each with the io2 case's member. `cut` is the step that ended the run early or what refused it, and for a run that no step cut and that printed no line the word that withheld each group, so a record whose exit is not 0 states by what; it is null for a run that printed a line and that no step cut. `judge` is the refusal of a judge run, the first in the order of the files, null where there was none. `verdict` is null: a run that prints no line exits 1.
 ///
-/// `journal_run` states: under `rows`, for each group, whether its lines were printed, the word that withheld them and the ids of the lines printed; the digests of the three samples files as the run published them, a cut stretch's file among them, and under `samples_held` what each file holds of the tape as its judge was told it, the roles and the shift of its miss keys; the session of the run's open and whether its log read open; `opening`, the turns and the microseconds of the machine's clock that the wait of the tenure's opening took, whose bound is the working value `opening_bound_s`, with what the two leave out: the attach ahead of the wait, and the wait's last turn, which read the volume live; each stretch that closed ([`stretch`]); the pass's units, pace, encode time, whether it ran intact to its end and what ended it early; `polls`, the polls counted in the tenure's clock, apart for the two spans, for the pass's unpaced end, for the drain behind the run and for the read of the check behind that drain, with their sum, beside `polls_a_ns`, the polls that move that clock by one nanosecond, and `clock_polls_most`, the poll that sets the clock's last reading; where the unwritten blocks were read; `cut_in`, the stretch whose own step cut the run; each judge's refusal; and the working values, with the workload's rate, steady seconds and population, which fix the rows of each stretch.
+/// `journal_run` states: under `rows`, for each group, whether its lines were printed, the word that withheld them, the ids of the lines printed and under `lines` each of those lines whole, as the run printed it, so that a reader can hold it to a judgement of its own; under `judged`, for each samples file, whether a judge ran over it and the case took its lines; the digests of the three samples files as the run published them, a cut stretch's file among them, and under `samples_held` what each file holds of the tape as its judge was told it, the roles and the shift of its miss keys; the session of the run's open and whether its log read open; `opening`, the turns and the microseconds of the machine's clock that the wait of the tenure's opening took, whose bound is the working value `opening_bound_s`, with what the two leave out: the attach ahead of the wait, and the wait's last turn, which read the volume live; each stretch that closed ([`stretch`]); the pass's units, pace, encode time, whether it ran intact to its end, and the three things that word holds: `proven`, whether the storage gave it the proof that its cut may publish, `stage_ended`, whether it reached its ended stage, and `ended`, what ended it early; `polls`, the polls counted in the tenure's clock, apart for the two spans, for the pass's unpaced end, for the drain behind the run and for the read of the check behind that drain, with their sum, beside `polls_a_ns`, the polls that move that clock by one nanosecond, and `clock_polls_most`, the poll that sets the clock's last reading; where the unwritten blocks were read; `cut_in`, the stretch whose own step cut the run; each judge's refusal; and the working values, with the workload's rate, steady seconds and population, which fix the rows of each stretch.
 pub(super) fn recorded(mut ended: Ended, stated: Stated<'_>) -> Ended {
     let Stated {
         ran,
@@ -500,10 +500,12 @@ pub(super) fn recorded(mut ended: Ended, stated: Stated<'_>) -> Ended {
     let rows: serde_json::Map<String, Value> = (groups.iter())
         .map(|group| {
             let targets: Vec<&str> = group.lines.iter().filter_map(|line| target(line)).collect();
+            let printed = group.lines.iter().map(|line| membered(line, install_run));
             let stated = json!({
                 "printed": group.withheld.is_none(),
                 "withheld": group.withheld,
                 "targets": targets,
+                "lines": printed.collect::<Vec<String>>(),
             });
             (word(group.rows).to_owned(), stated)
         })
@@ -515,6 +517,8 @@ pub(super) fn recorded(mut ended: Ended, stated: Stated<'_>) -> Ended {
             "pace_us": ran.pace_us,
             "encode_us": ran.encode_us,
             "intact": ran.intact,
+            "proven": ran.proven,
+            "stage_ended": ran.pass_ended,
             "ended": ran.pass_cut.as_ref().map(|cut| clipped(&cut.what)),
         })
     });
@@ -571,6 +575,7 @@ pub(super) fn recorded(mut ended: Ended, stated: Stated<'_>) -> Ended {
         "unwritten_read_at": "the two ends of each stretch and each settle of it that ended published fills",
         "cut_in": ran.and_then(|ran| ran.cut_in),
         "judge": by_file(judged.map(refusal)),
+        "judged": by_file(judged.map(|judged| matches!(judged, Some(Ok(_))).into())),
         "working": {
             "in_flight_share_percent": SHARE_PERCENT,
             "pace_gap_s": GAP_S,
@@ -608,7 +613,7 @@ pub(super) fn unsealed(record: &mut Value) -> bool {
     };
     for rows in [Rows::Journal, Rows::Capture, Rows::Rate] {
         record["journal_run"]["rows"][word(rows)] =
-            json!({"printed": false, "withheld": UNSEALED, "targets": []});
+            json!({"printed": false, "withheld": UNSEALED, "targets": [], "lines": []});
     }
     if record["cut"].is_null() {
         record["cut"] = format!("{UNSEALED}: the record's publication: {kind}").into();
@@ -753,7 +758,8 @@ admission until its release or its hand-back has returned, so a start, fill, che
 its state directory ends as busy until then, and a stop waits up to its own limit.
 RECORD states the cell's members of the build, the inputs and the workload, exit, cut, measures and
 judge, and leaves out what the cell states of its own five phases. Under journal_run it states: rows, for
-each group whether it was printed, the word that withheld it and the ids printed; samples_sha256 and
+each group whether it was printed, the word that withheld it, the ids printed and each printed line whole;
+judged, for each samples file whether a judge ran over it and the run took its lines; samples_sha256 and
 samples_held of the three files; session and log_open; stretches, for the load and each span that closed its
 length, its rows by outcome, its acknowledged fills, the journal records appended and the blocks sealed and
 written with the log's reading at both ends, boundary_sealed, the blocks that the pass's start sealed at the
@@ -764,11 +770,12 @@ word, the thread's processor microseconds, and sealed_unwritten_sampled_most, th
 unwritten at the stretch's two ends and at its settles that ended published fills, a sample that counts no
 record of the log's open block; opening, the turns and the microseconds that the wait of the tenure's opening
 took, with what the two leave out, under the working value opening_bound_s; pass, its units, pace, encode
-time, whether it ran intact and what ended it early; polls, the tenure's count apart for the spans, the
+time, whether it ran intact, and the three things that holds: proven, stage_ended and ended, what ended it
+early; polls, the tenure's count apart for the spans, the
 pass's end, the drain behind the run and the read of the check behind it, with their sum, polls_a_ns and
 clock_polls_most; cut_in, the stretch whose own step cut the run; each judge's refusal; and the working
 values, the workload's rate, steady seconds and population among them. The case judged of this module reads
-that record and the three samples files.";
+that record and the three samples files, and runs the judge again over each file whose lines were printed.";
 
 fn usage(why: &str) -> i32 {
     said::said(format_args!("measure: {why}\n{USAGE}\n{NOTE}"));

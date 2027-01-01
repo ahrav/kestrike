@@ -205,6 +205,11 @@ impl<'s, 'p> Pass<'s, 'p> {
         self.intact && self.ended_early.is_none() && matches!(self.reached, Stage::Ended)
     }
 
+    /// Whether the storage gave the pass the proof that its cut may publish, whatever the pass met behind it: one of the three things that [`intact`](Self::intact) holds, which a record states beside the other two.
+    pub(crate) fn proven(&self) -> bool {
+        self.intact
+    }
+
     /// What ended the pass early.
     pub(crate) fn ended_early(&self) -> Option<&Cut> {
         self.ended_early.as_ref()

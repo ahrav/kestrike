@@ -109,6 +109,9 @@ pub(crate) struct Measured {
     pub(crate) encode_us: Option<u64>,
     /// The pass ran to its end with its cut proven intact.
     pub(crate) intact: bool,
+    /// The storage gave the pass the proof that its cut may publish, and the pass reached its ended stage: two of the three things that `intact` holds, which the record states beside what ended the pass early.
+    pub(crate) proven: bool,
+    pub(crate) pass_ended: bool,
     /// What ended the pass early, where the run itself went on to its shut.
     pub(crate) pass_cut: Option<Cut>,
     /// The polls counted in the tenure's clock at the end of the run's own steps, ahead of the frame's check behind it: each step of the two spans and of the pass's unpaced end, also where one of them cut the run. 0 for a run that made no pass.
@@ -481,6 +484,7 @@ impl Arm<'_> {
         let pass = pass.into_inner();
         let left = &mut self.left;
         (left.units, left.pace_us, left.intact) = (pass.units(), pass.pace_us(), pass.intact());
+        (left.proven, left.pass_ended) = (pass.proven(), pass.ended());
         left.encode_us = pass.encode_us();
         left.pass_cut = pass.ended_early().cloned();
         left.polls = pass.polls();
@@ -622,6 +626,8 @@ pub(crate) fn measured<'a, S: Stand<'a>>(
         pace_us: 0,
         encode_us: None,
         intact: false,
+        proven: false,
+        pass_ended: false,
         pass_cut: None,
         polls: 0,
         checked: CheckPolls::default(),

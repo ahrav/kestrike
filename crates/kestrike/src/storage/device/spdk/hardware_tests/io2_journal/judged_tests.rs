@@ -10,7 +10,7 @@ use super::super::cell::record::RECORD;
 use super::super::io2::pass::Flight;
 use super::judged::{judged_as, resulted};
 use super::measure::Judged;
-use super::measure_tests::{KIND, all, stated};
+use super::measure_tests::{KIND, WIDE, all, judging, stated, stated_of, tools_binary};
 use super::run::Measured;
 use super::run_tests::{TAPE, plan, played};
 use super::tenure_tests::Dir;
@@ -257,6 +257,8 @@ fn a_record_of_another_kind_a_missing_member_and_a_group_withheld_beside_a_line_
                 "pass",
                 "samples_sha256",
                 "samples_held",
+                "judged",
+                "judge",
                 "working",
                 "log_open",
             ],
@@ -264,18 +266,32 @@ fn a_record_of_another_kind_a_missing_member_and_a_group_withheld_beside_a_line_
         ("/journal_run/rows", vec!["journal", "capture", "rate"]),
         (
             "/journal_run/rows/capture",
-            vec!["printed", "withheld", "targets"],
+            vec!["printed", "withheld", "targets", "lines"],
         ),
         (
             "/journal_run/pass",
-            vec!["intact", "ended", "units", "pace_us", "encode_us"],
+            vec![
+                "intact",
+                "proven",
+                "stage_ended",
+                "ended",
+                "units",
+                "pace_us",
+                "encode_us",
+            ],
         ),
         (
             "/journal_run/samples_sha256",
             vec!["load", "journal", "capture"],
         ),
-        ("/journal_run/samples_held", vec!["capture"]),
-        ("/journal_run/samples_held/capture", vec!["shift"]),
+        (
+            "/journal_run/samples_held",
+            vec!["load", "journal", "capture"],
+        ),
+        ("/journal_run/samples_held/capture", vec!["roles", "shift"]),
+        ("/journal_run/samples_held/load", vec!["roles", "shift"]),
+        ("/journal_run/judged", vec!["load", "journal", "capture"]),
+        ("/journal_run/judge", vec!["load", "journal", "capture"]),
         (
             "/journal_run/working",
             vec!["population", "requests_per_second", "steady_s"],
@@ -343,6 +359,49 @@ fn a_record_of_another_kind_a_missing_member_and_a_group_withheld_beside_a_line_
         others,
         "journal: stated as printed beside other ids than its rows'"
     );
+    // A printed group states one whole line under each of its ids, in their order, and a withheld one none.
+    let lined = "journal: stated as printed beside other lines than one of each of its ids";
+    let lines = whole.pointer("/journal_run/rows/capture/lines").cloned();
+    let lent = refused(&group("journal", "lines", lines.expect("the lines")));
+    assert_eq!(lent, lined);
+    assert_eq!(refused(&group("journal", "lines", json!([]))), lined);
+    let own = whole.pointer("/journal_run/rows/journal/lines").cloned();
+    let mut turned = own.expect("the lines");
+    turned.as_array_mut().expect("a list").reverse();
+    assert_eq!(refused(&group("journal", "lines", turned)), lined);
+
+    // A printed group stands beside a judge that ran over its file and refused nothing, and beside the run's own roles and shift of that file.
+    let unjudged =
+        "stated as printed beside a judge of its samples that refused them or did not run";
+    for (name, file) in [
+        ("rate", "load"),
+        ("journal", "journal"),
+        ("capture", "capture"),
+    ] {
+        let idle = set(&whole, &format!("{run}/judged/{file}"), json!(false));
+        assert_eq!(refused(&idle), format!("{name}: {unjudged}"));
+        let refusal = set(&whole, &format!("{run}/judge/{file}"), json!("refused"));
+        assert_eq!(refused(&refusal), format!("{name}: {unjudged}"));
+    }
+    let other = "its samples file is held by other roles or another shift than the run's own";
+    let roles = set(
+        &whole,
+        &format!("{run}/samples_held/load/roles"),
+        json!("load,steady"),
+    );
+    assert_eq!(refused(&roles), format!("rate: {other}"));
+    let shift = set(
+        &whole,
+        &format!("{run}/samples_held/journal/shift"),
+        json!(2),
+    );
+    assert_eq!(refused(&shift), format!("journal: {other}"));
+    let sealed = set(&whole, "/verdict", Value::Null);
+    assert_eq!(read(&sealed), result(None), "premise: a sealed record");
+    let mut unsealed = whole.clone();
+    unsealed["unsynced"] = json!("Other");
+    let failed = "the record states an id beside a seal that failed";
+    assert_eq!(refused(&unsealed), failed);
 }
 
 /// A record that contradicts itself is refused. A text that is not, byte for byte, what the measure case writes for the value it parses to: a space behind a member's name, a member stated twice, half a record. An exit that its lines contradict: exit 1 beside five ids, exit 0 beside none, and exit 0 beside a mark of an end that is not clean. A group stated as printed that the record does not let stand: a digest of its samples that is none, a log stated as not open, a pass that did not run intact. And a group withheld with a word that the numbers do not give, or as cut beside no cut of the record. A group withheld with a word that no number of the record gives, a judge's refusal here, is read as it is stated.
@@ -376,6 +435,7 @@ fn a_record_that_contradicts_itself_is_refused() {
     let closed = "journal: stated as printed beside a log that did not read open";
     assert_eq!(refused(&unlogged), closed);
     let broken = set(&whole, "/journal_run/pass/intact", json!(false));
+    let broken = set(&broken, "/journal_run/pass/proven", json!(false));
     let pass = "capture: stated as printed beside a stretch that reads pass";
     assert_eq!(refused(&broken), pass);
 
@@ -384,6 +444,7 @@ fn a_record_that_contradicts_itself_is_refused() {
         let named = set(&whole, &format!("{group}/printed"), json!(false));
         let named = set(&named, &format!("{group}/withheld"), json!(word));
         let named = set(&named, &format!("{group}/targets"), json!([]));
+        let named = set(&named, &format!("{group}/lines"), json!([]));
         set(&named, "/measures", json!(3))
     };
     let unread = refused(&withheld("share"));
@@ -461,13 +522,20 @@ fn a_record_of_other_stretches_counts_or_pass_than_the_run_s_is_refused() {
     let shifted = set(&whole, "/journal_run/samples_held/capture/shift", json!(3));
     assert_eq!(refused(&shifted), format!("journal: {rows}"));
 
-    let unsound = "the record's pass reads intact beside what ended it early, or beside no unit, pace or encode of its stage";
+    let unheld = "the record's pass reads intact beside no proof, a stage that did not end or what ended it early, or reads not intact beside all three";
     let early = set(
         &whole,
         "/journal_run/pass/ended",
         json!("capture-unit 0: Busy"),
     );
-    assert_eq!(refused(&early), unsound);
+    assert_eq!(refused(&early), unheld);
+    for member in ["proven", "stage_ended"] {
+        let short = set(&whole, &format!("/journal_run/pass/{member}"), json!(false));
+        assert_eq!(refused(&short), unheld, "{member}");
+    }
+    let denied = set(&whole, "/journal_run/pass/intact", json!(false));
+    assert_eq!(refused(&denied), unheld, "not intact beside all three");
+    let unsound = "the record's pass reads intact beside no unit, pace or encode of its stage";
     for (member, value) in [
         ("units", json!(0)),
         ("pace_us", json!(0)),
@@ -486,13 +554,23 @@ fn a_record_of_other_stretches_counts_or_pass_than_the_run_s_is_refused() {
     assert_eq!(refused(&other), twice);
 }
 
-/// The variables of the case for the cases' run in `state`, with `cycle` as the cycle.
-fn variables(state: &Path, cycle: &str) -> impl Fn(&str) -> Option<OsString> {
-    let (state, cycle) = (state.to_owned(), cycle.to_owned());
+/// The variables of the case for the cases' run in `state`, with `cycle` as the cycle: the run, the cycle and the state directory, and for the case's own judge the tools binary that the cases' program runs, the checkout it is handed and `workload`, the run's workload file.
+fn variables(
+    state: &Path,
+    cycle: &str,
+    workload: &Path,
+) -> impl Fn(&str) -> Option<OsString> + use<> {
+    let (state, cycle, workload) = (state.to_owned(), cycle.to_owned(), workload.to_owned());
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let top = std::fs::canonicalize(top).expect("the checkout's top");
+    let tools = tools_binary();
     move |name| match name {
         "KESTRIKE_CELL_RUN" => Some("made-run-1".into()),
         "KESTRIKE_CELL_CYCLE" => Some(cycle.clone().into()),
         "KESTRIKE_CELL_STATE" => Some(state.clone().into()),
+        "KESTRIKE_CELL_TOOLS" => Some(tools.clone().into()),
+        "KESTRIKE_CELL_TOP" => Some(top.clone().into()),
+        "KESTRIKE_CELL_WORKLOAD" => Some(workload.clone().into()),
         _ => None,
     }
 }
@@ -517,73 +595,134 @@ impl std::io::Write for Refusing {
     }
 }
 
-/// The case prints one line for the record of its run and cycle, and exits 0: a line feed, `RESULT`, the object and a line feed. It exits 1 with no line where the state directory holds no record, where the record is another cycle's, where its standard output refuses the line, and where the record states no `journal_run`, as the record of another entry's measure does not. It holds each samples file that the record names a digest of to that digest: it exits 1 with no line where the state directory holds no such file, where the file holds other bytes than the ones the record names, and where a link stands at the file's name. It exits 2 with no line for a run, a cycle or a state directory that is not named, and for a state directory with a `..` component. A checker that read the record alone would print a result for rows whose samples the directory no longer holds.
+/// The names of a run's three samples files in its state directory, in the order of the run's files.
+const FILES: [&str; 3] = ["cell-samples-load", "cell-samples", "cell-samples-capture"];
+
+/// Writes the three samples files of `ran` into `state`, each at its name.
+fn filed_in(state: &Path, ran: &Measured) {
+    let texts = [ran.load.text(), ran.journal.text(), ran.capture.text()];
+    for (name, text) in FILES.iter().zip(texts) {
+        std::fs::write(state.join(name), text).unwrap();
+    }
+}
+
+/// The case holds each printed line to a judgement of its own, over one run's files from its start to its end. The run is one over the simulated rig with enough rows for both percentiles, near 400 hits and near 400 fills a span; its tape is the one `measure-tape` prints, its three samples files are its writer's, its five lines are the ones the tools' program printed for those files, and its record is the one the measure case states for it. The case reads that record beside those files, runs the tools' judge again over each file by the roles and the shift the record states, and prints one line for it with exit 0: a line feed, `RESULT`, the object and a line feed.
+///
+/// It exits 1 with no line for a record that states what its own judge does not print: a line whose value was changed, a line of another row's numbers under this row's id, the lines of a file that was replaced by another whole file of the run with the record's digest turned to it, and the record of a run of six steady rows, whose files give no 99th percentile, with another run's five lines lent to it, which reads `ok` by the record alone. It exits 1 as well where the workload file is another workload's, so that its judge refuses every file. It holds each samples file that the record names a digest of to that digest: it exits 1 with no line where the state directory holds no such file, where the file holds other bytes than the ones the record names, and where a link stands at the file's name. It exits 1 with no line where the state directory holds no record, where the record is another cycle's, where its standard output refuses the line, and where the record states no `journal_run`, as the record of another entry's measure does not. It exits 2 with no line for a variable that is not named, the tools program, its checkout and the workload file among them, for a tools program that cannot be pinned, and for a state directory with a `..` component. The tool runner's stage file does not stay in the state directory. A checker that held the record's sums and the files' digests alone would print `ok` for lines that no judge prints for those files.
 #[test]
-fn the_case_prints_one_result_line_for_the_record_of_its_run_and_cycle() {
-    let state = Dir::new();
-    let ran = ran();
-    let whole = stated(Some(&ran), &all()).record;
+fn the_case_holds_each_printed_line_to_its_own_judge_over_one_run_s_files() {
+    let judging = judging();
+    let (state, ran) = (Dir::new(), &judging.ran);
+    let whole = stated_of(Some(ran), &judging.judges(), WIDE).record;
+    assert_eq!((&whole["exit"], &whole["measures"]), (&json!(0), &json!(5)));
     let line = format!("\nRESULT {}\n", result(None).unwrap());
-    assert_eq!(checked(&variables(state.path(), "1")), (1, String::new()));
-    std::fs::write(state.path().join(RECORD), format!("{whole}\n")).unwrap();
-    let (load, journal, capture) = (
-        state.path().join("cell-samples-load"),
-        state.path().join("cell-samples"),
-        state.path().join("cell-samples-capture"),
+    let var = variables(state.path(), "1", &judging.workload());
+    let none = (1, String::new());
+    assert_eq!(checked(&var), none, "no record");
+    let publish = |record: &Value| {
+        std::fs::write(state.path().join(RECORD), format!("{record}\n")).unwrap();
+    };
+    publish(&whole);
+    assert_eq!(checked(&var), none, "no samples file");
+    filed_in(state.path(), ran);
+    assert_eq!(checked(&var), (0, line.clone()), "one run's own files");
+    let entries = std::fs::read_dir(state.path()).unwrap().count();
+    assert_eq!(entries, 4, "the record and three files, and no stage file");
+
+    // Lines that the case's own judge does not print for the files.
+    let at = |group: &str, line: usize| format!("/journal_run/rows/{group}/lines/{line}");
+    let printed = |pointer: &str| {
+        let line = whole.pointer(pointer).and_then(Value::as_str);
+        line.expect("a printed line").to_owned()
+    };
+    let fill = printed(&at("journal", 0));
+    let changed = fill.replacen("\"value\": ", "\"value\": 1", 1);
+    assert_ne!(changed, fill, "premise: a value is changed");
+    publish(&set(&whole, &at("journal", 0), json!(changed)));
+    assert_eq!(checked(&var), none, "a line of another value");
+    let rate = printed(&at("rate", 0));
+    let lent = rate.replacen("fill-throughput-journal", "fill-latency-p99-journal", 1);
+    assert_ne!(
+        lent, rate,
+        "premise: the rate's numbers under the fill's id"
     );
-    assert_eq!(
-        checked(&variables(state.path(), "1")),
-        (1, String::new()),
-        "no samples file"
-    );
-    std::fs::write(&load, ran.load.text()).unwrap();
-    std::fs::write(&journal, ran.journal.text()).unwrap();
-    assert_eq!(
-        checked(&variables(state.path(), "1")),
-        (1, String::new()),
-        "no third samples file"
-    );
-    std::fs::write(&capture, ran.capture.text()).unwrap();
-    assert_eq!(checked(&variables(state.path(), "1")), (0, line.clone()));
+    publish(&set(&whole, &at("journal", 0), json!(lent)));
+    assert_eq!(checked(&var), none, "another row's numbers");
+
+    // A file replaced by another whole file of the run, with the record's digest turned to it.
+    let capture = state.path().join(FILES[2]);
     std::fs::write(&capture, ran.journal.text()).unwrap();
+    publish(&whole);
+    assert_eq!(checked(&var), none, "other bytes");
+    let digest = whole
+        .pointer("/journal_run/samples_sha256/journal")
+        .cloned();
+    let turned = set(
+        &whole,
+        "/journal_run/samples_sha256/capture",
+        digest.expect("a digest"),
+    );
+    publish(&turned);
     assert_eq!(
-        checked(&variables(state.path(), "1")),
-        (1, String::new()),
-        "other bytes"
+        checked(&var),
+        none,
+        "another file under the record's digest"
     );
     std::fs::remove_file(&capture).unwrap();
     let elsewhere = state.path().join("elsewhere");
     std::fs::write(&elsewhere, ran.capture.text()).unwrap();
     std::os::unix::fs::symlink(&elsewhere, &capture).unwrap();
-    assert_eq!(
-        checked(&variables(state.path(), "1")),
-        (1, String::new()),
-        "a link at the file's name"
-    );
+    publish(&whole);
+    assert_eq!(checked(&var), none, "a link at the file's name");
     std::fs::remove_file(&capture).unwrap();
-    std::fs::write(&capture, ran.capture.text()).unwrap();
-    assert_eq!(checked(&variables(state.path(), "1")), (0, line));
-    assert_eq!(checked(&variables(state.path(), "2")), (1, String::new()));
-    let var = variables(state.path(), "1");
-    assert_eq!(judged_as(&var, KIND, &mut Refusing), 1);
+    std::fs::remove_file(&elsewhere).unwrap();
+    filed_in(state.path(), ran);
+    assert_eq!(checked(&var), (0, line.clone()), "the run's own again");
 
-    let unnamed = |lacks: &'static str| {
-        let var = variables(state.path(), "1");
-        move |name: &str| var(name).filter(|_| name != lacks)
-    };
+    // Another workload's file: the judge refuses every samples file.
+    let golden =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../kestrike-tools/tests/measure/workload.json");
+    let golden = std::fs::canonicalize(golden).expect("the golden tape's workload");
+    let other = variables(state.path(), "1", &golden);
+    assert_eq!(checked(&other), none, "another workload");
+
+    // The record of a run whose files give no 99th percentile, with another run's lines lent to it.
+    let (small, lent_to) = (Dir::new(), self::ran());
+    let lent = stated(Some(&lent_to), &all()).record;
+    assert_eq!(read(&lent), result(None), "premise: ok by the record alone");
+    std::fs::write(small.path().join(RECORD), format!("{lent}\n")).unwrap();
+    filed_in(small.path(), &lent_to);
+    let small_var = variables(small.path(), "1", &golden);
+    assert_eq!(checked(&small_var), none, "lines that no judge prints");
+
+    assert_eq!(
+        checked(&variables(state.path(), "2", &judging.workload())),
+        none
+    );
+    assert_eq!(judged_as(&var, KIND, &mut Refusing), 1);
     for lacks in [
         "KESTRIKE_CELL_RUN",
         "KESTRIKE_CELL_CYCLE",
         "KESTRIKE_CELL_STATE",
+        "KESTRIKE_CELL_TOOLS",
+        "KESTRIKE_CELL_TOP",
+        "KESTRIKE_CELL_WORKLOAD",
     ] {
-        assert_eq!(checked(&unnamed(lacks)), (2, String::new()), "{lacks}");
+        let unnamed = |name: &str| var(name).filter(|_| name != lacks);
+        assert_eq!(checked(&unnamed), (2, String::new()), "{lacks}");
     }
+    let unpinned = |name: &str| match name {
+        "KESTRIKE_CELL_TOOLS" => var("KESTRIKE_CELL_WORKLOAD"),
+        _ => var(name),
+    };
+    assert_eq!(checked(&unpinned), (2, String::new()), "no program");
     let above = state.path().join("..").join("elsewhere");
-    assert_eq!(checked(&variables(&above, "1")), (2, String::new()));
+    let above = variables(&above, "1", &judging.workload());
+    assert_eq!(checked(&above), (2, String::new()));
 
     let other = lacking(&whole, "", "journal_run");
     std::fs::write(state.path().join(RECORD), other.to_string()).unwrap();
-    assert_eq!(checked(&variables(state.path(), "1")), (1, String::new()));
+    assert_eq!(checked(&var), none);
     std::fs::remove_file(state.path().join(RECORD)).unwrap();
 }
 

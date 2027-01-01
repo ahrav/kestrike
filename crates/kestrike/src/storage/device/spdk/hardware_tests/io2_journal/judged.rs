@@ -1,27 +1,33 @@
-//! The ignored case `judged` of the journal tenure: the checker of one cycle's measure run, in the form of the io2 case's. It reads the record that the case `measure` of this module published in the state directory, `cell-record`, and prints one line, `RESULT` and one JSON object of the six members the cell's `check` prints. Beside the record it reads the three samples files of the run, each for its digest alone. It starts no tool and writes no file, and it reads no variable that names a device. The case compares no figure with a target: it holds each condition that the measure case held ahead of its print again from the numbers the record states, and `ok` is true where the record states exit 0, no cut and each of its three groups of rows as printed.
+//! The ignored case `judged` of the journal tenure: the checker of one cycle's measure run, in the form of the io2 case's. It reads the record that the case `measure` of this module published in the state directory, `cell-record`, and prints one line, `RESULT` and one JSON object of the six members the cell's `check` prints. Beside the record it reads the three samples files of the run, each for its digest, and it runs the tools' judge again, with the tools program of its own environment, over each file whose lines the record states as printed. It writes no file that stays: the tool runner's stage file is made and removed in the state directory. It reads no variable that names a device. The case compares no figure with a target: it holds each condition that the measure case held ahead of its print again from the numbers the record states, and each printed line to a judgement of its own, and `ok` is true where the record states exit 0, no cut and each of its three groups of rows as printed.
 //!
 //! - THE-RECORD-AND-ITS-SAMPLES: every condition is read from the record's own members, and each samples file that the record names a digest of is held to that digest ([`samples_held`]). A record of another form, run, cycle or kind, a record that lacks a member the case reads, a count that does not add up, a group that the record names withheld beside a printed line, and a samples file of other bytes than the ones the record names are each refused with words of their own, with exit 1 and no `RESULT` line.
 //! - THE-CONDITIONS-AGAIN: a group stated as printed is refused where its stretch's numbers do not let it stand, and a group withheld with a word that the numbers give, `unrun`, `flight`, `unread`, `released`, `share`, `records` or `pass`, where the numbers read another word or none.
-//! - MORE-THAN-IT-IS-TOLD: the stretches are held to the run's own, each once and in its order, and each to the counts that the workload of the record states for it ([`expected`]); a pass stated as intact is held to its own evidence, no early end and a stage that it encoded and paced; and a record whose exit is not 0 states by what.
+//! - MORE-THAN-IT-IS-TOLD: the stretches are held to the run's own, each once and in its order, and each to the counts that the workload of the record states for it ([`expected`]); the word `intact` of the pass is held to the proof and to the ended stage, as the io2 tenure's own rule has it, and to the stage that it encoded and paced; a group stated as printed stands beside a judge that ran over its file and refused nothing, and beside no failed seal; and a record whose exit is not 0 states by what.
+//! - THE-JUDGE'S-LINES-BY-A-JUDGEMENT-OF-ITS-OWN: the lines of a group stated as printed are the ones that the judge prints for the group's samples file, by the roles and the shift that the record states for that file, value for value ([`rejudged`]). The file is read once into a sealed copy, the copy is held to the digest that the record names, and the judge reads the copy. A record whose lines no judge could print for its files, lines of another run or of another reduction, is refused.
 //!
 //! The record read is the one that stands at the name, whichever measure of the run and cycle published it: a run's name and a cycle name no attempt. The measure publishes its record ahead of its lines, so `ok` shows neither a normal exit of the measure nor a delivery of its lines: a caller takes `RESULT` for a measure only where that measure exited 0 and its lines were captured.
 
-use std::io::Write;
-use std::path::Component;
+use std::ffi::{OsStr, OsString};
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::super::cell::inputs::Reader;
-use super::super::cell::measure::tagged;
+use super::super::cell::inputs::{Inputs, Reader};
+use super::super::cell::measure::{clock_us, tagged};
 use super::super::cell::owner::FORM;
 use super::super::cell::record::{RECORD, SAMPLES};
 use super::super::cell::said;
 use super::super::cell::state;
-use super::super::cell::tools::{Printed, limits_as_errors, sha256_through};
+use super::super::cell::tools::{
+    MEASURES, MEASURES_BYTES, Pinned, Printed, Tools, limits_as_errors, sha256_through, tool,
+};
 use super::super::cell::units::digest_formed;
 use super::super::io2::admission::KIND;
 use super::super::io2::tenure::SHARE_PERCENT;
-use super::measure::{CAPTURE_SAMPLES, LOAD_SAMPLES, id, named};
+use super::measure::{
+    CAPTURE_SAMPLES, FILES, Filed, LOAD_SAMPLES, file_of, filed, id, judge_words, named, taken,
+};
 use super::run::Rows;
 
 /// The reason of a run whose record states a cut, or an exit other than 0.
@@ -34,18 +40,26 @@ const LINES: &str = "judged:lines";
 /// The members of the cell's record that a run of exit 0 states as null.
 const MARKS: [&str; 4] = ["teardown", "unstopped", "release", "limit"];
 
+/// The seconds that the case gives its judge runs together: each run reads one samples file of the run, and a file of the kind's workload holds near 700,000 rows.
+const JUDGE_S: u64 = 600;
+
 const USAGE: &str = "\
 judged reads cell-record, the record that the case measure of this module published in the state directory,
 and the three samples files that the record names digests of, cell-samples-load, cell-samples and
 cell-samples-capture, and prints one line: RESULT and one JSON object with the members ok, open, reason_code,
-format_version, first_hit_ms and refill_s. Run its ignored case behind the measure case of the same run and
-cycle:
+format_version, first_hit_ms and refill_s. It runs the tools' judge again over each samples file whose lines
+the record states as printed, and holds those lines to the ones its own judge prints. Run its ignored case
+behind the measure case of the same run and cycle:
   <test executable> --ignored --exact storage::device::spdk::hardware_tests::io2_journal::judged::judged --nocapture
 Variables; every other variable of the measure case is left unread:
-  KESTRIKE_CELL_RUN    the run's name, as the measure case reads it
-  KESTRIKE_CELL_CYCLE  the cycle, a whole number
-  KESTRIKE_CELL_STATE  the state directory, an absolute path with no .. component; the case reads four files
-                       in it
+  KESTRIKE_CELL_RUN       the run's name, as the measure case reads it
+  KESTRIKE_CELL_CYCLE     the cycle, a whole number
+  KESTRIKE_CELL_STATE     the state directory, an absolute path with no .. component; the case reads four
+                          files in it, and its tool runner makes and removes one stage file there
+  KESTRIKE_CELL_TOOLS     the tools program of the case's own environment, as the measure case reads it:
+                          the case runs measure-judge samples with --roles and --shift through it
+  KESTRIKE_CELL_TOP       the checkout that the tools program is handed, as the measure case reads it
+  KESTRIKE_CELL_WORKLOAD  the workload file of the run, which the judge holds each samples file to
 ok is true where the record states exit 0, no cut and each of its three groups of rows as printed: the load's
 rate, the two rows of the span journal and the two rows of the span journal-capture. Otherwise reason_code
 reads judged:cut where the record states a cut or an exit other than 0, judged:capture-withheld where the
@@ -71,10 +85,16 @@ and in that order as far as the run closed them, or where a stretch holds other 
 a load of another count of acknowledged fills than the population, a span whose hits and acknowledged fills
 are together another count than the rate's rows of the steady seconds, or whose fills are another count than
 the shift of the third samples file's miss keys;
-where the pass reads intact beside what ended it early, or beside no unit, pace or encode of its stage;
+where the pass's word intact is not what its proof, its ended stage and its early end state together, as the
+io2 tenure's rule has it: intact beside no proof, beside a stage that did not end or beside what ended it
+early, and not intact beside all three; or where it reads intact beside no unit, pace or encode of its stage;
 where the record names two digests of the samples file at the cell's name, the span journal's;
 where a group is named withheld beside a printed line, or is stated as printed with a word of why not, as
-withheld with none, or as printed beside other ids than its rows';
+withheld with none, or as printed beside other ids than its rows', or states other lines than one of each of
+its ids, in their order;
+where a group is stated as printed beside a judge of its samples file that refused it or that did not run,
+or beside other roles or another shift of that file than the run's own; and where any id is stated beside a
+seal of the record that failed;
 where a group is stated as printed and the numbers of its stretch do not let it stand: no stretch of its name,
 for the span journal a poll or a microsecond in flight or released, a poll that could not read the storage's
 word or another count of records than its acknowledged fills, for the span journal-capture a released poll or
@@ -88,9 +108,14 @@ where the record's exit contradicts its lines: exit 0 with no id stated, another
 beside a teardown, unstopped, release or limit that is not null; where its exit is not 0 and its cut states
 nothing;
 and where a samples file that the record names a digest of is absent, is no regular file at its name or
-holds other bytes than the ones of that digest.
+holds other bytes than the ones of that digest;
+and where the lines of a group stated as printed are not, value for value, the ones that the case's own judge
+prints for the group's samples file by the roles and the shift that the record states: where that judge
+refuses the file, cannot be run or does not end inside 600 seconds for the three files together, prints no
+line of a row that the record states, or prints another value, low or high than the record's line.
 Exit 1 as well where standard output refuses the line. Exit 2 with this text for a variable that is refused,
-and where the case cannot set the process to ignore SIGXFSZ.";
+a tools program that cannot be pinned among them, and where the case cannot set the process to ignore
+SIGXFSZ.";
 
 fn usage(why: &str) -> i32 {
     said::said(format_args!("judged: {why}\n{USAGE}"));
@@ -263,7 +288,22 @@ fn named_in(rows: Rows) -> (&'static str, &'static str) {
     }
 }
 
-/// One group of the record's `rows`, held to the record's own numbers: whether it is stated as printed, with the word that withheld it and the count of the ids it states. A group is stated as printed with no word and the ids of its rows, each once, or as withheld with a word and no id. A printed group's stretch lets it stand by the numbers ([`read`]), the record states that the tenure's log read open, and its samples file states a digest; a group withheld with a word that the numbers give reads that word by them, and one withheld as `cut` stands beside a cut of the record. A stretch of the record states the log's reading at both of its ends, and the measure case cuts a stretch whose log reads not open at either, so a stretch that states both readings met the open-log condition of its rows.
+/// What the samples file of the group `rows` holds of the tape, as the record `run` states it under `samples_held`, held to the run's own form of that file: the load's file holds the load rows, each span's file the steady rows, and the miss keys of the second span's file alone are raised, by the count that the record states for it, which [`expected`] holds to the first span's fills. The judge of the file was told these words, and the case tells its own judge the same.
+fn formed(run: &Value, rows: Rows) -> Result<Filed, String> {
+    let (name, file) = named_in(rows);
+    let held = stated(run, "samples_held")?;
+    let shift = |file: &str| counted(stated(held, file)?, "shift");
+    let own = filed(shift("capture")?)[file_of(rows)];
+    let roles = stated(stated(held, file)?, "roles")?.as_str();
+    match roles == Some(own.roles) && shift(file)? == own.shift {
+        true => Ok(own),
+        false => Err(format!(
+            "{name}: its samples file is held by other roles or another shift than the run's own"
+        )),
+    }
+}
+
+/// One group of the record's `rows`, held to the record's own numbers: whether it is stated as printed, with the word that withheld it and the count of the ids it states. A group is stated as printed with no word, the ids of its rows, each once and in their order, and one whole line under each id, or as withheld with a word, no id and no line. A printed group's stretch lets it stand by the numbers ([`read`]), the record states that the tenure's log read open, its samples file states a digest, a judge ran over that file and refused nothing, and the file's roles and shift are the run's own for it ([`formed`]); a group withheld with a word that the numbers give reads that word by them, and one withheld as `cut` stands beside a cut of the record. A stretch of the record states the log's reading at both of its ends, and the measure case cuts a stretch whose log reads not open at either, so a stretch that states both readings met the open-log condition of its rows.
 fn group(
     record: &Value,
     (rows, kind): (Rows, &str),
@@ -281,13 +321,15 @@ fn group(
     };
     let targets = stated(stated_rows, "targets")?.as_array();
     let targets = targets.ok_or_else(|| format!("{name}: targets is no list"))?;
+    let lines = stated(stated_rows, "lines")?.as_array();
+    let lines = lines.ok_or_else(|| format!("{name}: lines is no list"))?;
     let (measures, suffix) = named(rows);
     let own: Vec<Value> = (measures.iter())
         .map(|measure| Value::from(id(kind, measure, suffix)))
         .collect();
     let by_numbers = read(rows, stretches, intact);
     match (printed, &withheld) {
-        (false, Some(_)) if !targets.is_empty() => {
+        (false, Some(_)) if !targets.is_empty() || !lines.is_empty() => {
             return Err(format!("{name}: named withheld beside a printed line"));
         }
         (true, Some(_)) | (false, None) => {
@@ -296,10 +338,20 @@ fn group(
             ));
         }
         (true, None) => {
-            let listed = own.iter().all(|id| targets.contains(id)) && targets.len() == own.len();
-            if !listed {
+            if targets != &own {
                 return Err(format!(
                     "{name}: stated as printed beside other ids than its rows'"
+                ));
+            }
+            let headed = |(line, id): (&Value, &Value)| {
+                let head = id
+                    .as_str()
+                    .map(|id| format!("MEASURE {{\"target\": \"{id}\", "));
+                (line.as_str().zip(head)).is_some_and(|(line, head)| line.starts_with(&head))
+            };
+            if lines.len() != own.len() || !lines.iter().zip(&own).all(headed) {
+                return Err(format!(
+                    "{name}: stated as printed beside other lines than one of each of its ids"
                 ));
             }
             if let Some(word) = by_numbers {
@@ -318,6 +370,13 @@ fn group(
                     "{name}: stated as printed beside no digest of its samples"
                 ));
             }
+            let ran = stated(stated(run, "judged")?, file)? == &Value::Bool(true);
+            if !ran || !stated(stated(run, "judge")?, file)?.is_null() {
+                return Err(format!(
+                    "{name}: stated as printed beside a judge of its samples that refused them or did not run"
+                ));
+            }
+            formed(run, rows)?;
         }
         (false, Some(word)) => {
             let numbered = [
@@ -369,12 +428,21 @@ pub(super) fn resulted(text: &str, (run, cycle): (&str, u64), kind: &str) -> Res
         pass => {
             let intact = stated(pass, "intact")? == &Value::Bool(true);
             let early = !stated(pass, "ended")?.is_null();
+            let proven = stated(pass, "proven")? == &Value::Bool(true);
+            let stage_ended = stated(pass, "stage_ended")? == &Value::Bool(true);
             let staged = counted(pass, "units")? > 0
                 && counted(pass, "pace_us")? > 0
                 && !stated(pass, "encode_us")?.is_null();
-            // A pass reads intact only where it ran to its end with no early end, behind a stage of one unit or more that it encoded and paced.
-            if intact && (early || !staged) {
-                return Err("the record's pass reads intact beside what ended it early, or beside no unit, pace or encode of its stage".to_owned());
+            // The io2 tenure's rule of the word: a pass reads intact where the storage proved its cut, it reached its ended stage and nothing ended it early, and nowhere else.
+            if intact != (proven && stage_ended && !early) {
+                return Err("the record's pass reads intact beside no proof, a stage that did not end or what ended it early, or reads not intact beside all three".to_owned());
+            }
+            // A pass reads intact only behind a stage of one unit or more that it encoded and paced.
+            if intact && !staged {
+                return Err(
+                    "the record's pass reads intact beside no unit, pace or encode of its stage"
+                        .to_owned(),
+                );
             }
             intact
         }
@@ -395,6 +463,11 @@ pub(super) fn resulted(text: &str, (run, cycle): (&str, u64), kind: &str) -> Res
     }
     if counted(&record, "measures")? != ids {
         return Err("the record's measures does not add up to the ids its rows state".to_owned());
+    }
+    // The cell's seal states its failure under `unsynced`, a member that a sealed record does not hold; no line of such a run was printed.
+    let unsealed = record.get("unsynced").is_some_and(|kind| !kind.is_null());
+    if unsealed && ids > 0 {
+        return Err("the record states an id beside a seal that failed".to_owned());
     }
     let mut marked = false;
     for mark in MARKS {
@@ -488,7 +561,122 @@ pub(super) fn samples_held(
     Ok(())
 }
 
-/// The case over `var`, for a record of `kind`, with `out` as its standard output: exit 0 behind the `RESULT` line, exit 1 and no line where the state directory holds no record that [`resulted`] reads as this run's or holds a samples file that is not the one the record names ([`samples_held`]), exit 1 as well where `out` refuses the line, and exit 2 with the usage text for a refused variable. The record is read once, as a regular file of at most the cell's bound of a state text, with no link followed at its name.
+/// The judge's line behind `printed`, a line as the run printed it: the judge's text with the io2 case's member set behind it. `None` for a line of another form.
+fn unmembered(printed: &str) -> Option<String> {
+    let (body, member) = printed.split_once(", \"members\": {\"warm_install_run\": ")?;
+    let tick = member.strip_suffix("}}")?;
+    let digits = !tick.is_empty() && tick.bytes().all(|byte| byte.is_ascii_digit());
+    digits.then(|| format!("{body}}}"))
+}
+
+/// A judge run of the case's own over one samples file of the state directory: the file's name there, the digest that the record names for it and what the file holds of the tape, to the judge's exit code and what it printed, or to what kept the judge from running over the bytes of that digest.
+pub(super) type Rejudge<'j> = &'j dyn Fn(&str, &str, Filed) -> Result<(i32, String), String>;
+
+/// Holds the lines of each group that the record `text` states as printed to a judgement of the case's own: `judge` runs over the group's samples file, by the roles and the shift that the record states for it ([`formed`]), and the lines it prints for the group's measures, each under its row's id, are the record's lines, value for value, each with its member taken off ([`unmembered`]). `text` is a record that [`resulted`] read. A record states its lines beside the digest of a file, and a file is what a judge reduces: lines that no judge prints for the file of that digest, by those roles and that shift, are lines of another file, of another reduction or of no run.
+///
+/// # Errors
+///
+/// The group's name with what kept the judge from running, with the judge's refusal of the file, or with the refusal of lines that are not the judge's.
+pub(super) fn rejudged(text: &str, kind: &str, judge: Rejudge<'_>) -> Result<(), String> {
+    let record: Value =
+        serde_json::from_str(text).map_err(|_| "the record is no JSON text".to_owned())?;
+    let run = stated(&record, "journal_run")?;
+    for rows in [Rows::Rate, Rows::Journal, Rows::Capture] {
+        let (name, file) = named_in(rows);
+        let stated_rows = stated(stated(run, "rows")?, name)?;
+        if stated(stated_rows, "printed")? != &Value::Bool(true) {
+            continue;
+        }
+        let unjudged = |why: String| format!("{name}: the judge of its samples file: {why}");
+        let digest = stated(stated(run, "samples_sha256")?, file)?.as_str();
+        let digest = digest.ok_or_else(|| unjudged("the record names no digest".to_owned()))?;
+        let ran = judge(FILES[file_of(rows)], digest, formed(run, rows)?).map_err(unjudged)?;
+        let printed = taken((ran.0, &ran.1), kind, named(rows)).map_err(unjudged)?;
+        let (measures, suffix) = named(rows);
+        let own = |measure: &&str| {
+            let head = format!("MEASURE {{\"target\": \"{}\", ", id(kind, measure, suffix));
+            printed.iter().find(|line| line.starts_with(&head)).cloned()
+        };
+        let own: Vec<Option<String>> = measures.iter().map(own).collect();
+        let lines = stated(stated_rows, "lines")?.as_array();
+        let lines = lines.ok_or_else(|| format!("{name}: lines is no list"))?;
+        let recorded = lines.iter().map(|line| line.as_str().and_then(unmembered));
+        let recorded: Vec<Option<String>> = recorded.collect();
+        if own.contains(&None) || own != recorded {
+            return Err(format!(
+                "{name}: its lines are not the ones that the judge prints for its samples file by the roles and the shift the record states"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The case's own judge over the state directory `state`, with the tools program `tools` of `inputs`, under the reading `limit_us` of the machine's clock: the samples file at `name` is opened with no link followed and read once into a sealed copy, the copy is held to `digest`, and `measure-judge samples` runs over the copy by the words of the measure case's judge ([`judge_words`]), through the cell's tool runner.
+fn judge_of(
+    (inputs, tools): (&Inputs, &Tools),
+    limit_us: u64,
+    (name, digest, filed): (&str, &str, Filed),
+) -> Result<(i32, String), String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let unread = |error: std::io::Error| format!("{name}: {:?}", error.kind());
+    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let mut options = std::fs::OpenOptions::new();
+    let opened = options.read(true).custom_flags(flags);
+    let mut file = opened.open(inputs.state.join(name)).map_err(unread)?;
+    if !file.metadata().is_ok_and(|meta| meta.is_file()) {
+        return Err(format!("{name}: no regular file"));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(unread)?;
+    let copy = Pinned::of(&bytes).map_err(unread)?;
+    drop(bytes);
+    if copy.sha256() != digest {
+        return Err(format!(
+            "{name}: its bytes are not the ones whose digest the record names"
+        ));
+    }
+    let words = judge_words(&inputs.workload, &copy.path(), filed);
+    let words: Vec<&OsStr> = words.iter().map(OsString::as_os_str).collect();
+    let mut now = clock_us;
+    let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut now, limit_us);
+    tool((inputs, tools), &words, (MEASURES, MEASURES_BYTES), clock)
+}
+
+/// What the case's judge runs stand on, read from `var` beside the run, the cycle and the state directory `state`: the tools program, pinned as the measure case pins it, the checkout it is handed and the workload file. The cell's tool runner reads three members of the cell's inputs, the state directory for its stage file, the checkout and the tools' path for a refused start, and the judge's words a fourth, the workload; every other member is the measure run's and is left as nothing here.
+fn judging(
+    reader: &Reader<'_>,
+    (run, cycle): (&str, u64),
+    state: &Path,
+) -> Result<(Inputs, Tools), String> {
+    let (tools, top) = (reader.path("TOOLS")?, reader.path("TOP")?);
+    let workload = reader.path("WORKLOAD")?;
+    let pinned = Tools::pinned(&tools).map_err(|_| Reader::name("TOOLS"))?;
+    let inputs = Inputs {
+        run: run.to_owned(),
+        cycle,
+        device: PathBuf::new(),
+        bytes: 0,
+        state: state.to_owned(),
+        limit_s: JUDGE_S,
+        wc_manifest: PathBuf::new(),
+        workload,
+        seed: 0,
+        commit: String::new(),
+        tools,
+        top,
+        class: String::new(),
+        targets: None,
+        shape: None,
+        step: None,
+        hugepages: None,
+        admitted_serial: None,
+        volume_rates: None,
+        composed: false,
+    };
+    Ok((inputs, pinned))
+}
+
+/// The case over `var`, for a record of `kind`, with `out` as its standard output: exit 0 behind the `RESULT` line, exit 1 and no line where the state directory holds no record that [`resulted`] reads as this run's, holds a samples file that is not the one the record names ([`samples_held`]), or holds a file whose judge, run by the case with the tools program of its own environment, prints other lines than the record states ([`rejudged`]), exit 1 as well where `out` refuses the line, and exit 2 with the usage text for a refused variable. The record is read once, as a regular file of at most the cell's bound of a state text, with no link followed at its name.
 pub(super) fn judged_as(
     var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
     kind: &str,
@@ -504,6 +692,10 @@ pub(super) fn judged_as(
         Ok(state) if !state.components().any(|part| part == Component::ParentDir) => state,
         _ => return usage(&Reader::name("STATE")),
     };
+    let (inputs, tools) = match judging(&reader, (&run, cycle), &state) {
+        Ok(judging) => judging,
+        Err(name) => return usage(&name),
+    };
     let text = match state::read(&state, RECORD) {
         Ok(Some(text)) => text,
         Ok(None) => return failed(&format!("the state directory holds no {RECORD}")),
@@ -514,6 +706,13 @@ pub(super) fn judged_as(
         Err(why) => return failed(&format!("{RECORD}: {why}")),
     };
     if let Err(why) = named_samples(&text).and_then(|named| samples_held(&state, &named)) {
+        return failed(&why);
+    }
+    let limit_us = clock_us().map_or(0, |now| now.saturating_add(JUDGE_S * 1_000_000));
+    let judge = |name: &str, digest: &str, filed: Filed| {
+        judge_of((&inputs, &tools), limit_us, (name, digest, filed))
+    };
+    if let Err(why) = rejudged(&text, kind, &judge) {
         return failed(&why);
     }
     match tagged(out, "RESULT", &result.to_string()) {
