@@ -7526,8 +7526,10 @@ fn a_listing_of_the_reuse_records_that_fails_is_no_result_for_a_start_behind_a_c
 
 /// The reuse records of a cycle read as three: a proven hit, no hit, and evidence that was not read. Start 1 is
 /// killed behind its fill, the reuse of start 2 meets other bytes at one key, start 2 stops clean, and start 3
-/// was given no instant. A record of start 2 that was read and that the admission refuses names no hit, and the
-/// standing lines pass. A listed record that leaves its name ahead of its read, one whose bytes cannot be read,
+/// was given no instant. A record of start 2 that was read and that the admission refuses, while it names the
+/// hit, is unread evidence: the cycle is no result, and it fails on no refused record's hit.
+/// A listed record that leaves its name ahead of its read is named as unread beside a miss that another record
+/// proves. One whose bytes cannot be read,
 /// and a record that names a key with other bytes while a record of its interrupted start cannot be read each
 /// leave the cycle no result. A record that proves a hit beside one that cannot be read fails the cycle.
 #[test]
@@ -7574,8 +7576,24 @@ fn a_reuse_record_whose_evidence_is_not_read_is_no_result_unless_another_record_
         state::publish(dir, &second, line(&ranged).as_bytes()).unwrap();
         let unadmitted = check_with(exercise, None, 3);
         // The reuse record of start 3, which names no hit, leaves its name between the listing of the reuse
-        // records and its read: in the lookup of the start that start 2 stands behind, which the scan makes
-        // for the record of start 2 ahead of its read of the record of start 3.
+        // records and its read: in the lookup of the start that start 1 stands behind, which the scan makes
+        // for the record of start 1 ahead of its read of the record of start 3. The record of start 1 names
+        // the miss of the first filled key, which that start's own session filled, and the record of start 2
+        // names nothing here.
+        let ledger = Book::open(dir, &exercise.header()).unwrap();
+        let ledger = ledger.expect("the cycle's ledger").0;
+        let keys: Vec<u64> = filled(&ledger).into_iter().map(|(key, _)| key).collect();
+        let missing = json!({
+            "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1, "earlier": null, "read": keys.len(),
+            "keys": keys, "exact": keys.len() - 1, "other": [], "missed": [key], "ranges": 0, "covered": 0,
+            "pass": [ledger.lines.len(), ledger.lines.len()],
+        });
+        let missing: Reused = serde_json::from_value(missing).unwrap();
+        let first = record_name("reuse", 1);
+        state::publish(dir, &first, line(&missing).as_bytes()).unwrap();
+        let mut silent: Reused = serde_json::from_str(kept.trim_end()).unwrap();
+        (silent.other, silent.exact) = (Vec::new(), silent.read);
+        state::publish(dir, &second, line(&silent).as_bytes()).unwrap();
         let stands = reuse_meeting(exercise, None);
         let gone = dir.join(&third);
         let leaving = move |reader: &str| {
@@ -7586,6 +7604,7 @@ fn a_reuse_record_whose_evidence_is_not_read_is_no_result_unless_another_record_
         LISTED.with(|listed| *listed.borrow_mut() = Some(Box::new(leaving)));
         let absent = check_with(exercise, None, 3);
         LISTED.with(|listed| listed.borrow_mut().take());
+        std::fs::remove_file(dir.join(&first)).unwrap();
         // The record of start 2 holds bytes that are no text: its read fails behind a listing that reads.
         std::fs::write(dir.join(&second), [0xff, b'\n']).unwrap();
         let unread = check_with(exercise, None, 3);
@@ -7609,12 +7628,6 @@ fn a_reuse_record_whose_evidence_is_not_read_is_no_result_unless_another_record_
     });
     assert_eq!(opened.open, Opened::Warm, "{opened:?}");
     let (unadmitted, (stands, absent), unread, (hit, proven), unfound) = checks;
-    let (exit, result, report) = unadmitted;
-    assert_eq!(
-        (exit, result["ok"].as_bool(), report.get("no_result")),
-        (0, Some(true), None),
-        "a record that was read and that the admission refuses names no hit: the standing lines pass: {report}"
-    );
     let refused = |(exit, result, report): &(i32, Value, Value), why: &str| {
         assert_eq!(
             (*exit, result, result_of(report)),
@@ -7624,10 +7637,22 @@ fn a_reuse_record_whose_evidence_is_not_read_is_no_result_unless_another_record_
         let told = report["no_result"].as_str().unwrap_or_default();
         assert!(told.contains(why), "{why}: {report}");
     };
-    assert_eq!(stands, 0, "the reuse of start 3, which met no other bytes");
     refused(
-        &absent,
-        "cell-reuse.3 left its name behind the listing of the reuse records",
+        &unadmitted,
+        "cell-reuse.2: the reuse record counts 1 ranges, and the record of start 1 names 0",
+    );
+    assert_eq!(stands, 0, "the reuse of start 3, which met no other bytes");
+    let (exit, result, report) = absent;
+    let named = report["refused"].as_str().unwrap_or_default();
+    assert_eq!(
+        (
+            exit,
+            &result["reason_code"],
+            named.contains("cell-reuse.3 left its name behind the listing of the reuse records")
+        ),
+        (0, &json!("check:missed-fill"), true),
+        "the record that left its name is unread evidence, and the report names it beside the miss that the \
+         record of start 1 proves: {report}"
     );
     refused(&unread, "cell-reuse.2: InvalidData");
     let (exit, result, report) = proven;
@@ -7923,7 +7948,7 @@ fn an_owed_miss_that_an_earlier_recovery_s_reuse_recorded_fails_the_check_of_a_s
             let unopened = (unopened, reported());
             std::fs::rename(&aside, &ledger).unwrap();
             // In place of the miss, a hit with other bytes at a key that is no filled key of the ledger, which
-            // no pass over that ledger reads: the record is refused and names no hit.
+            // no pass over that ledger reads: the record is refused, and the hit that it names is unread.
             let mut planted = tally.clone();
             planted.missed.clear();
             (planted.other, planted.exact, planted.read) =
@@ -7932,8 +7957,8 @@ fn an_owed_miss_that_an_earlier_recovery_s_reuse_recorded_fails_the_check_of_a_s
             state::publish(dir, &name, line(&planted).as_bytes()).unwrap();
             let outside = (check(exercise), standing_check(exercise));
             // The same hit at the first key that the exercise does not hold, where the ledger leaves its name
-            // behind the standing check: the record names no hit beside a ledger that cannot be reopened
-            // either, behind an interrupted start and, with a clean end record of start 1 and no earlier start
+            // behind the standing check: the record is refused beside a ledger that cannot be reopened
+            // too, behind an interrupted start and, with a clean end record of start 1 and no earlier start
             // named, behind none.
             let mut edge = planted.clone();
             (edge.other, *edge.keys.last_mut().unwrap()) = (vec![KEYS], KEYS);
@@ -7990,13 +8015,12 @@ fn an_owed_miss_that_an_earlier_recovery_s_reuse_recorded_fails_the_check_of_a_s
         );
     }
     for (exit, out) in unbounded {
-        let result = tagged(&out, "RESULT").unwrap_or(Value::Null);
         assert_eq!(
-            (exit, result["ok"].as_bool()),
-            (0, Some(true)),
-            "a hit at the first key that the exercise does not hold names no hit where the ledger cannot \
-             be reopened, behind an interrupted start and behind none: the standing check's verdict \
-             stands: {out}"
+            (exit, out.as_str()),
+            (1, ""),
+            "a record that names a hit at the first key that the exercise does not hold is refused where the \
+             ledger cannot be reopened, behind an interrupted start and behind none: the cycle neither fails \
+             on the hit nor passes by it"
         );
     }
     let ((exit, out), report) = stale;
@@ -8024,9 +8048,10 @@ fn an_owed_miss_that_an_earlier_recovery_s_reuse_recorded_fails_the_check_of_a_s
         "a ledger that cannot be opened beside a reuse record that names a miss is a refusal: {report}"
     );
     assert_eq!(
-        outside.0, outside.1,
-        "a hit at a key outside the ledger's filled keys is refused where the check holds the ledger: the \
-         standing check's exit and its lines, byte for byte"
+        outside.0,
+        (1, String::new()),
+        "a hit at a key outside the ledger's filled keys is refused where the check holds the ledger: no \
+         RESULT, though the standing check passes the cycle"
     );
     let standing = tagged(&outside.1.1, "RESULT").expect("the standing RESULT");
     assert_eq!(
@@ -9220,7 +9245,8 @@ fn a_reuse_behind_no_interrupted_start_that_meets_exact_bytes_leaves_the_standin
 /// The hit that the record of a start behind no interrupted start names stands for every later start of the
 /// cycle: behind the clean stop of the start whose `reuse` met other bytes, the `check` of the next start fails
 /// the cycle with `check:1`. A record of that start that names an earlier start or a range is none that a
-/// `reuse` writes behind no interrupted start: it is refused and names no hit.
+/// `reuse` writes behind no interrupted start: it is refused, and the hit that it names is unread evidence, so
+/// the cycle neither fails on it nor passes by it.
 #[test]
 fn a_hit_in_the_reuse_record_of_a_start_behind_no_interrupted_start_fails_the_check_of_a_later_start()
  {
@@ -9267,7 +9293,7 @@ fn a_hit_in_the_reuse_record_of_a_start_behind_no_interrupted_start_fails_the_ch
             let failed = check_with(exercise, None, 3);
             let others = [&earlier, &ranged].map(|other| {
                 state::publish(dir, &name, line(other).as_bytes()).unwrap();
-                (standing_check(exercise), check(exercise))
+                (standing_check(exercise), check_with(exercise, None, 3))
             });
             (failed, others)
         });
@@ -9284,7 +9310,7 @@ fn a_hit_in_the_reuse_record_of_a_start_behind_no_interrupted_start_fails_the_ch
         refused.contains("start 3 stands behind no interrupted start"),
         "{report}"
     );
-    for ((plain, tapped), row) in others.into_iter().zip(["an earlier start", "a range"]) {
+    for ((plain, refused), row) in others.into_iter().zip(["an earlier start", "a range"]) {
         let standing = tagged(&plain.1, "RESULT").expect("the standing RESULT");
         assert_eq!(
             (plain.0, standing["ok"].as_bool()),
@@ -9292,10 +9318,17 @@ fn a_hit_in_the_reuse_record_of_a_start_behind_no_interrupted_start_fails_the_ch
             "{}",
             plain.1
         );
+        let (exit, result, report) = refused;
+        let told = report["no_result"].as_str().unwrap_or_default();
         assert_eq!(
-            tapped, plain,
+            (exit, &result, result_of(&report)),
+            (1, &Value::Null, &Value::Null),
             "a record of start 2 that names {row} is none that a reuse writes behind no interrupted start: \
-             it names no hit, and the standing check's lines pass through"
+             the hit that it names is unread, and the cycle does not pass by it: {report}"
+        );
+        assert!(
+            told.contains("cell-reuse.2") && told.contains("names an earlier start or a range"),
+            "{report}"
         );
     }
 }

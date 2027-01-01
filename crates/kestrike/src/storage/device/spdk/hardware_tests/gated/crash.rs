@@ -3627,27 +3627,24 @@ pub(super) fn read_start(
 /// A record that names no key with other bytes and no key that missed is read no further.
 ///
 /// Each listed record reads as one of three: a proven hit or count of misses, nothing of either, or evidence
-/// that was not read. A record names
-/// no hit where it was read and names no key with other bytes, whatever start it stands behind, and where it
-/// names such a key and is not admitted: a record of a start behind no interrupted start that names an earlier
-/// start or a range or holds counts or a list of keys that no `reuse` writes, a record that [`admitted`]
-/// refuses, and a record that lists a key at or above the exercise's count of keys, which is refused behind
-/// the lookup of the start it stands behind. The evidence
+/// that was not read. A record names nothing of either where it was read and names no key with other bytes and
+/// no key that missed, whatever start it stands behind. The evidence
 /// is unread where the record's read fails, where its bytes are no reuse record of its start, where the listing
-/// named it and its read does not find it, and, for a record that names a key with other bytes or carries a
-/// miss, where the lookup
+/// named it and its read does not find it, and, for a record that names a key with other bytes or a miss,
+/// where the lookup
 /// of the start it stands behind fails, the failed read and the refused record of that start alike: the readers
 /// return each failure as text, so a read that failed is not told from bytes that were read and refused, and
-/// both leave unread what the record may prove. The misses of a record of an earlier recovery are unread as
+/// both leave unread what the record may prove. What a record names is unread as
 /// well where the record is not its start's own (one that [`admitted`] refuses, one at a start behind no
 /// interrupted start that names an earlier start or a range or that [`written`] refuses, and one that lists a
-/// key at or above the exercise's count of keys), where the ledger has left its name and where [`unserved`]
+/// key at or above the exercise's count of keys): such a record fails no cycle by the hit or the miss that it
+/// names, and no cycle passes by it, at the judged start as at a start below it. The misses of an admitted
+/// record are unread where the ledger has left its name and where [`unserved`]
 /// returns another error, a rule that withholds a result at that recovery among them, and a ready record of
 /// that recovery's start that names another workload than the judged cycle's: a miss that may fail
-/// is then not passed over as one that passes. A record of a start behind no interrupted start that names a
-/// miss and is not its start's own is unread so at the judged start as well: behind an interrupted start
-/// the rules of the judged start's own `check` refuse such a record of that start, and behind none no
-/// other rule reads it, so the cycle would pass beside a miss that a refused record names. The error of such a record names the record. `changed` reads
+/// is then not passed over as one that passes. One record is left to the rules of the judged start's own
+/// `check`: that start's record behind an interrupted start, where it names a miss and no hit with other
+/// bytes. They refuse it there. The error of such a record names the record. `changed` reads
 /// the listed records by rising ordinal and returns at the first proven hit, so a record behind that hit is
 /// not read.
 ///
@@ -3694,11 +3691,9 @@ fn changed(
         if !hit && !named {
             return Ok(Carried::Misses(0, None));
         }
-        // A refused record names no hit. The misses that it holds of an earlier recovery are not read.
-        let refused = |why: String| match carries {
-            true => Err(format!("{name}: {why}")),
-            false => Ok(Carried::Misses(0, None)),
-        };
+        // A record that this check refuses proves neither a hit nor a miss, and it does not show that there was
+        // none: what it names is unread evidence, at the judged start as at a start below it.
+        let refused = |why: String| Err(format!("{name}: {why}"));
         // A record that the whole ledger admits and the rows ahead of its own first count refuse lists a key
         // that only a row behind that count shows as filled. No read of its pass saw that key, and the ledger
         // does not show that the record names nothing either: its evidence is unread, and the cycle is no
@@ -3726,13 +3721,6 @@ fn changed(
             return Ok(Carried::Misses(0, None));
         }
         let Some(interrupted) = lookup.map_err(|why| format!("{name}: {why}"))? else {
-            // Behind no interrupted start no rule of the start's own `check` reads the record's misses but
-            // this one. So a refused record that names a miss is unread evidence there at the judged start
-            // as at a start below it: the miss that it names may fail, and the cycle does not pass by it.
-            let refused = |why: String| match named {
-                true => Err(format!("{name}: {why}")),
-                false => Ok(Carried::Misses(0, None)),
-            };
             if let Some(beyond) = beyond {
                 return refused(beyond);
             }
