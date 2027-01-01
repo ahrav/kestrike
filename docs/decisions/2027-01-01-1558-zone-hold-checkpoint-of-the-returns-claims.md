@@ -55,8 +55,9 @@ operator file, so no program of this tree could read them.
 ## No open claim is lost
 
 What has to hold: each claim of a return at a `version` below the
-checkpoint's has a recorded end or stands in the second list. A clear
-then misses none, since it reads both: the claims from the checkpoint's
+checkpoint's has a recorded end that no record or reading contradicts, or
+stands in the second list. A clear then misses none, since it reads both:
+the claims from the checkpoint's
 `version` on, that one included, and the claims of the second list.
 
 1. **A claim is recorded while a checkpoint is written.** A run records a
@@ -68,10 +69,12 @@ then misses none, since it reads both: the claims from the checkpoint's
    search finds it.
 2. **The two persons stop between the read and the write.** Nothing is
    recorded, and what they read serves no later holding. The earlier
-   checkpoint stays true, because an end once recorded stays recorded and
-   a later claim of the same run is a claim of its own. Where the write
-   itself was left open, every later search returns the checkpoint whole
-   or it never commits, by the property that the operator file states for
+   checkpoint is judged as before: a later claim of the same run is a
+   claim of its own, and a contradiction that the two found is recorded
+   also where they wrote no checkpoint. Where the write itself was left
+   open, every later search from its `version` or below returns the
+   checkpoint whole or it never commits, by the property that the operator
+   file states for
    checkpoints. One that is returned is the record that the second person
    compared, and its search was complete ahead of the write.
 3. **Two checkpoints stand in a row.** The second searches from the
@@ -122,7 +125,8 @@ no second time.
   escalation owner, who decides nothing new.
 - The Rollback of step 1 of RB-zone-hold writes no checkpoint and changes
   none.
-- A claim listed as ended is read again only behind a contradiction. Where
+- In the search for the returns' claims, a claim listed as ended is read
+  again only behind a contradiction. Where
   its run worked on behind its recorded end and wrote no new claim, a
   clear finds that only where one of the two persons knows of a record of
   it.

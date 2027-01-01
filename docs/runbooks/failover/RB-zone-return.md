@@ -301,10 +301,11 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   RB-zone-hold asks ahead of any clear for the claims of other executions of this runbook, by that step's search
   over every `version` of the zone and whichever run set the hold: while it finds one that has recorded neither
   completion nor rollback, nor its abandonment, or cannot be completed, the hold stays set at this rollback.
-  Where this rollback is to clear the hold, the two persons of this step first write the checkpoint on which that
-  read rests, in a holding of the lock that serves nothing else and ahead of this rollback's, as that step states.
-  Where that step asks one and none stands, this rollback clears nothing and leaves the hold set. A rollback that
-  leaves the hold set is a valid end, needs no checkpoint, and is recorded as the next sentences state.
+  Where this rollback is to clear the hold and that step has a checkpoint written in the zone, the two persons of
+  this step first write the one on which that read rests, in a holding of the lock that serves nothing else and ahead
+  of this rollback's, as that step states. Where that step asks one and none stands, this rollback clears nothing and
+  leaves the hold set. A rollback that leaves the hold set is a valid end, needs no checkpoint, and is recorded as
+  the next sentences state.
   Where step 1 of RB-zone-hold sends the question to that runbook's escalation owner, send it as that step
   states. Where this run wrote a claim, under its own hold or under an inherited one and also where that claim
   is in doubt, record this rollback as this run's end, as step 1 of RB-zone-hold records it.
@@ -1005,13 +1006,13 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   any failed read and the hold as last read. If a changed selection remains unchecked when the applicable
   comparison ends, end this pass unverified. Do not extend the wait or clear on superseded reads. Repeat the
   full precondition after a stop before clearing.
-  Where this run is to attempt a clear, the two persons of this step write, behind the last batch's verification and
-  ahead of that repetition of step 2, the checkpoint on which the clear rests, as step 1 of RB-zone-hold states, in
-  a holding of the lock that serves nothing else, and a further one where that step asks it. A checkpoint so written
-  serves a later repetition of this precondition as well, while it stands. This precondition asks no checkpoint of a
-  completion that clears nothing.
-  Step 4 reads the records and the receipt items of its own batch alone, so include the earlier batches'
-  shards in this repetition between the last batch and the
+  Where this run is to attempt a clear, and step 1 of RB-zone-hold has a checkpoint written in the zone, the two
+  persons of this step write, behind the last batch's verification and ahead of that repetition of step 2, the
+  checkpoint on which the clear rests, as step 1 of RB-zone-hold states, in a holding of the lock that serves nothing
+  else, and a further one where that step asks it. A checkpoint so written serves a later repetition of this
+  precondition as well, while it is one that step 1 of RB-zone-hold lets a clear rest on. This precondition asks no
+  checkpoint of a completion that clears nothing. Step 4 reads the records and the receipt items of its own batch
+  alone, so include the earlier batches' shards in this repetition between the last batch and the
   clearing. The hold clears, where the Action clears it, on the repetition that meets this precondition in every row, every owner entry and
   every named standby's host part, not on an earlier read of the other shards. With each report read here,
   including later reads of a pending entry and the further read for no advance, sample and record the hold by
@@ -1138,12 +1139,13 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   For those claims that read rests on the checkpoint that this step's precondition has the two persons write, as
   step 1 of RB-zone-hold states it, or, where that step has none written, on its search from the lowest `version`.
   Three ends stand apart. A clear that this step attempts needs that checkpoint or that search: where this step's
-  holding finds the checkpoint missing, incomplete or in doubt, or `{evidence_store_wait}` ends the read, this step
-  leaves the hold set and writes no flag. A holding that wrote no checkpoint, or did not read it back, stopped that
-  preparation alone: it stops and pauses no return, and without a checkpoint that stands this run attempts no clear
-  that asks one. A completion that is valid with the hold left set, an inherited one or this run's own, needs no
-  checkpoint, and this step records it as any other. A checkpoint that the two persons wrote or found gives a
-  stopped or paused return no leave to go on: its way back is the pass that step 1's Action asks.
+  holding finds no checkpoint that serves, as step 1 of RB-zone-hold states it, and that step asks one, or
+  `{evidence_store_wait}` ends the read, this step leaves the hold set and writes no flag. A holding that wrote no
+  checkpoint, or did not read it back, stopped that preparation alone: it stops and pauses no return, and without a
+  checkpoint that stands this run attempts no clear that asks one. A completion that is valid with the hold left set,
+  an inherited one or this run's own, needs no checkpoint, and this step records it as any other. A checkpoint that
+  the two persons wrote or found gives a stopped or paused return no leave to go on: its way back is the pass that
+  step 1's Action asks.
   At completion, under this run's own hold as under an inherited one, record the return's completion as this run's
   end, as step 1 of RB-zone-hold records it. Where this step does not clear the hold, it writes nothing: in this
   step, its Rollback included, that speaks of the directory file alone, and a checkpoint or a record in
