@@ -304,20 +304,69 @@ const EIGHTH: (&str, &str) = (
      0123456789abcdef\n",
 );
 
+/// The directory of the checkout's shipped install records.
+fn shipped_installs() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("src/generated/installs")
+}
+
+/// The file at `path`, a shipped install record or a patch of the checkout, opened as the
+/// build opens it, through [`crate::select::regular`]: the open does not wait at a FIFO, and
+/// an entry that is no regular file is refused by its path ahead of any read. A case reads a
+/// file of the checkout through this descriptor, so a FIFO with no writer under a record's or
+/// a patch's name fails the case and does not hold it.
+fn checked(path: &Path) -> Result<std::fs::File, String> {
+    match crate::select::regular(path) {
+        Ok(Some(opened)) => Ok(opened),
+        Ok(None) => Err(std::format!("{} is no regular file", path.display())),
+        Err(error) => Err(std::format!("{}: {error}", path.display())),
+    }
+}
+
+/// The bytes of the checkout's file at `path`, read through [`checked`].
+fn checked_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    let read = std::io::Read::read_to_end(&mut checked(path)?, &mut bytes);
+    read.map(|_| bytes)
+        .map_err(|error| std::format!("{}: {error}", path.display()))
+}
+
+/// The text of the checkout's file at `path`, read through [`checked`].
+#[track_caller]
+fn checked_text(path: &Path) -> String {
+    String::from_utf8(checked_bytes(path).unwrap()).unwrap()
+}
+
 /// The records of the scratch tree `root`, read as the build reads the checkout's: a copy of
-/// each shipped record of the checkout under its name, and beside them each record of `more`, a
-/// name and a text.
-fn scratch_set(root: &Path, more: &[(&str, &str)]) -> Vec<Install> {
-    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/generated/installs");
+/// each shipped record of `checkout` under its name, and beside them each record of `more`, a
+/// name and a text. A copy is the record's bytes, read through [`checked`] and written to a
+/// new file, so it takes no permission bit of its source.
+fn scratch_set(checkout: &Path, root: &Path, more: &[(&str, &str)]) -> Vec<Install> {
     let installs = root.join("installs");
     std::fs::create_dir_all(&installs).unwrap();
     for (shipped, _) in SHIPPED {
-        std::fs::copy(checkout.join(shipped), installs.join(shipped)).unwrap();
+        let bytes = checked_bytes(&checkout.join(shipped)).unwrap();
+        std::fs::write(installs.join(shipped), bytes).unwrap();
     }
     for (name, text) in more {
         std::fs::write(installs.join(name), text).unwrap();
     }
     recorded(root).unwrap()
+}
+
+/// The name of the duplicate record of [`with_duplicate`], which sorts between the shipped
+/// AArch64 records and the x86-64 ones.
+const COPY: &str = "copy";
+
+/// A set of eight records in a directory of its own under `root`: the seven shipped records of
+/// `checkout` and [`COPY`], whose bytes are the first shipped record's with the include root
+/// alone replaced, so its header digest and its output are the shipped record's own.
+fn with_duplicate(checkout: &Path, root: &Path) -> Vec<Install> {
+    let (first, prefix) = SHIPPED[0];
+    let shipped = checked_text(&checkout.join(first));
+    let include = std::format!("-I{prefix}/include");
+    let moved = shipped.replacen(&include, "-I/elsewhere/include", 1);
+    assert_ne!(moved, shipped, "{first} names the include root {include}");
+    scratch_set(checkout, &root.join("duplicate"), &[(COPY, &moved)])
 }
 
 /// The two sets that each case on the shipped inventory reads: every record of the checkout,
@@ -326,7 +375,7 @@ fn scratch_set(root: &Path, more: &[(&str, &str)]) -> Vec<Install> {
 /// shipped records by their places in the sorted list, passes on a checkout of the shipped
 /// seven and fails on the second set.
 fn sets(tree: &Tree) -> [Vec<Install>; 2] {
-    let eight = scratch_set(&tree.0, &[EIGHTH]);
+    let eight = scratch_set(&shipped_installs(), &tree.0, &[EIGHTH]);
     let names: Vec<String> = eight.iter().map(name).collect();
     let held = [
         EIGHTH.0,
@@ -384,7 +433,10 @@ fn no_two_records_name_one_install() {
 /// as one of several records. The records are files of a scratch tree, read as the build reads
 /// the checkout's. A selection that went by a record's name, or compared the lines with their
 /// include roots, selects one where the copy stands, and a check that read the shipped records
-/// alone names none.
+/// alone names none. The copy is the eighth record of a set of its own and holds the shipped
+/// record's bytes with another include root alone, so the two state one header digest and one
+/// output: a selection that took two matches of one digest and one output for one record
+/// names no second record here, where the build script refuses the install.
 #[test]
 fn a_local_record_is_selected_by_its_own_line_and_a_copy_of_a_shipped_one_is_a_second() {
     let tree = Tree::new("select-copy");
@@ -395,16 +447,75 @@ fn a_local_record_is_selected_by_its_own_line_and_a_copy_of_a_shipped_one_is_a_s
         .collect();
     assert_eq!(local, [EIGHTH.0]);
     assert_eq!(served_twice(&eight), []);
-    let moved = shipped()[0].target.replace(SHIPPED[0].1, "/elsewhere");
-    assert_ne!(moved, shipped()[0].target);
-    let copy = std::format!("{moved}\nHeader digest: 1\nOutput: 0123456789abcdef\n");
-    let held = scratch_set(&tree.0, &[EIGHTH, ("copy", &copy)]);
-    let both = [SHIPPED[0].0, "copy"].map(String::from).to_vec();
+    let held = with_duplicate(&shipped_installs(), &tree.0);
+    let names: Vec<String> = held.iter().map(name).collect();
+    let eighth = [
+        GRAVITON3,
+        GRAVITON4,
+        GRAVITON4_ASAN,
+        COPY,
+        NATIVE,
+        NATIVE_ASAN,
+        PORTABLE,
+        PORTABLE_ASAN,
+    ];
+    assert_eq!(names, eighth);
+    let (first, copy) = (&held[0], &held[3]);
+    assert_ne!(copy.target, first.target);
+    let stated = |install: &Install| (install.header_digest.clone(), install.output.clone());
+    assert_eq!(stated(copy), stated(&shipped()[0]));
+    let both = [SHIPPED[0].0, COPY].map(String::from).to_vec();
     assert_eq!(
         served_twice(&held),
         [
             (SHIPPED[0].0.to_string(), both.clone()),
-            ("copy".to_string(), both)
+            (COPY.to_string(), both)
+        ]
+    );
+}
+
+/// A case reads a file of the checkout through [`checked`], which refuses an entry that is no
+/// regular file without waiting on it: beside a regular record stands a FIFO with no writer
+/// under a shipped record's name, and the read gives the record's bytes and refuses the FIFO
+/// by its path inside the limit of [`within`]. A read of the path by `std::fs::read` opens the
+/// FIFO and waits for a writer that never comes.
+#[test]
+fn the_read_of_a_checkout_s_file_refuses_a_fifo_with_no_writer_inside_its_limit() {
+    let tree = Tree::new("checked-fifo");
+    let (record, fifo) = (tree.0.join(EIGHTH.0), tree.0.join(SHIPPED[0].0));
+    std::fs::write(&record, EIGHTH.1).unwrap();
+    let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
+    assert!(made.success(), "mkfifo {}", fifo.display());
+    let refusal = std::format!("{} is no regular file", fifo.display());
+    let [read, refused] = within(move || [checked_bytes(&record), checked_bytes(&fifo)]);
+    assert_eq!(read, Ok(EIGHTH.1.as_bytes().to_vec()));
+    assert_eq!(refused, Err(refusal));
+}
+
+/// A scratch set and its duplicate are made from records of mode 0444: the set holds the seven
+/// shipped names, and the duplicate stands beside them in a directory of its own with both
+/// names for both rows. A set whose copies `std::fs::copy` made takes mode 0444 from each
+/// source, and a duplicate's set written over those copies is refused at the first of them
+/// for a caller that is not root.
+#[test]
+fn a_set_and_its_duplicate_are_made_from_read_only_records() {
+    let tree = Tree::new("select-read-only");
+    let checkout = tree.0.join("checkout");
+    std::fs::create_dir(&checkout).unwrap();
+    for (shipped, _) in SHIPPED {
+        let bytes = checked_bytes(&shipped_installs().join(shipped)).unwrap();
+        std::fs::write(checkout.join(shipped), bytes).unwrap();
+        set_mode(&checkout.join(shipped), 0o444);
+    }
+    let seven = scratch_set(&checkout, &tree.0, &[]);
+    let names: Vec<String> = seven.iter().map(name).collect();
+    assert_eq!(names, SHIPPED.map(|(shipped, _)| shipped));
+    let both = [SHIPPED[0].0, COPY].map(String::from).to_vec();
+    assert_eq!(
+        served_twice(&with_duplicate(&checkout, &tree.0)),
+        [
+            (SHIPPED[0].0.to_string(), both.clone()),
+            (COPY.to_string(), both)
         ]
     );
 }
@@ -1851,7 +1962,21 @@ fn an_asan_install_needs_rust_address_and_an_ordinary_install_takes_rust_only_sa
 }
 
 fn sha256(file: &Path) -> String {
-    let output = Command::new("sha256sum").arg(file).output().unwrap();
+    summed(Command::new("sha256sum").arg(file), file)
+}
+
+/// The SHA-256 of the checkout's file `file`, by `sha256sum` over the descriptor that
+/// [`checked`] opens, as its standard input.
+fn checked_sha256(file: &Path) -> String {
+    summed(
+        Command::new("sha256sum").stdin(checked(file).unwrap()),
+        file,
+    )
+}
+
+/// The digest that `sum`, a start of `sha256sum` for `file`, prints.
+fn summed(sum: &mut Command, file: &Path) -> String {
+    let output = sum.output().unwrap();
     assert!(output.status.success(), "sha256sum {}", file.display());
     let line = String::from_utf8(output.stdout).unwrap();
     let digest = line.split_whitespace().next().unwrap();
@@ -3291,7 +3416,13 @@ fn the_build_reads_its_launcher_and_patches_from_its_own_checkout_under_a_cdpath
         .collect();
     patches.sort();
     assert!(!patches.is_empty());
-    let expected = digests(&patches);
+    let expected: Vec<(String, String)> = patches
+        .iter()
+        .map(|patch| {
+            let name = patch.file_name().unwrap().to_string_lossy().into_owned();
+            (name, checked_sha256(patch))
+        })
+        .collect();
     let applied: Vec<(String, String)> = read_if_present(&dir.join("applied"))
         .unwrap_or_default()
         .lines()
@@ -5917,7 +6048,7 @@ fn record_refuses_a_record_outside_the_resolved_prefix_and_one_above_the_build_s
 fn the_openssl_patch_removes_each_standard_error_write_of_both_failure_branches_and_adds_none() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("native/patches/0003-env-dpdk-log-openssl-init-failures.patch");
-    let patch = std::fs::read_to_string(&path).unwrap();
+    let patch = checked_text(&path);
     let body = |sign: char, header: &str| -> Vec<&str> {
         let lines = patch.lines();
         let signed = lines.filter(|line| line.starts_with(sign) && !line.starts_with(header));
@@ -5968,7 +6099,7 @@ fn defining(directory: &Path, definition: &str) -> Vec<String> {
         if bytes.starts_with(b".") || !bytes.ends_with(b".patch") {
             continue;
         }
-        let patch = std::fs::read(directory.join(&name)).unwrap();
+        let patch = checked_bytes(&directory.join(&name)).unwrap();
         let mut changed: &[u8] = b"";
         for line in patch.split(|byte| *byte == b'\n') {
             if let Some(path) = line.strip_prefix(b"+++ b/") {
@@ -6048,7 +6179,7 @@ fn each_patch_of_the_checkout_has_a_check_or_a_mark_that_the_build_knows() {
         "a patch of native/patches with no check and no mark, or a name of no patch"
     );
     for (patch, _, symbol) in MARKED_PATCHES {
-        let text = std::fs::read(directory.join(patch)).unwrap();
+        let text = checked_bytes(&directory.join(patch)).unwrap();
         let forms = [
             std::format!("+const char {symbol}[] = "),
             std::format!("+{symbol}("),
@@ -6061,7 +6192,7 @@ fn each_patch_of_the_checkout_has_a_check_or_a_mark_that_the_build_knows() {
     }
     for (patch, digest) in HEADER_HELD {
         assert_eq!(
-            sha256(&directory.join(patch)),
+            checked_sha256(&directory.join(patch)),
             digest,
             "{patch} has neither a check nor a mark, and its bytes are not the ones the list holds"
         );
@@ -7241,7 +7372,7 @@ fn the_patch_the_sigbus_check_names_alone_defines_sigbus_range_add() {
     let mut defining = Vec::new();
     for entry in std::fs::read_dir(&patches).unwrap() {
         let name = entry.unwrap().file_name().into_string().unwrap();
-        let patch = std::fs::read_to_string(patches.join(&name)).unwrap();
+        let patch = checked_text(&patches.join(&name));
         let (_, handler) = patch
             .split_once("\n+++ b/lib/env_dpdk/sigbus_handler.c\n")
             .unwrap_or_default();
@@ -7315,7 +7446,7 @@ fn the_patch_the_doorbell_check_names_alone_removes_the_call_of_the_sender() {
     let mut removing = Vec::new();
     for entry in std::fs::read_dir(&patches).unwrap() {
         let name = entry.unwrap().file_name().into_string().unwrap();
-        let patch = std::fs::read_to_string(patches.join(&name)).unwrap();
+        let patch = checked_text(&patches.join(&name));
         let (_, controller) = patch
             .split_once("\n+++ b/lib/nvme/nvme_ctrlr.c\n")
             .unwrap_or_default();
@@ -7373,7 +7504,7 @@ fn the_patch_the_kept_controller_check_names_alone_defines_the_count() {
     let mut defining = Vec::new();
     for entry in std::fs::read_dir(&patches).unwrap() {
         let name = entry.unwrap().file_name().into_string().unwrap();
-        let patch = std::fs::read_to_string(patches.join(&name)).unwrap();
+        let patch = checked_text(&patches.join(&name));
         let (_, controller) = patch
             .split_once("\n+++ b/lib/nvme/nvme_ctrlr.c\n")
             .unwrap_or_default();
@@ -7434,7 +7565,7 @@ fn the_patch_the_reap_check_names_alone_defines_the_reaping_poll() {
     let mut defining = Vec::new();
     for entry in std::fs::read_dir(&patches).unwrap() {
         let name = entry.unwrap().file_name().into_string().unwrap();
-        let patch = std::fs::read_to_string(patches.join(&name)).unwrap();
+        let patch = checked_text(&patches.join(&name));
         let (_, qpair) = patch
             .split_once("\n+++ b/lib/nvme/nvme_qpair.c\n")
             .unwrap_or_default();
