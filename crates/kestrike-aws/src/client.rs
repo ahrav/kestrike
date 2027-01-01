@@ -2,7 +2,9 @@
 //! after the call starts. Credential lookup and `Wire::send` share that
 //! deadline. A coded reply, a redirect or an error status included,
 //! returns as `Ok`; `Fault` reports a call that ended before receiving a
-//! complete reply.
+//! complete reply. The error code of a 4xx reply goes to the client's
+//! `Role`, which reads its credentials anew behind a refusal of them; the
+//! refused call is not sent again.
 
 use std::error;
 use std::fmt;
@@ -12,6 +14,8 @@ use std::time::{Duration, Instant};
 use crate::clock::Clock;
 use crate::config::Config;
 use crate::credentials::Role;
+use crate::dynamo;
+use crate::ec2;
 use crate::sign::{ADDED, Scope, sign};
 use crate::wire::{BODY_HEADERS, Lost, LostAt, Reply, Request, Step, Wire};
 
@@ -192,9 +196,22 @@ impl<W: Wire, C: Clock> Client<W, C> {
             body: call.body,
             body_cap: self.config.service.body_cap,
         };
-        self.wire
-            .send(&request, deadline)
+        let sent = self.wire.send(&request, deadline);
+        sent.inspect(|reply| self.heed(reply))
             .map_err(|lost| unreplied(call, start, lost))
+    }
+
+    /// Hands the role the error code of a 4xx `reply`. The body of any
+    /// other reply is not parsed here.
+    fn heed(&mut self, reply: &Reply) {
+        let code = match reply.status {
+            400..=499 if self.is_ec2() => ec2::error_code(&reply.body),
+            400..=499 => dynamo::error_code(reply),
+            _ => None,
+        };
+        if let Some(code) = code {
+            self.role.answered(&code);
+        }
     }
 
     /// `send_all` signs each call as `send` does and passes the signed requests to one `Wire::send_all` call,
@@ -249,6 +266,7 @@ impl<W: Wire, C: Clock> Client<W, C> {
         if sent.len() != requests.len() {
             sent.clear();
         }
+        sent.iter().flatten().for_each(|reply| self.heed(reply));
         let mut sent = sent.into_iter();
         calls
             .iter()

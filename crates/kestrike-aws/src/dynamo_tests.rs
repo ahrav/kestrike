@@ -3354,3 +3354,46 @@ fn a_table_times_its_calls_and_a_store_client_over_it_reads_them() {
     assert!(created.is_ok(), "{:?}", created.err());
     assert_eq!(client.call_times().map(|times| times.slow), Some(0));
 }
+
+/// The store refuses the credentials the role holds hours ahead of their expiry, as it does behind a
+/// revocation, while the metadata service already serves others. Each read a minute or more behind the
+/// first refusal signs with the new ones.
+#[test]
+fn credentials_the_store_refuses_are_read_anew_hours_ahead_of_their_expiry() {
+    const HOUR: Duration = Duration::from_secs(3600);
+    let held = Arc::new(Mutex::new(Credentials::Serve {
+        key: "AKIDOLD",
+        expiry: origin() + 6 * HOUR,
+    }));
+    let role_metadata = metadata(Arc::clone(&held));
+    let store = serve(|head| {
+        Answer::Reply(if head.contains("Credential=AKIDOLD/") {
+            reply(
+                "400 Bad Request",
+                br#"{"__type":"com.amazon.coral.service#UnrecognizedClientException"}"#,
+            )
+        } else {
+            reply("200 OK", b"{}")
+        })
+    });
+    let clock = Manual::at(origin());
+    let config = Config::new(service(DEADLINE), "us-east-1")
+        .unwrap()
+        .at(store.host());
+    let role = warmed(role_metadata.address, &clock);
+    let mut table = Table {
+        client: crate::Client::new(config, Https::plain(), role, clock.clone()),
+        ..table_at(Https::plain(), &store.host(), DEADLINE)
+    };
+    let first = table.get("shard#7");
+    assert!(matches!(&first, Err(Fault::Error(_))), "{first:?}");
+    *held.lock().unwrap() = Credentials::Serve {
+        key: "AKIDNEW",
+        expiry: origin() + 7 * HOUR,
+    };
+    let read = [HOUR / 60, HOUR, 5 * HOUR].map(|behind| {
+        clock.set(origin() + behind);
+        table.get("shard#7")
+    });
+    assert_eq!(read, [Ok(None), Ok(None), Ok(None)]);
+}

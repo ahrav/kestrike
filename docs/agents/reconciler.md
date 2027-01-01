@@ -5588,7 +5588,8 @@ waits at most 500 ms, and once more as long where that wait ends ahead of
 the read ([Credential read](#credential-read)). The service signs with the credentials it holds for as
 long as the host's wall clock reads them unexpired: once less than 10
 minutes of their lifetime remain (`REFRESH_MARGIN` in
-`crates/kestrike-aws/src/credentials.rs`), a read first attempts one refresh
+`crates/kestrike-aws/src/credentials.rs`), or once a reply refused them or
+the action they asked for, a read first attempts one refresh
 under its deadline, unless the client's last refresh began less than 5 s
 before on the host's wall clock (`REFRESH_SPACING`): the reads of those
 5 s sign with the held credentials and send the metadata service nothing,
@@ -5602,9 +5603,18 @@ them.
 ## Credential read
 
 A call reads the instance role's credentials when its client holds none,
-or when the ones it holds have under 10 minutes left, unless the client's
-last read of them began less than 5 s before on the host's wall clock or
-ran under the same deadline, as the pages of one listing do. Each of the
+or when the ones it holds have under 10 minutes left or were refused,
+unless the client's last read of them began less than 5 s before on the
+host's wall clock or ran under the same deadline, as the pages of one
+listing do. Credentials count as refused behind a 4xx reply to a request
+they signed whose code is `AccessDeniedException`,
+`ExpiredTokenException` or `UnrecognizedClientException` from the store,
+or `UnauthorizedOperation`, `AuthFailure` or `RequestExpired` from EC2
+(`REFUSALS` in `crates/kestrike-aws/src/credentials.rs`), until a read of
+the role succeeds. No refused call is sent again: the client's later
+calls sign with what that read brought. Under a role that lacks an
+action, each client that asks for the action reads the role at most once
+each 5 s for as long as the refusals last. Each of the
 service's three clients holds its own credentials, and a call with none
 held always reads them, so the 5 s hold for held credentials
 alone. The read is three requests to the

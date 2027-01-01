@@ -14,6 +14,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use super::{BOUNDS, Bounds, REFRESH_SPACING, Role, is_role_name};
 use crate::client::{Client, Stage};
+use crate::ec2::replay::client_in;
 use crate::loopback::{
     Answer, Counting, Credentials, DOCUMENT_PATH, LISTING_PATH, Manual, Server, TOKEN_PATH,
     accept_one, call, client, client_of, document, header, held_metadata, imds, metadata, origin,
@@ -326,6 +327,131 @@ fn a_role_inside_the_margin_refreshes_once_per_spacing() {
     rig.client.send(&call()).unwrap();
     assert_eq!(rig.metadata.served.requests(), 9);
     assert_eq!(rig.service.served.requests(), 6);
+}
+
+/// The service refuses every call, and the metadata service serves the
+/// same credentials at each read, as for a role that lacks the action. A
+/// refusal of the credentials or the action reads the role once for each
+/// `REFRESH_SPACING`, in three requests, behind a single call and behind a
+/// group. Any other code, and the same code on a 5xx, leaves the role at
+/// its first read. Each call reaches the service once.
+#[test]
+fn a_refused_role_is_read_once_for_each_spacing_and_no_call_is_sent_twice() {
+    let coral = |code: &str| format!("{{\"__type\":\"com.amazon.coral.service#{code}\"}}");
+    let query = |code: &str| {
+        format!("<Response><Errors><Error><Code>{code}</Code></Error></Errors></Response>")
+    };
+    let (anew, once) = ([[3, 3], [6, 6], [9, 9]], [[3, 3]; 3]);
+    let rows = [
+        (false, "400 Bad Request", "AccessDeniedException", anew),
+        (false, "400 Bad Request", "ExpiredTokenException", anew),
+        (
+            false,
+            "400 Bad Request",
+            "UnrecognizedClientException",
+            anew,
+        ),
+        (false, "400 Bad Request", "InvalidSignatureException", once),
+        (false, "400 Bad Request", "ThrottlingException", once),
+        (
+            false,
+            "500 Internal Server Error",
+            "AccessDeniedException",
+            once,
+        ),
+        (true, "403 Forbidden", "UnauthorizedOperation", anew),
+        (true, "401 Unauthorized", "AuthFailure", anew),
+        (true, "400 Bad Request", "RequestExpired", anew),
+        (true, "503 Service Unavailable", "AuthFailure", once),
+    ];
+    for (ec2, status, code, wanted) in rows {
+        let body = if ec2 { query(code) } else { coral(code) };
+        let service = serve(move |_| Answer::Reply(reply(status, body.as_bytes())));
+        let metadata = metadata(Arc::new(Mutex::new(Credentials::Serve {
+            key: "AKIDHELD",
+            expiry: origin() + 60 * MINUTE,
+        })));
+        let clock = Manual::at(origin());
+        let role = Role::at(metadata.address).under(PATIENT);
+        let (wire, host) = (Https::plain(), service.host());
+        let mut client = if ec2 {
+            client_in(
+                "us-east-1",
+                wire,
+                &host,
+                PATIENCE,
+                1024,
+                role,
+                clock.clone(),
+            )
+        } else {
+            client_of(wire, host, role, clock.clone(), PATIENCE)
+        };
+        let read = [(0, false), (1, true), (2, false)].map(|(spacing, grouped)| {
+            assert!(eventually(|| client.role().helpers.busy() == 0));
+            let start = origin() + spacing * REFRESH_SPACING;
+            [Duration::ZERO, REFRESH_SPACING - Duration::from_nanos(1)].map(|step| {
+                clock.set(start + step);
+                let mut sent = if grouped {
+                    client.send_all(&[call()])
+                } else {
+                    vec![client.send(&call())]
+                };
+                let reply = sent.pop().unwrap().unwrap();
+                assert!(status.starts_with(&reply.status.to_string()), "{code}");
+                metadata.served.requests()
+            })
+        });
+        assert_eq!(read, wanted, "{status} {code}");
+        assert_eq!(service.served.requests(), 6, "{status} {code}");
+    }
+}
+
+/// A failed refresh keeps the refused credentials in use, and the call at
+/// the next spacing refreshes again. The refresh that succeeds ends the
+/// refusal: with an hour left, no later call reads the metadata service.
+#[test]
+fn refused_credentials_stay_in_use_until_a_refresh_succeeds_and_then_no_call_refreshes() {
+    let credentials = Arc::new(Mutex::new(Credentials::Serve {
+        key: "AKIDOLD",
+        expiry: origin() + 60 * MINUTE,
+    }));
+    let metadata = metadata(Arc::clone(&credentials));
+    let service = serve(|head| {
+        Answer::Reply(if head.contains("Credential=AKIDOLD/") {
+            reply(
+                "400 Bad Request",
+                br#"{"__type":"com.amazon.coral.service#AccessDeniedException"}"#,
+            )
+        } else {
+            reply("200 OK", b"{}")
+        })
+    });
+    let clock = Manual::at(origin());
+    let role = Role::at(metadata.address).under(PATIENT);
+    let mut client = client_of(
+        Https::plain(),
+        service.host(),
+        role,
+        clock.clone(),
+        PATIENCE,
+    );
+    let mut at = |spacings: u32| {
+        assert!(eventually(|| client.role().helpers.busy() == 0));
+        clock.set(origin() + spacings * REFRESH_SPACING);
+        let status = client.send(&call()).unwrap().status;
+        (status, metadata.served.requests())
+    };
+    assert_eq!(at(0), (400, 3));
+    *credentials.lock().unwrap() = Credentials::Fail;
+    assert_eq!(at(1), (400, 4));
+    *credentials.lock().unwrap() = Credentials::Serve {
+        key: "AKIDNEW",
+        expiry: origin() + 120 * MINUTE,
+    };
+    assert_eq!(at(2), (200, 7));
+    assert_eq!([at(3), at(4), at(720)], [(200, 7); 3]);
+    assert_eq!(service.served.requests(), 6);
 }
 
 #[test]

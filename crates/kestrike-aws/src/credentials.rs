@@ -1,14 +1,15 @@
 //! `Role` obtains instance-role credentials through IMDSv2. `Role::keys`
-//! attempts one refresh per call when credentials are absent, expired, or
-//! valid for less than `REFRESH_MARGIN`, and keeps unexpired credentials in
-//! use when the refresh fails. A call that holds unexpired credentials
-//! skips the refresh when the last refresh attempted was under the same
-//! deadline, so the pages of one paged read attempt at most one refresh
-//! while their credentials stay unexpired. It also skips the refresh when
-//! the last refresh began less than `REFRESH_SPACING` before the call's
-//! first clock reading: with an advancing credential clock, calls inside
-//! `REFRESH_MARGIN` attempt at most one refresh per `REFRESH_SPACING`
-//! while their credentials stay unexpired. A call that holds none always
+//! attempts one refresh per call when credentials are absent, expired,
+//! valid for less than `REFRESH_MARGIN`, or refused by the service they
+//! signed for, and keeps unexpired credentials in use when the refresh
+//! fails. A call that holds unexpired credentials skips the refresh when
+//! the last refresh attempted was under the same deadline, so the pages of
+//! one paged read attempt at most one refresh while their credentials stay
+//! unexpired. It also skips the refresh when the last refresh began less
+//! than `REFRESH_SPACING` before the call's first clock reading: with an
+//! advancing credential clock, calls inside `REFRESH_MARGIN` or behind a
+//! refusal attempt at most one refresh per `REFRESH_SPACING` while their
+//! credentials stay unexpired. A call that holds none always
 //! attempts one. The caller waits for the refresh for at
 //! most `REFRESH_WAIT` clipped to the call's deadline; while it holds
 //! unexpired credentials it waits for at most half the time left, so the
@@ -31,9 +32,10 @@ use crate::clock::{Clock, parse_utc};
 use crate::sign::Keys;
 
 /// A call refreshes when less than `REFRESH_MARGIN` of the held
-/// credentials' lifetime remains, unless the last refresh attempted was
-/// under the same deadline or began inside `REFRESH_SPACING`. Both
-/// exceptions hold only while the held credentials are unexpired.
+/// credentials' lifetime remains, or when they are marked as refused,
+/// unless the last refresh attempted was under the same deadline or began
+/// inside `REFRESH_SPACING`. Both exceptions hold only while the held
+/// credentials are unexpired.
 pub const REFRESH_MARGIN: Duration = Duration::from_secs(10 * 60);
 
 /// The longest a call waits for a refresh.
@@ -74,6 +76,22 @@ const BOUNDS: Bounds = Bounds {
 
 const LISTING: &str = "iam/security-credentials/";
 
+/// The names of the error codes by which DynamoDB, in the first three, and
+/// EC2 refuse a request's credentials or the action they ask for. Each can
+/// come while the credentials are unexpired, as behind a revocation of the
+/// role's sessions. `InvalidSignatureException` is left out: a role's
+/// document gives a key and its secret together, so a signature that does
+/// not match comes from the request's date or form, which no refresh
+/// changes.
+const REFUSALS: [&str; 6] = [
+    "AccessDeniedException",
+    "ExpiredTokenException",
+    "UnrecognizedClientException",
+    "AuthFailure",
+    "RequestExpired",
+    "UnauthorizedOperation",
+];
+
 /// `Role` holds the instance role's latest credentials and refreshes them
 /// from the IMDSv2 service at its endpoint.
 #[derive(Debug)]
@@ -94,6 +112,9 @@ pub struct Role {
 struct Held {
     keys: Keys,
     expiry: SystemTime,
+    /// A reply refused a request signed with `keys`. The credentials of a
+    /// later refresh start without the mark, the same keys included.
+    refused: bool,
 }
 
 impl Held {
@@ -124,12 +145,23 @@ impl Role {
         }
     }
 
+    /// `answered` marks the held credentials as refused where the name of
+    /// `code`, the error code of a reply to a request they signed, is one of
+    /// `REFUSALS`. The name is the part behind the last `#`.
+    pub(crate) fn answered(&mut self, code: &str) {
+        let name = code.rsplit_once('#').map_or(code, |(_, name)| name);
+        if let Some(held) = &mut self.held {
+            held.refused |= REFUSALS.contains(&name);
+        }
+    }
+
     /// `keys` returns the credentials to sign with and the clock reading
     /// at which they are unexpired. It drops held credentials that
     /// `clock`'s first reading finds expired, and refreshes once when no
-    /// credentials are held or their remaining lifetime is less than
-    /// `REFRESH_MARGIN` at that reading. With unexpired credentials held,
-    /// it skips the refresh when the last refresh attempted was under the
+    /// credentials are held, when they are marked as refused, or when
+    /// their remaining lifetime is less than `REFRESH_MARGIN` at that
+    /// reading. With unexpired credentials held, it skips the refresh when
+    /// the last refresh attempted was under the
     /// same `deadline`, or began less than `REFRESH_SPACING` before that
     /// reading; a reading earlier than the last refresh's start counts as
     /// past the spacing. After a refresh it reads `clock` again and checks
@@ -166,7 +198,8 @@ impl Role {
                 .is_ok_and(|since| since < REFRESH_SPACING)
         });
         let attempted = left.is_some() && (self.attempted == Some(deadline) || spaced);
-        if left.is_none_or(|left| left < REFRESH_MARGIN) && !attempted {
+        let refused = self.held.as_ref().is_some_and(|held| held.refused);
+        if (refused || left.is_none_or(|left| left < REFRESH_MARGIN)) && !attempted {
             let start = Instant::now();
             let time_left = deadline.saturating_duration_since(start);
             let wait = refresh_wait(time_left, left.is_some(), self.bounds.wait);
@@ -345,6 +378,7 @@ fn parse(document: &str) -> Option<Held> {
             session_token: Some(field("Token")?.to_owned()),
         },
         expiry: parse_utc(field("Expiration")?)?,
+        refused: false,
     })
 }
 
@@ -359,7 +393,11 @@ impl Role {
     /// before `expiry` signs with `keys` and sends no metadata request.
     pub(crate) fn holding(keys: Keys, expiry: SystemTime, endpoint: SocketAddr) -> Self {
         Self {
-            held: Some(Held { keys, expiry }),
+            held: Some(Held {
+                keys,
+                expiry,
+                refused: false,
+            }),
             ..Self::at(endpoint)
         }
     }

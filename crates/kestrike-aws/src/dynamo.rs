@@ -728,6 +728,14 @@ fn answer(reply: &Reply) -> Result<Map<String, Value>, Failure> {
     }
 }
 
+/// The error code of a 4xx `reply`, as `answer` reads it.
+pub(crate) fn error_code(reply: &Reply) -> Option<String> {
+    match answer(reply) {
+        Err(Failure::Code(code)) => Some(code),
+        _ => None,
+    }
+}
+
 /// For `get` and `write`, `member` accepts the reply's member `name` as a
 /// stored item for `key`, and returns `None` when the reply is the empty
 /// object. Any other reply is `Fault::Transport`.
