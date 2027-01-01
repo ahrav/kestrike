@@ -2577,13 +2577,22 @@ fn a_check_behind_a_standing_exit_above_0_publishes_no_report_and_leaves_an_earl
     );
 }
 
-/// A connection to an owner whose recovery lost `key`: each read of the key misses until the owner
-/// acknowledges a fill of it. `at_fill` runs ahead of each fill that the connection hands on, and `behind`
-/// behind each reply, whose error ends the call as a channel that ended.
+/// The keys that an owner's recovery lost: each read of one misses, over whichever connection, until the owner
+/// acknowledges a fill of that key.
+struct Loss(Mutex<BTreeSet<u64>>);
+
+impl Loss {
+    fn of(keys: impl IntoIterator<Item = u64>) -> Self {
+        Self(Mutex::new(keys.into_iter().collect()))
+    }
+}
+
+/// A connection to an owner that lost the keys of `loss`. `at_fill` runs ahead of each fill that the connection
+/// hands on, and `behind` behind each reply, with whether the owner has taken a fill of every lost key. Its error
+/// ends the call as a channel that ended.
 struct Lost<'l, C> {
     call: C,
-    key: u64,
-    refilled: bool,
+    loss: &'l Loss,
     at_fill: &'l dyn Fn(),
     behind: &'l dyn Fn(Request, bool) -> Result<(), String>,
 }
@@ -2594,19 +2603,23 @@ impl<C: Call> Call for Lost<'_, C> {
             (self.at_fill)();
         }
         let mut reply = self.call.call(request)?;
-        if request.op == Op::Get && request.key == self.key && !self.refilled {
+        let mut lost = self.loss.0.lock().unwrap();
+        if (request.op, &reply.replied) == (Op::Fill, &Replied::Acked) {
+            lost.remove(&request.key);
+        } else if request.op == Op::Get && lost.contains(&request.key) {
             reply.replied = Replied::Miss;
         }
-        self.refilled |= request.op == Op::Fill && reply.replied == Replied::Acked;
-        (self.behind)(request, self.refilled)?;
+        let refilled = lost.is_empty();
+        drop(lost);
+        (self.behind)(request, refilled)?;
         Ok(reply)
     }
 }
 
-/// `check_of_a_loss` runs `check` over `exercise` through a [`Lost`] of `key`, and returns its exit and lines.
+/// `check_of_a_loss` runs `check` over `exercise` through a [`Lost`] of `loss`, and returns its exit and lines.
 fn check_of_a_loss(
     exercise: &Exercise,
-    key: u64,
+    loss: &Loss,
     at_fill: &dyn Fn(),
     behind: &dyn Fn(Request, bool) -> Result<(), String>,
 ) -> (i32, String) {
@@ -2618,8 +2631,7 @@ fn check_of_a_loss(
         let call = commands::remote(exercise, acts, opening)?;
         Ok(Lost {
             call,
-            key,
-            refilled: false,
+            loss,
             at_fill,
             behind,
         })
@@ -2688,12 +2700,14 @@ fn a_check_behind_one_that_ended_between_its_refill_of_an_owed_key_and_its_repor
         };
         let end = || std::panic::resume_unwind(Box::new("the check ends ahead of its report"));
         STOOD.set(Some(Box::new(end)));
+        let loss = Loss::of([key]);
         let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            check_of_a_loss(exercise, key, &at_fill, &|_, _| Ok(()))
+            check_of_a_loss(exercise, &loss, &at_fill, &|_, _| Ok(()))
         }));
         let first = (first.is_err(), standing_under(dir, 2));
         let said = Deferred::begin();
-        let again = (check(exercise), standing_under(dir, 2));
+        let again = check_of_a_loss(exercise, &loss, &at_fill, &|_, _| Ok(()));
+        let again = (again, standing_under(dir, 2));
         let told = waiting();
         drop(said);
         let again = (again, told);
@@ -2754,9 +2768,11 @@ fn a_check_behind_one_that_failed_behind_its_acknowledged_refill_of_an_owed_key_
                 }
                 Ok(())
             };
-            let first = check_of_a_loss(exercise, key, &|| {}, &behind);
+            let loss = Loss::of([key]);
+            let first = check_of_a_loss(exercise, &loss, &|| {}, &behind);
             let grown = rows() - before;
-            let again = (check(exercise), standing_under(dir, 2));
+            let again = check_of_a_loss(exercise, &loss, &|| {}, &|_, _| Ok(()));
+            let again = (again, standing_under(dir, 2));
             (acked.get(), first, grown, again)
         });
         assert_eq!(
@@ -2781,9 +2797,10 @@ fn an_uninterrupted_check_fails_on_the_owed_fill_it_missed_and_a_second_one_leav
     let cycle = Cycle::new();
     let (exercise, dir) = (&cycle.exercise, cycle.dir());
     let (first, report, again, left) = behind_a_cold_recovery(&cycle, |key| {
-        let first = check_of_a_loss(exercise, key, &|| {}, &|_, _| Ok(()));
-        let report = standing_under(dir, 2);
-        (first, report, check(exercise), standing_under(dir, 2))
+        let loss = Loss::of([key]);
+        let checked = || check_of_a_loss(exercise, &loss, &|| {}, &|_, _| Ok(()));
+        let (first, report) = (checked(), standing_under(dir, 2));
+        (first, report, checked(), standing_under(dir, 2))
     });
     let result = tagged(&first.1, "RESULT").expect("a RESULT line");
     assert_eq!(
@@ -2839,9 +2856,11 @@ fn the_record_of_one_start_s_missed_keys_withholds_no_pass_from_the_next_start_o
     assert_eq!(sent, (0, String::new()), "the fill ahead of the kill");
     let second = shape().arena(TestPlatform::heap(4096));
     let mut rig = rebooted(&rig, &second);
+    let loss = Loss::of([]);
+    let checked = || check_of_a_loss(exercise, &loss, &|| {}, &|_, _| Ok(()));
     let (second, lost, _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
-        let key = recorded_cold(exercise);
-        check_of_a_loss(exercise, key, &|| {}, &|_, _| Ok(()))
+        loss.0.lock().unwrap().insert(recorded_cold(exercise));
+        checked()
     });
     assert_eq!(second.stopped, Stopped::Clean, "{second:?}");
     cycle.ended(2);
@@ -2856,7 +2875,7 @@ fn the_record_of_one_start_s_missed_keys_withholds_no_pass_from_the_next_start_o
     let mut rig = rebooted(&rig, &third);
     let (third, (served, records), _) =
         tenure(&cycle, (&mut rig, &mut doubled), (3, &given), |_| {
-            let served = check(exercise);
+            let served = checked();
             let stands = |ordinal| dir.join(record_name("missed", ordinal)).exists();
             (served, [2, 3].map(stands))
         });
@@ -2923,10 +2942,11 @@ fn a_check_that_cannot_record_its_missed_keys_refills_none_and_the_next_one_read
         let at_fill = || fills.set(fills.get() + 1);
         let held = dir.join(format!("{}.tmp", record_name("missed", 2)));
         std::fs::write(&held, b"another writer's").unwrap();
-        let first = check_of_a_loss(exercise, key, &at_fill, &|_, _| Ok(()));
+        let loss = Loss::of([key]);
+        let first = check_of_a_loss(exercise, &loss, &at_fill, &|_, _| Ok(()));
         std::fs::remove_file(&held).unwrap();
         let sent = fills.get();
-        let again = check_of_a_loss(exercise, key, &at_fill, &|_, _| Ok(()));
+        let again = check_of_a_loss(exercise, &loss, &at_fill, &|_, _| Ok(()));
         (first, sent, again)
     });
     assert_eq!((first, fills), ((1, String::new()), 0), "the first check");
