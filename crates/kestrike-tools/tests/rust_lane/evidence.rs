@@ -2,18 +2,18 @@
 
 use std::fs;
 use std::os::unix::fs::symlink;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate::pre_push_checks::push::{top, which};
 use crate::restart::{executable, shell_word};
 use crate::rust_lane_deadline::{cut, lane_script};
-use crate::rust_lane_hosts::uname;
+use crate::rust_lane_hosts::{lane_copy, uname};
 
 use super::Lane;
 use super::commit::{SCRIPT, checkout, moving, record, tooled};
 use super::fixture::git;
-use super::tool::evidenced;
+use super::tool::{evidenced, homes};
 
 const KEPT: &str = "toolchains.txt";
 
@@ -76,7 +76,11 @@ fn lanes() -> [(&'static [&'static str], &'static [&'static str]); 9] {
 }
 
 fn script(lane: &Lane, root: &Path, words: &[&str]) -> Command {
-    let mut command = lane.lane(root, &top().join(SCRIPT), words);
+    script_at(lane, root, &top().join(SCRIPT), words)
+}
+
+fn script_at(lane: &Lane, root: &Path, script: &Path, words: &[&str]) -> Command {
+    let mut command = lane.lane(root, script, words);
     command
         .env("EVIDENCE", root.join("evidence"))
         .env("HOME", root.join("home"))
@@ -249,9 +253,9 @@ fn the_workspace_and_the_loom_lane_record_their_commit_ahead_of_their_first_comm
     }
 }
 
-/// The lanes that the case below starts, each by its words: every lane of the script's dispatch that records its
-/// commit through `commit_record`, the two ISA qualification lanes among them, but for `fis` and `plants`, which no
-/// case of this file starts.
+/// The lanes that [`judged`] starts, each by its words: every lane of the script's dispatch that records its commit
+/// through `commit_record`, the two ISA qualification lanes among them, but for `fis` and `plants`, which no case of
+/// this file starts.
 const JUDGED: [&[&str]; 28] = [
     &["preflight"],
     &["workspace"],
@@ -283,8 +287,8 @@ const JUDGED: [&[&str]; 28] = [
     &["tag-compare-aarch64"],
 ];
 
-/// The machines that the case below presents to a lane through `uname -m`, one start for each, where the lane reads
-/// the machine ahead of its first tool; `None` is the host's own `uname`. `tsan` and `litmus` end ahead of their first
+/// The machines that [`judged`] presents to a lane through `uname -m`, one start for each, where the lane reads the
+/// machine ahead of its first tool; `None` is the host's own `uname`. `tsan` and `litmus` end ahead of their first
 /// tool on any machine but AArch64, and each ISA lane on any machine but its own. `asan` reads the machine ahead of
 /// its commit record and takes both, so it is started on both.
 fn machines(lane: &str) -> &'static [Option<&'static str>] {
@@ -296,83 +300,205 @@ fn machines(lane: &str) -> &'static [Option<&'static str>] {
     }
 }
 
-/// Each lane of [`JUDGED`] writes its commit record ahead of its first tool, in an evidence directory that holds the
-/// record of another commit: the first tool that starts reads the lane's own commit there. Two starts stand ahead of
-/// a record by the script's own order and are answered, not probed. The script takes the digest of the checkout's
-/// tracked `Cargo.lock` at its start, ahead of every dispatch: the stand-in for `sha256sum` answers a digest of that
-/// file with the host's tool and is a probe at every other start, and each lane's run must have asked it. An ISA lane
-/// asks the launcher for its inventory row, `lane-read isa`, ahead of its record: the launcher answers the lane's
-/// architecture with no feature, so the case holds such a lane from behind that read.
-#[test]
-fn each_judged_lane_records_its_commit_ahead_of_its_first_tool_in_an_evidence_of_another() {
-    let lane = Lane::new();
-    let seen = lane.path("seen");
-    let first = "[ -e \"$SEEN\" ] || cat \"$EVIDENCE/commit.txt\" > \"$SEEN\" 2>/dev/null";
-    let failing = format!("#!/bin/bash\n{first}\nexit 1\n");
-    for program in [
-        "cargo",
-        "rustc",
-        "rustup",
-        "pkg-config",
-        "herd7",
-        "llvm-symbolizer",
-    ] {
-        executable(&lane.bin().join(program), &failing);
+/// The CPU facts that [`judged`] gives an ISA lane in the place of the host's: the head of a processor record's line
+/// of features, and behind it the features that the lane's inventory row asks for, in the row's order.
+fn facts(lane: &str) -> Option<(&'static str, &'static str)> {
+    match lane {
+        "isa-x86-64" => Some((
+            "flags\t\t: fpu",
+            "sse4_2 pclmulqdq avx512f avx512bw vpclmulqdq",
+        )),
+        "isa-aarch64" => Some((
+            "Features\t: fp",
+            "asimd crc32 aes pmull sha1 sha2 sha3 atomics",
+        )),
+        _ => None,
     }
-    let digest = format!(
-        "#!/bin/bash\nif [ $# -eq 0 ] && [ /dev/stdin -ef \"$LOCK\" ]; then\n  : > \"$SEEN.lock\"\n  exec {}\nfi\n{first}\nexit 1\n",
-        shell_word(&which("sha256sum"))
-    );
-    executable(&lane.bin().join("sha256sum"), &digest);
-    let asked = lane.path("seen.lock");
-    let launcher = format!(
-        "#!/bin/bash\ncase \"$1 ${{2-}}\" in\n  'lane-read evidence') exit 0 ;;\n  \
-         'lane-read provisioned-apart') exit 0 ;;\n  \
-         'lane-read isa') case $3 in isa-x86-64) echo x86_64 ;; isa-aarch64) echo aarch64 ;; esac; exit 0 ;;\n  \
-         'lane-supervise '*) case $3 in git) shift 2; exec \"$@\" ;; esac ;;\nesac\n{first}\nexit 1\n"
-    );
+}
+
+/// The programs outside the launcher that do a judged lane's work and that the script or a tool starts by name. Each
+/// stands on the lane's `PATH` as a [`recorder`] that ends with 1.
+const WORK: [&str; 13] = [
+    "cargo",
+    "rustc",
+    "pkg-config",
+    "herd7",
+    "llvm-symbolizer",
+    "llvm-dis-22",
+    "llvm-cxxfilt-22",
+    "llvm-objdump-22",
+    "nm",
+    "curl",
+    "unzip",
+    "tar",
+    "cpio",
+];
+
+/// The script of a recorder of `program` for one start of a lane in `root`. It appends a line to `trace` of the lane's
+/// scratch directory: the first line that the evidence's `commit.txt` holds at the program's start, or nothing where
+/// none stands, then a tab, and the program with its words, and with `< Cargo.lock` where its standard input is that
+/// file of the checkout. Then it runs `then`. It names its files by their paths and writes the line with Bash's own
+/// builtins, since the launcher and the tool `native-install` clear the environment of what they start.
+fn recorder(lane: &Lane, root: &Path, program: &str, then: &str) -> String {
+    let [commit, lock, trace] = [
+        root.join("evidence/commit.txt"),
+        root.join("Cargo.lock"),
+        lane.path("trace"),
+    ]
+    .map(|path| shell_word(&path));
+    format!(
+        "#!/bin/bash\nat= from=\nread -r at 2> /dev/null < {commit} || :\n\
+         [ ! /dev/stdin -ef {lock} ] || from=' < Cargo.lock'\n\
+         printf '%s\\t%s\\n' \"$at\" \"{program}${{*:+ $*}}$from\" >> {trace}\n{then}\n"
+    )
+}
+
+/// The script's bootstrap: each start that it makes ahead of a lane's commit record and that a [`recorder`] sees, in
+/// order. On every road the launcher starts the reader that checks `EVIDENCE`, and the supervisor of each of the five
+/// Git reads that `commit_record` makes the record of. An ISA lane also asks the launcher for its inventory row, and
+/// the QEMU lane for the check of its provisioned paths. For each of its starts the launcher builds the tools' binary:
+/// it puts three questions to `rustup`, and runs the pinned toolchain's `rustc` and Cargo by their paths, which no
+/// recorder sees. Where the checkout has a `Cargo.lock`, one digest of it stands behind the first of them. A start
+/// stands here up to its first path in the checkout, and the last question to `rustup` up to its first option.
+fn bootstrap(lane: &str, locked: bool) -> Vec<String> {
+    let launched = |words: &str| {
+        [
+            format!("tool.sh {words}"),
+            "rustup show".to_owned(),
+            "rustup toolchain list".to_owned(),
+            "rustup which".to_owned(),
+        ]
+    };
+    let asked = match lane {
+        "isa-x86-64" | "isa-aarch64" => Some(format!("lane-read isa {lane}")),
+        "qemu" => Some("lane-read provisioned-apart".to_owned()),
+        _ => None,
+    };
+    (launched("lane-read evidence lane").into_iter())
+        .chain(locked.then(|| "sha256sum < Cargo.lock".to_owned()))
+        .chain(asked.iter().flat_map(|words| launched(words)))
+        .chain((0..5).flat_map(|_| launched("lane-supervise 60s git -C")))
+        .collect()
+}
+
+/// Starts each lane of [`JUDGED`] on each of its [`machines`], in a checkout of its own with a tracked `Cargo.lock` or
+/// with none, over an evidence directory whose `commit.txt` names the parent of the checkout's commit. It holds what
+/// the script guarantees of its order: ahead of its commit record a lane starts the [`bootstrap`] and no other program
+/// that a recorder sees, each of its starts once for each time it stands there, and every start behind it reads the
+/// lane's own commit in `commit.txt`. So no program that does a lane's work, [`WORK`], `rustup` at another word than
+/// the launcher's three or any other word of the launcher, starts ahead of the record. That the bootstrap itself
+/// starts while the earlier commit still stands, or none, is the script's order, and no fault to this case.
+///
+/// The bootstrap's programs are the real ones: the recorders of the launcher, of `sha256sum` and of the launcher's
+/// three questions to `rustup` start the checkout's own launcher and the host's own programs with the words they got,
+/// and so the tools' readers, the supervisor and Git answer the lane. `uname -m` alone is answered by the case, where
+/// [`machines`] names one. An ISA lane runs a copy of the script whose one change is the file of CPU facts, and its
+/// summary must name each feature of its row, so the list that it held those facts against was not empty.
+///
+/// The case does not hold the start of a program that has no recorder. Ahead of the record the script starts such
+/// programs itself: `uname`, `awk` and the shell's file utilities, and under the launcher Git and, by their paths, the
+/// pinned `rustc` and Cargo. So a start by a path, or of another program than the recorded ones, goes unseen here at
+/// any place. Nor does the case hold anything of a lane that writes no record, as over a checkout with a change.
+fn judged(locked: bool) {
     let started = JUDGED.into_iter().flat_map(|words| {
         let machines = machines(words[0]).iter();
         machines.map(move |machine| (words, *machine))
     });
-    for (at, (words, machine)) in started.enumerate() {
-        match machine {
-            Some(machine) => uname(&lane.bin(), machine),
-            None => drop(fs::remove_file(lane.bin().join("uname"))),
+    for (words, machine) in started {
+        let lane = Lane::new();
+        let root = checkout(&lane, "judged");
+        if locked {
+            fs::write(root.join("Cargo.lock"), "version = 4\n").expect("the lock");
+            git(&lane, &root, &["add", "Cargo.lock"]);
         }
-        let root = checkout(&lane, &format!("judged-{at}"));
-        let lock = root.join("Cargo.lock");
-        fs::write(&lock, "version = 4\n").expect("the lock");
-        git(&lane, &root, &["add", "Cargo.lock"]);
-        git(&lane, &root, &["commit", "-q", "-m", "the lock"]);
+        let second = ["commit", "-q", "--allow-empty", "-m", "the second commit"];
+        git(&lane, &root, &second);
+        let [head, parent] =
+            ["HEAD", "HEAD^"].map(|commit| git(&lane, &root, &["rev-parse", commit]));
+        fs::write(root.join("evidence/commit.txt"), format!("{parent}\n")).expect("the record");
+
         fs::create_dir(root.join("scripts")).expect("the scripts directory is made");
-        executable(&root.join("scripts/tool.sh"), &launcher);
-        let inputs = root.join("evidence/../guest-inputs.env");
-        let named = "KESTRIKE_GUEST_QEMU=/q\nKESTRIKE_GUEST_KERNEL=/k\nKESTRIKE_GUEST_INITRD=/i\n";
-        let artifact = root.join("artifact.json");
-        fs::write(&artifact, "{}\n").expect("the artifact reference");
-        let named = format!("{named}KESTRIKE_GUEST_ARTIFACT={}\n", artifact.display());
-        fs::write(&inputs, named).expect("the guest's inputs");
-        let head = git(&lane, &root, &["rev-parse", "HEAD"]);
-        seeded(&root, &["commit.txt"]);
-        let mut command = script(&lane, &root, words);
-        command
-            .env("SEEN", &seen)
-            .env("LOCK", &lock)
-            .env("KESTRIKE_GUEST_INPUTS", &inputs)
-            .env("KANI", "0.68.0")
-            .env("TMPDIR", lane.dir());
-        let step = lane.run(command);
-        let shows = format!("{words:?} on {machine:?}: {step:?}");
-        assert_ne!(step.code, Some(0), "{shows}");
-        assert_eq!(read(&seen), Some(format!("{head}\n")), "{shows}");
-        fs::remove_file(&seen).expect("the first tool's reading leaves");
-        assert!(
-            asked.exists(),
-            "premise: the start took the lock's digest: {shows}"
+        let inventory = "scripts/test-inventory.json";
+        symlink(top().join(inventory), root.join(inventory)).expect("the inventory's link");
+        let real = |program: &Path| format!("exec {} \"$@\"", shell_word(program));
+        let launcher = format!(
+            "exec /bin/bash {} \"$@\"",
+            shell_word(&top().join("scripts/tool.sh"))
         );
-        fs::remove_file(&asked).expect("the digest's mark leaves");
+        let asked = format!(
+            "case \"$*\" in show | 'toolchain list' | 'which --toolchain '*' cargo') {} ;; esac\nexit 1",
+            real(&which("rustup"))
+        );
+        let recorded = |at: PathBuf, program: &str, then: &str| {
+            executable(&at.join(program), &recorder(&lane, &root, program, then));
+        };
+        recorded(root.join("scripts"), "tool.sh", &launcher);
+        recorded(lane.bin(), "sha256sum", &real(&which("sha256sum")));
+        recorded(lane.bin(), "rustup", &asked);
+        for program in WORK {
+            recorded(lane.bin(), program, "exit 1");
+        }
+        if let Some(machine) = machine {
+            uname(&lane.bin(), machine);
+        }
+
+        let (inputs, artifact) = (root.join("guest-inputs.env"), root.join("artifact.json"));
+        fs::write(&artifact, "{}\n").expect("the artifact reference");
+        let named = format!(
+            "KESTRIKE_GUEST_QEMU=/q\nKESTRIKE_GUEST_KERNEL=/k\nKESTRIKE_GUEST_INITRD=/i\nKESTRIKE_GUEST_ARTIFACT={}\n",
+            artifact.display()
+        );
+        fs::write(&inputs, named).expect("the guest's inputs");
+        let mut command = match facts(words[0]) {
+            Some((line, features)) => {
+                let cpu = format!("processor\t: 0\n{line} {features}\n");
+                fs::write(lane.path("cpuinfo"), cpu).expect("the CPU facts");
+                lane_copy(&lane.path("copy"), &[("/proc/cpuinfo", "../cpuinfo")]);
+                script_at(&lane, &root, &lane.path("copy").join(SCRIPT), words)
+            }
+            None => script(&lane, &root, words),
+        };
+        command
+            .envs(homes())
+            .env("KESTRIKE_GUEST_INPUTS", &inputs)
+            .env("KANI", "0.68.0");
+        let step = lane.run(command);
+
+        let trace = lane.read("trace");
+        let shows = format!("{words:?} on {machine:?}: {step:?}\n{trace}");
+        let starts: Vec<(&str, &str)> = (trace.lines())
+            .map(|line| line.split_once('\t').expect("a recorder's line"))
+            .collect();
+        let own = starts.iter().position(|(at, _)| *at == head);
+        let (ahead, behind) = starts.split_at(own.unwrap_or(starts.len()));
+        let checkout = format!(" {}", root.display());
+        let opens = |start: &str| {
+            let start = start.split(&checkout).next().unwrap_or_default();
+            start.split(" --toolchain").next().map(str::to_owned)
+        };
+        let ahead: Vec<String> = ahead.iter().filter_map(|(_, start)| opens(start)).collect();
+        assert_eq!(ahead, bootstrap(words[0], locked), "{shows}");
+        assert!(!behind.is_empty(), "no start behind the record: {shows}");
+        assert!(behind.iter().all(|(at, _)| *at == head), "{shows}");
+        if let (Some((_, features)), Some(machine)) = (facts(words[0]), machine) {
+            let held = format!(
+                "- {} host {machine} reports every declared feature on every processor: {features}\n",
+                words[0]
+            );
+            assert!(lane.read("summary.md").contains(&held), "{shows}");
+        }
     }
+}
+
+#[test]
+fn a_judged_lane_starts_the_script_s_bootstrap_alone_ahead_of_its_commit_record() {
+    judged(true);
+}
+
+#[test]
+fn a_judged_lane_of_a_checkout_with_no_lock_starts_the_bootstrap_alone_ahead_of_its_commit_record()
+{
+    judged(false);
 }
 
 #[test]
