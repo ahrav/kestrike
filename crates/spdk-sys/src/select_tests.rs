@@ -1024,9 +1024,9 @@ pub extern "C" fn fchmod(_file: i32, _mode: u32) -> i32 {
 /// The build makes each copy of an archive exclusively and under the archive's permission bits
 /// with the owner's read bit and with no write bit for its group or others. A file created like
 /// one of mode 0600 has mode 0600; like one of mode 0664, like one of mode 0646 and like one of
-/// mode 6664, 0644; like one of mode 0040, whose owner reads it through no bit of its own, 0440. A
-/// second file at a name that stands is refused as one that already exists, and the standing file
-/// keeps its bytes.
+/// mode 6664, 0644; like one of mode 1755, 0755; like one of mode 0040, whose owner reads it
+/// through no bit of its own, 0440. A second file at a name that stands is refused as one that
+/// already exists, and the standing file keeps its bytes.
 ///
 /// The same rows then hold in a child under a umask of 0 and the library [`KEPT_MODE`], where a
 /// file keeps the mode that its creation asked for: a copy created wider, which a later change
@@ -1052,6 +1052,7 @@ fn a_copy_is_created_once_under_its_archive_s_bits_and_its_owner_s_read_bit() {
         (0o664, 0o644),
         (0o646, 0o644),
         (0o6664, 0o644),
+        (0o1755, 0o755),
         (0o040, 0o440),
     ] {
         set_mode(&like, bits);
@@ -7808,12 +7809,13 @@ fn a_link_under_a_handed_digest_takes_no_archive_of_the_libdir_that_the_script_d
 /// The archives that a link reads take a write from no account but the build's user and root,
 /// whatever write bits the install's archives have. Over a copy of the host's install whose
 /// metadata names one more system library, the case's own, and whose record states one patch set
-/// and no row, `libspdk_nvme.a` has mode 0620, `libspdk_env_dpdk.a` mode 0646 and the library's
+/// and no row, `libspdk_nvme.a` has mode 0620, `libspdk_env_dpdk.a` mode 1757 and the library's
 /// own archive mode 0662. A build with no measure stated hands on the record's
 /// digest and publishes the directory that holds the bare name's copy; a build under a measure
 /// that the record does not state withholds it and publishes the other one. Behind each the
 /// published directory has mode 0700 and each copy that the link takes has the mode of its archive
-/// without the write bits of the group and of others, 0600, 0644 and 0640: the library's line
+/// without the sticky bit and the write bits of the group and of others, 0600, 0755 and 0640: the
+/// library's line
 /// names the one copy beside the plan's in the first build and no copy in the second. A build that
 /// gives a copy its archive's bits whole or one mode for every archive fails. So does one that
 /// makes either directory under the mask of the run alone: the build's umask is 022, under which a
@@ -7831,7 +7833,7 @@ fn a_published_copy_takes_no_write_of_another_account_whatever_bits_its_archive_
     std::fs::write(&record, std::format!("Patches: {APPLIED}\n")).unwrap();
     let nvme = warm.lib.join("libspdk_nvme.a");
     let env = warm.lib.join("libspdk_env_dpdk.a");
-    for (archive, mode) in [(&nvme, 0o620), (&env, 0o646), (&own, 0o662)] {
+    for (archive, mode) in [(&nvme, 0o620), (&env, 0o1757), (&own, 0o662)] {
         set_mode(archive, mode);
     }
     for (measure, digest) in [(None, APPLIED), (Some("measured"), "")] {
@@ -7849,7 +7851,7 @@ fn a_published_copy_takes_no_write_of_another_account_whatever_bits_its_archive_
         assert_eq!(named.is_some(), measure.is_none(), "{:?}", script.libs);
         let bare = named.map(|name| published.join(std::format!("lib{name}.a")));
         assert_eq!(beside_the_plan(&script), Vec::from_iter(bare.clone()));
-        let planned = [("libspdk_nvme.a", 0o600), ("libspdk_env_dpdk.a", 0o644)];
+        let planned = [("libspdk_nvme.a", 0o600), ("libspdk_env_dpdk.a", 0o755)];
         let planned = planned.map(|(archive, mode)| (script.copy(archive), mode));
         for (copy, mode) in planned.into_iter().chain(bare.map(|copy| (copy, 0o640))) {
             assert_eq!(mode_of(&copy), mode, "{measure:?}: {}", copy.display());
