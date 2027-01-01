@@ -11400,6 +11400,32 @@ fn two_final_statuses_around_a_seal_stand_each_in_its_report_ahead_of_a_kept_sto
     assert_reports("two finals", 10, &received, &expected, &fired);
 }
 
+/// A start's final status stands in the report of 40 s and a tenure that ended with a count in that of 80 s, 33 s
+/// behind the status that took its row and so inside the 60 s in which it expires. Two tenures ended for the store
+/// around them. The later one's alarm waits for the report behind both.
+#[test]
+fn a_count_between_two_store_endings_stands_in_its_report_ahead_of_the_kept_store_alarm() {
+    let [.., (counted, row)] = counting(serving(3));
+    let second = of_start(4, ended_under(None, Watermark::Log));
+    let received = [
+        (3, serving(1)),
+        (4, regressed(1)),
+        (5, starting(2)),
+        (8, ended_short(2)),
+        (9, starting(3)),
+        (45, serving(3)),
+        (46, counted),
+        (47, starting(4)),
+        (50, serving(4)),
+        (51, second),
+        (52, starting(5)),
+    ];
+    let held = [ended_short(2), counted].map(|last| [reported(&last)]);
+    let expected: [&[_]; 4] = [&held[0], &held[1], &[kept_alarm(&second)], &[]];
+    let fired = [(row, 1), ("store-regression", 1)];
+    assert_reports("a final and a count", 40, &received, &expected, &fired);
+}
+
 fn declared_owner_s_listing_and_nominations(
     records: &[ShardRecord],
     owned: &[Status],
