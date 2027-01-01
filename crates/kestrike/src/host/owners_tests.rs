@@ -909,14 +909,19 @@ fn a_process_whose_every_owner_ended_for_good_closes_its_drive_with_no_stop_requ
             ..frame(&stage, start, part)
         }
     };
-    let began_at = Instant::now();
     let mut script = || {
-        let stands = began_at.elapsed() > Duration::from_secs(60);
-        assert!(!stands, "the loop turns on with no owner left");
+        assert!(
+            stage.now() < 200 * S,
+            "the loop turns on with no owner left"
+        );
     };
     let (over, held) = ran_held(&stage, 2, &mut script, &body);
     let lines = stage.lines.lock().unwrap().clone();
     assert_eq!((over, held), (Over::Done, vec![]), "{lines:?}");
+    assert!(
+        stage.now() < 200 * S,
+        "the loop returns inside its bound: {lines:?}"
+    );
     assert_eq!(
         (stage.count(began(0)), stage.count(began(1))),
         (1, 1),
