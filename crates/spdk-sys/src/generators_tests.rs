@@ -341,7 +341,8 @@ fn an_overflow_id_is_one_plain_decimal_number_and_one_line_feed() {
 /// A private lineage passes the judgment under the host's overflow id. It is refused by the
 /// file's path and the cause where that file gives no id, ahead of the first directory: one that
 /// is absent, a directory, a regular file off procfs whose text states an id, a file of procfs
-/// with another text, and a FIFO with no writer, at which an open that waits would not return.
+/// with another text, and a FIFO with no writer, at which an open that waits would not return. The
+/// text of procfs is the name that the case gives the thread of the read.
 #[test]
 fn a_file_off_procfs_and_a_fifo_state_no_overflow_id() {
     let dir = scratch("overflow");
@@ -350,16 +351,21 @@ fn a_file_off_procfs_and_a_fifo_state_no_overflow_id() {
     fs::write(&off, "65534\n").unwrap();
     let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
     assert!(made.success(), "mkfifo {}", fifo.display());
-    let other = PathBuf::from("/proc/sys/kernel/ostype");
+    let named = PathBuf::from("/proc/thread-self/comm");
+    let missing = io::Error::from_raw_os_error(ENOENT).to_string();
     for (file, cause) in [
-        (absent, "No such file or directory (os error 2)"),
+        (absent, missing.as_str()),
         (dir.clone(), "it is no regular file"),
         (off, "it stands on another file system than procfs"),
-        (other, r#"it opens with "Linux\n", which states no id"#),
+        (named, r#"it opens with "no id\n", which states no id"#),
         (fifo, "it is no regular file"),
     ] {
         let refusal = unread_refusal(&file, cause);
-        let read = crate::select_tests::within(move || overflow_id_at(&file));
+        let read = crate::select_tests::within(move || {
+            let thread = std::thread::Builder::new().name("no id".into());
+            let read = thread.spawn(move || overflow_id_at(&file));
+            read.unwrap().join().unwrap()
+        });
         let mut judged = Vec::new();
         let walked = judgment_between(&dir, real_user(), read, &mut |member| {
             judged.push(member.to_path_buf());
@@ -883,6 +889,7 @@ fn a_scratch_child_does_what_its_kind_names() {
 /// child. The label is `probe` for the probe and `child` for every other kind.
 #[test]
 fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses() {
+    use std::io::Read;
     use std::process::Stdio;
     let dir = scratch("entry");
     let out = dir.parent().unwrap();
@@ -905,9 +912,12 @@ fn scratch_makes_no_directory_below_an_output_lineage_that_the_judgment_refuses(
     let file = Path::new("/proc/sys/kernel/overflowuid");
     let missing = io::Error::from_raw_os_error(ENOENT);
     let by_file = Some(unread_refusal(file, &missing.to_string()));
-    // `scratch` above took this file's text for the id, so a plain read waits at nothing here. The
-    // row parses the text by itself and rests on no answer of the reader that it holds.
-    let overflow = fs::read_to_string(file).unwrap();
+    // The row parses the text by itself and rests on no answer of the reader that it holds. The
+    // open waits at no FIFO, whatever stands at the path behind the judgment of `scratch` above.
+    let host = crate::select::regular(file).unwrap();
+    let host = host.expect("the host's file is a regular one");
+    let mut overflow = String::new();
+    host.take(64).read_to_string(&mut overflow).unwrap();
     let overflow = overflow.trim_end().parse().unwrap();
     let rows = [
         ("scratch", user, "", None),

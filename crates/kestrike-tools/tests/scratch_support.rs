@@ -898,20 +898,28 @@ fn an_owner_that_reads_as_the_overflow_id_is_unmapped_and_no_other_owner_is() {
     }
 }
 
-/// The read gives the id that the host's file states. [`private_under`] passes a private directory
-/// beside another id and on a host that has none, and refuses it by itself where its owner reads
-/// as the id.
+/// The read gives the id that the host's file states, which the case parses by itself.
+/// [`private_under`] passes a private directory beside another id and on a host that has none, and
+/// refuses it by itself where its owner reads as the id.
 ///
 /// [`private`] and [`judgment`] then run where [`OVERFLOW_FILE`] names a file that gives no id:
 /// each refuses the same directory by that file's path and the cause, and the walk judges no
 /// member. The file is one that is absent, a directory, a regular file off procfs whose text
-/// states an id, a file of procfs with another text, and a FIFO with no writer. An open that waits
-/// at the FIFO would not return, so each row has a limit.
+/// states an id, a file of procfs with another text, and a FIFO with no writer. The text of
+/// procfs is the name that the case gives the thread of the calls. An open that waits at the FIFO
+/// would not return, so each row has a limit.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_overflow_id_is_the_host_s_and_a_file_off_procfs_and_a_fifo_state_none() {
+    use std::io::Read;
     let own = Own::new();
-    let stated = fs::read_to_string("/proc/sys/kernel/overflowuid").expect("the host's file reads");
+    let host = open_regular(Path::new("/proc/sys/kernel/overflowuid"));
+    let Ok(Opened::File(host)) = host else {
+        panic!("the host's file opens as a regular one: {host:?}");
+    };
+    let mut stated = String::new();
+    let read = host.take(64).read_to_string(&mut stated);
+    read.expect("the host's file reads");
     let stated = stated
         .trim_end()
         .parse()
@@ -929,12 +937,12 @@ fn the_overflow_id_is_the_host_s_and_a_file_off_procfs_and_a_fifo_state_none() {
     fs::write(&off, "65534\n").expect("the file is written");
     let made = Command::new("mkfifo").arg(&fifo).status();
     assert!(made.expect("mkfifo starts").success(), "mkfifo");
-    let other = PathBuf::from("/proc/sys/kernel/ostype");
+    let named = PathBuf::from("/proc/thread-self/comm");
     for (file, cause) in [
         (absent, "it is absent"),
         (own.0.clone(), "it is no regular file"),
         (off, "it stands on another file system than procfs"),
-        (other, r#"it opens with "Linux\n", which states no id"#),
+        (named, r#"it opens with "no id\n", which states no id"#),
         (fifo, "it is no regular file"),
     ] {
         let unread = format!(
@@ -945,13 +953,15 @@ fn the_overflow_id_is_the_host_s_and_a_file_off_procfs_and_a_fifo_state_none() {
         );
         let (sender, receiver) = std::sync::mpsc::channel();
         let root = own.0.clone();
-        std::thread::spawn(move || {
+        let calls = move || {
             OVERFLOW_FILE.set(file);
             let mut judged = Vec::new();
             let walked = judgment_between(&root, &mut |member| judged.push(member.to_path_buf()));
             let roots = [walked, judgment(&root)];
             drop(sender.send((private(&root), roots, judged)));
-        });
+        };
+        let thread = std::thread::Builder::new().name("no id".into());
+        thread.spawn(calls).expect("the thread starts");
         let answers = receiver.recv_timeout(std::time::Duration::from_secs(20));
         let (directory, roots, judged) = answers.expect("the calls return inside their limit");
         assert_eq!(directory, Err(unread.clone()), "the directory");
