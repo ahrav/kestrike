@@ -797,16 +797,15 @@ impl Trusted {
     ///
     /// An entry of a process file system is refused ahead of its owner and its mode. It is told by the type
     /// its descriptor reports and, where that type reads otherwise, by the text `/proc` at the head of its
-    /// name or of its resolved path.
+    /// name or of its resolved path. A step of the walk that failed is returned ahead of both, with its
+    /// error: a spelling says nothing of an entry the walk could not examine.
     fn private(self, component: &Path, opened: Result<&Entry, Untrusted>) -> Result<(), Untrusted> {
         let refused = |fault| Untrusted::at(component, fault);
-        if component.starts_with("/proc") {
-            return Err(refused(PathFault::Proc));
-        }
         let Entry {
             path, meta, kind, ..
         } = opened?;
-        if *kind == libc::PROC_SUPER_MAGIC || path.starts_with("/proc") {
+        let spelled = component.starts_with("/proc") || path.starts_with("/proc");
+        if spelled || *kind == libc::PROC_SUPER_MAGIC {
             return Err(refused(PathFault::Proc));
         }
         if !local_fs::local(*kind) {
