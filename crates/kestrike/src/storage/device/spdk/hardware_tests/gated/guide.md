@@ -1181,11 +1181,11 @@ state. An order gives a cycle under either state
 16,432, 65,584, 131,120 and 241,059 bytes and whose records, header included, are 16,556, 65,732, 131,300 and
 241,291. With no `cell-cut` in the state directory and a device whose largest transfer is at least the buffer,
 a fill of the four classes is 2, 5, 9 and 15 write commands of at most 16,384 bytes, the header's among them,
-in one extent; a smaller transfer only raises those counts, so each fill stays more than one write command. A
-pass of the two states over that file shows the held write as a later segment of a fill of several write
-commands. It shows nothing of the product's attach shape for the network-disk kind, whose buffer holds a whole
-extent's record, so that a fill has no later segment, and nothing of the three smaller classes of
-`workload-ebs.json`; the class with a payload of 241,059 bytes stands in both files. The file has no targets
+in one extent; on a device that attaches, a smaller transfer only raises those counts, so each fill stays more
+than one write command. A pass of the two states over that file shows the held write as a later segment of a
+fill of several write commands. It shows nothing of the product's attach shape for the network-disk kind and
+nothing of the three smaller classes of `workload-ebs.json`; the class with a payload of 241,059 bytes stands
+in both files. The file has no targets
 file and no value rule, and no measured figure of the exercise's cycles joins a series: the cell's measure
 commands refuse its kind. `verification/measurement/targets/workload-ebs.json` is refused under either state:
 three of its four classes give a record of at most the buffer, 8,360, 15,911 and 8,192 bytes, from payloads of

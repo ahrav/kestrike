@@ -6004,9 +6004,10 @@ fn a_start_judges_a_segment_state_on_the_shape_that_its_sizing_took_under_the_cu
 /// bytes, whose record is exactly the buffer's bytes, is refused and one a byte longer passes; a payload of
 /// exactly the buffer's bytes passes, since its header counts; and a payload of exactly an extent's 253,952
 /// bytes passes and one a byte longer is refused. The rows ask `reached` itself: a start refuses a payload past
-/// one extent's earlier, in its sizing, under every state. Every other state passes each workload, and so do the
-/// control arm, a start with no instant and a crash's point at `segment-write`. The start asks behind its sizing
-/// and ahead of its launch and ends with the usage's exit on the refusal.
+/// one extent's earlier, in its sizing, under every state. Each other state that the start admits passes each
+/// workload: `activation-write`, `root-slot-write`, `header-write`, `header-landed`, `suffix-write` and
+/// `suffix-landed`. So do the control arm, a start with no instant and a crash's point at `segment-write`. The
+/// start asks behind its sizing and ahead of its launch and ends with the usage's exit on the refusal.
 #[test]
 fn a_start_refuses_a_segment_state_that_its_workload_cannot_reach() {
     use super::super::cell::tools::sha256_of;
