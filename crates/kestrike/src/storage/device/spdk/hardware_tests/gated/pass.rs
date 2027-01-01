@@ -63,15 +63,17 @@ impl Stage {
         matches!(self, Self::PublishSubmitted | Self::PublishCommitted)
     }
 
-    fn of(point: Point) -> Self {
-        match point {
+    /// `None` for the two points of a transfer, which are none of a pass.
+    fn of(point: Point) -> Option<Self> {
+        Some(match point {
             Point::Idle => Self::Idle,
             Point::WalkDone => Self::WalkDone,
             Point::UnitWritten(_) => Self::UnitWritten,
             Point::UnitsVerified => Self::UnitsVerified,
             Point::PublishSubmitted => Self::PublishSubmitted,
             Point::PublishCommitted(_) => Self::PublishCommitted,
-        }
+            Point::TransferSubmitted | Point::Transferred => return None,
+        })
     }
 }
 
@@ -213,7 +215,7 @@ impl Gate {
     /// none that a Publish of the tenure wrote, as the gated open reads it.
     fn turned(&self, point: Option<Point>, named: Option<Named>) -> bool {
         let mut standing = self.standing();
-        let at = point.map(Stage::of);
+        let at = point.and_then(Stage::of);
         let idle = at == Some(Stage::Idle);
         standing.point = point;
         standing.named = named.filter(|named| named.units > 0).or(standing.named);
@@ -243,7 +245,7 @@ impl Gate {
         if let Point::PublishCommitted(named) = point {
             standing.committed = Some(named.into());
         }
-        if Stage::of(point) != self.armed || standing.step == Step::Over {
+        if Stage::of(point) != Some(self.armed) || standing.step == Step::Over {
             return;
         }
         standing.step = Step::Held;
@@ -451,7 +453,7 @@ impl Pass {
         Passing {
             stage: match on_lane && !releases {
                 true => Some(self.gate.armed),
-                false => point.map(Stage::of),
+                false => point.and_then(Stage::of),
             },
             unit: match point {
                 Some(Point::UnitWritten(unit)) => Some(unit),

@@ -11,6 +11,7 @@ use super::host::{Host, Start};
 use super::rows::{Recipe, Registry, arguments, key, parsed, quarantined, recipe, replaced, split};
 use crate::json::{Object, Value};
 use crate::python::{self, equal, str_3_9, truthy, type_name};
+use crate::red_green::evidence::record;
 use crate::shell;
 use crate::text::{Text, text};
 use crate::tools::json_field::document::{Stop, backslashed, get, members, utf8};
@@ -405,14 +406,21 @@ impl Run<'_> {
     /// The summary's line of the test executable that the artifact record at `artifact` names:
     /// its file name, the first 16 characters of its digest, the attempts made of those asked
     /// for and the last line of the last attempt's summary. `None` where no artifact is named,
-    /// where the record cannot be read or is no JSON, and where it names no executable.
+    /// where the record cannot be read or is no JSON, and where it names no executable. The
+    /// record is read by [`record`], the read that the tool `red-green` makes of the same record:
+    /// through the crate's opener, so it waits for no writer where a FIFO stands at the name, and
+    /// one byte past the record's bound at the most. The run that wrote the record, and the test
+    /// it ran, can leave a FIFO at its name, and a plain read of it would hold the lane and its
+    /// summary until a writer came. A path that holds no entry, an entry that is no regular file,
+    /// a record longer than the bound and a failed open or read each give none, and no part of a
+    /// longer record is read as one.
     fn executable(&self, id: &Text, artifact: Option<&Text>) -> Result<Option<Text>, Stop> {
         let Some(path) = artifact.and_then(Text::to_os) else {
             return Ok(None);
         };
         let (root, parts) = pure(&Text::from_os(&path));
         let path = joined(root, &parts).to_os().expect("a path read back");
-        let Ok(bytes) = std::fs::read(self.host.top.join(path)) else {
+        let Ok(bytes) = record(&self.host.top.join(path)) else {
             return Ok(None);
         };
         let Ok(text) = String::from_utf8(bytes) else {
