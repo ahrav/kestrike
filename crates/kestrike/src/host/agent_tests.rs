@@ -11449,6 +11449,51 @@ fn a_serving_successor_s_reading_stands_in_its_report_ahead_of_a_kept_store_alar
     assert_reports("a serving row", 10, &received, &expected, &fired);
 }
 
+/// A tenure ends on a planned operation that its successor's entry carries, behind one that the store ended, and the
+/// next tenure does the same. Each exit stands in its successor's entry at the next seal, so each pages. The store
+/// alarm waits for the report behind both, and its entry carries no exit, since its tenure is older than each.
+#[test]
+fn the_exits_behind_a_store_ending_stand_each_in_its_successor_s_entry() {
+    use crate::failover::report::{EndedExit, Exit, ExitOperation, ExitStatus, Restart};
+    let refused = |start, operation| {
+        let (planned, _) = leaving(1, ExitStatus::Restarting(Restart::TransferRefused));
+        let exit = Exit {
+            operation: ExitOperation::new([operation; 16]).unwrap(),
+            status: ExitStatus::Restarting(Restart::TransferRefused),
+        };
+        let planned = changed(planned, |entry| entry.exit = Some(exit));
+        let ended = EndedExit {
+            exit,
+            tenure: serving(start).tenure.unwrap(),
+            withdrawal: Some(Withdrawal::Planned),
+        };
+        (of_start(start, planned), ended)
+    };
+    let ((second, left), (third, next)) = (refused(2, 7), refused(3, 8));
+    let received = [
+        (3, serving(1)),
+        (4, regressed(1)),
+        (5, starting(2)),
+        (6, serving(2)),
+        (7, second),
+        (8, starting(3)),
+        (9, serving(3)),
+        (15, third),
+        (16, starting(4)),
+        (18, serving(4)),
+        (24, starting(5)),
+    ];
+    let held = [(3, left), (4, next)].map(|(start, exit)| {
+        [VolumeEntry {
+            ended_exit: Some(exit),
+            ..reported(&serving(start))
+        }]
+    });
+    let expected: [&[_]; 4] = [&held[0], &held[1], &[kept_alarm(&regressed(1))], &[]];
+    let fired = [("exit-restarting", 2), ("withdrawn-regression", 1)];
+    assert_reports("two exits", 10, &received, &expected, &fired);
+}
+
 fn declared_owner_s_listing_and_nominations(
     records: &[ShardRecord],
     owned: &[Status],
