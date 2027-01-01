@@ -4482,15 +4482,12 @@ fn a_level_the_kernel_would_not_make_fails_as_its_creation_does() {
     let kind = |made: io::Result<()>| made.map_err(|error| error.kind());
 
     let dotted = base.join("new").join(".");
+    let by_the_kernel = kind(fs::create_dir(&dotted));
     let prepared = kind(prepare_state_dir(&dotted, euid()));
     let made = kind(super::binder::make_state_dir(&dotted, euid()));
     assert_eq!(
         (prepared, made, base.join("new").exists()),
-        (
-            kind(fs::create_dir(&dotted)),
-            Err(io::ErrorKind::NotFound),
-            false
-        ),
+        (by_the_kernel, Err(io::ErrorKind::NotFound), false),
         "(a preparation of `new/.`, a making of it, `new` stands afterwards)"
     );
 
