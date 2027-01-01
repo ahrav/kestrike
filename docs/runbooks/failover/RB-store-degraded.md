@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 105 |
+| Revision | 106 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped if step R1 holds it stopped, and the case is escalated with one of two statements ("not shown closed" without step R1). Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -569,9 +569,14 @@
   the store throttled at
   least half of a page job's writes, the writes of pages tried again behind a throttle left out, the owner's
   next page job carries as many pages as that job had answered; where it throttled none of those writes, or
-  no write of the job, the next job carries twice as many, up to sixteen. A start on that table shows the same
+  no write of the job, the next job carries twice as many, up to sixteen. A start on that table can show the same
   cause in another row: the starting host's entry reads `entries.recovery.check` `coverage`, or
-  `unresolved-page` at a fresh activation, with no store class, on each start in a row. Begin there. The
+  `unresolved-page` at a fresh activation, with no store class, on each start in a row. The entry and the
+  refusal on the host are evidence where they stand, and a refused start need not leave either. Where the
+  refusal is a page's placement, or the report carries no entry and the refusal on the host is not at hand,
+  leave this branch for [RB-blocker's coverage refusal](RB-blocker.md#a-coverage-fencing-refusal): read the
+  shard's pages, and for a placement escalate to `{escalation_owner}` with the page records and ask no table
+  raise. The rest of this branch is for a start that the store's throttling ended. The
   start's fence reads and then writes every coverage page of the shard under its own session
   (`Fencing::fenced` in `storage/cache/coverage.rs`), in store calls of up to 64 pages with the requests of a
   call out together. A pass holds a page where its read returned no value, where the table throttled its
@@ -582,15 +587,15 @@
   that held no page is followed by the next at twice the width, within the fence's count of store calls;
   a write of no known outcome holds no page. While no page of format 1 that a pass read stands unfenced, the
   width is the next pass's reads and writes alike, and where at least half of the pages a pass carried were
-  held, the next pass carries at most as many pages as that pass's writes committed or failed their
-  condition, and one at the least. Over a shard that holds a page of format 1, a pass
+  held, the next pass carries at most as many pages as that pass had writes that returned acknowledged
+  success or an explicit failed condition, and one at the least. Over a shard that holds a page of format 1, a pass
   that read one writes no page while a page of the shard is neither fenced nor read in it, and holds each page
   it carried; and while one that a
   pass read stands unfenced, each pass reads every page still unfenced and the limit bounds its writes alone.
   While that reading lasts the limit is a count of writes and changes by what the pass before it met. It
   doubles behind a pass with no held page, ahead of every other rule. Behind a pass with a held write, one the
   table throttled or refused on its version condition, it goes to one page where none of
-  that pass's writes committed or failed its condition, and to every page of the shard where one did. It stands behind a pass kept
+  that pass's writes returned acknowledged success or an explicit failed condition, and to every page of the shard where one did. It stands behind a pass kept
   from writing by a page neither fenced nor read in it, whether or not it carried that page, and behind a pass
   whose held pages are reads that returned no value alone; the first pass of that reading offers every page
   where no write of the start was held before it. Each is cut to the store calls the start has left. Which
@@ -622,15 +627,10 @@
   are no deadlines for a start. A withdrawal is another refusal and is told apart: a page under a newer fence
   ends the start at that page's read, where the fence tests no wait and no limit. Which of these a start meets
   depends on the pages its passes read, so the choice of pages can change it. A refused start alone shows
-  neither its cause nor the next action. Where the host's report carries an entry for the refusal, read it
-  by [RB-blocker](RB-blocker.md). Where it carries none, as behind a restart over a record of shared
-  reach that parks on a page's placement, or where the entry's check `coverage` does not tell the refusals
-  apart, read the refusal on the host and the pages in the store, by
-  [RB-blocker's coverage refusal](RB-blocker.md#a-coverage-fencing-refusal), and wait for no entry. Where each refusal
+  neither its cause nor the next action. Where each refusal
   goes is unchanged. Over such a shard the fence also tests its 600 s behind each pass with no refusal while it reads
   every unfenced page, the pass that fences the shard's last format-1 page among them: where they have passed,
-  the start ends refused with a page unfenced, with the same entry as behind a refusal, `coverage` or
-  `unresolved-page`.
+  they can end an incomplete start.
   The next start fences
   every page again. So a start ends once the table admits it a page inside each 30 s and the shard's pages
   inside 600 s, and it ends inside 30 s at two
@@ -651,8 +651,8 @@
   and 1,024 pages of 205 KB. The table takes what the zone's owners ask while they serve beside
   the capacity of one start, as that guide states it. No
   check refuses such a start ahead of its first write, and the row names no cause: unavailable reads and
-  writes of unknown outcome end a fence the same way. Name the entry, the record's `pages` and `page_cap`
-  and both capacities in the escalation, and the table's billing mode.
+  writes of unknown outcome end a fence the same way. Name in the escalation the entry where the report holds
+  one, the record's `pages` and `page_cap`, both capacities and the table's billing mode.
   Escalate to `{escalation_store}` with the host and return to step 2. A wire caller holds no acknowledgment
   for an INVALIDATE at `{store_wait}`: its coverage write is neither confirmed nor refuted. The read that shows
   it is the caller's own, its request fields against `take_invalidated` or its invalidates' completions. No

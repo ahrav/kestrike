@@ -76,10 +76,10 @@ the case
 `a_round_longer_than_the_span_ends_the_start_before_a_page_s_second_turn`,
 2,400 pages at 10 ms a store call whose page 0 the store takes from 20 s on
 and whose other pages from 35 s on, the fence offers pages 0 to 1,285 once
-each behind its first pass and ends unresolved at 30.007 s with page 0
+each behind the first full pass and ends unresolved at 30.007 s with page 0
 unfenced. A loop that offered the lowest page in every pass offers page 0
-in each pass behind the first; over that loop the case's start ends
-fenced, as the record's `no_control` reports.
+in each pass behind the first until page 0 is fenced; over that loop the
+case's start ends fenced, as the record's `no_control` reports.
 
 This is accepted, and no code bounds the round. At a width of one page the
 order of the lowest pages offers the lowest unfenced page in every pass,
