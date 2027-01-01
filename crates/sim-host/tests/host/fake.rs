@@ -276,6 +276,43 @@ fn report(case: &Path, command: &str, args: &[String]) -> u64 {
             return 4;
         }
         let root = PathBuf::from(flag(args, "--root").unwrap_or_default());
+        // The runner asks for a root's status behind each sweep's exit,
+        // once it has saved what the exit means for the root, and waits
+        // for the answer before it pauses or goes on. While the control
+        // `sweep-status.state` stands, the call logs a `state` event with
+        // what the runner's state file records of that root then: its
+        // stints, its failures and the deadline of its retry on the boot
+        // clock, with that clock's reading. The file is read within the
+        // bound the host holds it to; one that is longer, or that does not
+        // parse, logs no record.
+        if case.join("sweep-status.state").exists() {
+            let campaign = root
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let record = root
+                .parent()
+                .and_then(Path::parent)
+                .and_then(|state| {
+                    sim_host::file::read_plain(
+                        &sim_host::state::path(state),
+                        sim_host::state::BOUND,
+                    )
+                    .ok()
+                    .flatten()
+                })
+                .and_then(|state| serde_json::from_slice::<Value>(&state).ok())
+                .map(|state| {
+                    let root = &state["roots"][campaign.as_str()];
+                    json!({"stints": root["stints"], "failures": root["failures"],
+                           "retry_until_ms": root["retry"]["until_ms"]})
+                });
+            log(
+                case,
+                &json!({"event": "state", "command": command, "root": campaign,
+                        "t": now_ms(), "boot_ms": boot_ms(), "record": record}),
+            );
+        }
         let runs: u64 = fs::read_to_string(root.join("runs"))
             .ok()
             .and_then(|text| text.trim().parse().ok())
@@ -666,22 +703,30 @@ fn aws(case: &Path, args: &[String]) -> u64 {
                 "prefix": flag(args, "--prefix"), "if_match": flag(args, "--if-match"),
                 "token": flag(args, "--starting-token")}),
     );
-    // A runner reads `assignment.json` as each of its stints begins and
-    // waits for that read before it goes on. While the control
-    // `aws.stints` stands, the read logs a `stint` event with the local
-    // record of the case's runner as it stands then: the phase, the
-    // reason, the root and the stint that the runner's last decision left.
-    // The line is written while the runner waits, so a case reads that
-    // decision from the log and takes no reading of its own between two
-    // of the runner's writes.
+    // While the control `aws.stints` stands, a read of `assignment.json`
+    // logs a `stint` event with four fields of the local record of the
+    // case's runner as it stands then: the root, the stint, the phase and
+    // the reason. A runner begins such a read as a stint begins unless a
+    // read is still under way, and a read that outlasts the runner's wait
+    // for its documents goes on beside the sweep, so the line is a sample
+    // of the record at the moment of the read and no mark of a stint. The
+    // record is read within the bound the host holds it to; one that is
+    // longer, or that does not parse, logs no fields.
     if op == "get-object" && key == "assignment.json" && case.join("aws.stints").exists() {
-        let record = fs::read(case.join("state/health.json"))
-            .ok()
-            .and_then(|record| serde_json::from_slice::<Value>(&record).ok());
+        let record = sim_host::file::read_plain(
+            &sim_host::health::path(&case.join("state")),
+            sim_host::health::BOUND,
+        )
+        .ok()
+        .flatten()
+        .and_then(|record| serde_json::from_slice::<Value>(&record).ok())
+        .map(|record| {
+            json!({"root": record["root"], "stint": record["stint"],
+                   "phase": record["phase"], "reason": record["reason"]})
+        });
         log(
             case,
-            &json!({"event": "stint", "command": "aws", "t": now_ms(), "boot_ms": boot_ms(),
-                    "record": record}),
+            &json!({"event": "stint", "command": "aws", "t": now_ms(), "record": record}),
         );
     }
     // `aws.hang.prefix` and `aws.fail.prefix` hold a key prefix whose
