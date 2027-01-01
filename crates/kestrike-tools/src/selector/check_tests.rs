@@ -4941,14 +4941,16 @@ fn a_required_module_is_refused_only_where_no_ordinary_keeper_builds_a_test_belo
 /// `storage_unit` builds none of a keeper's. The filter is refused in the lane's list of
 /// ThreadSanitizer filters and on a command of the library's target. Without its closing `::` the
 /// filter names the module as well, and it takes the same one refusal with the name as it is written.
+/// An element of the list whose quotes split it is the filter that Bash hands on, and no shorter one.
 #[test]
 fn a_module_filter_of_a_loom_only_keeper_in_a_lane_outside_loom_is_a_problem() {
     for line in [
         "TSAN_FILTERS+=(storage::credit_model::)\n",
+        "TSAN_FILTERS+=(storage::'credit_model::')\n",
         "step extra deadline 1m cargo test --locked -p kestrike --lib -- storage::credit_model::\n",
     ] {
         let scratch = Top::new();
-        append_to(&scratch.scratch.0.join("scripts/rust-lane.sh"), line);
+        put_ahead(&scratch.scratch.0.join("scripts/rust-lane.sh"), line);
         assert_eq!(
             rule(&scratch, super::storage_unit_cited),
             [format!("the test storage::credit_model::{LOOM_ALONE}")],
@@ -5091,7 +5093,7 @@ fn a_path_of_storage_one_segment_deep_is_held_to_the_target_that_builds_it() {
         "step extra deadline 1m cargo test --locked -p kestrike --lib -- storage::device::\n",
     ] {
         let scratch = Top::new();
-        append_to(&scratch.scratch.0.join(SCRIPT), line);
+        put_ahead(&scratch.scratch.0.join(SCRIPT), line);
         assert_eq!(rule(&scratch, super::storage_unit_cited), [""; 0], "{line}");
     }
 }
@@ -6024,6 +6026,13 @@ fn stale_keeper(
 fn append_to(path: &Path, text: &str) {
     let source = fs::read_to_string(path).expect("the source reads");
     fs::write(path, format!("{source}{text}")).expect("the source is written");
+}
+
+/// `put_ahead` writes `lines`, each with its line's end, into the lane script at `path` directly ahead
+/// of the one `case` whose arms dispatch the lanes: a declaration there is one that its lane reads.
+fn put_ahead(path: &Path, lines: &str) {
+    const DISPATCH: &str = "case \"${1:-}\" in";
+    replace_in(path, DISPATCH, &format!("{lines}{DISPATCH}"));
 }
 
 #[test]
@@ -9241,9 +9250,10 @@ fn a_test_of_host_named_in_the_lane_script_or_the_keyops_driver_is_a_problem() {
 /// The library's target builds no test of `host`, so the readers of the lane script and of the
 /// keyops driver take a path of `host` at every depth: the root filter, a module, a module filter
 /// that ends in `::` and a test directly under `host`, in an append to the lane's list of filters
-/// as in any other word. Each row holds its selector on a line of its own, behind the script's
-/// last line. The readers' left boundary stands: `host` behind another segment or inside a
-/// longer word starts no path of the tree.
+/// as in any other word. Each row holds its selector on a line of its own, ahead of the script's
+/// dispatch of the lanes or behind the driver's
+/// last line. Quotes that split the path on a line of no command hide none of it. The readers' left
+/// boundary stands: `host` behind another segment or inside a longer word starts no path of the tree.
 #[test]
 fn a_short_selector_of_host_in_the_lane_script_or_the_keyops_driver_is_a_problem() {
     const SCRIPT: &str = "scripts/rust-lane.sh";
@@ -9273,6 +9283,11 @@ fn a_short_selector_of_host_in_the_lane_script_or_the_keyops_driver_is_a_problem
         ),
         (
             SCRIPT,
+            "MOUNT_EXTRA='host'::exit_tests\n".to_owned(),
+            Some("host::exit_tests"),
+        ),
+        (
+            SCRIPT,
             "MOUNT_EXTRA=host::r#type\n".to_owned(),
             Some("host::r#type"),
         ),
@@ -9288,8 +9303,10 @@ fn a_short_selector_of_host_in_the_lane_script_or_the_keyops_driver_is_a_problem
         let scratch = Top::new();
         if file == DRIVER {
             with_module(&scratch, "host");
+            append_to(&scratch.scratch.0.join(file), &text);
+        } else {
+            put_ahead(&scratch.scratch.0.join(file), &text);
         }
-        append_to(&scratch.scratch.0.join(file), &text);
         found.push((text.clone(), rule(&scratch, super::host_cited)));
         let placed = captured.map(|name| {
             format!(
@@ -9357,11 +9374,18 @@ fn a_name_of_host_in_a_trailing_comment_of_a_lane_script_line_is_no_name_a_lane_
 /// behind it, inside an option's value, which stays unread. The two rows with a `;` glued behind a
 /// quoted text break two parts at once, the text around the entry and the word's marks.
 ///
-/// `unread` holds the head of the lane's `doctests` step, a limit, an entry in single quotes with a
-/// `$` that expands nothing, and an entry that opens a list, stands alone and closes one. The limit:
-/// where the array holds a `--` behind its `cargo test`, Bash hands the path to the test
-/// executable, and the reader leaves it unread. `undated` is a documentation step of the kernel
+/// `unread` holds the head of the lane's `doctests` step, an entry in single quotes with a
+/// `$` that expands nothing, and an entry that opens a list, stands alone and closes one. `undated` is
+/// a documentation step of the kernel
 /// package with no deadline, which `place` refuses in words of its own.
+///
+/// An array in the command's place is one that the script assigns once, by a list that is a Cargo
+/// command up to its word `cargo`. The lane's own `lab_rustdoc` is, through two arrays more, and an
+/// assignment of it in a comment is none. Each of
+/// the last four rows of `read` has an array that is none: one holds a `--` behind its `cargo test`,
+/// where Bash hands the path to the test executable, one gets those words by a second assignment,
+/// one ends in itself, and one opens with an assignment and no `env`, where Bash takes the expanded
+/// word for the command's name.
 ///
 /// `consumed` holds seven lines, each judged in a script alone, whose path reaches no
 /// documentation run: an option, a word or an expansion takes `--doc` on the way, or a later
@@ -9536,10 +9560,13 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
         "EXTRA_CASES=(\"x-.rs - PATH:1\")\n",
         "EXTRA_CASES=(\"x.rs - a PATH:1\")\n",
         "EXTRA_CASES=(\"x.rs - PATH a:1\")\n",
+        "held=(cargo test -p kestrike --lib --)\nstep a deadline 1m \"${held[@]}\" test --skip --doc PATH\n",
+        "added=(cargo)\nadded+=(test -p kestrike --lib --)\nstep a deadline 1m \"${added[@]}\" test --skip --doc PATH\n",
+        "ring=(env \"${ring[@]}\")\nstep a deadline 1m \"${ring[@]}\" test --doc PATH\n",
+        "doc=(FLAG=on cargo)\nstep a deadline 1m \"${doc[@]}\" test --doc PATH\n",
     ];
     let unread = [
         "step doctests deadline 6m cargo \"+$NIGHTLY\" test --locked --doc PATH\n",
-        "step a deadline 1m \"${build[@]}\" test --skip --doc PATH\n",
         "EXTRA_CASES=('cost$/x.rs - PATH:1')\n",
         "EXTRA_CASES=(\"x.rs - PATH:1\"\n",
         "\"x.rs - PATH:12\"\n",
@@ -9590,16 +9617,19 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
     });
     let scratch = Top::new();
     append_to(&scratch.scratch.0.join(super::LANE_SCRIPT), placed);
-    let mut names = super::script_names(&scratch.scratch.0).expect("the script reads");
+    let mut names = super::script_names(&scratch.scratch.0)
+        .expect("the script reads")
+        .0;
     names.retain(|name| name.file == super::LANE_SCRIPT);
     let last = names.pop().expect("the script holds a name");
     assert_eq!(
         (
             last.name,
             consumed.map(|(line, _)| (line, judged(line))),
+            judged("# lab_rustdoc=(cargo)\n"),
             judged(&lines)
         ),
-        (Text::from("host::exit_tests::"), reported, expected)
+        (Text::from("host::exit_tests::"), reported, vec![], expected)
     );
     assert!(matches!(
         last.reach,
@@ -9616,19 +9646,21 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
     }
 }
 
-/// `judged` appends `lines` to the lane script of a scratch top of its own and returns what
+/// `judged` puts `lines` into the lane script of a scratch top of its own, ahead of the dispatch of
+/// the lanes, and returns what
 /// [`super::host_cited`] gives there, and behind it what [`super::storage_unit_cited`] gives,
 /// which holds the names that `place` refuses by itself.
 fn judged(lines: &str) -> Vec<String> {
     let scratch = Top::new();
-    append_to(&scratch.scratch.0.join(super::LANE_SCRIPT), lines);
+    put_ahead(&scratch.scratch.0.join(super::LANE_SCRIPT), lines);
     let loaded = scratch.loaded();
     let rules: [super::Rule; 2] = [super::host_cited, super::storage_unit_cited];
     let problems = |cited: super::Rule| shown(&cited(&loaded).expect("the rule reads its inputs"));
     rules.map(problems).concat()
 }
 
-/// `lane_lines` appends each row's line to the lane script of a scratch top of its own and
+/// `lane_lines` puts each row's line into the lane script of a scratch top of its own, ahead of the
+/// dispatch of the lanes, and
 /// returns what [`super::host_cited`] gives there beside what the row expects: the placement of
 /// `HOSTED` where the row says the line's name is read, and no problem where it says the name is
 /// unread.
@@ -9639,7 +9671,7 @@ fn lane_lines(rows: impl IntoIterator<Item = (String, bool)>) -> (Read, Read) {
     let (mut found, mut expected) = (Vec::new(), Vec::new());
     for (at, (line, read)) in rows.into_iter().enumerate() {
         let scratch = Top::new();
-        append_to(&scratch.scratch.0.join("scripts/rust-lane.sh"), &line);
+        put_ahead(&scratch.scratch.0.join("scripts/rust-lane.sh"), &line);
         found.push((at, rule(&scratch, super::host_cited)));
         expected.push((at, Vec::from_iter(read.then(|| placed.clone()))));
     }
@@ -9656,8 +9688,10 @@ fn lane_lines(rows: impl IntoIterator<Item = (String, bool)>) -> (Read, Read) {
 /// feed changes no name.
 ///
 /// The second table holds the line ends of both kinds of script. A row marked `true` stands
-/// behind a copy of the lane script with a carriage return ahead of every line feed, and a row
-/// marked `false` behind the script as the checkout holds it, with line feeds alone. A carriage
+/// in a copy of the lane script with a carriage return ahead of every line feed, and a row
+/// marked `false` in the script as the checkout holds it, with line feeds alone. A row with a line
+/// feed at its end stands ahead of the dispatch of the lanes, and the one with none is the script's
+/// last line. A carriage
 /// return that stays in its line is text: glued behind a closing `)`, where Bash reads
 /// `NAME=(a)` with a carriage return behind it as one plain word and no list, in the last word of
 /// a command, or taken by a backslash ahead of it. With the registry's rows of the keeper of
@@ -9671,7 +9705,8 @@ fn lane_lines(rows: impl IntoIterator<Item = (String, bool)>) -> (Read, Read) {
 ///   stays glued behind the `)`, so the line declares nothing. A reader that takes every
 ///   carriage return off a line's end reads a declaration there.
 /// - As the script's last line, with a carriage return and no line feed behind it, the list
-///   declares nothing. A reader that takes a carriage return off each piece of a split at line
+///   declares nothing, so it takes no refusal as a declaration behind the dispatch of its lane. A
+///   reader that takes a carriage return off each piece of a split at line
 ///   feeds reads a declaration there.
 /// - A backslash ahead of a line's end leaves the list with CR LF as it does with a line feed,
 ///   by the reader's own rule, which follows no backslash into the next line where Bash joins
@@ -9712,31 +9747,31 @@ fn a_carriage_return_in_a_lane_script_line_ends_no_line() {
         "step extra deadline 1m cargo test --locked -p kestrike --lib -- --exact {CHURN_CASE}"
     );
     let lists = [
-        (true, format!("TSAN_FILTERS=({CHURN_CASE})\r\n"), vec![]),
+        (true, format!("TSAN_FILTERS+=({CHURN_CASE})\r\n"), vec![]),
         (
             true,
-            format!("TSAN_FILTERS=(\r\n{CHURN_CASE} )\r\n"),
+            format!("TSAN_FILTERS+=(\r\n{CHURN_CASE} )\r\n"),
             vec![],
         ),
-        (false, format!("TSAN_FILTERS=(\n{CHURN_CASE} )\n"), vec![]),
+        (false, format!("TSAN_FILTERS+=(\n{CHURN_CASE} )\n"), vec![]),
         (
             true,
-            format!("TSAN_FILTERS=({CHURN_CASE})\r\r\n"),
+            format!("TSAN_FILTERS+=({CHURN_CASE})\r\r\n"),
             refused.clone(),
         ),
         (
             true,
-            format!("TSAN_FILTERS=({CHURN_CASE})\r"),
+            format!("TSAN_FILTERS+=({CHURN_CASE})\r"),
             refused.clone(),
         ),
         (
             false,
-            format!("TSAN_FILTERS=(index:: \\\n{CHURN_CASE}\n)\n"),
+            format!("TSAN_FILTERS+=(index:: \\\n{CHURN_CASE}\n)\n"),
             refused.clone(),
         ),
         (
             true,
-            format!("TSAN_FILTERS=(index:: \\\r\n{CHURN_CASE}\r\n)\r\n"),
+            format!("TSAN_FILTERS+=(index:: \\\r\n{CHURN_CASE}\r\n)\r\n"),
             refused.clone(),
         ),
         (true, format!("{command}\r\n"), vec![]),
@@ -9780,33 +9815,52 @@ fn commanded(words: &str) -> Vec<String> {
 }
 
 /// A test of the keeper `crates/kestrike/src/storage/churn_tests.rs`, which the library's target
-/// keeps. [`sole_lines`] holds it to that file.
+/// keeps. [`witnessed`] holds it to that file.
 const CHURN_CASE: &str = "storage::churn_tests::pins_return_their_reader_records";
 
-/// `sole_line` appends `line` to the lane script of a scratch top of its own, where the registry
+/// `sole_line` puts `line` into the lane script of a scratch top of its own, where the registry
 /// holds no row of the keeper of [`CHURN_CASE`], and returns the problems of `storage_unit`'s
 /// rule. A name of that keeper in `line` is then the one name a lane holds of it, so the
-/// keeper's problem [`NO_LANE`] shows where the line answers for no keeper.
+/// keeper's problem [`NO_LANE`] shows where the line answers for no keeper. The line stands ahead of
+/// the dispatch of the lanes, where a lane reads a declaration, or as the script's last line where
+/// no line feed ends it.
 fn sole_line(line: &str) -> Vec<String> {
     sole_lines(line, false)
 }
 
 /// `sole_lines` gives for `lines` what [`sole_line`] gives for a line. Where `converted` is true
 /// it first writes the scratch top's lane script with a carriage return ahead of every line
-/// feed, as a checkout that converts line endings writes it, and appends `lines` behind that.
+/// feed, as a checkout that converts line endings writes it.
 fn sole_lines(lines: &str, converted: bool) -> Vec<String> {
+    witnessed(|script| {
+        if converted {
+            let text = fs::read_to_string(script).expect("the script reads");
+            let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
+            fs::write(script, text).expect("the script is written");
+        }
+        if lines.ends_with('\n') {
+            put_ahead(script, lines);
+        } else {
+            append_to(script, lines);
+        }
+    })
+}
+
+/// `sole_edit` gives for the lane script with `to` in the place of `from` what [`sole_line`] gives
+/// for a line.
+fn sole_edit(from: &str, to: &str) -> Vec<String> {
+    witnessed(|script| replace_in(script, from, to))
+}
+
+/// `witnessed` lets `change` edit the lane script of a scratch top of its own, where the registry
+/// holds no row of the keeper of [`CHURN_CASE`], and returns the problems of `storage_unit`'s rule.
+fn witnessed(change: impl FnOnce(&Path)) -> Vec<String> {
     defined("kestrike/src/storage/churn_tests.rs", CHURN_CASE);
     let scratch = Top::new();
     scratch.edit("scripts/test-registry.json", |registry| {
         rows(registry).retain(|row| !field(row, "id").starts_with("storage::churn_tests::"));
     });
-    let script = scratch.scratch.0.join("scripts/rust-lane.sh");
-    if converted {
-        let text = fs::read_to_string(&script).expect("the script reads");
-        let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
-        fs::write(&script, text).expect("the script is written");
-    }
-    append_to(&script, lines);
+    change(&scratch.scratch.0.join("scripts/rust-lane.sh"));
     rule(&scratch, super::storage_unit_cited)
 }
 
@@ -10111,6 +10165,12 @@ fn a_plural_target_selector_selects_every_test_target_beside_the_library_s() {
 /// alone compiles builds in no target of a lane outside Loom: each is refused with what the
 /// command selects and what builds the name.
 ///
+/// A name whose quotes or whose backslash split it inside a segment is the name that Bash hands on:
+/// it is refused on a command of the library's target and placed on one of the target that builds
+/// it, as its plain spelling is. A name in quotes is read once, and not a second time from the line
+/// as written. In a word with an expansion glued to a quote the path that the
+/// written text shows is refused.
+///
 /// A name that its command runs no test of by the tests' `#[ignore]` attributes is refused
 /// ahead of its placement: an ignored test's whole name, with and without `--exact`, on a command
 /// that holds neither `--ignored` nor `--include-ignored`, and under `--ignored` a name that no
@@ -10235,7 +10295,27 @@ fn the_reader_takes_a_cargo_test_command_by_its_own_words() {
                 "scripts/rust-lane.sh names {IGNORED} outside a Cargo test command and a declaration that this check reads"
             )],
         ),
+        (
+            format!("-p kestrike --lib -- --exact $X'{HOST_CASE}'"),
+            in_library(HOST_CASE, "failover_unit"),
+        ),
     ];
+    let split = ["'host'::", "ho\"st\"::", "h\\ost::"]
+        .into_iter()
+        .flat_map(|root| {
+            let name = HOST_CASE.replacen("host::", root, 1);
+            [
+                (
+                    format!("-p kestrike --lib -- --exact {name}"),
+                    in_library(HOST_CASE, "failover_unit"),
+                ),
+                (
+                    format!("-p kestrike --test failover_unit -- --exact {name}"),
+                    vec![],
+                ),
+            ]
+        });
+    let rows: Vec<_> = rows.into_iter().chain(split).collect();
     let found: Vec<_> = rows
         .iter()
         .map(|(words, _)| (words.clone(), commanded(words)))
@@ -10245,10 +10325,16 @@ fn the_reader_takes_a_cargo_test_command_by_its_own_words() {
     for line in [
         format!("cargo test -p kestrike --test failover_unit -- --exact {HOST_CASE}\n"),
         format!("cargo +nightly test -p kestrike --test failover_unit -- --exact {HOST_CASE}\n"),
+        format!("cargo test -p \"kestrike\" --test 'failover_unit' -- --exact \"{HOST_CASE}\"\n"),
     ] {
         let scratch = Top::new();
         append_to(&scratch.scratch.0.join("scripts/rust-lane.sh"), &line);
         assert_eq!(rule(&scratch, super::host_cited), [""; 0], "{line}");
+        let mut names = super::script_names(&scratch.scratch.0)
+            .expect("the script reads")
+            .0;
+        names.retain(|script| script.name == HOST_CASE);
+        assert_eq!(names.len(), 1, "{line}");
     }
 }
 
@@ -10563,7 +10649,9 @@ fn a_command_that_the_reader_does_not_take_explains_no_name() {
 /// its value or behind `q` in a group of short options: `-Z help` prints the unstable flags and
 /// runs no test, and any other flag builds with other settings than the ones whose lists judge
 /// the name. The test executable's own `-Z` behind the `--` is an option of the run, and the
-/// reader takes its command. Each row holds a command's words
+/// reader takes its command. Cargo and the test executable end with an error at a value joined to an
+/// option that takes none, as in `--tests=oops`, and the reader takes neither command, where it takes
+/// one with a value joined to `--message-format` and `--color`. Each row holds a command's words
 /// and two lists of problems.
 /// - The first is of the command with a test of the keeper `gate.rs`. On a command that runs no
 ///   test the name is refused as a path that no command explains, though the command selects the
@@ -10610,6 +10698,17 @@ fn a_command_that_runs_no_test_explains_no_name_and_answers_for_no_keeper() {
         unrun("-p kestrike --lib -Zhelp -- --exact"),
         unrun("-p kestrike --lib -Zunstable-options -- --exact"),
         unrun("-p kestrike --lib -qZ help -- --exact"),
+        unrun("-p kestrike --tests=oops -- --exact"),
+        unrun("-p kestrike --lib=oops -- --exact"),
+        unrun("-p kestrike --benches=oops -- --exact"),
+        unrun("-p kestrike --all-targets=oops -- --exact"),
+        unrun("-p kestrike --lib --offline=oops -- --exact"),
+        unrun("-p kestrike --lib -- --include-ignored=oops --exact"),
+        (
+            "-p kestrike --lib --message-format=json -- --color=never --exact",
+            vec![],
+            vec![],
+        ),
         (
             "-p kestrike --lib -- -Z unstable-options --exact",
             vec![],
@@ -11029,9 +11128,11 @@ fn a_filter_that_is_a_tree_of_cell_unit_whole_is_judged_by_that_tree() {
 /// keeper and leaves no problem. In a declaration of the frame the name is still read and held
 /// to the control's executable, the library's, which builds it: the line gets no refusal, and
 /// the keeper keeps its problem that no lane names a test of it. A name of `storage_unit`'s
-/// module in the frame's place is refused as one the library's target does not build.
+/// module in the frame's place is refused as one the library's target does not build. Each row
+/// changes the script's own declaration.
 #[test]
 fn the_frame_s_declaration_answers_for_no_keeper() {
+    const FRAME: &str = "TSAN_FRAME=storage::gate::tests::contend";
     const MOVED_CASE: &str =
         "storage::hit_tests::a_read_holds_its_lease_s_right_until_its_last_terminal";
     let unnamed = format!("the module storage::churn_tests:: of storage{NO_LANE}");
@@ -11039,13 +11140,25 @@ fn the_frame_s_declaration_answers_for_no_keeper() {
         "the test {MOVED_CASE} of storage that a lane runs in the library's target by name builds in storage_unit"
     );
     let rows = [
-        (format!("TSAN_POSITIVE={CHURN_CASE}\n"), vec![]),
-        (format!("TSAN_FRAME={CHURN_CASE}\n"), vec![unnamed.clone()]),
-        (format!("TSAN_FRAME={MOVED_CASE}\n"), vec![moved, unnamed]),
+        (
+            format!("TSAN_POSITIVE={GATE_CASE}"),
+            format!("TSAN_POSITIVE={CHURN_CASE}"),
+            vec![],
+        ),
+        (
+            FRAME.to_owned(),
+            format!("TSAN_FRAME={CHURN_CASE}"),
+            vec![unnamed.clone()],
+        ),
+        (
+            FRAME.to_owned(),
+            format!("TSAN_FRAME={MOVED_CASE}"),
+            vec![moved, unnamed],
+        ),
     ];
     let found: Vec<_> = rows
         .iter()
-        .map(|(line, _)| (line.clone(), sole_line(line)))
+        .map(|(from, to, _)| (from.clone(), to.clone(), sole_edit(from, to)))
         .collect();
     assert_eq!(found, rows);
 }
@@ -11055,7 +11168,9 @@ fn the_frame_s_declaration_answers_for_no_keeper() {
 /// behind `=` or `+=` for the filters and the litmus list, with assignments alone behind it on
 /// its line. With the registry's rows of the keeper of [`CHURN_CASE`] gone, that name in the
 /// control's place and as an element of the filters is the one name a lane holds of the keeper
-/// and leaves no problem. Each other row is no declaration, so the name is refused as one that
+/// and leaves no problem. A row of the control stands in the place of the script's own declaration of
+/// it, and a row of the filters adds to the script's list. Each other row is no declaration, so the
+/// name is refused as one that
 /// no command explains and the keeper keeps its problem:
 /// - an assignment ahead of a command's word, which Bash sets for that command alone, for a
 ///   plain value and for a list;
@@ -11117,7 +11232,228 @@ fn a_declaration_is_an_assignment_alone_in_the_form_of_its_row() {
     ];
     let found: Vec<_> = rows
         .iter()
-        .map(|(line, _)| (line.clone(), sole_line(line)))
+        .map(|(line, _)| {
+            let problems = match line.strip_suffix('\n') {
+                Some(control) if line.starts_with("TSAN_CONTROL") => sole_edit(CONTROL, control),
+                _ => sole_line(line),
+            };
+            (line.clone(), problems)
+        })
+        .collect();
+    assert_eq!(found, rows);
+}
+
+/// A lane reads a declaration only where it stands ahead of the line that dispatches the lane, and a
+/// second assignment with `=` puts its value in the place of the one that the lane's step was written
+/// for. With the registry's rows of the keeper of [`CHURN_CASE`] gone, that name in a list or in the
+/// positive case's place behind the script's last line leaves the keeper's problem, is refused as one
+/// that no command explains on whichever line of its list it stands, and the declaration is refused by
+/// its variable. So is a second assignment of the positive case ahead of the dispatch. An addition to
+/// the filters there is read by the lane and leaves no problem.
+#[test]
+fn a_declaration_that_its_lane_does_not_read_is_a_problem() {
+    const BEHIND: &str = "behind the line that dispatches its lane";
+    let refused = |name: &str, why: &str| {
+        vec![
+            format!("the module storage::churn_tests:: of storage{NO_LANE}"),
+            format!(
+                "scripts/rust-lane.sh names {CHURN_CASE} outside a Cargo test command and a declaration that this check reads"
+            ),
+            format!("scripts/rust-lane.sh declares {name} {why}"),
+        ]
+    };
+    let rows = [
+        (
+            true,
+            format!("TSAN_FILTERS+=({CHURN_CASE})\n"),
+            refused("TSAN_FILTERS", BEHIND),
+        ),
+        (
+            true,
+            format!("TSAN_POSITIVE={CHURN_CASE}\n"),
+            refused("TSAN_POSITIVE", BEHIND),
+        ),
+        (
+            true,
+            format!("LITMUS_TESTS+=(\n\"{CHURN_CASE} label\"\n)\n"),
+            refused("LITMUS_TESTS", BEHIND),
+        ),
+        (
+            false,
+            format!("TSAN_POSITIVE={CHURN_CASE}\n"),
+            refused("TSAN_POSITIVE", "a second time with ="),
+        ),
+        (false, format!("TSAN_FILTERS+=({CHURN_CASE})\n"), vec![]),
+    ];
+    let found: Vec<_> = rows
+        .iter()
+        .map(|(behind, lines, _)| {
+            let place = if *behind { append_to } else { put_ahead };
+            let problems = witnessed(|script| place(script, lines));
+            (*behind, lines.clone(), problems)
+        })
+        .collect();
+    assert_eq!(found, rows);
+}
+
+/// The check finds the dispatch of a lane by its line's first two words, the lane's name closed with
+/// `)` and the name. In a script whose dispatch of the ThreadSanitizer lane is worded otherwise
+/// nothing shows where that lane reads its variables: each of its four declarations is refused by its
+/// variable, and each path that they hold is refused as one that no command explains.
+#[test]
+fn a_declaration_in_a_script_that_dispatches_its_lane_in_another_form_is_a_problem() {
+    let scratch = Top::new();
+    let script = scratch.scratch.0.join("scripts/rust-lane.sh");
+    replace_in(&script, "  tsan) tsan ;;", "  tsan) step tsan tsan ;;");
+    let unread = [
+        "storage::",
+        "storage::device::spdk::hardware_tests::batch::",
+        "storage::device::spdk::hardware_tests::cell::",
+        "storage::device::spdk::hardware_tests::gated::",
+        &CONTROL["TSAN_CONTROL=".len()..],
+        GATE_CASE,
+        "storage::gate::tests::contend",
+    ]
+    .map(|name| {
+        format!(
+            "scripts/rust-lane.sh names {name} outside a Cargo test command and a declaration that this check reads"
+        )
+    });
+    let refused = [
+        "TSAN_FILTERS",
+        "TSAN_CONTROL",
+        "TSAN_POSITIVE",
+        "TSAN_FRAME",
+    ]
+    .map(|name| {
+        format!("scripts/rust-lane.sh declares {name} and holds no line that dispatches its lane")
+    });
+    assert_eq!(
+        rule(&scratch, super::storage_unit_cited),
+        [&unread[..], &refused[..]].concat()
+    );
+}
+
+/// Bash keeps or gives away a list by what stands behind its closing parenthesis, so no line of a
+/// list answers for a keeper ahead of that judgment. With the registry's rows of the keeper of
+/// [`CHURN_CASE`] gone, that name is the first element of an addition to the filters, and each
+/// result is what Bash 5.2 leaves in the array.
+/// - Kept, with no problem: a close with nothing, a `;`, a command behind `&&` or `||` or a
+///   redirection behind it, the close of a list of several lines, and the close behind an element
+///   that holds an expansion, whose own parentheses close nothing of the list.
+/// - Given away, so that the keeper keeps its problem and the name is refused as one that no command
+///   explains: a command's word behind the close, also on a later line, behind a redirection or behind
+///   an element with an expansion; text glued to the close, with and without a further mark; a single
+///   `&` or `|` behind it, a single `&` that ends a list of commands behind `&&`, and a line that
+///   ends in an operator which takes the next line into that list of commands, where the `&` can
+///   stand.
+/// - The elements of a list can read as a Cargo test command on a line of their own. Bash runs no
+///   such line: the name on it is refused in a list given away, and in a list that is kept where it
+///   stands behind an expansion.
+/// - A `)` behind a `#` that can open a comment closes nothing: the list whose next line closes it
+///   ahead of a command is given away.
+/// - A line inside a list opens no declaration, though it reads as an assignment of the control: the
+///   name joined to it is no element of its own, and the control takes no refusal.
+/// - A list that the script's last line leaves open is refused by its variable's name, beside the
+///   refusal of its place behind the dispatch.
+#[test]
+fn a_list_answers_only_where_bash_keeps_it_at_its_close() {
+    let refused = vec![
+        format!("the module storage::churn_tests:: of storage{NO_LANE}"),
+        format!(
+            "scripts/rust-lane.sh names {CHURN_CASE} outside a Cargo test command and a declaration that this check reads"
+        ),
+    ];
+    let open = [
+        "scripts/rust-lane.sh declares TSAN_FILTERS behind the line that dispatches its lane",
+        "scripts/rust-lane.sh leaves the list TSAN_FILTERS open",
+    ]
+    .map(str::to_owned);
+    let given_away = [
+        "(NAME\n) true\n",
+        "(NAME\n)EXTRA=x\n",
+        "(NAME index::)TSAN_EXTRA=x;\n",
+        "(NAME index::)&\n",
+        "(NAME index::)|\ncat\n",
+        "(NAME $X) true\n",
+        "(NAME index::) && true &\n",
+        "(NAME index::) > /dev/null true\n",
+        "(NAME $'x' # )\n) true\n",
+        "(index::\nTSAN_CONTROL=NAME\n)\n",
+        "(NAME index::) && : &&\n: &\n",
+        "(NAME index::) && : ||\n: &\n",
+        "(NAME index::) && : |\ncat &\n",
+        "(\ncargo test -p kestrike --lib -- --exact NAME\n) true\n",
+        "($X\ncargo test -p kestrike --lib -- --exact NAME\n)\n",
+    ];
+    let kept = [
+        "(NAME index::);\n",
+        "(NAME\n)\n",
+        "(NAME $X)\n",
+        "(NAME $(echo index::) net::)\n",
+        "(NAME index::) && true\n",
+        "(NAME index::) || true\n",
+        "(NAME index::) > /dev/null\n",
+    ];
+    let rows = (given_away.iter().map(|list| (*list, refused.clone())))
+        .chain(kept.iter().map(|list| (*list, vec![])))
+        .chain([("(NAME", [&refused[..], &open].concat())]);
+    let rows: Vec<_> = rows.collect();
+    let found: Vec<_> = rows
+        .iter()
+        .map(|(list, _)| {
+            let line = format!("TSAN_FILTERS+={}", list.replace("NAME", CHURN_CASE));
+            (*list, sole_line(&line))
+        })
+        .collect();
+    assert_eq!(found, rows);
+}
+
+/// The lane script's declaration of the ThreadSanitizer step's control, as the script holds it.
+const CONTROL: &str =
+    "TSAN_CONTROL=storage::gate::tests::negative_control_a_relaxed_take_races_the_guarded_counter";
+
+/// Bash hands each element of a declaration on whole, with what is joined to a path in it. So a
+/// path answers for its keeper only where it is its element's whole text. With the registry's rows
+/// of the keeper of [`CHURN_CASE`] gone, each element stands in the script's own declaration, and
+/// that keeper's name in it is the one name a lane holds of the keeper. An element with text joined
+/// behind the path or ahead of it leaves the keeper's problem, and its path is refused as one that
+/// no command explains, in the list of filters as in the control's one word. The keeper's module
+/// filter as an element leaves no problem. An element with joined text takes the credit of no other
+/// element of its list: beside it the keeper's name answers, and the one problem is the joined
+/// element's path.
+#[test]
+fn a_path_inside_a_declared_element_is_no_name_that_the_lane_hands_on() {
+    const FILTERS: &str = "TSAN_FILTERS=(storage:: ";
+    let refused = |name: &str| {
+        vec![
+            format!("the module storage::churn_tests:: of storage{NO_LANE}"),
+            format!(
+                "scripts/rust-lane.sh names {name} outside a Cargo test command and a declaration that this check reads"
+            ),
+        ]
+    };
+    let element = |element: &str| (FILTERS, format!("{FILTERS}{element} "));
+    let rows = [
+        (
+            element("storage::churn_tests-old"),
+            refused("storage::churn_tests"),
+        ),
+        (element(&format!("{CHURN_CASE}.old")), refused(CHURN_CASE)),
+        (element(&format!("old-{CHURN_CASE}")), refused(CHURN_CASE)),
+        (element("storage::churn_tests::"), vec![]),
+        (
+            element(&format!("storage::churn_tests-old {CHURN_CASE}")),
+            refused("storage::churn_tests")[1..].to_vec(),
+        ),
+        (
+            (CONTROL, format!("TSAN_CONTROL={CHURN_CASE}-old")),
+            refused(CHURN_CASE),
+        ),
+    ];
+    let found: Vec<_> = rows
+        .iter()
+        .map(|(edit, _)| (edit.clone(), sole_edit(edit.0, &edit.1)))
         .collect();
     assert_eq!(found, rows);
 }
@@ -11145,7 +11481,8 @@ fn a_declaration_is_an_assignment_alone_in_the_form_of_its_row() {
 ///   `storage_unit` in an entry's place is refused as one the library's target does not build.
 ///   The lane hands on an entry's text ahead of its first space, as Bash's `${entry%% *}` gives it,
 ///   and reads the rest as a label. A path in a label is text that no command explains: it is
-///   refused as such and leaves its keeper's problem. So is a path behind a leading blank, where
+///   refused as such and leaves its keeper's problem. So is a path in a comment directly behind the
+///   parenthesis that opens the list, a path behind a leading blank, where
 ///   that expansion hands on no name, and one ahead of a tab, which it does not cut. The same path
 ///   as an entry's first field is the one name a lane holds of its keeper and leaves no problem.
 ///   A Cargo test
@@ -11173,7 +11510,6 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
     const DRIVER: &str = "crates/kestrike-tools/src/quint_check/keyops.rs";
     const MOVED_CASE: &str =
         "storage::hit_tests::a_read_holds_its_lease_s_right_until_its_last_terminal";
-    const CONTROL: &str = "TSAN_CONTROL=storage::gate::tests::negative_control_a_relaxed_take_races_the_guarded_counter";
     const LOOP: &str =
         "\"storage::litmus_tests::a_departed_failure_is_seen_with_its_terminal fill\"";
     let moved = |name: &str| {
@@ -11366,6 +11702,7 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
         (format!("\" {CHURN_CASE} fill\""), label.clone()),
         (format!("\"{CHURN_CASE}\tfill\""), label.clone()),
         (format!("\n  \"x.rs - {CHURN_CASE}:1\"\n"), label.clone()),
+        (format!("# {CHURN_CASE}\n"), label.clone()),
         (
             format!("\"{CHURN_CASE} {CHURN_CASE}\""),
             label[1..].to_vec(),
@@ -11425,7 +11762,8 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
 }
 
 /// Behind a form that keeps the reader from cutting a comment, a `#` that starts a shell word can open
-/// one, also where it stands directly behind an operator or a parenthesis or in what the reader takes
+/// one, also where it stands directly behind an operator, a parenthesis or the backquote that opens a
+/// command, or in what the reader takes
 /// for an expansion or a quote. With the registry's rows of
 /// the keeper of [`CHURN_CASE`] gone, a command that stands behind such a `#`, and a name that stands
 /// behind it on a command ahead of it, answer for no keeper and are refused. A command and its name
@@ -11450,6 +11788,7 @@ fn a_command_behind_a_hash_that_opens_a_word_answers_for_no_keeper() {
             refused.clone(),
         ),
         (format!("(true)# {COMMAND} {CHURN_CASE}\n"), refused.clone()),
+        (format!("x=`# {COMMAND} {CHURN_CASE}\n`\n"), refused.clone()),
         (
             format!("seen=${{1:-{{}} # {COMMAND} {CHURN_CASE}\n"),
             refused.clone(),
