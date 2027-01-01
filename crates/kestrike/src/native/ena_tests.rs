@@ -1317,6 +1317,45 @@ fn a_failed_reinitialization_refuses_the_attach_time_start() {
     assert_eq!(supervisor.requests(), 0);
 }
 
+/// A port's re-initialization whose capture is refused memory returns the native layer's answer, and the stop behind the failed restart runs. The restart turns the function's bus mastering back on ahead of the driver's re-initialization, so a process that an allocation fails there ends with the function in reach of memory and no stop. In a child process of the case's own, an earlier capture has opened the capture's stream, and a stopped port whose re-initialization is the native driver's is reset, which sets bus mastering. The test allocator then refuses the next allocation of the thread, from the entry of the re-initialization on. The native layer refuses the port's ID, which names no port, with a line of its log and `ENODEV`, and the refusal meets the capture's copy of that line: the step returns its error, which names the reset and that code, and the port's stop clears bus mastering, proves it, and asks for no containment.
+///
+/// The case rejects a re-initialization whose capture sets a string aside ahead of its call, as the capture of a start's initialization does: that allocation meets the refusal with bus mastering on, which ends the child.
+#[cfg(debug_assertions)]
+#[test]
+fn a_re_initialization_whose_capture_is_refused_memory_returns_its_answer_and_its_port_stops() {
+    use crate::instrument::{refusals, refuse_next};
+    crate::exact_child::run(
+        "native::ena_tests::a_re_initialization_whose_capture_is_refused_memory_returns_its_answer_and_its_port_stops",
+        Duration::from_secs(60),
+        || {
+            let ((), _) = super::env::capture(|| ());
+            let (env, arena) = (Environment::detached(), new_arena());
+            let mut registration = ready(&env, &arena);
+            let dir = Dir::new(0x0402, Some(true));
+            let supervisor = Arc::new(Recorder::new());
+            let port = restartable(&dir, &mut registration, true, Arc::clone(&supervisor));
+            let mut port = port.resetting_natively();
+            assert_eq!(Port::reset(&mut port), Ok(()));
+            let mastering = super::pci::BUS_MASTER;
+            assert_eq!(dir.command() & mastering, mastering, "the premise");
+            let fired = refusals();
+            refuse_next();
+            let step = Port::reinitialize(&mut port);
+            let fired = refusals() - fired;
+            assert_eq!(fired, 1, "the premise: the copy of the log was refused");
+            assert!(step.is_err(), "the native layer refuses the ID");
+            let refused = PortError::Native("reset", -libc::ENODEV);
+            assert_eq!(port.restart_error(), Some(refused));
+            assert!(Port::stop(&mut port).is_ok(), "the stop behind the restart");
+            assert_eq!(dir.command() & mastering, 0, "bus mastering is off");
+            let proof = port.stop_proof().expect("the stop proves again");
+            registration.device_stopped(proof).unwrap();
+            let _undone = undone(registration);
+            assert_eq!(supervisor.requests(), 0);
+        },
+    );
+}
+
 /// The data room of the receive pool: the headroom, then more than an MTU frame.
 const ROOM: u16 = 16384;
 

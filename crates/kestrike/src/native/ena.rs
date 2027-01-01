@@ -92,7 +92,7 @@ use super::arrivals::Arrivals;
 use super::burst::{Health, Port, PortCounts, Prepared, TxBurst, Unproven};
 use super::egress::EgressRead;
 use super::ena_reset::{DeviceRegisters, PortRegisters, kernel_reset_behind, reset_behind};
-use super::env::{Environment, Registrations, capture, echo};
+use super::env::{Environment, LOST, Registrations, capture_copy, echo};
 use super::handoff::Handoff;
 use super::mempool::PacketMempool;
 use super::pci::{BUS_MASTER, Function};
@@ -332,8 +332,8 @@ enum Driver {
         /// returns the driver's result.
         stop: Box<dyn FnMut(&Function) -> c_int>,
         /// Returns the re-initialization's result and the log its probe
-        /// wrote.
-        reset: Box<dyn FnMut() -> (c_int, String)>,
+        /// wrote, `None` for a log whose copy the allocator refused.
+        reset: Box<dyn FnMut() -> (c_int, Option<String>)>,
         /// Returns the close's result.
         close: Box<dyn Fn() -> c_int>,
         registers: std::rc::Rc<dyn DeviceRegisters>,
@@ -391,6 +391,19 @@ fn native(step: &'static str, rc: c_int) -> Result<(), PortError> {
     } else {
         Err(PortError::Native(step, rc))
     }
+}
+
+/// The native driver's re-initialization of port `id`, with a copy of the log it wrote: `None` where the
+/// allocator refused the copy. The function's bus mastering is back on ahead of this call, where an
+/// allocation that fails would end the process ahead of the stop behind a failed restart, so the capture
+/// sets nothing aside and allocates nothing ahead of the call ([`capture_copy`]).
+///
+/// # Safety
+///
+/// The port is stopped and its function was reset, so no stale queue survives re-initialization.
+unsafe fn native_reset(id: u16) -> (c_int, Option<String>) {
+    // SAFETY: the caller's contract.
+    capture_copy(|| unsafe { sys::rte_eth_dev_reset(id) })
 }
 
 /// `llq` returns `Some` only when all placement policies are `Low latency` and the count of parsed,
@@ -1455,14 +1468,16 @@ impl EnaPort<'_> {
         let table = self.shared.map(Registrations::table);
         let (rc, log) = match &mut self.driver {
             // SAFETY: the port is stopped and its function was reset, so no stale queue survives re-initialization.
-            Driver::Native => capture(|| unsafe { sys::rte_eth_dev_reset(self.id) }),
+            Driver::Native => unsafe { native_reset(self.id) },
             #[cfg(test)]
             Driver::Scripted { reset, .. } => reset(),
         };
         drop(table);
-        self.replay(&log);
+        // The function's bus mastering is back on, so a log whose copy the allocator refused is read as the fixed line of a lost log, with no text formed for it.
+        let log = log.as_deref().unwrap_or(LOST);
+        self.replay(log);
         native("reset", rc)?;
-        if llq(&log) != Some(self.report.llq) {
+        if llq(log) != Some(self.report.llq) {
             return Err(PortError::Llq);
         }
         self.configure()
@@ -1606,7 +1621,7 @@ impl EnaPort<'_> {
             supervisor,
             driver: Driver::Scripted {
                 stop: Box::new(|_| 0),
-                reset: Box::new(|| (-libc::ENODEV, String::new())),
+                reset: Box::new(|| (-libc::ENODEV, Some(String::new()))),
                 close: Box::new(|| 0),
                 registers: std::rc::Rc::new(super::ena_reset::tests::Card::default()),
                 wire: None,
@@ -1686,8 +1701,22 @@ impl EnaPort<'_> {
             unreachable!("a detached port's driver is scripted");
         };
         let log = log.to_owned();
-        *reset = Box::new(move || (rc, log.clone()));
+        *reset = Box::new(move || (rc, Some(log.clone())));
         self.report.llq = attached;
+        self
+    }
+
+    /// Makes the port's driver re-initialization the native driver's own, with its capture, and leaves the
+    /// scripted stop and close in place. The port's ID names no port of the native layer, which checks the ID
+    /// at the head of the call and refuses it there, so the call reaches no device.
+    pub(crate) fn resetting_natively(mut self) -> Self {
+        assert_eq!(self.id, u16::MAX, "a detached port's ID names no port");
+        let id = self.id;
+        let Driver::Scripted { reset, .. } = &mut self.driver else {
+            unreachable!("a detached port's driver is scripted");
+        };
+        // SAFETY: the ID names no port, so the native layer refuses the call ahead of any queue.
+        *reset = Box::new(move || unsafe { native_reset(id) });
         self
     }
 
@@ -1727,12 +1756,15 @@ impl<'e> EnaPort<'e> {
     pub(crate) fn reinitializing(
         mut self,
         attached: Llq,
-        reinitialize: impl FnMut() -> (c_int, String) + 'static,
+        mut reinitialize: impl FnMut() -> (c_int, String) + 'static,
     ) -> Self {
         let Driver::Scripted { reset, .. } = &mut self.driver else {
             unreachable!("a detached port's driver is scripted");
         };
-        *reset = Box::new(reinitialize);
+        *reset = Box::new(move || {
+            let (rc, log) = reinitialize();
+            (rc, Some(log))
+        });
         self.report.llq = attached;
         self
     }

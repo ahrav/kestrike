@@ -21,11 +21,16 @@ initialization's result returns as it was.
 
 What a refusal costs, place by place:
 
-- `capture` returns the one line `LOST` in the place of a log whose
-  copy was refused. The capture sets that line aside ahead of the
-  native call, so the refusal is told with no allocation behind the
+- On a start's road `capture` returns the one line `LOST` in the place
+  of a log whose copy was refused. It sets that line aside ahead of
+  the native call, so the refusal is told with no allocation behind the
   probe, and `probed` reads a log that holds it as it reads an empty
-  one: it shows nothing, and the failure counts as probed.
+  one: it shows nothing, and the failure counts as probed. A port's
+  re-initialization has its function's bus mastering back on ahead of
+  the driver's call, so it sets nothing aside: it takes its log
+  through `capture_copy`, which allocates nothing ahead of the call,
+  and reads the line as borrowed text where the copy was refused
+  (`native_reset`, `crates/kestrike/src/native/ena.rs`).
 - A failed initialization's log goes to its keeper itself, with no
   copy where the kept log holds nothing yet. An environment keeps its
   log, so its keeper gets a copy where the allocator grants one and

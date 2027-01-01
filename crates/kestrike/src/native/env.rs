@@ -13,8 +13,10 @@
 //! through growths it asks the allocator for ([`grown`]), and looks for
 //! the bus's calls in it with no allocation ([`probed`]): memory the
 //! allocator refuses there costs lines of the log, up to all of them, and
-//! the initialization's result returns as it was. A capture whose copy
-//! was refused gives the one line [`LOST`] in the log's place. The last words of an
+//! the initialization's result returns as it was. A start's capture whose
+//! copy was refused gives the one line [`LOST`] in the log's place, set
+//! aside ahead of the initialization; a capture behind that start borrows
+//! the line and sets nothing aside ([`capture_copy`]). The last words of an
 //! initialization that failed ahead of the bus ([`EnvError::Unprobed`])
 //! are copied as any text is, since that failure touched no device. The first pre-init hook sets up that stream's
 //! destination (the `log` module beside this one), which takes a line
@@ -485,7 +487,7 @@ pub(crate) fn probed(log: &str, bdf: &str) -> bool {
     log.is_empty() || log.lines().any(|line| lost(line) || called(line))
 }
 
-/// The line a capture returns as its log where the allocator refused the log's copy. It stands in the log's place: the log's keeper writes it where the lines would have stood, and a reader of the log ([`probed`]) takes it as a log that shows nothing.
+/// The line that stands in the place of a native log whose copy the allocator refused: the log's keeper writes it where the lines would have stood, and a reader of the log ([`probed`]) takes it as a log that shows nothing. A start's capture returns it as a string set aside ahead of the native call ([`capture`]); a port's re-initialization borrows it.
 pub(crate) const LOST: &str =
     "kestrike: the native log's copy was refused its memory: the log is lost\n";
 
@@ -630,19 +632,20 @@ pub(crate) unsafe fn release_capture_cell() {
 }
 
 /// Runs `f` with DPDK's log written to memory, and returns its result and
-/// the log written meanwhile, by any thread. Once the shim's log callback
-/// is installed, an SPDK line outside a hold follows DPDK's stream and
-/// lands in the capture as well. Captures run one at a time,
+/// a copy of the log written meanwhile, by any thread. Once the shim's log
+/// callback is installed, an SPDK line outside a hold follows DPDK's stream
+/// and lands in the capture as well. Captures run one at a time,
 /// each rewinding the one process-wide stream, so its buffer stays as large
 /// as the largest capture. When the stream failed to open, `f` runs with
-/// DPDK's log unchanged and the returned log is empty. Where the allocator
-/// refuses the log's copy, the returned log is the one line [`LOST`],
-/// which the capture set aside ahead of `f`: `f`'s result returns as it
-/// was, behind a bus probe as well, and the log's reader is told.
-pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, String) {
+/// DPDK's log unchanged and the returned log is empty. `None` stands for a
+/// log whose copy the allocator refused: `f`'s result returns as it was.
+/// Behind its first use, which opens the stream, a capture allocates
+/// nothing ahead of `f`, so a caller whose device is in reach of memory
+/// ahead of `f`, as a port's re-initialization is, meets no refusal there.
+pub(crate) fn capture_copy<T>(f: impl FnOnce() -> T) -> (T, Option<String>) {
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let Some(captured) = captured() else {
-        return (f(), String::new());
+        return (f(), Some(String::new()));
     };
     // One capture at a time owns the stream and DPDK's log.
     let _one = ONE
@@ -657,19 +660,28 @@ pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, String) {
         sys::rte_openlog_stream(stream.cast());
     }
     let restore = RestoreLog;
-    // Set aside ahead of `f`, whose native call may leave a device in reach of memory.
-    let lost = String::from(LOST);
     let out = f();
     drop(restore);
     let log = captured.flushed(|buf, len| {
         if buf.is_null() {
-            String::new()
+            Some(String::new())
         } else {
             // SAFETY: the flush left `len` bytes at `buf`, and the stream's lock keeps every writer from moving them during the copy.
-            lossy(unsafe { std::slice::from_raw_parts(buf.cast::<u8>(), len) }).unwrap_or(lost)
+            lossy(unsafe { std::slice::from_raw_parts(buf.cast::<u8>(), len) })
         }
     });
     (out, log)
+}
+
+/// [`capture_copy`] with the log as a string of the caller's own, for a
+/// start's initialization: where the allocator refuses the log's copy, the
+/// returned log is the one line [`LOST`], set aside ahead of `f`, whose
+/// bus probe leaves a device in reach of memory. `f`'s result returns as
+/// it was, and the log's reader is told.
+pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, String) {
+    let lost = String::from(LOST);
+    let (out, log) = capture_copy(f);
+    (out, log.unwrap_or(lost))
 }
 
 /// `echo` writes each line of `log` to the stream [`log_stream`] gives, under the stream's lock, so other threads using that lock write before or after the whole echo. When `log_stream` gives null, `echo` writes `log` to standard error in parts of at most `PIPE_BUF` bytes, holds the C `stderr` lock across those writes, and ends at the first part that fails; other threads using that lock write before or after the entire sequence. A start sets the native log's destination up ahead of its first capture, or runs under a hold that opened the shim's stream, so only a process that started no environment echoes there.
