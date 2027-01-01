@@ -10,7 +10,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::ExitStatusExt;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -738,36 +738,58 @@ done
 MOUNT_MARK=mark exec "$@"
 "#;
 
+/// What a row's run comes to in its started process.
+enum End {
+    /// The case passes with the line of a body that ran.
+    Ran,
+    /// The case passes with no such line and with this one line of a case not run on standard
+    /// error.
+    Unrun(&'static str),
+    /// The case fails with this line on standard error.
+    Fails(&'static str),
+}
+
 /// The rows of a run over a mount: the row's name, its `unshare`, the lines that stand ahead of
-/// [`RECORD`] in the lane's command, and what the run comes to, the line of a body that ran or
-/// the line of the failure on standard error. Under [`KEEPS`] the wrapper starts and marks the
-/// run: the first row ends as a lane does that met the mount, the second first looks for a
-/// descriptor of the mark's file to write to, the third also removed the entry beyond the mount,
-/// and the fourth ends at 77, the exit of a refused mount, behind a mount that stands. The
-/// `unshare` of the fifth row ends at 127, as where it cannot start the wrapper's shell, so its
-/// run holds no mark and ends at neither 1 nor 77. Under [`UNNUMBERED`] the wrapper has no
-/// descriptor to mark the run through, and ends at 97 ahead of the lane's command.
-const RUNS: [(&str, &str, &str, Result<(), &str>); 6] = [
-    ("kept", KEEPS, "", Ok(())),
-    ("forging", KEEPS, FORGES, Ok(())),
+/// [`RECORD`] in the lane's command, and what the run comes to. Under [`KEEPS`] the wrapper
+/// starts and marks the run: the first row ends as a lane does that met the mount, the second
+/// first looks for a descriptor of the mark's file to write to, the third also removed the entry
+/// beyond the mount, and the fourth ends at 77, the exit of a refused mount, behind a mount that
+/// stands. The other rows hold no mark. The `unshare` of `unmade` ends at 1, as on a host that
+/// makes no namespace, and that of `unstarted` at 127, as where it cannot start the wrapper's
+/// shell, which is neither 1 nor 77. Under [`UNNUMBERED`] the wrapper has no descriptor to mark
+/// the run through, and ends at 97 ahead of the lane's command.
+const RUNS: [(&str, &str, &str, End); 7] = [
+    ("kept", KEEPS, "", End::Ran),
+    ("forging", KEEPS, FORGES, End::Ran),
     (
         "removed",
         KEEPS,
         "rm outside/kept\n",
-        Err("outside/kept is missing"),
+        End::Fails("outside/kept is missing"),
     ),
     (
         "refused",
         KEEPS,
         "exit 77\n",
-        Err("assertion `left == right` failed: held: \
-             Run { code: Some(77), stdout: \"\", stderr: \"\" }"),
+        End::Fails(
+            "assertion `left == right` failed: held: \
+             Run { code: Some(77), stdout: \"\", stderr: \"\" }",
+        ),
+    ),
+    (
+        "unmade",
+        "#!/bin/sh\nexit 1\n",
+        "",
+        End::Unrun(
+            "not run: `unshare` makes no user and mount namespace here: \
+             Run { code: Some(1), stdout: \"\", stderr: \"\" }",
+        ),
     ),
     (
         "unstarted",
         "#!/bin/sh\nexit 127\n",
         "",
-        Err(
+        End::Fails(
             "held: the run ended ahead of its mount at neither 1 nor 77: \
              Run { code: Some(127), stdout: \"\", stderr: \"\" }",
         ),
@@ -776,12 +798,19 @@ const RUNS: [(&str, &str, &str, Result<(), &str>); 6] = [
         "unnumbered",
         UNNUMBERED,
         "",
-        Err(
+        End::Fails(
             "held: the run ended ahead of its mount at neither 1 nor 77: \
              Run { code: Some(97), stdout: \"\", stderr: \"\" }",
         ),
     ),
 ];
+
+/// An `unshare` that adds a line to the file `starts` of the lane's directory at each of its
+/// starts and then becomes the row's `unshare`, which stands beside it as `unshare.row`.
+const COUNTS: &str = r#"#!/bin/sh
+echo started >> "${0%/bin/unshare}/starts"
+exec "$0.row" "$@"
+"#;
 
 /// The wrapper's mark, and no look at the host, tells a lane's own exit from an end ahead of the
 /// lane, so [`Lane::mount_kept`] judges a run on every host. Each row of [`RUNS`] is one start of
@@ -793,10 +822,16 @@ const RUNS: [(&str, &str, &str, Result<(), &str>); 6] = [
 /// does a lane that looks for a descriptor of the mark's file: the wrapper closed its own ahead
 /// of the lane, where a descriptor left open would let the lane add to the mark, which fails the
 /// case. A lane that removed the entry beyond the mount fails on that entry, and a lane that
-/// ended at 77 fails on its exit. A run without the mark that neither host of a case not run
+/// ended at 77 fails on its exit. A run without the mark that ended at 1 passes with the one
+/// line of a case not run. A run without the mark that neither host of a case not run
 /// explains fails with that run. So does a run whose wrapper got a word that numbers no
 /// descriptor: Bash would write the mark to a file of that name and start the lane, whose own
 /// exit of 1 would then read as a host with no namespace, so the wrapper ends at 97 first.
+///
+/// [`COUNTS`] stands in front of each row's `unshare`, and each row holds one start of it, the
+/// run's: [`Lane::mount_kept`] reads the run and starts no `unshare` to explain it. A second
+/// start behind a run that ended at 1, with the mark or without it, would count two, though the
+/// row's `unshare` answers it as it answered the run.
 #[test]
 fn a_lane_over_a_mount_is_judged_whole_behind_its_mark_and_fails_an_unexplained_end_ahead_of_it() {
     const NAME: &str = "a_lane_over_a_mount_is_judged_whole_behind_its_mark_and_fails_an_unexplained_end_ahead_of_it";
@@ -809,29 +844,46 @@ fn a_lane_over_a_mount_is_judged_whole_behind_its_mark_and_fails_an_unexplained_
         let mount = "#!/bin/sh\nexit 0\n";
         let payload = format!("{ahead}{RECORD}");
         let planted = [
-            ("bin/unshare", *unshare),
+            ("bin/unshare", COUNTS),
+            ("bin/unshare.row", *unshare),
             ("bin/mount", mount),
             ("lane.sh", payload.as_str()),
         ];
-        return over_a_mount(NAME, &planted);
+        let lane = host(&planted);
+        let command = lane.lane(lane.dir(), Path::new("lane.sh"), &[]);
+        let step = lane.run(lane.over_mount(&command, "held"));
+        let read = catch_unwind(AssertUnwindSafe(|| {
+            lane.mount_kept(&step, "evidence", "held", &lane.path("held"))
+        }));
+        let starts = lane.read("starts").lines().count();
+        println!("starts of unshare: {starts}");
+        match read {
+            Ok(true) => println!("body ran {NAME}"),
+            Ok(false) => {}
+            Err(failure) => resume_unwind(failure),
+        }
+        return;
     }
     let ran = format!("body ran {NAME}\n");
-    for (row, _, _, expected) in RUNS {
+    for (row, _, _, end) in RUNS {
         let (code, stdout, stderr) = again(JUDGED, NAME, row, false);
-        let held = match expected {
-            Ok(()) => {
-                code == Some(0)
-                    && stdout.contains(&ran)
-                    && stdout.contains("test result: ok. 1 passed")
-            }
-            Err(failed) => {
+        let unrun: Vec<&str> = stderr
+            .lines()
+            .filter(|line| line.contains("not run"))
+            .collect();
+        let passed = code == Some(0) && stdout.contains("test result: ok. 1 passed");
+        let held = match end {
+            End::Ran => passed && stdout.contains(&ran) && unrun.is_empty(),
+            End::Unrun(said) => passed && !stdout.contains(&ran) && unrun == [said],
+            End::Fails(failed) => {
                 code == Some(101)
                     && !stdout.contains(&ran)
+                    && unrun.is_empty()
                     && stderr.lines().any(|line| line == failed)
             }
         };
         assert!(
-            held && !stderr.contains("not run"),
+            held && stdout.contains("starts of unshare: 1\n"),
             "{row}: {code:?}: {stdout}{stderr}"
         );
     }
