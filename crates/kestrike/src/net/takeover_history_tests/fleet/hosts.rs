@@ -790,6 +790,7 @@ impl Scenario {
         let standby = !(matches!(self, Self::CensusFull | Self::PastTarget) && at == 5)
             && !unenrolled
             && !unnamed
+            && !super::topology::Knobs::now().bare.contains(&at)
             && reach == Reach::Shared;
         let third = matches!(self, Self::AttachSurvivor | Self::AttachClosed) && at == ATTACH_CELL;
         let earlier = match self {
@@ -4694,6 +4695,21 @@ impl<'c> Fleet<'c> {
             let shards = watch.published().iter().map(|made| made.shard.get());
             super::ended::nominated(self.round - self.host_start, shards);
         }
+        super::topology::log_detector(|| super::topology::DetectorRow {
+            round: since,
+            host: own_host,
+            census: watch.census(),
+            demand: out.repair.is_some(),
+            tracks: (self.topology.members.iter())
+                .filter_map(|peer| {
+                    let dead = matches!(
+                        watch.liveness(peer.host)?,
+                        crate::failover::detect::Liveness::Dead(_)
+                    );
+                    Some((peer.host.get(), dead))
+                })
+                .collect(),
+        });
         if !healthy {
             let served = |shard| {
                 statuses.iter().any(|status: &LinkStatus| {

@@ -569,6 +569,8 @@ pub(crate) enum Plant {
     DropEarlier,
     ExcludeBehindHole,
     ForgetHole,
+    /// Reads each verified block as a command of its own: the block's own LSN stands as its command's start.
+    OwnStart,
 }
 
 #[cfg(test)]
@@ -977,6 +979,8 @@ impl Fold {
         self.report.unread.extend(missed.then_some(lsn));
         if let Some(first) = self.open.first.as_mut().filter(|_| passed) {
             first.behind = first.behind.saturating_add(1);
+            #[cfg(test)]
+            let named = if planted(Plant::OwnStart) { lsn } else { named };
             if (if opened { named } else { lsn }) > first.hole.lsn {
                 if !first.damaged && first.hole.cause != BlockHole::Unread {
                     debug_assert!(

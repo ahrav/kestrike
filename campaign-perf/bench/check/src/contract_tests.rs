@@ -275,7 +275,11 @@ fn the_shape_record_is_the_ceiling_s_shape_at_the_workload_s_depth() {
 fn the_words_that_the_check_takes_from_other_programs_stand_in_their_sources() {
     let cell = "crates/kestrike/src/storage/device/spdk/hardware_tests/cell";
     let words = tracked(&format!("{cell}/subcommands.rs"));
-    for (name, kind) in [("Measure", Kind::Ebs), ("KindsMeasure", Kind::Nvme)] {
+    for (name, kind) in [
+        ("Measure", Kind::Ebs),
+        ("KindsMeasure", Kind::Nvme),
+        ("KindsMeasure", Kind::Hdd),
+    ] {
         let word = measure_word(kind);
         assert!(
             words.contains(&format!("Self::{name} => {word:?},")),
@@ -314,7 +318,7 @@ fn each_package_is_a_std_only_workspace_of_its_own_and_the_driver_s_executable_i
     assert!(bin.contains("path = \"src/main.rs\""), "{bin}");
 }
 
-fn kept_by_judge_9<'a>(contract: &str, listed: &'a [u8]) -> Vec<&'a [u8]> {
+fn kept_by_judge_10<'a>(contract: &str, listed: &'a [u8]) -> Vec<&'a [u8]> {
     let (own, bench) = (format!("{contract}/"), format!("{contract}/bench/"));
     listed
         .split(|byte| *byte == 0)
@@ -341,7 +345,7 @@ fn listed(repo: &Path) -> Vec<u8> {
 }
 
 fn lay(repo: &Path, copy: &Path) {
-    for path in kept_by_judge_9("campaign-perf", &listed(repo)) {
+    for path in kept_by_judge_10("campaign-perf", &listed(repo)) {
         let path = Path::new(std::ffi::OsStr::from_bytes(path));
         let (from, to) = (repo.join(path), copy.join(path));
         let Ok(found) = fs::symlink_metadata(&from) else {
@@ -358,10 +362,10 @@ fn lay(repo: &Path, copy: &Path) {
 }
 
 #[test]
-fn a_copy_of_judge_9_keeps_each_contract_s_inputs_and_the_check_they_share() {
+fn a_copy_of_judge_10_keeps_each_contract_s_inputs_and_the_check_they_share() {
     let listed = listed(&repository());
     for contract in CONTRACTS {
-        let kept = kept_by_judge_9(contract, &listed);
+        let kept = kept_by_judge_10(contract, &listed);
         let build = command(&project(contract), "build");
         let inputs = [WORKLOAD, SHAPE].map(|name| format!("{contract}/bench/{name}"));
         for path in [
@@ -379,7 +383,7 @@ fn a_copy_of_judge_9_keeps_each_contract_s_inputs_and_the_check_they_share() {
 }
 
 #[test]
-fn the_check_builds_and_reads_its_inputs_in_a_copy_made_as_judge_9_makes_one() {
+fn the_check_builds_and_reads_its_inputs_in_a_copy_made_as_judge_10_makes_one() {
     let repo = fs::canonicalize(repository()).expect("the repository resolves");
     let scratch = Scratch::new("judged-copy");
     let copy = scratch.0.join("copy");
