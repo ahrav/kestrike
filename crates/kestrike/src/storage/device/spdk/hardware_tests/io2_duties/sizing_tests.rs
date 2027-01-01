@@ -55,9 +55,11 @@ impl Plan {
         plan
     }
 
-    /// This plan with each pool of its arena as `change` gives it.
+    /// This plan with each pool of its arena as `change` gives it, where the plan has such a pool, on the memory nodes and the
+    /// huge pages that it has.
     pub(super) fn repooled(&self, change: impl Fn(PoolSpec) -> PoolSpec) -> Self {
-        self.relaid(&[0], self.host.arena.hugepage(), change)
+        let nodes: Vec<usize> = self.host.arena.nodes().nodes().collect();
+        self.relaid(&nodes, self.host.arena.hugepage(), change)
     }
 
     /// This plan with its arena on the memory nodes `nodes`, on huge pages of the size `hugepage`, and with each pool as
@@ -574,6 +576,8 @@ fn a_rig_with_one_buffer_more_than_the_plan_in_a_pool_is_refused() {
 /// member of a record would show it. For the pages the case gives the plan the other size and keeps the rig's arena, since
 /// an arena on pages of 1 GiB takes a whole one. Each arena here is a heap, which takes the nodes and the page size as they
 /// are asked and places nothing by them, so the case is of the configuration alone.
+///
+/// A plan that a case gives other pools keeps the nodes that it had.
 #[test]
 fn a_rig_whose_arena_lies_elsewhere_or_on_other_pages_than_the_plan_s_is_refused() {
     let shape = small(24, &[(48, 241_011)], RECORD).unwrap();
@@ -585,6 +589,8 @@ fn a_rig_whose_arena_lies_elsewhere_or_on_other_pages_than_the_plan_s_is_refused
     };
     let apart = plan.relaid(&[0, 1], pages, |pool| pool);
     let resized = plan.relaid(&[0], others, |pool| pool);
+    let repooled = apart.repooled(|pool| pool).host.arena;
+    assert_eq!(repooled, apart.host.arena, "another place for other pools");
     let [own, apart] = [&plan, &apart].map(|plan| plan.arena(TestPlatform::heap(4096)).unwrap());
     let planner = Sim::shaped(&own, plan.shape()).planner();
     for (plan, arena, asked, held) in [
