@@ -4086,9 +4086,9 @@ fn a_row_that_ends_at_a_clock_read_below_its_send_ends_the_run_with_its_part() {
     assert!(pinger.outlasted, "a clock read below the send is no span");
     drop(pinger);
     // A run whose clock reads below the open part's begin from its fourth read to its eleventh, behind the send
-    // of the part's first request at its third: each of those reads counts as the third, the part runs to its
-    // end under a clock that rises again, and the run is refused for the read that fell, with the header alone
-    // written.
+    // of the part's first request at its third: each of those reads counts as the third, the part ends at the
+    // turn that finds the fall, ahead of the clock's rise, and the run is refused for the read that fell, with
+    // the header alone written.
     let ((mut pinger, responder), _probes) = ends();
     let responder = RefCell::new(responder);
     let reads = Cell::new(0_u64);
@@ -4124,9 +4124,11 @@ fn rated(probe: &Probe) -> bool {
 
 /// SPAN: the clock's guard holds the reads of a rate part as it holds the open part's. The run's clock rises a
 /// millisecond a read, against a responder that answers, through the open part and the opening ask of the
-/// part `hit-1`. The three reads behind the send of that part's first request stand at zero, below the part's
-/// begin, and the clock rises again behind them. The part runs to its end by reads that never fall, and the
-/// run ends with that part's name, the open part's ten lines written and no line of `hit-1`. A rate loop that
+/// part `hit-1`. The reads behind the send of that part's first request stand at zero, below the part's
+/// begin, three of them before the clock would rise again. The part ends at the first turn that finds the
+/// fall, two of those reads in, the turn's and the part's end, and the run ends with that part's name,
+/// whatever the clock reads behind it, the open part's ten lines written and no line of `hit-1`. A rate
+/// loop that
 /// took a turn's read below its begin would count the part's time from the later read to the earlier one.
 #[test]
 fn a_clock_read_below_the_read_before_it_in_a_rate_part_ends_the_run_with_that_part() {
@@ -4150,10 +4152,156 @@ fn a_clock_read_below_the_read_before_it_in_a_rate_part_ends_the_run_with_that_p
         ended.unwrap_err(),
         "a clock read stood below the read before it, at the part hit-1 or ahead of it"
     );
-    assert_eq!(low.get(), 3, "three reads fell");
+    assert_eq!(low.get(), 2, "two reads fell");
     let text = String::from_utf8(out).unwrap();
     assert_eq!(text.lines().count(), 11, "the header and the open part");
     assert!(!text.contains("hit-1") && text.ends_with('\n'));
+}
+
+/// The clock reads a run makes at the most from a read that fell on, in the cases of a clock that stays
+/// below its old mark.
+const SUNK_READS: u64 = 64;
+
+/// Whether the pinger of `probe`'s end has sent a request of any part.
+fn requested(probe: &Probe) -> bool {
+    let stamps = probe.stamps.borrow();
+    stamps
+        .iter()
+        .any(|stamp| matches!(stamp.0, HIT | HELD | FILL))
+}
+
+/// Runs the fixture's tape by the fixture's plan from a pinger against a responder, under a clock that rises
+/// a millisecond a read until `begun` holds of the pinger's probe and, from its first read behind that on,
+/// ticks a microsecond a read from one: it falls and goes on far below its old mark for the rest of the run.
+/// The responder takes a turn ahead of each read, and ahead of none from the fall on where `silent` is set,
+/// so the exchange in flight at the fall never completes. Returns the run's end, the samples it wrote, and
+/// the clock reads the run made and the datagrams its pinger received from the read that fell on.
+///
+/// # Panics
+///
+/// When the pinger sends a datagram behind the read that fell, and when the run reads its clock
+/// [`SUNK_READS`] times from that read on: a run that goes on by a value the fall froze fails here and does
+/// not run on.
+fn sunk(begun: fn(&Probe) -> bool, silent: bool) -> (Result<(), String>, String, [u64; 2]) {
+    let ((mut pinger, responder), probes) = ends();
+    let responder = RefCell::new(responder);
+    let (reads, low) = (Cell::new(0_u64), Cell::new(0_u64));
+    // The datagrams the pinger had sent and received at the read that fell.
+    let stood = Cell::new((0, 0));
+    let clock = || {
+        let fell = low.get() > 0 || begun(&probes[0]);
+        if !(fell && silent) {
+            responder.borrow_mut().answer();
+        }
+        if !fell {
+            return reads.replace(reads.get() + 1) * 1000;
+        }
+        let sent = probes[0].stamps.borrow().len();
+        if low.get() == 0 {
+            stood.set((sent, probes[0].received.get()));
+        }
+        assert_eq!(
+            sent,
+            stood.get().0,
+            "the pinger sent a datagram behind the read that fell"
+        );
+        low.set(low.get() + 1);
+        assert!(
+            low.get() < SUNK_READS,
+            "the run read its clock {SUNK_READS} times from the read that fell on"
+        );
+        low.get()
+    };
+    let mut out = Vec::new();
+    let inputs = (&plan(), &tape(), COMMIT);
+    let rows = reserved(&plan(), &tape()).unwrap();
+    let ended = run(&mut pinger, inputs, rows, &clock, scripted, &mut out);
+    let (sent, received) = stood.get();
+    assert!(low.get() > 0, "a read fell");
+    assert_eq!(
+        probes[0].stamps.borrow().len(),
+        sent,
+        "no datagram behind the read that fell"
+    );
+    let drained = (probes[0].received.get() - received) as u64;
+    (ended, String::from_utf8(out).unwrap(), [low.get(), drained])
+}
+
+/// SPAN: a rate part in which a clock read fell starts nothing more, whatever is left of its time, and ends
+/// at the turn that finds the fall. The clock falls behind the first request of the part `hit-1` and ticks
+/// on far below its old mark: by the value the run holds its reads to, the part's second never passes. The
+/// part ends at its next turn: the hit in flight ends as lost, the pinger sends nothing more and drains the
+/// eight DATA datagrams of one window that the responder had sent for the held hit, and the run ends with
+/// the fall's sentence and that part's name, two clock reads from the read that fell: the turn's and the
+/// part's end. The samples hold the header and the open part. A part that went on by the held reads would
+/// start its next hit behind the first, turn after turn, until its rows were full.
+#[test]
+fn a_rate_part_in_which_the_clock_fell_and_stays_below_its_mark_starts_nothing_more_and_ends() {
+    let (ended, text, behind) = sunk(rated, false);
+    assert_eq!(
+        ended.unwrap_err(),
+        "a clock read stood below the read before it, at the part hit-1 or ahead of it"
+    );
+    assert_eq!(behind, [2, 8], "the reads and the drained datagrams");
+    assert_eq!(text.lines().count(), 11, "the header and the open part");
+    assert!(!text.contains("hit-1") && text.ends_with('\n'));
+}
+
+/// SPAN: an exchange that does not complete holds no part behind a clock read that fell. The clock falls
+/// behind the first request of the part `hit-1` and ticks on far below its old mark, and the responder
+/// answers nothing from then on: the second behind which the hit is lost, judged at the held reads, would
+/// never pass. The part ends at its next turn, with the hit ended as lost and a drain that takes nothing,
+/// and the run ends with the fall's sentence, two clock reads from the read that fell. A part that kept to
+/// the second alone would take turns without end with the hit in flight.
+#[test]
+fn an_exchange_that_does_not_complete_behind_a_fallen_clock_ends_with_its_part() {
+    let (ended, text, behind) = sunk(rated, true);
+    assert_eq!(
+        ended.unwrap_err(),
+        "a clock read stood below the read before it, at the part hit-1 or ahead of it"
+    );
+    assert_eq!(behind, [2, 0], "the reads and the drained datagrams");
+    assert_eq!(text.lines().count(), 11, "the header and the open part");
+}
+
+/// SPAN: an open part in which a clock read fell sends none of the rows still to come. The clock falls
+/// behind the part's first request, with seven rows due at later offsets, and ticks on far below its old
+/// mark: by the value the run holds its reads to, no further row ever comes due. The part ends at its next
+/// turn: the hit in flight ends as lost, the pinger drains the hit's two DATA datagrams, and the run ends
+/// with the fall's sentence at the part `open`, two clock reads from the read that fell, with the header
+/// alone written. A part that waited for its next row's time would take turns without end.
+#[test]
+fn an_open_part_in_which_the_clock_fell_and_stays_below_its_mark_leaves_its_later_rows_unsent() {
+    let (ended, text, behind) = sunk(requested, false);
+    assert_eq!(
+        ended.unwrap_err(),
+        "a clock read stood below the read before it, at the part open or ahead of it"
+    );
+    assert_eq!(behind, [2, 2], "the reads and the drained datagrams");
+    assert_eq!(text, header(PLAN_SHA256, TAPE_SHA256) + "\n");
+}
+
+/// Whether the pinger of `probe`'s end has sent an ask.
+fn asked(probe: &Probe) -> bool {
+    probe.stamps.borrow().iter().any(|stamp| stamp.0 == ASK)
+}
+
+/// SPAN and COUNTERS: an ask ends at a clock read that fell, and the run ends there. The clock falls behind
+/// the opening ask of the part `hit-1` and ticks on far below its old mark, and the responder answers
+/// nothing from then on: the ask's second, judged at the held reads, would never pass. The ask ends at its
+/// first turn's read, with no answer taken, and the run ends with the fall's sentence and that part's
+/// name, not with the refusal of a part whose ask got no answer: one clock read from the fall on, no
+/// request of the part sent and the open part's lines written. An ask that kept to its second alone would
+/// take turns without end.
+#[test]
+fn an_ask_ends_at_a_clock_read_that_fell_and_the_run_ends_there() {
+    let (ended, text, behind) = sunk(asked, true);
+    assert_eq!(
+        ended.unwrap_err(),
+        "a clock read stood below the read before it, at the part hit-1 or ahead of it"
+    );
+    assert_eq!(behind, [1, 0], "the reads and the drained datagrams");
+    assert_eq!(text.lines().count(), 11, "the header and the open part");
 }
 
 /// SPAN: a row's stamp holds a span of `u32::MAX` microseconds at the most. An exchange found lost exactly that
