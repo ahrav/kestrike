@@ -1638,16 +1638,22 @@ fn stopped(row: &str, room: &Path) -> ! {
 /// as [`stopped`] states. `SIGTERM`, `SIGINT` and `SIGHUP` come in the wait for a session: no
 /// samples file is created and no line is printed. `SIGTERM` comes in a turn of the load
 /// under `measure` and in a turn of the read-back under `load`: the samples file ends with
-/// neither last line, the load's holding its opening line alone and the read-back's ending
-/// with its own, and the program prints the `statuses` lines of the phases it began and no
-/// digest. `SIGTERM` ahead of the starts starts no client, so nothing is stopped. `SIGTERM`
-/// inside the client's stop, behind the driver's return, changes nothing: the run ends at
-/// status 0 with its file closed and its digest printed. The last row is a control: a child
-/// that was started with `SIGINT` ignored runs on past a `SIGINT` to status 0 the same way.
+/// neither last line, and the program prints the `statuses` lines of the phases it began and
+/// no digest. The load's file holds the load's opening line as its one phase line and,
+/// behind it, the row of the tape's second fill, which ended in the turn of the signal, and
+/// no row of the first, which was in flight at the stop: the fixture's plan holds two
+/// requests in flight. The read-back's file ends with the read-back's opening line, since a
+/// read-back writes no row. `SIGTERM` ahead of the starts starts no client, so nothing is
+/// stopped. `SIGTERM` inside the client's stop, behind the driver's return, changes nothing:
+/// the run ends at status 0 with its file closed and its digest printed. The last row is a
+/// control: a child that was started with `SIGINT` ignored runs on past a `SIGINT` to status
+/// 0 the same way.
 ///
 /// A program that takes no signal ends at the signal's own action, with no stop of its
 /// client. One that failed the requests in flight at the signal ends the read-back's row at
 /// status 0 under `load`, where a read-back that is no hit is the exercise's own end. One
+/// whose driver left the rows that had ended out of the file behind such a stop leaves the
+/// load's file with no row of the second fill. One
 /// that gave its guard back ahead of its client's stop ends the late row at the signal, and
 /// one that took a `SIGINT` it was started to ignore stops the last row at status 1.
 #[test]
@@ -1739,6 +1745,18 @@ fn a_stop_signal_ends_the_run_at_status_1_behind_one_stop_of_its_client() {
                 assert_eq!(out, "statuses load {}\n", "{row}");
                 let unclosed = !ends("{\"closed\":") && !ends("{\"failed\":");
                 assert!(bounds.count() == 1 && unclosed, "{row}: {file}");
+                // A row states its key fifth. The second fill ended and has its row; the
+                // first was in flight at the stop and has none.
+                let fills = self::rows(&file, "load");
+                let keys: Vec<&str> = (fills.iter())
+                    .filter_map(|fill| fill.split(',').nth(4))
+                    .collect();
+                let key = |at: usize| tape().load()[at].key.to_string();
+                let (first, second) = (key(0), key(1));
+                assert!(
+                    keys.contains(&&second[..]) && !keys.contains(&&first[..]),
+                    "{row}: {file}"
+                );
             }
             Some("read_back") => {
                 assert_eq!(out, "statuses load {}\nstatuses steady {}\n", "{row}");

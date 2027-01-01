@@ -73,7 +73,8 @@
 //! Ahead of each turn the driver asks its client whether something asks the run to stop. At a
 //! name it takes no further turn and the run stops with [`Stop::Asked`]: the file holds the
 //! open phase's opening line and a row for each of its requests that had ended, and neither
-//! that phase's closing line nor a last line. A request in flight at that stop gets no row.
+//! that phase's closing line nor a last line. A request in flight at that stop gets no row,
+//! and a read-back writes no row, so a stop in the read-back leaves its opening line last.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -123,7 +124,8 @@ pub enum Stop {
     Budget(u64),
     /// The client named what asks the run to stop, in its answer ahead of a turn, which the
     /// driver then did not take. The samples file holds the open phase's opening line and a
-    /// row for each of its requests that had ended, and ends with neither last line.
+    /// row for each of its requests that had ended, and ends with neither last line. Where
+    /// the open phase is the read-back, which writes no row, it ends with that opening line.
     Asked(&'static str),
     /// The samples file did not take every byte: a write of a line failed, a flush did, or the
     /// writer refused the header or a phase's opening or closing line, which hold the client's
