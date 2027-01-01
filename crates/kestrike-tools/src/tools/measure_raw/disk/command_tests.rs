@@ -2631,7 +2631,9 @@ fn a_raw_side_waits_for_its_instant_and_counts_its_seconds_behind_the_burst() {
     cell.host.pause = |length| NOW_US.set(NOW_US.get() + length.as_micros() as u64);
     cell.write("behavior", "echo \"$*\" > \"$dir/words\"\n");
     let drives = format!("{} {}", cell.drive(0), cell.drive(1));
-    let at = NOW_US.get() + 300_000;
+    // The instant lies 325 ms ahead: six of the command's looks of 50 ms and half a look more,
+    // so a wait that is rounded up to whole looks or to whole seconds ends past it.
+    let at = NOW_US.get() + 325_000;
     let side = format!("--start-at-us {at} --seconds 30 --burst-s 20");
     let line = format!(
         "{drives} {COMMON} --workload {} --load random-read --depth 2 --queues 1 {side}",
@@ -2672,11 +2674,17 @@ fn a_raw_side_waits_for_its_instant_and_counts_its_seconds_behind_the_burst() {
     NOW_US.set(at + 1_000_000);
     let edge = line.replace("--burst-s 20", "--burst-s 25");
     cell.run(Word::Point, &edge).expect("five seconds of count");
-    assert_eq!(*of(&cell.record(), "settled.burst_s"), Value::Integer(25));
+    let record = cell.record();
+    assert_eq!(*of(&record, "settled.burst_s"), Value::Integer(25));
     assert_eq!(
         NOW_US.get(),
         at + 1_000_000,
         "an instant in the past is not waited for"
+    );
+    assert_eq!(
+        *of(&record, "fio_start_us"),
+        Value::Integer(at + 1_000_000),
+        "a late point states the clock at its start and not the instant it was asked for"
     );
     fs::remove_file(cell.at("record")).expect("the record goes");
     let starts = cell.starts();
