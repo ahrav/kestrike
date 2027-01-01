@@ -11,7 +11,8 @@
 //!
 //! - ONE BUILD OF ONE COMMIT: a record is written only where the checkout's tracked files were
 //!   those of one commit ahead of the builds and behind them, each build was given that commit
-//!   as its revision, and Cargo's messages named one executable for each program that the
+//!   as its revision and the toolchain that the commit's own workflow file pins, and Cargo's
+//!   messages named one executable for each program that the
 //!   build itself compiled, inside the directory this run made.
 //! - THE WRITER'S OWN DIGEST: an output is named by the SHA-256 this tool computed over its
 //!   file. A set stands under that digest only where the output, started by its path, printed
@@ -24,7 +25,8 @@
 //!   not hold yet, and from the lines of the screen of a shaped build,
 //!   which name the variables and the entries of Cargo's configuration that it refuses. What
 //!   Cargo said of a build that failed stands in a file of the run's directory, which gives no
-//!   other user access, and the line names the file.
+//!   other user access, and the line names the file. Where the file was not made, or not written
+//!   whole, the line says so.
 
 pub const NAME: &str = "build-record";
 

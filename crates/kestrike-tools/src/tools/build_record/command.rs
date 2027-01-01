@@ -1,9 +1,9 @@
 //! The tool's words and its end: `write`, and the help. `write` refuses, in this order, the
-//! command line, the directory's path, an ignored SIGCHLD, the checkout, a checkout that pins no
+//! command line, the directory's path, an ignored SIGCHLD, the checkout, a commit that pins no
 //! single toolchain or an environment that selects another, and an environment or a Cargo
-//! configuration that shapes a build. Then it makes the directory, builds and
-//! takes each output with its digest, reads the checkout again, starts the outputs for their
-//! prints, and writes the record last.
+//! configuration that shapes a build. Then it makes the directory, builds and takes each output
+//! with its digest, reads the checkout again, starts the outputs for their prints, and writes
+//! the record last.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder};
@@ -21,7 +21,7 @@ use crate::tools::end_to_end_inputs::fresh::unshaped;
 use crate::tools::json_field::document::{Stop, finish};
 use crate::tools::mutants_diff::stables;
 
-/// The file of the checkout whose one line `STABLE: "VALUE"` pins the toolchain.
+/// The file of the commit whose one line `STABLE: "VALUE"` pins the toolchain.
 const WORKFLOW: &str = ".github/workflows/agent-checks.yml";
 
 /// The variable by which rustup's `cargo` takes a toolchain ahead of the host's default.
@@ -42,12 +42,14 @@ write runs these steps in the checkout the tool is started for:
   2. It refuses an ignored SIGCHLD. It reads the checkout's commit and whether a tracked file
      differs from it, by the two reads the help of kestrike-bind gives for a build command, in
      the checkout's top with GIT_DIR=.git and no other variable whose name opens with GIT_.
-  3. It refuses a checkout whose .github/workflows/agent-checks.yml pins no single STABLE
-     toolchain, as the tool mutants-diff reads its lines, a RUSTUP_TOOLCHAIN of another value
-     than that pin, and a variable of the environment or an entry of the Cargo configuration
-     that shapes a build: a compiler or its wrapper, flags, a target, a profile or a source
-     override. CARGO_TARGET_DIR and CARGO_BUILD_BUILD_DIR pass, since the run assigns both
-     itself. Each start of Cargo by this tool gets the pin as RUSTUP_TOOLCHAIN.
+  3. It refuses a commit that holds no file .github/workflows/agent-checks.yml or whose file
+     pins no single STABLE toolchain. It takes the file out of the commit that the record will
+     name, and not from the disk, and splits it at its line feeds alone. It refuses a
+     RUSTUP_TOOLCHAIN of another value than that pin, and a variable of the environment or an
+     entry of the Cargo configuration that shapes a build: a compiler or its wrapper, flags, a
+     target, a profile or a source override. CARGO_TARGET_DIR and CARGO_BUILD_BUILD_DIR pass,
+     since the run assigns both itself. Each start of Cargo by this tool gets the pin as
+     RUSTUP_TOOLCHAIN.
   4. It makes DIRECTORY with mode 0700 and starts, for each of the three packages,
        cargo build --locked --release --message-format=json -p PACKAGE --bin PROGRAM ...
      with DIRECTORY as the target directory and as the build directory and the commit as
@@ -77,26 +79,26 @@ Outputs and prints stand in the order of the outputs' names. The owner's line na
 digest of the inspector, whose print stands for the owner's file: the owner prints no set of
 its own, and the record states none as the owner's.
 
-Exit 0: the record is written. Exit 1, with one line that opens with refused: on standard
-output for each cause, and no record: the checkout has no commit, a tracked file differs from
-the commit ahead of the builds or behind them, where the line names the first entry of Git's
-status, which for a rename is two names, and counts the others, or the commit moved; Cargo's
-messages name no executable, or several, that this build compiled for a program, or one
-outside DIRECTORY; an output is not read whole, or two have one digest; an output does not
-answer --version with the commit, or prints no set under its own digest, or other rows than
-the first; or the owner's output answers format-set otherwise than a default build, as a lab
-build does.
+Exit 0: write wrote the record, or -h printed this text. Exit 1, with one line that opens with
+refused: on standard output for each cause, and no record: the checkout has no commit; a
+tracked file differs from the commit ahead of the builds or behind them, where the line names
+the first entry of Git's status, which for a rename is two names, and counts the others; the
+commit moved, whose line names both commits and no entry; Cargo's messages name no executable,
+or several, that this build compiled for a program, or one outside DIRECTORY; an output is
+not read whole, or two have one digest; an output does not answer --version with the commit,
+or prints no set under its own digest, or other rows than the first; or the owner's output
+answers format-set otherwise than a default build, as a lab build does.
 Exit 2, with this text for other words than the two forms above, of which --help is the
 second as well, and else with one line on standard error: a refused DIRECTORY, an ignored
-SIGCHLD, a checkout that pins no single toolchain, a RUSTUP_TOOLCHAIN of another, an
+SIGCHLD, a commit that pins no single toolchain, a RUSTUP_TOOLCHAIN of another, an
 environment or a configuration that shapes the build; a Git or a Cargo that does not start,
-where the line gives the system's error, or that fails, where it gives the status and no byte
-of its output; a DIRECTORY that is not made; or a record that is not written and
-synced. Of the ends of step 2's first read, the one that Git gives for a branch with no
-commit, status 1 and no output, is the refusal of exit 1; every other end without a commit's
-name is Git's failure, over a .git that is no repository as by a signal. Where standard
-output or standard error refuses a line, the exit status is 120 in the place of the status
-above.
+where the line gives the system's error, that fails, where it gives the status and no byte
+of its output, or whose answer is not read; a DIRECTORY that is not made; or a record that is
+not written and synced. Of the ends of step 2's first read, the one that Git gives for a
+branch with no commit, status 1 and no output, is the refusal of exit 1; every other end
+without a commit's name is Git's failure, over a .git that is no repository as by a signal.
+Where standard output or standard error refuses a line, the exit status is 120 in the place
+of the status above.
 
 A record shows what this run did on this host. It does not show:
   - who wrote it. The record holds no signature: a file of this form can be written by hand,
@@ -116,10 +118,11 @@ The run waits for the three builds and for each output it starts, with no limit 
 one that hangs holds it. A build that Cargo ends with an error leaves what Cargo said in
 DIRECTORY/cargo-PACKAGE.txt, a new file of mode 0600 at most: its standard error and then its
 messages, in which the compiler's errors stand as JSON. The line names that file. Where an
-entry stood at that name the line says so, and nothing of the entry was touched; where a
-write failed, as on a full disk, it gives the error, and the file can hold a part. What a
-build script printed can stand in the file, so read it ahead of handing it on. A run that
-ends at status 1, or at status 2 ahead of step 8, leaves
+entry stood at that name the line says so, and nothing of the entry was touched; where the
+file could not be made for another reason, this run saved nothing there, and the line gives
+the error; where a write failed, as on a full disk, the line gives the error, and the file
+can hold a part. What a build script printed can stand in the file, so read it ahead of
+handing it on. A run that ends at status 1, or at status 2 ahead of step 8, leaves
 DIRECTORY, where it was made, with what Cargo built and no record. The name build-record
 stands only behind a whole write: step 8 syncs build-record.writing ahead of the link and
 DIRECTORY behind the removal, so behind a run that ended 0 the record and its name are
@@ -163,16 +166,17 @@ fn directory(given: &OsStr) -> Result<&Path, String> {
     }
 }
 
-/// `environ` with the toolchain that the checkout at `top` pins as [`TOOLCHAIN`], so that each
-/// start of a rustup `cargo` under it takes that one and not the host's default.
+/// `environ` with the toolchain that `commit` of the checkout at `top` pins as [`TOOLCHAIN`], so
+/// that each start of a rustup `cargo` under it takes that one and not the host's default. The
+/// pin is the commit's and not the disk's, since the record names the commit as the source of
+/// the build.
 ///
 /// # Errors
 ///
-/// A sentence for a [`WORKFLOW`] that is not read or pins no single toolchain, and one for an
-/// `environ` that selects another toolchain than the pin.
-fn pinned(environ: &Environ, top: &Path) -> Result<Environ, String> {
-    let text = fs::read_to_string(top.join(WORKFLOW))
-        .map_err(|error| format!("the workflow {WORKFLOW} is not read: {error}"))?;
+/// The sentences of [`checkout::file`] for [`WORKFLOW`], one for a file that pins no single
+/// toolchain, and one for an `environ` that selects another toolchain than the pin.
+fn pinned(environ: &Environ, top: &Path, commit: &str) -> Result<Environ, String> {
+    let text = checkout::file(environ, top, commit, WORKFLOW)?;
     let [pin] = stables(&text)[..] else {
         return Err(format!(
             "the workflow {WORKFLOW} pins no single STABLE toolchain"
@@ -218,13 +222,11 @@ fn write(
             )]));
         }
     };
-    // The pin is read between the checkout's two reads, so a checkout that moves to a commit of
-    // another pin ahead of it or behind it names another commit at the second read.
-    let environ = &pinned(environ, &top)?;
-    unshaped(environ, &top)?;
+    let building = pinned(environ, &top, &commit)?;
+    unshaped(&building, &top)?;
     let made = DirBuilder::new().mode(0o700).create(directory);
     made.map_err(|error| format!("the directory {} is not made: {error}", directory.display()))?;
-    let built = outputs::built(environ, &top, directory, &commit)?;
+    let built = outputs::built(&building, &top, directory, &commit)?;
     let behind = match checkout::read(environ, &top)? {
         Source::Commit(behind) if behind == commit => None,
         Source::Differing {

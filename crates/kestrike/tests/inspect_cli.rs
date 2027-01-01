@@ -6467,7 +6467,7 @@ family=SuffixBound reads=1-2 writes=2-2
     ];
 
     /// The commit the fixture's record names as its source revision.
-    const COMMIT: &str = "4203e75750356301cee51d23affda72c71fe6414";
+    const COMMIT: &str = "c740a83d1f4e1feaced5b91bd93fbac0d80d970d";
 
     /// The file `name` of the fixture `tests/support/build_record/`: the record written by hand or the rows.
     /// The fixture's `programs.rs` holds the text of the seven programs that stand in for a build's outputs,

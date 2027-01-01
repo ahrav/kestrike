@@ -1,14 +1,14 @@
 build-record=1
-source-revision=4203e75750356301cee51d23affda72c71fe6414
-output=kestrike-bind executable-sha256=3af29e0852d11728a785fea909afba3ce63e4fe6ccef0c9466703c589d32d55b set-printed-by=3af29e0852d11728a785fea909afba3ce63e4fe6ccef0c9466703c589d32d55b
-output=kestrike-client executable-sha256=d1781260bdead674d5bad55d80765b52c307fb1e7e9448aa2fa50e0720136d0c set-printed-by=d1781260bdead674d5bad55d80765b52c307fb1e7e9448aa2fa50e0720136d0c
-output=kestrike-inspect executable-sha256=a83c21db39f510ac3cfe3453ef0773404d188029ad01c6b20d95c28f8fce4e7a set-printed-by=a83c21db39f510ac3cfe3453ef0773404d188029ad01c6b20d95c28f8fce4e7a
-output=kestrike-owner executable-sha256=3c11e1e66cd8a544d0bd38e4a7ff4735d11d7bfbca2b9ebb9f403b76198f49ca set-printed-by=a83c21db39f510ac3cfe3453ef0773404d188029ad01c6b20d95c28f8fce4e7a because=it-prints-none
-output=kestrike-reconciler executable-sha256=e5742c5ca6087465e919ec4e0b26029dfd30b68324c368a54c414c5d4dc5483e set-printed-by=e5742c5ca6087465e919ec4e0b26029dfd30b68324c368a54c414c5d4dc5483e
-output=kestrike-record executable-sha256=ef456ddd827c5652818f7b16f2594fed9055661f5ad6acc1cca00a3b180f4933 set-printed-by=ef456ddd827c5652818f7b16f2594fed9055661f5ad6acc1cca00a3b180f4933
-output=kestrike-soak executable-sha256=d4e873e911493e8b89f14385340289d01c0f9fcf560b9e580fec65facbf24b78 set-printed-by=d4e873e911493e8b89f14385340289d01c0f9fcf560b9e580fec65facbf24b78
+source-revision=c740a83d1f4e1feaced5b91bd93fbac0d80d970d
+output=kestrike-bind executable-sha256=6f2753cb0918ed0529c3ca05cb4362a0312c97f1183baaed53210b25438e659b set-printed-by=6f2753cb0918ed0529c3ca05cb4362a0312c97f1183baaed53210b25438e659b
+output=kestrike-client executable-sha256=90f12216d282a5ad6ba58dd0766f381f7c183adbf9226892c2742cf2fd14cdb5 set-printed-by=90f12216d282a5ad6ba58dd0766f381f7c183adbf9226892c2742cf2fd14cdb5
+output=kestrike-inspect executable-sha256=a75c6496eff8d3513f1b360c1d0ba64cea17e729a0a056f8e253c91d530ad63b set-printed-by=a75c6496eff8d3513f1b360c1d0ba64cea17e729a0a056f8e253c91d530ad63b
+output=kestrike-owner executable-sha256=3c11e1e66cd8a544d0bd38e4a7ff4735d11d7bfbca2b9ebb9f403b76198f49ca set-printed-by=a75c6496eff8d3513f1b360c1d0ba64cea17e729a0a056f8e253c91d530ad63b because=it-prints-none
+output=kestrike-reconciler executable-sha256=84f04b365f8fd58382f237589784d34f4a478a611adaad26f33b4599b5ef144f set-printed-by=84f04b365f8fd58382f237589784d34f4a478a611adaad26f33b4599b5ef144f
+output=kestrike-record executable-sha256=6545b86137bc7664e4696a6ab671e1552d658d807aa68703ed56e971df25ec49 set-printed-by=6545b86137bc7664e4696a6ab671e1552d658d807aa68703ed56e971df25ec49
+output=kestrike-soak executable-sha256=d449b9b335c5dccf11ab94dcf1ea1f85a4071bbeec6e550ae6362f788b7cc290 set-printed-by=d449b9b335c5dccf11ab94dcf1ea1f85a4071bbeec6e550ae6362f788b7cc290
 format-set=1
-executable-sha256=3af29e0852d11728a785fea909afba3ce63e4fe6ccef0c9466703c589d32d55b
+executable-sha256=6f2753cb0918ed0529c3ca05cb4362a0312c97f1183baaed53210b25438e659b
 family=ShardRecord reads=2-4 writes=2-4
 family=VolumeRecord reads=2-4 writes=2-4
 family=CoveragePage reads=1-1 writes=1-1
@@ -36,7 +36,7 @@ family=GenerationWait reads=1-1 writes=1-1
 family=SuffixRun reads=0-1 writes=0-0
 family=SuffixBound reads=1-2 writes=2-2
 format-set=1
-executable-sha256=d1781260bdead674d5bad55d80765b52c307fb1e7e9448aa2fa50e0720136d0c
+executable-sha256=90f12216d282a5ad6ba58dd0766f381f7c183adbf9226892c2742cf2fd14cdb5
 family=ShardRecord reads=2-4 writes=2-4
 family=VolumeRecord reads=2-4 writes=2-4
 family=CoveragePage reads=1-1 writes=1-1
@@ -64,7 +64,7 @@ family=GenerationWait reads=1-1 writes=1-1
 family=SuffixRun reads=0-1 writes=0-0
 family=SuffixBound reads=1-2 writes=2-2
 format-set=1
-executable-sha256=a83c21db39f510ac3cfe3453ef0773404d188029ad01c6b20d95c28f8fce4e7a
+executable-sha256=a75c6496eff8d3513f1b360c1d0ba64cea17e729a0a056f8e253c91d530ad63b
 family=ShardRecord reads=2-4 writes=2-4
 family=VolumeRecord reads=2-4 writes=2-4
 family=CoveragePage reads=1-1 writes=1-1
@@ -92,7 +92,7 @@ family=GenerationWait reads=1-1 writes=1-1
 family=SuffixRun reads=0-1 writes=0-0
 family=SuffixBound reads=1-2 writes=2-2
 format-set=1
-executable-sha256=e5742c5ca6087465e919ec4e0b26029dfd30b68324c368a54c414c5d4dc5483e
+executable-sha256=84f04b365f8fd58382f237589784d34f4a478a611adaad26f33b4599b5ef144f
 family=ShardRecord reads=2-4 writes=2-4
 family=VolumeRecord reads=2-4 writes=2-4
 family=CoveragePage reads=1-1 writes=1-1
@@ -120,7 +120,7 @@ family=GenerationWait reads=1-1 writes=1-1
 family=SuffixRun reads=0-1 writes=0-0
 family=SuffixBound reads=1-2 writes=2-2
 format-set=1
-executable-sha256=ef456ddd827c5652818f7b16f2594fed9055661f5ad6acc1cca00a3b180f4933
+executable-sha256=6545b86137bc7664e4696a6ab671e1552d658d807aa68703ed56e971df25ec49
 family=ShardRecord reads=2-4 writes=2-4
 family=VolumeRecord reads=2-4 writes=2-4
 family=CoveragePage reads=1-1 writes=1-1
@@ -148,7 +148,7 @@ family=GenerationWait reads=1-1 writes=1-1
 family=SuffixRun reads=0-1 writes=0-0
 family=SuffixBound reads=1-2 writes=2-2
 format-set=1
-executable-sha256=d4e873e911493e8b89f14385340289d01c0f9fcf560b9e580fec65facbf24b78
+executable-sha256=d449b9b335c5dccf11ab94dcf1ea1f85a4071bbeec6e550ae6362f788b7cc290
 family=ShardRecord reads=2-4 writes=2-4
 family=VolumeRecord reads=2-4 writes=2-4
 family=CoveragePage reads=1-1 writes=1-1

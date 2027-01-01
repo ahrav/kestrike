@@ -6961,11 +6961,15 @@ makes it with mode 0700 and gives it to Cargo as the target directory and as the
 unit of an earlier build stands there, and it starts one `cargo build --locked --release` for each of the
 three packages, each program by `--bin` and with no feature word: one build of the three would turn on
 features of shared crates that a package's own default build leaves off. Each start of Cargo by the tool
-is under the toolchain that `STABLE` of `.github/workflows/agent-checks.yml` pins, which the tool gives it
-as `RUSTUP_TOOLCHAIN`: the tool refuses a workflow that pins no single one, as the tool `mutants-diff`
-reads its lines, and a `RUSTUP_TOOLCHAIN` of another value than the pin. A `cargo` on `PATH` that is not
-rustup's need not honor the variable. The launcher reads the same pin ahead of the tool, builds the tool
-under it, and ends with a status of its own where the workflow holds none or two. Start the tool with no profile
+is under the toolchain that `STABLE` of `.github/workflows/agent-checks.yml` pins in the commit that the
+record will name, which the tool gives it as `RUSTUP_TOOLCHAIN`. The tool takes that file out of the
+commit, with replacement refs off and with no filter, and not from the disk: it refuses a commit that
+holds no such file, or a link or a directory there. `stables` reads the file's lines as the commit holds
+them, split at line feeds alone. The tool refuses a file that pins no single toolchain and a
+`RUSTUP_TOOLCHAIN` of another value than the pin. A `cargo` on `PATH` that is not
+rustup's need not honor the variable. The launcher reads the pin from the disk ahead of the tool, builds
+the tool under it, and ends with a status of its own where the workflow holds none or two. Start the tool
+with no profile
 value and no other variable that shapes a build in the environment, as the tool `end-to-end-inputs` is
 started: it refuses them through the same check, ahead of any build of its own, and it refuses an ignored
 SIGCHLD. The build is a release build of every crate of the three packages under link-time optimization
@@ -6983,10 +6987,12 @@ build's inspector under both digests and says `because=it-prints-none`. Where th
 is refused the run prints a line that opens with `refused:` for each cause, writes no record and exits
 1; the directory, where it was made, then holds what Cargo built. The line of a checkout that differs
 names the first entry of Git's status, in Git's own spelling, and counts the others: a rename's entry is
-two names. The last step of
+two names. Where the commit moved during the builds the line names both commits and no entry. The last
+step of
 `crates/spdk-sys/native/install.sh build` changes one tracked file on most kinds of host, the install
 record under `crates/spdk-sys/src/generated/installs/`: put it back ahead of the run, and do not commit it
-for a release, whose source would then be another commit. A branch with no commit is such a refusal, by the one end
+for a release, whose source would then be another commit. A branch with no commit is such a refusal, by
+the one end
 that Git gives for it, status 1 and no output of `git rev-parse --verify --quiet HEAD`; every other end
 of that read without a commit's name, over a `.git` that is no repository as by a signal, is Git's
 failure and ends the run at exit 2 with Git's status. The record's text is written to a new file of
@@ -7002,8 +7008,9 @@ Cargo said of it. Where Cargo ends a build of the run with an error the run ends
 Cargo said stands in `DIRECTORY/cargo-PACKAGE.txt`, a new file of mode 0600 at most that the line names:
 its standard error and then its messages. Look for the cause there: a second build in another directory can
 pass where the directory's own file system was the cause. Where an entry stood at that name the line says
-so, and nothing of the entry was touched; where a write failed the line gives the error, and the file can
-hold a part.
+so, and nothing of the entry was touched; where the file could not be made for another reason, the run
+saved nothing there, and the line gives the error; where a write failed the line gives the error, and the
+file can hold a part.
 
 `kestrike-inspect formats built --record FILE [--laid FILE]... [--printed FILE]...` reads the record.
 It refuses a record that is not of the form whole, one that gives `because=it-prints-none` to another
@@ -7016,8 +7023,8 @@ capture given is equal.
 A record states what one run did on one host. It holds no signature, so it cannot show who wrote it,
 and it names neither the toolchain nor the native install of its build. Git's status passes over an
 entry that the index marks assume-unchanged. The run waits for the three builds and for each output it
-starts with
-no limit of its own, so an output that hangs holds it. No record of a real build is committed: the
+starts with no limit of its own, so an output that hangs holds it. No record of a real build is
+committed: the
 fixture `crates/kestrike/tests/support/build_record/` holds a record written by hand, the 26 rows of
 its sets and `programs.rs`, the text in Rust source of the seven scripts that stand in for outputs and
 that the record's digests are written over: six print a set, and the owner's refuses every command
@@ -7025,16 +7032,18 @@ line. The checkout holds no file of a script: each case writes the scripts from 
 directory of its own.
 
 The tool's directory `crates/kestrike-tools/src/tools/build_record/` holds the words, the help and the
-order of the checks (`command.rs`), the two reads of the checkout (`checkout.rs`), the builds and the
+order of the checks (`command.rs`), the reads of the checkout and of the commit's workflow file
+(`checkout.rs`), the builds and the
 outputs (`outputs.rs`), the starts of the outputs and the form of a print (`prints.rs`) and the record's
 text and its write (`record.rs`). The unit case of `record_tests.rs` holds the order of the write's two
 syncs: it gives the write a value of the host stop layer's `Files` that notes what stands in the
 record's directory at each sync. The tool drives Cargo through `unshaped` and `ran` of
 `crates/kestrike-tools/src/tools/end_to_end_inputs/fresh.rs` and reads Cargo's messages through
-`compiled_executables` of `crates/kestrike-tools/src/tools/lane_read/built.rs`. It reads the pin through
+`compiled_executables` of `crates/kestrike-tools/src/tools/lane_read/built.rs`. It finds the pin through
 `stables` of `crates/kestrike-tools/src/tools/mutants_diff/config.rs`. The cases of
-`crates/kestrike-tools/tests/build_record/mod.rs` start the built binary for a scratch repository of one
-commit, under a cleared environment whose `PATH` opens with a stand-in `cargo` that lays the fixture's
+`crates/kestrike-tools/tests/build_record/mod.rs` start the built binary for a scratch repository, which
+starts at one fixed commit in most of them, and the case of the packages' names starts no writer. They run
+under a cleared environment whose `PATH` opens with a stand-in `cargo` that lays the fixture's
 scripts, as the case wrote them into its state directory, and prints Cargo's messages; they start Git,
 `/usr/bin/sha256sum` and, for the names of the
 three packages' binary targets, the `cargo` that runs the test with `metadata --no-deps --offline` on

@@ -46,8 +46,10 @@ Run the same way, `kestrike-client`, `kestrike-end-to-end`, `kestrike-inspect`,
 A build needs Linux on x86-64 or AArch64 and, on the host:
 
 - `rustup` with the toolchain that `STABLE` of
-  `.github/workflows/agent-checks.yml` names, as rustup's default or selected
-  through `RUSTUP_TOOLCHAIN`. The commands below name no toolchain.
+  `.github/workflows/agent-checks.yml` names. The `cargo` commands below name
+  no toolchain, so have it as rustup's default or select it through
+  `RUSTUP_TOOLCHAIN`. `build-record write` selects it by itself: for that
+  command leave the variable unset, or set it to exactly that toolchain.
 - The pinned SPDK install with its bundled DPDK, which
   `crates/spdk-sys/src/lib.rs` states under "Prerequisite install". The build
   reads it at `/usr/local`. For an install at another prefix, set
@@ -84,8 +86,9 @@ install already under `PREFIX`. Put that file back ahead of a release build by
 do not commit the change for a release: a build warns of a record without the
 two lines and takes it. The command of such a release build, for a directory
 that does not exist yet in one that does, is
-`bash scripts/tool.sh build-record write --directory "$HOME/release-run-01"`;
-the three below each build a part and write no record.
+`bash scripts/tool.sh build-record write --directory "$HOME/release-run-01"`,
+which gives each build the commit as its source revision; the three below each
+build a part and write no record.
 
 ```sh
 cargo build --locked --release -p kestrike-c           # target/release/libkestrike_c.so
@@ -122,8 +125,8 @@ of digests that ends it, as `LAB`, and its head comment states when the
 program writes each.
 
 A build whose command gives no `KESTRIKE_SOURCE_REVISION`, as each `cargo`
-command of this section, records no source revision with that variable unset,
-so each of the six programs of
+command of this section, records no source revision where that variable is
+unset, so each of the six programs of
 the second command answers `--version` with the word `unrecorded` and a
 receipt of `kestrike-soak` holds that word as its `revision`:
 `crates/kestrike/help/kestrike-bind.md` gives the build command that records
@@ -144,8 +147,8 @@ This command leaves the six programs of the second command as that command
 built them. Run with no subcommand, `kestrike-measure` names its subcommands
 in one line on the error stream and exits 2.
 
-The commands above set no `KESTRIKE_SOURCE_REVISION`, the variable a build
-takes its source revision from. With that variable unset, and run with
+The `cargo` commands above set no `KESTRIKE_SOURCE_REVISION`, the variable a
+build takes its source revision from. With that variable unset, and run with
 `--version`, each of the six
 programs of the second command then prints on standard output
 `<program> unrecorded` and one line for each format it declares for `--version`, names
