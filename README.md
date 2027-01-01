@@ -139,7 +139,7 @@ in one line on the error stream and exits 2.
 The commands above set no `KESTRIKE_SOURCE_REVISION`, the variable a build
 takes its source revision from. Run with `--version`, each of the six
 programs of the second command then prints on standard output
-`<program> unrecorded` and one line for each format it reads or writes, names
+`<program> unrecorded` and one line for each format it declares for `--version`, names
 the variable on the error stream and exits 1. The text on `--version` in
 `crates/kestrike/help/kestrike-bind.md` gives the command that sets the
 variable to the checkout's commit and builds `kestrike-bind`. Set the same
