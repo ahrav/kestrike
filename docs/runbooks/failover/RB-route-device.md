@@ -52,8 +52,9 @@ standby states a limit that fails against its own, or states none that fails any
 `standby-holds g <g> a <a> host <host> at <tick>`. It compares the limits that the standby states in the volume
 record with its own storage's in each view that reads both records, and writes in the view in which the answer
 changes. A tenure that starts beside such a standby writes the line anew. `limit` is the first one that fails,
-by its name in the pair's line of `kestrike-record`, `states` is the standby's value and `wants` the owner's. A
-standby that states no limits is not compared and gets no line: a target planned for `nvme` or `hdd` states none.
+by its name in the pair's line of `kestrike-record`. `states` is the standby's value and `wants` is what the
+comparison asks: the owner's value, and for `admitted` always `true`. A standby that states no limits is not
+compared and gets no line: a target planned for `nvme` or `hdd` states none.
 
 Behind `standby-lacks` the owner serves as before, and a planned handoff to a standby that states
 such a limit resumes `resumed-target`. A takeover skips this comparison: that host can come up with an

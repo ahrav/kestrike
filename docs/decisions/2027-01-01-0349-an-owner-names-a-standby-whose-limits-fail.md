@@ -4,7 +4,7 @@ An owner compares the limits that its named standby states in the volume
 record with its own storage's in each view that reads both records
 (`Duties::judge_standby` in `crates/kestrike/src/host/duties_roll.rs`).
 In the view in which the answer changes it writes one line to the sink
-of its recovery line (`serve` in `crates/kestrike/src/host/serve.rs`):
+of its recovery line (`turn` in `crates/kestrike/src/host/serve.rs`):
 
 - `standby-lacks` names the standby's host, the first limit that fails
   and both values;
