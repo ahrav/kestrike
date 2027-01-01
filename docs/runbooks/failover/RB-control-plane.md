@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 116 |
+| Revision | 117 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -2451,10 +2451,15 @@ Bring the zone back in this order:
    4 because the state directory is gone or holds no watermark goes to
    [RB-store-degraded step W1](RB-store-degraded.md#step-w1-restore-the-watermark-file) by step 3's branch for that status.
    That Rollback gives no start to a unit recorded as `inactive` or `failed` ahead of the holds, to one whose last
-   exit calls for no start, to one under another hold and to one whose table check refused. Where the unit stands
-   stopped, take [step 3](#step-3-restart-a-stopped-service) with its own checks ahead of a start, and count this run
-   among the runs whose recorded `TableId` that step reads again. Behind either road, and whoever made the start, item
-   3's edit goes on only where each of these holds:
+   exit calls for no start, to one under another hold and to one whose table check refused. A unit stays off where that
+   Rollback completed its return to the inactive state: the `hold` line whose state it returned reads `inactive`, step
+   R1's Evidence shows that no start was owed and none was issued, the saved boot setting and the unit's inactivity are
+   verified, and this run's `end` line is written. Leave its hosts `draining` and the zone's hold as it stands, and end
+   this run for that unit here. Take [step 3](#step-3-restart-a-stopped-service) only where step R1 itself refers the
+   unit to step 3, also behind a start that it issued and whose read was not `active`. Step 3's own checks stand ahead
+   of a start there, and its check of the recorded `TableId` covers this run as well as each outstanding return of the
+   unit on this host. Leave every other unit that does not run as found, and escalate to `{escalation_owner}`. Behind
+   either road, and whoever made the start, item 3's edit goes on only where each of these holds:
    - The edit takes `{directory_lock}` first and the unit's lock second, as step 3's repair of the directory file does,
      and keeps both until it has ended. Part 6 of the edit gives back the first alone, so give back the second behind it
      (`exec 8<&-`), and both the same way where one of these reads stops the edit. `{hold_file}`, read under the second,
