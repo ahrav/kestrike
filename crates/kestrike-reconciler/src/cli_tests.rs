@@ -503,7 +503,7 @@ fn check_and_install_refuse_a_repeated_or_excluded_prior_word_where_it_stands() 
         "/dir",
     ];
     let pair = ["--prior", "/kept", "--prior-sha256", &digest];
-    let tails: [(Vec<&str>, &str); 14] = [
+    let tails: [(Vec<&str>, &str); 15] = [
         (
             [&pair[..], &["--prior"]].concat(),
             "expected `--prior` at most once",
@@ -528,6 +528,10 @@ fn check_and_install_refuse_a_repeated_or_excluded_prior_word_where_it_stands() 
         (vec!["--uncompared", "--prior", "/kept", "--dry-run"], APART),
         (vec!["--prior", "/kept", "--uncompared", "--dry-run"], APART),
         (vec!["--uncompared", "--prior-sha256", "bad"], DIGEST_APART),
+        (
+            vec!["--prior-sha256", &digest, "--uncompared", "--dry-run"],
+            DIGEST_APART,
+        ),
         (
             vec!["--prior", "/kept"],
             "expected `--prior-sha256 <digest>` beside `--prior <file>`",
