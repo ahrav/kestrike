@@ -1950,12 +1950,39 @@ impl World {
         numbers.chunks(MAX_KEYS).map(<[u8]>::to_vec).collect()
     }
 
+    /// The pairs of objects that the key groups part and one rule reads together. An activated tenure evicted the
+    /// first object behind a restore from its cut, and the object's own group holds none ahead of the eviction. The
+    /// second object is the one that the tenure restored first. The oracle reads an eviction ahead of the tenure's
+    /// first restore as the recovery's refusal of the entry, and one behind it as the end of an entry that the
+    /// tenure held.
+    fn evictions_behind_a_restore_of_another_group(&self) -> Vec<[u8; 2]> {
+        let groups = self.key_groups();
+        let mut pairs = Vec::new();
+        let mut restored: Vec<u8> = Vec::new();
+        for event in &self.events {
+            match *event {
+                Event::Activate { .. } => restored.clear(),
+                Event::Restore { n, .. } => restored.push(n),
+                Event::Evict { n, .. } => {
+                    let own = groups.iter().find(|group| group.contains(&n));
+                    let apart = |of: &u8| own.is_none_or(|group| !group.contains(of));
+                    let pair = restored.first().map(|&first| [n, first]);
+                    pairs.extend(pair.filter(|_| restored.iter().all(apart)));
+                }
+                _ => {}
+            }
+        }
+        pairs
+    }
+
     /// The history rows' verdict: the client acceptances over the whole history, then for each key group
     /// ([`World::key_groups`]) the verdict of [`preserved`] on the group's history. The checker judges every
     /// activation of that history, one that names no cut included. The positive-preservation judgment returns
     /// one account for each activation that names a cut, in activation order, and none for an activation that
-    /// names no cut. A pass returns those accounts, each summed over the groups. A failing client judgment gives
-    /// the verdict, then the first group's violation, then the first group's other failure.
+    /// names no cut. A pass returns those accounts, each summed over the groups. Each pair of
+    /// [`World::evictions_behind_a_restore_of_another_group`] is judged as a group too, for its verdict alone. A
+    /// failing client judgment gives the verdict, then the first group's violation, then the first group's other
+    /// failure.
     ///
     /// # Panics
     ///
@@ -1969,8 +1996,12 @@ impl World {
         self.only_missed_or_refused_reads_name_unlisted_objects();
         self.damage_outside_reads();
         check_clients(&self.history(None))?;
-        let judged: Vec<_> = (self.key_groups().iter())
-            .map(|group| self.judged_group(group))
+        let groups = self.key_groups();
+        let groups = groups.iter().map(|group| self.judged_group(group));
+        let pairs = self.evictions_behind_a_restore_of_another_group();
+        let pairs = pairs.iter().map(|pair| self.judged_group(pair));
+        let judged: Vec<_> = groups
+            .chain(pairs.map(|judged| judged.map(|_| Vec::new())))
             .collect();
         let violation = judged
             .iter()

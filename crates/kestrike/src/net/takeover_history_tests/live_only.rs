@@ -236,6 +236,68 @@ fn witness(world: &mut World, n: u8) {
     world.events.insert(at, Event::Untrusted { n });
 }
 
+/// A logical eviction of a live-only entry behind the tenure's first restore from its cut shows that the tenure held
+/// the entry, also where that restore is of an object of another key group. The world lists two key groups of two
+/// objects, and the publication of object 4 carries the witness. Evicted behind the restore of object 1 and ahead of
+/// that of object 3, the rows of objects 3 and 4 alone pass, and the whole-history judgment fails. The control evicts
+/// object 4 behind the restore of object 3, and its own group fails. An eviction ahead of every restore is the
+/// recovery's refusal and passes, and the summed account counts each of the three members once.
+#[test]
+fn an_eviction_behind_the_first_restore_of_another_key_group_shows_a_held_live_only_entry() {
+    let held = (Obligation::Restart, "a recovery restored a live-only entry");
+    let tenure = Tenure { g: 3, a: 10 };
+    for (ahead, group_fails, whole_fails) in [(0, false, false), (1, false, true), (3, true, true)]
+    {
+        let mut world = World::new(COUNT, false);
+        witness(&mut world, LIVE_ONLY);
+        let cut = Some(CUT);
+        world.events.push(Event::Activate { tenure, cut });
+        for n in 1..=COUNT {
+            if n == ahead + 1 {
+                world.events.push(Event::Evict {
+                    n: LIVE_ONLY,
+                    label: first(LIVE_ONLY),
+                    durable: true,
+                });
+            }
+            if n != LIVE_ONLY {
+                let (label, cut) = (first(n), CUT);
+                let restore = Event::Restore {
+                    n,
+                    label,
+                    tenure,
+                    cut,
+                };
+                world.events.push(restore);
+            }
+        }
+        for (n, bytes) in trusted() {
+            world.events.push(Event::Read {
+                n,
+                tenure,
+                high_water: Some(tenure),
+                answer: Answer::Hit(first(n), bytes),
+            });
+        }
+        assert_eq!(world.key_groups(), [[1, 2], [3, LIVE_ONLY]]);
+        let judged = [world.judged_group(&[3, LIVE_ONLY]), world.judged_history()];
+        for (judged, (fails, members)) in
+            judged.into_iter().zip([(group_fails, 1), (whole_fails, 3)])
+        {
+            if fails {
+                assert_eq!(violated(judged), held, "behind {ahead} restores");
+            } else {
+                let kept = account(judged);
+                assert_eq!(
+                    (kept.members, kept.served),
+                    (members, members),
+                    "behind {ahead} restores"
+                );
+            }
+        }
+    }
+}
+
 fn unpaired_world() -> World {
     let a = tenure_a_unpaired(COUNT, |n| content(n, first(n)));
     assert_eq!(
