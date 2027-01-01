@@ -284,7 +284,7 @@ impl Publishing {
         let through = (&mut self.store, &mut self.client);
         match step {
             Step::Shared(step) => {
-                let states = (&before.shared, &after.shared);
+                let states = (&before.shared.suffix, &after.shared.suffix);
                 let taken = tenure.act(host, step, states)?;
                 return taken.then_some(()).ok_or_else(|| "a refusal".into());
             }
@@ -575,7 +575,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<String>, String> {
             acts.push((*act).to_owned());
             before = after;
         }
-        let drained = tenure.drained(&mut host, &before.shared);
+        let drained = tenure.drained(&mut host, &before.shared.suffix);
         drained.map_err(at(lost + 1))?;
         publishing
     };
@@ -604,12 +604,14 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<String>, String> {
         let recovers = *step == Step::Shared(super::Step::Recover);
         if recovers {
             let model = suffix::state_under(&trace, i, SUFFIX).map_err(at(i))?;
-            let loaded = host.recovered(&heap(&layout), limits, &after.shared, &model);
+            let loaded = host.recovered(&heap(&layout), limits, &after.shared.suffix, &model);
             publishing.prefix.loaded(loaded.map_err(at(i))?);
+            host.ghosts(&after.shared).map_err(at(i))?;
         }
         publishing.agree(&mut host, &after).map_err(at(i))?;
         if !recovers {
-            host.lost(&after.shared).map_err(at(i))?;
+            host.lost(&after.shared.suffix).map_err(at(i))?;
+            host.ghosts(&after.shared).map_err(at(i))?;
         }
         acts.push((*act).to_owned());
         before = after;

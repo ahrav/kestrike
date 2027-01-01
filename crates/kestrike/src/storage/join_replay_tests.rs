@@ -479,8 +479,8 @@ impl<'s, 'a> Tenure<'s, 'a> {
     }
 
     /// Reads what the log still holds behind `st`, the last state that this tenure serves.
-    fn drained(&self, host: &mut Host, st: &State<'_>) -> Result<(), String> {
-        let last = st.suffix.clone();
+    fn drained(&self, host: &mut Host, st: &suffix::State) -> Result<(), String> {
+        let last = st.clone();
         let drained = self.driven(host, |suffix, world| suffix.drained(world, last));
         drained.map_err(|error| format!("suffix: {error}"))
     }
@@ -490,7 +490,7 @@ impl<'s, 'a> Tenure<'s, 'a> {
         &mut self,
         host: &mut Host,
         slot: usize,
-        (before, after): (&State<'_>, &State<'_>),
+        (before, after): (&suffix::State, &suffix::State),
     ) -> Result<(), String> {
         let bound = self.capture.bound(slot).ok_or("publish without an owner")?;
         let swapped = host.driver == Driver::PublishBySuffix;
@@ -499,12 +499,13 @@ impl<'s, 'a> Tenure<'s, 'a> {
             self.capture.act_attached(&mut self.dev, step)?;
         }
         let (entry, unit) = self.capture.entry(bound).ok_or("publish of no entry")?;
-        let insert = Mutation::insert(slot as u8 + 1, unit as u64, before.suffix.next_id);
+        let insert = Mutation::insert(slot as u8 + 1, unit as u64, before.next_id);
         host.suffix.name((insert.id, insert.unit), entry.clone());
         host.ids.insert(bound, insert.id);
         if swapped {
-            let states = (&before.suffix, &after.suffix);
-            return self.driven(host, |suffix, world| suffix.append(world, insert, states));
+            return self.driven(host, |suffix, world| {
+                suffix.append(world, insert, (before, after))
+            });
         }
         host.suffix.observe(insert, None);
         Ok(())
@@ -518,7 +519,7 @@ impl<'s, 'a> Tenure<'s, 'a> {
         &mut self,
         host: &mut Host,
         slot: usize,
-        (before, after): (&State<'_>, &State<'_>),
+        (before, after): (&suffix::State, &suffix::State),
     ) -> Result<bool, String> {
         let live = self
             .capture
@@ -542,8 +543,9 @@ impl<'s, 'a> Tenure<'s, 'a> {
             if self.submits() != Some(Ok(())) {
                 return Err("a refused removal released the pass".into());
             }
-            let states = (&before.suffix, &after.suffix);
-            self.driven(host, |suffix, world| suffix.append(world, removal, states))?;
+            self.driven(host, |suffix, world| {
+                suffix.append(world, removal, (before, after))
+            })?;
             return Ok(false);
         }
         let mut access = self.storage.pool().lock().ok_or("the pool gate")?;
@@ -555,21 +557,21 @@ impl<'s, 'a> Tenure<'s, 'a> {
         }
         let position = journal.position(slot);
         access.release();
-        if position >> LSN_SHIFT != before.suffix.lsn_head {
+        if position >> LSN_SHIFT != before.lsn_head {
             return Err("the retired slot waits for another block".into());
         }
         host.suffix.observe(removal, Some(position));
         Ok(true)
     }
 
-    /// Runs `step`, which takes the joint state `before` to `after`, and returns whether the storage took it.
+    /// Runs `step`, which takes the suffix model's state `before` to `after`, and returns whether the storage took it.
     fn act(
         &mut self,
         host: &mut Host,
         step: Step,
-        (before, after): (&State<'_>, &State<'_>),
+        (before, after): (&suffix::State, &suffix::State),
     ) -> Result<bool, String> {
-        let (storage, states) = (self.storage, (&before.suffix, &after.suffix));
+        let (storage, states) = (self.storage, (before, after));
         // The volume writes a block that no comparison took ahead of it.
         if matches!(step, Step::BlockDone | Step::Land)
             && !self.printed(host).contains("outstanding: None, sent: 0,")
@@ -618,21 +620,19 @@ impl<'s, 'a> Tenure<'s, 'a> {
                     self.dev
                         .volume
                         .certify_to(certain_end(record.value(), host.session));
-                    if self.dev.volume.certified_to() != after.suffix.certified {
+                    if self.dev.volume.certified_to() != after.certified {
                         return Err("the volume took another certified end".into());
                     }
                 }
             }
-            Step::BlockDone
-                if host.driver == Driver::TickDropped && before.suffix.durable == REMOVAL =>
-            {
-                let done = suffix::Step::Complete(before.suffix.durable as i64);
+            Step::BlockDone if host.driver == Driver::TickDropped && before.durable == REMOVAL => {
+                let done = suffix::Step::Complete(before.durable as i64);
                 self.driven(host, |suffix, world| suffix.act(world, done, states))?;
             }
             Step::BlockDone => {
                 let durable = |_: &mut Device<'_, '_>| {
                     let capture = storage.pool().capture_lock().ok()?;
-                    (capture.suffix.durable() > before.suffix.durable).then_some(())
+                    (capture.suffix.durable() > before.durable).then_some(())
                 };
                 (self.dev.ticked(durable)).ok_or("the front block stays pending")?;
             }
@@ -640,7 +640,7 @@ impl<'s, 'a> Tenure<'s, 'a> {
                 if host.driver != Driver::LandDropped {
                     self.dev.land_waiting()?;
                 }
-                host.suffix.landed = Some(before.suffix.durable as i64);
+                host.suffix.landed = Some(before.durable as i64);
             }
             Step::Lose | Step::Recover => return Err("a serving tenure takes neither".into()),
         }
@@ -704,28 +704,27 @@ impl<'s, 'a> Tenure<'s, 'a> {
 }
 
 impl Host {
-    /// Compares what stands behind the loss, the media, the store's record and the ghosts, with the joint state `st`. The
+    /// Compares what stands behind the loss, the media and the store's record, with the suffix model's state `st`. The
     /// model's phase is `lost`, since the caller dropped the tenure.
-    fn lost(&mut self, st: &State<'_>) -> Result<(), String> {
+    fn lost(&mut self, st: &suffix::State) -> Result<(), String> {
         let kept = self.world(&mut Capture::default(), |suffix, world| {
-            suffix.landed_units(world, &st.suffix)?;
-            suffix.stored(world, &st.suffix)?;
-            let lost = st.suffix.phase == "lost";
+            suffix.landed_units(world, st)?;
+            suffix.stored(world, st)?;
+            let lost = st.phase == "lost";
             lost.then_some(()).ok_or_else(|| "phase".to_owned())
         });
-        kept.map_err(|error| format!("suffix: {error}"))?;
-        self.ghosts(st)
+        kept.map_err(|error| format!("suffix: {error}"))
     }
 
     /// Loads the checkpoint that the stored record names, with the record's suffixes, from the media as the next tenure's
-    /// reader does, and compares what the load gives with what the model's `recover` gives in the joint state `st`. The
-    /// load installs nothing. `storage` supplies the record layout and the metadata-prefix length used to locate payload
+    /// reader does, and compares what the load gives with what the model's `recover` gives in the suffix model's state `st`.
+    /// The load installs nothing. `storage` supplies the record layout and the metadata-prefix length used to locate payload
     /// extents. It returns whether the load is whole: with no damage, nothing withheld and every entry installable.
     fn recovered(
         &mut self,
         storage: &Storage<TestPlatform>,
         limits: LoadLimits,
-        st: &State<'_>,
+        st: &suffix::State,
         model: &Recovered,
     ) -> Result<bool, String> {
         let record = *read(&mut self.client).value();
@@ -735,7 +734,7 @@ impl Host {
         };
         // The low half of a session is twice its epoch, so the next activation's lies two past the lost tenure's.
         let reader = self.session + 2;
-        let (chain, own) = st.suffix.suffixes();
+        let (chain, own) = st.suffixes();
         if own.session != reader {
             return Err("load: session".into());
         }
@@ -771,7 +770,7 @@ impl Host {
         if held != canonical(source.clone()) || base.damage.is_some() || base.slot_withheld != 0 {
             return Err("load: source".into());
         }
-        let named = self.suffix.standing(&st.suffix.base).map(canonical);
+        let named = self.suffix.standing(&st.base).map(canonical);
         let based = named.as_ref() == Some(&held);
         let (entries, slot) = load(suffixes)?;
         let report = &slot.suffix;
@@ -841,15 +840,14 @@ impl Host {
         }
         drop(media);
         let kept = self.world(&mut Capture::default(), |suffix, world| {
-            suffix.landed_units(world, &st.suffix)?;
-            suffix.named_checkpoint(world, &st.suffix)?;
+            suffix.landed_units(world, st)?;
+            suffix.named_checkpoint(world, st)?;
             // The load of the source above opened the slot, as the next tenure's reader.
             based
                 .then_some(())
                 .ok_or_else(|| "checkpoint entries".to_owned())
         });
         kept.map_err(|error| format!("suffix: {error}"))?;
-        self.ghosts(st)?;
         Ok(whole && report.withheld == 0)
     }
 }
@@ -915,13 +913,13 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<String>, String> {
         let act = match (step, &mut tenure) {
             (Step::Lose, serving @ Some(_)) => {
                 let lost = serving.take().expect("a serving tenure");
-                lost.drained(&mut host, &before).map_err(at(i))?;
+                lost.drained(&mut host, &before.suffix).map_err(at(i))?;
                 name.to_owned()
             }
             (Step::Recover, None) => name.to_owned(),
             (_, None) => return Err(at(i)("no tenure serves".into())),
             (_, Some(tenure)) => {
-                let states = (&before, &after);
+                let states = (&before.suffix, &after.suffix);
                 match tenure.act(&mut host, step, states).map_err(at(i))? {
                     true => name.to_owned(),
                     false => format!("refused{}{}", name[..1].to_uppercase(), &name[1..]),
@@ -935,9 +933,9 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<String>, String> {
                 Err("capture: the lost host's memory".into())
             }
             (None, Step::Recover) => suffix::state_under(&trace, i, SUFFIX)
-                .and_then(|model| host.recovered(&storage, limits, &after, &model))
-                .map(drop),
-            (None, _) => host.lost(&after),
+                .and_then(|model| host.recovered(&storage, limits, &after.suffix, &model))
+                .and_then(|_| host.ghosts(&after)),
+            (None, _) => (host.lost(&after.suffix)).and_then(|()| host.ghosts(&after)),
         };
         agreed.map_err(at(i))?;
         taken.push(act);
@@ -945,7 +943,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<String>, String> {
     }
     if let Some(tenure) = &tenure {
         tenure
-            .drained(&mut host, &before)
+            .drained(&mut host, &before.suffix)
             .map_err(at(taken.len()))?;
     }
     Ok(taken)
