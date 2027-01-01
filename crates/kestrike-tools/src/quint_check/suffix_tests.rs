@@ -1530,7 +1530,11 @@ fn a_trace_records_the_uncertified_limit_that_its_case_text_binds() {
 
 #[test]
 fn the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_declaration() {
-    bound(&replay(), ("tombLost", FAMILY, super::MODEL));
+    bound(
+        &replay(),
+        ("tombLost", FAMILY, super::MODEL),
+        &["suffix.qnt", "case.qnt"],
+    );
 }
 
 fn member<'a>(value: &'a Value, name: &str) -> &'a Value {
