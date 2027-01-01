@@ -58,6 +58,16 @@ impl<D: Disk> Sampled<D> {
         }
     }
 
+    fn placed(
+        &self,
+        token: CommandToken,
+        (device, kind): (DeviceRange, Kind),
+        submitted: &Result<(), SubmitRefusal>,
+    ) {
+        let at = |ring: &Rc<Ring>| ring.at(device.start(), kind);
+        self.counted(token, self.ring.as_ref().map_or(kind, at), submitted);
+    }
+
     /// `landed` hands `replayed` the bytes of a read of `reads` whose completion states the whole transfer.
     fn landed(&self, reads: &mut Vec<Read>, completion: &Completion) {
         let Some(at) = (reads.iter()).position(|(token, ..)| *token == completion.token) else {
@@ -112,9 +122,7 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
     ) -> Result<(), SubmitRefusal> {
         // SAFETY: The caller must satisfy the inner driver's `submit_read` preconditions for the unchanged `token`, `device`, and `memory`.
         let submitted = unsafe { self.disk.submit_read(token, device, memory) };
-        let kind =
-            (self.ring.as_ref()).map_or(Kind::Read, |ring| ring.at(device.start(), Kind::Read));
-        self.counted(token, kind, &submitted);
+        self.placed(token, (device, Kind::Read), &submitted);
         if submitted.is_ok() && self.replayed.takes(device) {
             self.reads.push((token, device, memory));
         }
@@ -130,9 +138,7 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
     ) -> Result<(), SubmitRefusal> {
         // SAFETY: The caller must satisfy the inner driver's `submit_write` preconditions for the unchanged `token`, `device`, and `memory`.
         let submitted = unsafe { self.disk.submit_write(token, device, memory) };
-        let kind =
-            (self.ring.as_ref()).map_or(Kind::Write, |ring| ring.at(device.start(), Kind::Write));
-        self.counted(token, kind, &submitted);
+        self.placed(token, (device, Kind::Write), &submitted);
         self.sample();
         submitted
     }
@@ -145,6 +151,7 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
     ) -> Result<(), SubmitRefusal> {
         // SAFETY: The caller must satisfy the inner driver's `submit_write_list` preconditions for the unchanged `token`, `device`, and `pieces`.
         let submitted = unsafe { self.disk.submit_write_list(token, device, pieces) };
+        self.placed(token, (device, Kind::Write), &submitted);
         self.sample();
         submitted
     }
@@ -207,7 +214,10 @@ unsafe impl<D: Disk> Disk for Sampled<D> {
             let timed = ring.as_ref().map(|ring| (ring, now_ns()));
             self.sample();
             if let Some((ring, at_ns)) = timed {
-                ring.looked(at_ns, &picked, self.lost.get());
+                match unwound {
+                    None => ring.looked(at_ns, &picked, self.lost.get()),
+                    Some(_) => _ = ring.entered(at_ns, &picked, self.lost.get()),
+                }
             }
             if unwound.is_none() {
                 for completion in &picked {

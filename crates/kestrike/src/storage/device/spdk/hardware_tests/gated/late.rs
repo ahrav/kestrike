@@ -78,11 +78,11 @@ pub(crate) struct Line {
     pub(crate) number: u64,
     pub(crate) submitted_us: Option<u64>,
     pub(crate) release_us: Option<u64>,
-    /// When the inner driver gave the completion.
+    /// A reading behind the inner driver's pick that gave the completion.
     pub(crate) ended_us: Option<u64>,
-    /// When the caller received the completion.
+    /// A reading behind the last push of the pick that gave the caller the completion.
     pub(crate) handed_us: Option<u64>,
-    /// Delivery sets `handed` to `true` even when a failed clock read leaves `handed_us` as `None`.
+    /// Delivery sets `handed` to `true` even when a clock read that fails or unwinds leaves `handed_us` as `None`.
     pub(crate) handed: bool,
 }
 
@@ -159,6 +159,8 @@ pub(crate) struct Late<D> {
     /// Completion, release time, and index into [`Reports::lines`].
     held: VecDeque<(Completion, u64, usize)>,
     fresh: Vec<Completion>,
+    /// Indices into [`Reports::lines`] of the Reports that the standing pick pushed and has yet to date.
+    pushed: Vec<usize>,
 }
 
 impl<D: Disk> Late<D> {
@@ -169,6 +171,7 @@ impl<D: Disk> Late<D> {
             pending: Vec::new(),
             held: VecDeque::new(),
             fresh: Vec::new(),
+            pushed: Vec::new(),
         }
     }
 
@@ -176,26 +179,33 @@ impl<D: Disk> Late<D> {
         self.disk
     }
 
+    /// `submitted` lists an accepted Report ahead of its reading of the clock, so one that unwinds there keeps its number
+    /// and its entry. Its submission stays unread: it gets no release, and the caller gets it in the pick that takes it.
     fn submitted(&mut self, token: CommandToken) {
         let mut reports = self.reports.borrow_mut();
-        let number = reports.lines.len() as u64 + 1;
-        let submitted_us = (reports.clock)();
+        let line = reports.lines.len();
+        let number = line as u64 + 1;
         let counted = reports.counted(number);
+        reports.lines.push(Line {
+            number,
+            submitted_us: None,
+            release_us: None,
+            ended_us: None,
+            handed_us: None,
+            handed: false,
+        });
+        self.pending.push((token, line, None));
+        let submitted_us = (reports.clock)();
         if counted.is_some_and(|counted| counted + 1 == reports.plan.from) {
             reports.base = submitted_us;
         }
         let release_us = (counted.zip(submitted_us))
             .and_then(|(counted, at)| reports.plan.release(counted, at, reports.base));
-        reports.lines.push(Line {
-            number,
-            submitted_us,
-            release_us,
-            ended_us: None,
-            handed_us: None,
-            handed: false,
-        });
-        self.pending
-            .push((token, reports.lines.len() - 1, release_us));
+        let stated = &mut reports.lines[line];
+        (stated.submitted_us, stated.release_us) = (submitted_us, release_us);
+        if let Some((.., release)) = self.pending.last_mut() {
+            *release = release_us;
+        }
     }
 
     fn released(&mut self, sink: &mut CompletionSink<'_>, now: Option<u64>) {
@@ -207,28 +217,54 @@ impl<D: Disk> Late<D> {
                 continue;
             }
             self.held.remove(at);
-            self.delivered(sink, completion, line, now);
+            self.delivered(sink, completion, line);
         }
     }
 
-    fn delivered(
-        &mut self,
-        sink: &mut CompletionSink<'_>,
-        completion: Completion,
-        line: usize,
-        now: Option<u64>,
-    ) {
+    fn delivered(&mut self, sink: &mut CompletionSink<'_>, completion: Completion, line: usize) {
         let pushed = sink.push(completion);
         debug_assert!(pushed.is_ok(), "a sink with room refused a completion");
-        let line = &mut self.reports.borrow_mut().lines[line];
-        (line.handed_us, line.handed) = (now, true);
+        self.reports.borrow_mut().lines[line].handed = true;
+        self.pushed.push(line);
     }
 
-    /// `sorted` hands on or holds each completion of `fresh` in the driver's order. It reads the clock ahead of its
-    /// take of a Report's `pending` entry, and a completion leaves `fresh` behind its push or its move to `held`. A
-    /// pick that unwinds at the clock therefore keeps the Report and its entry for the next pick, and no pick hands on
-    /// a completion twice.
-    fn sorted(&mut self, sink: &mut CompletionSink<'_>, now: &mut dyn FnMut() -> Option<u64>) {
+    /// `picked` dates the Reports of `fresh` from `before` on, which the standing pick of the inner driver gave. A reading
+    /// that unwinds leaves their times unread for good, since the next pick takes them at a later time.
+    fn picked(&mut self, before: usize) {
+        let line = |completion: &Completion| {
+            let held = |(token, ..): &&Pending| *token == completion.token;
+            self.pending.iter().find(held).map(|(_, line, _)| *line)
+        };
+        let lines: Vec<usize> = self.fresh[before..].iter().filter_map(line).collect();
+        if lines.is_empty() {
+            return;
+        }
+        let mut reports = self.reports.borrow_mut();
+        let now = (reports.clock)();
+        for line in lines {
+            reports.lines[line].ended_us = now;
+        }
+    }
+
+    /// `dated` dates the Reports that the standing pick pushed, behind its last push. The time of each stays unread where
+    /// the reading unwinds, and where the pick unwound ahead of it.
+    fn dated(&mut self) {
+        let pushed = std::mem::take(&mut self.pushed);
+        if pushed.is_empty() {
+            return;
+        }
+        let mut reports = self.reports.borrow_mut();
+        let now = (reports.clock)();
+        for line in pushed {
+            reports.lines[line].handed_us = now;
+        }
+    }
+
+    /// `sorted` hands on or holds each completion of `fresh` in the driver's order. For a Report with a release it reads
+    /// the clock ahead of its take of the `pending` entry, and a completion leaves `fresh` behind its push or its move to
+    /// `held`. A pick that unwinds at the clock therefore keeps the Report and its entry for the next pick, and no pick
+    /// hands on a completion twice.
+    fn sorted(&mut self, sink: &mut CompletionSink<'_>) {
         while !self.fresh.is_empty() && sink.remaining() > 0 {
             let completion = self.fresh[0];
             let report = (self.pending.iter()).position(|(token, ..)| *token == completion.token);
@@ -238,14 +274,14 @@ impl<D: Disk> Late<D> {
                 self.fresh.remove(0);
                 continue;
             };
-            let now = now();
-            let (_, line, release) = self.pending.swap_remove(report);
-            self.reports.borrow_mut().lines[line].ended_us = now;
+            let release = self.pending[report].2;
+            let now = release.and_then(|_| (self.reports.borrow().clock)());
+            let (_, line, _) = self.pending.swap_remove(report);
             match (release, now) {
                 (Some(release), Some(now)) if now < release => {
                     self.held.push_back((completion, release, line));
                 }
-                _ => self.delivered(sink, completion, line, now),
+                _ => self.delivered(sink, completion, line),
             }
             self.fresh.remove(0);
         }
@@ -316,21 +352,21 @@ unsafe impl<D: Disk> Disk for Late<D> {
     }
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
+        self.pushed.clear();
         self.reports.borrow_mut().picks();
-        let clock = Rc::clone(&self.reports);
-        let mut read = None;
-        let mut now = move || *read.get_or_insert_with(|| (clock.borrow().clock)());
         if !self.held.is_empty() {
-            let now = now();
+            let now = (self.reports.borrow().clock)();
             self.released(sink, now);
         }
         // Buffered completions get priority over the next batch from `self.disk`.
-        self.sorted(sink, &mut now);
-        let room = sink.remaining();
+        self.sorted(sink);
+        let (room, before) = (sink.remaining(), self.fresh.len());
         self.fresh.reserve(room);
         self.disk
             .pick_completions(&mut CompletionSink::new(&mut self.fresh, room));
-        self.sorted(sink, &mut now);
+        self.picked(before);
+        self.sorted(sink);
+        self.dated();
     }
 
     fn drained(&self) -> bool {

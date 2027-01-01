@@ -2265,7 +2265,8 @@ ended in success, with its bytes in hex as `raw`, its instant `at`, its reservat
 which names the gate, `opened` and `why`; `capacity`, the device's byte count by the driver's geometry;
 `write`, with `byte`, `len`, `line`, `sha256`, `at`, `outcome` (`ended`, `refused`, `outstanding`), raw
 `status`, `ended` and `why`; `driver_stopped`; `handed_back`; and `note`. A status holds `nvme`, the raw word,
-with its `type` and `code`, or `kernel`. An instant holds `boot_us` and `wall_us`.
+with its `type` and `code`, or `kernel`, or `unsent` for a command that
+the driver took in part. An instant holds `boot_us` and `wall_us`.
 
 A record passes where the open reads `refused` with `Exit::Retire restart::Check::NotHolding`; the tenure
 before equals the tenure after; the commands are one Report that ended in success; both counts of `barred` are
@@ -2275,6 +2276,15 @@ write is the device's last block, its line and digest are the ones its instant g
 reads ahead of the write's, and the write ended with the generic status 0x83; and the driver stopped. The
 checks of the line, the digest and the instants show that a record agrees with itself. `driver_stopped` is
 true where the tenure's stop reads clean and the environment's teardown succeeded.
+
+A Report whose completion the tenure took and whose time it could not read stands as `ended` with its status and
+its bytes. Where the reading unwound, both members of its `at` are null. Where one of the two clocks failed, that
+member alone is. Where a write is recorded, a missing `boot_us` fails the check of its order behind the Report. Without
+a write no order is judged, and the missing write fails. A command that did not succeed, `unsent` among them, fails
+separately. A null `wall_us` fails
+nothing. Where that order is the record's one fault, the cycle shows nothing of the device
+and is run again. Any other fault beside it stands and is looked into. The record states the Report's instant twice,
+at its command and in `report`. The judge reads the one in `report` and does not compare the two.
 
 `handed_back` states whether the owner's own parting handed the device back. It reads false on a sound
 cycle: the parting's read of the block node is a read under the successor's reservation, which the device
@@ -3789,15 +3799,16 @@ start with exit 2.
 
 The owner takes its attach shape from `AttachShape::derive` under `rated.queue` and the two rates, as the
 host's plan does for an `ebs` volume (`docs/sizing.md`, under a stated rate). Under a queue of 192, stated
-rates of 64,000 operations and 4,194,304,000 bytes a second give a table of 192 with 128 read commands and 32
+rates of 64,000 operations and 4,194,304,000 bytes a second give a table of 192 with 128 read commands and 62
 open writes, and 16,000 operations beside the same bytes a table of 96 with 70 and 23. Under a queue of 48
-the table is 48 with 34 and 11 at either rate. The full load is these two shares and not every slot of the
-table: 160 commands of 192, 93 of 96, 45 of 48. State the rates the volume is provisioned for. The volume is
-held to the derived open writes (`Volume::bound_open_writes`). The read operations are `rated.gets` where that
-is more than the shape's, the endpoint admits as many GETs of them as a read response buffer backs, and the
-PUT cap is `rated.puts`, or the standard test owner's where that is more, so the endpoint can admit more
-requests than the table holds commands. The endpoint has two peers: the tenure's own operations on the
-in-memory link, and the client at `peer` over UDP. Each peer's share is half the request slots, half the GETs
+the table is 48 with 34 and 11 at 16,000 operations, and with 34 and 12 at 64,000. The full load is these two
+shares and not every slot of the table: 190 commands of 192, 93 of 96, and 45 or 46 of 48. State the rates the
+volume is provisioned for. The volume is held to the derived open writes (`Volume::bound_open_writes`). The read
+operations are `rated.gets` where that is more than the shape's, the endpoint admits as many GETs of them as a
+read response buffer backs, and the PUT cap is `rated.puts`, or the standard test owner's where that is more, so
+the endpoint can admit more requests than the table holds commands. The endpoint has two peers: the tenure's own
+operations on the in-memory link, and the client at `peer` over UDP. Each peer's share is half the request slots,
+half the GETs
 and half the PUTs. A fill that finds the journal's room taken waits for it or is refused, and is acknowledged
 only behind its record's admission.
 
@@ -3813,6 +3824,7 @@ metadata commands and reservation commands. The count is the polling thread's at
 the device held in that instant: a command that the device has ended and no poll has picked up counts as open,
 and a poll picks up no more terminals than its batch has room for. A read and a write
 below the metadata prefix of the layout the tenure runs on, the volume record's, count as metadata commands.
+A write of several pieces is one command of its kind.
 The file holds 24 header words and the last 4,096 entries, each word 8 bytes, little-endian; the header states
 the run, the cycle and the full load. The full load is the shape's read commands and its open writes, each
 held apart. Every word is written through a shared mapping, so the file keeps what a killed owner wrote.
@@ -3826,6 +3838,9 @@ held apart. Every word is written through a shared mapping, so the file keeps wh
 - The first poll that returns a command ended by a reservation conflict, a preempt abort, an abort request or a
   queue deletion, or that reads the device lost, is the shut-out: the ring states its entry and the status,
   takes no entry behind it, and that poll runs neither `end_fulls` nor `tell`.
+- A poll in which the driver's pick unwinds has its entry, or is the shut-out. It counts as no full poll and runs
+  neither `end_fulls` nor `tell`, so no kill ends the owner inside a failed pick. Below the full load it counts
+  against the 80 us of a stretch as every other poll does.
 
 **The hold.** With `hold` the driver's wrapper stops ahead of the submit of the successor's first Register, so the
 volume lists no registration of the successor while the former owner fills its table:
@@ -4041,11 +4056,14 @@ command, and the open record reads `"open":"refused"` with the `reason_code` `en
 `measure: environment:` of the owner's error stream names the cause.
 
 Each run takes a run name of its own that holds the first eight digits of the head it runs: the service
-manager names the owner's unit by the run and keeps an earlier run's lines under the same name. Its load
-acknowledges more fills than a cut can take: the steady time is long enough for 219 refills beside 112 seeded
-keys. A tenure under the record runs the suffix bounds that the host's plan gives an `ebs` owner whose delta
-region holds 8,192 blocks or more, which the gated sizing lays for every pattern under these bounds: 8 queue
-blocks, 2,048 uncertified blocks, a step of 2,048 and a margin of 1,024, a flush age of 1 ns and no rest
+manager names the owner's unit by the run and keeps an earlier run's lines under the same name. Its load has to
+acknowledge more fills than a cut can take, which is 1,320 of them at the least, however many first fills of the
+keys are among them. Fewer supplies a void reason: the verdict is `void` unless a rule that was reached fails.
+Neither the steady time nor the count of the fills sent shows the count: read it
+from the fills that the load's log holds as acknowledged.
+A tenure under the record runs the suffix bounds that the host's plan gives an `ebs` owner whose delta
+region holds 8,192 blocks or more, which the gated sizing lays for every pattern under these bounds: 32 queue
+blocks, 2,048 uncertified blocks, a step of 2,048 and a margin of 1,024, a flush age of 2 ms and a rest of 10 ms
 (`CUT_BOUNDS` in `gated/sizing.rs`, from the kind's rows of `storage/device/shape.rs`). A PUT's claim waits
 for journal room for each PUT that holds a place, and under the gated owner's own bounds that room holds fewer
 PUTs than the shape has open writes.

@@ -12,9 +12,9 @@ use super::commands::Road;
 use super::owner::{Admitting, Attacher, Inside, Stored};
 use super::owner_tests::{Run, shape, tenured_by};
 use super::returned::{
-    Asked, At, BLOCK, Barred, Clock, Deposed, FORMER, HOLDER, Outcome, Peer, Probe, REFUSAL,
-    Return, SERVED, Seen, Sent, Served, Verdict, alone, block_of, judged, line_of, stated, stood,
-    tenure_named,
+    Asked, At, BLOCK, Barred, Clock, Deposed, Ended, FORMER, HOLDER, Outcome, Peer, Probe, REFUSAL,
+    Return, SERVED, Seen, Sent, Served, Stated, Verdict, alone, block_of, judged, line_of,
+    recorded, stated, stood, tenure_named,
 };
 use crate::bind::FreshRecords;
 use crate::bind::authority_tests::{Setup, owner_setup};
@@ -1178,10 +1178,12 @@ fn the_bar_refuses_and_counts_each_command_but_a_report_ahead_of_the_driver() {
     assert_eq!(registry.medium, 0, "the driver saw no read and no write");
 }
 
-/// The bar hands on each completion that its driver delivered once and in the driver's order, also where its observer
-/// unwinds on one of them: that completion stays for the next pick, and its Report's record stays pending, since no pick
-/// observes a completion a second time. A bar that took a completion out of its queue ahead of its observer would lose
-/// the second one, and a bar that pushed ahead of its observer would hand on a completion whose Report it still reads.
+/// The bar hands on each completion that its driver delivered once and in the driver's order, which is not the order of
+/// the tokens here, also where its observer unwinds on one of them: that completion stays for the next pick, and its
+/// Report's record states its status and the bytes that the driver wrote at an unread time. Each Report has the length
+/// that the driver's limits give it. A bar that took a completion out of its queue ahead of its observer would lose the
+/// second one, one that sorted its queue by token would hand on 2 ahead of 3, one that stated a Report behind its clock
+/// alone would leave a Report pending that its caller holds, and one that stated it ahead of its copy would keep zeros.
 #[test]
 fn the_bar_hands_on_each_completion_once_and_in_order_where_its_observer_unwinds_on_one() {
     use crate::storage::PoolKind;
@@ -1199,12 +1201,17 @@ fn the_bar_hands_on_each_completion_once_and_in_order_where_its_observer_unwinds
         assert_ne!(readings.get(), 2, "the clock's second reading unwinds");
         at(readings.get())
     });
-    let mut barred = Barred::new(conflicting(disk, &registry()), Rc::clone(&seen), clock);
+    let registry = registry();
+    held_by_the_peer(&registry);
+    let mut barred = Barred::new(conflicting(disk, &registry), Rc::clone(&seen), clock);
     let buffers = [0; 3].map(|_| arena.acquire(PoolKind::ReadResponse).unwrap());
-    let tokens = [1, 2, 3].map(CommandToken::from_raw);
+    let tokens = [1, 3, 2].map(CommandToken::from_raw);
+    let length = barred.reservation_limits().unwrap().report_bytes();
+    assert_eq!(length, 640, "a Report of eight registrants");
     for (token, buffer) in tokens.into_iter().zip(&buffers) {
         let report = ReservationCommand::Report { not_before: 0 };
-        let memory = buffer.range(BLOCK).unwrap();
+        let block = buffer.range(BLOCK).unwrap();
+        let memory = DmaRange::new(block.addr(), block.offset(), length);
         // SAFETY: `memory` is the prefix of an arena buffer that the case holds past its last pick and hands to no
         // other command, and each token names one command.
         let submitted = unsafe { barred.submit_reservation(token, report, memory) };
@@ -1234,14 +1241,87 @@ fn the_bar_hands_on_each_completion_once_and_in_order_where_its_observer_unwinds
     );
     let seen = seen.borrow();
     let ends = seen.commands.iter().map(|asked| match &asked.ended {
-        Outcome::Ended { at, .. } => Ok(*at),
+        Outcome::Ended { status, at, bytes } => Ok((*status, *at, bytes.clone())),
         other => Err(other.clone()),
     });
+    let written = buffers
+        .each_ref()
+        .map(|buffer| buffer.bytes()[..length as usize].to_vec());
+    assert!(
+        written
+            .iter()
+            .all(|bytes| bytes.iter().any(|byte| *byte != 0))
+    );
+    let ended = |index: usize, at: At| Ok((DeviceStatus::Nvme(0), at, written[index].clone()));
     assert_eq!(
         ends.collect::<Vec<_>>(),
-        [Ok(at(1)), Err(Outcome::Pending), Ok(at(3))],
-        "the first and the third Report ended at their own readings, and the second is as the unwind left it"
+        [ended(0, at(1)), ended(1, At::default()), ended(2, at(3))],
+        "each Report ended with its bytes, the second at a time that the unwind left unread"
     );
+}
+
+/// A Report whose command the driver took in part ends as `Unsent`, here at an unread time. The judge reads the record that
+/// states it, and fails it on the Report. A reader that knew the raw word and the kernel's result alone would refuse its
+/// own writer's record, and the start's check would end as behind an unsettled write.
+#[test]
+fn a_report_that_ended_as_unsent_reads_back_from_the_record_that_states_it() {
+    let case = returned(Planted::default());
+    let limits = super::owner::limits().unwrap();
+    let seen = Seen {
+        commands: vec![Asked {
+            command: "report",
+            ended: Outcome::Ended {
+                status: DeviceStatus::Unsent,
+                at: At::default(),
+                bytes: Vec::new(),
+            },
+        }],
+        ..Seen::default()
+    };
+    let ended = Ended {
+        open: Opened::Refused,
+        code: REFUSAL.to_owned(),
+        reason: None,
+        clean: true,
+        parted: false,
+    };
+    let stated = Stated {
+        named: (RUN, CYCLE, 3),
+        instance: Some(INSTANCE),
+        own: Some(own()),
+        peer: Some(peers()),
+        tenure: (None, None),
+        ended: &ended,
+        limits,
+    };
+    let written = recorded(&stated, &seen);
+    let unread = json!({"boot_us": null, "wall_us": null});
+    let report = json!({
+        "command": "report",
+        "outcome": "ended",
+        "status": {"unsent": true},
+        "at": unread,
+        "why": null,
+    });
+    assert_eq!(written["commands"], json!([report]));
+    let verdict = judged(&written, limits).unwrap();
+    assert_eq!((verdict.exit(), verdict.served), (1, Served::No));
+    let asked =
+        "the tenure asked [(\"report\", \"ended\", Some(Unsent))] where one Report ends in success";
+    assert!(
+        verdict.faults.iter().any(|fault| fault == asked),
+        "{:?}",
+        verdict.faults
+    );
+    for status in [
+        json!({"unsent": false}),
+        json!({"unsent": true, "kernel": 0}),
+    ] {
+        let mut record = case.record.clone();
+        record["commands"][0]["status"] = status.clone();
+        let refused = judged(&record, limits).unwrap_err();
+        assert_eq!(refused, "status holds no status", "{status}");
+    }
 }
 
 fn words<'w>(set: &'w [(&'w str, String)]) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'w {
@@ -2067,14 +2147,20 @@ fn the_judge_holds_the_write_to_its_line_its_block_and_the_report_s_instant() {
         let verdict = judged(&record, limits).unwrap();
         assert_eq!(verdict.faults, [fault], "peer.{member} of a third host");
     }
-    let mut late = case.record.clone();
-    late["report"]["at"]["boot_us"] = json!(5000);
-    late["commands"][0]["at"]["boot_us"] = json!(5000);
-    let verdict = judged(&late, limits).unwrap();
-    assert_eq!(
-        verdict.faults,
-        ["the Report's instant does not read ahead of the write's"]
-    );
+    for (reading, what) in [
+        (json!(5000), "a Report behind the write"),
+        (serde_json::Value::Null, "a Report at an unread time"),
+    ] {
+        let mut record = case.record.clone();
+        record["report"]["at"]["boot_us"] = reading.clone();
+        record["commands"][0]["at"]["boot_us"] = reading;
+        let verdict = judged(&record, limits).unwrap();
+        assert_eq!(
+            verdict.faults,
+            ["the Report's instant does not read ahead of the write's"],
+            "{what}"
+        );
+    }
 }
 
 #[test]

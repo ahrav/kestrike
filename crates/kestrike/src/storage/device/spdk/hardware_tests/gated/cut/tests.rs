@@ -24,10 +24,12 @@ use crate::net::{
     Received, Status,
 };
 use crate::storage::checkpoint::{SuffixBounds, SuffixLimits};
-use crate::storage::device::sim::{Mode, SCRIPT, SimConfig, StatusForm, sim};
+use crate::storage::device::sim::{
+    Mode, SCRIPT, SimConfig, SimControl, SimDisk, StatusForm, Unwind, sim,
+};
 use crate::storage::{
-    CommandToken, Completion, DeviceStatus, Disk, LineagePreempt, PoolKind, ReservationCommand,
-    ReservationLimits, gate_fixture,
+    CommandToken, Completion, CompletionSink, DeviceRange, DeviceStatus, Disk, DmaRange,
+    LineagePreempt, PoolKind, ReservationCommand, ReservationLimits, gate_fixture,
 };
 
 const DONE: DeviceStatus = DeviceStatus::Nvme(0);
@@ -970,6 +972,151 @@ fn a_hold_writes_the_went_record_that_the_judge_reads() {
     let went = std::fs::read_to_string(setup.state.join("cell-cut-went.1")).unwrap();
     let read = super::commands::stated_by(&went, "by");
     assert_eq!(read, Ok((named(), "signal".to_owned())));
+}
+
+/// A sampling wrapper over a simulated device, on a thread whose arming holds a ring with `hooks`.
+fn sampled(
+    hooks: (Option<At>, Option<At>),
+    full: Held,
+) -> (
+    Sampled<SimDisk>,
+    SimControl,
+    std::path::PathBuf,
+    (Setup, super::Arming),
+) {
+    let (ring, path, setup) = ring(full, hooks.0, hooks.1);
+    let text = format!(
+        r#"{{"listen":"127.0.0.1:0","peer":"127.0.0.1:9","fills":7,"rated":{RATED},"ring":{{"end_fulls":null,"tell":null}}}}"#
+    );
+    let stated = serde_json::from_str(&text).unwrap();
+    let planned = super::planned(&stated).unwrap();
+    let armed = super::arming(super::Armed {
+        listen: stated.listen,
+        peer: stated.peer,
+        shape: planned.0,
+        puts: stated.rated.puts,
+        fills: stated.fills,
+        open_writes: planned.1,
+        ring: Some(Rc::new(ring)),
+        hold: None,
+    });
+    super::laid(4096);
+    let (disk, control) = sim(SimConfig {
+        seed: 7,
+        capacity: 1 << 18,
+        queue_depth: 8,
+        max_transfer: 8192,
+        form: StatusForm::Kernel,
+        mode: Mode::Direct,
+        script: SCRIPT,
+    });
+    (Sampled::new(disk), control, path, (setup, armed))
+}
+
+/// A pick of the driver that unwinds under the full load reaches the ring and ends no cut. Two writes are open, and the
+/// driver gives one of them and unwinds, so one is open at that poll, which is the full load. The ring states the poll,
+/// and neither hook runs, although each is due at the first full poll. The caller holds the write that ended, and the
+/// next pick is the cut's. A relay that ran the ring's hooks there would kill its process inside a failed pick, and the
+/// check of the cut would read a whole one.
+#[test]
+fn a_pick_that_unwinds_under_the_full_load_stands_in_the_ring_and_fires_no_hook() {
+    let one = Held {
+        writes: 1,
+        ..Held::default()
+    };
+    let ((tell, told), (end, ends)) = (counting(0), counting(1));
+    let (mut disk, control, path, _armed) = sampled((Some(tell), Some(end)), one);
+    let arena = gate_fixture::arena();
+    let buffers = [1, 2].map(|_| arena.acquire(PoolKind::ReadResponse).unwrap());
+    let tokens = [1, 2].map(CommandToken::from_raw);
+    for (token, buffer) in tokens.into_iter().zip(&buffers) {
+        let device = DeviceRange::new(4096 * token.raw(), 4096).unwrap();
+        // SAFETY: The case holds each buffer past the pick that hands on its write, and gives it to that write alone.
+        // The simulated device reads it during driver and control calls on this thread.
+        unsafe { disk.submit_write(token, device, buffer.range(4096).unwrap()) }.unwrap();
+    }
+    let mut sink = Vec::with_capacity(8);
+    let mut picked = |disk: &mut Sampled<SimDisk>| {
+        let pick = || disk.pick_completions(&mut CompletionSink::new(&mut sink, 8));
+        let returned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(pick)).is_ok();
+        let tokens: Vec<u64> = sink.iter().map(|done| done.token.raw()).collect();
+        (returned, tokens)
+    };
+    control.post(tokens[0]);
+    control.unwind_next(Some(Unwind::Pushed));
+    assert_eq!(picked(&mut disk), (false, vec![1]));
+    let failed = stated(&path);
+    let entries: Vec<Held> = failed.entries.iter().map(|(_, held)| *held).collect();
+    assert_eq!((entries, told.get(), ends.get()), (vec![one], 0, 0));
+    assert_eq!((failed.told, failed.end), (None, None));
+    assert_eq!(picked(&mut disk), (true, vec![1]));
+    assert_eq!(
+        (told.get(), ends.get()),
+        (1, 1),
+        "the next pick is the cut's"
+    );
+    assert_eq!(stated(&path).end.map(|(_, held, _)| held), Some(one));
+    control.post(tokens[1]);
+    assert_eq!(picked(&mut disk), (true, vec![1, 2]));
+}
+
+/// A pick that unwinds below the full load ends the standing stretch as one that returns does. The load is full at 1 us,
+/// one write short at 2 us by a pick that unwound, and full again at 301 us. The 299 us between are more than a stretch
+/// passes over, so the word of a 300 us stretch is due at 601 us. A ring that left the time of the failed poll out would
+/// send it at 301 us.
+#[test]
+fn a_failed_pick_below_the_full_load_ends_the_stretch_of_the_word() {
+    let (tell, told) = counting(300_000);
+    let (ring, path, _setup) = ring(full(), Some(tell), None);
+    for (token, kind) in [(1, Kind::Read), (2, Kind::Read), (3, Kind::Write)] {
+        ring.submitted(token, kind);
+    }
+    ring.looked(1_000, &[], false);
+    _ = ring.entered(2_000, &[ended(3, DONE)], false);
+    ring.submitted(4, Kind::Write);
+    ring.looked(301_000, &[], false);
+    assert_eq!(told.get(), 0, "a stretch that began at 301 us");
+    ring.looked(601_000, &[], false);
+    assert_eq!(told.get(), 1);
+    assert_eq!(stated(&path).told, Some((3, 601_000, full())));
+}
+
+/// A write list that the driver took is one open command of the ring, whatever its pieces: a payload write at or beyond
+/// the prefix, and a metadata command below it. One that the driver refuses counts as none.
+#[test]
+fn a_write_list_stands_in_the_ring_as_one_command_of_its_kind() {
+    let (mut disk, control, path, _armed) = sampled((None, None), full());
+    let arena = gate_fixture::arena();
+    let buffers = [0; 3].map(|_| arena.acquire(PoolKind::ReadResponse).unwrap());
+    let ranges = buffers.each_ref().map(|buffer| buffer.range(4096).unwrap());
+    let mut listed = |token: u64, start: u64, pieces: &[DmaRange]| {
+        let bytes = 4096 * u32::try_from(pieces.len()).unwrap();
+        let device = DeviceRange::new(start, bytes).unwrap();
+        // SAFETY: The case holds the buffers of `pieces` past the pick that hands on the write, and gives each to one
+        // accepted write alone. The simulated device reads them during driver and control calls on this thread, and keeps
+        // none of a write that it refuses.
+        unsafe { disk.submit_write_list(CommandToken::from_raw(token), device, pieces) }
+    };
+    assert!(
+        listed(1, 16384, &ranges).is_err(),
+        "past the device's transfer"
+    );
+    assert_eq!(listed(2, 8192, &ranges[..2]), Ok(()));
+    assert_eq!(listed(3, 0, &ranges[2..]), Ok(()));
+    let mut sink = Vec::with_capacity(8);
+    disk.pick_completions(&mut CompletionSink::new(&mut sink, 8));
+    control.tick(64);
+    disk.pick_completions(&mut CompletionSink::new(&mut sink, 8));
+    assert_eq!(sink.len(), 2, "both lists end ahead of their buffers' drop");
+    let entries: Vec<Held> = (stated(&path).entries.iter())
+        .map(|(_, held)| *held)
+        .collect();
+    let open = Held {
+        writes: 1,
+        metadata: 1,
+        ..Held::default()
+    };
+    assert_eq!(entries, [open, Held::default()]);
 }
 
 /// A successor held behind its Register stands in the former owner's next Report, which retires that owner ahead of
