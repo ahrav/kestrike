@@ -2084,10 +2084,12 @@ fn a_point_behind_overwrites_that_settled_runs_past_the_end_of_their_time() {
         let returned = Instant::now();
         if cell.starts() < 8 {
             // The overwrites begin where the second pass ended, and a refusal of theirs ends
-            // the command. The time between the two is therefore the overwrites' own and a
-            // little more, whatever the starts ahead of them took, and an attempt is run again
-            // only where that time reached the overwrites' bound: a flat window that reads
-            // unsettled inside its time fails the case. The refusal is one of the overwrites'
+            // the command. The time between the two is therefore the overwrites' own and more:
+            // it takes in the checks behind that pass and the writing of the record. So an
+            // attempt is run again only where that time reached the overwrites' bound and the
+            // record's own step says so as well: the command reads the step's seconds behind
+            // the overwrites and ahead of the record's writing, so a cut that came early fails
+            // the case however long the record took. The refusal is one of the overwrites'
             // two sentences, whole and with this attempt's bound: the one for a fio that ran
             // past their end, or the one for a window behind it, with the seconds it states.
             let refusal = ran.expect_err("a command whose point started no fio");
@@ -2104,6 +2106,27 @@ fn a_point_behind_overwrites_that_settled_runs_past_the_end_of_their_time() {
                     && (refusal == cut || behind.is_some_and(|seconds| seconds >= most)),
                 "{refusal:?} behind {phase:?} of overwrites is no time of {most} s that they ran out of"
             );
+            // The record of the discarded attempt is read ahead of the discard. It ends 1 with
+            // that refusal and no rung, and its third step is the overwrites, unsettled, over
+            // their bound or more. Five runs are a window that was read, and only the sentence
+            // for a window comes behind them.
+            let record = cell.record();
+            assert_eq!(*of(&record, "exit"), Value::Integer(1));
+            assert_eq!(*of(&record, "refusal"), text(&refusal));
+            assert!(items(of(&record, "rungs")).is_empty());
+            let step = of(&record, "condition.steps.2");
+            assert_eq!(*of(step, "step"), text("overwrite"));
+            assert_eq!(*of(step, "settled"), Value::Bool(false));
+            let seconds = match of(step, "seconds") {
+                Value::Decimal(seconds) => seconds.parse::<f64>().expect("the step's seconds"),
+                other => panic!("{other:?}"),
+            };
+            assert!(
+                seconds >= most as f64,
+                "{refusal:?} behind overwrites of {seconds} s is no time of {most} s"
+            );
+            let five = *of(step, "runs") == Value::Integer(5);
+            assert_eq!(behind.is_some(), five, "{refusal:?} behind {step:?}");
             return false;
         }
         ran.expect("the point runs past the time of the overwrites");
