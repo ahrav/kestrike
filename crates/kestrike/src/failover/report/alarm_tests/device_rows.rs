@@ -410,7 +410,9 @@ fn a_guarded_entry_ends_a_byte_row_s_latch_and_moves_its_high_water_with_no_rise
 
 /// A byte row looks at the wide count of its own command alone: an entry that states one wide count and not the
 /// other raises the wide row for the one and the byte row for the other. The rise from 3 tells a row that hears a
-/// rise from one that hears the largest byte value alone.
+/// rise from one that hears the largest byte value alone. Each accepted report is held to the schema that the
+/// step names and to the wide counts that its entry states, ahead of the firings: a matrix that sealed this
+/// build's schema four times would show nothing of the three others.
 #[test]
 fn a_byte_row_is_set_aside_by_its_own_wide_count_alone_at_each_schema_that_can_state_one() {
     for schema in [13, 14, 15, 16] {
@@ -427,14 +429,27 @@ fn a_byte_row_is_set_aside_by_its_own_wide_count_alone_at_each_schema_that_can_s
                     at_schema(schema, entry)
                 });
                 let inputs = accepted("one form or both", &steps);
+                let who = format!(
+                    "schema {schema} from {from}, wide reads {reads}, wide writes {writes}"
+                );
+                for (input, count) in inputs.iter().zip([from, from + 1]) {
+                    let Input::Record { view, .. } = input else {
+                        panic!("a tick among the reports: {who}");
+                    };
+                    let wide = |stated: bool| stated.then_some(u64::from(count));
+                    let told = (
+                        view["schema"].as_u64(),
+                        view["entries"][0]["read_failed"].as_u64(),
+                        view["entries"][0]["write_failed"].as_u64(),
+                    );
+                    let sealed = (Some(u64::from(schema)), wide(reads), wide(writes));
+                    assert_eq!(told, sealed, "{who}");
+                }
                 for (stated, byte, wide) in [
                     (reads, "read-failed-byte", "read-failed"),
                     (writes, "write-failed-byte", "write-failed"),
                 ] {
                     let (fires, silent) = if stated { (wide, byte) } else { (byte, wide) };
-                    let who = format!(
-                        "schema {schema} from {from}, wide reads {reads}, wide writes {writes}"
-                    );
                     assert_eq!(places(fires, "ticket", &inputs), [1], "{fires}: {who}");
                     assert_eq!(places(silent, "ticket", &inputs), NEVER, "{silent}: {who}");
                 }
