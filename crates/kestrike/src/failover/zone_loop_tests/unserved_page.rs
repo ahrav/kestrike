@@ -1,6 +1,6 @@
 //! The tests check the first tick on which `shard-unserved` fires in the zone loop's `ZonePart` sequence.
 
-use crate::failover::records::{EventKind, Host, MAX_EVENTS, ShardRecord};
+use crate::failover::records::{EventKind, Host, MAX_EVENTS, ShardRecord, VolumeId};
 use crate::failover::report::alarm_tests::controls::slot;
 use crate::failover::report::alarm_tests::fired_on_parts;
 use crate::failover::report::status::{ALARMS, Alarmed, CLASSES, Class, ZonePart, closed_at};
@@ -12,7 +12,7 @@ use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::status::{Blocker, ShardState, Unserved};
 use crate::net::ownership::ShardGeneration;
-use crate::storage::store::Key;
+use crate::storage::store::{Key, Outcome, Store, Write};
 
 use super::actuate::{Cell, plant_shard, plant_volume, shard};
 use super::observe::S;
@@ -1181,8 +1181,8 @@ fn with_no_report_source_only_a_retired_owner_of_the_zone_s_own_table_runs_a_clo
 /// shard's owner, whose instance has ended, as retired. A row whose first reading of the store table is the zone's own
 /// lists a shard with no record first, and the table reads as another fleet's once the second directory lists shard 1.
 /// The other rows read the two in the other order. `unread` names a key that does not read and its ticks, on which the
-/// survey cannot tell whose the table is. `starts` is the clock's first tick and `pages` that of its page: a clock with
-/// no page stands at zero.
+/// survey cannot tell whose the table is. `lacking` leaves shard 1 with no volume record that decodes from the start on.
+/// `starts` is the clock's first tick and `pages` that of its page: a clock with no page stands at zero.
 #[test]
 fn the_last_reading_of_the_table_as_foreign_holds_the_clock_of_a_retired_owner_whose_report_is_unread()
  {
@@ -1193,25 +1193,51 @@ fn the_last_reading_of_the_table_as_foreign_holds_the_clock_of_a_retired_owner_w
     let census = Key::Standbys(super::observe::ZONE);
     let active = Key::Volume(Cell::new(6, 1).shard(1).active);
     let on = |key, tick| Some((key, tick..=tick));
+    let undecoded: fn(&Cell) = |cell| {
+        let key = Key::Volume(cell.shard(1).active);
+        let held = cell.store().0.borrow().current(&key).cloned().unwrap();
+        let write = Write::Exact {
+            expect: held.version,
+            value: vec![0xff; held.value.len()],
+        };
+        let written = cell.store().clone().write(&key, &write);
+        assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+    };
+    let unrecorded: fn(&Cell) = |cell| {
+        plant_shard(cell, 1, |record| {
+            record.active = VolumeId::new("vol-ff").unwrap();
+        });
+    };
     let rows = [
-        (true, None, None, None),
-        (true, on(absent, LISTED - 1), None, None),
-        (true, on(record, LISTED), None, None),
-        (true, on(census, LISTED), None, None),
-        (true, on(active, LISTED), Some(LISTED), None),
+        (true, None, None, None, None),
+        (true, None, on(absent, LISTED - 1), None, None),
+        (true, None, on(record, LISTED), None, None),
+        (true, None, on(census, LISTED), None, None),
+        (true, None, on(active, LISTED), Some(LISTED), None),
         // A limit of the hold and not its aim: no survey behind the listing can tell whose the table is, so the reading
         // of the earlier directory stands, and the page fires for the other fleet's shard.
         (
             true,
+            None,
             Some((active, LISTED..=LAST)),
             Some(LISTED),
             Some(PAGED),
         ),
-        (false, None, Some(LISTED), Some(PAGED)),
-        (false, on(active, LISTED), Some(LISTED + 1), Some(PAGED + 1)),
+        // A limit of how a survey tells whose the table is and not the aim of the hold: a shard whose volume record does
+        // not decode or does not stand binds no instance, so another fleet's table reads as the zone's own.
+        (true, Some(undecoded), None, Some(LISTED), Some(PAGED)),
+        (true, Some(unrecorded), None, Some(LISTED), Some(PAGED)),
+        (false, None, None, Some(LISTED), Some(PAGED)),
+        (
+            false,
+            None,
+            on(active, LISTED),
+            Some(LISTED + 1),
+            Some(PAGED + 1),
+        ),
     ];
-    for (own_first, unread, starts, pages) in rows {
-        let row = format!("own first {own_first}, unread {unread:?}");
+    for (number, (own_first, lacking, unread, starts, pages)) in rows.into_iter().enumerate() {
+        let row = format!("row {number}, own first {own_first}, unread {unread:?}");
         let mut cell = Cell::new(6, 1);
         let owner = cell.shard(1).owner;
         let bound = if own_first { 900 } else { owner.get() };
@@ -1219,6 +1245,9 @@ fn the_last_reading_of_the_table_as_foreign_holds_the_clock_of_a_retired_owner_w
             let attach = held.events.last_mut().unwrap();
             attach.instance = Some(crate::failover::sim::instance(bound));
         });
+        if let Some(plant) = lacking {
+            plant(&cell);
+        }
         cell.fixture.world.faults.reports = (1..=cell.fixture.hosts).map(host).collect();
         cell.lose(owner.get());
         let second = cell.fixture.listing.clone().unwrap();
@@ -1235,9 +1264,13 @@ fn the_last_reading_of_the_table_as_foreign_holds_the_clock_of_a_retired_owner_w
             }
             let failed = unread.as_ref().filter(|(_, ticks)| ticks.contains(&at));
             cell.faults.borrow_mut().unread = failed.map(|(key, _)| *key);
-            let tick = acted(&mut cell);
+            let directory = Ok(cell.fixture.directory());
+            let tick = (cell.zone).tick(directory, &mut cell.fixture.world, cell.now_us);
+            assert!(tick.survey.plan().steps.is_empty(), "{row}: tick {at}");
+            cell.now_us += 10 * S;
             let listed = at >= LISTED;
-            let foreign = failed.is_none().then_some(own_first == listed);
+            let binds_other = own_first == listed && lacking.is_none();
+            let foreign = failed.is_none().then_some(binds_other);
             let reading = tick.survey.observation().records_foreign();
             assert_eq!(reading, foreign, "{row}: the table at tick {at}");
             let runs = starts.filter(|&first| at >= first);
