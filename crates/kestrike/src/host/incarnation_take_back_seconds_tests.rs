@@ -150,7 +150,7 @@ struct Seconds {
     /// The statuses of A's incarnations. Those of its wait come through its link.
     feed: Feed,
     /// The supervisor's core of A's process under the shell's policy, from the start of A's wait on. The tenure ahead
-    /// of that wait served, so no unplanned end stands behind the core there.
+    /// of that wait served, so no unplanned end stands behind the core there. [`Seconds::ended`] says what it is given.
     core: Core,
     next: Option<Due>,
     /// The starts of A that met the attach error, each with the exit label that its `Starting` status carries.
@@ -324,10 +324,11 @@ impl Seconds {
     /// own preempt, behind its bump, unless A's connect refuses from the take-back on. A start on a second of
     /// `answers` serves, says that it serves one second on, and publishes up to the last of them, where a serving turn
     /// ends it in a fault. Each other start calls its connector once, meets the attach error there, writes no bump
-    /// and holds within its second. The supervisor's core takes the statuses and the exit of each and gives the next.
+    /// and holds within its second. Behind each of these ends the supervisor's core gives the next start.
     ///
     /// A start that finds the record naming another host leaves the stored item at its version and its bytes, issues
-    /// no reservation command, though its connect would be answered, and ends waiting. No start follows it.
+    /// no reservation command, though its connect would be answered, and ends waiting. The core is given nothing of it,
+    /// so no start follows it.
     fn start(&mut self) {
         let Some(due) = self.next.take_if(|due| due.at == self.at) else {
             return;
@@ -409,8 +410,12 @@ impl Seconds {
         ended
     }
 
-    /// The run `run` of A ends in `exit` on the second `at`, behind `statuses`. The supervisor's core takes them and
-    /// gives the next start. Its wake falls on a whole second, as the timeline's seconds need.
+    /// The run `run` of A ends in `exit` on the second `at`, behind `statuses`, and the supervisor's core gives the
+    /// wake and the exit label of the next start. That wake falls on a whole second, as the timeline's seconds need.
+    ///
+    /// The core is given what this call gives it, and runs under no shell. Of each status it gets whether the status is
+    /// one of a served tenure, under the incarnation that the core started last and not under the one that the status
+    /// names. The second of the end is its caller's word.
     fn ended(&mut self, run: u32, at: u64, exit: &Exit, statuses: &[Status]) {
         let incarnation = self.core.last().expect("a start of A");
         for status in statuses {
@@ -627,7 +632,7 @@ fn designated(laid: Laid) -> Seconds {
     run.read.clear();
     run.fenced = None;
 
-    // A wait publishes no status of a served tenure.
+    // A wait publishes no status of a served tenure, so the core is given its end alone.
     run.ended(RERUN - 1, BACK, &exit, &[]);
     let next = run.next.as_ref().map(|due| due.at);
     assert_eq!(next, Some(BUMP), "A's next start");
@@ -724,10 +729,10 @@ fn nominated(read: &[Second]) -> Option<u64> {
 /// otherwise for this road; the case asserts what the code does today, and B's name is an input that stands for a
 /// loop which was started again.
 ///
-/// What the helper lays on the seconds is an input and no reading: C's last turn, each start of A, the designation of
-/// B, and the fence of A. The mark of that fence starts B's takeover by itself, with no nomination
-/// (`Takeover::at_mark`). So the helper counts the fence from the first nomination of B's agent and lays none where
-/// none comes.
+/// What the helper lays on the seconds is an input and no reading: C's last turn, the second on which each incarnation
+/// of A ends, the designation of B, and the fence of A. The supervisor's core gives the backoff behind each of those
+/// ends. The mark of A's fence starts B's takeover by itself, with no nomination (`Takeover::at_mark`). So the helper
+/// counts the fence from the first nomination of B's agent and lays none where none comes.
 ///
 /// The seconds that the case asserts, by the rules that state them:
 ///
@@ -921,9 +926,10 @@ fn a_host_that_reads_its_take_back_ahead_of_the_next_bump_stays_healthy_over_its
 /// any owner's: the bit falls, B's agent nominates, and once A is fenced B takes the shard over and serves its
 /// retained contents.
 ///
-/// The inputs: the start of A's agent on 40, each start of A, the designation of B, and the fence of A 60 seconds
-/// behind the first nomination of B's agent. B's name stands for a loop that was started again. B's side is one
-/// production incarnation: its wait takes the nominations of its own agent, and its takeover goes on to the tenure.
+/// The inputs: the start of A's agent on 40, the second on which each incarnation of A ends, the designation of B, and
+/// the fence of A 60 seconds behind the first nomination of B's agent. B's name stands for a loop that was started
+/// again. B's side is one production incarnation: its wait takes the nominations of its own agent, and its takeover
+/// goes on to the tenure.
 ///
 /// The seconds that the case asserts, by the rules that state them:
 ///
