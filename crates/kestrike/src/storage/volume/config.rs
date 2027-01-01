@@ -60,6 +60,9 @@ pub struct VolumeConfig {
     /// Set where the plan asked for the tables of shared pages and its engine budget has none: the bytes that the
     /// budget lacks for them, and 0 where a cause other than the budget refused the plan with the tables.
     pub tails_short: Option<u64>,
+    /// Set where this storage writes a removal as a name of the object's block and place in the journal, and clear where
+    /// it writes the key whole. The owner's plan alone sets it, by the device's kind (set on `nvme`, clear on `ebs` and
+    /// `hdd`); a start reads both forms whatever it says.
     pub short_removals: bool,
     /// Clean reserve `R` in [`IO_UNIT`](super::super::IO_UNIT)s: a claim of `C` charged units requires at least `C + R + U` free units, where `U` is the escrow of units promised to builders, and otherwise refuses `CleanReserve`, so every claim leaves `R` free beside the promised units. Validation requires `R >= 1`, `R + Cmax <= P` for the largest object's charged units `Cmax` and the payload units `P = V - metadata_units`, and with maintenance `R + Cmax <= low_units`.
     pub reserve_units: u64,
