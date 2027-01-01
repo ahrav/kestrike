@@ -461,19 +461,27 @@ count, the key count and the hot key inside it.
 
 The cluster checker judges each collected GET whose terminal an engine's
 outcome supplied under that outcome, which the driver keeps in test builds
-ahead of its own terminal, against the bytes the GET's steps took from the
-engine. A GET whose terminal the driver wrote with no outcome of an engine,
+ahead of its own terminal: a complete GET against the bytes its terminal
+carries, and every other GET against the bytes its steps took from the
+engine, which the driver's test record holds. A GET whose terminal the driver wrote with no outcome of an engine,
 at its deadline, by a cancel or where no endpoint admitted it, is judged as
 the driver's: the checker makes up no outcome for it and holds the bytes
 its steps took to a prefix of one upload. A GET that took a fragment, did
 not end complete and left no record of the bytes it took fails the run. A
-publication or an acknowledged INVALIDATE that another owner than the key's
+complete read, a publication or an acknowledged INVALIDATE that another
+owner than the key's
 routing contract names decided, or whose terminal names no owner, fails the
 routing rule where it is collected, and raises no floor and earns no count.
-A healthy phase's probe of an owner passes once each client's engine at
-that owner holds no request and no receive reservation, beside the drivers'
-word that every collected GET and upload left its table and the uploading
-client's source slots and uploads.
+A healthy phase's probe of an owner passes once the drivers' word is that
+every collected GET, upload and invalidate left its table and each
+client's engine at that owner holds no request and no receive reservation,
+beside the uploading client's source slots and uploads. Where the probed
+owner refused the probe's upload under storage pressure, the refusal
+counts under a terminal that names that owner alone, and the probe's read
+then credits the owner by a complete read that passed every check there
+or by a miss that owner's reply decided; a miss that another owner's reply
+decided fails the routing rule, and one whose terminal names no owner
+credits nothing.
 
 ### Controls in a sweep
 

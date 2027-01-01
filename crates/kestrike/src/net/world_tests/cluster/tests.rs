@@ -437,14 +437,15 @@ fn swarm_roots_run_the_members_they_select_to_a_counted_pass() {
 /// The two wrong-owner controls and the stale-read control fail the
 /// cluster checker's named checks. A wrong-owner control plants through
 /// the key function the drivers are given, which sends key 0's operations
-/// to the next owner, and the first violation among its drawn roots is the
-/// routing rule's. The world holds key 0's operations at the owner that
-/// function names, and the rule fires where the first decision of that
-/// owner is collected, a publication, an acknowledged invalidate or a
-/// complete read, on the endpoint its terminal names, which is not the
-/// contract's. The upload's recorded owner does not decide it: a probe's
-/// upload records the contract's owner, owner 0, while endpoint 1
-/// publishes it, and it is the terminal that fails the routing rule.
+/// to the next owner. The case runs each control's roots in their order
+/// and takes the first whose run ends in a violation, and that violation
+/// is the routing rule's; it holds nothing of the turn at which the
+/// violation fell or of the decision that raised it. The rule has two
+/// guards, which other cases hold apart. A publication and an
+/// acknowledged invalidate fail it by the endpoint their terminal names.
+/// A complete read fails it by either of two comparisons: the owner its
+/// upload was sent to against the contract's owner, and the endpoint its
+/// terminal names against that owner.
 /// `a_read_another_owner_served_fails_the_routing_rule_by_its_deciding_endpoint`
 /// holds the rule for a read whose upload names the contract's owner.
 #[test]
@@ -4942,12 +4943,14 @@ impl crate::sim::turn::Hook for Observations {
 /// wrong form is an engine that reports `Failed` behind a fragment it
 /// handed out, planted where the driver's step reads the engine's
 /// terminal, ahead of the driver's record of it. On the first swarm root
-/// whose run has such a terminal, the turn that collects the GET records
-/// `Failed` where the same member without the plant records `Incomplete`
-/// under the same status, and the run ends in the rule on bytes under an
+/// whose run has such a terminal, the first unequal pair of a turn's
+/// observed variant and status, between the run with the plant and the
+/// same member without it, reads `Failed` where the plain run reads
+/// `Incomplete` under the same status, and the planted run ends in the
+/// rule on bytes under an
 /// outcome that hands none out; the member without the plant passes and
 /// counts. Armed behind more windows than the run closes, the plant
-/// changes no terminal and the run records what the plain one records. A
+/// leaves the same sequence of those pairs as the plain run. A
 /// collector that made the engine's outcome again from the terminal's
 /// status and the mark of a handed fragment records `Incomplete` in both
 /// runs and passes the plant.
@@ -5162,8 +5165,8 @@ fn off_its_route() -> Option<super::Failure> {
 /// to the next owner. Key 0's upload goes to owner 0, which publishes and
 /// binds it, and the invalidate of key 0, tracked at partition 0, leaves
 /// for owner 1, which holds no object of the key. While owner 1's links
-/// lose every datagram, that invalidate ends with no acknowledgment and
-/// nothing fails: the submit and the send are no violation. On sound
+/// lose every datagram, no acknowledgment of that invalidate is handed
+/// out and nothing fails: the submit and the send are no violation. On sound
 /// links owner 1 acknowledges, and the routing rule fails in the step in
 /// which the clients hand the partition that terminal, `Acknowledged`
 /// under endpoint 1, with no GET issued: the acknowledgment raises no
@@ -5214,8 +5217,8 @@ fn an_invalidate_the_next_owner_acknowledged_fails_the_routing_rule_at_its_ackno
                     .map(|(_, endpoint)| endpoint)
                     .collect::<Vec<_>>()
             };
-            // Owner 1 answers nothing: the invalidate sent to it ends
-            // unacknowledged, and the judge holds no failure for it.
+            // Owner 1 answers nothing: no acknowledgment of the invalidate
+            // sent to it is handed out, and the judge holds no failure.
             cells[1].set_faults(
                 super::link_faults(100, 0, 0, 0),
                 super::SOUND,

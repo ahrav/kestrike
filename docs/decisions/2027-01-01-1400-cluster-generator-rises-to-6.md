@@ -26,15 +26,15 @@ of minima under version 6.
   their count only under the endpoint that the key's routing contract
   names (`Checker::routed`). Another owner's decision, and a terminal that
   names no endpoint or a number no owner has, is the routing rule's
-  violation, recorded where the decision is collected, which can change
+  violation, checked where the decision is collected and recorded where
+  it is the run's first failure, which can change
   the candidates of later turns.
 
 The same change judges three more things at the draws a root already had,
 and by the entry of 2026-12-30 they leave the version: the outcome an
 engine gave a GET whose terminal that outcome supplied is judged as the
-engine gave it, a healed probe reads
-the request census and the receive reservations of each engine at the
-probed owner, and a GET that did not complete with the mark of a take and
+engine gave it, a healed probe passes only where each engine at the
+probed owner holds no live request and no receive reservation, and a GET that did not complete with the mark of a take and
 no record of its bytes fails the rule on an incomplete GET that exposed
 none.
 
@@ -49,7 +49,8 @@ The listing line of the catalog's case prints `generator=6`. The
 `transition` of `b-driver-runs-under-cluster-profiles` in
 `verification/obligations.json` names version 6 and the roots its cases
 run. No root of a case was exchanged for the version: the scans select by
-their stated premises, and the roots that are fixed in their cases pass
+their stated premises, and the live profiles' roots that are fixed in
+their cases pass
 under version 6. No table of the campaign supervisor that names cluster
 profiles, seeds or controls changes.
 
@@ -62,9 +63,35 @@ wrong-owner control, each run of `cluster-wrong-owner`, and most of
 `cluster-long`, `cluster-extent`, `cluster-stale-read`, the late controls,
 `cluster-version-end` or the ordering controls moved. Every bundle's
 digest changes, since the configuration record names the version. The
-drain can delay a swarm run's probes: of the swarm roots compared, more
+drain can delay a swarm run's probes: of `cluster-swarm` roots 1 to 80, more
 end at the turn limit than did under version 5.
 
 **Limits.** The comparison is of one worker and of those roots, in process
 and not through the supervisor. No sweep was run under version 6 for this
 decision.
+
+**The version stays 6 across the change that holds the healed probe's
+credit to its owner.** The ruling was made in place of the repository's
+owner, by the entry of 2026-12-30 named above: a change of what the
+cluster harness judges leaves the version. Behind a probe upload that its
+owner refused under storage pressure, the probe is credited by a complete
+read that passed every check at that owner or by that owner's own miss; a
+complete read that the judge refused credited it before, and now the probe
+starts over. No run of a live profile moves, and neither does a root that
+a case fixes or the choice of a scan. The change moves the turns of the
+control `cluster-swarm-unremoved` at root 23 behind that run's first
+failure, where the plant has acted: the run's first failure stays "an
+owner binds a version an acknowledged invalidation covered" and its end
+stays the manifest's turn limit, and its bundle's digest reads
+`5bb52dbaf69793b92fc22a9d24e72e56a5b45e274677052bfe082c8eff347b8a` ahead
+of the change and
+`0977d76455da6e35c127c881fb0c4c8e04e41ad68ad7b2a01f9dc23a1e8e0e8e` behind
+it. Cost: two bundles of that root at version 6 can differ across this
+change, and the build that each bundle pins tells them apart. Limits: the
+comparison is of one worker, in process under the counts of the crate's
+sample manifest and not through the supervisor, over `cluster-broad` roots
+1 to 30, `cluster-pressure` 1 to 12, `cluster-long` 1 to 2,
+`cluster-extent` 1 to 4, `cluster-swarm` 1 to 80, `cluster-wrong-owner` 1
+to 12, `cluster-stale-read` 1 to 8, the three late controls 1 to 6 each,
+`cluster-version-end` 1 to 4, the seven swarm controls 1 to 24 each and
+the three ordering controls 1 to 12 each; no sweep was run.

@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-b-driver-runs-under-cluster-profiles-roots-run-and-pairs",
+  "kind": "contract-change",
+  "changed": "The invariant of b-driver-runs-under-cluster-profiles in verification/obligations.json states two clauses otherwise, each cut to what its case asserts, and gains none. The clause of the live profiles said that each run passes at its pinned roots; it now says at the roots its cases run, since the transition names which of them a case's scan finds and which are fixed in their cases. The clause of the engine that reports failed behind a handed fragment said the first turn whose observed variant and status differ, and that the plant armed behind the run changes no turn's observed variant or status; it now says the first unequal pair of observed variant and status between the two runs, and the same sequence of those pairs, which is what the case compares. No other clause changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-driver-runs-under-cluster-profiles",
+    "reason": "The record lists the case that holds each clause: the cases of the five live profiles, and an_engine_that_reports_failed_behind_a_handed_fragment_fails_the_bytes_check. LIMITS: a pair holds a turn's observed variant and status and no other byte of its record; the runs are over simulated owners, devices and links in virtual time on one thread; no sweep, no device and no hosted shell is part of the record."
+  }
+}

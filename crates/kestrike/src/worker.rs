@@ -4734,7 +4734,7 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     /// a change of either changes no turn the scheduler selects. A choice
     /// record's own tag stands at the payload's first byte, a selection's
     /// value and bound behind it, and an identity's domain, actor and site
-    /// at payload offsets 2, 3 and 9.
+    /// at payload offsets 3, 4 and 10.
     fn scheduled_selection(records: &[[u8; RECORD]]) -> Option<usize> {
         use crate::sim::trace::Tag;
         const IDENTITY: u8 = 1;

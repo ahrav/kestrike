@@ -1310,8 +1310,10 @@ struct Checker {
     windows: u32,
     /// The plant is armed: its windows closed.
     planted: bool,
-    /// The owner at which an engine holds the request the leak plant or
-    /// the kept-slot plant left unretired.
+    /// The owner at which an engine holds what a resource plant left: the
+    /// request the leak plant or the kept-slot plant left unretired, or
+    /// the GET the kept-lease plant began, whose first fragment's lease
+    /// the plant keeps behind the request it retires.
     leaked: Option<u8>,
     /// The plant did what a rule forbids: an owner the contract does not
     /// name completed a GET of key 0, decided a publication of it or
@@ -1324,7 +1326,10 @@ struct Checker {
     /// INVALIDATE of its key completed with a version that INVALIDATE
     /// named. The leaked-unit plant acts when `leak_unit` reserves its
     /// unit, and the uncounted plant acts when owner 0's transport reports
-    /// its armed swallow spent. An ordering plant acts when it changes a
+    /// its armed swallow spent. The failed-behind plant acts once a
+    /// driver's step read an engine's `Incomplete` as `Failed`, by the
+    /// drivers' own count from the plant's arming. An ordering plant acts
+    /// when it changes a
     /// read. A partition records the same binding observed later in its
     /// own [`Cell::late`], and [`Cluster::planted`] reads both. A run that
     /// finishes or stops at a limit with no failure after either missed
@@ -1817,8 +1822,9 @@ impl Checker {
     /// passes raises its key's floor to the version it read, for GETs
     /// issued later. A GET an engine decided is held to the engine's own
     /// outcome: `Incomplete` exposed bytes, and `Missing`, `Pressure` and
-    /// `Failed` exposed none. A GET its driver ended alone has no outcome
-    /// of an engine, and the bytes an engine handed it, if any, are held
+    /// `Failed` exposed none. No outcome of an engine supplied the terminal
+    /// of a GET its driver ended alone, and the bytes an engine handed it,
+    /// if any, are held
     /// to what an incomplete GET's are. A probe's read that ended with
     /// `Missing` is held to the contract's owner by the endpoint its
     /// terminal names: the contract's owner's miss is kept as `missed`,
