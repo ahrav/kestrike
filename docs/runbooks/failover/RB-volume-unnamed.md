@@ -371,9 +371,10 @@ the record again (`stepped` in `host/duties.rs`).
   [RB-bind-volume step 3](RB-bind-volume.md#step-3-bind), which prints it ahead of every comparison, so its
   volume and its address need only be well formed: as root,
   `kestrike-inspect bind-record --state-dir DIR --volume vol-0123456789abcdef0 --address 0000:00:00.0`,
-  with DIR the state directory. Escalate to `{escalation_owner}` with its output where it prints no such line,
-  as over a record that is refused, unread or none, and where no host of that instance stands, as behind a
-  replaced instance over a restored disk. A host whose
+  with DIR the state directory's absolute path. Escalate to `{escalation_owner}` with its output where it
+  prints no such line, as over a record that is refused, unread or none, and where no host of that instance
+  stands, as behind a replaced instance over a restored disk. Where the word has not returned three minutes
+  behind its start, leave that shell as it is and escalate as well. A host whose
   instance or boot does not read ends it with status 1 and `the host's instance or its boot cannot be read`: run the
   word again in the host's own mount namespace, and escalate where the line stays. The word holds the mappings
   to no boot: behind a restart of the host it runs with no new bind. Its line gives the version at which it read
