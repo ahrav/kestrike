@@ -406,9 +406,10 @@ fn awaited(what: &str, mut stands: impl FnMut() -> bool) {
     }
 }
 
-/// Runs `client` beside the tenure of start `ordinal` once its open record stands. The tenure of another case's rig goes
-/// on to its client where that record did not come inside its own wait, and the client's failure would name another
-/// cause. Each call of a client ends at the exercise's own limit.
+/// Runs `client` beside the tenure of start `ordinal` once its open record stands. The tenure of the crash cases' rig
+/// goes on to its client where that record did not come inside its own wait. The client's failure would then name
+/// another cause, and the end of a client that does nothing would ask for the tenure's stop ahead of its open. Each call
+/// of a client ends at the exercise's own limit.
 fn opened<T>(exercise: &Exercise, ordinal: u64, client: impl FnOnce() -> T) -> T {
     let open = exercise.base.state.join(record_name("open", ordinal));
     awaited("the open record", || open.exists());
@@ -2679,7 +2680,9 @@ fn the_step_behind_a_kill_damages_the_journal_that_the_next_start_refuses() {
     let word = Word::JournalCertified;
     cell.damaged(word);
     let rigs = (&mut cell.rig, &mut cell.doubled);
-    let (second, (), _) = tenure_over(&cell.cycle, rigs, (2, &given), untouched(), |_| ());
+    let (second, (), _) = tenure_over(&cell.cycle, rigs, (2, &given), untouched(), |_| {
+        opened(&exercise, 2, || ())
+    });
     assert_eq!(second.open, Opened::Refused, "{second:?}");
     let end = end_record(cell.cycle.base(), 2, Ended::Failed);
     state::publish(cell.cycle.dir(), "cell-end.2", end.as_bytes()).unwrap();
