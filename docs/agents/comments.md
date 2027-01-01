@@ -88,7 +88,7 @@ these readings:
   the same words outside quotes are reported.
 
 The check leaves the tracker references of two sets of files unread. Their
-rewrite is decided with the chaos contract and its owner. A pass of the check
+rewrite is decided with the chaos contract. A pass of the check
 approves no change to them: `chaos/approval-policy.md` says who may change a
 frozen path, and the other files change as any file does.
 

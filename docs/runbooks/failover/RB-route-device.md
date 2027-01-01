@@ -3,10 +3,10 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 87 |
+| Revision | 90 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost, its served reads fail checks or a warm load read it twice with two answers, or a serving owner's Report has aged past its bound, and has opened the procedure its row names, or has recorded an observation. |
-| Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device`, `hold-recorded-holder` and `connect-slow` name [RB-hold-device](RB-hold-device.md) directly. |
+| Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device`, `hold-recorded-holder`, `connect-slow` and `command-unanswered` name [RB-hold-device](RB-hold-device.md) directly. |
 | Entry conditions | A device alarm fired. |
 | Global abort | A step would act: every action is a step of the procedure the table names. |
 | Required access | `{report_viewer}`; `{state_dir}`; `{ec2_read_role}`; `{store_read_role}`; for step G3, read access to the image, granted with its handover. For step R1, read access to `{owner_config}` on the owner's host. The decoder `kestrike-record`, for each store record that this guide decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
@@ -68,7 +68,7 @@ refused writes none: its counts stand in `entries.retention` and in the owner's 
 | Span `retained-readiness` | The moment a restored entry could first be read; `rows` counts the restored entries. It reads `-..-` where the start restored none. | As `initialization`. |
 | Span `fill-readiness` | The first payload write at `live`. It reads `-..-` where the first hit came ahead of it. | None for `-..-`: the line is not written again when a fill follows. |
 | Count `installed` | The entries that the warm load restored, those among them that read expired included. | Where it reads 0 and the shard record named a checkpoint at the start, read `omitted` and `expired`, and take the shard as started cold. |
-| Count `omitted` | The entries that the load left out because they carry no expiry pair or the shard's coverage of its INVALIDATEs names them. | None for a few. Where it reads most of the load, go by the row `absent-pair` of [RB-route-recovery](RB-route-recovery.md). |
+| Count `omitted` | The entries that the load left out because they carry no expiry pair, because the shard's coverage of its INVALIDATEs names them, or because the load has no usable tail unit for a member of a shared tail page. | None for a few. The total names no cause. Where it reads most of the load, go by the row `absent-pair` of [RB-route-recovery](RB-route-recovery.md) only where `entries.absent_pairs` rose in the tenure that saved the entries. |
 | Count `expired` | The entries that the load left out because their deadline had passed. | None. |
 | Count `failed-units` | The units of the checkpoint slot that failed their check. The entries with a row on a failed data unit are lost, and fills wait for the tenure's first Publish. | Go by the row `retention-damage` of [RB-route-recovery](RB-route-recovery.md), which fires once for the tenure. |
 | Count `unread-units` | The data units of the slot that the device could not read and that the load gave up, with the entries on them. | As `failed-units`. Where two tenures in a row read above 0, that row names the escalation to `{escalation_provider}`. |
@@ -246,7 +246,11 @@ refused writes none: its counts stand in `entries.retention` and in the owner's 
   is the series' baseline, which fires nothing and is defects of the tenure all the same.
   A count that stands still across two
   readings of one tenure (`entries.tenure`) shows no newly counted read, not a healed volume, and the defects it
-  counted stand; go to step G2.
+  counted stand; go to step G2. Keep three statements apart in what you write: no slot damage detected, which a null
+  `first_damage` in the account of a warm load gives and this count does not; no new counted read failure, which a count
+  of `read-defect` that stands still gives for the reads that fail a check, and that of `read-failed` for the commands
+  that the device failed; and payloads verified for named keys, which only a complete read of those keys gives, with
+  bytes equal to those known for them.
   `read-failed` and `write-failed` fire on a rise of their count. A count that stands still
   across two readings of one tenure shows no newly failed command, not a healed device, and the first reading of
   a tenure follows the rule of `read-defect` above; go to step G2.
@@ -397,19 +401,26 @@ The row is silent for:
 - a device that answers its Reports and withholds single commands: the window renews and the age stays young.
   The ticket `owner-stalled` reads such a tenure's flat count of reads
   ([RB-blocker](RB-blocker.md#an-owner-that-stalls-while-its-health-bit-reads-true)), and a report of schema 16
-  counts in `entries.unanswered` each command that the device held for 30 s or longer, which no row reads;
+  carries in `entries.unanswered` the serving duties' count of commands that the device held with no answer for
+  30 s or longer, which the ticket `command-unanswered` reads; the count misses some such commands, which
+  [RB-hold-device](RB-hold-device.md#a-device-command-that-the-device-held-with-no-answer) lists;
 - a device that answers some Reports late and one inside its deadline in each serving window: the window renews
   and the age stays within one serving window. The owner's count of Reports given up (`given_up` of
   `ReportCounts` in `storage/volume/authority.rs`) is the one sign of it. The report carries it as
   `entries.reports_late`, which no row reads: compare two reports of one tenure.
 
-Three tickets can read the same event beside the page. Where the reconciler reads host reports, `shard-recovering`
+Further rows, each a ticket, can read the same event beside the page. Once the window ends,
+`serving-window-closed` tickets the tenure ahead of the page, in both forms of the stall: it reads the refusal
+that the entry carries behind the window's end. Where the reconciler reads host reports, `shard-recovering`
 counts the shard in class `recovering`, by zone and with no shard named
 ([RB-blocker](RB-blocker.md#a-shard-that-stays-recovering)). `owner-stalled` tickets the tenure once six of its
 reports show no rise of its completed reads, as it does for an idle owner; step T1 of
 [its section](RB-blocker.md#an-owner-that-stalls-while-its-health-bit-reads-true) reads an owner that answers
 each read with an error as no stall of that procedure. Where a suffix block waited when the stall began,
-`suffix-flush-lag` tickets the tenure ([RB-route-recovery](RB-route-recovery.md)).
+`suffix-flush-lag` tickets the tenure ([RB-route-recovery](RB-route-recovery.md)). A stall that leaves the
+tenure's commands with no answer for 30 s or longer also tickets `command-unanswered`, ahead of the page
+([RB-hold-device](RB-hold-device.md#a-device-command-that-the-device-held-with-no-answer)); a stall that fails
+each Report ends its commands and does not.
 
 ### Step R1: Compare the installed row with the owner's configuration
 

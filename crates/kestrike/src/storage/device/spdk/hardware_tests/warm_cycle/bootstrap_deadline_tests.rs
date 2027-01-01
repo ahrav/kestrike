@@ -1,8 +1,16 @@
 //! The timing driver, its rig and its verdict over the simulated device.
+//!
+//! [`simulated`] holds [`ONE_VOLUME`] for its body, so each case that goes
+//! through it does: a call builds a simulated volume of its own, and the
+//! lock bounds how many of those volumes stand at once in the test process,
+//! whose peak resident memory the workspace lane holds to `LIBRARY_PEAK_MIB`
+//! of `scripts/rust-lane.sh`, to one. A new fixture that builds such a
+//! volume takes the lock.
 
 use std::cell::Cell;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Mutex, PoisonError};
 
 use super::super::super::cell::measure::UNSTOPPED;
 use super::super::super::cell::sim::{Sim, SingleReach};
@@ -42,10 +50,19 @@ impl<'a> Start<'a> for Sim<'a> {
 
 const DRAIN: Patience = Patience::Polls(1 << 12);
 
+/// Held by [`simulated`] from its first statement to its end. libtest runs
+/// the cases on threads of one process, so without the lock the simulated
+/// volume of every case in flight stands in that process at once. A call
+/// of `simulated` makes no second call inside its own, which would wait on
+/// the first. A case that panics poisons the lock, and the next call takes
+/// it all the same.
+static ONE_VOLUME: Mutex<()> = Mutex::new(());
+
 fn simulated<T>(
     (kind, unit): (DeviceKind, u32),
     act: impl FnOnce(&mut TimingRig<Sim<'_>>, (&Path, &Shape)) -> T,
 ) -> T {
+    let _one = ONE_VOLUME.lock().unwrap_or_else(PoisonError::into_inner);
     let single = match kind {
         DeviceKind::Nvme => Some(((0x1d0f, 0xcd01), binding::Reach::Instance)),
         DeviceKind::Hdd => Some(((0x1d0f, 0x8061), binding::Reach::Attached)),

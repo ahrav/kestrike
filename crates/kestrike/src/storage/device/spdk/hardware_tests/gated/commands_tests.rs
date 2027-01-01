@@ -2412,6 +2412,10 @@ pub(super) mod custody {
 
         /// `rooted` expects an empty directory. The returned `Cycle` removes `root` on drop.
         pub(super) fn rooted(root: PathBuf) -> Self {
+            /// The digest of the running executable, which no case changes. Its read takes about a second, and a case can
+            /// build a cycle for each of some fifty rows.
+            static IMAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+            let image = IMAGE.get_or_init(|| super::super::super::cell::tools::built().unwrap());
             let state = root.join("state");
             std::fs::create_dir(&state).unwrap();
             std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -2442,10 +2446,7 @@ pub(super) mod custody {
                     "WORKLOAD_SHA256",
                     super::super::super::cell::tools::sha256_of(WORKLOAD),
                 ),
-                (
-                    "IMAGE_SHA256",
-                    super::super::super::cell::tools::built().unwrap(),
-                ),
+                ("IMAGE_SHA256", image.clone()),
             ];
             let mut vars: HashMap<String, String> = (given.into_iter())
                 .map(|(name, value)| (Reader::name(name), value))

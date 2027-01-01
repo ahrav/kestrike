@@ -7,7 +7,9 @@
 //! ([`InstanceMark`](super::InstanceMark)) is another record: it names a kernel device object. Each format 5
 //! mappings entry records the bound function's instance mark. The boot id's form is the one the mappings record's boot field has.
 //!
-//! Invariants:
+//! Invariants. Together they hold that a start is admitted only where no mark of the running boot stands, and
+//! that a removal takes away no mark but its own; the list and the text behind it name the windows in which
+//! that rests on the rules the writers of this tree keep.
 //!
 //! - ONE-RECORD: the mark is the record the measurement cell's commands lodge and read under the same name.
 //!   [`MarkedBoot::of`] judges its bytes for an owner's admission. So an owner's start and the cell's start,
@@ -54,7 +56,10 @@
 //!   mark's name, so the lay replaces no entry and stages none: an entry that stands at the name stays as it
 //!   stood, and the lay refuses. Behind the directory's sync the lay looks at the name once more and answers
 //!   that the mark stands only where the directory's own entry at the name, on the directory's mount, is the
-//!   file it laid.
+//!   file it laid. That look reads the file's link count as a removal's looks do (REMOVES-ITS-FILE): a laid
+//!   file with a second name hides from it an unlink of the mark's name, and a rename of another file over
+//!   that name, behind the look's pin, and the lay then answers that its mark stands where the name links
+//!   nothing or another file.
 //! - REMOVES-ITS-FILE: a removal names a file, the one [`OwnerLock::lift_boot_mark`]'s own lay wrote or the
 //!   one an admission read as stale, and never unlinks the mark's name. It looks at the name and, where the
 //!   name links another file, refuses with no rename. Else it renames the entry to a name of its own
@@ -117,18 +122,29 @@
 //! process's name, where an admission judges it; an entry that stands at the process's name refuses the
 //! removal; the comparison at the process's name is one lookup, and the unlink and the return each take that
 //! name by another, so the removal rests on no other writer moving or replacing the entry at its process's
-//! name between them, or mounting a file over it there: the look sees the loss of the file's last link ahead
-//! of its read of the link count, and neither a replacement behind that read nor the loss of the name of a
-//! file that another link holds. Each writer of this tree renames to a name of
-//! its own process alone; a file that
+//! name between them, or mounting a file over it there. The look of this module's removal reads the file's
+//! link count, which the cell's look does not: it sees the loss of the file's last link ahead of that read,
+//! and neither a replacement behind it nor the loss of the name of a file that another link holds. Where a
+//! writer moves the removal's own file away from the process's name
+//! ahead of that look, the look answers that the name links nothing, and one arm of `removed` gives that
+//! answer the refusal it gives another file at the name. No unlink follows. Where the file is back ahead of
+//! the return, the return brings it to the mark's name, and the removal refuses as displaced over the very
+//! file it names: no mark is lost, and the refusal's words are wrong. That is no limit of the design: it is
+//! a fault of how `removed` maps the look's answers, and a change of that arm cures it. The windows of a
+//! removal that end in its unlink, and the one of the lay's look (CREATE-ONLY), are limits of the design: an
+//! unlink takes what its name links at the call, and the kernel gives no unlink by a file's identity, so no
+//! look closes them. Each program of this tree that writes the mark's names holds the directory's owner
+//! lock at its write, renames to a name of its own process alone and replaces no entry, and none links the
+//! mark's file a second time: none reaches these windows. A writer that keeps no such rule needs the right
+//! to write the state directory, and with it can unlink the mark where it stands. A file that
 //! is mounted over the mark's name between a removal's look and its rename, in the mount namespace of the
 //! directory's descriptor and not in the removing thread's, goes to the process's name with the entry under
 //! it, where the removal's second look finds it on another mount, and the return brings both back to the
 //! mark's name: no look closes that window; and a stale
 //! mark whose bytes a writer changes in place behind the admission's second read is removed as that read
-//! found it. No writer of the mark changes its bytes in place: each replaces the entry, and the soak refuses
-//! a receipt under the mark's name, or under a name that opens with it, in the state directory whose lock it
-//! holds.
+//! found it. No writer of the mark changes its bytes in place: each lays a new file at a name that holds no
+//! entry, and the soak refuses a receipt under the mark's name, or under a name that opens with it, in the
+//! state directory whose lock it holds.
 //!
 //! When a start lays the mark and when it lifts it is its caller's rule: this module names no host and reads
 //! no configuration.

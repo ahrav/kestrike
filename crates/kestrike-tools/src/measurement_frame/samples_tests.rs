@@ -5,7 +5,7 @@ use super::{GRANTS, parse_samples, per_request, summarize};
 use crate::decimal::Decimal;
 use crate::heap::limited;
 use crate::hit_gate::judgment::reason;
-use crate::hit_gate::test_support::UNFIT_LIMIT;
+use crate::hit_gate::test_support::{UNFIT_LIMIT, UNFIT_ZEROS};
 use crate::hit_gate::{Kind, QUANTILES, Refusal, Sample, microseconds};
 use crate::json::{self, Integer, Object, Value};
 use crate::measurement_frame::edits_support::apply;
@@ -1058,7 +1058,7 @@ fn each_refused_reservation_of_per_request_is_a_fault_that_names_its_list() {
 fn a_sample_line_whose_value_finds_no_room_is_a_fault_and_reads_as_a_reason_of_its_own() {
     let plain = samples_file(&[700], "hit", "request-weighted", 0, &[]);
     let mut data = plain.clone();
-    data.extend(format!("[{}]\n", vec!["0"; 1_000_000].join(",")).bytes());
+    data.extend(format!("[{}]\n", vec!["0"; UNFIT_ZEROS].join(",")).bytes());
     let (workload, policy, qualification) = (request_weighted(), policy(), qualification());
     let raw = |data: &[u8]| per_request(data, &workload, policy, qualification, 2.0);
     let shown = |read: Result<_, Refusal>| read.map(|fields| as_recorded(self::fields(fields)));

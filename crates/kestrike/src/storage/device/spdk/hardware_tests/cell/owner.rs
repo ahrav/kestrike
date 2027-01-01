@@ -70,18 +70,20 @@ impl Refused {
         }
     }
 
-    fn shape(reason: impl Into<String>) -> Self {
+    /// `reason` holds the text of the cause behind `code`.
+    pub(crate) fn because(code: &str, reason: impl Into<String>) -> Self {
         Self {
             reason: Some(reason.into()),
-            ..Self::new("shape")
+            ..Self::new(code)
         }
     }
 
+    fn shape(reason: impl Into<String>) -> Self {
+        Self::because("shape", reason)
+    }
+
     pub(crate) fn store(reason: &str) -> Self {
-        Self {
-            reason: Some(reason.to_owned()),
-            ..Self::new("store")
-        }
+        Self::because("store", reason)
     }
 
     pub(crate) fn behind(self, stop: Result<(), Cut>) -> Self {
@@ -1549,7 +1551,7 @@ fn standing<'a, R: CellRig<'a>>(
     dir: &Path,
 ) -> Result<Option<Result<OwnerFile, &'static str>>, Refused> {
     let bytes = state::read_bounded(dir, state::OWNER, state::OWNER_LIMIT)
-        .map_err(|_| Refused::new("owner-file"))?;
+        .map_err(|error| Refused::because("owner-file", format!("{error:?}")))?;
     // `open` treats a zero-byte owner file as absent and selects a cold open.
     Ok(bytes.filter(|bytes| !bytes.is_empty()).map(|bytes| {
         let text = (bytes.len() <= state::OWNER_LIMIT)

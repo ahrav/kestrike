@@ -18,8 +18,8 @@
  * program at status 2 with the usage line and no start attempted, where the
  * hosted program's configuration refuses it at status 1 with a record. Each
  * client's record asks fetch boxes of its own, WINDOW for each slot, and the
- * library holds the receive pool to the clients' sum at its driver stage, so
- * the words of two peers size that pool for both.
+ * library holds the clients' sum to the receive pool's count less the reserve
+ * at its load, so the words of two peers size that pool for both.
  *
  * `serve` builds the record from its words, looks that no service of the
  * hosted program holds the state directory's lock, takes its own, on the
