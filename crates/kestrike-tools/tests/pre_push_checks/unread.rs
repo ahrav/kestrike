@@ -686,12 +686,18 @@ fn a_line_that_adds_and_removes_rust_files_lists_its_base_and_then_its_tip_once_
     assert!(fx.ran().is_empty(), "{:?}", fx.ran());
     let mut asked = vectors(&fx);
     asked.retain(|command| lists(command));
+    // The plan asks the first five. The step on the workload files' rows asks the last, for their names.
+    let names = format!(
+        "-c core.useReplaceRefs=false ls-tree -z --name-only --full-tree {tip} \
+         verification/measurement/targets/"
+    );
     let expected = [
         listed(&tip, &["chaos/ledger.json", "chaos/project.yaml"]),
         listed(&tip, &[REGISTRY]),
         listed(&tip, &["verification", "verification/models"]),
         listed(&two, &["crates/a1.rs", "crates/a2.rs"]),
         listed(&tip, &["crates/r1.rs", "crates/r2.rs"]),
+        names.split(' ').map(str::to_owned).collect(),
     ];
     assert_eq!(asked, expected);
 }
