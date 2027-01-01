@@ -30,7 +30,13 @@
 //! records a guard filter on a source-completeness flag (`zones.flags.reports`, `zones.flags.instances`,
 //! `zones.flags.volumes`, `zones.flags.store`) matches, the evaluator holds those that fail the row's condition,
 //! holds under `again` 0 those whose count is at most the run's last one (`Rule::above_last`), and evaluates the
-//! rest as any other record. A held record leaves its series unchanged. A record outside the
+//! rest as any other record. A held record leaves its series unchanged. The rows that state `command_counter` are
+//! two pairs, the wide count and the byte count of an entry's failed reads and of its failed writes, and a pair
+//! fires from one mark for each command of a tenure (`CommandLedger`): a report's reading of the command is the
+//! wide count where the entry states one and the byte count otherwise, a reading above the mark fires the row of
+//! the count that was read and moves the mark there, that row also fires on each reading of its count that stands
+//! at its `saturated` value, and neither row holds a latch or a series of its own (`Command::fired`). A record
+//! outside the
 //! row's `where` filter ends the run. A `positive` row that states `again` 0 also fires inside a run, on a record
 //! whose count exceeds the last count the run read (`Rule::counted`). The evaluator caps severity at `ticket` for
 //! rows with an assumed number. A
@@ -1114,7 +1120,8 @@ impl Reference {
 
 /// How the evaluator reads a counter: within one reset identity, as the reference does, or across identities, a
 /// planted defect. The defect computes a `delta` row's rise as the plain difference of successive readings and
-/// reads every record of a `flat` row as one identity's, whatever identity it names.
+/// reads every record of a `flat` row as one identity's, whatever identity it names. A row of a command's pair
+/// reads the pair's mark within the tenure under either.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Deltas {
     ResetAware,
@@ -1791,12 +1798,61 @@ impl Accepted {
     }
 }
 
+impl Command {
+    /// The series of `record`, an accepted report, for which `rule`'s row fires, one of this command's pair. The
+    /// walk of either row of the pair takes every accepted report through here with a ledger of its own, and
+    /// every reading goes to its mark whichever row is asked, so the two rows' firings are two views of the same
+    /// readings. Of each entry the reading is the wide count where the entry states one, 0 among them and beside
+    /// a byte count that it does not state, and the byte count otherwise; an entry that states neither and a
+    /// report that omits the entry give no reading and leave the mark as it stands. An entry with no activated
+    /// tenure has no mark, as it has no reset identity for a `delta` row: its reading shows no rise, and it
+    /// stays a reading. A reading at the largest value that its count can state is a lower bound
+    /// ([`CommandLedger::observe`]). The row fires on a reading of its own count that shows a rise, and on each
+    /// reading of its own count that stands at the row's `saturated` value, where the count can show no rise. A
+    /// reading of the pair's other count is the other row's, so one report fires one row of the pair at most for
+    /// one entry, and neither row holds a latch. `ahead` is what [`Rule::unseen`] reads.
+    fn fired(
+        &self,
+        rule: &Rule<'_>,
+        ledger: &mut CommandLedger,
+        record: &Value,
+        ahead: Option<&Tenures>,
+    ) -> Vec<String> {
+        let level = rule.condition["saturated"].as_u64();
+        let mut fired = Vec::new();
+        for (series, scope) in series_of(self.wide, record) {
+            let count = |signal| field(record, scope, signal).and_then(Value::as_u64);
+            let (signal, count) = match (count(self.wide), count(self.byte)) {
+                (Some(wide), _) => (self.wide, wide),
+                (None, Some(byte)) => (self.byte, byte),
+                (None, None) => continue,
+            };
+            let most = PINNED[rule.source].saturating.get(signal);
+            let capped = most.is_some_and(|most| count >= *most);
+            let unseen = rule.unseen(scope, ahead);
+            let rose = activated(scope).is_some_and(|tenure| {
+                ledger.observe(format!("{series}/{tenure}"), count, capped, unseen)
+            });
+            let stands = level.is_some_and(|level| count >= level);
+            if signal == rule.signal && (rose || stands) {
+                fired.push(series);
+            }
+        }
+        fired
+    }
+}
+
 /// Evaluates `row` over `inputs`, in order, and returns each firing. A record of the other source is skipped. A
 /// record at or below the highest sequence held of its writer boot is dropped, an exact repeat among them. Each
 /// accepted record takes the place of its writer boot's last one, and where that one's sequence is exactly one
-/// below, a `delta` row reads the tenures it held (`Rule::unseen`).
+/// below, a `delta` row reads the tenures it held (`Rule::unseen`). A row of a command's pair ([`COMMAND`]) takes
+/// each accepted report to the pair's ledger ([`Command::fired`]) in the place of a series of its own: a call for
+/// either row of the pair reads every reading of the command, so the two rows' firings are two views of the same
+/// readings whichever row is asked for first.
 pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fired> {
     let rule = Rule::of(row);
+    let command = Command::of(row);
+    let mut ledger = CommandLedger::default();
     let mut fired = Vec::new();
     let mut series: BTreeMap<String, Series> = BTreeMap::new();
     let mut boots: BTreeMap<(String, String), Accepted> = BTreeMap::new();
@@ -1833,6 +1889,14 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
             ahead = last
                 .filter(|last| last.sequence + 1 == sequence)
                 .map(|last| last.tenures);
+        }
+        if let Some(command) = command {
+            let fires =
+                record.map(|record| command.fired(&rule, &mut ledger, record, ahead.as_ref()));
+            for key in fires.unwrap_or_default() {
+                fire(&key, at_us, None);
+            }
+            continue;
         }
         if rule.op == "absent" {
             let window = rule.us.unwrap();
@@ -4100,6 +4164,7 @@ fn a_report_of_schema_13_or_14_fires_the_wide_row_once_a_rise_past_254_and_no_by
         assert_eq!(times("write-failed-byte", &past), [0; 0], "schema {schema}");
         let mut unguarded = row(&catalog, "read-failed-byte");
         unguarded["guard"] = Value::Array(Vec::new());
+        unguarded.as_object_mut().unwrap().remove(COMMAND);
         let byte = firing_times(&unguarded, &past).0;
         assert_eq!(byte, received[1..], "schema {schema}");
     }

@@ -309,23 +309,22 @@ fn nonces(sealed: &[(u8, u64)]) -> Vec<(String, u64)> {
 /// A history with its name and the reports, counted from 0, on which the byte rows and the wide rows fire.
 type History<'a> = (&'a str, &'a [Told], &'a [usize], &'a [usize]);
 
-/// What a byte row keeps of a shard while its guard sets the shard's entries aside. The latch is the series' and
-/// ends at the first report that shows the row no rise, which a guarded entry and an omitted one both are; the
-/// high-water is the tenure's, and a guarded entry moves it. Each history names the reports, counted from 0, on
-/// which the byte rows and the wide rows fire, worked by hand from the failed commands that it tells: one ticket
-/// for each failure whose rise two reports of one row show, and none twice.
+/// What the pair of rows of one command keeps of a shard while the entries' form changes. Each history names the
+/// reports, counted from 0, on which the byte rows and the wide rows fire, worked by hand from the failed commands
+/// that it tells: one ticket for each failure, from the row of the count that first shows it, and none twice.
 ///
 /// The first two are histories of one tenure under three boots of the agent and of three tenures under one boot.
 /// In the first the wide row tickets the second failure, a report then omits the entry, and the byte count that
-/// an agent of schema 12 reads behind it shows no new failure: an evaluator whose guarded entries leave the
-/// high-water at 1 tickets that failure twice, on report 5. In the second a healthy tenure whose entries are all
-/// guarded stands between two owners of link version 13: an evaluator whose guarded entries leave the latch set
-/// gives the third owner's first failure no ticket.
+/// an agent of schema 12 reads behind it shows no new failure: a byte row that kept its own high-water at 1
+/// tickets that failure twice, on report 5. In the second a healthy tenure whose entries all state the wide
+/// count stands between two owners of link version 13: a byte row that kept a latch over those entries gives the
+/// third owner's first failure no ticket.
 ///
 /// The six behind them change the agent's build under one tenure. A failure between the last report of one agent
-/// and the first of the next is lost where the row that reads the next form holds no reading of the tenure (the
-/// third), and is ticketed where the byte row does, through a guarded entry (the fifth and the last). One failure
-/// tickets twice where the wide row still holds an older reading (the seventh).
+/// and the first of the next is ticketed by the row of the count that the next agent's entry states, over the
+/// mark that the other count left (the fourth and the sixth). A count that one row has raised is no rise for the
+/// other row on a later report (the seventh): two rows that each kept a memory of their own lost the fourth
+/// history's failure and ticketed the seventh's twice.
 #[test]
 fn a_guarded_entry_ends_a_byte_row_s_latch_and_moves_its_high_water_with_no_rise() {
     use Told::{Boot, Entry, Omitted};
@@ -379,7 +378,7 @@ fn a_guarded_entry_ends_a_byte_row_s_latch_and_moves_its_high_water_with_no_rise
                 Entry(15, 1, 1, Some(1)),
             ],
             &[],
-            &[],
+            &[1],
         ),
         (
             "an earlier agent",
@@ -414,7 +413,7 @@ fn a_guarded_entry_ends_a_byte_row_s_latch_and_moves_its_high_water_with_no_rise
                 Entry(15, 1, 1, Some(1)),
             ],
             &[2],
-            &[3],
+            &[],
         ),
         (
             "a later agent and an earlier one again",
