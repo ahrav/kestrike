@@ -3,15 +3,21 @@
 //! leaves in the records. The harness gives the wait no nomination, as the program does.
 
 use super::*;
-use crate::failover::records::{Ancestry, Layout, Suffix};
+use crate::bind::authority_tests::{Placement, Setup};
+use crate::failover::records::{Ancestry, Layout, Suffix, attachment_key};
+use crate::failover::restart::LocalSource;
 use crate::failover::restart::tests::volume_id;
 use crate::failover::takeover::tests::{d_host, designate, fence_page_zero, marked};
+use crate::host::config::Config;
 use crate::host::cycle::CycleEnd;
 use crate::host::incarnation::UNVETTED;
+use crate::host::plan::tests::shared_by;
+use crate::host::provision::tests::{init, laid};
 use crate::host::standby_tests::{d_record, record_d};
 use crate::host::stating::{Pair as Stands, TURNS};
 use crate::host::wait_tests::keyed;
 use crate::net::ownership::session_of;
+use crate::soak::store::HOST;
 use crate::storage::Readiness;
 use crate::storage::device::BlockWrite;
 use crate::storage::store::Refusal as Unwritten;
@@ -231,6 +237,80 @@ fn a_named_standby_attached_with_no_pair_enrolls_one_that_states_its_storage_s_l
     assert_eq!(end, (Exit::Stopped, Stands::Stated));
     assert_eq!((enrolled.turns, enrolled.connected), (2, false));
     assert_ne!(enrolled.standing.1, Some(Readiness::Detached));
+}
+
+/// The state directory of a lab host as the lab build's `init` leaves it behind a store that holds `record`: the host
+/// key and the assignment that the host signs for itself, and no local record.
+fn provisioned(record: VolumeRecord) -> Setup {
+    let setup = Setup::new();
+    for name in ["authority", "host.key", "assignment"] {
+        std::fs::remove_file(setup.state.join(name)).expect("the fixture's file");
+    }
+    laid(&setup.lock, record);
+    let files = setup.state.with_file_name("files");
+    std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+        .create(&files)
+        .expect("the configuration's directory");
+    let config = Config {
+        state: setup.state.clone(),
+        keys: files.join("principals.1"),
+        ..shared_by(1)
+    };
+    init(&config, &files, setup.host(), &setup.lock);
+    setup
+}
+
+/// KEY-PER-ATTACH through the owner lock's own persist step, in the state directory that `init` left for the store's
+/// host 1. The host is attached ahead of the owner, as one that handed its shard over, or behind it, as a standby
+/// that a zone adds. Each enrolls the pair of its own attach, whose key is worked by hand: epoch 1 above the
+/// attach's number plus one. An `init` that signs one incarnation for every attach leaves the second host with no
+/// pair at every start.
+#[test]
+fn a_standby_behind_init_states_its_limits_at_an_attach_of_number_0_and_at_one_of_number_1() {
+    let here = Host::new(HOST).expect("the store's own host");
+    for (number, key) in [(0, 0x1_0000_0001), (1, 0x1_0000_0002)] {
+        let world = World {
+            unenrolled: true,
+            ..World::standby()
+        };
+        fence_page_zero(&world.store);
+        designate(&world.store, Some(here));
+        rewrite_volume(&world.store, |volume| {
+            volume.pairs.retain(|pair| pair.host != c_host());
+            for event in &mut volume.events {
+                let standby = event.host == c_host();
+                event.host = if standby { here } else { event.host };
+                event.seq = if standby { number } else { 1 - number };
+            }
+            volume.events.sort_by_key(|event| event.seq);
+            let [owner] = &mut volume.pairs[..] else {
+                panic!("the owner's pair alone")
+            };
+            owner.attach = 1 - number;
+            owner.pair.key = attachment_key(owner.attach).expect("the owner's key");
+        });
+        let recorded = volume_now(&world.store);
+        assert_eq!(recorded.live(here), Some(number));
+        let setup = Rc::new(provisioned(recorded));
+        let persisting = Rc::clone(&setup);
+        let process = Process {
+            host: here,
+            persist: Box::new(move |key| {
+                let host = persisting.host();
+                persisting.lock.persist_standby(host, &Placement, key)
+            }),
+            ..process_c()
+        };
+        let ended = started(&world, process);
+        assert_eq!((ended.exit, ended.turns), (Exit::Stopped, 2), "{number}");
+        assert_eq!(ended.writes, [volume_key(), shard_key()], "{number}");
+        assert_eq!(ended.pair, Stands::Stated, "{number}");
+        assert_eq!(stated_by(&world, here), Some(OWN), "{number}");
+        let pair = volume_now(&world.store).enrolled(here).expect("the pair");
+        assert_eq!(pair.key.encode(), key, "{number}");
+        let local = setup.lock.local().expect("the local record");
+        assert_eq!(local.pair(), pair, "{number}");
+    }
 }
 
 /// The step holds the record's layout to another one, as a plan of another size does. The pair states the limits

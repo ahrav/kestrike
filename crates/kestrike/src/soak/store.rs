@@ -1708,18 +1708,34 @@ fn volume_open(lock: &mut OwnerLock, volume: &str, reach: Reach) -> Result<Opene
     open_in(dir, owner, &volume, reach)
 }
 
-/// `recorded_layout` performs a lock-free, read-only lookup of the layout for `nvme.volume` in the store under
-/// `state`.
+/// `recorded_layout` is the layout of the record [`recorded_volume`] finds.
 ///
 /// # Errors
 ///
-/// `recorded_layout` returns an error if `VolumeId::new` rejects `nvme.volume`. `recorded_layout` propagates every
-/// state-directory metadata error. It treats `NotFound` as `Ok(None)` when opening the state directory or resolving
-/// the store directory.
+/// As for [`recorded_volume`].
 pub fn recorded_layout(
     state: &Path,
     nvme: &NvmeBinding,
 ) -> Result<Option<crate::failover::records::Layout>, String> {
+    let record = recorded_volume(state, nvme)?;
+    Ok(record.map(|record| record.layout))
+}
+
+/// `recorded_volume` performs a lock-free, read-only lookup of the record of `nvme.volume` in the store under
+/// `state`. It reads the store directory once and tries nothing again, so what it returns can be behind the record by
+/// the time its caller acts. A start plans from it ahead of its owner lock and holds the plan to the record later. A
+/// lab build's `init` signs from it under the owner lock of `state`, which a hand that lays the store need not take:
+/// an attach made behind this read is met at the next `init`, which refuses to keep the earlier attach's assignment.
+///
+/// # Errors
+///
+/// `recorded_volume` returns an error if `VolumeId::new` rejects `nvme.volume`. `recorded_volume` propagates every
+/// state-directory metadata error. It treats `NotFound` as `Ok(None)` when opening the state directory or resolving
+/// the store directory.
+pub(crate) fn recorded_volume(
+    state: &Path,
+    nvme: &NvmeBinding,
+) -> Result<Option<crate::failover::records::VolumeRecord>, String> {
     use crate::failover::records::{Record, VolumeRecord};
     use crate::storage::store::Tracked;
     const READ: &str = "soak store: the volume record ahead of the plan";
@@ -1746,7 +1762,7 @@ pub fn recorded_layout(
     };
     let (_, item) = record_in(&file).map_err(failed)?;
     match VolumeRecord::decode(&item.value) {
-        Ok(record) if record.names(&key) => Ok(Some(record.layout)),
+        Ok(record) if record.names(&key) => Ok(Some(record)),
         Ok(_) => Err(format!(
             "{READ}: the record names another volume than {}",
             nvme.volume

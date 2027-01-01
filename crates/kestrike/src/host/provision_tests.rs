@@ -25,13 +25,17 @@ use crate::entropy::EntropyError;
 use crate::exact_child::{self, ExactChild, Outcome};
 use crate::failover::admission::{AdmissionError, admit};
 use crate::failover::assignment::{Assignment, AssignmentError, Content};
+use crate::failover::attachments::InstanceId;
+use crate::failover::fresh::tests::volume_record;
 use crate::failover::identity::Incarnation;
-use crate::failover::records::Reach;
+use crate::failover::records::{ERA, EventKind, Host as RecordedHost, Reach, VolumeRecord};
 use crate::host::config::Config;
 use crate::host::config::tests::{Scratch, VALID, edited};
 use crate::host::keys::{KeysError, PrincipalKeys};
 use crate::host::recover_reach_tests::mapped;
 use crate::net::KeyError;
+use crate::soak::store::{gated_client, planted};
+use crate::storage::store::{Key, Version};
 
 /// The instance and the volume of the sample mappings.
 const INSTANCE: &str = "i-0123456789abcdef0";
@@ -359,6 +363,95 @@ fn an_assignment_that_stands_and_does_not_verify_ends_the_provision_with_nothing
     let other = Unprovisioned::KeptAssignment(AdmissionError::Binding);
     assert_eq!(provision.written(&lock, HOST, no_draw), Err(other));
     assert_eq!(rig.entries(), before, "nothing is written");
+}
+
+/// Creates `record` in the store of the state directory that `lock` holds, as a hand that lays a lab store does.
+pub(crate) fn laid(lock: &OwnerLock, record: VolumeRecord) {
+    let (mut client, _) = gated_client(lock).expect("the store's client");
+    let created = client.create(Key::Volume(record.volume), record);
+    created.expect("the volume record");
+}
+
+/// INCARNATION-OF-ATTACH. The store names this host 1. Each row's incarnation is worked by hand, one above the number
+/// of this host's live attach: an attach ahead of the other host's, one behind it, and one behind an ended attach
+/// and its detach. A record that shows another host alone gives a first start's, as no record does. A signer that
+/// writes one incarnation for every attach fails the third row and the fourth.
+#[test]
+fn an_assignment_carries_the_incarnation_that_this_host_s_live_attach_needs() {
+    let [here, other] = [1, 2].map(|number| RecordedHost::new(number).unwrap());
+    let attached = |hosts: &[RecordedHost]| {
+        let mut record = VolumeRecord {
+            next: 0,
+            events: Vec::new(),
+            ..volume_record()
+        };
+        for host in hosts {
+            record.push(EventKind::Attach, *host, ERA).unwrap();
+        }
+        record
+    };
+    let mut again = attached(&[here]);
+    again.events[0].kind = EventKind::Ended;
+    again.events[0].instance = InstanceId::new(INSTANCE);
+    again.push(EventKind::Detach, here, ERA).unwrap();
+    again.push(EventKind::Attach, here, ERA).unwrap();
+    let signed = |lock: &OwnerLock| {
+        let verified = lock.verified_assignment().expect("the assignment");
+        verified.fields().incarnation.get()
+    };
+    for (row, record, incarnation) in [
+        ("no record", None, 1),
+        ("ahead of the other", Some(attached(&[here, other])), 1),
+        ("behind the other", Some(attached(&[other, here])), 2),
+        ("attached again", Some(again), 3),
+        ("the other alone", Some(attached(&[other])), 1),
+    ] {
+        let rig = Rig::new();
+        let lock = rig.lock();
+        if let Some(record) = record {
+            laid(&lock, record);
+        }
+        let (provision, _) = rig.provision();
+        let wrote = provision.written(&lock, HOST, draws());
+        assert_eq!(wrote, Ok([true; 3]), "{row}");
+        assert_eq!(signed(&lock), incarnation, "{row}");
+        let kept = provision.written(&lock, HOST, no_draw);
+        assert_eq!(kept, Ok([false; 3]), "{row}");
+    }
+
+    // The assignment stands from ahead of the store's laying, under the incarnation of a first start.
+    let rig = Rig::new();
+    let lock = rig.lock();
+    let (provision, _) = rig.provision();
+    assert_eq!(provision.written(&lock, HOST, draws()), Ok([true; 3]));
+    laid(&lock, attached(&[other, here]));
+    let before = rig.entries();
+    let (ended, reached) = scripted_run(&[], |_| {}, || provision.written(&lock, HOST, no_draw));
+    let [stands, needs] = [1, 2].map(|number| Incarnation::new(number).unwrap());
+    let refused = Unprovisioned::KeptIncarnation { stands, needs };
+    let words = "the assignment that stands carries incarnation 1, and this host's live attach needs incarnation 2; \
+                 it is kept as it stands and nothing is written";
+    assert_eq!(refused.to_string(), words);
+    assert_eq!((ended, reached.len()), (Err(refused), 0));
+    assert_eq!(rig.entries(), before, "nothing is written");
+    fs::remove_file(rig.state.path("assignment")).unwrap();
+    let wrote = provision.written(&lock, HOST, no_draw);
+    assert_eq!((wrote, signed(&lock)), (Ok([false, false, true]), 2));
+
+    // A record that does not decode leaves the attach unknown, over an assignment that stands as over none.
+    let key = Key::Volume(volume_record().volume);
+    planted(&lock, key, Version::FIRST, b"no record".to_vec());
+    for missing in [false, true] {
+        if missing {
+            fs::remove_file(rig.state.path("assignment")).unwrap();
+        }
+        let before = rig.entries();
+        let written = || provision.written(&lock, HOST, no_draw);
+        let (ended, reached) = scripted_run(&[], |_| {}, written);
+        let unread = matches!(ended, Err(Unprovisioned::Unrecorded(_)));
+        assert!(unread && reached.is_empty(), "{ended:?} {reached:?}");
+        assert_eq!(rig.entries(), before, "nothing is written");
+    }
 }
 
 /// KEPT-LOADS: an assignment that stands is held to the admission a start runs over it. One signed under the
