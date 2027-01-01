@@ -37,7 +37,8 @@ use crate::bind::{KEPT_ACT, KeptStaging, Mappings, NvmeBinding, OwnerLock, stage
 use crate::failover::attachments::InstanceId;
 use crate::failover::reconcile::Reconciler;
 use crate::failover::records::{
-    Ancestry, ERA, EventKind, Host, Layout, Reach, Record, ShardRecord, VolumeId, VolumeRecord,
+    Ancestry, CoveragePage, ERA, EventKind, Host, Layout, Reach, Record, ShardRecord, VolumeId,
+    VolumeRecord,
 };
 use crate::failover::single_reach::SingleReachCheck;
 use crate::net::ownership::{Shard, ShardGeneration};
@@ -45,7 +46,7 @@ use crate::soak::store::{Paced, attachable, reach};
 use crate::storage::OpenReason;
 use crate::storage::page_coverage::{ENTRY_LEN, fence_fits, page_len};
 use crate::storage::store::{
-    Client, FileLog, Key, Store, StoreError, Tallied, Tracked, Version, WatermarkLog,
+    Client, FileLog, Key, Resends, Store, StoreError, Tallied, Tracked, Version, WatermarkLog,
 };
 
 /// The name of the session's watermark log in the state directory.
@@ -278,6 +279,17 @@ fn seed_pages<S: Store>(store: &S, keys: u64) -> Result<(NonZeroU16, NonZeroU32)
 /// no cycle used. Nothing in the program shows a table's name as new: a table that holds no record of the
 /// volume reads the same whether a cycle used its name or none did.
 ///
+/// FIRST-STATE: the seed returns its line only over a seed's own first state, and two kinds of item beside
+/// the shard's record are held to it where that record reads its first version at `E = 0`. The volume's
+/// record holds no enrollment of the seed's host (`VolumeRecord::enrolled`): a first acquisition enrolls
+/// its host ahead of the shard's first bump, so an enrollment there is the mark of a start. And each
+/// coverage page that the shard's record declares stands: the seed reads every declared page at every
+/// seed, since nothing that it reads tells a record that it created from one that it found at its first
+/// version, by the session's grouped read (`Reconciler::read_all_resent`), and ends none of the reads
+/// early. In either state the seed says no, makes no page in an absent one's place and repairs nothing.
+/// The reads raise the session's marks of the pages that stand, which one write of the watermark log makes
+/// durable ahead of the seed's end.
+///
 /// # Errors
 ///
 /// Each as the text its caller prints to its operator: the three refusals of MAPPING-BEFORE-STORE; a
@@ -295,7 +307,10 @@ fn seed_pages<S: Store>(store: &S, keys: u64) -> Result<(NonZeroU16, NonZeroU32)
 /// each of which a seed over a standing shard record would otherwise pass; and last a shard's record above
 /// its first version or above `E = 0` (USED-TABLE), with the writes the seed made: none where its first
 /// read found that record, and otherwise the volume's record and each coverage page that did not stand,
-/// which it created ahead of a create of the shard's record that the store turned down.
+/// which it created ahead of a create of the shard's record that the store turned down. And under a
+/// shard's record at its first version and `E = 0` (FIRST-STATE), each with no further write: a volume's
+/// record that holds an enrollment of the seed's host; the first declared coverage page, in the pages'
+/// order, that is absent, by its number; and a declared page whose read fails otherwise, with that error.
 pub(crate) fn seeded<S: Store>(
     lock: &mut OwnerLock,
     nvme: &NvmeBinding,
@@ -372,11 +387,19 @@ pub(crate) fn seeded<S: Store>(
         let whom = bound.map_or("no instance", |_| "another instance than the seed's");
         return Err(unfit(&format!("binds the host's attach to {whom}")));
     }
+    let (version, attempts) = (read.version(), read.value().attempts);
+    // FIRST-STATE: a first acquisition enrolls its host ahead of the shard's first bump, so an enrollment
+    // under a shard's record at its first version and `E = 0` is the mark of a start that a cycle made.
+    if version == Version::FIRST && attempts == 0 && held.enrolled(host).is_some() {
+        return Err(unfit(
+            "holds an enrollment of the seed's host under a shard record at E = 0: a cycle used this \
+             table, and a new cycle takes a table that no cycle used",
+        ));
+    }
     // USED-TABLE: this call's own create returns the first version at `E = 0`, so a record above either is
     // one a cycle left. A create that found the record at its first read sent no write. One that read no
     // record created the volume's record and each page that did not stand, and the store then turned down
     // its create of the shard's record, since another writer's stood: the client tallied that refusal.
-    let (version, attempts) = (read.version(), read.value().attempts);
     if version != Version::FIRST || attempts != 0 {
         let wrote = match reconciler.store_state().1.total(Tallied::Refused) {
             0 => "the seed made no write".to_owned(),
@@ -391,6 +414,27 @@ pub(crate) fn seeded<S: Store>(
              which reads E = {attempts}: a cycle used this table, and a new cycle takes a table that no \
              cycle used; {wrote}",
             version.get()
+        ));
+    }
+    // FIRST-STATE: a create that found the shard's record read none of the pages it declares. Every
+    // declared page is read, and the first in their order that did not read ends the seed.
+    let declared = read.value().pages.get();
+    let keys: Vec<Key> = (0..declared).map(|page| Key::Page(shard, page)).collect();
+    let bytes = usize::try_from(read.value().page_cap.get()).unwrap_or(usize::MAX);
+    let reads = reconciler.read_all_resent::<CoveragePage>(&keys, bytes, &mut Resends::none());
+    for (page, read) in (0..declared).zip(reads) {
+        let unread = match read {
+            Ok(_) => continue,
+            Err(StoreError::Absent) => {
+                "is absent: a new cycle takes a table that no cycle used; the seed made no page in \
+                 its place and"
+                    .to_owned()
+            }
+            Err(error) => format!("does not read: {error:?}; the seed made"),
+        };
+        return Err(format!(
+            "owner store: behind the seed of shard {SHARD} the table's coverage page {page}, of the \
+             {declared} that the shard's record declares, {unread} no further write"
         ));
     }
     Ok(format!(

@@ -11,7 +11,7 @@ use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
 use crate::bind::{DeviceKind, NvmeBinding, OwnerLock};
 use crate::failover::attachments::InstanceId;
 use crate::failover::fresh::Refusals;
-use crate::failover::fresh::tests::{Card, Log, fresh_of, plane_of, records};
+use crate::failover::fresh::tests::{Card, Log, fresh_of, own, plane_of, records};
 use crate::failover::poll::Holder;
 use crate::failover::records::{
     AttachmentEvent, EventKind, Host, Layout, Reach, Record, ShardRecord, VolumeId, VolumeRecord,
@@ -20,6 +20,7 @@ use crate::failover::records::{
 use crate::host::config::tests::Scratch;
 use crate::host::recover::{Role, role};
 use crate::net::ownership::Shard;
+use crate::storage::gate_fixture::{bounds_of, limits};
 use crate::storage::page_coverage::{ENTRY_LEN, page_len, page_of};
 use crate::storage::seeded::SplitMix64;
 use crate::storage::store::sim::{Arm, MemLog, Point, Shared, hooked};
@@ -280,6 +281,79 @@ fn a_write_of_a_former_cycle_commits_on_records_made_anew_at_the_version_it_expe
         (5, 2),
         "the former cycle's write stands on the new cycle's record"
     );
+}
+
+/// The seed returns its line only over a seed's own first state: under a shard's record at its first
+/// version and `E = 0`, the volume's record holds no enrollment and every coverage page that the shard's
+/// record declares stands. The seed here is of 2,048 keys, whose 8,192 entries take two pages. Its twin is
+/// the repeat over that untouched first state, which returns the first seed's line.
+///
+/// Each leg builds its state by two hands alone and runs no start. In the first, an enrollment of the
+/// seed's host is written into the volume's record, by the record's own act (`VolumeRecord::enroll`) and
+/// one exact-version write of the double, as a first acquisition leaves it ahead of the shard's first
+/// bump. The seed then ends with its no, where a seed that read no enrollment returns its line over the
+/// mark of a start. In the second, over a second table, the double's own hand removes page 1
+/// (`SimStore::remove`; no program has such an act), and behind the next cycle's reset, whose log holds no
+/// mark of the page, the seed ends with a no that names page 1 of the 2: a seed that read no page, or
+/// page 0 alone, returns its line there. Behind each no the double holds no commit more, so the seed made
+/// no page in the absent one's place. A declared page whose read fails otherwise, here page 1 with the
+/// store away at the seed's fourth request, ends the seed with that error and not as an absent page: a
+/// seed that took every failed read for absence would send its operator to a new table over a store that
+/// only did not answer.
+#[test]
+fn a_seed_ends_with_a_no_over_an_enrollment_or_an_absent_page_beside_a_first_shard_record() {
+    let (state, nvme) = host("owner-store-first-state");
+    let wide = Seed {
+        keys: 2048,
+        ..seed(7)
+    };
+    let table = Shared::new();
+    let mut lock = reset(&state);
+    let line = format!(
+        "shard 1 at version 1 names host 7 owner of volume {VOLUME}; coverage pages: 2 of 262195 bytes"
+    );
+    let seeds = |lock: &mut OwnerLock, table: &Shared| seeded(lock, &nvme, table.clone(), &wide);
+    assert_eq!(seeds(&mut lock, &table), Ok(line.clone()));
+    assert_eq!(seeds(&mut lock, &table), Ok(line.clone()), "the twin");
+    for arm in [Arm::Pass, Arm::Pass, Arm::Pass, Arm::Unavailable] {
+        table.schedule(arm);
+    }
+    let unread = "owner store: behind the seed of shard 1 the table's coverage page 1, of the 2 that \
+                  the shard's record declares, does not read: Unavailable; the seed made no further \
+                  write";
+    assert_eq!(seeds(&mut lock, &table), Err(unread.to_owned()));
+
+    let key = Key::Volume(volume());
+    let (version, record) = held::<VolumeRecord>(&table, key);
+    let enrolled = record.enroll(Host::new(7).unwrap(), own(), &bounds_of(limits()));
+    let enrolled = enrolled.expect("the record admits the pair");
+    let write = Write::Exact {
+        expect: Version::new(version).unwrap(),
+        value: enrolled.expect("a pair not yet recorded").encode(),
+    };
+    let written = table.clone().write(&key, &write);
+    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+    let stood = committed(&table);
+    let mark = format!(
+        "owner store: behind the seed of shard 1 the table's record of volume {VOLUME} holds an \
+         enrollment of the seed's host under a shard record at E = 0: a cycle used this table, and a \
+         new cycle takes a table that no cycle used; the seed made no further write"
+    );
+    assert_eq!(seeds(&mut lock, &table), Err(mark));
+    assert_eq!(committed(&table), stood, "the seed commits nothing");
+
+    let second = Shared::new();
+    cycle_reset(&mut lock);
+    assert_eq!(seeds(&mut lock, &second), Ok(line), "a second table");
+    let removed = second.0.borrow_mut().remove(&Key::Page(shard(), 1));
+    assert_eq!(removed, 1, "page 1 at its first version");
+    cycle_reset(&mut lock);
+    let stood = committed(&second);
+    let absent = "owner store: behind the seed of shard 1 the table's coverage page 1, of the 2 that \
+                  the shard's record declares, is absent: a new cycle takes a table that no cycle used; \
+                  the seed made no page in its place and no further write";
+    assert_eq!(seeds(&mut lock, &second), Err(absent.to_owned()));
+    assert_eq!(committed(&second), stood, "the seed makes no page");
 }
 
 /// A session seeds the shard's record with the host number it is given and the volume's record with that
