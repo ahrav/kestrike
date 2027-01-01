@@ -3028,14 +3028,17 @@ fn a_source_of_declarations_whose_bracket_never_closes_has_its_verdict() {
 /// A word ends at the first byte that is no word byte or that opens white space outside ASCII,
 /// and `word_end` asks for the bytes in their order, for each once at the most and for none
 /// behind that white space. The reader of bytes that the case hands it refuses each offset
-/// that is not above the one before it and each offset at or above a bound. The four texts,
+/// that is not above the one before it and each offset at or above a bound. The five texts,
 /// their bounds and their answers are worked by hand. The letter `a` and U+2028, one hundred
 /// times, are 400 bytes: the word is the first `a`, and the white space that ends it closes at
 /// offset 3. A word of three wide letters runs to its text's end, seven bytes; two of the
 /// letters open with a byte that opens white space outside ASCII as well. U+0085 ends a word
-/// of four bytes and closes at offset 5, and the letter at offset 6 stays unread. An empty text
-/// opens with no word and has no byte to ask for. A scan that looks three bytes ahead and
-/// fetches each byte once asks for that letter at offset 6. In the first text, a scan that
+/// of four bytes and closes at offset 5, and the letter at offset 6 stays unread. U+0085 ahead
+/// of a letter opens with no word and closes at offset 1, and the letter at offset 2 stays
+/// unread. An empty text opens with no word and has no byte to ask for. A scan that looks three
+/// bytes ahead and fetches each byte once asks for the letter at offset 6. One that fills a
+/// window from the first three bytes at hand and then reads one at a time asks for the letter
+/// at offset 2, and each other text permits that fill. In the first text, a scan that
 /// counts the run of word bytes ahead of its search for the white space and one that takes each
 /// byte at or above 0x80 for a word byte and asks for no white space both ask for offset 4. One
 /// that ends a word at its first wide byte answers 0 for the wide letters.
@@ -3056,6 +3059,7 @@ fn the_end_of_a_word_asks_for_no_byte_behind_the_white_space_that_ends_it() {
     assert_eq!(ending(&b"a\xe2\x80\xa8".repeat(100), 4), 1);
     assert_eq!(ending(b"\xc2\xb5\xe2\xb0\x80\xc3\xa9", 7), 7);
     assert_eq!(ending(b"ab\xc3\xa9\xc2\x85c", 6), 4);
+    assert_eq!(ending(b"\xc2\x85a", 2), 0);
     assert_eq!(ending(b"", 0), 0);
 }
 
