@@ -739,10 +739,10 @@ fn list_at(start: &Path) -> String {
 /// file is a regular file of the directory, and it holds at the line's offset, page by page, the
 /// bytes the child wrote through that range. A next start that has no proof of a quiet controller
 /// is refused by the mark, in a line that counts the five files, and the refusal keeps the mark. A
-/// start that goes on is told of the five files, takes another directory and lays a list of its
-/// own. Behind the refused start and behind the start that went on, the crashed start's directory
-/// reads as it did: the same names, the same lengths, the same text of the list and the same bytes
-/// at each line's offset as the case read ahead of them.
+/// next start's directory and list, which the case lays itself under the same mark and not through
+/// the owner's gate, stand beside them. Behind the refused start and behind that one, the crashed
+/// start's directory reads as it did: the same names, the same lengths, the same text of the list
+/// and the same bytes at each line's offset as the case read ahead of them.
 ///
 /// Each wait for the child has one bound, [`CRASH`], and a wait that runs out of it fails the case
 /// by its name and the wait's.
@@ -890,11 +890,7 @@ fn behind_a_first_child_s_crash_each_range_it_let_in_stands_on_its_list_and_in_a
         let told = format!(
             "{stand} from an earlier start, and stay while the pool stays mounted and the files are left"
         );
-        assert_eq!(
-            note,
-            Some(told),
-            "a start that goes on is told of the files"
-        );
+        assert_eq!(note, Some(told), "the note of what stands counts the files");
         PAGED_RANGES.set(Some(PAGE as u64));
         let next = lock.held_start(&pool).unwrap();
         let beside = next.directory().unwrap();
@@ -905,7 +901,7 @@ fn behind_a_first_child_s_crash_each_range_it_let_in_stands_on_its_list_and_in_a
         assert_eq!(
             read(),
             left,
-            "the start that went on leaves each name, length and byte"
+            "a next start's files and list leave each name, length and byte"
         );
         pin::end();
         drop((next, lock));

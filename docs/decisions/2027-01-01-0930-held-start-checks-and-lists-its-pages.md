@@ -6,8 +6,8 @@ checks each range where the pin holds it, ahead of the read of the
 range's frame: each page the native library maps, and each arena. The
 range is let in only where the kernel's table of mappings shows every
 byte of it in a shared mapping of a file that the start's directory
-names now, in the directory itself or in one of its `owner.<k>`
-directories. Each range that is let in stands in a list in the start's
+names now, in the directory itself or in a directory of it whose name
+begins with `owner.`. Each range that is let in stands in a list in the start's
 directory, the file `held-pages`. The code is
 `crates/kestrike/src/native/named.rs`, called by the pin
 (`crates/kestrike/src/native/pin.rs`), and the environment's
@@ -32,7 +32,8 @@ name, and passes the mapping where it is shared and that entry is a
 regular file on the directory's device whose device and inode are the
 mapping's. The text of a path chooses the entry to ask for and decides
 nothing. One read of the table ends at the mapping that holds the
-range's last byte and reads 16 MiB at most, a limit of the code.
+range's last byte and accepts a table of 16 MiB at most, a limit of the
+code, with one byte of lookahead.
 
 The list. Its first line says for which process it speaks,
 `held start <pid> <directory>`: the list of a held start and of no
@@ -45,13 +46,14 @@ with the offset in the file and the file's name below the directory, as
 that lies in two mappings has two lines. The file is one
 page of the pool, written through a shared mapping, because a file of
 hugetlbfs takes no write call; its text ends at its first zero byte. The
-page is taken ahead of the first range. A range's lines stand whole in
+page is taken ahead of the first check and the first frame read. A
+range's lines stand whole in
 the list ahead of the answer that lets the range in. The arena of a
 start that pins it ahead of its environment is walked through the check
 and into the list where the check is installed, which is ahead of the
 read of its frames. A start that refuses a range on that walk ends with
-the lines of the ranges ahead of it in its list. The list's own file is
-no range of the list. A range
+the lines of the ranges ahead of it in its list. The check does not shut
+the list's own file out; no road hands its mapping to a hold. A range
 that the library gives back keeps its line: the list holds every range
 the start let in.
 
@@ -76,10 +78,13 @@ and for no other start:
   the kernel reads there: a mapping of no file, a private mapping, a
   shared mapping of a file the directory does not name, no mapping, a
   table that did not read or that passed its bound, or a list that is
-  full. For a page of the library the start ends as a start does whose
-  page hold the pin refused: the environment stays live where its
-  initialization had returned, and the refusal counts as one behind the
-  library's call. For a range of the start's own it ends ahead of that
+  full. For a page of the library the hold answers the library with a
+  refusal and pins nothing, and the initialization returns the first
+  such refusal that stands at the library's return: the environment
+  stays live where the library's call had returned 0, and the refusal
+  counts as one behind the library's call. For a range of the start's
+  own that stood pinned the
+  initialization refuses ahead of that
   call. A registration that pins its arena refuses at a step of its own,
   `Outside`.
 - `Pin(PinError { step: List })`: the list was not laid, for want of a
@@ -102,10 +107,9 @@ shows it:
    Behind that, the next start's clear removes the names of an earlier
    start only behind its proofs of quiet devices, and a start removes
    its own only where it ended with no device left in reach of memory.
-3. Nobody cuts the file. No program of the product truncates a held
-   file or punches a hole in one ahead of that proof: the shim marks
-   each segment of the library as kept, so the library gives no page
-   back while it runs. Nothing stops another hand: a process of the
+3. Nobody cuts the file. The next start's clear cuts no file of an
+   earlier start ahead of that proof: its case holds each file at its
+   length behind a refused proof. Nothing stops another hand: a process of the
    owner's user, or root, can cut a file, and the check cannot see it.
 4. The pool stays mounted. A start reads, where it opens its directory,
    that the directory stands on a hugetlbfs of the arena's page size and
@@ -117,9 +121,10 @@ shows it:
 
 What a kill costs. Each killed start keeps the pages of its arena, of
 its library's heap and of its list until a next start's proofs clear
-them or the host is reset. So each cycle with a kill needs that many
-pages more in the pool. A start that finds the pool short of them is
-refused and takes no device: at its arena's mapping, with the line that
+them or the host is reset, and a cleared start gives its pages back. So
+the pool needs that many pages more for each start that is not yet
+cleared. A start that finds the pool short of them is
+refused: at its arena's mapping, with the line that
 counts the arena's pages and names the files that stand; at its list,
 with `step: List` and error 12, or error 14 where the page is refused at
 its fault; at the library's own memory, with the
@@ -139,9 +144,10 @@ ranges as let in and for one as refused, and is ended by its own
 their lengths, the list with one line for each range the child was let
 in and none for the refused one, and in each listed file the bytes the
 child wrote through the range. A next start with no proof of a quiet
-controller is refused by the mark, and a start that goes on takes
-another directory; behind both, the crashed start's names, lengths, list
-and bytes read as before.
+controller is refused by the mark, and a next start's files and list,
+which the case lays itself under the same mark and not through the
+owner's gate, leave the crashed start's names, lengths, list and bytes
+as they were.
 
 A limit, in the words of the ruling: the clear of an earlier start's
 files behind a proof is compiled for test and lab builds alone. This
@@ -149,19 +155,13 @@ change leaves that as it is. A build of another kind clears no earlier
 start's file, and the pages stay until the host is reset.
 
 The drive's admin requests never reach a device by the caller's pointer.
-The owner gives the library a buffer of the ordinary heap for a log page
-and for the Host Identifier feature, and the pinned library copies: in
-the install's tree (SPDK 25.05.1 at `44b23be7c354` with the patches of
-`crates/spdk-sys/native/patches`), `spdk_nvme_ctrlr_cmd_get_log_page_ext`
-(`lib/nvme/nvme_ctrlr_cmd.c` line 552), `spdk_nvme_ctrlr_cmd_set_feature`
-(350) and `spdk_nvme_ctrlr_cmd_get_feature` (379) allocate by
-`nvme_allocate_request_user_copy` (`lib/nvme/nvme.c` 432 to 464), which
-takes a buffer of the library's own heap (440), copies the caller's
-bytes in for a transfer to the controller (447) and builds the request
-over that buffer (451); the completion copies back (412). The case
+The case
 `the_controller_is_given_the_library_s_buffer_for_a_log_page_and_a_feature_and_never_the_caller_s`
 of `crates/spdk-sys/src/admin_copy_tests.rs` holds it over the linked
-library with a scripted controller, with the raw admin road as its
+library with a scripted controller: for a log page, a feature set and a
+feature read with a caller's buffer of the ordinary heap, the controller
+is given a buffer in the library's own memory and the bytes arrive by
+copy, with the raw admin road as its
 control.
 
 Reason: on a host with no IOMMU a device goes on writing the frames it

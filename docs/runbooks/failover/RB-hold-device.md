@@ -1509,8 +1509,11 @@ moment, in the directory itself or in one of its `owner.<k>` directories. Each r
 `held-pages` of the start's directory. Its first line reads `held start <pid> <directory>`, and each further line is
 one part of a range that lies in one mapping: its addresses, its offset in its file and the file's name below the
 directory, in hexadecimal, and the text ends at the file's first zero byte. The list is one page of the pool, taken
-ahead of the first range, and it goes with the start's other files. A range that the check refuses ends the start, and
-its line holds `step: Outside(` with the range's addresses and what the kernel reads there; a list that the start
+ahead of the first check and the first frame read, and it goes with the start's other files. A range that the check
+refuses is refused at its hold, with nothing pinned and no frame read: the initialization returns the first such
+refusal of a page of the library that stands at the library's return, a registration refuses its arena, and the
+line holds `step: Outside(`, or `registration: Outside` where the soak tool's registration refuses, with the range's
+addresses and what the kernel reads there; a list that the start
 cannot lay ends it with `step: List`, and a table of mappings that does not open with `step: Mappings`.
 
 The list speaks for a held start alone: an owner's, and a run of the soak tool, which holds its start under an owner's
@@ -1548,7 +1551,7 @@ Three things follow for a person.
   a lift reads its own pool alone, and what stands under another mount stays until that reboot.
 - **Each such end costs one owner's device memory until a start lifts the mark or the host boots.** A line on a
   short pool counts the arena's pages alone. The native library takes pages of its own beside them, 2 beside an
-  arena of 21 on the one host that was read, and the start's list takes one page more, so lay the pool for all three. Each end of an owner by a kill keeps that many pages until a start lifts the mark or the host boots, so each such end needs them once more in the pool. `grep HugePages_ /proc/meminfo` prints the pool's
+  arena of 21 on the one host that was read, and the start's list takes one page more, so lay the pool for all three. Each end of an owner by a kill keeps that many pages until a start lifts the mark or the host boots, so the pool needs them once more for each such end that no start has cleared. `grep HugePages_ /proc/meminfo` prints the pool's
   count and what is free, and `ls -lR` of the owner's directory, as root, prints the files. A start of any
   owner of the host that finds too few free pages is refused: its line holds `the dataplane did not start: Arena(`
   with `code: OsCode(12)` or `code: OsCode(14)`, or `the dataplane did not start: Environment(` where the pages run

@@ -11,8 +11,8 @@
 //!
 //! - KERNEL'S-ACCOUNT: the check reads the process's table of mappings, through one descriptor that
 //!   [`Check::over`] opens, and asks the start's directory, through the descriptor that holds it, for
-//!   the entry under the mapping's name, in the directory itself or in one of its `owner.<k>`
-//!   directories opened below it with no link followed. A mapping passes where it is shared and that
+//!   the entry under the mapping's name, in the directory itself or in a directory whose name begins
+//!   with `owner.`, opened below it with no link followed. A mapping passes where it is shared and that
 //!   entry is a regular file on the directory's device whose device and inode are the mapping's. The
 //!   text of a path chooses the entry to ask for and decides nothing.
 //! - BOUNDED-READ: one check reads the table from its start to the mapping that holds the range's last
@@ -20,7 +20,8 @@
 //!   [`TABLE`] bytes ahead of that mapping refuses the range.
 //! - LAID-FIRST: [`Check::over`] takes the list's page and writes its first line ahead of every range.
 //! - LISTED-AHEAD-OF-THE-ANSWER: [`Check::list`] writes a range's lines whole or writes none, and the
-//!   pin lets a range in only behind a write that took them. The list's own file is no range of it.
+//!   pin lets a range in only behind a write that took them. The check does not shut the list's own
+//!   file out; no road hands its mapping to a hold.
 //!
 //! What the check does not hold: a name that a later unlink, rename or truncation takes away, since
 //! nothing seals a file; a second mapping or a second name of the file; and a frame that the host

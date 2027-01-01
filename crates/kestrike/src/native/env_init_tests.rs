@@ -1001,8 +1001,8 @@ fn a_start_with_named_files_asks_for_single_file_segments_in_its_directory_and_n
 /// initialization: the pin's step is called once, with the directory the start made, when the
 /// pre-init hooks alone had run, so no page of the library stands ahead of the check. A held start
 /// that holds nothing gives the pin no directory, and calls no pin where the posture gives no frames. Each
-/// initialization of the case ends at a call of the library that refuses, so the case plays nothing
-/// behind that call's return. A page of the library that the check refuses counts as refused behind
+/// initialization of the case ends at a call of the library that refuses, so the case runs no timers
+/// step and no core step. A page of the library that the check refuses counts as refused behind
 /// the library's call, as a refused page hold does; a range of the start's own and a check that was
 /// not laid count as refused ahead of it.
 ///
