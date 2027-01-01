@@ -103,8 +103,8 @@ fn selects(role: &Object, inputs: &Value, name: &str) -> Result<bool, Text> {
 /// none for every other case. A case is a release by its declaration where it or the role's `env`
 /// names `KESTRIKE_RELEASE_STATE_DIR` and neither names `KESTRIKE_MAPPINGS`. It is the one owner
 /// of that condition: [`released`] of the pass calls it, and so do the judge's reads of a run's
-/// files, which hold each such case to the observer's log and to the case's transcripts whatever
-/// `mappings_after` its entry records.
+/// files, which hold each such case to the observer's log, to the case's transcripts and to the
+/// word of its run whatever `mappings_after` its entry records.
 ///
 /// # Errors
 ///
@@ -245,7 +245,13 @@ fn released<'e>(
 /// start event the case records, and one observation of each name for the case with the recorded
 /// digest, the selection behind that start event and ahead of the release and both ahead of the
 /// case's exit event; and to the case's own transcripts, which must print the line of each of
-/// the two observations once with that digest. A caller of the pass alone, as
+/// the two observations once with that digest, the selection's ahead of the release's where one
+/// transcript prints both. It holds the entry's events of the two names to the log's as well:
+/// among the entry's `observed`, `killed` and `ready`, which the order judge reads, one event of
+/// each name, under `observed` and equal to the log's in every member. And it holds the start
+/// event, the two observations and the exit event to the word of
+/// the run that the lane writes into each of its events and into the receipt's directory. A
+/// caller of the pass alone, as
 /// [`judge_launch`](super::judge_launch) is, reads no log and has the entry's word for the
 /// release.
 ///

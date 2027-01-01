@@ -1,0 +1,98 @@
+# 2027-01-01. The hardware lane's judge credits a release only to the run whose word its directory holds
+
+A run of a role of the hardware lane that opens its run directory draws
+one word of its own, 32 hexadecimal digits from the kernel's random
+source, by the crate's draw of a run's id (`Clock::invocation` of
+`crates/kestrike-tools/src/kani/run.rs`). `Execution::invoke` of
+`crates/kestrike-tools/src/hardware_run/role.rs` writes the word and a
+line feed into a new file `invocation` of the run directory, behind that
+directory's open and ahead of the build and of every case, and gives the
+word to the role's observer; `new_lane` gives the lane's observer the
+same word. An observer that holds a word writes it into each event it
+appends, as the member `invocation` (`Observer::invoked` and `appended`
+of `crates/kestrike-tools/src/hardware_host/observer.rs`). A role that
+ends ahead of its run directory, a refusal among them, leaves an `end`
+event with no word, as before, and the fault controller's observer is
+given none.
+
+The judge's reads of a run's files
+(`crates/kestrike-tools/src/hardware_lane/judge/run_files.rs`) hold a
+case that is a release by its declaration to three checks more, behind
+every read they made before and behind the role's end:
+
+- Where one of the case's two transcripts prints both of its lines, it
+  prints the selection's ahead of the release's. No order is read across
+  the two transcripts.
+- The file `invocation` of the receipt's own directory holds one line of
+  text, and the start event the case records, the log's observation of
+  each of the two names and the exit event the case records each hold
+  that text as `invocation`.
+- For each of the two names, the entry holds exactly one event of that
+  name among the events the order judge reads, its `observed`, its
+  `killed` and its `ready`; that event stands under `observed`, and it
+  equals the log's observation of that name in every member, its
+  `ordinal` among them.
+
+This narrows the entry of 2026-12-25 in [the decisions](../DECISIONS.md)
+that opens "The hardware lane's judge takes a release case's null end
+digest only where": of the limits that entry states, a receipt of one
+run that is given another run's events is now refused for a release,
+and so are two runs that append to one log where the receipt names
+events of both.
+
+Reason: three faults of the reads, each of which needed a receipt that
+was changed behind its run. The log's events and the transcripts did not
+have to come from one run: two runs of a role under one episode can each
+print the two lines, and the receipt of the one that ran with no
+observer, given the other's start event, observations and exit event,
+was credited in its own directory, though no observer saw that run. The
+order judge walks a chain of the profile's `conjunction` over the
+receipt's own events by their ordinals, and the reads placed the log's
+events by their lines, so a receipt whose two observations traded their
+ordinals, or that held a further event of the release's name under
+`ready`, met a chain that names the release first and the log's order at
+once, which no one execution gave. And a transcript whose two lines
+traded places was credited beside a log that the lane's relay, which
+reads a stream in its order, could not have written from it.
+
+The word is the run's and not the receipt's. The receipt holds no member
+for it; the reads take it from a file beside the receipt and compare it
+with the events that the receipt's `start` and `end` select in the log
+by equality. A receipt that was changed alone therefore names either the
+events of its own run, which hold its directory's word, or the events of
+another run, which hold another.
+
+What a user of the lane reads differently:
+
+- A release is credited only from a run of a lane that writes the word.
+  A receipt of an earlier lane, whose events hold no `invocation` and
+  whose directory holds no such file, is refused as a release by the
+  file its directory lacks, and the release is run again. The committed
+  manifest declares one release case, in a profile that reads pending on
+  every platform row, so no receipt of record is credited as a release.
+- Every event of a run that opened its run directory holds one member
+  more, and that directory holds one file more. No reader of an event
+  holds a closed list of its members. The sweep hands every role one
+  artifacts directory and reads no file of a run directory by a list.
+- A refusal by an earlier read keeps its sentence: the three checks
+  stand last, so they refuse only what the reads credited before.
+- A case that is no release is judged as before.
+
+Not chosen: a word in the receipt, which a writer of the receipt sets; a
+word derived from the run directory's identity, which a copy of the
+directory to another host loses; a check of the word for every case:
+a case that is no release turns no missing file into credit, and the
+check would refuse every receipt of an earlier lane; and holding every
+event the order judge reads to the log, which a landed case forbids for
+a case that releases nothing.
+
+Limits: a writer who changes the log, or the word in the receipt's
+directory, as well as the receipt is not refused, and neither is a
+receipt laid beside all the files of another run and given that run's
+events. The launch judgment and every other caller of the pass that
+reads no file of a run take the entry's word for a release. An event
+planted in another case's entry of the same role can still meet a chain
+that the log's events do not; the reads hold the release's own entry.
+The role's `end` event is held to the run by its `last_exit`, an
+ordinal, and not by the word. No hardware case ran: the cases drive the
+lane's own writer over a stand-in test executable.

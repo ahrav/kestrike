@@ -17,6 +17,17 @@
 //! transcripts alone, or run the role twice under one episode and give the second run's receipt the
 //! first run's two events, then its start event and then its exit event too.
 //!
+//! A release is also held to its own run. The lane writes one word for a run into the run
+//! directory, as the file `invocation`, and into each event the run appends, and the judge asks
+//! the release's start event, its two observations and its exit event for the word of the
+//! receipt's directory; it asks the entry for the two observations as the log holds them, once
+//! each among the events the order judge reads; and it asks one transcript that prints both
+//! lines for the selection's ahead of the release's. Five cases change one thing behind a run:
+//! they give an unobserved run's receipt the events of an observed one, trade the two
+//! observations' ordinals or plant the release's name under `ready` beneath a chain that names
+//! the release first, trade the two lines of one transcript, and take the word out of the
+//! directory, out of the events or out of both.
+//!
 //! The judge credits a role only where the lane appended its `end` event with the status 0 and
 //! with the ordinal of the role's last exit event as its `last_exit`: the
 //! lane appends that event, with the role's code, behind the last case and the receipt's last
@@ -1124,7 +1135,9 @@ fn unworded(event: &Value) -> Value {
 
 /// A release is credited only where its run left its word: the file `invocation` in the run
 /// directory and the member `invocation` of each event the run appended. A run of the release
-/// role is credited as the lane left it. Three forms of the same run are then refused. In the
+/// role is credited as the lane left it, and each of its five events, the role's `end` event
+/// among them, holds the one line of its directory's file. Three forms of the same run are then
+/// refused. In the
 /// first the file is gone from the run directory. In the second every event of the log and the
 /// receipt's copies of the case's events are without the member, and the file stands. The third
 /// has neither, as a lane that writes no word leaves a run. The receipt's copies change with
@@ -1177,6 +1190,16 @@ fn a_release_of_a_run_that_left_no_word_of_its_own_earns_no_credit() {
         "the run directory holds no word"
     );
     let held = held.expect("the lane wrote the run's word into its directory");
+    let written = String::from_utf8(held.clone()).expect("the word is text");
+    let carried: Vec<Value> = events
+        .lines()
+        .map(|line| member(&parsed(line), "invocation"))
+        .collect();
+    assert_eq!(
+        carried,
+        vec![text(written.trim_end_matches('\n')); 5],
+        "each of the run's five events holds the one line of the directory's file"
+    );
     fs::write(&word, held).expect("the word is put back");
     fs::write(&log, &unworded_log).expect("the log is written");
     fs::write(&receipt, &unworded_receipt).expect("the receipt is written");

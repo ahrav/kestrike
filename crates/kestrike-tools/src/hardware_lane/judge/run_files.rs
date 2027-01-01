@@ -2,8 +2,9 @@
 //! credit: the two transcripts of each recorded case, the case's exit event in the observer's log
 //! of the receipt's episode, the role's `end` event in that log and, for a case that is a release
 //! by its declaration, its start event
-//! and its two observations of the released record in that log and the two lines of those
-//! observations in its own transcripts.
+//! and its two observations of the released record in that log, the two lines of those
+//! observations in its own transcripts, and the word of its run, which the lane writes into the
+//! receipt's directory and into each of those events.
 //!
 //! The lane makes a role's run directory under its artifacts directory, directly under it where the
 //! directory's name, which the lane makes of the run's id, the attempt, the profile and the role,
@@ -26,7 +27,9 @@
 //! link to a receipt is held to the files beside the receipt it names, not to those beside the
 //! link. The reads do not show that the transcripts they find came from the receipt's run, so a
 //! receipt copied beside another run's files is held to those, and they hold the log to the
-//! receipt's own record of its exit event: the caller trusts both directories.
+//! receipt's own record of its exit event: the caller trusts both directories. For a release
+//! the reads also hold the log's events to the word of the run that the receipt's own directory
+//! states, as the paragraphs on a release say; that word is one of the files beside the receipt.
 //!
 //! Every exit event of a case under the receipt's episode, profile and role must carry the case's
 //! `exit`: a role started twice under one episode, which a sweep refuses and the lane's `run` does
@@ -145,7 +148,8 @@
 //! event one past the log's nonblank lines under the log's lock unless the caller's fields
 //! name an `ordinal`, the lane's appends name none, and the reads do not check that a
 //! log's ordinals are unique. A receipt that is
-//! given every event of another run as its own is not told from that run's.
+//! given every event of another run as its own is not told from that run's, but for a release
+//! among its cases, whose events must carry the word of the run in the receipt's own directory.
 //!
 //! They hold three more events to the log for one kind of case: a case that is a release by its
 //! declaration, by [`releases`], one that names `KESTRIKE_RELEASE_STATE_DIR` and no
@@ -169,12 +173,23 @@
 //! under the same episode stand outside the two and earn this run's receipt no credit. The order
 //! is the order of the log's lines: the lane's observer appends each event behind the log's last
 //! byte under an exclusive lock, so an event stands ahead of every event appended after it. The
-//! reads compare the log's own values and do not compare the two observations with the receipt's
-//! copies of them. A role started twice under one episode leaves both runs' observations in the
+//! pass and the order judge read the two observations from the receipt's own copies. The order
+//! judge walks a chain of the profile's `conjunction`, which may name the two in either order,
+//! over the events of an entry by their ordinals: its `observed` and, where each is truthy, its
+//! `killed` and its `ready`, each found by its `name` or, where that is falsy, by its `kind`. So
+//! the reads hold those copies to the log: for each of the two names, exactly one event of the
+//! release's own entry among those three may hold that name so, it must stand under `observed`,
+//! and it must equal the log's event of that name in every member, its `ordinal` among them. A
+//! receipt whose two copies were given other ordinals, or whose entry was given a further event
+//! of one of the names under `ready` or `killed`, so that a chain is met in an order the log's
+//! lines do not hold, is refused: no one execution gave the two events both orders. An event
+//! planted in another case's entry of the same role is not held so. A role started twice under
+//! one episode leaves both runs' observations in the
 //! log: where one of the two names then stands there twice for the case, neither run's receipt
 //! keeps the credit of its release. Two runs of a role that append to one log at the same time
-//! are not told apart: the reads hold the observations to the lines between a run's start and its
-//! exit and do not show which run wrote them.
+//! can each leave events between the other's start and its exit: the place of a line does not
+//! show which run wrote it, and the word of the run does, as the paragraph after the next
+//! states.
 //!
 //! The start and the exit that bound the two observations in the log are the receipt's own word
 //! for its execution: a receipt given another run's `start`, or its `start` and its `end`, names
@@ -183,8 +198,37 @@
 //! `observe: <name> <detail>` whose detail is the recorded `mappings.sha256`. The lane relays each
 //! such line of the two transcripts into the log, and the reads repeat the relay's reading of a
 //! line here, by [`observation`], since the relay's module is built on Linux alone. A run that
-//! printed no such line earns no credit by another run's events in the log. A writer who changes
-//! the transcripts as well as the receipt is not refused. Of the recorded `mappings.sha256`, which
+//! printed no such line earns no credit by another run's events in the log. The relay reads one
+//! stream in its order, so where both lines stand in one of the two transcripts the selection's
+//! must stand ahead of the release's there: a transcript that prints the release first is not
+//! one the log was relayed from. The reads infer no order across the two streams.
+//!
+//! The transcripts show that the receipt's run printed the two lines, and not that the events
+//! the receipt names are of that run: two runs of a role under one episode can each print the
+//! two lines on one record, and the receipt of one that ran with no observer, given the other
+//! run's start event, its two observations and its exit event, names a whole interval of the log
+//! beside transcripts that print what that interval holds. So the lane gives each run of a role
+//! one word of its own, 32 hexadecimal digits that it draws from the kernel's random source
+//! behind the open of the run's directory, and writes it in two places: as the one line of the
+//! file [`INVOCATION`] in that directory, which it creates new ahead of the role's first case,
+//! and as the member `invocation` of each event the run appends to the log from then on. The
+//! reads
+//! take the word from that file of the receipt's own directory, which must open as a regular
+//! file and hold, within [`WORD_BYTES`] bytes, one line of text with its line feed. The start
+//! event the case records, the log's two observations and the exit event the case records must
+//! each hold that word as the text of their `invocation`. The receipt states no word of its own:
+//! its `start` and its `end` select events of the log by equality in every member, and the word
+//! of an event so selected is the one the log holds. So a receipt that was changed alone names
+//! either the events of its own run, which hold its directory's word, or events of another run,
+//! which hold another. A release whose directory holds no such file, or whose events hold no
+//! such member, as a lane that wrote no word leaves both, is not credited. A writer who changes
+//! the log, or the word in the receipt's directory, as well as the receipt is not refused, and
+//! neither is a receipt laid beside all the files of another run, that run's word among them,
+//! and given that run's events: the caller trusts both directories that far. The reads make
+//! three checks of a release last, behind the role's end: the order of the two lines within one
+//! transcript, the word, and the entry's events of the two names. So a receipt that an
+//! earlier read refuses is refused by that read's sentence. Of the recorded
+//! `mappings.sha256`, which
 //! no file of the run states apart from the two observations, one change in the receipt alone is
 //! not refused: a change to the digest that the log and the transcripts already hold.
 //!
@@ -271,7 +315,8 @@
 //! role's lines, is refused, though its run was whole. The rule holds the exit events the
 //! receipts record to each log and does not show that a role's transcripts came from the run of
 //! those events, so a receipt of another run that is given this run's start and exit events as
-//! its own is not told apart. Two runs whose recorded exit events equal each other in every
+//! its own is not told apart by it; a release among that receipt's cases is refused ahead of it,
+//! by the word of its run. Two runs whose recorded exit events equal each other in every
 //! member, as the same readings behind two boots of one host would give them, are told apart
 //! only by start events that differ or, within one log, by `end` events that differ.
 
@@ -288,7 +333,7 @@ use crate::hardware_lane::{artifact_name, is_episode_name, shape};
 use crate::json::{self, Integer, Object, Value};
 use crate::ownership::{Opened, open_regular};
 use crate::paths::single;
-use crate::python::{equal, iterated, repr, str_of};
+use crate::python::{equal, iterated, repr, str_of, truthy};
 use crate::text::{Text, newlines, strip_str, text};
 
 /// The words a reason names each transcript by, beside the extension the lane writes it under
@@ -326,6 +371,14 @@ const MAPPINGS_UNCHANGED: &str = "mappings_unchanged";
 /// The member of a role's `end` event in which the lane writes the `ordinal` of the exit event
 /// that the last case of the role's receipt records: the event's link to the run it ends.
 const LAST_EXIT: &str = "last_exit";
+
+/// The name of the file in a run's directory in which the lane writes the run's word, and of the
+/// member of each event of that run in which it writes the same word.
+const INVOCATION: &str = "invocation";
+
+/// The most bytes the judge takes as the file of a run's word. The lane writes 33 there: the 32
+/// digits it draws and a line feed.
+const WORD_BYTES: usize = 128;
 
 /// The pairs of transcripts the cases of one judgment have claimed, each by the identity of the
 /// receipt's directory, its device and inode, and the case's stem. The identity is the directory's
@@ -392,8 +445,9 @@ struct Events {
 /// which declares each role's cases with their witnesses.
 ///
 /// The log is read once for a receipt, ahead of its cases. The recorded cases are then judged in the
-/// receipt's order. Items 1 to 7 of the list below order the defects of one case, and item 8 is
-/// judged once for the receipt, where no recorded case has a defect:
+/// receipt's order. Items 1 to 7 of the list below order the defects of one case, item 8 is
+/// judged once for the receipt, where no recorded case has a defect, and item 9 where item 8
+/// leaves none:
 ///
 /// 1. The standard output transcript `<stem>.stdout` and the standard error transcript
 ///    `<stem>.stderr` in the receipt's own directory, with the stem [`artifact_name`] gives the
@@ -482,6 +536,26 @@ struct Events {
 ///    and the `status` of that event, the
 ///    role's code when the lane appends the event, must be the integer 0. Python's `==` does not
 ///    decide here: `false` and `0.0` are other statuses.
+/// 9. Behind the role's end, for each recorded case that is a release by its declaration, in the
+///    receipt's order, whether the release is of the receipt's own run. Where the one line of
+///    each of the two observations stands in the same transcript, the selection's must stand
+///    ahead of the release's there, and the defect names the transcript; no order is read
+///    across the two transcripts. Then the word of the run: the file [`INVOCATION`] in the
+///    receipt's own directory must open, through any links, as a regular file of at most
+///    [`WORD_BYTES`] bytes of UTF-8 that hold one line, text of one byte or more and a line
+///    feed behind it, and the defect of a directory with no such file names the file and the
+///    cause. The case's `start`, the log's observation of each of the two names and the case's
+///    `end`, in that order, must each hold that text as the member `invocation`, and the defect
+///    names the first that holds another value or none, and the log. Then the entry's own
+///    copies, among the events of the entry that the order judge reads: the items of its
+///    `observed` and, where each is truthy, its `killed` and its `ready`, each under the name
+///    the order judge finds it by, its `name` or, where that is falsy, its `kind`. For each
+///    name of [`RELEASED_RECORDS`], in their order, exactly one of those events must hold that
+///    name, of any `case`, it must stand under `observed`, and it must equal the log's
+///    observation of that name in every member. The defect names the first name whose event the
+///    entry does not hold so, and the log. Each of these defects opens as the defects of item 7
+///    do. These checks stand behind items 1 to 8, so a receipt that one of those refuses is
+///    refused by that item's sentence.
 ///
 /// Values compare by Python's `==`, as the pass over a receipt's own values compares them. The
 /// caller has judged the receipt with [`judge_profile`](crate::hardware_lane::judge_profile), which
@@ -520,7 +594,8 @@ pub(super) fn defect(
                 (Some(defect), _) => Some(defect),
                 (None, Err(unread)) => Some(unread),
                 (None, Ok(events)) => {
-                    let found = end_defect(&events, &places);
+                    let own = || places.iter().find_map(|place| place.own.clone());
+                    let found = end_defect(&events, &places).or_else(own);
                     if found.is_none() {
                         judgment.whole.push(Whole::of(named.clone(), cases, events));
                     }
@@ -641,7 +716,8 @@ impl Judgment {
     /// its own role's lines, is refused, though its run was whole. The rule holds the exit
     /// events the receipts record to each log and does not show that a role's transcripts came
     /// from the run of those events, so a receipt of another run that is given this run's start
-    /// and exit events as its own is not told apart. Two runs whose recorded exit events equal
+    /// and exit events as its own is not told apart by it; [`defect`] refuses a release among
+    /// that receipt's cases, by the word of its run. Two runs whose recorded exit events equal
     /// each other in every member, as the same readings behind two boots of one host would give
     /// them, are told apart only by start events that differ or, within one log, by `end` events
     /// that differ.
@@ -830,12 +906,15 @@ struct Held<'a> {
 /// Where the log holds the two events a recorded case names: the case's `id`; the place of the
 /// first of the log's start events of the case that equals the case's `start`, with that
 /// `start`, and none where the log holds no such event; whether the log holds a start event of
-/// the case at all; and the place of the first of its exit events that equals the case's `end`.
+/// the case at all; the place of the first of its exit events that equals the case's `end`; and,
+/// for a case that is a release and whose own files leave no other defect, the first defect of
+/// item 9 of [`defect`], which is judged behind the role's end.
 struct Placed<'a> {
     case: &'a Value,
     start: Option<(usize, &'a Value)>,
     begun: bool,
     exit: usize,
+    own: Option<Text>,
 }
 
 /// The role `section` names among `roles`, the `roles` of the manifest's profile, where they hold
@@ -995,6 +1074,7 @@ fn case_defect<'a>(
         start: started.map(|at| (at, start)),
         begun,
         exit: *ended,
+        own: None,
     });
     // The log holds `end` in every member, so the word of `end` is the word the lane appended.
     let (recorded, logged) = (unread_word(case), unread_word(end));
@@ -1070,9 +1150,10 @@ fn case_defect<'a>(
         .filter(|(_, event)| equal(member(event, "case"), id))
         .collect();
     let mut behind = started;
+    let mut observations = Vec::new();
     for record in RELEASED_RECORDS {
         let at = placed(&observed, record, digest);
-        let Some(at) = at.filter(|at| behind < *at && at < ended) else {
+        let Some((at, event)) = at.filter(|(at, _)| behind < *at && at < ended) else {
             let record = Text::from(record).repr();
             return Some(text!(
                 name,
@@ -1086,12 +1167,13 @@ fn case_defect<'a>(
                  and ahead of the release, and both ahead of the case's exit"
             ));
         };
-        behind = at;
+        behind = *at;
+        observations.push(event);
     }
     for record in RELEASED_RECORDS {
-        let mut lines = printed.iter().filter(|(name, _)| name == record);
+        let mut lines = printed.iter().filter(|(_, name, _)| name == record);
         let once = match (lines.next(), lines.next()) {
-            (Some((_, detail)), None) => {
+            (Some((_, _, detail)), None) => {
                 matches!(digest, Value::String(held) if *held == detail.as_str())
             }
             _ => false,
@@ -1107,6 +1189,11 @@ fn case_defect<'a>(
                 " once, with the recorded digest"
             ));
         }
+    }
+    // The release stands by items 1 to 8, so what is left to show is that it is this run's.
+    let own = own_run(run, log, &printed, [start, end], &observations, entry);
+    if let Some(place) = at.last_mut() {
+        place.own = own.map(|defect| text!(name, " ", said, ": ", defect));
     }
     None
 }
@@ -1253,15 +1340,142 @@ fn end_defect(events: &Events, places: &[Placed]) -> Option<Text> {
     ))
 }
 
-/// The place of the one event of `observed` that carries the name `record`, where exactly one does
-/// and its `detail` equals `digest`, and none otherwise.
-fn placed(observed: &[&(usize, Value)], record: &str, digest: &Value) -> Option<usize> {
+/// The one event of `observed` that carries the name `record`, with its place, where exactly one
+/// does and its `detail` equals `digest`, and none otherwise.
+fn placed<'e>(
+    observed: &[&'e (usize, Value)],
+    record: &str,
+    digest: &Value,
+) -> Option<&'e (usize, Value)> {
     let mut named = observed.iter().filter(
         |(_, event)| matches!(member(event, "name"), Value::String(held) if *held == record),
     );
     match (named.next(), named.next()) {
-        (Some((at, event)), None) if equal(member(event, "detail"), digest) => Some(*at),
+        (Some(only), None) if equal(member(&only.1, "detail"), digest) => Some(*only),
         _ => None,
+    }
+}
+
+/// The first defect of a release among the three checks of item 9 of [`defect`], without the
+/// case's name and its opening words, and none where the release is of the receipt's own run.
+/// `run` is the receipt's own directory and `log` the log's path as a reason writes it.
+/// `printed` holds the observations the case's two transcripts state, as [`told`] returns them,
+/// each of the two names once. `start` and `end` are the start event and the exit event the
+/// case records, which the log holds in every member, so the word of each is the word the lane
+/// appended. `logged` holds the log's one observation of each name of [`RELEASED_RECORDS`], in
+/// their order, and `entry` is the case's entry.
+fn own_run(
+    run: &Path,
+    log: &str,
+    printed: &[(&str, String, String)],
+    [start, end]: [&Value; 2],
+    logged: &[&Value],
+    entry: &Object,
+) -> Option<Text> {
+    let names = RELEASED_RECORDS.map(|record| Text::from(record).repr());
+    // `printed` holds each stream's lines in the stream's order, standard output's first.
+    let line = |record: &str| printed.iter().position(|(_, name, _)| name == record);
+    if let [Some(selected), Some(released)] = RELEASED_RECORDS.map(line)
+        && released < selected
+        && printed[released].0 == printed[selected].0
+    {
+        return Some(text!(
+            "the case's ",
+            printed[released].0,
+            " transcript prints the observation ",
+            names[1],
+            " ahead of the observation ",
+            names[0]
+        ));
+    }
+    let word = match run_word(run) {
+        Ok(word) => Value::String(Text::from(word)),
+        Err(none) => return Some(none),
+    };
+    let carries = |event: &Value| equal(member(event, INVOCATION), &word);
+    let mut held = vec![(Text::from("start event"), start)];
+    for (name, event) in names.iter().zip(logged) {
+        held.push((text!("observation ", name), *event));
+    }
+    held.push((Text::from("exit event"), end));
+    if let Some((event, _)) = held.iter().find(|(_, event)| !carries(event)) {
+        return Some(text!(
+            "the ",
+            event,
+            " that the observer's log ",
+            log,
+            " holds for the case carries another word of its run than the receipt's directory, \
+             or none"
+        ));
+    }
+    // The events of the entry that the order judge reads, by the name it finds each under.
+    let observed: &[Value] = match entry.get("observed") {
+        Some(Value::Array(events)) => events,
+        _ => &[],
+    };
+    let others = ["killed", "ready"].map(|key| entry.get(key).filter(|event| truthy(event)));
+    for ((record, name), event) in RELEASED_RECORDS.iter().zip(&names).zip(logged) {
+        let named =
+            |held: &&Value| matches!(chain_name(held), Value::String(found) if *found == *record);
+        let mut copies = observed.iter().filter(named);
+        let same = match (copies.next(), copies.next()) {
+            (Some(only), None) => equal(only, event) && !others.iter().flatten().any(named),
+            _ => false,
+        };
+        if !same {
+            return Some(text!(
+                "the case's entry does not hold one event named ",
+                name,
+                " among its observed, killed and ready events, under observed and equal in every \
+                 member to the one the observer's log ",
+                log,
+                " holds"
+            ));
+        }
+    }
+    None
+}
+
+/// The name by which the order judge finds `event` for an entry of a chain: its `name` where
+/// that member is truthy, and its `kind` otherwise.
+fn chain_name(event: &Value) -> &Value {
+    match member(event, "name") {
+        name if truthy(name) => name,
+        _ => member(event, "kind"),
+    }
+}
+
+/// The word of the run whose directory is `run`: the one line of the file [`INVOCATION`] there,
+/// without its line feed.
+///
+/// # Errors
+///
+/// `run_word` returns the sentence of a directory that holds no word of its run: by its cause,
+/// a file that does not open as a regular file or cannot be read, and a file of more than
+/// [`WORD_BYTES`] bytes or of anything but one line of text with its line feed.
+fn run_word(run: &Path) -> Result<String, Text> {
+    let path = run.join(INVOCATION);
+    let none = |cause: String| {
+        let at = shown(&path);
+        text!(
+            "the receipt's directory holds no word of its run at ",
+            at,
+            ": ",
+            cause
+        )
+    };
+    let file = regular(&path).map_err(none)?;
+    let mut bytes = Vec::new();
+    let read = file.take(past(WORD_BYTES)).read_to_end(&mut bytes);
+    read.map_err(|error| none(error.to_string()))?;
+    let line = String::from_utf8(bytes).ok();
+    let line = line.filter(|line| line.len() <= WORD_BYTES);
+    let word = line.as_deref().and_then(|line| line.strip_suffix('\n'));
+    match word {
+        Some(word) if !word.is_empty() && !word.contains(['\n', '\r']) => Ok(word.to_owned()),
+        _ => Err(none(format!(
+            "the file is no one line of text within {WORD_BYTES} bytes"
+        ))),
     }
 }
 
@@ -1275,8 +1489,9 @@ pub(super) fn observation(line: &str) -> Option<(&str, &str)> {
 }
 
 /// What the two opened transcripts of the case `name` print against what its entry `entry`
-/// records, as item 3 of [`defect`] states it: the name and the detail of each observation the
-/// transcripts state, standard output's first, where they print what the entry records. `opened`
+/// records, as item 3 of [`defect`] states it: its stream's word, the name and the detail of each
+/// observation the transcripts state, standard output's first and each stream's in its lines'
+/// order, where they print what the entry records. `opened`
 /// holds each stream's word, path and file, standard output first, and `declared` the cases the
 /// manifest declares for the role.
 ///
@@ -1288,13 +1503,13 @@ pub(super) fn observation(line: &str) -> Option<(&str, &str)> {
 ///
 /// `told` returns the first defect of the transcripts, a transcript of more than `most` bytes
 /// among them.
-fn told(
+fn told<'s>(
     name: &Text,
     entry: Option<&Object>,
     declared: &[Value],
-    opened: Vec<(&str, PathBuf, File)>,
+    opened: Vec<(&'s str, PathBuf, File)>,
     most: usize,
-) -> Result<Vec<(String, String)>, Text> {
+) -> Result<Vec<(&'s str, String, String)>, Text> {
     let mut output = Text::new();
     let mut printed = Vec::new();
     for (at, (stream, path, file)) in opened.into_iter().enumerate() {
@@ -1323,7 +1538,7 @@ fn told(
         let complete = Text::from(String::from_utf8_lossy(complete).into_owned());
         for line in complete.splitlines() {
             if let Some((observed, detail)) = line.to_str().and_then(observation) {
-                printed.push((observed.to_owned(), detail.to_owned()));
+                printed.push((stream, observed.to_owned(), detail.to_owned()));
             }
         }
         let decoded = newlines(String::from_utf8_lossy(&bytes).into_owned());

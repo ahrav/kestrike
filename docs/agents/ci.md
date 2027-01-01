@@ -3837,8 +3837,11 @@ separator, and a receipt moved away from its run directory draw no credit
 from `judge`. The reads hold two rules more, which
 `crates/kestrike-tools/src/hardware_lane/judge/run_files.rs` states at its
 head: a case that is a release is held to its start event and its two
-observations of the released record in that log, and the receipts of one
-judgment are held to one run. A hardware
+observations of the released record in that log and to the run of its
+receipt, by a word that the lane writes into each event of a run and into
+the file `invocation` of the run's directory, and the receipts of one
+judgment are held to one run. A release of a run whose directory holds no
+such file draws no credit from `judge`. A hardware
 host names its row in `KESTRIKE_HARDWARE_PLATFORM`; a sweep on a host
 without one refuses, and so do the FIS job and the FIS controller, whose lane
 runs read the same variable. While a custody marker under `/var/tmp/kestrike-hardware-custody`
