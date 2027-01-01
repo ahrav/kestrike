@@ -843,6 +843,11 @@ impl<'r> Judge<'r> {
             (What::Lookup, Some(label)) => {
                 let broken = self.look_up(unit, label, &state);
                 state.fail_by(broken, unit);
+                if self.is_revived(row, label, &state)
+                    && let Some(fault) = state.faults.last_mut()
+                {
+                    fault.text = REVIVED;
+                }
                 if row.outcome == Some(Outcome::Expired) {
                     self.assume(&mut state, label);
                 }
@@ -925,14 +930,19 @@ impl<'r> Judge<'r> {
         self.started[state.tenure].cut.is_some() && landing.witness && landing.tenure < state.tenure
     }
 
+    /// Whether `row` is a hit of a label that the state's tenure did not get from behind each
+    /// drop that speaks of it. "A hit of the label there that no order of the key supplies so
+    /// fails as the revival of a recovery-safe exclusion", also where the hit breaks a rule of
+    /// the key model as well.
+    fn is_revived(&self, row: &Row, label: Label, state: &State) -> bool {
+        let kept = |&drop: &usize| state.kept.contains(&(drop, label));
+        row.outcome == Some(Outcome::Hit) && !self.drops_of(state, label).iter().all(kept)
+    }
+
     /// The rule that a hit or an expired lookup of `label` breaks here.
     fn look_up(&self, unit: &Unit<'_>, label: Label, state: &State) -> Broken {
         let row = unit.row;
         let hit = row.outcome == Some(Outcome::Hit);
-        let kept = |&drop: &usize| state.kept.contains(&(drop, label));
-        if hit && !self.drops_of(state, label).iter().all(kept) {
-            return Some((REVIVED, 1));
-        }
         let Some(landing) = state.landing(label) else {
             let later = self.units.iter().any(|other| {
                 other.what == What::Publication
@@ -955,7 +965,8 @@ impl<'r> Judge<'r> {
         } else {
             (dated && past).then_some((LATE_HIT, 4))
         };
-        own.or_else(|| self.is_live_only(state, landing).then_some((LIVE_ONLY, 5)))
+        own.or_else(|| self.is_revived(row, label, state).then_some((REVIVED, 5)))
+            .or_else(|| self.is_live_only(state, landing).then_some((LIVE_ONLY, 5)))
     }
 
     /// Marks the label's end, or its return, for each cut that holds it and whose
