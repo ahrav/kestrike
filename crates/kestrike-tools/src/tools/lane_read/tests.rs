@@ -158,3 +158,70 @@ fn a_first_argument_that_is_no_utf_8_is_refused_with_the_usage() {
         assert_eq!(refused, Err(Stop::exit(2, USAGE)), "{behind:?}");
     }
 }
+
+/// On an AArch64 host the lane installs the Node.js archive of the registry's member `node.aarch64`, and a
+/// registry without that member is refused ahead of the first fetch, with the archive's name.
+#[test]
+fn a_host_installs_the_node_archive_of_its_own_architecture_and_refuses_another_s() {
+    use super::declared::{quint_archives_of, quint_prefix_of};
+
+    let scratch = crate::paths::tests::Scratch::new("lane-read-machine");
+    let registry = scratch.0.join("expected.json");
+    let node = |name: &str, digit: &str| {
+        let digest = digit.repeat(64);
+        format!(r#""url": "https://host/node-v1-linux-{name}.tar.xz", "sha256": "{digest}""#)
+    };
+    let written = |node: &str| {
+        let tool = |digit: &str| {
+            format!(
+                r#"{{"url": "https://host/{digit}", "sha256": "{0}", "install": "{0}"}}"#,
+                digit.repeat(64)
+            )
+        };
+        let (java, apalache, quint) = (tool("a"), tool("c"), tool("d"));
+        let text = format!(
+            r#"{{"java": {java}, "node": {{{node}}}, "apalache": {apalache}, "quint": {quint}}}"#
+        );
+        std::fs::write(&registry, text).expect("the registry stands");
+    };
+    let archive = |machine: &str| {
+        let lines = quint_archives_of(registry.as_os_str(), machine)?;
+        let line = lines.lines().nth(1).expect("the second archive is Node.js");
+        Ok::<_, Stop>(line.to_owned())
+    };
+    let prefix = |machine: &str| quint_prefix_of(registry.as_os_str(), machine);
+    let (own, other) = (node("x64", "1"), node("arm64", "2"));
+
+    written(&format!(r#"{own}, "aarch64": {{{other}}}"#));
+    for (machine, name, digit) in [("x86_64", "x64", "1"), ("aarch64", "arm64", "2")] {
+        let digest = digit.repeat(64);
+        let line = format!("node.tar.xz {digest} https://host/node-v1-linux-{name}.tar.xz");
+        assert_eq!(archive(machine), Ok(line), "{machine}");
+        let entry = ["a", digit, "c", "d", "d"].map(|part| part.repeat(12));
+        assert_eq!(prefix(machine), Ok(format!("{}\n", entry.join("-"))));
+    }
+
+    written(&own);
+    assert!(archive("x86_64").is_ok());
+    let refused = Stop::refused(String::from(
+        "the Node.js archive https://host/node-v1-linux-x64.tar.xz runs on x86_64, and this host is aarch64",
+    ));
+    assert_eq!(archive("aarch64"), Err(refused));
+    written(&format!(r#"{own}, "aarch64": {{{own}}}"#));
+    assert!(
+        archive("aarch64").is_err(),
+        "a member that names x86-64's archive"
+    );
+}
+
+/// The registry declares an archive for each architecture that runs a lane with the pinned Quint.
+#[test]
+fn the_declaration_holds_a_node_archive_for_each_architecture() {
+    use super::declared::quint_archives_of;
+
+    let registry = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../verification/quint/expected.json");
+    for machine in ["x86_64", "aarch64"] {
+        quint_archives_of(registry.as_os_str(), machine).expect(machine);
+    }
+}

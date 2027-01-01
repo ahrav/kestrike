@@ -2811,7 +2811,9 @@ when the step's test selection or the nightly pin changes.
   `quint/binder.qnt`, `quint/creation.qnt`, `quint/standbys.qnt`,
   `quint/loss.qnt` and the composed projections of
   `quint/joins.qnt` with the tools that `verification/quint/expected.json`
-  pins. The lane compares the cached JDK, Node.js, Apalache and `node_modules`
+  pins. Its Node.js is one archive for x86-64 and one for AArch64, and its JDK
+  is the x86-64 one, so this lane runs on x86-64 alone, while `long-run`, which
+  starts Quint without the JDK, runs on both. The lane compares the cached JDK, Node.js, Apalache and `node_modules`
   trees with their digests there ahead of its first start of one of them,
   installs the four anew where one differs, and compares them again behind
   the install. It first fails where the cache entry's name is not 12 lowercase

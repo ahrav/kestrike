@@ -7,6 +7,7 @@ use std::ffi::OsStr;
 
 use crate::genmc::input::contains;
 use crate::json::{self, Value};
+use crate::judge_quint::hosted;
 use crate::python::{sorted, str_3_9, truthy, type_name};
 use crate::text::Text;
 use crate::tools::json_field::document::{
@@ -250,16 +251,42 @@ pub fn tlc_prefix(registry: &OsStr) -> Result<String, Stop> {
 
 const QUINT_TOOLS: [&str; 4] = ["java", "node", "apalache", "quint"];
 
-/// One line for each archive of the Quint tools, the JDK, Node.js, Apalache and Quint in that
-/// order: the archive's file name, its declared SHA-256 and its URL.
+/// The architectures Node.js has an archive of, by the name of [`std::env::consts::ARCH`] and the words
+/// of the archive's name.
+const NODE_ARCHIVES: [(&str, &str); 2] = [("x86_64", "-linux-x64."), ("aarch64", "-linux-arm64.")];
+
+/// The registry at `registry` as [`hosted`] gives it for a host of the architecture `machine`.
+fn quint_registry(registry: &OsStr, machine: &str) -> Result<Value, Stop> {
+    let mut registry = load(registry)?;
+    if let Value::Object(registry) = &mut registry {
+        hosted(registry, machine);
+    }
+    Ok(registry)
+}
+
+/// One line for each archive of the Quint tools that this host installs, the JDK, Node.js, Apalache and
+/// Quint in that order: the archive's file name, its declared SHA-256 and its URL.
 ///
 /// # Errors
 ///
-/// `quint_archives` refuses a registry without a tool's digest or URL, behind the lines of the
-/// tools ahead of it.
+/// `quint_archives` refuses a registry whose Node.js archive is named for another architecture, and one
+/// without a tool's digest or URL, behind the lines of the tools ahead of it.
 pub fn quint_archives(registry: &OsStr) -> Result<String, Stop> {
-    let registry = load(registry)?;
+    quint_archives_of(registry, std::env::consts::ARCH)
+}
+
+pub(super) fn quint_archives_of(registry: &OsStr, machine: &str) -> Result<String, Stop> {
+    let registry = quint_registry(registry, machine)?;
     let names = ["jdk.tar.gz", "node.tar.xz", "apalache.tgz", "quint.tgz"];
+    if let Ok(Value::String(url)) = members(&registry, &["node", "url"]) {
+        let url = url.to_string();
+        let others = NODE_ARCHIVES.iter().filter(|(other, _)| *other != machine);
+        if let Some((other, _)) = others.into_iter().find(|(_, words)| url.contains(words)) {
+            return Err(Stop::refused(format!(
+                "the Node.js archive {url} runs on {other}, and this host is {machine}"
+            )));
+        }
+    }
     printing(|out| {
         for (tool, name) in QUINT_TOOLS.into_iter().zip(names) {
             let name = Value::String(Text::from(name));
@@ -286,16 +313,20 @@ pub fn quint_apalache(registry: &OsStr) -> Result<String, Stop> {
     Ok(format!("apalache-dist-{}\n", utf8(version)?))
 }
 
-/// The name of the Quint tools' cache entry: the first 12 characters of each archive's declared
-/// SHA-256, in the order of [`quint_archives`], and of the declared digest of Quint's installed
-/// tree, joined by hyphens.
+/// The name of the cache entry of the Quint tools that this host installs: the first 12 characters of each
+/// archive's declared SHA-256, in the order of [`quint_archives`], and of the declared digest of Quint's
+/// installed tree, joined by hyphens.
 ///
 /// # Errors
 ///
 /// `quint_prefix` refuses a registry without one of the five digests, and a digest that is no
 /// string.
 pub fn quint_prefix(registry: &OsStr) -> Result<String, Stop> {
-    let registry = load(registry)?;
+    quint_prefix_of(registry, std::env::consts::ARCH)
+}
+
+pub(super) fn quint_prefix_of(registry: &OsStr, machine: &str) -> Result<String, Stop> {
+    let registry = quint_registry(registry, machine)?;
     let mut parts = Vec::new();
     for tool in QUINT_TOOLS {
         let digest = members(&registry, &[tool, "sha256"])?;
