@@ -330,7 +330,8 @@ const OPTIONS: [Opt; 5] = [
 /// in every member, by that event's role and case; or a log beside it that holds, for the
 /// episode, profile, role and case of such a recorded event, another exit event that does not
 /// equal it, or a start event that does not equal the one the case records, or two start events
-/// that do not equal each other where it records none, as another attempt of the case
+/// that do not equal each other where it records none, or an acknowledgement of that case
+/// that does not equal the one the case records, as another attempt of the case
 /// leaves them; or a log beside it that holds an `end` event of the episode, profile and role
 /// of one of those receipts that does not equal the `end` event that receipt's role is held to
 /// in its own log, as another attempt of the role leaves

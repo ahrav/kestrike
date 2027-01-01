@@ -322,7 +322,11 @@
 //! attempt of the case leaves one, and no start event of such a case that does not equal the
 //! start event the case records, or, where it records none, no two start events of the case
 //! that do not equal each other, as an attempt that was cut ahead of its exit event leaves its
-//! start event alone. Nor may it hold an `end` event of the episode, profile and role of such
+//! start event alone. Nor may it hold an acknowledgement of such a case that does not equal the
+//! one the case records under `ack`, or any where it records none: a role that follows another
+//! acknowledges a readiness once ahead of its case, so a role that ended behind its
+//! acknowledgement and ahead of its start, and whose replacement then ran whole, is told by the
+//! acknowledgement it left. Nor may it hold an `end` event of the episode, profile and role of such
 //! a receipt that does not equal the `end` event that receipt's role is held to in its own
 //! log: one attempt of a role appends at most one `end`
 //! event, so an
@@ -450,11 +454,13 @@ struct Whole {
 }
 
 /// A case as a receipt records it: its `id` as a reason writes it, the start event it holds under
-/// `start`, where that member is an object, and what it holds under `end`, the exit event of a
+/// `start` and the acknowledgement it holds under `ack`, each where that member is an object,
+/// and what it holds under `end`, the exit event of a
 /// receipt whose own files left no defect.
 struct Recorded {
     id: Text,
     start: Option<Value>,
+    ack: Option<Value>,
     end: Value,
 }
 
@@ -687,10 +693,11 @@ impl Whole {
     /// that gave `events`, and whose role was held to the `end` event `end` of that log.
     fn of(role: Text, cases: &[Value], events: Events, end: Value) -> Self {
         let cases = cases.iter().map(|case| {
-            let start = Some(member(case, "start")).filter(|start| shape::object(start).is_ok());
+            let held = |key| Some(member(case, key)).filter(|event| shape::object(event).is_ok());
             Recorded {
                 id: str_of(member(case, "id")),
-                start: start.cloned(),
+                start: held("start").cloned(),
+                ack: held("ack").cloned(),
                 end: member(case, "end").clone(),
             }
         });
@@ -746,7 +753,11 @@ impl Judgment {
     ///    start event of a case gives no reason, since the reads hold a case's start event to a
     ///    log only for a release, or where its receipt's own log holds a start event of the case,
     ///    and start events that equal the recorded one, or each other
-    ///    where the case records none, are no second attempt.
+    ///    where the case records none, are no second attempt. The same holds of an
+    ///    acknowledgement, behind the start events: an event of kind `ack` of that `episode`,
+    ///    `profile`, `role` and `case` that does not equal the one the case records under `ack`,
+    ///    or any such event where the case records none, is another attempt's, since a role
+    ///    acknowledges a readiness once ahead of its case.
     /// 6. An event of kind `end` in that log, on a line that a line feed ends, that carries
     ///    the `episode`, the `profile` and the `role` of the `end` event that any such receipt's
     ///    role was held to in its own log, the first behind its last recorded exit event, and
@@ -854,18 +865,29 @@ impl Judgment {
                     " other than the one its receipt records"
                 ));
             }
-            let restarted = |case: &Recorded| {
-                let starts = held.events.every("start");
-                let mut starts = starts.filter(|event| attempt(event, &case.end));
-                match &case.start {
-                    Some(start) => starts.any(|event| !equal(event, start)),
-                    None => {
-                        let first = starts.next();
-                        first.is_some_and(|first| starts.any(|event| !equal(event, first)))
+            // One attempt of a case leaves one start event and at most one acknowledgement, so
+            // another of either kind for a recorded case is another attempt's.
+            let another = |kind: &str, case: &Recorded| {
+                let recorded = match kind {
+                    "start" => &case.start,
+                    _ => &case.ack,
+                };
+                let events = held.events.every(kind);
+                let mut events = events.filter(|event| attempt(event, &case.end));
+                match recorded {
+                    Some(recorded) => events.any(|event| !equal(event, recorded)),
+                    None if kind == "start" => {
+                        let first = events.next();
+                        first.is_some_and(|first| events.any(|event| !equal(event, first)))
                     }
+                    None => events.next().is_some(),
                 }
             };
-            let Some((role, case)) = recorded().find(|(_, case)| restarted(case)) else {
+            let restarted = recorded().find(|(_, case)| another("start", case));
+            let found = restarted.map(|found| ("start", found));
+            let again = || recorded().find(|(_, case)| another("ack", case));
+            let found = found.or_else(|| again().map(|found| ("ack", found)));
+            let Some((kind, (role, case))) = found else {
                 // One attempt of a role appends at most one `end` event, and each log of the
                 // judgment holds the run's events: an `end` event of a judged role that is not
                 // the one its receipt was held to is another attempt's, or another copy's.
@@ -888,15 +910,22 @@ impl Judgment {
                 ));
             };
             let id = &case.id;
-            let said = match case.start {
-                Some(_) => text!(
+            let said = match (kind, &case.start) {
+                ("ack", _) => text!(
+                    "an acknowledgement of role ",
+                    role,
+                    " for ",
+                    id,
+                    " other than the one its receipt records"
+                ),
+                (_, Some(_)) => text!(
                     "a start event of role ",
                     role,
                     " for ",
                     id,
                     " other than the one its receipt records"
                 ),
-                None => text!(
+                (_, None) => text!(
                     "start events of role ",
                     role,
                     " for ",

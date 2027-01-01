@@ -3005,6 +3005,62 @@ fn attempted(role: &str, receipt: &Path, other: &str, case: &str) -> String {
     )
 }
 
+/// The judge's reason for the receipt `receipt` of the role `role`, whose log holds an
+/// acknowledgement of the role `other` for `case` that is not the one the receipt of that role
+/// records.
+fn reacknowledged(role: &str, receipt: &Path, other: &str, case: &str) -> String {
+    let log = shown(&log_beside(receipt));
+    format!(
+        "role {role} uncredited by its run's files: the observer's log {log} holds more than one \
+         attempt: an acknowledgement of role {other} for {case} other than the one its receipt \
+         records"
+    )
+}
+
+/// A role that follows another acknowledges that role's readiness once, ahead of its case, so
+/// one attempt of a case leaves one acknowledgement in the log. The paired set credits, and
+/// still with the client's acknowledgement line written twice. With a second acknowledgement
+/// of the client's case ahead of the recorded one, at another reading of the clock, as a
+/// client that ended behind its acknowledgement and ahead of its start leaves it where its
+/// replacement then runs whole, the pair is refused in both orders of the receipts, each by
+/// the acknowledgement of the client's case that its receipt does not record. A judge that
+/// keeps no acknowledgement of the log credits the pair: each role has one start event, one
+/// exit event and one `end` event there.
+#[test]
+fn a_log_that_holds_another_attempt_s_acknowledgement_credits_no_pair() {
+    let (_written, head, [owner, client]) = laid_once(&pair());
+    let credited = (0, CREDITED.to_owned(), String::new());
+    let log = log_beside(&owner);
+    let events = planted_log(&log);
+    let ack = event_line(&pair()[1], "ack");
+    let judged = |before: &str| {
+        let told = events.replacen(&ack, &format!("{before}\n{ack}"), 1);
+        assert_ne!(
+            told, events,
+            "the planted log holds the client's acknowledgement"
+        );
+        fs::write(&log, told).expect("the log is written");
+        [
+            judged_over(&head, [&owner, &client]),
+            judged_over(&head, [&client, &owner]),
+        ]
+    };
+    assert_eq!(
+        judged(&ack),
+        [credited.clone(), credited],
+        "the acknowledgement's line stands twice"
+    );
+    let refused = refused_by(&[
+        reacknowledged("client", &client, "client", CLIENT_CASE),
+        reacknowledged("owner", &owner, "client", CLIENT_CASE),
+    ]);
+    assert_eq!(
+        judged(&stamped_at(&ack, 1)),
+        [refused.clone(), refused],
+        "an acknowledgement of the client's case that its receipt does not record"
+    );
+}
+
 /// The judge's reason for the receipt `receipt` of the role `role`, whose log holds a start event
 /// of the role `other` for `case` that is not the start event the receipt of that role records.
 fn restarted(role: &str, receipt: &Path, other: &str, case: &str) -> String {
