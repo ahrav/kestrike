@@ -1,19 +1,25 @@
 //! A held entry carries the page of its key from its hold to its page write ([`Placed`]), and a page write
-//! carries entries of one page alone, each placed under the shard's page count ([`Carried`]). The write asks no
-//! page again: it refuses an entry of another page, and an entry placed under another page count, by the words the
-//! entry carries, in every build.
+//! carries entries of one page alone, each placed under the shard's page count ([`Carried`]). The write places no
+//! entry again, and no hull of one: it refuses an entry of another page, and an entry placed under another page
+//! count, by the words the entry carries, in every build.
 //!
 //! The keys and their pages are the stored reference vectors of the page function (`placement_tests::VECTORS`):
-//! the all-zero key lies on page 0 of 2 and on page 1 of 3, and the key `0, 1, ..., 31` on page 1 of 2.
+//! the all-zero key lies on page 0 of 2 and on page 1 of 3, and the key `0, 1, ..., 31` on page 1 of 2 and on
+//! page 0 of 3.
 
 use std::num::NonZeroU16;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::placement_tests::{COUNTS, VECTORS};
-use super::{Carried, Entry, Fencing, Interval, Placed, Progress};
+use super::{Carried, Entry, Fencing, Interval, Placed, Progress, page_asks};
 use crate::failover::records::ShardRecord;
-use crate::storage::store::sim::Shared;
+use crate::storage::store::Client;
+use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store_tests::{client, record};
 use crate::storage::{CacheVersion, session_at};
+
+/// The intervals of one key that a page keeps apart under the fencings of these cases.
+const BOUND: usize = 4;
 
 fn pages(count: u16) -> NonZeroU16 {
     NonZeroU16::new(count).unwrap()
@@ -25,19 +31,25 @@ fn entry(row: usize) -> Entry {
     (*VECTORS[row].0, interval)
 }
 
-/// A fencing with every page fenced, over a new shard of `count` pages.
-fn fenced(count: u16) -> Fencing {
+/// A store client and a fencing with every page fenced, over a new shard of `count` pages. The fencing keeps
+/// [`BOUND`] intervals a key.
+fn tenure(count: u16) -> (Client<Shared, MemLog>, Fencing) {
     let settings = ShardRecord {
         pages: pages(count),
         ..record()
     };
     let mut client = client(&Shared::new());
     client.create_shard(settings).unwrap();
-    let mut fencing = Fencing::new(&settings, &session_at(3, 0), 4).unwrap();
+    let mut fencing = Fencing::new(&settings, &session_at(3, 0), BOUND).unwrap();
     for page in 0..count {
         assert_eq!(fencing.fence(&mut client, page), Ok(Progress::Done));
     }
-    fencing
+    (client, fencing)
+}
+
+/// The fencing of [`tenure`].
+fn fenced(count: u16) -> Fencing {
+    tenure(count).1
 }
 
 /// A placed entry names the page that the stored vectors give its key under each of their page counts, and
@@ -77,6 +89,30 @@ fn the_entries_of_a_page_write_refuse_a_placed_entry_of_another_page() {
     carried.push(&Placed::new(entry(1), pages(2)));
 }
 
+/// The entries of one write share one page count as they share one page. Placed under three pages the key
+/// `0, 1, ..., 31` names page 0, and placed under two pages the all-zero key names page 0 as well, a key that lies
+/// on page 1 of three. The second push is refused. Entries that compared the page number and not the count would
+/// take both, and a write over three pages, which reads the count of its first entry alone, would commit the
+/// all-zero key on page 0, where no reader of the key looks.
+#[test]
+fn the_entries_of_a_page_write_refuse_a_placed_entry_of_another_page_count() {
+    let (first, second) = (
+        Placed::new(entry(1), pages(3)),
+        Placed::new(entry(0), pages(2)),
+    );
+    assert_eq!(
+        (first.page(), second.page()),
+        (0, 0),
+        "premise: both placed entries name page 0"
+    );
+    let mut carried = Carried::with_capacity(2);
+    carried.push(&first);
+    let refused = catch_unwind(AssertUnwindSafe(|| carried.push(&second)))
+        .expect_err("the second push is refused: its entry was placed under another page count");
+    let message = (refused.downcast_ref::<String>()).expect("an assertion's formatted message");
+    assert!(message.contains("one write covers one page"), "{message}");
+}
+
 /// A stored page belongs to the page count it was asked under. The all-zero key lies on page 0 of 2 and on page 1
 /// of 3. A shard's page count never changes, so no entry an owner holds meets a fencing of another count; an
 /// entry that did would name the other count's page, and a write that kept no count beside the page would commit
@@ -96,4 +132,51 @@ fn a_page_write_refuses_an_entry_placed_under_another_page_count() {
 fn a_hold_refuses_an_entry_placed_under_another_page_count() {
     let mut fencing = fenced(3);
     fencing.hold_placed(&Placed::new(entry(0), pages(2)));
+}
+
+/// The start of a carried write places no hull either. The page holds [`BOUND`] intervals of the all-zero key
+/// apart, and the tenure holds, unwritten, one interval that contains them, so its coverage holds that one
+/// interval, and the interval the write carries makes no hull there: the page's merge alone makes it, and the hull
+/// enters the coverage under the write's page. The carried entry is placed before the count of page asks is read,
+/// and the start of its write asks none. A hull routed by a new ask of its key's page would enter the coverage on
+/// the same page, and refuse the same versions, at one ask more.
+#[test]
+fn the_start_of_a_carried_write_asks_no_page_for_a_hull_that_only_the_page_makes() {
+    let (mut client, mut fencing) = tenure(2);
+    let key = *VECTORS[0].0;
+    let span = |low: u64| Interval::new(CacheVersion(low), CacheVersion(low + 2)).unwrap();
+    for low in [10, 20, 30, 40] {
+        assert_eq!(
+            fencing.cover_page(&mut client, &[(key, span(low))]),
+            Ok(Progress::Done),
+            "premise: the page holds versions {low} to {} of the key",
+            low + 2
+        );
+    }
+    fencing.hold((
+        key,
+        Interval::new(CacheVersion(10), CacheVersion(42)).unwrap(),
+    ));
+    let gap = CacheVersion(45);
+    assert!(
+        fencing.admits(&key, gap),
+        "premise: the gap above the held interval is admitted"
+    );
+    let mut carried = Carried::with_capacity(1);
+    carried.push(&Placed::new((key, span(50)), pages(2)));
+    let asked = page_asks();
+    let request = fencing.cover_begin_carried(&carried);
+    assert_eq!(
+        page_asks() - asked,
+        0,
+        "the start of the write asks no page, for its entry or for the hull"
+    );
+    assert!(
+        matches!(request, Ok(Some(_))),
+        "premise: every page is fenced"
+    );
+    assert!(
+        !fencing.admits(&key, gap),
+        "the hull of versions 10 to 52 entered the coverage before the write is issued"
+    );
 }
