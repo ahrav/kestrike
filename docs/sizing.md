@@ -1401,7 +1401,11 @@ store is asked and three calls of a store of 44 ms, the one that is out, the
 view or publication that goes next and the step's own. Those are 721,420,288
 bytes, which are 176,128 units and 10,547 objects of 68,400 bytes, and at most one part in 32 of the volume's own
 units and object slots, 8,059 units on this volume of 1 GiB. Its
-retired allowance is 12,092 units and its low-unit mark 14,109. The free-slot
+retired allowance is 12,092 units and its low-unit mark 14,109. These two are of
+a plan that maps no device, and so is each mark and each count of objects at rest
+of this section that names no mapped volume. An owner's start over its mapped
+volume keeps at the least what it keeps with no rate stated: on this volume an
+allowance of 20,152 units and a mark of 22,169. The free-slot
 mark holds the rest's slots above its share of the slots where that passes
 the slots above the keys: one slot for each object of the rest. In a plan
 with small places it is one for each unit of it, up to the 18,576 removals of

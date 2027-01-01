@@ -1419,6 +1419,20 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(marks.retired_units),
         grouped(marks.low_units)
     ));
+    let start = mapped_plan(&rated, DeviceKind::Ebs)
+        .storage
+        .volume()
+        .maintenance;
+    let start = start.expect("the start's watermarks");
+    // One part in 16 of this payload, 16,119 units, in the place of one in 32.
+    assert_eq!(start.retired_units - marks.retired_units, 16_119 - kept);
+    page.states(&format!(
+        "These two are of a plan that maps no device, and so is each mark and each count of objects at rest of this \
+         section that names no mapped volume. An owner's start over its mapped volume keeps at the least what it keeps \
+         with no rate stated: on this volume an allowance of {} units and a mark of {}.",
+        grouped(start.retired_units),
+        grouped(start.low_units)
+    ));
     let wide = Config {
         volume_iops: Some(64_000),
         volume_bytes_per_sec: Some(4_000_000_000),
