@@ -356,6 +356,7 @@ type Log = Rc<RefCell<Vec<String>>>;
 /// A store table holding `items`; a key in `once` is read once and then reads absent. A read of a key that starts
 /// with a prefix in `faults` returns the fault of the first such prefix. A write is logged and returns a transport
 /// fault. Where `limit` is set, the first answered read sets the process's soft file size limit to [`LIMIT`].
+/// Where `rises` is set, each read of a record leaves it one version higher for the next.
 /// Where `lost` is set, the first failed read of the tick it names stores a lost call in its cell; the table
 /// numbers a tick by the census reads its log holds.
 struct FakeTable {
@@ -364,6 +365,7 @@ struct FakeTable {
     once: Vec<String>,
     link: Option<(PathBuf, PathBuf)>,
     limit: bool,
+    rises: bool,
     faults: Vec<(&'static str, Fault)>,
     lost: Option<(usize, Rc<Cell<Option<CallFaults>>>)>,
 }
@@ -396,6 +398,9 @@ impl Exchange for FakeTable {
         let item = self.items.get(key).cloned();
         if self.once.iter().any(|once| once == key) {
             self.items.remove(key);
+        }
+        if let (true, Some(held)) = (self.rises, self.items.get_mut(key)) {
+            held.version = held.version.next().unwrap();
         }
         Ok(item)
     }
@@ -3642,6 +3647,7 @@ mod runs {
             once: Vec::new(),
             link: None,
             limit: scenario == "refused",
+            rises: scenario.starts_with("roomless"),
             faults: Vec::new(),
             lost: None,
         };
@@ -3748,6 +3754,7 @@ mod runs {
                 None
             }
             "unopened" | "stopped" | "unlisted" | "uncaused" | "refused" => None,
+            "roomless" | "roomless-raise" => None,
             "relisted" | "relisted-unpublished" | "relisted-clock" => None,
             other => panic!("unknown scenario {other}"),
         };
@@ -3762,7 +3769,25 @@ mod runs {
         };
         let instances = FakeInstances(log.clone(), scenario.starts_with("unlisted"));
         let refused = scenario == "refused";
+        // In the `roomless` scenarios the file system takes no byte of a tick's files until the third tick's
+        // start: from behind the second tick's reads under `roomless`, and from behind its census read, ahead of
+        // the watermark's raise, under `roomless-raise`. The third tick is the run's last.
+        let roomless = scenario.starts_with("roomless");
+        let mut read_ticks = 0;
+        // Under `roomless` each clock reading behind the one that ends the second tick stands two tick periods
+        // later, so that tick's publish takes longer than a tick period.
+        let tried = Rc::new(Cell::new(0_u64));
+        let ended = Rc::clone(&tried);
         let faults = move || {
+            read_ticks += 1;
+            if roomless && read_ticks == 2 {
+                file_size_limit(Some(0));
+                ended.set(1);
+            }
+            if roomless && read_ticks == 3 {
+                // SAFETY: `serve` installed the stop handler ahead of its first tick, and the handler sets a flag.
+                assert_eq!(unsafe { libc::raise(libc::SIGTERM) }, 0);
+            }
             if refused {
                 file_size_limit(None);
             }
@@ -3797,6 +3822,12 @@ mod runs {
             let reads = (log.borrow().iter())
                 .filter(|call| *call == "GetItem shard#1")
                 .count();
+            let censuses = (log.borrow().iter())
+                .filter(|call| *call == "GetItem standbys#1")
+                .count();
+            if scenario == "roomless-raise" && censuses == 2 {
+                file_size_limit(Some(0));
+            }
             let ticks = if scenario == "relisted-clock" {
                 stamps.get()
             } else {
@@ -3806,6 +3837,10 @@ mod runs {
                 return Err(std::io::Error::other("no clock reading"));
             }
             let late_us = u64::from(scenario == "late" && stamps.get() >= 2) * 3_600_000_000;
+            if tried.get() > 0 {
+                tried.set(tried.get() + 1);
+            }
+            let late_us = late_us + u64::from(tried.get() > 2) * 100_000;
             signal::boot_us().map(|now_us| now_us + late_us)
         };
         let ahead_us: u64 = std::env::var(AHEAD).map_or(0, |ahead| ahead.parse().unwrap());
@@ -3813,6 +3848,15 @@ mod runs {
             std::env::var(AHEAD_READS).map_or(usize::MAX, |reads| reads.parse().unwrap());
         let wall = || {
             stamps.set(stamps.get() + 1);
+            if roomless && stamps.get() == 3 {
+                file_size_limit(None);
+                let behind = scratch.join("behind-2");
+                fs::create_dir(&behind).unwrap();
+                for entry in fs::read_dir(&state).unwrap() {
+                    let entry = entry.unwrap();
+                    fs::copy(entry.path(), behind.join(entry.file_name())).unwrap();
+                }
+            }
             let stamp = run::wall_us()
                 + if stamps.get() <= ahead_reads {
                     ahead_us
@@ -3830,7 +3874,7 @@ mod runs {
             stamp
         };
         let exit = run::serve(&service, opener, instances, volumes, clock, wall);
-        if scenario == "limited" {
+        if scenario == "limited" || roomless {
             file_size_limit(None);
         }
         let record = json!({ "exit": format!("{exit:?}"), "calls": *log.borrow() });
@@ -4740,6 +4784,135 @@ mod runs {
         assert_eq!(status_lines(&scratch).len(), 1);
         let document = read_json(&scratch.path().join("state").join("status.json"));
         assert_eq!(document["tick"], json!(1));
+    }
+
+    /// A file system that has no room for one tick's files and has room again at the next tick ends no run. The tick
+    /// with no room raised a mark ahead of its publish, and the `watermark` holds it behind that tick; the two status
+    /// files are the ones of the tick before, and no staged file stays beside them. It says on standard error that
+    /// its status did not publish and prints no status line. The next tick publishes both files, and a reader that
+    /// took the seal of the tick before takes that one's. The file size limit stands in for the full file system.
+    #[test]
+    fn a_tick_that_finds_no_room_for_its_status_leaves_the_next_tick_to_publish() {
+        let scratch = Scratch::new("roomless");
+        let init = command("init", &configure(&scratch));
+        assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+        let mut child = start_with(&scratch, "roomless", Stdio::piped());
+        let code = exit_code(&mut child);
+        let (exit, _) = calls(&scratch);
+        assert_eq!((code, exit), (Some(0), json!("Stopped")));
+        let log = std::io::read_to_string(child.0.stderr.take().unwrap()).unwrap();
+        let unpublished = "kestrike-reconciler: the tick's status did not publish: status.json: File too large \
+                           (os error 27)\n";
+        assert_eq!(log.matches(unpublished).count(), 1, "{log}");
+        let tried = "kestrike-reconciler: tick 2 tried to publish its status for 1";
+        assert_eq!(log.matches(tried).count(), 1, "{log}");
+        assert!(!log.contains("published and printed"), "{log}");
+        let ticks: Vec<String> = (status_lines(&scratch).iter())
+            .map(|line| line.split(' ').next().unwrap().to_owned())
+            .collect();
+        assert_eq!(ticks, ["tick=1", "tick=3"]);
+        let (behind, state) = (
+            scratch.path().join("behind-2"),
+            scratch.path().join("state"),
+        );
+        let mut names: Vec<_> = (fs::read_dir(&behind).unwrap())
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["status.json", "status.sealed", "watermark"]);
+        let marks = binary(&["marks".as_ref(), behind.join("watermark").as_os_str()]);
+        let marks = String::from_utf8(marks.stdout).unwrap();
+        assert!(marks.contains("\nshard 1: version 2, "), "{marks}");
+        let mut reader = StatusReader::default();
+        let key = StatusKey::derive(&[0x99; 32]);
+        for (directory, tick) in [(&behind, 1), (&state, 3)] {
+            let document = read_json(&directory.join("status.json"));
+            assert_eq!(document["tick"], json!(tick), "{document}");
+            let bytes = fs::read(directory.join("status.sealed")).unwrap();
+            let sealed = reader.accept(&bytes, |_| Some(key)).unwrap();
+            assert_eq!(sealed.zones[0].tick, tick);
+        }
+    }
+
+    /// WATERMARK: a tick whose raise finds no room withdraws the client, so the run exits 3 also where the tick's
+    /// publish finds none, and the status files and the `watermark` stay the ones of the tick before.
+    #[test]
+    fn a_tick_that_finds_no_room_for_its_watermark_exits_3() {
+        let scratch = Scratch::new("roomless-raise");
+        let init = command("init", &configure(&scratch));
+        assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+        let mut child = start_with(&scratch, "roomless-raise", Stdio::piped());
+        let code = exit_code(&mut child);
+        let log = std::io::read_to_string(child.0.stderr.take().unwrap()).unwrap();
+        assert_eq!(code, Some(3), "{log}");
+        assert_eq!(calls(&scratch).0, json!("Withdrawn(Log)"));
+        assert_eq!(status_lines(&scratch).len(), 1);
+        let state = scratch.path().join("state");
+        let document = read_json(&state.join("status.json"));
+        assert_eq!(document["tick"], json!(1), "{document}");
+        let marks = binary(&["marks".as_ref(), state.join("watermark").as_os_str()]);
+        let marks = String::from_utf8(marks.stdout).unwrap();
+        assert!(marks.contains("\nshard 1: version 1, "), "{marks}");
+    }
+
+    /// A publish that fails between its two renames leaves a tick's seal beside the document of the tick before, whose
+    /// refusal by succession the run keeps. Each reader of the two files judges the one it reads: the evaluator's
+    /// reader and the word `sealed` take the seal as its own tick's, the numbers and the stamps of the two do not
+    /// pair, and the next run seals above the seal's stamp and refuses the file that the document keeps refused.
+    #[test]
+    fn a_seal_beside_the_document_of_the_tick_before_is_read_as_its_own_tick_s() {
+        const AHEAD_US: u64 = 3_600_000_000;
+        let scratch = Scratch::new("unpaired");
+        let config = configure(&scratch);
+        let init = command("init", &config);
+        assert_eq!(init.status.code(), Some(0), "{}", stderr(&init));
+        let next = |at: usize| document_at(&scratch, await_line(&scratch, at, |_| true));
+        let log = fs::File::create(scratch.path().join("stderr")).unwrap();
+        let mut command = child_command(&scratch, "directory", Stdio::from(log));
+        command.env(AHEAD, AHEAD_US.to_string());
+        let mut child = ServiceChild(command.spawn().unwrap());
+        next(0);
+        scratch.directory(|directory| directory["zone_hold"] = json!(true));
+        let kept = |document: &Value| document["directory_refused"] != Value::Null;
+        let before = (1..100).map(next).find(kept).unwrap();
+        let after = (1..100)
+            .map(next)
+            .find(|later| later["tick"].as_u64() > before["tick"].as_u64());
+        assert!(after.is_some());
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
+        let state = scratch.path().join("state");
+        let tick = read_json(&state.join("status.json"))["tick"].clone();
+        fs::write(state.join("status.json"), before.to_string()).unwrap();
+
+        let bytes = fs::read(state.join("status.sealed")).unwrap();
+        let key = StatusKey::derive(&[0x99; 32]);
+        let mut reader = StatusReader::default();
+        let seal = reader.accept(&bytes, |_| Some(key)).unwrap();
+        assert_eq!(json!(seal.zones[0].tick), tick);
+        let shown = binary(&[
+            "sealed".as_ref(),
+            "--config".as_ref(),
+            config.as_os_str(),
+            "--field".as_ref(),
+            "zones.tick".as_ref(),
+        ]);
+        assert_eq!(
+            String::from_utf8(shown.stdout).unwrap().trim(),
+            tick.to_string()
+        );
+        assert_ne!(before["tick"], tick);
+        assert_ne!(before["observed_at_us"], json!(seal.sealed_at_us));
+
+        let mut child = start_again(&scratch, "directory");
+        let first = next(0);
+        child.signal(libc::SIGTERM);
+        assert_eq!(exit_code(&mut child), Some(0));
+        assert_eq!(first["directory_refused"], before["directory_refused"]);
+        assert_eq!(first["directory_version"], Value::Null, "{first}");
+        let bytes = fs::read(state.join("status.sealed")).unwrap();
+        let later = reader.accept(&bytes, |_| Some(key)).unwrap();
+        assert_eq!(later.sealed_at_us, seal.sealed_at_us + 1);
     }
 
     /// Tick 2 logs its succession refusal once and exits before printing its status line: publication fails at the

@@ -1132,6 +1132,33 @@ fn a_publish_that_fails_to_stage_leaves_the_previous_files() {
         assert_eq!(tick_of(&scratch.path().join(JSON)), json!(1));
         assert_eq!(fs::read(scratch.path().join(SEALED)).unwrap(), b"sealed-1");
         fs::remove_dir(&staged).unwrap();
+        let names: Vec<String> = files(scratch.path()).into_keys().collect();
+        assert_eq!(
+            names,
+            [JSON, SEALED],
+            "a failed publish leaves no staged file"
+        );
+    }
+}
+
+/// A file system that is full, a quota that is used up and a file size limit read as no room under the name of the
+/// file that met them. A failing disk, a read-only file system, a used-up descriptor table, a refused permission
+/// and a directory at a file's name do not.
+#[test]
+fn a_publish_s_error_reads_as_no_room_for_a_full_file_system_a_quota_and_a_size_limit_alone() {
+    let rows = [
+        (libc::ENOSPC, true),
+        (libc::EDQUOT, true),
+        (libc::EFBIG, true),
+        (libc::EIO, false),
+        (libc::EROFS, false),
+        (libc::EMFILE, false),
+        (libc::EACCES, false),
+        (libc::EISDIR, false),
+    ];
+    for (errno, wanted) in rows {
+        let error = super::named(SEALED)(io::Error::from_raw_os_error(errno));
+        assert_eq!(super::roomless(&error), wanted, "{error}");
     }
 }
 

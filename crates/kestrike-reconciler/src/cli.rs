@@ -39,8 +39,9 @@ pub const EXIT_WITHDRAWN: u8 = 3;
 /// The state directory failed a check or another process holds its lock. For `init` and `run`, `State::open` kept
 /// an entry at `watermark.tmp` (`StateError::Staging`). For `init`, the state directory already holds a watermark,
 /// or holds none and another entry. For `run`, the state directory holds no watermark, its watermark failed to
-/// load or reload, or a status failed to publish into it on a tick after which the store client reads admitted; a
-/// publish that fails on the withdrawing tick exits [`EXIT_WITHDRAWN`].
+/// load or reload, or a status failed to publish into it on a tick after which the store client reads admitted, for
+/// another cause than want of room, which ends no run; a publish that fails on the withdrawing tick exits
+/// [`EXIT_WITHDRAWN`].
 pub const EXIT_STATE: u8 = 4;
 /// `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms.
 pub const EXIT_INCOMPLETE: u8 = 5;

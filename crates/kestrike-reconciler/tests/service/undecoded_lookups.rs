@@ -90,6 +90,7 @@ fn child() {
         once: Vec::new(),
         link: None,
         limit: false,
+        rises: false,
         faults: Vec::new(),
         lost: None,
     };

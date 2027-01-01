@@ -25,6 +25,11 @@
 //! tick's status names the client `ClientWithdrawn`; a publish failure on that tick, or a failed read of the
 //! clock for the tick's end, is reported on standard error and the exit stays [`Exit::Withdrawn`].
 //!
+//! ROOMLESS-TICK: a tick after which the store client reads admitted and whose publish finds no room
+//! ([`status::roomless`]) ends no run. Standard error names the failure, no status line is printed, and the next
+//! tick publishes its own status where it finds room. Any other failure of that publish ends the run with
+//! [`Exit::State`].
+//!
 //! SCHEMA-LINE: the run prints `status_schema=<n>` ([`status::schema_line`]) once, ahead of the status line of the
 //! first tick whose sealed status it published. `<n>` is the schema of that status.
 //!
@@ -72,8 +77,8 @@ pub enum Exit {
     /// The store client withdrew under this alarm.
     Withdrawn(StoreAlarm),
     /// The state directory failed a check, the store client failed to load or reload its watermark, or a status
-    /// failed to publish into the state directory. It displays the error alone: the binary names the state
-    /// directory's path ahead of it, as it does for `init`.
+    /// failed to publish into the state directory for another cause than want of room. It displays the error alone:
+    /// the binary names the state directory's path ahead of it, as it does for `init`.
     State(StateError),
     /// The stop handlers failed to install, the store table failed to open, the boot clock failed to read, or the
     /// status writer's boot nonce draw failed; the text names which.
@@ -581,6 +586,7 @@ where
                 last_us - wall_us
             ));
         }
+        let printed = published.is_ok();
         match published {
             Ok(()) => {
                 if sealed.is_ok() && !std::mem::replace(&mut announced, true) {
@@ -588,7 +594,7 @@ where
                 }
                 let _ = writeln!(std::io::stdout(), "{}", status::line(status, &context));
             }
-            Err(error) if alarm == StoreAlarm::Clear => {
+            Err(error) if alarm == StoreAlarm::Clear && !status::roomless(&error) => {
                 report_refused();
                 return Exit::State(StateError::Io(error));
             }
@@ -653,8 +659,12 @@ where
         if let Ok(printed_us) = done_us
             && printed_us.saturating_sub(ended_us) > tick_us
         {
+            let act = match printed {
+                true => "published and printed",
+                false => "tried to publish",
+            };
             cli::report(format_args!(
-                "tick {number} published and printed its status for {} us, longer than tick_us ({tick_us} us)",
+                "tick {number} {act} its status for {} us, longer than tick_us ({tick_us} us)",
                 printed_us.saturating_sub(ended_us)
             ));
             done_us = loop_us(&mut clock, origin);

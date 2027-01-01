@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 114 |
+| Revision | 115 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1931,12 +1931,14 @@
     with the same words met the limit at its own opens, and no further start follows. A start that runs can
     end the same way at the name service's next silence while the limit stands.
   - 4 with `No space left on device (os error 28)`, behind the name of a status file, as `status.json:`, or
-    behind ``the file `watermark`: ``: the file system under `{state_dir}` is full. A tick's publish found
-    no room for its staged file, or a start's reload found none: each start's reload replaces the watermark
-    whole, from a new file that it writes first
+    behind ``the file `watermark`: ``: the file system under `{state_dir}` is full. A start's reload found
+    no room, or, in a run of an earlier build, a tick's publish found none for its staged file: each start's
+    reload replaces the watermark whole, from a new file that it writes first
     ([the reconciler guide](../../agents/reconciler.md#state-directory)), so a start over a full file system
     ends on the second form with the `watermark` as the last run left it, also where the run before it ended
-    on the first. The line shows no damage of the directory, and this branch owes none of the reads of the
+    on the first. A run of this build goes on behind a publish that finds no room, and
+    [a late status](#a-late-status) reads its line. The line shows no damage of the directory, and this
+    branch owes none of the reads of the
     branch below for a line that names the file `watermark`. Read `df -h {state_dir}` and
     `df -i {state_dir}`, free space outside `{state_dir}`, and move or remove no entry of it, as the `Log`
     branch above does for that error. Then start, by the start rule above. A start that ends with the same
@@ -2359,6 +2361,15 @@ Read `systemctl is-active kestrike-reconciler`, the journal since the last statu
   standard output and standard error: escalate to `{escalation_owner}` with the lines. The row fires again on
   each status that comes more than its window behind the one before: add the repeats to that escalation. Leave
   the unit running.
+- The unit is active and its ticks print `the tick's status did not publish: <error>` and no status line, where
+  `<error>` opens with the name of a status file, as `status.json:`, and ends with
+  `No space left on device (os error 28)`, `Disk quota exceeded (os error 122)` or
+  `File too large (os error 27)`: the tick found no room for its files under `{state_dir}`, and the run goes on
+  ([the reconciler guide](../../agents/reconciler.md#status-output)). Read `df -h {state_dir}` and
+  `df -i {state_dir}`, free space outside `{state_dir}`, and move or remove no entry of it. The next tick that
+  finds room publishes by itself. Stop and start nothing: a start over a full file system ends at exit 4. Where
+  nothing outside `{state_dir}` can be freed, or behind one of the two other errors, which a quota or a file
+  size limit gives, escalate to `{escalation_owner}` with the line and both readings. Leave the unit running.
 - The unit is active, prints a status line each tick period and none of the four lines: the status does not
   reach the evaluator, step 1's Deviation on a fresh `status.json` beside a row that still fires.
 

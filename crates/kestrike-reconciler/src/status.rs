@@ -717,12 +717,31 @@ fn named(name: &str) -> impl Fn(io::Error) -> io::Error + '_ {
 /// # Errors
 ///
 /// `publish` prefixes staging, rename, removal and directory sync errors with the affected status file's name.
-/// Staging errors preserve the previously published files.
+/// Staging errors preserve the previously published files. A failed publish removes what it staged, so those bytes
+/// take no room that the next write of the `watermark` needs.
 pub fn publish(
     directory: &HeldDirectory,
     document: &Value,
     sealed: Option<&[u8]>,
 ) -> io::Result<()> {
+    let replaced = replace(directory, document, sealed);
+    if replaced.is_err() {
+        for name in [JSON, SEALED] {
+            let _ = directory.unlink(OsStr::new(&staged(name)));
+        }
+    }
+    replaced
+}
+
+/// Whether `error` of [`publish`] reads that the file system had no room: it is full, a quota on it is used up, or
+/// the file passes the process's file size limit. Such a tick leaves the state directory as it was, or with its seal
+/// beside the document of the tick before, and a later tick can find room.
+pub(crate) fn roomless(error: &io::Error) -> bool {
+    use io::ErrorKind::{FileTooLarge, QuotaExceeded, StorageFull};
+    matches!(error.kind(), StorageFull | QuotaExceeded | FileTooLarge)
+}
+
+fn replace(directory: &HeldDirectory, document: &Value, sealed: Option<&[u8]>) -> io::Result<()> {
     let mut text = serde_json::to_vec_pretty(document).map_err(io::Error::other)?;
     text.push(b'\n');
     let json = stage(directory, JSON, &text).map_err(named(JSON))?;
