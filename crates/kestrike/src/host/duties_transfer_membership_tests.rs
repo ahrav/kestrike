@@ -10,7 +10,7 @@ use super::super::capture_tests::policy_every;
 use super::super::roll_tests::deadline;
 use super::super::step_tests::{Held, NEVER, fill, versioned, warm_objects};
 use super::{
-    Answer, Built, Requested, TestDuties, Turn, never, probed, requested_with,
+    Answer, Built, Requested, TestDuties, Turn, never, probed, record_of, requested_with,
     standby_serves_exactly, transfer_request, warm,
 };
 use crate::failover::records::NamedCheckpoint;
@@ -61,7 +61,9 @@ struct Met {
     /// The membership by the test's own operations: the warm volume's objects and each acknowledged mutation.
     record: Held,
     session: u64,
-    /// The tenure's own checkpoint and its cut, where one stood when the request was delivered.
+    /// The tenure's own checkpoint and its cut, as the duties read them ahead of the `ahead` mutations.
+    ahead: Option<(NamedCheckpoint, u64)>,
+    /// The checkpoint of the tenure that the store's record named when the request was delivered, with its cut.
     standing: Option<(NamedCheckpoint, u64)>,
     /// The pass as it stood in its walk when the request was delivered.
     pass: Option<PassEnd>,
@@ -91,6 +93,7 @@ fn transfer_over_a_walk(
     let met = Rc::new(RefCell::new(Met {
         record: warm_objects(),
         session: 0,
+        ahead: None,
         standing: None,
         pass: None,
         dropped: None,
@@ -117,17 +120,21 @@ fn transfer_over_a_walk(
             return;
         }
         let idle = !turn.duties.passing();
-        let standing = turn.duties.own_cut(turn.owner);
+        let own = turn.duties.own_cut(turn.owner);
         if idle
-            && standing.is_some()
+            && own.is_some()
             && let Some(ops) = ahead.take()
         {
+            met.ahead = own;
             ops.iter().for_each(|op| op.run(&mut turn, &mut met.record));
         }
         let passes = turn.duties.last_passes(turn.owner, turn.now);
         let copied = passes.last().filter(|pass| pass.objects > 0);
         if walks.is_some() && ahead.is_none() && copied.is_some() {
-            (met.pass, met.standing) = (copied.copied(), standing);
+            let stored = record_of(turn.store);
+            let named = (stored.checkpoint).filter(|named| named.session == met.session);
+            met.standing = named.map(|named| (named, stored.cut));
+            met.pass = copied.copied();
             beside
                 .iter()
                 .for_each(|op| op.run(&mut turn, &mut met.record));
@@ -197,7 +204,8 @@ fn a_transfer_that_drops_a_walking_pass_hands_its_standby_exactly_the_membership
     let beside: &[Op] = &[Op::Remove(6), Op::Remove(3), Op::Fill(3), Op::Fill(7)];
     let (left, met) = transfer_over_a_walk(Some(ahead), beside);
     let pass = met.pass.expect("premise: the request met a pass");
-    let (named, cut) = met.standing.expect("premise: a checkpoint stood");
+    let (named, cut) = met.ahead.expect("premise: a checkpoint stood");
+    assert_eq!(met.standing, met.ahead, "premise: it stood at the delivery");
     assert!(named.capture < pass.capture && cut < pass.cut, "{pass:?}");
     assert_eq!(met.dropped, Some(Some(pass.capture)), "dropped in its walk");
     let stopped_fills = (DrainStage::Fills, None);
