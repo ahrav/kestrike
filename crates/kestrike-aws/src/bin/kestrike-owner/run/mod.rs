@@ -74,12 +74,13 @@
 //! - A host the records name standby runs its wait until its pair in the volume record states the limits of this
 //!   plan's storage, three turns of one role read each at the most, and the run then ends with the status of a
 //!   waiting role and one line on standard error that says what the pair states (`tenure`,
-//!   STANDBY-STATES-THEN-ENDS). Such a start can enroll a pair for a live attach that has none and publishes the
-//!   wait's statuses. It writes the shard record back with its own bytes, once as a rule, twice where a later turn
-//!   renews a pair whose renewal an earlier turn lost, and once at the most at the mark of a removed owner. It
-//!   serves nothing and takes no shard over, and it refuses the takeover that that mark starts. A host in no role the
-//!   incarnation function runs ends with the same status. A store whose shard record names this host neither owner
-//!   nor standby is refused ahead of the bring-up, with status 1 (`first_records`).
+//!   STANDBY-STATES-THEN-ENDS), or with status 3 where its last role read shows this host the owner. Such a start
+//!   can enroll a pair for a live attach that has none and publishes the wait's statuses. It writes the shard record
+//!   back with its own bytes, once as a rule, twice where a later turn renews a pair whose renewal an earlier turn
+//!   lost, and once at the most at the mark of a removed owner. It serves nothing and takes no shard over, and it
+//!   refuses the takeover that that mark starts. A host in no role the incarnation function runs ends with the
+//!   status of a waiting role. A store whose shard record names this host neither owner nor standby is refused ahead
+//!   of the bring-up, with status 1 (`first_records`).
 //! - A mark that this start laid is lifted behind a proven stop of this process alone. A mark of the running
 //!   boot that an earlier process left is lifted by a start's proof of a quiet controller (`quiet_boot`),
 //!   which ends that start, and a mark of another boot by the admission that reads it stale. The run reads

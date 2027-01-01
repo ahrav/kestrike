@@ -25,8 +25,9 @@
 //!   reaches the wait, since the link is the body's own and the body lends out its status cell alone, and the
 //!   vetting step refuses a standby's turn at the mark. Behind a wait that the stop request or that refusal ended,
 //!   over a store cycle that is whole, the run ends with the status of a waiting role, and its line says what one
-//!   role read showed then: this host's role, and for a standby what its pair states. A read that shows this host
-//!   owner ends the run as a turn that read so would. Every other end of the wait is the incarnation's own. A stop
+//!   role read showed then: this host's role, and for a standby what its pair states. Where that read failed, and
+//!   behind the refusal at the mark, where none is made, the line names no role. A read that shows this host owner
+//!   ends the run as a turn that read so would. Every other end of the wait is the incarnation's own. A stop
 //!   request that lands in a turn ends the wait behind that turn, with the same status.
 //! - STOP-ORDER: the stop takes the disk side to its proven stop first, the driver or the fencer's table it
 //!   is handed or the controller no connect took, and then the port, whose stop proves its DMA off. A custody
@@ -234,6 +235,8 @@ pub(crate) enum Outcome {
     Waits(Role),
     /// The records name this host standby: its wait ended, and its pair stands so (STANDBY-STATES-THEN-ENDS).
     Standby(Pair),
+    /// The wait ended, and no role read behind it names this host's role (STANDBY-STATES-THEN-ENDS).
+    Waited(Pair),
     Ended {
         /// The incarnation's one exit, or the turn clock's fault where the stop of a failed clock ended it.
         exit: Exit,
@@ -254,7 +257,8 @@ impl Outcome {
     /// (STANDBY-STATES-THEN-ENDS). `None` over a cycle that is not whole, where the incarnation's own end stands.
     pub(crate) fn found(cycle: Cycle, role: Option<Role>, pair: Pair) -> Option<Self> {
         (cycle == Cycle::Whole).then_some(match role {
-            Some(Role::Standby { .. }) | None => Self::Standby(pair),
+            None => Self::Waited(pair),
+            Some(Role::Standby { .. }) => Self::Standby(pair),
             Some(role @ (Role::Unnamed | Role::Retired)) => Self::Waits(role),
             Some(Role::Restart | Role::Fresh) => Self::Ended {
                 cycle,
@@ -1100,7 +1104,6 @@ where
     };
     let Ending {
         exit,
-        role,
         left,
         stopped,
         mut client,
@@ -1139,7 +1142,7 @@ where
         Stopped::Custody(Err(never)) => match never {},
     };
     let cycle = Cycle::read(cycle.get(), tallied, &exit, left.as_ref(), panics.struck());
-    let outcome = found.and_then(|(last, pair)| Outcome::found(cycle, last.or(role), pair));
+    let outcome = found.and_then(|(last, pair)| Outcome::found(cycle, last, pair));
     let outcome = outcome.unwrap_or(Outcome::Ended {
         cycle,
         exit,

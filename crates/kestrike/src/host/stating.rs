@@ -14,9 +14,11 @@
 //!   first request and of its attempt's count, and [`Stating::vets`] refuses the step there. Where the wait starts
 //!   no takeover at the mark, as while a relay holds the status cell, its renewal calls the step and answers a
 //!   refusal by stating the limits as not admitted. [`Stating::persists`] refuses there, ahead of both writes of
-//!   that renewal, so the pair stays as it was. A wait that starts no takeover at the mark and whose pair states
-//!   the limits already calls no step, and writes the shard record back with its own bytes as ahead of a mark. A
-//!   caller also hands its wait no nomination: nothing here refuses a takeover that a nomination starts.
+//!   that renewal, so the pair stays as it was. The refusal holds for a mark that the turn's own records show: one
+//!   that lands behind them is met by the next turn or the next start, and the pair can then state the limits of
+//!   this process. A wait that starts no takeover at the mark and whose pair states the limits already calls no
+//!   step, and writes the shard record back with its own bytes as ahead of a mark. A caller also hands its wait no
+//!   nomination: nothing here refuses a takeover that a nomination starts.
 //! - READ-LAST: what [`Stating::found`] returns comes from one role read behind the wait, and never from the
 //!   turns. A turn whose role read failed calls no vetting step, as a turn that owes nothing calls none, so the
 //!   calls show neither what the pair states nor which role the last turn read.
