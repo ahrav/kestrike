@@ -729,7 +729,7 @@ impl Node {
     ///
     /// As [`at`](Self::at).
     fn at_with(at: RawFd, path: &CStr, flags: c_int) -> io::Result<Option<Self>> {
-        let mut found = MaybeUninit::<libc::statx>::uninit();
+        let mut found = MaybeUninit::<libc::statx>::zeroed();
         // With an empty request mask, a filesystem that withholds attributes
         // from this process answers with their bits clear in `stx_mask`.
         // `AT_STATX_DONT_SYNC` asks a network filesystem for its cached
@@ -747,7 +747,8 @@ impl Node {
         if result != 0 {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: a zero result means the kernel filled the whole record.
+        // SAFETY: every `statx` field accepts every bit pattern. Zeroing initializes every field,
+        // and `stx_mask` stays `0` until `statx` overwrites it.
         Self::of(&unsafe { found.assume_init() })
     }
 
@@ -2603,14 +2604,15 @@ impl Directory {
     }
 
     fn stat_with(&self, path: &CStr, flags: c_int) -> io::Result<libc::stat> {
-        let mut stat = MaybeUninit::<libc::stat>::uninit();
+        let mut stat = MaybeUninit::<libc::stat>::zeroed();
         // SAFETY: `path` is NUL-terminated and `stat` is writable for one `stat` record.
         let result =
             unsafe { libc::fstatat(self.as_raw_fd(), path.as_ptr(), stat.as_mut_ptr(), flags) };
         if result != 0 {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: a zero result means the kernel filled the whole record.
+        // SAFETY: every `stat` field accepts every bit pattern. Zeroing initializes every field,
+        // and the record stays zero until `fstatat` overwrites it.
         Ok(unsafe { stat.assume_init() })
     }
 
@@ -2618,12 +2620,13 @@ impl Directory {
     /// lacks search permission on the directory. Looking up `.` through
     /// [`stat_of`](Self::stat_of) requires that permission.
     pub(super) fn status(&self) -> io::Result<libc::stat> {
-        let mut stat = MaybeUninit::<libc::stat>::uninit();
+        let mut stat = MaybeUninit::<libc::stat>::zeroed();
         // SAFETY: `stat` is writable for one `stat` record.
         if unsafe { libc::fstat(self.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: a zero result means the kernel filled the whole record.
+        // SAFETY: every `stat` field accepts every bit pattern. Zeroing initializes every field,
+        // and the record stays zero until `fstat` overwrites it.
         Ok(unsafe { stat.assume_init() })
     }
 
