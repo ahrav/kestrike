@@ -1269,9 +1269,12 @@ fn kept_refused(reason: &str) -> String {
 /// line and in the receipt's copy of it alike, by [`with_one_word`]: the observation of each of
 /// the two names and the exit event, each once without the member and once with another word
 /// of the same digits. Each row is refused by the sentence that names its event. The case reads
-/// the run's word from the directory's file to make the other word and predicts none. The three
-/// forms above and the run that is given another run's events change the word of all four
-/// events together and are refused by the start event, the first the judge asks, so a judge
+/// the run's word from the directory's file to make the other word and predicts none. Of the
+/// three forms above, the case asserts for the first and the third the refusal by the file
+/// that the directory lacks, and for the second the refusal by the start event, which the
+/// case of the run that is given another run's events asserts as well: in those two the word
+/// of all four events differs from the directory's, and the start event is the first the
+/// judge asks. So a judge
 /// that compares the directory's word with the start event alone refuses them all; it credits
 /// each of the six rows. Every other run of these cases unlinks the record and leaves a null
 /// end digest, so a judge that holds a release to its word only where that digest is null

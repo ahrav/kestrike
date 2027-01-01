@@ -3,7 +3,8 @@
 //! the number, and writes the event and a line feed behind the log's last byte; a log that holds
 //! text and does not end at a line boundary refuses the append, which then writes nothing. An
 //! observer that was given the word of a run, by [`Observer::invoked`], writes that word into each
-//! event it appends, as the member `invocation`. Every
+//! event it appends from then on, as the member `invocation`; a field of that key in an append
+//! takes the word's place. Every
 //! open of the log waits on no FIFO and takes a regular file alone, and every read of it stops at
 //! the host module's budget of a log: a longer log is refused whole.
 
@@ -259,7 +260,9 @@ impl Observer {
     /// on holds the word as its member `invocation`, but for an append whose `fields` hold a
     /// member of that key, which takes the word's place as a field takes the place of any
     /// member of its key. The hardware lane and the fault controller give no field of that
-    /// key, so every event of a run of the lane holds the run's word. The hardware lane draws
+    /// key, so the events of a run of the lane that hold the run's word are the ones it
+    /// appends behind a successful call of `Execution::invoke` (`hardware_run/role.rs`),
+    /// which gives the run its word. The hardware lane draws
     /// one word for each
     /// run of a role ahead of the role's first case and gives it to both observers of that run,
     /// so the events of two runs of a

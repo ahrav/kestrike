@@ -307,7 +307,8 @@ const OPTIONS: [Opt; 5] = [
 /// word; and an entry that does not hold each of the two names once among the events the order
 /// judge reads, its `observed`, its `killed` and its `ready`, under `observed` and equal in
 /// every member, the ordinal among them, to the log's event. A release of a lane that
-/// wrote no such word is refused by the file its directory lacks.
+/// wrote no such word earns no credit: the judge refuses it by the file its directory lacks
+/// where the receipt passes the earlier checks, and by one of those checks otherwise.
 /// Behind the reads of every receipt, two
 /// or more receipts whose files left no defect are held to one run, and each has at most one
 /// more reason, which names its role: a case of its own whose recorded exit event holds no text

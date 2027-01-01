@@ -17,8 +17,8 @@ of `crates/kestrike-tools/src/hardware_host/observer.rs`); a field of
 that key in an append would take the word's place, and no caller of the
 lane or of the fault controller gives one. A role that
 ends before it reaches its first case, a refusal among them, writes no
-word and
-leaves an `end` event with none, as before, and the fault controller's
+word, and
+each `end` event it writes holds none, as before; the fault controller's
 observer is given none.
 
 The word is drawn where the lane is made and not at the open of the run
@@ -40,8 +40,11 @@ no recorded file changes.
 
 The judge's reads of a run's files
 (`crates/kestrike-tools/src/hardware_lane/judge/run_files.rs`) hold a
-case that is a release by its declaration to three checks more, behind
-every read they made before and behind the role's end:
+case that is a release by its declaration to three checks more. They
+make the three within the case's own checks, once those leave no defect
+of the case. A defect of the three is reported after every other check
+of the receipt's files, the role's end among them, and so only where
+none of those leaves a defect:
 
 - Where one of the case's two transcripts prints both of its lines, it
   prints the selection's ahead of the release's. No order is read across
@@ -72,8 +75,10 @@ run that is given another run's events is now refused for a release,
 and so are two runs that append to one log where the receipt names
 events of both.
 
-Reason: three faults of the reads, each of which needed a receipt that
-was changed behind its run. The log's events and the transcripts did not
+Reason: three faults of the reads, each of which needed one file of a
+run that was changed behind the run: the receipt for the first two, and
+the standard error transcript alone for the third. The log's events and
+the transcripts did not
 have to come from one run: two runs of a role under one episode can each
 print the two lines, and the receipt of the one that ran with no
 observer, given the other's start event, observations and exit event,
@@ -98,8 +103,11 @@ What a user of the lane reads differently:
 
 - A release is credited only from a run of a lane that writes the word.
   A receipt of an earlier lane, whose events hold no `invocation` and
-  whose directory holds no such file, is refused as a release by the
-  file its directory lacks, and the release is run again. The committed
+  whose directory holds no such file, earns no credit as a release.
+  Where the receipt passes the earlier checks it is refused by the file
+  its directory lacks; one whose `end` event holds no `last_exit`
+  either is refused ahead of that, by the role's end. The release is
+  run again. The committed
   manifest declares one release case, in a profile that reads pending on
   every platform row, so no receipt of record is credited as a release.
 - Every event that a run appends from its first case on holds one member
@@ -108,8 +116,9 @@ What a user of the lane reads differently:
   events it left before. No reader of an event holds a closed list of
   its members.
 - A refusal by an earlier check of a receipt's files keeps its
-  sentence: among the checks the reads make of one receipt's files the
-  three stand last, behind the role's end. Only that order is kept. What
+  sentence: among the checks the reads make of one receipt's files a
+  defect of the three is reported last, after the role's end. Only that
+  order of report is kept. What
   a judgment checks behind the files of its receipts comes behind the
   three: a release whose exit event reads its host's clock ahead of its
   start event and whose directory holds no word of its run, which that

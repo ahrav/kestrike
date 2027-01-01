@@ -203,8 +203,9 @@
 //! must stand ahead of the release's there: a transcript that prints the release first is not
 //! one the log was relayed from. The reads infer no order across the two streams.
 //!
-//! The transcripts show that the receipt's run printed the two lines, and not that the events
-//! the receipt names are of that run: two runs of a role under one episode can each print the
+//! The transcripts show that the files beside the receipt hold the two lines. Which run wrote
+//! those files, and whether the events the receipt names are of the receipt's run, they leave
+//! open: two runs of a role under one episode can each print the
 //! two lines on one record, and the receipt of one that ran with no observer, given the other
 //! run's start event, its two observations and its exit event, names a whole interval of the log
 //! beside transcripts that print what that interval holds. So the lane gives each run of a role
