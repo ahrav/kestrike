@@ -253,15 +253,17 @@ fn request(args: &Options) -> Result<Request, Failure> {
 /// are, and two readers take the path back from that line: `sent_kill` of the sweep, which
 /// decides from the receipt whether the host is held, and the fault controller's scan of its
 /// case log. `announceable` refuses a role whose receipt's path one of them would not give back
-/// whole, so a reader opens the receipt the role saved or no file. The sweep's hold of the host
-/// for every receipt it cannot read stands: a role refused here writes no receipt line.
+/// whole, so a reader opens the receipt the role saved or no file, in an artifacts directory
+/// that no other writer changes. The sweep's hold of the host stands, for a role that declares
+/// a kill and whose receipt the sweep cannot read: a role refused here writes no receipt line.
 ///
 /// It refuses two kinds of text, each read from the readers as they stand:
 ///
 /// - a code point for which [`is_line_break`] holds. The sweep decodes a role's output with a
 ///   carriage return read as a line feed and splits it into lines by that rule, so it ends the
 ///   path at each of the ten. The controller's scan ends a line at two bytes, a line feed and a
-///   carriage return, which are among the ten.
+///   carriage return, which are among the ten, and gives a path that holds one of the other
+///   eight back whole: those cut the sweep's reading alone.
 /// - a byte sequence that is no UTF-8. Both readers decode the line as UTF-8 with U+FFFD in the
 ///   place of each such sequence, and open the path under that other name.
 ///

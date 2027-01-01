@@ -22,18 +22,22 @@ a line at U+000A to U+000D, U+001C to U+001E, U+0085, U+2028 and
 U+2029, the rule of `is_line_break` of `crates/kestrike-tools/src/text.rs`,
 which the check calls. The controller ends a line at a line feed and at
 a carriage return, two of those ten, and decodes the path the same way.
-So a receipt that the role saved under a path with one of these was
-opened under the part of the path ahead of it, or under a name with
-U+FFFD in it. Where no file stood there, the sweep held the host and
-the controller gave no credit. Where a file stood there, the receipt of
-another run among them, the reader took it for the role's own: a sweep
-could read that no kill was sent for a role that had sent one, and
-leave the host unheld.
+So both readers opened a path with a line feed or a carriage return
+under the part of the path ahead of it, and a path that is no UTF-8
+under a name with U+FFFD in it. The eight code points behind the line
+feed and the carriage return cut the sweep's reading alone: the
+controller's scan gave such a path back whole. Where no file stood at
+the name a reader opened, the sweep held the host, for a role that
+declares a kill, and the controller gave no credit. Where a file stood
+there, the receipt of another run among them, the reader took it for
+the role's own: a sweep could read that no kill was sent for a role
+that had sent one, and leave the host unheld.
 
-The invariant kept: a reader of a role's receipt line opens the receipt
-that role saved, or no file. The sweep's rule stands as it was: a role
-whose output names no receipt it can read holds the host where the role
-declares a kill, a role refused here among them.
+The invariant kept, in an artifacts directory that no other writer
+changes: a reader of a role's receipt line opens the receipt that role
+saved, or no file. The sweep's rule stands as it was, for a role that
+declares a kill: where that role's output names no receipt the sweep
+can read, the host is held, and a role refused here is such a role.
 
 Invocations that ran before and are refused now:
 
@@ -53,7 +57,9 @@ a role that declares no kill, it ran to the result a plain path gives;
 a sweep's role that declares a kill held the host, or the sweep read
 whatever stood at the shorter or the replaced name; a case of the fault
 controller ended with no readable receipt, or the controller read what
-stood at that name.
+stood at that name, and for a path with one of the eight code points
+that cut the sweep's reading alone the controller read the role's own
+receipt.
 
 An operator reads one line on standard output,
 `rejected input: <input> holds U+<code point>, at which a reader of the
@@ -61,8 +67,9 @@ receipt's line ends the line` or `rejected input: <input> holds bytes
 that are no UTF-8, which a reader of the receipt's line replaces`, with
 `<input>` one of `the resolved artifacts path`, `--run-id`,
 `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, `the profile's name` and
-`the role's name`. The role records its `end` event of status 2 where
-it has an observer log, makes no run directory and starts no case. A
+`the role's name`. The role tries to record its `end` event of status
+2, and a failed append leaves the refusal and its status as they are.
+The role makes no run directory and starts no case. A
 sweep starts each role as before and reports the refusal as that role's
 output, and the fault controller finds no receipt line in a refused
 role's log.
@@ -85,16 +92,16 @@ What the check does not cover:
 
 - The length of the path. The fault controller takes a path of at most
   4,096 bytes, and the kernel opens none of 4,096 bytes or more, so for
-  such a path neither reader opens a file: the sweep holds the host and
-  the controller gives no credit, and no receipt of another run is
-  read. The length is not known ahead of the run, whose open makes up
-  the run id where none is given and a suffix where the directory's
-  name is taken.
+  such a path neither reader opens a file: the sweep holds the host for
+  a role that declares a kill, the controller gives no credit, and no
+  receipt of another run is read. The length is not known ahead of the
+  run, whose open makes up the run id where none is given and a suffix
+  where the directory's name is taken.
 - What else stands in a role's output. The sweep takes the first line
   that begins `receipt: ` and the controller the last, whatever wrote
   it.
-- A sweep's own start. The sweep refuses no artifacts path ahead of its
-  first role; each role it starts refuses its own.
+- A sweep's own start. The sweep applies no check of these characters
+  ahead of its first role; each role it starts refuses its own inputs.
 - The line `artifact: <path>` of the test runs outside the hardware
   lane, and the fault controller's own `receipt: ` line.
 

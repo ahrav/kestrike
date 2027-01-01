@@ -1237,12 +1237,14 @@ fn around(held: &[u8]) -> OsString {
 /// receipt's path back whole. For each row of [`UNREAD`] the artifacts directory holds the row's
 /// bytes in its name: `run` ends with status 2 and the refusal that names what the path holds,
 /// records the role's end and leaves the artifacts as they stood. The line feed's directory is
-/// refused a second time behind a plain link to it, since the lane saves under the resolved path.
+/// refused twice more: as the parent of a plain directory, since the whole path stands in the
+/// line, and behind a plain link to it, since the lane saves under the resolved path.
 /// Two controls are prepared and end at the stand-in registry's refusal: a plain directory, and
 /// one whose name holds a space, a letter of two bytes and the neighbors of the ten code points,
 /// a tab among them. A `run` that refuses a line feed alone prepares the role of the carriage
-/// return's row, and one that refuses nothing and escapes the path in the announcement prepares
-/// the role of every row.
+/// return's row, one that reads the path's last name alone prepares the role of the plain
+/// directory below, and one that refuses nothing and escapes the path in the announcement
+/// prepares the role of every row.
 #[test]
 fn an_artifacts_path_that_a_reader_of_the_receipt_s_line_cuts_or_replaces_is_refused() {
     let name = "an_artifacts_path_that_a_reader_of_the_receipt_s_line_cuts_or_replaces_is_refused";
@@ -1265,10 +1267,18 @@ fn an_artifacts_path_that_a_reader_of_the_receipt_s_line_cuts_or_replaces_is_ref
             );
             p.end("host-pair", "owner");
             if named == "U+000A" {
-                fs::remove_file(p.at("obs/sample.jsonl")).unwrap();
+                let below = directory.join("plain");
+                fs::create_dir(&below).unwrap();
                 std::os::unix::fs::symlink(&directory, p.at("linked")).unwrap();
-                assert_eq!(p.call(&role(p.at("linked"))), (2, refusal, String::new()));
-                p.end("host-pair", "owner");
+                for artifacts in [below, p.at("linked")] {
+                    fs::remove_file(p.at("obs/sample.jsonl")).unwrap();
+                    assert_eq!(
+                        p.call(&role(artifacts.clone())),
+                        (2, refusal.clone(), String::new()),
+                        "{artifacts:?}"
+                    );
+                    p.end("host-pair", "owner");
+                }
             }
         }
         let prepared = "host-pair/owner: not credited: the registry was refused: a fixed answer\n";
@@ -1291,11 +1301,16 @@ fn an_artifacts_path_that_a_reader_of_the_receipt_s_line_cuts_or_replaces_is_ref
 /// to the same rule, whichever of them the run's open then takes: `--run-id`, `GITHUB_RUN_ID`
 /// and `GITHUB_RUN_ATTEMPT` of the role's environment, and the names of the profile and the
 /// role, which are keys of the manifest. Each is refused under its own name for what it holds:
-/// `--run-id` for every row of [`UNREAD`], each other input for one row. A preparation that
-/// reads the artifacts path alone refuses none of them. The control names its run, holds a
-/// plain value in each variable, and is prepared.
+/// `--run-id` for every row of [`UNREAD`], each other input for one row. `GITHUB_RUN_ID` is
+/// refused beside a `--run-id` that names the run as well, and `GITHUB_RUN_ATTEMPT` for a byte
+/// that is no UTF-8. A preparation that reads the artifacts path alone refuses none of them.
+/// One that reads `GITHUB_RUN_ID` only where no `--run-id` names the run prepares the role of
+/// that row, and one that takes a variable that is no UTF-8 for unset prepares the role of the
+/// byte's row. The control names its run, holds a plain value in each variable, and is
+/// prepared.
 #[test]
 fn each_further_input_of_the_run_directory_s_path_is_held_to_the_readers_rule() {
+    use std::os::unix::ffi::OsStringExt;
     let p = Place::new();
     let mut doc = manifest();
     let Value::Object(top) = &mut doc else {
@@ -1322,50 +1337,56 @@ fn each_further_input_of_the_run_directory_s_path_is_held_to_the_readers_rule() 
     }
     top.insert("profiles", Value::Object(profiles));
     fs::write(p.at("manifest"), json::text(&doc)).unwrap();
-    let reason = |profile: &str, role: &str, run_id: Option<OsString>, environ: &[(&str, &str)]| {
+    let reason = |profile: &str, role: &str, run_id: Option<OsString>, environ: Environ| {
         let mut args = role_args(profile, role);
         args.extend(["--artifacts".into(), p.at("artifacts").into()]);
         args.extend(["--manifest".into(), p.at("manifest").into()]);
         if let Some(id) = run_id {
             args.extend(["--run-id".into(), id]);
         }
-        let environ: Environ = environ
-            .iter()
-            .map(|(name, value)| (name.into(), value.into()))
-            .collect();
         match prepare(&given(&args), &Interrupt::new(), &OnceCell::from(environ)) {
             Ok(_) => None,
             Err(Failure::Refused(reason)) => Some(reason),
             Err(Failure::ResolutionFault(fault)) => panic!("{fault}"),
         }
     };
+    let set = |name: &str, value: &[u8]| -> Environ {
+        vec![(name.into(), OsString::from_vec(value.to_vec()))]
+    };
     let refused = |input: &str, held: &str| Some(Text::from(unread(input, held)));
     let (profile, role) = ("host-pair", "owner");
     for (held, named) in UNREAD {
         assert_eq!(
-            reason(profile, role, Some(around(held)), &[]),
+            reason(profile, role, Some(around(held)), Environ::new()),
             refused("--run-id", named),
             "{named}"
         );
     }
+    for run_id in [None, Some(OsString::from("stamp"))] {
+        assert_eq!(
+            reason(profile, role, run_id.clone(), set("GITHUB_RUN_ID", b"7\n8")),
+            refused("GITHUB_RUN_ID", "U+000A"),
+            "{run_id:?}"
+        );
+    }
     assert_eq!(
-        reason(profile, role, None, &[("GITHUB_RUN_ID", "7\n8")]),
-        refused("GITHUB_RUN_ID", "U+000A")
-    );
-    assert_eq!(
-        reason(profile, role, None, &[("GITHUB_RUN_ATTEMPT", "1\r")]),
+        reason(profile, role, None, set("GITHUB_RUN_ATTEMPT", b"1\r")),
         refused("GITHUB_RUN_ATTEMPT", "U+000D")
     );
     assert_eq!(
-        reason("spdk\u{85}volume", "owner", None, &[]),
+        reason(profile, role, None, set("GITHUB_RUN_ATTEMPT", b"1\xff")),
+        refused("GITHUB_RUN_ATTEMPT", "")
+    );
+    assert_eq!(
+        reason("spdk\u{85}volume", "owner", None, Environ::new()),
         refused("the profile's name", "U+0085")
     );
     assert_eq!(
-        reason("spdk-volume-attach", "own\u{2028}er", None, &[]),
+        reason("spdk-volume-attach", "own\u{2028}er", None, Environ::new()),
         refused("the role's name", "U+2028")
     );
-    let plain = [("GITHUB_RUN_ID", "7"), ("GITHUB_RUN_ATTEMPT", "2")];
-    assert_eq!(reason(profile, role, Some("stamp".into()), &plain), None);
+    let plain = [set("GITHUB_RUN_ID", b"7"), set("GITHUB_RUN_ATTEMPT", b"2")].concat();
+    assert_eq!(reason(profile, role, Some("stamp".into()), plain), None);
 }
 
 #[test]
