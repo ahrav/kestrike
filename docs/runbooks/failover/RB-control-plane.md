@@ -1768,7 +1768,17 @@
     ([the reconciler guide](../../agents/reconciler.md#deployment)); read
     `systemctl show -p LimitNOFILESoft -p LimitNOFILE kestrike-reconciler`, of which `LimitNOFILESoft` is the
     limit that an open of the service meets, repair no disk, and escalate to `{escalation_owner}`
-    with the line and the reply. `the watermark file has more than one hard link` and
+    with the line and the reply. The case comes back from that contact only by its record, which names the run whose
+    line it answers, the higher limit, the time of that change behind that run's end and a start that the contact gave
+    behind the change. A later run that prints this line is a case of its own and needs a record of its own. Ahead of
+    the start that this step then intends, the journal has to print the `Started` line of the contact's start behind the
+    time of the change, and the same command a `LimitNOFILESoft` no lower than the limit that the record names and no
+    lower than the one that [the reconciler guide](../../agents/reconciler.md#deployment) tells a site to keep: the
+    guide's limit leaves room above the
+    guide's count of a run for the two files that such a raise opens, its staging file and its directory. The reads that
+    follow and the three conditions below hold for this line as for every `Log` withdrawal. With all of it shown, the
+    higher limit is the repair that this line asks. Where the record is missing, or a reading is open or failed, the
+    case stays with the contact and no start follows. `the watermark file has more than one hard link` and
     `the file watermark stands on another mount (mount ID <m>) than its directory (mount ID <n>)`: the branch below for exit 4 with the same
     text applies. `entity not found`: the name `watermark` holds another file than the one the service wrote,
     which is a replaced file. `invalid data`: the file `watermark` has another length than the service
@@ -2130,7 +2140,9 @@
   it, and the publication read or the words that the cause is unknown, with the escalation; where the
   invocation's journal holds no status line, what both matches printed in the place of the document's
   readings. For a `Log`
-  withdrawal whose watermark reads a link count of 1, the reply of the read of the unit's descriptor limit.
+  withdrawal whose watermark reads a link count of 1, the reply of the read of the unit's descriptor limit. For a line
+  of that limit whose case came back, the contact's record, the `Started` line of its start and the reply read ahead of
+  this step's start.
   For a `{config}` or a directory file that this step refuses for its owner or its write permission, the error
   and the file's owner, group, mode, type and size as found, and for a directory file or a `{config}` repaired
   in its owner or mode the reading of its path and the same reading of the file before and after. For a key
