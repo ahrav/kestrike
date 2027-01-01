@@ -6238,10 +6238,10 @@ const SEARCHED: &str = "a report";
 ///   searches that report for it and hands it to no test command, so it stands as a filter on
 ///   the control's executable and answers for no keeper.
 /// - `LITMUS_TESTS` holds the litmus step's loops. A command of the library's target runs the first
-///   field of each entry under `--exact`, and the step reads the rest of the entry as a label, so
-///   the row gives its command to a path that is an entry's [`first_field`] and to no other.
+///   field of each entry under `--exact`, and the step reads the rest of the entry as a label.
 ///
-/// The table holds no row for a target that the lane script hands no name to.
+/// A row gives its command to a path that is an element's [`first_field`] and to no other. The table
+/// holds no row for a target that the lane script hands no name to.
 const DECLARED: [Declared; 5] = [
     ("TSAN_FILTERS", &["storage_unit", "cell_unit"], false, true),
     ("TSAN_POSITIVE", &["storage_unit", "cell_unit"], true, false),
@@ -6254,18 +6254,21 @@ const DECLARED: [Declared; 5] = [
 const LITMUS: &str = "LITMUS_TESTS";
 
 /// `first_field` is true where `path`, a path in the text of `word`, is what the lane hands on of that
-/// word, an entry of the list [`LITMUS`]: the lane takes `${entry%% *}`, the entry's text ahead of its
-/// first space. The path opens the entry, and the entry's text ends behind it or
-/// goes on with a space. The word that opens the list holds the list's name and `=(` or `+=(` ahead
-/// of its entry, and the one that closes it holds a `)` behind it: neither is text of the entry.
-fn first_field(word: &Word, path: &regex::Match<'_>) -> bool {
-    let value = word.text.strip_prefix(LITMUS).unwrap_or_default();
-    let opened = value.strip_prefix("=(").or(value.strip_prefix("+=("));
-    let entry = opened.unwrap_or(&word.text);
-    let label = &word.text[path.end()..];
-    let closing = label == ")" && word.shell.ends_with(')');
-    path.start() == word.text.len() - entry.len()
-        && (label.is_empty() || label.starts_with(' ') || closing)
+/// word, an element of the declaration of `row`. The path opens the element, and the element ends
+/// behind it. Of an entry of [`LITMUS`] the lane takes `${entry%% *}`, the entry's text ahead of its
+/// first space, so there a space can follow the path as well. The word that opens a declaration holds
+/// the row's name and `=`, or `=(` or `+=(` of a list, ahead of its element, and the one that closes
+/// a list holds a `)` behind it: neither is text of the element.
+fn first_field(row: &Declared, word: &Word, path: &regex::Match<'_>) -> bool {
+    let opening = if row.3 { "=(" } else { "=" };
+    let opens = !row.3 || word.shell.starts_with('(');
+    let value = word.text.strip_prefix(row.0).filter(|_| opens);
+    let value = value.and_then(|value| value.trim_start_matches('+').strip_prefix(opening));
+    let element = value.unwrap_or(&word.text);
+    let behind = &word.text[path.end()..];
+    let closing = behind == ")" && word.shell.ends_with(')');
+    let label = row.0 == LITMUS && behind.starts_with(' ');
+    path.start() == word.text.len() - element.len() && (behind.is_empty() || label || closing)
 }
 
 /// `REPLAY` names the constant of the keyops driver whose value the driver's replay runs: a
@@ -6582,17 +6585,16 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
 /// A path of the lane script takes its command from one of two places, asked in this order: the
 /// row of [`DECLARED`] whose declaration holds the path ([`declared`]), and the Cargo test command
 /// written out on the path's line, read by [`cargo_test`], where the path is a whole word behind
-/// the command's `--`. The row [`LITMUS`] gives its command to an entry's [`first_field`] alone, and
-/// any other path of that list is [`Reach::Unread`]. A whole word directly behind `--skip` is a name
+/// the command's `--`. A row gives its command to an element's [`first_field`] alone, and any other
+/// path of its declaration is [`Reach::Unread`], one in the form of a documentation case's entry
+/// among them: the lane hands on the element's text, which is no test's name. A whole word directly
+/// behind `--skip` is a name
 /// the command leaves out, and the reader returns no path for it. A string of the keyops driver
 /// takes its command where it is the value of the constant [`REPLAY`], written
 /// `const REPLAY_TEST: &str =` at the file's top level with a `;` behind the string, and where the
 /// path is the string's whole content: the executable finds no test by a text that holds more than
 /// its name. The replay's command passes `--ignored`, so the name is held to the ignored tests.
 /// Every other path is [`Reach::Unread`].
-///
-/// A path that a declaration holds in the form of a documentation case's entry is [`Reach::Unread`]
-/// as well: the lane hands on the entry's text, which is no test's name.
 ///
 /// A string of the driver is searched by its value, each escape and each continued line taken by
 /// [`cfg_value`]. A `concat!` of literals there ([`joined`]) is a fault: each of its pieces would be
@@ -6637,9 +6639,7 @@ fn script_names(top: &Path) -> Result<Vec<ScriptName>, Error> {
                 });
                 let (reach, exact, ignored) = match (listed, named) {
                     (None, _) if case => continue,
-                    (Some((row, _)), _)
-                        if !case && (row.0 != LITMUS || first_field(word, &path)) =>
-                    {
+                    (Some((row, _)), _) if first_field(&row, word, &path) => {
                         (Reach::library(row.1), row.2, None)
                     }
                     (_, Some(_)) if words[at - 1].text == "--skip" => continue,

@@ -9787,7 +9787,7 @@ fn commanded(words: &str) -> Vec<String> {
 }
 
 /// A test of the keeper `crates/kestrike/src/storage/churn_tests.rs`, which the library's target
-/// keeps. [`sole_lines`] holds it to that file.
+/// keeps. [`witnessed`] holds it to that file.
 const CHURN_CASE: &str = "storage::churn_tests::pins_return_their_reader_records";
 
 /// `sole_line` appends `line` to the lane script of a scratch top of its own, where the registry
@@ -9802,18 +9802,31 @@ fn sole_line(line: &str) -> Vec<String> {
 /// it first writes the scratch top's lane script with a carriage return ahead of every line
 /// feed, as a checkout that converts line endings writes it, and appends `lines` behind that.
 fn sole_lines(lines: &str, converted: bool) -> Vec<String> {
+    witnessed(|script| {
+        if converted {
+            let text = fs::read_to_string(script).expect("the script reads");
+            let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
+            fs::write(script, text).expect("the script is written");
+        }
+        append_to(script, lines);
+    })
+}
+
+/// `sole_edit` gives for the lane script with `to` in the place of `from` what [`sole_line`] gives
+/// for a line.
+fn sole_edit(from: &str, to: &str) -> Vec<String> {
+    witnessed(|script| replace_in(script, from, to))
+}
+
+/// `witnessed` lets `change` edit the lane script of a scratch top of its own, where the registry
+/// holds no row of the keeper of [`CHURN_CASE`], and returns the problems of `storage_unit`'s rule.
+fn witnessed(change: impl FnOnce(&Path)) -> Vec<String> {
     defined("kestrike/src/storage/churn_tests.rs", CHURN_CASE);
     let scratch = Top::new();
     scratch.edit("scripts/test-registry.json", |registry| {
         rows(registry).retain(|row| !field(row, "id").starts_with("storage::churn_tests::"));
     });
-    let script = scratch.scratch.0.join("scripts/rust-lane.sh");
-    if converted {
-        let text = fs::read_to_string(&script).expect("the script reads");
-        let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
-        fs::write(&script, text).expect("the script is written");
-    }
-    append_to(&script, lines);
+    change(&scratch.scratch.0.join("scripts/rust-lane.sh"));
     rule(&scratch, super::storage_unit_cited)
 }
 
@@ -11154,6 +11167,51 @@ fn a_declaration_is_an_assignment_alone_in_the_form_of_its_row() {
     assert_eq!(found, rows);
 }
 
+/// The lane script's declaration of the ThreadSanitizer step's control, as the script holds it.
+const CONTROL: &str =
+    "TSAN_CONTROL=storage::gate::tests::negative_control_a_relaxed_take_races_the_guarded_counter";
+
+/// Bash hands each element of a declaration on whole, with what is joined to a path in it. So a
+/// path answers for its keeper only where it is its element's whole text. With the registry's rows
+/// of the keeper of [`CHURN_CASE`] gone, each element stands in the script's own declaration, and
+/// that keeper's name in it is the one name a lane holds of the keeper. An element with text joined
+/// behind the path or ahead of it leaves the keeper's problem, and its path is refused as one that
+/// no command explains, in the list of filters as in the control's one word. The keeper's module
+/// filter as an element leaves no problem, and a joined element takes the credit of no other element
+/// of its list.
+#[test]
+fn a_path_inside_a_declared_element_is_no_name_that_the_lane_hands_on() {
+    const FILTERS: &str = "TSAN_FILTERS=(storage:: ";
+    let refused = |name: &str| {
+        vec![
+            format!("the module storage::churn_tests:: of storage{NO_LANE}"),
+            format!(
+                "scripts/rust-lane.sh names {name} outside a Cargo test command and a declaration that this check reads"
+            ),
+        ]
+    };
+    let element = |element: &str| (FILTERS, format!("{FILTERS}{element} "));
+    let rows = [
+        (
+            element("storage::churn_tests-old"),
+            refused("storage::churn_tests"),
+        ),
+        (element(&format!("{CHURN_CASE}.old")), refused(CHURN_CASE)),
+        (element(&format!("old-{CHURN_CASE}")), refused(CHURN_CASE)),
+        (element("storage::churn_tests::"), vec![]),
+        (element(&format!("index::x-old {CHURN_CASE}")), vec![]),
+        (
+            (CONTROL, format!("TSAN_CONTROL={CHURN_CASE}-old")),
+            refused(CHURN_CASE),
+        ),
+    ];
+    let found: Vec<_> = rows
+        .iter()
+        .map(|(edit, _)| (edit.clone(), sole_edit(edit.0, &edit.1)))
+        .collect();
+    assert_eq!(found, rows);
+}
+
 /// The readers take a declared name with the targets of the command that runs it, from their
 /// table of the lane script's declarations and from the keyops driver's replay constant. Each row
 /// puts another name in a declaration's place.
@@ -11205,7 +11263,6 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
     const DRIVER: &str = "crates/kestrike-tools/src/quint_check/keyops.rs";
     const MOVED_CASE: &str =
         "storage::hit_tests::a_read_holds_its_lease_s_right_until_its_last_terminal";
-    const CONTROL: &str = "TSAN_CONTROL=storage::gate::tests::negative_control_a_relaxed_take_races_the_guarded_counter";
     const LOOP: &str =
         "\"storage::litmus_tests::a_departed_failure_is_seen_with_its_terminal fill\"";
     let moved = |name: &str| {

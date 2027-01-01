@@ -32,3 +32,15 @@ says that the check "sees no path that Bash builds by an expansion or out
 of quoted parts"; the half on quoted parts holds no longer. A path that the
 two forms of a documentation case hold stays unread, by the line as
 written.
+
+**A declared path answers only as its whole element.** A row of the table
+`DECLARED` gives its command to a path that is the whole text of its
+element: of a list's element, or of the one word behind `=`. An entry of
+`LITMUS_TESTS` keeps its rule, the text ahead of its first space. Any
+other path of a declaration is one that no command explains. This narrows
+"Each row gives its names the package and the targets of the command that
+runs them" for every row, as the decision of 2026-12-31 on a
+[litmus entry](2026-12-31-1658-litmus-entry-first-field.md) did for one.
+Reason: Bash hands on `storage::churn_tests-old` whole. The check took the
+path at its front for the module's filter, and the module's keeper read as
+placed by a filter that opens no test of it.
