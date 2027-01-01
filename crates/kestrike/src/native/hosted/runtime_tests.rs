@@ -61,9 +61,9 @@ use crate::net::rules::Message;
 use crate::net::{
     ClientConfigField, ClientError, ClientRequest, DatagramError, Datagrams, EndpointConfig,
     EndpointConfigError, EntropyError, FRAGMENT_LEN, FRAME_OVERHEAD, FetchCore, FetchCoreError,
-    KeyRing, Kind, Outgoing, PacketLease, PacketPool, PacketPoolError, Payload, PeerId, Received,
-    Releases, SessionObserved, SessionState, Sessions, ShardRoutes, SourceSlot, SourcesError,
-    Status,
+    KeyRing, Kind, MAGIC, OtherVersion, Outgoing, PacketLease, PacketPool, PacketPoolError,
+    Payload, PeerId, Received, Releases, SessionObserved, SessionState, Sessions, ShardRoutes,
+    SourceSlot, SourcesError, Status, VERSION,
 };
 use crate::storage::{
     ArenaFailure, Bomb, CpuSet, Dropped, EngineBudget, EngineBudgetExceeded, InitError, OsCode,
@@ -5627,18 +5627,19 @@ fn wired_public_start(
     started.expect("the start returned with no owner reachable")
 }
 
-/// The bytes of the datagram the case's mock port hands in behind the driver's HELLO.
-const REPLY: &[u8] = b"a reply behind the HELLO";
-
-/// THE TRANSPORT IS ON LOAN, at the polling frame's own arm for the port: a start on the public start's path lends its driver the port's burst, by the port's own loan. The scripted port has a mock port behind it, and the frame's arm is not replaced. The driver's HELLO stands on that port, addressed to the first peer's station; a datagram the port hands in behind it reaches the driver through the same loan; and the handle reads the port through the loan's word, which the frame's first look wrote: no recovery begun and none that left the link up. The stop then releases every stage, the port's among them. The case makes its one call of the counters with the polling thread held at its gate and stops the runtime from there, so no turn takes that call's note and the scripted port's counts are never read.
+/// THE TRANSPORT IS ON LOAN, at the polling frame's own arm for the port: a start on the public start's path lends its driver the port's burst, by the port's own loan. The scripted port has a mock port behind it, and the frame's arm is not replaced. The driver's HELLO stands on that port, addressed to the first peer's station. Behind it the port hands in one datagram from that station: the HELLO's own frame with its version field one above the version this build speaks. A client that is handed a datagram of its owner under another version records the two versions, and the handle's row of the endpoint reads them: the datagram reached the endpoint's client through the same loan. The handle reads the port through the loan's word, which the frame's first look wrote: no recovery begun and none that left the link up. The stop then releases every stage, the port's among them.
 ///
-/// The case rejects a frame that lends the port by the plain loan, which has no word on a port: the handle then reads the two counts of recoveries absent. It rejects one that lends the silent transport in the port's place, whose HELLO never reaches the port.
+/// The scripted port reads its six counts from the native library, and a call of the counters leaves a note that asks the next turn for that read. The case reads its snapshot with no note left, so no turn asks the read, whichever assertion fails and however the case unwinds.
+///
+/// The case rejects a frame that lends the port by the plain loan, which has no word on a port: the handle then reads the two counts of recoveries absent. It rejects a loan that draws from the port and hands the driver nothing: the count of the port's raw draws reads one all the same, and the endpoint's row records no other version. It rejects a frame that lends the silent transport in the port's place, whose HELLO never reaches the port.
 #[cfg_attr(
     miri,
-    ignore = "the packet layout comes from a native size computation"
+    ignore = "reads its process's entry for its scratch base, which Miri's isolation refuses"
 )]
 #[test]
 fn a_start_on_the_public_path_lends_its_driver_the_port_by_the_port_s_own_loan() {
+    /// The version field of the datagram the port hands in: one above the version this build speaks.
+    const OTHER: u16 = VERSION + 1;
     // A child another case forks while a lock's file is open here would hold the lock until it executes.
     let _live = Live::enter();
     let bound = Bound::new("lent-port");
@@ -5658,22 +5659,24 @@ fn a_start_on_the_public_path_lends_its_driver_the_port_by_the_port_s_own_loan()
     let runtime = wired_public_start(&bound, {
         let (gate, sent) = (Arc::clone(&gate), Arc::clone(&sent));
         move |port| {
-            let mut replied = false;
-            // The port's far side, inside each receive and each cleanup of the port: it keeps the bytes of each frame the device took, returns the frame's buffers, and answers the first frame once with a datagram from the first peer's station.
+            let mut answered = false;
+            // The port's far side, inside each receive and each cleanup of the port: it keeps the bytes of each frame the device took, returns the frame's buffers, and answers the first frame once, from the first peer's station, with that frame's own datagram under the other version. A frame's version field stands directly behind its magic.
             let far = move |port: &mut MockPort| {
                 let taken = port.take_accepted();
                 let mut sent = sent.lock().unwrap();
                 sent.extend(taken.into_iter().map(mock::chain_bytes));
                 port.complete();
-                if !replied && !sent.is_empty() {
-                    let (frame, meta) = mock::inbound(&local, &owner, REPLY);
+                if !answered && let Some(first) = sent.first() {
+                    let mut datagram = first[FRAME_OVERHEAD..].to_vec();
+                    datagram[MAGIC.len()..][..2].copy_from_slice(&OTHER.to_be_bytes());
+                    let (frame, meta) = mock::inbound(&local, &owner, &datagram);
                     let receive = port
                         .receive
                         .expect("the view's stage armed the receive pool");
                     let headroom = sys::RTE_PKTMBUF_HEADROOM as u16;
                     let arrived = mock::arrive_on(receive, layout, &frame, meta, headroom);
                     port.arriving.push(arrived);
-                    replied = true;
+                    answered = true;
                 }
             };
             port.borrow_mut().far = Some(Box::new(far));
@@ -5704,11 +5707,20 @@ fn a_start_on_the_public_path_lends_its_driver_the_port_by_the_port_s_own_loan()
         Some(Kind::Hello),
         "the driver's first frame on the port"
     );
-    let counters = handle.counters();
+    let other = OtherVersion {
+        found: OTHER,
+        spoken: VERSION,
+    };
+    assert_eq!(
+        one_row(&handle).other_version,
+        Some(other),
+        "the endpoint's client was handed the datagram of the other version"
+    );
+    let counters = handle.counters_unnoted();
     assert_eq!(
         (counters.received, counters.strangers),
         (1, 0),
-        "the port handed the driver the one datagram of its peer"
+        "one raw draw from the port, and no datagram of a stranger"
     );
     assert_eq!(
         (
