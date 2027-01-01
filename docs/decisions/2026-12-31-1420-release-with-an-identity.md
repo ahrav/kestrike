@@ -26,6 +26,15 @@ entry of 2026-12-27 on `Host::attribute` in [Decisions](../DECISIONS.md) keeps.
 The cases that changed their fixture through a pipe at `serial` change it by an
 act between the open and the read.
 
+One of them moved: `behind_its_own_bind_the_guard_refuses_a_show_at_the_window_s_end_and_a_link_lost_inside_a_read`
+stands now in `cell/binding/kinds_tests.rs` of the hardware tests, at
+`cell::binding::kinds::tests`. This takes the place of the path that the two
+entries of 2026-12-27 in [Decisions](../DECISIONS.md) give for it. The cell's
+start form does not compile that file, so its own copy of the guard, in
+`cell/binding_start.rs`, has no case now for three scenes: the window's end
+behind a first read that misses, the time of the confirming read, and a driver
+link lost inside a read.
+
 This narrows the entry of 2026-12-27 in [Decisions](../DECISIONS.md) on the
 release that names a volume. What that entry says of a release with no
 `--volume` holds for one with neither `--volume` nor `--record`: it takes
