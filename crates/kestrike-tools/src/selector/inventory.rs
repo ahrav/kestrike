@@ -1502,7 +1502,7 @@ fn sanitized_and_lanes(
 /// is no JSON and nests at most [`json::MAX_DEPTH`] levels. It returns [`Error::Fault`] for a text
 /// whose parse the allocator refuses, when the parser reports [`json::DEPTH_REASON`], or when parsing
 /// succeeds and brackets outside strings nest past [`MAX_REGISTRY_DEPTH`] levels.
-fn parsed(
+pub(super) fn parsed(
     path: &Path,
     kind: &str,
     reader: &dyn Fn(&Path) -> Result<Text, Error>,

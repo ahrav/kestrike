@@ -13,9 +13,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::check::{at, entries, names, string};
+use super::inventory::parsed;
 use super::{
     CATALOG, Committed, Error, INVENTORY, INVENTORY_MISMATCH, REGISTRY, Refusal, Registry,
-    TOOL_FAILURE, WORKSPACE, check_inventory, cited_tests, declare, load_inventory, read_committed,
+    TOOL_FAILURE, WORKSPACE, check_inventory, cited_tests, declare, load_inventory, read,
+    read_committed,
 };
 use crate::json::{self, Value};
 use crate::paths::tests::Scratch;
@@ -145,10 +147,10 @@ fn checkout() -> Committed {
     committed(&[INVENTORY, REGISTRY, CATALOG].map(|file| top.join(file)))
 }
 
-/// The documents of the inventory, the registry and the catalog at `paths`.
+/// The documents of the inventory, the registry and the catalog at `paths`, each read as
+/// [`load_inventory`] reads it.
 fn committed(paths: &[PathBuf; 3]) -> Committed {
-    let text = fs::read_to_string(&paths[0]).expect("the inventory reads");
-    let document = json::parse(&text).expect("the inventory is JSON");
+    let document = parsed(&paths[0], "inventory", &read).expect("the inventory reads");
     read_committed(document, &paths[0], &paths[1], &paths[2]).expect("the documents load")
 }
 
