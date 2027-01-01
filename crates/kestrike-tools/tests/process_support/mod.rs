@@ -922,17 +922,31 @@ pub(crate) fn handing_itself(command: &mut Command) -> UnixDatagram {
     socket
 }
 
-/// Starts `command` and returns the child with a pin by the handle that the child opened on itself
-/// ([`handing_itself`]), so no process is opened by a number.
+/// Starts `command` in a leg and returns the child with a pin by the handle that the child opened on
+/// itself ([`handing_itself`]), so no process is opened by a number.
 ///
 /// The spawn waits with no bound for a child that stands still ahead of its program, and a start that
-/// fails behind its spawn leaves the child as it is. In a leg ([`own_leg`]) the leg's bound ends the
-/// one and the leg's end the other.
+/// fails behind its spawn leaves the child as it is. The leg's bound ends the one and the leg's end the
+/// other ([`own_leg`]).
 ///
 /// # Errors
 ///
 /// The spawn's error. Behind the spawn, the error of [`received`] or of [`Pinned::handed`].
-pub(crate) fn started(mut command: Command) -> io::Result<(Child, Pinned)> {
+///
+/// # Panics
+///
+/// The process is no leg.
+pub(crate) fn started(command: Command) -> io::Result<(Child, Pinned)> {
+    let part = std::env::var(LEG).unwrap_or_default();
+    assert!(
+        part.starts_with("leg "),
+        "a case that starts a process opens with `own_leg!`"
+    );
+    spawned(command)
+}
+
+/// [`started`] for a start in any process.
+fn spawned(mut command: Command) -> io::Result<(Child, Pinned)> {
     let socket = handing_itself(&mut command);
     let child = command.spawn()?;
     let pin = received(&socket).and_then(|handle| Pinned::handed(child.id(), handle))?;
@@ -1097,7 +1111,7 @@ fn kept(row: &str, within: Duration) -> Kept {
     let [out, err] = [&streams[0], &streams[1]].map(|stream| stream.try_clone().expect("a stream"));
     let mut keeper = again(&format!("{} {row}", bound.as_nanos()));
     keeper.stdin(Stdio::null()).stdout(out).stderr(err);
-    let (_, pin) = started(keeper).expect("premise: the leg's keeper starts");
+    let (_, pin) = spawned(keeper).expect("premise: the leg's keeper starts");
     while !pin.ended() {
         let late = clock() >= bound + 2 * COLLECTED;
         assert!(!late, "the keeper of the leg {row:?} runs on");

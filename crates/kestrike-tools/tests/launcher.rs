@@ -22,6 +22,8 @@
 //!
 //! A case runs each launcher call through [`finish`], which at a limit panics, behind a signal to
 //! the call's process group and a kill of the leader it holds where it finds that leader unreaped.
+//! Each case that starts a process runs in a leg of its own ([`own_leg`]), whose end ends and collects
+//! what the case leaves.
 //! Eight cases start stand-ins of their own through [`finish_within`], the loop of [`finish`]: one
 //! holds that the limit's group signal finds an ended leader unreaped, one that the helper takes its
 //! handle from the leader, kills and waits through it and sends nothing where a look through it finds
@@ -247,8 +249,8 @@ use rustix::process::{getpgrp, setpgid};
 use crate::chaos_receipt_replay::collected;
 use crate::pre_push_checks::push::{self, waited};
 use crate::process_support::{
-    Pinned, Stat, answering, continued, failure, handing_itself, hearing, raw, received, report,
-    started,
+    Pinned, Stat, answering, continued, failure, handing_itself, hearing, leg, own_leg, raw,
+    received, report, started,
 };
 use crate::stand_in::executable as script;
 
@@ -645,6 +647,7 @@ fn an_inherited_end_gives_its_number_ahead_of_the_spawn_alone() {
             }
         }
     }
+    own_leg!();
     let (mut ids, sink) = Ids::new();
     let _other = sink.try_clone().expect("the case holds one more write end");
     let mut command = Command::new(bash());
@@ -803,6 +806,7 @@ fn killed(process: &Pinned, adopted: bool) {
 /// leader's number reads `Reaped` unless the kernel has given it to another such process since.
 #[test]
 fn an_ended_leader_is_unreaped_when_the_limit_signals_its_group() {
+    own_leg!();
     let full = vec![b'x'; FULL];
     ended_leaders(
         &Tree::new(workflow_text("\n").as_bytes()),
@@ -882,10 +886,6 @@ fn ended_leaders(tree: &Tree, rows: &[(&str, &str, &[u8])]) {
     }
 }
 
-/// The environment variable that names the row of the case below that a run of the test executable
-/// makes in a process of its own.
-const ROW: &str = "KESTRIKE_LAUNCHER_HANDLE_ROW";
-
 /// Installs on the calling thread a filter that reports each call of number `call`, and returns
 /// the count of the calls it has met. `answer` gives the response for a call's index. The
 /// listener answers a call only behind its count of it, so a count that is read behind a call's
@@ -907,7 +907,7 @@ fn counting(
     met
 }
 
-/// The rows of the case below, each with the name that a run of its own carries under [`ROW`].
+/// The rows of the case below, each with the name of its leg.
 const ROWS: [(&str, fn()); 8] = [
     ("opens", opens_no_process_by_its_number),
     ("kills", kills_through_the_handle),
@@ -922,31 +922,15 @@ const ROWS: [(&str, fn()); 8] = [
 ];
 
 /// [`finish_within`] opens no process by its number, kills and waits through its handle, and sends
-/// nothing where a look through the handle fails. Each row reads the calls of one number through a
-/// filter on the helper's thread. A thread's filters take one listener, so the case makes each row
-/// in a run of the test executable of its own and requires that the run passes: there the filter
-/// meets the calls of that row alone, the helper's and the row's own behind them.
+/// nothing where a look through the handle fails. Each row reads calls of the helper's thread through
+/// a filter on it. A thread's filters take one listener, so each row has a leg of its own: there the
+/// filter meets the calls of that row alone, the helper's and the row's own behind them.
 #[test]
 fn the_helper_kills_and_waits_through_its_handle_and_sends_nothing_where_a_look_finds_no_child() {
-    let Some(row) = std::env::var_os(ROW) else {
-        let name = stringify!(
-            the_helper_kills_and_waits_through_its_handle_and_sends_nothing_where_a_look_finds_no_child
-        );
-        let executable = std::env::current_exe().expect("the test executable has a path");
-        for (row, _) in ROWS {
-            let mut again = Command::new(&executable);
-            again
-                .args(["--exact", &crate::case_id(module_path!(), name)])
-                .args(["--nocapture", "--test-threads=1"])
-                .env(ROW, row);
-            let output = finish(again, b"");
-            let passed =
-                String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;");
-            assert!(output.status.success() && passed, "{row}: {output:?}");
-        }
+    let Some(row) = leg(&ROWS.map(|(row, _)| row)) else {
         return;
     };
-    let made = ROWS.iter().find(|(name, _)| row.to_str() == Some(*name));
+    let made = ROWS.iter().find(|(name, _)| row == *name);
     let (_, run) = made.unwrap_or_else(|| panic!("{row:?} names no row of the case"));
     run();
 }
@@ -1584,6 +1568,7 @@ fn a_first_look_that_fails(errno: libc::c_int) {
 /// so a call that takes [`PROMPT`] to start fails its row on a correct helper.
 #[test]
 fn a_call_that_hangs_ends_in_the_limit_s_kill_and_panic() {
+    own_leg!();
     let rows = [
         ("open streams", "exec sleep 60"),
         ("closed streams", "exec sleep 60 > /dev/null 2>&1"),
@@ -1659,6 +1644,7 @@ fn a_call_that_hangs_ends_in_the_limit_s_kill_and_panic() {
 /// case of a call that hangs holds the limit's time.
 #[test]
 fn a_leader_that_no_group_signal_reaches_ends_in_the_helper_s_kill_and_panic() {
+    own_leg!();
     let home = getpgrp();
     let limit = Duration::ZERO;
     let rows = [
@@ -1756,6 +1742,7 @@ fn a_leader_that_no_group_signal_reaches_ends_in_the_helper_s_kill_and_panic() {
 /// sleeper's group keeps from every other process while the sleeper runs.
 #[test]
 fn a_member_that_the_signal_function_spares_outlives_the_call() {
+    own_leg!();
     spared_members(
         &Tree::new(workflow_text("\n").as_bytes()),
         &[
@@ -1868,6 +1855,7 @@ fn beside_an_entry(place: impl Fn(&Path)) {
 /// beside the FIFO.
 #[test]
 fn a_link_to_a_device_at_a_stand_in_s_name_takes_no_process_id() {
+    own_leg!();
     beside_an_entry(|at| symlink("/dev/null", at).expect("the link is made"));
 }
 
@@ -1875,6 +1863,7 @@ fn a_link_to_a_device_at_a_stand_in_s_name_takes_no_process_id() {
 /// hands its id over the pipe as well or not.
 #[test]
 fn a_fifo_at_a_stand_in_s_name_blocks_no_stand_in() {
+    own_leg!();
     beside_an_entry(|at| {
         mknodat(CWD, at, FileType::Fifo, Mode::from_raw_mode(0o600), 0).expect("the FIFO is made");
     });
@@ -1891,6 +1880,7 @@ fn a_fifo_at_a_stand_in_s_name_blocks_no_stand_in() {
 /// the signal's number in the word's low seven bits with the bit of the dump, `0x80`, above them.
 #[test]
 fn a_call_returns_its_leader_s_status_and_a_late_writer_s_bytes() {
+    own_leg!();
     for limit in [LIMIT, Duration::MAX] {
         let mut command = Command::new(bash());
         command
@@ -1958,6 +1948,7 @@ fn a_call_returns_its_leader_s_status_and_a_late_writer_s_bytes() {
 /// call of the thread and of the child, and the one call that it meets is the child's.
 #[test]
 fn a_leader_is_read_by_the_thread_that_started_it_alone() {
+    own_leg!();
     let (tell, told) = std::sync::mpsc::channel();
     let case = thread::spawn(move || {
         drop(hearing(&[libc::SYS_pidfd_open], move |_, notice| {
@@ -2024,6 +2015,7 @@ fn read_by_its_own_thread() -> u32 {
 /// taken the child.
 #[test]
 fn a_kill_sent_to_a_child_stands_pending_until_a_wait_takes_the_child() {
+    own_leg!();
     let mut child = Command::new(bash())
         .args(["-c", "exec sleep 60"])
         .env_clear()
@@ -2054,6 +2046,7 @@ fn a_kill_sent_to_a_child_stands_pending_until_a_wait_takes_the_child() {
 /// test's group would stop a traced child ahead of its exec, where the spawn still waits for it.
 #[test]
 fn a_leader_stopped_under_a_tracer_reads_as_running() {
+    own_leg!();
     let mut command = Command::new(bash());
     command
         .args(["-c", ":"])
@@ -2502,6 +2495,7 @@ enum Pin {
 /// two pin lines each give no single pin.
 #[test]
 fn the_pin_is_read_by_the_line_rule() {
+    own_leg!();
     let lf = workflow_text("\n");
     let quoted = format!("\"{PIN}\"");
     let rows: Vec<(&str, String, Pin)> = vec![
@@ -2739,6 +2733,7 @@ enum Taken {
 /// line and `Taken::Refused` where it refuses the workflow.
 #[test]
 fn a_pin_the_chaos_digests_hash_is_the_launcher_s_pin_under_each_locale() {
+    own_leg!();
     use kestrike_tools::chaos_contract::projection::Input;
     use kestrike_tools::python::hexdigest;
 
@@ -2878,6 +2873,7 @@ fn a_pin_the_chaos_digests_hash_is_the_launcher_s_pin_under_each_locale() {
 /// setting.
 #[test]
 fn an_attribute_of_lc_all_changes_no_outcome_of_the_pin_test() {
+    own_leg!();
     let states: [(&str, &str, &str, bool); 4] = [
         ("a readonly LC_ALL", "readonly LC_ALL", "rx", false),
         ("an integer LC_ALL", "declare -i LC_ALL", "ix", false),
@@ -2957,6 +2953,7 @@ fn an_attribute_of_lc_all_changes_no_outcome_of_the_pin_test() {
 
 #[test]
 fn a_pin_test_that_cannot_start_or_fails_refuses_the_pin() {
+    own_leg!();
     const PROGRAMS: &str = "/usr/bin/env -i LC_ALL=C /usr/bin/grep";
     assert!(!Path::new("/nonexistent").exists());
     let rows: [(&str, &str); 5] = [
@@ -2992,6 +2989,7 @@ fn a_pin_test_that_cannot_start_or_fails_refuses_the_pin() {
 /// regular file fails.
 #[test]
 fn the_workflow_file_must_be_a_regular_file() {
+    own_leg!();
     type Make = fn(&Tree);
     let rows: [(&str, Make); 4] = [
         ("absent", |_| {}),
@@ -3057,6 +3055,7 @@ fn the_workflow_file_must_be_a_regular_file() {
 /// directory. An empty `CARGO_HOME` stays empty.
 #[test]
 fn relative_homes_and_path_resolve_against_the_callers_directory() {
+    own_leg!();
     let tree = Tree::new(workflow_text("\n").as_bytes());
     let homes = |file: &str, rustup: Option<&str>, cargo: Option<&str>| {
         let record = tree.environment(file);
@@ -3208,6 +3207,7 @@ fn relative_homes_and_path_resolve_against_the_callers_directory() {
 /// variables. A successful call leaves Cargo's cache file as it stands.
 #[test]
 fn cargo_is_asked_on_every_call() {
+    own_leg!();
     let tree = Tree::new(workflow_text("\n").as_bytes());
     let dated = |path: &Path, time: SystemTime| {
         File::open(path)
@@ -3287,6 +3287,7 @@ fn cargo_is_asked_on_every_call() {
 /// shows.
 #[test]
 fn a_rustc_path_with_an_equals_sign_gets_the_empty_wrappers() {
+    own_leg!();
     let tree = Tree::new(workflow_text("\n").as_bytes());
     fs::create_dir_all(tree.at("tool=chain/bin")).expect("the directory is made");
     fs::rename(
@@ -3322,6 +3323,7 @@ echo 'rustc 1.99.0 (stand-in)'
 /// The pre-existing binary makes an erroneous launch observable in the log.
 #[test]
 fn a_build_whose_substitution_bash_cannot_make_is_refused_and_starts_no_old_binary() {
+    own_leg!();
     let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
     script(
         &tree.at("toolchain/bin/rustc"),
@@ -3349,6 +3351,7 @@ fn a_build_whose_substitution_bash_cannot_make_is_refused_and_starts_no_old_bina
 
 #[test]
 fn a_failed_build_whose_output_ends_in_the_launcher_s_line_is_refused() {
+    own_leg!();
     let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
     script(
         &tree.at("toolchain/bin/cargo"),
@@ -3374,6 +3377,7 @@ fn a_failed_build_whose_output_ends_in_the_launcher_s_line_is_refused() {
 /// deleted file, cannot find the top level.
 #[test]
 fn each_refused_state_exits_127_and_starts_no_binary() {
+    own_leg!();
     let pinned = format!("{PIN}-{HOST}");
     let no_host = "rustup names no single host".to_owned();
     type Make = fn(&Tree);
@@ -3607,6 +3611,7 @@ fn each_refused_state_exits_127_and_starts_no_binary() {
 
 #[test]
 fn a_caller_s_startup_file_changes_no_start_of_the_build_s_shell() {
+    own_leg!();
     let mut startups: Vec<String> = [
         "readonly RUSTFLAGS\n",
         "declare -r RUSTC\n",
@@ -3745,6 +3750,7 @@ fn a_caller_s_startup_file_changes_no_start_of_the_build_s_shell() {
 
 #[test]
 fn a_caller_s_variables_reach_the_build_as_listed_names() {
+    own_leg!();
     let tree = Tree::new(workflow_text("\n").as_bytes());
     let rustc = tree.at("toolchain/bin/rustc").display().to_string();
     let file = tree.at("startup.sh").display().to_string();
@@ -3970,6 +3976,7 @@ fn a_caller_s_variables_reach_the_build_as_listed_names() {
 /// byte the caller wrote, such as Git's ref lines.
 #[test]
 fn the_preparation_reads_no_byte_of_the_binary_s_standard_input() {
+    own_leg!();
     let input = b"refs/heads/a 1 refs/heads/a 2\nrefs/heads/b 3 refs/heads/b 4\n";
     for row in ["a shared build", "a fresh build"] {
         let tree = Tree::new(workflow_text("\n").as_bytes());
@@ -4006,6 +4013,7 @@ fn the_preparation_reads_no_byte_of_the_binary_s_standard_input() {
 /// caller's environment is passed over for the `rustup` on `PATH`.
 #[test]
 fn a_successful_call_passes_the_caller_through() {
+    own_leg!();
     let tree = Tree::new(workflow_text("\n").as_bytes());
     let caller_dir = tree.at("caller");
     let mut caller: Vec<(&str, &str)> = CLEARED
@@ -4127,6 +4135,7 @@ fn a_successful_call_passes_the_caller_through() {
 
 #[test]
 fn the_launcher_s_functions_stay_out_of_the_binary_s_environment() {
+    own_leg!();
     let kept = ("BASH_FUNC_kept%%", "() {  echo kept\n}");
     let rows: [(&str, Vec<(&str, &str)>); 2] = [
         ("allexport", vec![("SHELLOPTS", "allexport"), kept]),
@@ -4223,6 +4232,7 @@ fn the_release_test_precedes_each_conditional_operator_newer_than_bash_3_2() {
 /// with the launcher's line for it.
 #[test]
 fn rustup_s_answers_are_read_by_the_line_rule() {
+    own_leg!();
     let pinned = format!("{PIN}-{HOST}");
     let no_host = Some("rustup names no single host".to_owned());
     let not_installed = Some(format!(
@@ -4355,6 +4365,7 @@ fn rustup_s_answers_are_read_by_the_line_rule() {
 /// level 5.0, which the case sets through `BASH_COMPAT` for such a bash.
 #[test]
 fn the_preparation_makes_no_entry_under_tmpdir() {
+    own_leg!();
     let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
     tree.answer("build-noop", Some(""));
     let scratch = tree.at("scratch");
@@ -4462,6 +4473,7 @@ fn resolved_fresh(tree: &Tree, directory: &str, build: u32) -> Vec<String> {
 /// shared build serves as a positive control for the fresh builds' shared-output checks.
 #[test]
 fn a_fresh_build_starts_its_own_binary_and_leaves_the_shared_output() {
+    own_leg!();
     let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
     fs::write(tree.cache(), "{}").expect("the cache is written");
     tree.answer("build-keeps", Some(""));
@@ -4517,6 +4529,7 @@ fn a_fresh_build_starts_its_own_binary_and_leaves_the_shared_output() {
 /// nonempty-directory case.
 #[test]
 fn a_fresh_build_needs_an_absolute_path_of_an_empty_directory() {
+    own_leg!();
     let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
     let at = |name: &str| tree.at(name).display().to_string();
     let braced = ["{workspace-root}", "open{", "}close", "in{side}/empty"];
@@ -4652,6 +4665,7 @@ type Planted<'a> = (
 
 #[test]
 fn a_caller_s_function_or_alias_of_a_start_word_changes_no_start() {
+    own_leg!();
     let tree = Tree::new(workflow_text("\n").as_bytes());
     let output = tree.call(&["x"]);
     ran("the control", &output, 1);
@@ -4896,6 +4910,7 @@ fn ran_the_start_s_commands_alone(tree: &Tree, row: &str) {
 
 #[test]
 fn a_caller_s_startup_file_reaches_no_step_of_the_build_s_shell() {
+    own_leg!();
     let tree = Tree::new(workflow_text("\n").as_bytes());
     let marks = tree.at("marks").display().to_string();
     let startup = format!(
@@ -4948,6 +4963,7 @@ fn a_caller_s_startup_file_reaches_no_step_of_the_build_s_shell() {
 
 #[test]
 fn the_build_s_shell_starts_ahead_of_every_step_of_the_preparation() {
+    own_leg!();
     let tree = Tree::new(workflow_text("\n").as_bytes());
     fs::write(tree.at("startup.sh"), tracing(&tree)).expect("the startup file is written");
     let file = tree.at("startup.sh").display().to_string();
@@ -5015,6 +5031,7 @@ type ByHand<'a> = (&'a str, Vec<&'a str>, &'a str, &'a [&'a str], &'a str);
 
 #[test]
 fn a_build_s_shell_that_cannot_start_or_prove_its_start_builds_nothing() {
+    own_leg!();
     let starts: [(&str, &str); 2] = [
         ("no file in the place of /bin/bash", "/nonexistent/bash"),
         (
@@ -5378,6 +5395,7 @@ fn a_build_s_shell_that_cannot_start_or_prove_its_start_builds_nothing() {
 
 #[test]
 fn a_host_without_the_build_s_programs_or_records_builds_nothing() {
+    own_leg!();
     let traced = |tree: &Tree| {
         fs::write(tree.at("startup.sh"), tracing(tree)).expect("the startup file is written");
         let file = tree.at("startup.sh").display().to_string();
@@ -5537,6 +5555,7 @@ fn a_host_without_the_build_s_programs_or_records_builds_nothing() {
 
 #[test]
 fn the_build_s_first_program_starts_with_no_caller_variable() {
+    own_leg!();
     let tree = Tree::new(workflow_text("\n").as_bytes());
     let recorder = tree.at("recorder");
     let record = tree.at("env.start");
@@ -5598,6 +5617,7 @@ fn the_build_s_first_program_starts_with_no_caller_variable() {
 #[test]
 #[cfg(target_env = "gnu")]
 fn a_loader_variable_of_the_caller_s_reaches_the_binary_s_loader_alone() {
+    own_leg!();
     let tree = Tree::new(workflow_text("\n").as_bytes());
     let loader = tree.at("loader");
     fs::create_dir(&loader).expect("the directory is made");
@@ -5645,6 +5665,7 @@ fn a_loader_variable_of_the_caller_s_reaches_the_binary_s_loader_alone() {
 
 #[test]
 fn a_call_with_standard_error_closed_ends_as_with_it_open() {
+    own_leg!();
     let rows = [
         ("standard error closed", "exec 2>&-", true),
         (
@@ -5713,6 +5734,7 @@ const UNHELD: &str = "exec 9>&- 10>&- 11>&-";
 
 #[test]
 fn a_start_by_hand_runs_no_exported_function_ahead_of_its_proof() {
+    own_leg!();
     let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
     let marks = tree.at("marks").display().to_string();
     let path = format!("PATH={}", tree.default_path());
@@ -5782,6 +5804,7 @@ fn a_start_by_hand_runs_no_exported_function_ahead_of_its_proof() {
 
 #[test]
 fn a_start_whose_word_names_a_closed_descriptor_ends_by_its_refusal() {
+    own_leg!();
     let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
     let path = format!("PATH={}", tree.default_path());
     let closed = r#"exec 57>&-; exec "$@""#;
@@ -5829,6 +5852,7 @@ fn a_start_whose_word_names_a_closed_descriptor_ends_by_its_refusal() {
 
 #[test]
 fn the_launcher_leaves_each_descriptor_of_the_caller_s_in_place() {
+    own_leg!();
     let tree = Tree::new(workflow_text("\n").as_bytes());
     let mut command = Command::new(bash());
     command
@@ -5965,6 +5989,7 @@ fn the_launcher_leaves_each_descriptor_of_the_caller_s_in_place() {
 
 #[test]
 fn a_record_read_short_of_its_end_builds_nothing() {
+    own_leg!();
     let unexported = |tree: &Tree| {
         let stand_ins = format!("rest='{}':", tree.isolated_path());
         patch(
@@ -6099,6 +6124,7 @@ fn a_record_read_short_of_its_end_builds_nothing() {
 /// The build receives the trailing lead byte unchanged.
 #[test]
 fn a_field_whose_last_byte_is_a_utf_8_lead_byte_keeps_its_end() {
+    own_leg!();
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
 
@@ -6199,6 +6225,7 @@ fn a_field_whose_last_byte_is_a_utf_8_lead_byte_keeps_its_end() {
 
 #[test]
 fn a_caller_s_readonly_function_named_refuse_ends_the_call_with_status_126() {
+    own_leg!();
     let planted = "refuse() { echo ran >> '@MARKS@'; }\nreadonly -f refuse\n";
     let rows = [
         ("a readonly refuse", planted.to_owned()),
@@ -6281,6 +6308,7 @@ fn a_caller_s_readonly_function_named_refuse_ends_the_call_with_status_126() {
 /// `printf` is a regular builtin, so bash runs an exported function of that name in its place.
 #[test]
 fn a_caller_s_printf_function_changes_no_refusal_of_the_caller_s_shell() {
+    own_leg!();
     let function = [("BASH_FUNC_printf%%", "() {  exit 0\n}")];
     let rows: [(&str, &str, &str, usize, &str); 3] = [
         (
@@ -6321,6 +6349,7 @@ fn a_caller_s_printf_function_changes_no_refusal_of_the_caller_s_shell() {
 
 #[test]
 fn a_top_level_whose_path_holds_a_line_feed_builds_nothing() {
+    own_leg!();
     let tree = Tree::new(workflow_text("\n").as_bytes()).with_old_binary();
     let parent = tree.at("line\nfeed");
     fs::create_dir(&parent).expect("the directory is made");
@@ -6345,6 +6374,7 @@ fn a_top_level_whose_path_holds_a_line_feed_builds_nothing() {
 /// first call gave it.
 #[test]
 fn a_cleared_launcher_and_an_inheriting_one_keep_one_build_and_one_inode_of_the_binary_s_name() {
+    own_leg!();
     let rows: [(&[(&str, &str)], &str); 6] = [
         (&[("CARGO_INCREMENTAL", "0")], "unset"),
         (&[("CARGO_INCREMENTAL", "1")], "unset"),
