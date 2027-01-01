@@ -7611,7 +7611,7 @@ fn selected(dir: &Path) -> Result<Ran, String> {
 
 /// The report of a start whose kernel road read four pieces of nine and no more: its owner owes the reading.
 fn unread_report() -> Report {
-    observing(4, None, Some("the piece at byte 65536: Other errno 52"))
+    observing(4, None, Some("the piece at byte 16384: Other errno 52"))
 }
 
 /// Puts a directory in the place of the writes record in `dir`: an entry that no read of the record takes.
@@ -7677,6 +7677,48 @@ fn a_later_tenure_whose_writes_record_does_not_read_is_refused_with_the_code_rea
     for (what, report) in owing_nothing {
         assert_eq!(over(&report), (Ok(Ran::Plain), Ok(Ran::Plain)), "{what}");
     }
+}
+
+/// Each read of the writes record that fails refuses the tenure, and not the one of an entry that is no regular
+/// file alone: a link at the name, which the open refuses, and, for an account that a file's mode holds back, the
+/// record itself with no read bit.
+#[test]
+fn a_writes_record_whose_open_fails_refuses_a_later_tenure_that_owes_a_reading() {
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("state");
+    evidenced(&dir, Some(&unread_report()));
+    let (record, aside) = (dir.join(WRITES), dir.join("aside"));
+    let refused = Err("reading".to_owned());
+    std::fs::rename(&record, &aside).unwrap();
+    std::os::unix::fs::symlink(&aside, &record).unwrap();
+    assert_eq!(selected(&dir), refused, "a link to the stated record");
+    std::fs::remove_file(&record).unwrap();
+    std::fs::rename(&aside, &record).unwrap();
+    assert_eq!(selected(&dir), Ok(Ran::Owed), "the stated record");
+    std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0)).unwrap();
+    match std::fs::File::open(&record) {
+        Ok(_) => eprintln!("not run: this account reads a file without its read bit"),
+        Err(_) => assert_eq!(selected(&dir), refused, "no read bit"),
+    }
+}
+
+/// The selection judges by the one look it was handed. Behind the look that gave the pair, another report that
+/// owes nothing takes the report's name and the start record is gone: the reading is owed by the pair, and goes
+/// out with that pair's start record. A second lookup of either would read nothing owed. The record and its
+/// writer's start record, which the selection reads itself, stay.
+#[test]
+fn a_reading_is_owed_by_the_one_look_at_the_report_and_the_start_record() {
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("state");
+    evidenced(&dir, Some(&unread_report()));
+    let pair = reading::tied(&dir, &start(2)).unwrap();
+    assert_eq!(pair, (unread_report(), launch(2)));
+    state::publish(&dir, READING, whole_report().filed().as_bytes()).unwrap();
+    std::fs::remove_file(dir.join(record_name("start", 2))).unwrap();
+    assert!(reading::owed(&dir, pair).unwrap().is_some());
+    let whole = (whole_report(), launch(2));
+    let owed = reading::owed(&dir, whole).unwrap();
+    assert!(owed.is_none(), "the control: a pair that owes nothing");
 }
 
 /// A report whose line leaves out what its kept reads show owes no second reading. Its second kept read holds

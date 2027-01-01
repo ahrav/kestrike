@@ -1190,7 +1190,8 @@ impl Road for Owned {
 ///
 /// The refusal `writes` where the start's own record does not read or the record's creation fails, and the
 /// refusal `reading` where a later tenure finds no report of its own start or owes a reading over a writes
-/// record that does not read; the tenure then ends with a refused open of that code.
+/// record that does not read. The tenure then asks for a refused open of that code and ends as a failure: where
+/// that open record does not publish, another code or no open record stands, and no driver was made either way.
 pub(super) fn recorded(base: &Base, ordinal: u64, armed: hold::Armed) -> Result<Arming, Refused> {
     let instant = match armed {
         hold::Armed::First(instant) | hold::Armed::Pointed(instant) => instant,

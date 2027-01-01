@@ -1579,6 +1579,27 @@ fn a_read_at_the_hold_that_no_completion_answers_ends_at_its_bound() {
     let _driver = case.held.into_inner();
 }
 
+/// The record's flag is stored ahead of the first step of the trip record's publish: where the mark of the
+/// pending publish cannot be made, here over a directory at its name, the publish ends there, and a word taken
+/// ahead of the hold reads lost all the same. A store behind the mark's making would leave it clear over a
+/// latched record.
+#[test]
+fn a_loss_word_reads_lost_where_the_mark_of_a_hold_s_publish_is_not_made() {
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    let mut case = holding(Instant::SegmentWrite);
+    let word = case.held.loss_word().expect("the wrapper's word");
+    std::fs::create_dir(case.scratch.path().join(PENDING)).unwrap();
+    // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the case proves.
+    let kept = unsafe { case.held.submit_write(token(1), units(40, 1), memory) };
+    assert_eq!(kept, Err(GONE));
+    assert_eq!(case.stands(), (true, false, 0), "no publish and no park");
+    assert!(!case.scratch.path().join(TRIP).exists());
+    assert_eq!((word.is_lost(), case.control.gone()), (true, false));
+    case.stopped();
+}
+
 /// PASS-THROUGH across an inner pick that unwinds behind its pushes. The caller that catches the unwind finds in
 /// its sink what the bare driver left there, the write's completion and the read's, in the device's order. The
 /// write's completion stands there behind its durable line, and the next pick hands neither on a second time. A

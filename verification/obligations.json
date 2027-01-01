@@ -12814,6 +12814,7 @@
         "storage::device::table_charge_tests::the_spent_wrapper_forwards_its_simulated_device_s_loss_and_word",
         "storage::device::spdk::hardware_tests::the_dry_driver_keeps_the_default_loss_answers",
         "storage::device::spdk::hardware_tests::gated::hold_tests::the_recording_wrapper_forwards_its_simulated_device_s_loss_and_word",
+        "storage::device::spdk::hardware_tests::gated::hold_tests::a_loss_word_taken_ahead_reads_the_latch_of_a_line_that_did_not_sync",
         "storage::device::spdk::hardware_tests::gated::hold_tests::the_unwinding_double_keeps_the_default_loss_answers",
         "storage::device::disk_contract_control_tests::a_wrapper_that_proves_its_stop_at_the_fourth_quiesce_passes_the_loss_pairing"
       ],
