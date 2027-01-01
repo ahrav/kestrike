@@ -6955,8 +6955,8 @@ fn control_a_chain_rewrite_that_drops_its_oldest_suffix_is_refused_and_a_dropped
 }
 
 /// An injected end state, for the control "skip a removal dependency". The rule that holds an evicted entry's
-/// payload unit until its removal record is durable belongs to the owner's suffix writer, which this crate's owner
-/// does not run, so no implementation rule is varied here. The test writes the state that rule excludes: A's
+/// payload unit until its removal record is durable belongs to the owner's suffix writer, which this history does
+/// not run, so no implementation rule is varied here. The test writes the state that rule excludes: A's
 /// removal record of object 3 never reached the media, and object 3's payload unit holds another key's record, as
 /// a fill that reused the unit would leave it. The cut still holds object 3, its read fails the header check with
 /// no byte surfaced, and the history fails "a retained entry outside every damage set was never served after host

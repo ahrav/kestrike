@@ -94,9 +94,9 @@
 //! A root draws the invalidated object and the rounds between the window's commands ([`Drawn`]). [`ROOTS`] pins
 //! three, and a failure names its root ([`Rooted`]). The history's test runs its first pinned root twice and requires
 //! an equal recorded history and equal ownership steps. The history is written by hand and binds no trace, model digest
-//! or registry entry, so it carries no trace-replay credit. Its class is a simulation result under its roots. Test
-//! builds alone construct the host gate (HOST-GATE in `host`), so the duties that turn C's pass run in no deployed
-//! binary.
+//! or registry entry, so it carries no trace-replay credit. Its class is a simulation result under its roots. No
+//! default build constructs the host gate (HOST-GATE in `host`), so the duties that turn C's pass run in no default
+//! build's binary.
 
 use super::*;
 use crate::failover::identity::Exhid;

@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-planned-handoff-to-a-target-whose-pair-states-no-limits-hands-the-shard-over-second",
+  "kind": "contract-change",
+  "changed": "The invariant of planned-handoff-to-a-target-whose-pair-states-no-limits-hands-the-shard-over in verification/obligations.json changes in one clause, on the programs that state a target's limits, which read \"no program states its limits (Inputs::stating has its callers in test builds alone),\" and reads \"the default kestrike-owner refuses to serve (both lab-built kestrike-owner run and the product-owner measurement of lab-built kestrike-measure, with the measure feature, can reach Inputs::stating when the plan obtains limits),\": the plan calls Inputs::stating where its storage states limits (crates/kestrike/src/host/plan.rs), and two programs built for the lab reach that call.",
+  "property_action": {
+    "action": "none",
+    "reason": "The clause says which programs state a target's limits. No property, judgment, test, control or expected outcome changes."
+  }
+}

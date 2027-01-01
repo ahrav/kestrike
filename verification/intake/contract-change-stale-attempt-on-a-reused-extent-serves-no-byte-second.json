@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-stale-attempt-on-a-reused-extent-serves-no-byte-second",
+  "kind": "contract-change",
+  "changed": "The invariant of stale-attempt-on-a-reused-extent-serves-no-byte in verification/obligations.json changes in one clause, on who composes the owner, which read \"the owner composition is built by test builds alone\" and reads \"no default build reaches the owner composition\": the word run of a lab build's kestrike-owner constructs both gates and composes an owner, and the default build of that program refuses every invocation with status 2, so the clause left the lab build out.",
+  "property_action": {
+    "action": "none",
+    "reason": "The clause names the builds of the record's deployment assumption. No property, judgment, test, control or expected outcome changes."
+  }
+}

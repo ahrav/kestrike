@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-planned-handoff-successor-excludes-an-invalidate-held-at-the-stop-of-mutations",
+  "kind": "contract-change",
+  "changed": "The invariant of planned-handoff-successor-excludes-an-invalidate-held-at-the-stop-of-mutations in verification/obligations.json changes in one clause, on who composes the owner, which read \"test builds alone compose the owner and the transfer\" and reads \"no default build composes the owner or the transfer\": the word run of a lab build's kestrike-owner constructs both gates and composes an owner, and the default build of that program refuses every invocation with status 2, so the clause left the lab build out.",
+  "property_action": {
+    "action": "none",
+    "reason": "The clause names the builds of the record's deployment assumption. No property, judgment, test, control or expected outcome changes."
+  }
+}
