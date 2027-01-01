@@ -67,7 +67,7 @@ pub(super) fn spanned() -> Spanned {
             shown: Some(Shown {
                 flown_us: 7_900_000,
                 unseen_us: 100_000,
-                pass_us: 1_500_000,
+                shown_us: Some(1_500_000),
                 asked: 4_000,
                 held: 2,
             }),
@@ -167,12 +167,17 @@ fn a_span_with_no_bound_states_what_its_reads_show_and_no_share() {
     );
 }
 
-/// The two lines ahead of the judge's hold the load's length and the longest pass, each under the row's id, and null where
-/// the run read none.
+/// The two lines ahead of the judge's hold the load's length, and the longest time between the first and the last answer
+/// that showed one capture, under a name that promises no pass's length. Each stands under the row's id, and null where
+/// the run read none. No line is tagged `PASS` and no member reads `pass_us`.
 #[test]
-fn the_lines_ahead_of_the_row_state_the_load_s_length_and_the_longest_pass() {
+fn the_lines_ahead_of_the_row_state_the_load_s_length_and_the_longest_time_one_capture_was_shown() {
     let lines = |load: &str, pass: &str| {
-        [("LOAD", "load_us", load), ("PASS", "pass_us", pass)].map(|(tag, name, length)| {
+        [
+            ("LOAD", "load_us", load),
+            ("SHOWN", "capture_shown_us", pass),
+        ]
+        .map(|(tag, name, length)| {
             format!(
                 r#"{tag} {{"target": "io2.hit-latency-p99-duties-capture", "{name}": {length}}}"#
             )
@@ -182,6 +187,21 @@ fn the_lines_ahead_of_the_row_state_the_load_s_length_and_the_longest_pass() {
     assert_eq!(span.lengths("io2"), lines("171000000", "1500000"));
     (span.load, span.flight) = (None, Err("the span did not close".to_owned()));
     assert_eq!(span.lengths("io2"), lines("null", "null"));
+    let mut unshown = spanned();
+    unshown
+        .flight
+        .as_mut()
+        .unwrap()
+        .shown
+        .as_mut()
+        .unwrap()
+        .shown_us = None;
+    assert_eq!(unshown.lengths("io2"), lines("171000000", "null"));
+    let told = unshown.lengths("io2").concat() + &spanned().json("io2", None, None).to_string();
+    assert!(
+        !told.contains("PASS") && !told.contains("pass_us"),
+        "{told}"
+    );
 }
 
 /// The readings of a watch over a span of fills of 12 s, which asks the storage nothing, a turn of 5 ms each but for one.
@@ -374,7 +394,7 @@ fn the_record_states_a_span_s_bound_and_the_values_that_it_ran_under() {
                 "seen_us": 7_900_000,
                 "seen_percent": 98.75,
                 "longest_unseen_us": 100_000,
-                "pass_us": 1_500_000,
+                "capture_shown_us": 1_500_000,
                 "asked": 4_000,
                 "asked_held": 2,
             },

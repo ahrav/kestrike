@@ -51,9 +51,11 @@ pub(super) struct Shown {
     pub(super) flown_us: u64,
     /// The longest stretch in which no pass was seen in flight.
     pub(super) unseen_us: u64,
-    /// The longest time from the first to the last answer that shows one capture, whatever the questions between them found:
-    /// the length of a whole pass, with its encode, its writes and its Publish. No row stands by it.
-    pub(super) pass_us: u64,
+    /// The longest time from the first to the last answer that showed one capture, whatever the questions between them
+    /// found, and none where no answer showed a capture. It is the distance between two answers and the length of no
+    /// pass: a pass starts ahead of its first answer, its last answer can stand ahead of the adoption of its Publish or
+    /// behind it, and a span's close can cut it short. No row stands by it.
+    pub(super) shown_us: Option<u64>,
     /// The questions asked, and those of them whose try found the capture mutex held.
     pub(super) asked: u64,
     pub(super) held: u64,
@@ -121,7 +123,9 @@ impl Witness {
                 at_us
             };
             self.first = Some((self.capture, first_us));
-            self.shown.pass_us = self.shown.pass_us.max(at_us.saturating_sub(first_us));
+            let shown_us = at_us.saturating_sub(first_us);
+            let longest = (self.shown.shown_us).map_or(shown_us, |longest| longest.max(shown_us));
+            self.shown.shown_us = Some(longest);
         }
         match answer {
             Ok(()) if self.flying == Some(self.capture) => {

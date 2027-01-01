@@ -183,14 +183,20 @@ impl Spanned {
         Ok([line, beside])
     }
 
-    /// The two lines that stand ahead of the judge's where the row is printed: the length of the load through the serving
-    /// owner, and of the longest pass that the span saw. Each is null where it was not read.
+    /// The two lines that stand ahead of the judge's where the row is printed. `LOAD` states the length of the load through
+    /// the serving owner. `SHOWN` states the longest time between the first and the last answer of the storage that showed
+    /// one capture: the distance between two answers of the witness, and the length of no pass, whose start and whose
+    /// end no answer is. Each is null where it was not read.
     pub(super) fn lengths(&self, kind: &str) -> [String; 2] {
         let id = id(kind, self.row);
         let load_us = self.load.map(|load| load.load_us);
         let shown = self.flight.as_ref().ok().and_then(|flight| flight.shown);
-        let pass_us = shown.map(|shown| shown.pass_us);
-        [("LOAD", "load_us", load_us), ("PASS", "pass_us", pass_us)].map(|(tag, name, length)| {
+        let shown_us = shown.and_then(|shown| shown.shown_us);
+        let lines = [
+            ("LOAD", "load_us", load_us),
+            ("SHOWN", "capture_shown_us", shown_us),
+        ];
+        lines.map(|(tag, name, length)| {
             let length = length.map_or_else(|| "null".to_owned(), |length| length.to_string());
             format!("{tag} {{\"target\": \"{id}\", \"{name}\": {length}}}")
         })
@@ -275,7 +281,7 @@ impl Spanned {
                 "seen_us": flight.shown.map(|shown| shown.flown_us),
                 "seen_percent": flight.percents().1.as_deref().and_then(number),
                 "longest_unseen_us": flight.shown.map(|shown| shown.unseen_us),
-                "pass_us": flight.shown.map(|shown| shown.pass_us),
+                "capture_shown_us": flight.shown.and_then(|shown| shown.shown_us),
                 "asked": flight.shown.map(|shown| shown.asked),
                 "asked_held": flight.shown.map(|shown| shown.held),
             })),

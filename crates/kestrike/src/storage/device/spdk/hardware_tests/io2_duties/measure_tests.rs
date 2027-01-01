@@ -346,7 +346,8 @@ fn stated() -> Stated {
 const LATE_US: u64 = u64::MAX;
 
 /// A run whose span the module played over the simulated rig ends with exit 0, its two lines and its `RECORD`. Ahead of the
-/// two stand the load's length, which is the samples file's, and the longest pass, which its paced writes take. The judge
+/// two stand the load's length, which is the samples file's, and the longest time that the storage's answers showed one
+/// capture, which its paced writes take. The judge
 /// runs once, over the workload file and the bytes that the run published as its samples, and is handed no targets file
 /// in a candidate's run. The row's line holds the judge's figures under the row's own id, and no other line of the judge
 /// is printed. `RECORD` states the samples' digest, the passes planned and used, and the pace. The samples are the run's
@@ -408,9 +409,9 @@ fn a_run_over_the_rig_ends_with_its_row_and_its_record_by_one_judge_run() {
     });
     assert_eq!(load_us, edges[1] - edges[0]);
     // The checkpoint of 130 objects takes one unit and four of 41 entries, and a pace stands ahead of each but the first.
-    // What was seen in flight is one pass and not two.
+    // What the answers showed of one capture is one pass and not two.
     let paced_us = 4 * PACE_NS / 1_000;
-    let pass_us = length(pass, "PASS ", "pass_us");
+    let pass_us = length(pass, "SHOWN ", "capture_shown_us");
     assert!(
         (paced_us..2 * paced_us).contains(&pass_us),
         "{pass_us} of {paced_us}"
@@ -420,7 +421,7 @@ fn a_run_over_the_rig_ends_with_its_row_and_its_record_by_one_judge_run() {
     let spanned = &record["duties"]["spans"][0];
     assert_eq!(spanned["selected"], true);
     assert_eq!(spanned["load"]["load_us"], load_us);
-    assert_eq!(spanned["flight"]["pass_us"], pass_us);
+    assert_eq!(spanned["flight"]["capture_shown_us"], pass_us);
     assert_eq!(spanned["samples_sha256"], sha256_of(samples.as_bytes()));
     let working = &record["duties"]["working"];
     assert_eq!(working["passes_planned"], plan.layout.slots);
