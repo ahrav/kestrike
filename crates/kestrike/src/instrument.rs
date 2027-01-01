@@ -168,8 +168,10 @@ pub(crate) fn refuse_next() {
 /// Arms one refusal on the current thread behind `passed` allocation calls:
 /// the thread's next `passed` calls of `alloc`, `alloc_zeroed` or `realloc`
 /// through [`CountingAlloc`] reach the system allocator, and the call behind
-/// them returns null and disarms the refusal. The refused call is to be a
-/// fallible reservation, as for [`refuse_next`], so the caller arms the
+/// them returns null and disarms the refusal. That holds unless the refusal
+/// of the whole process is set ([`refuse_every`]): while it stands, each such
+/// call returns null, the `passed` calls among them. The refused call is to
+/// be a fallible reservation, as for [`refuse_next`], so the caller arms the
 /// refusal immediately before a run of reservations whose count it knows and
 /// calls [`refusals`] immediately after them, which disarms a refusal that
 /// the run did not reach.
