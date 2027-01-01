@@ -774,7 +774,7 @@ fn each_key(
                 here && (taken || !elsewhere)
             }
     };
-    let derived = Derived::branching(&live, log, &placed);
+    let derived = Derived::branching(&live, log, placed);
     // An activation takes effect at its answer, whenever its request went out.
     let restarts = rows.iter().filter(|row| row.kind == ActionKind::Restart);
     let restarts = restarts.map(|&row| {
