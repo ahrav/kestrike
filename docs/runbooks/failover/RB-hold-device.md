@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 137 |
+| Revision | 138 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. A rise of a serving owner's unanswered device commands is read, routed and recorded. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)), and a serving owner whose device held a command with no answer for 30 s or longer ([a device command that the device held with no answer](#a-device-command-that-the-device-held-with-no-answer)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -1502,6 +1502,33 @@ other way leaves its files, whether a start follows it or not: by SIGKILL, by th
 for want of memory, or by a crash. The kernel gives the pages of a standing file to no other process, and the
 commands that the ended owner left open name those pages.
 
+Such a start checks where each range lies that it lets into a device's reach, and lists it. Where it holds a range
+at its frames, an arena or a page that the native library maps, it reads the process's table of mappings and lets the
+range in only where every byte of it lies in a shared mapping of a file that the start's directory names at that
+moment, in the directory itself or in one of its `owner.<k>` directories. Each range that it lets in stands in the file
+`held-pages` of the start's directory. Its first line reads `held start <pid> <directory>`, and each further line is
+one part of a range that lies in one mapping: its addresses, its offset in its file and the file's name below the
+directory, in hexadecimal, and the text ends at the file's first zero byte. The list is one page of the pool, taken
+ahead of the first range, and it goes with the start's other files. A range that the check refuses ends the start, and
+its line holds `step: Outside(` with the range's addresses and what the kernel reads there; a list that the start
+cannot lay ends it with `step: List`, and a table of mappings that does not open with `step: Mappings`.
+
+The list speaks for a held start alone: an owner's, and a run of the soak tool, which holds its start under an owner's
+lock as an owner does. A hosted client, a cell and the test builds take no named file, so nothing installs the check
+for them and they write no list. The check holds nothing against a writer with the owner's user or root, a cleaner of
+temporary files or a last unmount of the pool, since nothing seals a file, and nothing against a frame that the host
+moves behind the end of the process. A killed start's pages stay while four things hold:
+
+| What holds | Who shows it |
+| --- | --- |
+| The mapping is shared | The start's check, of each range where it holds the range. |
+| The name stays | The start's check, where it holds the range; behind that, the next start removes the names only behind its proofs of quiet devices. |
+| Nobody cuts the file | No program of the owner truncates a held file or punches a hole in one ahead of those proofs. Nothing stops another hand. |
+| The pool stays mounted | A start reads that its directory stands on the pool's file system, with the arena's page size, and that each file stands on the directory's device. That the mount stays is the host's setup. |
+
+The check and the list change nothing of what the next start does behind an end that is not proven: it proves the
+devices quiet or asks for the reboot, as this section and [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) state.
+
 Three things follow for a person.
 
 - **Leave the files.** Remove none, unmount no file system of huge pages, and run no program that clears its directory.
@@ -1521,11 +1548,11 @@ Three things follow for a person.
   a lift reads its own pool alone, and what stands under another mount stays until that reboot.
 - **Each such end costs one owner's device memory until a start lifts the mark or the host boots.** A line on a
   short pool counts the arena's pages alone. The native library takes pages of its own beside them, 2 beside an
-  arena of 21 on the one host that was read, so lay the pool for both. `grep HugePages_ /proc/meminfo` prints the pool's
+  arena of 21 on the one host that was read, and the start's list takes one page more, so lay the pool for all three. Each end of an owner by a kill keeps that many pages until a start lifts the mark or the host boots, so each such end needs them once more in the pool. `grep HugePages_ /proc/meminfo` prints the pool's
   count and what is free, and `ls -lR` of the owner's directory, as root, prints the files. A start of any
   owner of the host that finds too few free pages is refused: its line holds `the dataplane did not start: Arena(`
   with `code: OsCode(12)` or `code: OsCode(14)`, or `the dataplane did not start: Environment(` where the pages run
-  out at the native library's own memory. A line that holds `Environment(Unprobed {` gives the library's own last
+  out at the native library's own memory, or at the start's list, whose line holds `step: List` with `code: 12`, or with `code: 14` where the page is refused at its fault. A line that holds `Environment(Unprobed {` gives the library's own last
   words and the count of free pages: the library ended ahead of its first call of a device's driver, so the start
   removed its files and its mark, and the next start needs more free pages and no reboot. Where files of an ended owner stand beside such a line, the reboot that
   [step M1](#step-m1-read-the-refused-start-and-ask-for-the-reboot) asks for gives them back. A line that holds

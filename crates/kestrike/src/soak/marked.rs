@@ -5,7 +5,7 @@ use crate::bind::{
     BOOT_MARK_NAME, BootMarkRefusal, Custody, ESCALATE, HeldMemory, HeldStart, Host, OwnerLock,
     Unguarded, guarded,
 };
-use crate::native::DmaObserved;
+use crate::native::{DmaObserved, HELD_PAGES};
 
 pub(super) const POOL: &str = "/dev/hugepages";
 
@@ -47,7 +47,9 @@ pub(super) fn held_files(
 pub(super) fn library_held(files: &HeldStart) -> Result<(), String> {
     let unread = |error| format!("the start's directory under the hugepage pool {POOL}: {error}");
     let made = files.directory().map_err(unread)?;
-    let beside_the_arena = made.stands().map_err(unread)?.files.saturating_sub(1);
+    // The start's list stands in the directory beside the arena and the library's files, and counts as neither.
+    let beside_the_list = made.stands_beside(HELD_PAGES).map_err(unread)?;
+    let beside_the_arena = beside_the_list.files.saturating_sub(1);
     if beside_the_arena > 0 {
         return Ok(());
     }

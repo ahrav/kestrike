@@ -3,7 +3,7 @@
 
 use std::ffi::{CStr, OsStr};
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -14,6 +14,7 @@ use super::super::watchdog::Watchdog;
 use super::{
     EnvConfig, EnvError, EnvSteps, Environment, Files, Finalizer, PciAddress, Reservation, placed,
 };
+use crate::bind::HeldMemory;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -55,6 +56,8 @@ struct Script {
     pin: Result<bool, PinError>,
     /// The calls of the pin's step.
     pinned: usize,
+    /// The directory of a held start that the pin's step was given, with the steps that had run when it was called.
+    named: Option<(PathBuf, Vec<Step>)>,
     /// The page hold the pin refused, as it reads behind the init.
     unpinned: Option<PinError>,
     log: &'static str,
@@ -76,6 +79,7 @@ impl Script {
             posture: Some(false),
             pin: Ok(false),
             pinned: 0,
+            named: None,
             unpinned: None,
             log: "probe report\n",
         }
@@ -115,7 +119,8 @@ impl EnvSteps for Script {
         self.posture
     }
 
-    fn pin(&mut self) -> Result<bool, PinError> {
+    fn pin(&mut self, named: Option<&HeldMemory>) -> Result<bool, PinError> {
+        self.named = named.map(|held| (held.path().to_owned(), self.steps.clone()));
         self.pinned += 1;
         self.pin
     }
@@ -984,6 +989,64 @@ fn a_start_with_named_files_asks_for_single_file_segments_in_its_directory_and_n
     Environment::initialize_files(&pool, None, &mut script, None, None).unwrap();
     let unlinked = script.options.unwrap();
     assert!(!unlinked.single_segments && unlinked.shm_id == -1);
+}
+
+/// A held start on a host with no IOMMU gives the pin its directory ahead of the library's
+/// initialization: the pin's step is called once, with the directory the start made, when the
+/// pre-init hooks alone had run, so no page of the library stands ahead of the check. A held start
+/// behind an IOMMU calls no pin, and a start that holds nothing gives the pin no directory. Each
+/// initialization of the case ends at a call of the library that refuses, so the case plays nothing
+/// behind that call's return. A page of the library that the check refuses counts as refused behind
+/// the library's call, as a refused page hold does; a range of the start's own and a check that was
+/// not laid count as refused ahead of it.
+///
+/// The case rejects an initialization that installs the check behind the library's call, where the
+/// library's first pages stand unchecked.
+#[test]
+fn a_held_start_with_no_iommu_gives_the_pin_its_directory_ahead_of_the_library_s_initialization() {
+    use super::super::named::{Outside, Reading};
+
+    let scratch = crate::bind::ScratchStart::new("env-held-pin");
+    let pool = EnvConfig {
+        hugepage_dir: scratch.pool(),
+        ..config(&ALLOWED)
+    };
+    let refused_call = |held: Option<&crate::bind::HeldStart>, frames: bool| {
+        let mut script = Script::healthy(CORE);
+        script.posture = Some(frames);
+        script.init = -libc::ENODEV;
+        let ended = Environment::initialize_files(&pool, held, &mut script, None, None);
+        let ended = ended.map(|_| ()).expect_err("the library's call refuses");
+        let unprobed = matches!(ended, EnvError::Unprobed { code, .. } if code == -libc::ENODEV);
+        assert!(unprobed, "{ended:?}");
+        assert_eq!(script.steps, [Step::PreInit, Step::Init]);
+        (script.pinned, script.named)
+    };
+    let start = scratch.lock.held_start(scratch.pool()).unwrap();
+    let pinned = refused_call(Some(&start), true);
+    let made = start.made().expect("the start made its directory");
+    let given = (made.path().to_owned(), vec![Step::PreInit]);
+    assert_eq!(pinned, (1, Some(given)));
+
+    let contained = scratch.lock.held_start(scratch.pool()).unwrap();
+    assert_eq!(refused_call(Some(&contained), false), (0, None));
+    assert_eq!(refused_call(None, true), (1, None));
+
+    let outside = |library| {
+        let refused = Outside {
+            va: 1 << 30,
+            len: 2 << 20,
+            library,
+            reading: Reading::Anonymous,
+        };
+        let step = PinStep::Outside(refused);
+        EnvError::Pin(PinError { step, code: 0 })
+    };
+    assert!(outside(true).probed() && !outside(false).probed());
+    for step in [PinStep::Mappings, PinStep::List] {
+        let code = libc::ENOMEM;
+        assert!(!EnvError::Pin(PinError { step, code }).probed(), "{step:?}");
+    }
 }
 
 #[test]

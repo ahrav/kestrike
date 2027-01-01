@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use super::dma::{DmaMode, DmaObserved, DmaPolicy, DmaPort, DmaReport, IovaMode, PosturePort};
 use super::env::{Environment, Finalizer, Unfinished};
+use super::pin::PinError;
 use super::registration::{
     ArenaRegistration, CHECK_CHUNK, Capacity, DeviceLease, Memlock, RangeTenure, RegistrationError,
     RegistrationStep, Unregistered,
@@ -157,8 +158,8 @@ struct State {
 
 /// A case's pin of a range, its unpin of one, and its record of the range of each frame read.
 pub(super) struct PinScript {
-    /// Whether the call pinned the range, or the pin's error number.
-    pub(super) pin: Box<dyn Fn(usize, usize) -> Result<bool, i32>>,
+    /// Whether the call pinned the range, or the pin's refusal.
+    pub(super) pin: Box<dyn Fn(usize, usize) -> Result<bool, PinError>>,
     pub(super) unpin: Box<dyn Fn(usize, usize)>,
     pub(super) read: Box<dyn Fn(usize, usize)>,
 }
@@ -371,7 +372,7 @@ impl DmaPort for Fake {
     fn memlock_limit(&self) -> u64 {
         self.0.borrow().memlock
     }
-    fn pin(&mut self, va: usize, len: usize) -> Result<bool, i32> {
+    fn pin(&mut self, va: usize, len: usize) -> Result<bool, PinError> {
         let s = self.0.borrow();
         s.pins
             .as_ref()
