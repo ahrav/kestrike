@@ -4926,7 +4926,9 @@ compiles in the tree of `HEAD` and passes every other check, so a writer runs th
 that changes a path the two rows of [Rules held twice](#rules-held-twice) name for it: the cell's
 directory, the module `io2`, a file laid beside either, the root `Cargo.lock`, or a file of this tool or
 of the tool `baseline-executor`. It takes no argument. No hook row and no hosted lane starts it, so it
-holds only where someone runs it.
+holds only where someone runs it. The run stays by hand: the writer of a change at or under either
+directory runs the tool before the push, and such a change lands only with that run's record in its pull
+request, the command, its exit and the line of each row.
 
 The table of `crates/kestrike-tools/src/tools/start_form_overlays/table.rs` holds two rows, and each
 compiles the library's test target of the package `kestrike`:
