@@ -8,8 +8,10 @@ mod finding;
 mod hunks;
 mod inventory;
 mod landed;
+mod models;
 mod patterns;
 mod scan;
+mod statements;
 mod tree;
 
 #[cfg(test)]

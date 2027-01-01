@@ -12,12 +12,14 @@ use crate::python::{repr, str_of};
 use crate::text::Text;
 use crate::verus::declaration::source_names;
 
-/// One declared harness: its cover count of at least 1 and its unreachable-check count, 0 where the
-/// declaration pins none.
+/// One declared harness: its cover count of at least 1, its unreachable-check count, 0 where the
+/// declaration pins none, and its count of checks, which [`declaration`] asks of every harness and
+/// [`declaration_with_unlisted`] of none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Harness {
     pub covers: Integer,
     pub unreachable: Integer,
+    pub checks: Option<Integer>,
 }
 
 /// A declaration [`declaration`] accepted. `declared` is the document as read; the other members
@@ -60,7 +62,7 @@ impl BatchFiles {
 
 /// `declaration` reads `verification/kani/expected.json` under `top` and the Verus declaration and
 /// trust inventory beside it, and checks that every harness is in exactly one of `compared` and
-/// `argument_only`.
+/// `argument_only` and has its count in `checks`.
 ///
 /// # Errors
 ///
@@ -70,8 +72,8 @@ pub fn declaration(top: &Path) -> Result<Declaration, Error> {
 }
 
 /// `declaration_with_unlisted` reads the declaration as [`declaration`] does and accepts a harness
-/// that `compared` and `argument_only` leave out, so a comparison runs for a harness before a list
-/// names it.
+/// that `compared` and `argument_only` leave out or that has no count in `checks`, so a comparison runs
+/// for a harness before a list names it and gives its count.
 ///
 /// # Errors
 ///
@@ -117,30 +119,14 @@ fn load(top: &Path, comparison: bool) -> Result<Declaration, Error> {
             repr(count)
         )));
     }
-    let pins = match lookup(&declared, "unreachable")? {
-        None => Object::new(),
-        Some(Value::Object(pins)) => pins.clone(),
-        Some(_) => {
-            return Err(tool_failure(
-                "the unreachable pins must map harness names to counts".to_owned(),
-            ));
-        }
-    };
-    let mut pinned: BTreeMap<String, Integer> = BTreeMap::new();
-    for (name, count) in sorted_members(&pins)? {
-        if !named.contains_key(&name) {
-            return Err(tool_failure(format!(
-                "the unreachable pin {name} names no declared harness"
-            )));
-        }
-        let Some(positive) = positive(&count) else {
-            return Err(tool_failure(format!(
-                "the unreachable pin {name} is {}; a pin is a positive count",
-                repr(&count)
-            )));
-        };
-        pinned.insert(name, positive);
-    }
+    let pinned = counts(
+        &declared,
+        &named,
+        "unreachable",
+        "the unreachable pin",
+        "a pin",
+    )?;
+    let checks = counts(&declared, &named, "checks", "the check count of", "a count")?;
     let harnesses: BTreeMap<String, Harness> = named
         .iter()
         .map(|(name, count)| {
@@ -150,6 +136,7 @@ fn load(top: &Path, comparison: bool) -> Result<Declaration, Error> {
                     .get(name)
                     .cloned()
                     .unwrap_or_else(|| Integer::from(0u64)),
+                checks: checks.get(name).cloned(),
             };
             (name.clone(), harness)
         })
@@ -157,6 +144,13 @@ fn load(top: &Path, comparison: bool) -> Result<Declaration, Error> {
     let (release, size) = release(&declared)?;
     if comparison {
         check_comparison(&declared, &harnesses)?;
+        if let Some((name, _)) = harnesses.iter().find(|(_, held)| held.checks.is_none()) {
+            return Err(tool_failure(format!(
+                "{name} has no count in checks: run `bash scripts/rust-lane.sh kani-compare {name}`, then \
+                 `bash scripts/tool.sh judge-kani counts --evidence DIR` with that run's evidence \
+                 directory, which prints the member"
+            )));
+        }
     }
     let (gaps, closures, trusts) = closures(top, families)?;
     let mut pr: Vec<String> = list(member(&declared, "pr")?, "pr")?
@@ -186,6 +180,42 @@ fn load(top: &Path, comparison: bool) -> Result<Declaration, Error> {
         trusts,
         declared,
     })
+}
+
+/// `counts` reads the declaration's optional `member`, which maps harnesses of `named` to positive counts.
+/// A refusal calls one entry `entry` and its kind `kind`.
+fn counts(
+    declared: &Value,
+    named: &BTreeMap<String, Value>,
+    member: &str,
+    entry: &str,
+    kind: &str,
+) -> Result<BTreeMap<String, Integer>, Error> {
+    let held = match lookup(declared, member)? {
+        None => return Ok(BTreeMap::new()),
+        Some(Value::Object(held)) => held,
+        Some(_) => {
+            return Err(tool_failure(format!(
+                "the declaration's {member} must map harness names to counts"
+            )));
+        }
+    };
+    let mut found = BTreeMap::new();
+    for (name, count) in sorted_members(held)? {
+        if !named.contains_key(&name) {
+            return Err(tool_failure(format!(
+                "{entry} {name} names no declared harness"
+            )));
+        }
+        let Some(positive) = positive(&count) else {
+            return Err(tool_failure(format!(
+                "{entry} {name} is {}; {kind} is a positive count",
+                repr(&count)
+            )));
+        };
+        found.insert(name, positive);
+    }
+    Ok(found)
 }
 
 fn release(declared: &Value) -> Result<(&'static str, &'static str), Error> {

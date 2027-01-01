@@ -1688,6 +1688,7 @@ standard error and exit 2; a failed write to standard output exits 120.
 | cases | `--profile` | prints the profile's harnesses, one a line | 0 |
 | committed | `--evidence` | prints one JSON array of the committed files a judgment of that evidence depends on; a receipt binds each of them, with the catalogs and the evidence files beside them | 0 |
 | compare | `--evidence` | compares `compare-without.*` with `compare-with.*`; prints the comparison | 0 equal, 1 a difference |
+| counts | `--evidence` | reads one whole run of the evidence, of the lane by `kani-run.json` or of `kani-compare` under the arguments by `compare-with.argv`, through the judge's checks but for the stored counts, so also a run that the judge refused for a count; prints the member `checks` with the harnesses that ran, and on standard error how many declared ones did not; refuses a run that is not whole and evidence of two runs | 0, 2 |
 | derive | `--evidence`, `--revision`, `--profile` | judges away from the lane's host; prints one JSON object with `report` and `receipt`, and writes no file | 0 |
 | evidence-files | `--profile` | prints the run record's name and every batch file of the profile, one a line | 0 |
 | identity | `--evidence`, `--kani-home`, `--cargo-kani` | starts `cargo-kani kani --version`; writes `identity.json` and `pins.txt` | 0 |
@@ -1758,6 +1759,10 @@ The refusal of a declared harness that stands in neither comparison list says th
 second arm where the first arm's status is outside 125, 129, 130, 137 and 143, where the recorded
 text says that the lane runs both; the one recorded row that holds the refusal takes stated
 difference 20.
+The recorded declarations hold no count of checks. The replay gives each of them the member `checks`
+with the count that the recorded results report for each harness, 40 or one more than its pin of
+unreachable checks. A row that expands such a recorded declaration, or a blob that holds its SHA-256,
+takes stated difference 21.
 The made checkout's `scripts/tool.sh` starts the binary that the launcher built on the crate's own
 checkout: the cases start `bash scripts/tool.sh judge-kani -h` there once ahead of the rows, so the
 crate's test run needs the pinned toolchain and writes that checkout's `target/tools`.

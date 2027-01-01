@@ -18,14 +18,16 @@ use super::declarations::{Function, TEST, conditions, declarations, functions, p
 use super::finding::short;
 use super::hunks::{Hunk, line_changes, named_bounds, path_hunks};
 use super::inventory::{INVENTORY, inventory_changes, inventory_text};
+use super::models::{TLC, dropped, listed, model, quint, tla};
 use super::patterns::{ASSERT, Pattern, rust_budgets, timeouts};
+use super::statements::{Changed, KANI, emptied, fewer};
 use super::tree::{directory, files};
 use super::{Change, Class, Failure, Finding, Shown};
 
 const TOOL: &str = super::NAME;
 const USAGE: &str = "usage: scan-weakened-tests [-h] --base BASE [--head HEAD]";
 const HELP: &str = "usage: scan-weakened-tests [-h] --base BASE [--head HEAD]\n\nReport changes that weaken \
-                    a Rust test or its budget.\nThe tool reads the repository Git finds from the \
+                    a Rust test, its budget or the statement of a proof.\nThe tool reads the repository Git finds from the \
                     working directory. From a\nworking directory at or below the checkout's top, \
                     Git's search ends at that\ntop, and the tool exits 2 where Git then finds no \
                     repository, as in a copy of\nthe tree that holds no .git entry inside another \
@@ -86,9 +88,14 @@ fn findings(environ: &Environ, base: &str, head: &str) -> Result<Vec<Finding>, F
         .copied()
         .filter(|path| path.ends_with(".rs") || TIMEOUT_FILES.contains(path))
         .collect();
+    let models: Vec<&str> = paths.iter().copied().filter(|path| model(path)).collect();
+    let stated = !models.is_empty() || paths.contains(&TLC);
     // `files` rejects a checked path at either commit if it names a non-file entry or is missing beneath a link
     // or a submodule.
     let mut checked = diffed.clone();
+    checked.extend(&models);
+    checked.extend(stated.then_some(TLC));
+    checked.extend(paths.contains(&KANI).then_some(KANI));
     for path in std::iter::once(INVENTORY).chain(TIMEOUT_FILES) {
         if !checked.contains(&path) {
             checked.push(path);
@@ -139,6 +146,28 @@ fn findings(environ: &Environ, base: &str, head: &str) -> Result<Vec<Finding>, F
         );
         push(path, removed.into_iter().collect());
     }
+    let changed: Vec<Changed<'_>> = rust
+        .iter()
+        .zip(texts.chunks(2))
+        .map(|(path, pair)| (*path, pair[0].as_str(), pair[1].as_str()))
+        .collect();
+    found.extend(emptied(&changed));
+    if stated {
+        found.extend(models_emptied(environ, base, head, &models)?);
+    }
+    let mut push = |path: &str, changes: Vec<Change>| {
+        found.extend(changes.into_iter().map(|change| Finding {
+            path: path.to_owned(),
+            change,
+        }));
+    };
+    if paths.contains(&KANI) {
+        let texts = blob_texts(
+            environ,
+            &[format!("{base}:{KANI}"), format!("{head}:{KANI}")],
+        )?;
+        push(KANI, fewer(&texts[0], &texts[1])?);
+    }
     for path in TIMEOUT_FILES.iter().filter(|path| paths.contains(path)) {
         let changes = hunks_of(path);
         push(
@@ -165,6 +194,36 @@ fn findings(environ: &Environ, base: &str, head: &str) -> Result<Vec<Finding>, F
     let cases_base = directory(environ, base, CASES)?;
     if paths.iter().any(within(CASES)) {
         found.extend(removed(&cases_base, &cases_head)?);
+    }
+    Ok(found)
+}
+
+/// `models_emptied` compares the modules `models` and the TLC registry at the two commits.
+fn models_emptied(
+    environ: &Environ,
+    base: &str,
+    head: &str,
+    models: &[&str],
+) -> Result<Vec<Finding>, Failure> {
+    let paths: Vec<&str> = std::iter::once(TLC).chain(models.iter().copied()).collect();
+    let specs: Vec<String> = paths
+        .iter()
+        .flat_map(|path| [format!("{base}:{path}"), format!("{head}:{path}")])
+        .collect();
+    let texts = blob_texts(environ, &specs)?;
+    let (old, new) = (listed(&texts[0])?, listed(&texts[1])?);
+    let named = old.values().flatten().cloned().collect();
+    let mut found = Vec::new();
+    for (path, pair) in paths.iter().zip(texts.chunks(2)) {
+        let changes = match *path {
+            TLC => dropped(&old, &new),
+            path if path.ends_with(".tla") => tla(path, &pair[0], &pair[1], &named)?,
+            _ => quint(&pair[0], &pair[1]),
+        };
+        found.extend(changes.into_iter().map(|change| Finding {
+            path: (*path).to_owned(),
+            change,
+        }));
     }
     Ok(found)
 }
@@ -234,7 +293,10 @@ fn ignores(old: &str, new: &str) -> Vec<Change> {
 
 fn counts(functions: &[Function]) -> HashMap<(&str, Option<&str>, bool), usize> {
     let mut counts = HashMap::new();
-    for Function { name, guard, test } in functions {
+    for Function {
+        name, guard, test, ..
+    } in functions
+    {
         for guard in [None, Some(guard.as_str())] {
             *counts.entry((name.as_str(), guard, *test)).or_default() += 1;
         }
@@ -557,6 +619,12 @@ fn report(scanned: &Scan, stream: BorrowedFd<'_>) -> Result<u8, io::Error> {
             "{TOOL}: {key} blocks; acknowledge it with a commit-message line in {range}: \
              Weakens-Test: {key}: <reason>\n"
         ))?;
+        if key.starts_with(Class::StatementEmptied.as_str()) {
+            complain(&format!(
+                "{TOOL}: {key}: an assertion or a conjunct that moved to a statement the same proof checks \
+                 is a right change, and the line's reason names that statement\n"
+            ))?;
+        }
     }
     Ok(code)
 }

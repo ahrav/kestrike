@@ -19,6 +19,7 @@
 pub mod built;
 pub mod command;
 pub mod compare;
+pub mod counts;
 pub mod declaration;
 pub mod evidence;
 pub mod identity;

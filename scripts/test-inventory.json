@@ -11940,7 +11940,7 @@
           ],
           "bound": "^serve-search-shallow: Exhaustive Totals \\{ .*, depth: 5 \\}$",
           "witnesses": [
-            "^serve-search-shallow: \\w+ Totals \\{ alphabet: 12, states: [1-9][0-9]*, transitions: [0-9]+, high_water: [0-9]+, memory: [0-9]+, depth: [0-9]+ \\}$"
+            "^serve-search-shallow: \\w+ Totals \\{ alphabet: 12, states: [1-9][0-9]*, transitions: [1-9][0-9]*, high_water: [0-9]+, memory: [0-9]+, depth: [0-9]+ \\}$"
           ]
         }
       ]
@@ -11959,7 +11959,7 @@
           ],
           "bound": "^serve-search-nightly: Exhaustive Totals \\{ .*, depth: 6 \\}$",
           "witnesses": [
-            "^serve-search-nightly: \\w+ Totals \\{ alphabet: 12, states: [1-9][0-9]*, transitions: [0-9]+, high_water: [0-9]+, memory: [0-9]+, depth: [0-9]+ \\}$"
+            "^serve-search-nightly: \\w+ Totals \\{ alphabet: 12, states: [1-9][0-9]*, transitions: [1-9][0-9]*, high_water: [0-9]+, memory: [0-9]+, depth: [0-9]+ \\}$"
           ]
         },
         {
@@ -11970,8 +11970,8 @@
           ],
           "bound": "^serve-search-prefinal-ack: Exhaustive Totals \\{ .*, depth: 5 \\} witnesses: ",
           "witnesses": [
-            "^serve-search-prefinal-ack: Exhaustive Totals \\{ alphabet: 12, states: [1-9][0-9]*, transitions: [0-9]+, high_water: [0-9]+, memory: [0-9]+, depth: [0-9]+ \\} witnesses: (.* )?ef-09-prefinal-ack-complete( |$)",
-            "^serve-search-prefinal-ack: Exhaustive Totals \\{ alphabet: 12, states: [1-9][0-9]*, transitions: [0-9]+, high_water: [0-9]+, memory: [0-9]+, depth: [0-9]+ \\} witnesses: (.* )?ef-09-completed-held-release( |$)"
+            "^serve-search-prefinal-ack: Exhaustive Totals \\{ alphabet: 12, states: [1-9][0-9]*, transitions: [1-9][0-9]*, high_water: [0-9]+, memory: [0-9]+, depth: [0-9]+ \\} witnesses: (.* )?ef-09-prefinal-ack-complete( |$)",
+            "^serve-search-prefinal-ack: Exhaustive Totals \\{ alphabet: 12, states: [1-9][0-9]*, transitions: [1-9][0-9]*, high_water: [0-9]+, memory: [0-9]+, depth: [0-9]+ \\} witnesses: (.* )?ef-09-completed-held-release( |$)"
           ]
         },
         {
@@ -11982,8 +11982,8 @@
           ],
           "bound": "^serve-search-completed-held: Exhaustive Totals \\{ .*, depth: 5 \\} witnesses: ",
           "witnesses": [
-            "^serve-search-completed-held: Exhaustive Totals \\{ alphabet: 12, states: [1-9][0-9]*, transitions: [0-9]+, high_water: [0-9]+, memory: [0-9]+, depth: [0-9]+ \\} witnesses: (.* )?ef-09-prefinal-ack-complete( |$)",
-            "^serve-search-completed-held: Exhaustive Totals \\{ alphabet: 12, states: [1-9][0-9]*, transitions: [0-9]+, high_water: [0-9]+, memory: [0-9]+, depth: [0-9]+ \\} witnesses: (.* )?ef-09-completed-held-release( |$)"
+            "^serve-search-completed-held: Exhaustive Totals \\{ alphabet: 12, states: [1-9][0-9]*, transitions: [1-9][0-9]*, high_water: [0-9]+, memory: [0-9]+, depth: [0-9]+ \\} witnesses: (.* )?ef-09-prefinal-ack-complete( |$)",
+            "^serve-search-completed-held: Exhaustive Totals \\{ alphabet: 12, states: [1-9][0-9]*, transitions: [1-9][0-9]*, high_water: [0-9]+, memory: [0-9]+, depth: [0-9]+ \\} witnesses: (.* )?ef-09-completed-held-release( |$)"
           ]
         },
         {
@@ -11995,7 +11995,7 @@
           ],
           "bound": "^serve-search-pressed: Exhaustive Totals \\{ .*, depth: 7 \\} activations: ",
           "witnesses": [
-            "^serve-search-pressed: Exhaustive Totals \\{ alphabet: 9, states: [1-9][0-9]*, transitions: [0-9]+, high_water: [0-9]+, memory: [0-9]+, depth: [0-9]+ \\} activations: [1-9][0-9]*$"
+            "^serve-search-pressed: Exhaustive Totals \\{ alphabet: 9, states: [1-9][0-9]*, transitions: [1-9][0-9]*, high_water: [0-9]+, memory: [0-9]+, depth: [0-9]+ \\} activations: [1-9][0-9]*$"
           ]
         },
         {
@@ -12375,10 +12375,10 @@
           "tests": [
             "long_run::the_long_run_gate_passes"
           ],
-          "bound": "^long-run: marks: \\w+ \\d+/\\d+(?:, \\w+ \\d+/\\d+)*$",
+          "bound": "^long-run: marks: (?:\\w+ [1-9]\\d*|(?:device_growth|unreturned_credits) 0)/\\d+(?:, (?:\\w+ [1-9]\\d*|(?:device_growth|unreturned_credits) 0)/\\d+)*$",
           "witnesses": [
-            "^long-run: churn: seed 10 collide true actions 409600; [0-9]+ of [0-9]+ checks at the fixture occupancy; [0-9]+ units published, [0-9]+ turnovers$",
-            "^long-run: churn witnesses: [1-9][0-9]* situations fired [1-9][0-9]* times, [0-9]+ fault members injected [0-9]+ and affected [0-9]+ times$",
+            "^long-run: churn: seed 10 collide true actions 409600; [1-9][0-9]* of [1-9][0-9]* checks at the fixture occupancy; [1-9][0-9]* units published, [1-9][0-9]* turnovers$",
+            "^long-run: churn witnesses: [1-9][0-9]* situations fired [1-9][0-9]* times, [1-9][0-9]* fault members injected [1-9][0-9]* and affected [1-9][0-9]* times$",
             "^long-run: mixed witnesses: all [1-9][0-9]* fired$"
           ]
         },
@@ -12410,8 +12410,8 @@
           ],
           "seeds": 12,
           "witnesses": [
-            "^scaled: geometry units=65 slots=33 chunk=4096 reserve=2 witnesses: reserve and fragmentation fired; [0-9]+ of [0-9]+ checks at the fixture occupancy$",
-            "^scaled: geometry units=129 slots=33 chunk=16384 reserve=32 witnesses: reserve and fragmentation fired; [0-9]+ of [0-9]+ checks at the fixture occupancy$"
+            "^scaled: geometry units=65 slots=33 chunk=4096 reserve=2 witnesses: reserve and fragmentation fired; [1-9][0-9]* of [1-9][0-9]* checks at the fixture occupancy$",
+            "^scaled: geometry units=129 slots=33 chunk=16384 reserve=32 witnesses: reserve and fragmentation fired; [1-9][0-9]* of [1-9][0-9]* checks at the fixture occupancy$"
           ]
         },
         {

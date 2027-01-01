@@ -236,9 +236,9 @@ pub fn summaries(
 /// (tool failure), an undetermined check (mismatch), every check unreachable (tool failure), a
 /// cover-summary error from `summaries` (tool failure), a cover-summary count other than one or a
 /// record other than `[declared.covers, declared.covers, 0, 0]` (mismatch), a count of
-/// `VERIFICATION:- SUCCESSFUL` or `Verification Time` lines other than one (tool failure), an
-/// unreachable count that differs from `declared.unreachable` (mismatch), and extra result lines
-/// (tool failure).
+/// `VERIFICATION:- SUCCESSFUL` or `Verification Time` lines other than one (tool failure), a check count
+/// that differs from `declared.checks` (mismatch), an unreachable count that differs from
+/// `declared.unreachable` (mismatch), and extra result lines (tool failure).
 pub fn judge_harness(
     name: &str,
     declared: &Harness,
@@ -293,6 +293,19 @@ pub fn judge_harness(
     single(lines, &VERDICT, name, "VERIFICATION:- SUCCESSFUL")?;
     let time = single(lines, &TIME, name, "Verification Time")?;
     let seconds = time.get(1).map_or("", |seconds| seconds.as_str());
+    if let Some(wanted) = &declared.checks
+        && Integer::from(total) != *wanted
+    {
+        let why = if Integer::from(total) < *wanted {
+            "an assertion is gone, or the code it runs holds fewer checks"
+        } else {
+            "the harness or the code it runs holds more checks"
+        };
+        return Err(mismatch(format!(
+            "{name} makes {total} checks, declared {wanted}: {why}; where that is meant, declare the \
+             count that `judge-kani counts` prints"
+        )));
+    }
     if Integer::from(unreachable) != declared.unreachable {
         return Err(mismatch(format!(
             "{name} reports {unreachable} unreachable checks, declared {}",

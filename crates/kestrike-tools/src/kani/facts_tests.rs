@@ -447,6 +447,14 @@ fn each_declared_cover_count_is_the_source_count_within_its_module() {
                 pins.insert(name, count);
             }
         }
+        if let Some(Value::Object(counts)) = declared.get_mut("checks") {
+            let kept: Vec<(Text, Value)> = counts.iter().cloned().collect();
+            *counts = Object::new();
+            for (name, count) in kept {
+                let name = name.to_string().replace(read, geometry);
+                counts.insert(name.as_str(), count);
+            }
+        }
         let Value::Array(compared) = mutable(declared, "compared") else {
             panic!("the compared list");
         };

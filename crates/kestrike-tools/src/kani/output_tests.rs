@@ -40,6 +40,7 @@ fn harness(covers: u64, unreachable: u64) -> Harness {
     Harness {
         covers: Integer::from(covers),
         unreachable: Integer::from(unreachable),
+        checks: None,
     }
 }
 
@@ -600,6 +601,28 @@ fn an_unreachable_count_other_than_the_declared_one_is_a_mismatch() {
             .unreachable,
         3
     );
+}
+
+#[test]
+fn a_check_count_other_than_the_declared_one_is_a_mismatch() {
+    // `prefix_floor_formula` makes 56 checks: 16 with its five assertions gone and both covers kept, and
+    // 55 with one of them gone.
+    let declared = Harness {
+        checks: Some(Integer::from(56u64)),
+        ..harness(2, 0)
+    };
+    let fewer = "an assertion is gone, or the code it runs holds fewer checks";
+    let more = "the harness or the code it runs holds more checks";
+    for (reported, why) in [(16, fewer), (55, fewer), (57, more)] {
+        assert_eq!(
+            judged(&declared, &verified(reported, 2, 0)),
+            Err(mismatch(&format!(
+                "a::proof makes {reported} checks, declared 56: {why}; where that is meant, declare \
+                 the count that `judge-kani counts` prints"
+            )))
+        );
+    }
+    assert_eq!(judged(&declared, &verified(56, 2, 0)).unwrap().checks, 56);
 }
 
 #[test]

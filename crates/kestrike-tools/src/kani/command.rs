@@ -16,6 +16,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::compare::compare;
+use super::counts::counts;
 use super::declaration::{
     band_sources, batches, declaration, declaration_with_unlisted, evidence_files, profile_cases,
 };
@@ -51,10 +52,11 @@ enum Command {
     EvidenceFiles,
     Committed,
     Derive,
+    Counts,
 }
 
 /// The command words in the order the help and the invalid-choice refusal list them.
-const COMMANDS: [(&str, Command); 13] = [
+const COMMANDS: [(&str, Command); 14] = [
     ("cases", Command::Cases),
     ("batches", Command::Batches),
     ("arguments", Command::Arguments),
@@ -68,6 +70,7 @@ const COMMANDS: [(&str, Command); 13] = [
     ("evidence-files", Command::EvidenceFiles),
     ("committed", Command::Committed),
     ("derive", Command::Derive),
+    ("counts", Command::Counts),
 ];
 
 const HELP: &str = concat!(
@@ -75,11 +78,11 @@ const HELP: &str = concat!(
     "                  [--cargo-kani CARGO_KANI] [--evidence EVIDENCE]\n",
     "                  [--revision REVISION] [--workers WORKERS] [--cap CAP]\n",
     "                  [--total TOTAL] [--index INDEX] [--start START]\n",
-    "                  {cases,batches,arguments,identity,inventory,judge,record,compare,bands,profiles,evidence-files,committed,derive}\n",
+    "                  {cases,batches,arguments,identity,inventory,judge,record,compare,bands,profiles,evidence-files,committed,derive,counts}\n",
     "                  [{begin,remaining,batch,timeout,complete}]\n\n",
     "Check the Kani installation and judge its harness runs.\n\n",
     "positional arguments:\n",
-    "  {cases,batches,arguments,identity,inventory,judge,record,compare,bands,profiles,evidence-files,committed,derive}\n",
+    "  {cases,batches,arguments,identity,inventory,judge,record,compare,bands,profiles,evidence-files,committed,derive,counts}\n",
     "  {begin,remaining,batch,timeout,complete}\n",
     "                        the record action; only record takes one\n\n",
     "optional arguments:\n",
@@ -219,6 +222,14 @@ pub(crate) fn command(
             };
             derive_document(top, &evidence, &revision, &profile)
         }
+        Command::Counts => {
+            let counted = counts(top, &evidence()?)?;
+            let (left, declared) = counted.left;
+            let note = (left > 0).then(|| {
+                format!("{left} of the {declared} declared harnesses did not run here and are not printed")
+            });
+            Ok(Done::Judged(counted.member.into_bytes(), 0, note))
+        }
         Command::Compare => {
             let (text, code) = compare(top, &evidence()?)?;
             Ok(Done::Exit(text.into_bytes(), code))
@@ -277,7 +288,8 @@ pub(crate) fn command(
 
 enum Done {
     Exit(Vec<u8>, u8),
-    /// A judgment's report line, its code and the reason a refused judgment writes on standard error.
+    /// A report, its code and the words that standard error takes: the reason of a refused judgment, or what
+    /// a report of `counts` leaves out.
     Judged(Vec<u8>, u8, Option<String>),
 }
 

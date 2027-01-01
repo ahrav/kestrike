@@ -306,6 +306,10 @@ fn the_kani_run_keeps_to_the_per_job_worker_bound() {
         ),
         ("families", object(Vec::new())),
         (
+            "checks",
+            object(vec![(pr_case, count(40)), (scheduled_case, count(40))]),
+        ),
+        (
             "compared",
             Value::Array(vec![text(pr_case), text(scheduled_case)]),
         ),

@@ -432,7 +432,7 @@ pub fn compared_runs(
 
 /// `compared_run` gives the harness names and the export path of the run `arm`. Its argv may spell
 /// the export in any form whose pure POSIX form equals the export's.
-fn compared_run(
+pub(super) fn compared_run(
     evidence: &Path,
     expected: &Declaration,
     arm: &str,

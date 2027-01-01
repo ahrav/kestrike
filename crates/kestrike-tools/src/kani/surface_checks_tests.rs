@@ -112,6 +112,7 @@ fn declared(sources: &[&str], harnesses: &[&str]) -> Declaration {
     let one = Harness {
         covers: Integer::from(1u64),
         unreachable: Integer::from(0u64),
+        checks: None,
     };
     Declaration {
         declared: Value::Null,

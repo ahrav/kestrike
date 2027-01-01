@@ -17,7 +17,8 @@ use regex::{Match, Regex};
 
 use crate::classes::{SPACE, WORD, compiled, is_word};
 use crate::control_text::outer_attributes;
-use crate::orderings::sites::opener;
+use crate::orderings::sites::{body_open, opener};
+use crate::production_text::closing;
 use crate::rust_text::{IGNORE, code};
 use crate::text::words;
 
@@ -33,6 +34,12 @@ static MARK: LazyLock<Regex> =
 
 static GUARD: LazyLock<Regex> =
     LazyLock::new(|| compiled(&format!(r"\A#{SPACE}*\[{SPACE}*(?:r#)?cfg\b")));
+
+static HARNESS: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r"\bkani{SPACE}*::{SPACE}*proof\b")));
+
+static MODEL: LazyLock<Regex> =
+    LazyLock::new(|| compiled(&format!(r"\bloom{SPACE}*::{SPACE}*model\b")));
 
 const QUALIFIERS: [&str; 6] = ["pub", "const", "async", "unsafe", "safe", "extern"];
 
@@ -73,6 +80,10 @@ pub struct Function {
     /// `guard` distinguishes declarations with the same fn name under different `cfg` conditions.
     pub guard: String,
     pub test: bool,
+    /// `proves` holds for a Kani harness and for a function whose body names `loom::model`.
+    pub proves: bool,
+    /// `body` is the block of the fn, and empty for a fn that declares none.
+    pub body: Range<usize>,
 }
 
 pub fn functions(text: &str) -> Vec<Function> {
@@ -81,10 +92,15 @@ pub fn functions(text: &str) -> Vec<Function> {
         let spans = attributes(text, &view, header.start());
         let holds = |form: &Regex, span: &Range<usize>| form.is_match(&view[span.clone()]);
         let guards = spans.iter().filter(|span| holds(&GUARD, span));
+        let body = body_open(&view, header.end())
+            .and_then(|open| Some(open..closing(&view, open)?))
+            .unwrap_or_default();
         Function {
             name,
             guard: guards.flat_map(|span| words(&text[span.clone()])).collect(),
             test: spans.iter().any(|span| holds(&MARK, span)),
+            proves: spans.iter().any(|span| holds(&HARNESS, span)) || holds(&MODEL, &body),
+            body,
         }
     };
     named(&view, &HEADER).into_iter().map(read).collect()
