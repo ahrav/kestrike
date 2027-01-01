@@ -1168,6 +1168,7 @@ mod lent_tests {
     use super::super::super::cell::ops::{Op, Outcome, Request, key_bytes};
     use super::super::super::cell::owner::{CellRig, Shape};
     use super::super::client::Objects;
+    use super::super::client_tests::planned as planned_of;
     use super::super::client_tests::{SEED, frames, mixed, now_us, request, watched, watched_on};
     use super::super::sizing::{Plan, RECORD};
     use super::super::sizing_tests::small;
@@ -1179,10 +1180,12 @@ mod lent_tests {
     /// where it is not. A record is the object behind its header, in whole units: that of an object of half the join's bytes
     /// is one unit longer than the half, and that of an object a unit shorter is the half itself. Three fills of each length
     /// follow one another, and each is read from the start of the attempt that the owner acknowledged to that acknowledgment.
-    /// Each payload command of a shorter one starts in the receive-write pool, and each one of a longer one in the packet
-    /// pool, beside no other. A command is known by the place of its first byte in the rig's arena, and one of the journal
-    /// starts in neither pool. Over an arena apart the command table takes no range of a packet, and no fill leaves from
-    /// there.
+    /// Every payload command of a shorter one starts in the receive-write pool, and every one of a longer one in the packet
+    /// pool. A payload command is known by its place on the device, behind the layout's prefix, where the journal and the
+    /// checkpoints lie, and its start by the place of its first byte in the rig's arena. The case counts each payload command
+    /// of a fill by the pool that it starts in, so a fill with one command from its packets and one from a third pool fails
+    /// it, where a look for one command in the right pool and none in the other would pass. Over an arena apart the command
+    /// table takes no range of a packet, and no fill leaves from there.
     ///
     /// A command can join several ranges of memory, and the simulated driver records the place of the first one alone. So the
     /// case shows where each command begins, and not that each range behind the first lies in the same pool. One fill stands
@@ -1201,6 +1204,7 @@ mod lent_tests {
         };
         let sized = (shape, vec![6, 6]);
         assert_eq!(join(&sized), 2 * half, "premise: one join for both shapes");
+        let prefix = planned_of(&sized).layout().units * IO_UNIT as u64;
         let objects = Objects {
             seed: SEED,
             classes: &sized.0.classes,
@@ -1248,26 +1252,35 @@ mod lent_tests {
                 }
                 let capture = captured();
                 assert!(!capture.overflow, "the capture holds each command");
-                let mut writes = Vec::new();
+                let spans = spans.borrow();
+                let mut writes = [0_usize; 3];
                 for event in &capture.events[begun..] {
                     if let Captured::Submitted {
                         operation: Operation::Write,
+                        device,
                         host,
                         ..
                     } = event
+                        && device.start() >= prefix
                     {
-                        writes.push(*host);
+                        let pool = spans.iter().position(|span| span.contains(host));
+                        writes[pool.unwrap_or(2)] += 1;
                     }
                 }
-                let spans = spans.borrow();
-                let from = |pool: usize| writes.iter().any(|host| spans[pool].contains(host));
-                acked.push((from(0), from(1)));
+                acked.push(writes);
                 acked.len() == 6
             },
         );
+        // The payload commands of each fill that start in its packets, in a copy and elsewhere.
         let (shorter, longer) = acked.split_at(3);
-        assert_eq!(shorter, [(false, true); 3], "packets and copies");
-        assert_eq!(longer, [(true, false); 3], "packets and copies");
+        for &[packets, copies, elsewhere] in shorter {
+            assert!(copies > 0, "a shorter fill wrote no payload");
+            assert_eq!((packets, elsewhere), (0, 0), "a shorter fill");
+        }
+        for &[packets, copies, elsewhere] in longer {
+            assert!(packets > 0, "a longer fill wrote no payload");
+            assert_eq!((copies, elsewhere), (0, 0), "a longer fill");
+        }
     }
 
     /// The READY of a fill of the largest class names a first fragment that is shorter than a full one and not empty, which
