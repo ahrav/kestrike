@@ -1616,8 +1616,10 @@ volume whose record names another shard:
 [its branch below](#an-active-volume-whose-record-names-another-shard) states it.
 The zone counts `need-fresh` and `owner-attach-ended`
 fire for the shard: the loop prefers eligible hosts with a live attach to the retained volume among candidates equal
-on its earlier ranking keys; if designated, the outgoing owner (listed `active` in the directory and read live) or a
-third host (attached fresh if needed) can recover it by takeover. Its cost is the
+on its earlier ranking keys; if designated, a third host (attached fresh if needed) can recover it by takeover. The
+outgoing owner (listed `active` in the directory and read live) can win the shard record back by a takeover too. Where
+its own live attach still holds the reservation, that takeover refuses behind its write of the record and asks for a
+restart on the same host: look for that restart in its report, and for no completed takeover. The cost of the park is the
 host's health bit: once the loop names a standby for the shard, the agent reads the parked owner silent
 once the role's silence clock is more than `RESTART_GRACE_US` old, or unreported where it holds no status of
 the role, and the bit turns false (HOST-HEALTH in `host/agent.rs`; [the health bit of a host](RB-blocker.md#the-health-bit-of-a-host) states

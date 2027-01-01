@@ -1795,7 +1795,7 @@
    "out": ["gives up only what the refused checkpoint held", "or as a rerun where it unwound behind the commit", "`clock` or `later`", "Read those nine fields", "Where the target's next incarnation reaches its bootstrap, that bootstrap is cold"]},
   {"case": "a_committed_handoff_names_the_outgoing_owner_as_a_taker_of_an_ended_target_s_shard",
    "document": "docs/runbooks/failover/RB-handoff.md",
-   "region": [{"section": "## A transfer to an ended target"}, {"before": "Its cost is the"}],
-   "in": ["the loop prefers eligible hosts with a live attach to the retained volume among candidates equal on its earlier ranking keys; if designated, the outgoing owner (listed `active` in the directory and read live) or a third host (attached fresh if needed) can recover it by takeover."],
+   "region": [{"section": "## A transfer to an ended target"}, {"before": "The cost of the park is the"}],
+   "in": ["the loop prefers eligible hosts with a live attach to the retained volume among candidates equal on its earlier ranking keys; if designated, a third host (attached fresh if needed) can recover it by takeover. The outgoing owner (listed `active` in the directory and read live) can win the shard record back by a takeover too. Where its own live attach still holds the reservation, that takeover refuses behind its write of the record and asks for a restart on the same host: look for that restart in its report, and for no completed takeover."],
    "out": ["a third host, attached fresh to the retained volume, recovers it by takeover."]}
 ]}
