@@ -64,6 +64,7 @@ mod qualified_tests;
 mod reach_guard_tests;
 mod recovery_tests;
 mod refused_load_tests;
+mod stated_interval_tests;
 mod tenure_golden;
 mod vocabulary_tests;
 
