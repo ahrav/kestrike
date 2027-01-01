@@ -5699,8 +5699,8 @@ fn decided(
 /// child, and no count of a fourth refusal stands in for the count of the third. The readings do not hold
 /// the runs to that grace: a first run past it would leave the fourth start a backoff of 2 s behind the
 /// third end, inside the bound. The stub's children exit at once. The case's script stops two reports
-/// behind the third end, which holds it inside the bound where nothing stalled, or sooner, at a report
-/// behind the first refusal's from which [`refusal_count`] reads no count.
+/// behind the third end, which holds it inside the bound where nothing stalled, or sooner, at a report from
+/// which [`refusal_count`] reads no count, behind the first from which it reads one.
 fn lapsed(sealed: &Sealed) -> Option<String> {
     let at_us = |line: &String| field(line, "at_us=").parse::<u64>().expect("a line's time");
     let record = sealed.stage.record();
@@ -5891,8 +5891,8 @@ const REFUSES_AT_ONCE: &str = "f=final,b,x=3";
 /// The script looks at the report file again and again and gives one reader of the report each change of
 /// its bytes that a look finds, on past the row's firing, until it has read two reports behind the third
 /// end in the record ([`two_reports_behind`]), whatever those reports carry, so no count the case asserts
-/// ends the supervision. It stops sooner at a report behind the first refusal's from which
-/// [`refusal_count`] reads no count, and the judgments fail on such a run. The reports are one boot's from
+/// ends the supervision. It stops sooner at a report from which [`refusal_count`] reads no count, behind
+/// the first from which it reads one, and the judgments fail on such a run. The reports are one boot's from
 /// its first seal with no gap in their sequence, and from the first
 /// that carries an entry on each carries one refusal's entry, the builder's but for its count of attempts.
 /// That count, which the supervisor's agent sums over its boot and writes into whichever entry of the volume
@@ -5902,18 +5902,22 @@ const REFUSES_AT_ONCE: &str = "f=final,b,x=3";
 /// catalog's test evaluator, given each report's contract view under the catalog's own row, fires once over
 /// every report read: on the third report that carries a refusal, whichever of the three counts the timers
 /// give that report. More than three reports carry a refusal, so a report stands behind that firing, and
-/// both reports that the script read behind the third end carry the count 3. A right shell and agent always
-/// give that, for four reasons. The shell writes a child's `end` line behind the turn of its agent that
-/// took that child's status from the cell (AGENT-TURN of `shell`), and that turn counts the refusal ahead
-/// of its own seal and of every later one (`Sealer::turn`). The script first read both reports behind the
-/// look that followed the one which found the third end in the record, so both were sealed behind that
-/// take. [`lapsed`] holds the script's last look to three status periods behind the third status line,
-/// which stands ahead of that take, so the agent read the third refusal fresh at both seals. And behind three
-/// runs as short as these the fourth start is not due until a backoff of 4 s behind the third end, which is
-/// past that bound, so no later status had replaced the third refusal. The refusal is a bump that the client
-/// did not send: a store request the class refused ends no cycle, so an owner's process behind it exits as
-/// the rerun the stub exits with. The seal is a test build's, under the crate-test gate; outside the tests a
-/// lab build alone seals, and no build of a deployment does.
+/// both reports that the script read behind the third end carry the count 3. A right shell and agent give
+/// that behind three runs that each end inside the restart grace, for four reasons. The shell writes a
+/// child's `end` line behind the turn of its agent that took that child's status from the cell (AGENT-TURN
+/// of `shell`), and that turn counts the refusal ahead of its own seal and of every later one
+/// (`Sealer::turn`). The script first read both reports behind the look that followed the one which found
+/// the third end in the record, so both were sealed behind that take. [`lapsed`] holds the script's last
+/// look to three status periods behind the third status line, which stands ahead of that take, so the agent
+/// read the third refusal fresh at both seals. And behind such runs the fourth start is not due until a
+/// backoff of 4 s behind the third end, which is past that bound, so no later status had replaced the third
+/// refusal. The stub's children exit at once, which makes such runs likely, and no reading holds the runs to
+/// that grace: behind a first run past it the fourth start is due inside the bound, and a report that
+/// carries a fourth refusal's count fails the assertion on the order of the counts, which stands ahead of
+/// the one on those two reports. The refusal is a bump that the client did not send: a store request the
+/// class refused ends no cycle, so an owner's process behind it exits as the rerun the stub exits with. The
+/// seal is a test build's, under the crate-test gate; outside the tests a lab build alone seals, and no
+/// build of a deployment does.
 ///
 /// Under the plant that withholds each end's final status the children write their `Starting` status alone
 /// and exit the same way: the record's first three ends are the same reruns, the reports the script read,
@@ -5927,9 +5931,9 @@ fn a_fresh_refusal_at_every_start_fires_fresh_refused_once_on_the_reports_its_su
         CHILD_DEADLINE,
         || {
             // The stop: two reports behind the third end in the record, whatever those reports carry; or
-            // a report behind the first refusal's from which `refusal_count` reads no count: one with no
-            // entry, with several, with an entry that is no refusal or with a refusal that says no count.
-            // The judgments below fail on each.
+            // a report from which `refusal_count` reads no count, behind the first from which it reads one:
+            // one with no entry, with several, with an entry that is no refusal or with a refusal that says
+            // no count. The judgments below fail on each.
             let acts = [REFUSES_AT_ONCE.to_owned()];
             let sealed = decided("supervise-row-fresh", lapsed, |tag| {
                 let mut behind = two_reports_behind(three_ends);
