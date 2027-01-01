@@ -910,7 +910,8 @@ fn taken_back() -> TakenBack {
     let third = host(3);
     assert!(third != first && third != second);
 
-    // Placement beside `second` admits `first` and this host, and the loop ranks a former owner last.
+    // Placement beside `second` admits `first` and this host, and of two hosts that tie on its earlier ranks the loop
+    // puts a former owner last.
     let other = host(6);
     walk.cell.drain(other);
     walk.cell.drops = false;
@@ -1045,8 +1046,8 @@ fn new_loop(unread: bool) -> NewLoop {
 /// same walk with the mark unread in its last tick reads the same up to that tick, in each nomination sent and each
 /// heartbeat of `first`, and in that tick `third` nominates.
 ///
-/// Three readings rest on the run alone: the 59 minutes, one heartbeat a window, and one tick as enough for that
-/// nomination.
+/// Two readings rest on the run alone: the 59 minutes, and one tick as enough for that nomination. One heartbeat a
+/// window is the agent's own cadence (`host::agent`), and the case reads that it holds between these two hosts.
 #[test]
 fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_names_sends_no_nomination()
  {
