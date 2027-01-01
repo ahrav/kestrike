@@ -1,0 +1,90 @@
+# Stop: who decides, the hook's paths and one lane's limit, and the fifteen runs of record go stale
+
+Receipts of record, read at `40bb4f1a6b5d` on 2026-12-31.
+Request: approve one exact diff over seven frozen files, and name the run and receipt pairs
+a session may retire, fifteen pairs with 34 receipts, for one make of those runs under new
+run ids. This note stands ahead of the commit that holds the change, as step 1 of "When the
+receipts of record are made again" of `docs/agents/chaos.md` asks, at a tip that holds no
+line of the change.
+
+## The change
+
+The diff has the SHA-256
+`7b036f89488d45604b0a5cbbc65e223ceff59a4ff0d3592c7a4bce7472a5fd95`. It is a patch file and
+no commit.
+
+| Row | File | What changes |
+| --- | --- | --- |
+| 1 | `chaos/approval-policy.md` | Who decides: the head lead of the campaign whose ticket a question serves, or the session that the repository's owner started. No question waits for the owner. The three judges, the exact diff, the driver's gate and the secret scan stay as they were |
+| 2 | `chaos/project.yaml` | One line of `out_of_scope` names the binder and the zone loop in the place of two whole modules, since a row's cluster GET runs the serving check of `failover` |
+| 3 | `crates/kestrike-tools/src/hook/table.rs` | Eight files that the receipt admission reads start it when a push changes them, and the library's restart helper starts the TLC cases |
+| 4 | `crates/kestrike-tools/src/hook/plan.rs`, `hook/mod.rs`, `hook/reads.rs` | The plan tells its reader each ref line and the merge base with `main`, for the check on figures in public pages |
+| 5 | `.github/workflows/agent-checks.yml` | The limit of the `workspace` lane rises by 150 minutes, from 303 to 453, and the job's from 323 to 473. The deadlines inside the lane already add up to the new limit |
+
+What the change makes easier for the sessions that wrote it: row 5, and that a stop is
+answered by a lead and by no person. What it makes harder: row 3 runs checks that no push
+started before.
+
+No judge rule, check, control, threshold, scenario row, status, run or receipt changes with
+the diff. The ledger's four exclusions name who approved them, outside the frozen paths.
+
+## What the change makes stale
+
+A pair is a run's directory under `chaos/runs/` and its receipts' directory under
+`chaos/receipts/`. Each of the four cluster runs holds three receipts and each of the other
+eleven two, 34 in all. A run made again writes the receipts of the same rows, so each old
+receipt has one replacement and none is left over.
+
+The build digest of each chaos judge and of the harness covers `src/hook/` of the tools
+crate, so on a tree that holds rows 3 and 4 every run receipt reads `stale-receipt`: the 34
+receipts of the fifteen runs. Rows 1, 2 and 5 alone make none stale.
+
+| Run | Receipts |
+| --- | --- |
+| `upload-live-1230` | `ks-bound-record-passes-its-checks`, `ks-upload-no-fault` |
+| `upload-corrupted-1230` | `ks-bound-record-passes-its-checks`, `ks-upload-no-fault` |
+| `cluster-live-1230` | `ks-bound-record-passes-its-checks`, `ks-cluster-link-faults`, `ks-get-not-older-than-collected` |
+| `cluster-stale-read-1230` | `ks-bound-record-passes-its-checks`, `ks-cluster-link-faults`, `ks-get-not-older-than-collected` |
+| `record-upload-1-1230` | `ks-bound-record-passes-its-checks`, `ks-upload-no-fault` |
+| `record-upload-2-1230` | `ks-bound-record-passes-its-checks`, `ks-upload-no-fault` |
+| `record-cluster-1-1230` | `ks-bound-record-passes-its-checks`, `ks-cluster-link-faults`, `ks-get-not-older-than-collected` |
+| `record-cluster-2-1230` | `ks-bound-record-passes-its-checks`, `ks-cluster-link-faults`, `ks-get-not-older-than-collected` |
+| `reach-live-1230` | `ks-reach-required-events`, `ks-required-events-reached` |
+| `reach-control-1230` | `ks-reach-required-events`, `ks-required-events-reached` |
+| `ordering-live-1230` | `ks-ordering-controls-caught`, `ks-ordering-figure` |
+| `ordering-premise-unmet-1230` | `ks-ordering-controls-caught`, `ks-ordering-figure` |
+| `closed-owner-live-1-1230` | `ks-closed-owner-admits-no-fill`, `ks-no-fill-admitted-after-close` |
+| `closed-owner-live-2-1230` | `ks-closed-owner-admits-no-fill`, `ks-no-fill-admitted-after-close` |
+| `closed-owner-open-fill-1230` | `ks-closed-owner-admits-no-fill`, `ks-no-fill-admitted-after-close` |
+
+The five fence receipts under `chaos/receipts/fences/` bind no build digest and stay as they
+read. The guide has every fence probed again at the reviewed commit, since the probe is
+built from the tools crate.
+
+## What the runs would test anew
+
+No file of the simulated worker or of `campaign` changes with the diff, and no judge reads
+another byte. The runs read the workers of the branch's head all the same, which holds what
+`main` took in since the runs of 30 December. A verdict that differs from the one it
+replaces can come from there, as in the first make of 29 December, and it is a finding.
+
+## Options
+
+1. **The diff lands behind its sitting, and the fifteen runs are made again once.** They are
+   made under new run ids on one archive built at a head that holds the change, behind the
+   session's fence check, one run at a time on a worker that no other session uses. The
+   fifteen pairs above leave the tree in the commit that adds their replacements, and that
+   commit renders the claim. A verdict that differs from the one it replaces stops the
+   retirement and goes back to the sitting. Undo: revert the merge, which makes every
+   receipt written under the changed build stale in turn, and restore the retired pairs from
+   the commit before their removal.
+2. **Rows 1, 2 and 5 land alone, and nothing goes stale.** Rows 3 and 4 wait for the next
+   change of the frozen files. The check on figures then loses its reader of the push, so a
+   figure in a commit below the tip passes. Undo: nothing to undo.
+
+## Recommendation
+
+Option 1. The runs take about an hour on one worker, and one sitting serves every row. The
+diff is the sitting's to approve, and the fifteen pairs are the sitting's to name for
+retirement. Filing this note retires no pair, starts no run and puts no edit of a frozen
+path on a pushed tip.
