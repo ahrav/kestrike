@@ -1078,7 +1078,7 @@ fn a_failed_lone_call_of_a_put_begin_behind_taken_datagrams_hands_the_upload() {
     assert_eq!(client.put_outcome(put), Some(UploadOutcome::Unknown));
 }
 
-/// A call that a transport refuses as `RecoveryDue` hands over the PUT BEGIN it carries, as a failed call does, also where the BEGIN lies behind the first call's eight datagrams. The transport refuses every call of the poll so: the first is given the eight datagrams ahead of the BEGIN, and each of the eight calls behind it carries the BEGIN last, the ninth call alone. If the session ends before retry, the client reports `UploadOutcome::Unknown`, and not `NotStarted` as for a BEGIN that no call carried.
+/// A call that a transport refuses as `RecoveryDue` hands over the PUT BEGIN it carries, as a failed call does, also where the BEGIN lies behind the first call's eight datagrams. The transport refuses every call of the poll so: the first is given the eight datagrams ahead of the BEGIN, and each of the eight calls behind it carries the put's one BEGIN last, the ninth call alone. The refused poll decides nothing of the upload. If the session ends before retry, the client reports `UploadOutcome::Unknown`, and not `NotStarted` as for a BEGIN that no call carried.
 #[test]
 fn a_put_begin_behind_eight_datagrams_is_handed_by_a_later_call_refused_as_recovery_due() {
     let shared = crate::storage::owner_fixture::arena(4);
@@ -1119,18 +1119,28 @@ fn a_put_begin_behind_eight_datagrams_is_handed_by_a_later_call_refused_as_recov
         (&ahead, vec![8, 8, 7, 6, 5, 4, 3, 2, 1]),
         "premise: the first call stopped before the BEGIN, and one call followed for each datagram behind its first"
     );
-    // Where each refused call carried the BEGIN among its frames: the first call not at all, the second behind the second datagram of eight GETs and the six CANCELs, and each later call one frame nearer its head.
-    let begins: Vec<Option<usize>> = limits
-        .refused
-        .borrow()
-        .iter()
-        .map(|call| call.iter().position(|frame| frame.0 == Kind::PutBegin))
-        .collect();
-    let behind = [14, 6, 5, 4, 3, 2, 1, 0].map(Some);
+    // The BEGIN is this put's: it carries the put's wire ID and the sequence 29, behind the six GETs of the first poll and the sixteen GETs and six CANCELs of this one. The first call carried no BEGIN, and each call behind it carried that one BEGIN as its last frame.
+    let begin = (Kind::PutBegin, client.put_wire(put).unwrap(), 29);
+    let refused = limits.refused.borrow().clone();
+    let begins = |call: &[(Kind, u64, u64)]| -> Vec<(Kind, u64, u64)> {
+        let begin = |frame: &&(Kind, u64, u64)| frame.0 == Kind::PutBegin;
+        call.iter().filter(begin).copied().collect()
+    };
+    assert!(
+        begins(&refused[0]).is_empty(),
+        "premise: the first call carried no BEGIN"
+    );
+    for call in &refused[1..] {
+        assert_eq!(
+            (begins(call), call.last()),
+            (vec![begin], Some(&begin)),
+            "premise: each call behind the first carried this put's one BEGIN as its last frame"
+        );
+    }
     assert_eq!(
-        (begins[0], &begins[1..]),
-        (None, &behind[..]),
-        "premise: each call behind the first carried the BEGIN as its last frame"
+        client.put_outcome(put),
+        None,
+        "the refused poll decides nothing of the upload"
     );
     assert!(
         take_toward(&net, 1).is_empty(),
@@ -1346,6 +1356,13 @@ fn a_transport_whose_recovery_is_due_is_called_once_for_each_datagram_and_keeps_
         [vec![1536, 192], vec![192]],
         "one call for each datagram, each given the datagrams that are left"
     );
+    // The GET of request `n` carries the wire ID of slot `n` and generation `n` and the sequence `1 + n`. The first call is given all nine, and the second the ninth alone.
+    let gets: Vec<_> = (0..9u64).map(|n| (Kind::Get, n << 48 | n, 1 + n)).collect();
+    assert_eq!(
+        *limits.refused.borrow(),
+        [gets.clone(), gets[8..].to_vec()],
+        "the second refused call was given the ninth GET, under its own request and sequence"
+    );
     assert!(sent(&net).is_empty(), "the transport took none");
     assert_eq!(
         counters(&client),
@@ -1395,11 +1412,13 @@ fn a_transport_whose_recovery_is_due_is_called_once_for_each_datagram_and_keeps_
         (closed.sent, closed.blocked, closed.failed),
         (0, false, Some(Some(libc::EIO)))
     );
-    let offered: Vec<usize> = limits.offered.borrow().iter().map(Vec::len).collect();
+    let lengths: Vec<Vec<usize>> = [8, 8, 7, 6, 5, 4, 3, 2, 1]
+        .map(|datagrams| vec![HEADER_LEN; datagrams])
+        .to_vec();
     assert_eq!(
-        offered,
-        [8, 8, 7, 6, 5, 4, 3, 2, 1],
-        "one call for each of the nine CANCELs, each given the datagrams that are left, eight at most"
+        *limits.offered.borrow(),
+        lengths,
+        "one call for each of the nine CANCELs, each given the datagrams that are left, eight at most, each datagram one frame long"
     );
     // The CANCEL of request `n` carries the wire ID of slot `n` and generation `n` and the sequence `19 + n`, behind the nine GETs and their nine resends. Call `first` is given the CANCELs of the requests from `first` on.
     let suffixes: Vec<Vec<_>> = (0..9u64)
