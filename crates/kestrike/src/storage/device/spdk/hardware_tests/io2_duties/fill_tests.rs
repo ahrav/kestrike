@@ -632,7 +632,8 @@ fn opened(play: &Play<'_>, opens: Opens) -> bool {
             .map(|(op, end)| json!([at_us, op, key, body, end]).to_string())
     });
     let mut asked: Vec<String> = asked.collect();
-    (sampled.sort(), asked.sort());
+    sampled.sort();
+    asked.sort();
     assert_eq!(sampled, asked);
     // A pass of the case lasts a few view periods, so the gaps take more than a twentieth of the span.
     assert_eq!(span.withheld(), Some("share"));
@@ -878,7 +879,7 @@ fn held_back(play: &Play<'_>) -> Option<Flight> {
         let answer = turn.storage.capture_side_len(next).map(drop);
         let last = std::mem::replace(&mut age, turn.view_age_us);
         let fell = (age.zip(last)).is_some_and(|(age_us, last_us)| age_us < last_us);
-        let naming = std::mem::replace(&mut named, Some(next)) != Some(next);
+        let naming = named.replace(next) != Some(next);
         let stored = match stands {
             Holds::Waits if plays > 50 => {
                 let read = reader.read::<ShardRecord>(*key).unwrap();

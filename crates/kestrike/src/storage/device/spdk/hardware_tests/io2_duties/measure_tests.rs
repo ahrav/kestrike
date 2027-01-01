@@ -793,6 +793,8 @@ fn a_fill_span_s_samples_of_another_run_print_no_row() {
 #[test]
 fn an_end_that_holds_the_fill_row_back_leaves_the_hit_row_printed() {
     type Change = fn(&mut Filled);
+    type Reads = (&'static str, Value);
+    type Held = (Change, &'static str, Option<&'static str>, Vec<Reads>);
     fn recorded(sampling: &mut Sampling) -> &mut Suffix {
         &mut sampling.ended.as_mut().unwrap().as_mut().unwrap().recorded
     }
@@ -801,14 +803,14 @@ fn an_end_that_holds_the_fill_row_back_leaves_the_hit_row_printed() {
     }
     let (gate, moved) = ("/gate", "/moved");
     let another = || vec![(gate, json!("another")), (moved, Value::Null)];
-    let beside = |mut log: Vec<(&'static str, Value)>, end: &'static str, reads: Value| {
+    let beside = |mut log: Vec<Reads>, end: &'static str, reads: Value| {
         log.push((end, reads));
         log
     };
     let of = |word: &str, end, reads| {
         beside(vec![(gate, word.into()), (moved, Value::Null)], end, reads)
     };
-    let changes: Vec<(Change, &str, Option<&str>, Vec<(&str, Value)>)> = vec![
+    let changes: Vec<Held> = vec![
         (
             |fill| flight(fill).idle.as_mut().unwrap().total_us += 1,
             "share",
