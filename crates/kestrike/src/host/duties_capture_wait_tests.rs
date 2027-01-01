@@ -832,16 +832,18 @@ fn undecided(keeping: Keeping, changed: bool) -> Undecided {
 /// case's clock, and the owner's entry read at that time ahead of the turn, `None` where the owner built none.
 type Sample = (u64, Option<crate::failover::report::VolumeEntry>);
 
-/// What the fixture itself held of a span of [`sampled`], read from its store, its duties and its clock and from
-/// no entry of the owner.
+/// What the fixture itself held of a span of [`sampled`], read from its store, its duties and its clock. One
+/// time is found through an entry: the turn of the named observation is the turn on which the owner's entry first
+/// names a checkpoint of the tenure's session, and the time taken is the case's clock on that turn.
 #[derive(Debug, Clone, Copy, Default)]
 struct Ground {
     /// The shard record of the fixture's store, read on the turn behind which the span's cause sets in: it names
     /// the checkpoint that the tenure's first pass published, and holds the tenure's generation and attempts.
     record: Option<crate::failover::records::ShardRecord>,
     /// The time on the case's clock of the observation that the owner counts the checkpoint's age from, ahead of
-    /// the span: the turn whose view first named a checkpoint of the tenure's own, or a later turn that deferred a
-    /// start, which found that checkpoint current.
+    /// the span: the turn whose entry first named a checkpoint of the tenure's own, or a later turn that deferred a
+    /// start, which found that checkpoint current. An owner that named the checkpoint a turn late and aged it
+    /// from that turn would move this time with its ages.
     named_at: Option<u64>,
     /// What the duties held at the span's first turn, ahead of the debt that [`Keeping::Owing`] raises: whether
     /// the capture's flag for a due publication stood, and the publication bit of the signal that the last suffix
@@ -864,7 +866,8 @@ struct Ground {
 /// owner's entry at each turn's time ahead of that turn, as [`aged`] does. The duties run their deployed schedule:
 /// their steps by need and the start's reading of the log ahead are live. It returns what the span left with each
 /// turn's reading: the rows judge the entries of those readings in order, and a turn with no entry gives them
-/// nothing. Beside them it returns what the fixture's store, duties and clock held ([`Ground`]).
+/// nothing. Beside them it returns what the fixture's store, duties and clock held ([`Ground`]), of which the
+/// turn of the named observation is found through the owner's entry.
 fn sampled(keeping: Keeping, changed: bool) -> (Undecided, Vec<Sample>, Ground) {
     use crate::failover::planned::{Deadline, Kind};
     use crate::failover::report::alarm_tests::{catalog, fired_on_entries, row};
@@ -1150,15 +1153,17 @@ fn an_unchanged_tenure_whose_due_roll_cannot_start_past_the_rows_number_fires_ch
 /// A producer that reads the publication owed on six turns in the middle of the span alone, and not owed or not
 /// known on every other turn, gives the same two counts and fails here at the first entry behind the baseline.
 ///
-/// The case holds each entry to what the fixture holds, and not to another entry. The checkpoint of each entry is
+/// The case holds each entry to what the fixture holds, and keeps two comparisons between entries: each entry
+/// names the baseline's checkpoint, and each age grew by the turn time that passed since the entry before it.
+/// The checkpoint of each entry is
 /// the one that the fixture's store named once the first pass had published, by its slot, session, capture number
 /// and units, and the tenure of each entry is that record's generation and activated epoch; an entry that carries
 /// another slot or capture number of the right session fails there. The baseline reads what the duties held ahead
 /// of the debt: the capture's flag clear, and the bit that the last suffix step stored, or none. Each age is the
 /// entry's turn time less the time, on the case's clock, of the observation the owner counts from, so an age that
-/// stands a constant too high fails at the baseline, and the first entry above the number is taken from those
-/// times and not from the ages. The owed entries are those read behind the turn on which the case raised the
-/// debt, so the entry that fires `publication-stuck` is counted from that turn's time and not from the bits.
+/// stands a constant too high fails at the baseline. The first entry above the number is read from the ages and
+/// held to the first by those times. The owed entries are those read behind the turn on which the case raised the
+/// debt, and the entry that closes the window of `publication-stuck` is held to the count from that turn's time.
 #[test]
 fn a_tenure_that_owes_a_publication_while_its_views_fail_fires_checkpoint_stale_and_publication_stuck_once_each()
  {
