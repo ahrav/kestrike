@@ -5097,6 +5097,7 @@
             "host::fallback::handover_tests::a_clear_whose_log_write_fails_behind_the_commit_records_the_refusal_and_cause",
             "host::fallback::handover_tests::a_cold_open_over_a_record_with_an_account_reports_it_for_the_whole_attach",
             "host::fallback::handover_tests::a_final_status_or_an_unpublished_one_changes_no_verdict",
+            "host::fallback::handover_tests::a_second_call_behind_a_log_write_that_unwound_releases_no_status_for_the_cleared_checkpoint",
             "host::fallback::handover_tests::fall_back_acts_on_the_stored_verdict_and_makes_no_second_decision",
             "host::fallback::handover_tests::negative_control_a_fall_back_that_decides_again_overrules_the_stored_verdict",
             "host::fallback::handover_tests::negative_control_a_verdict_that_reads_the_unpublished_status_changes_with_it",
