@@ -6309,6 +6309,8 @@ struct ScriptName {
     /// [`DECLARED`] names, `Some(true)` for
     /// the keyops driver's replay constant, and `None` for every other name.
     ignored: Option<bool>,
+    /// The declaration's name in the row of [`DECLARED`] that explains the name, where one does.
+    row: Option<&'static str>,
 }
 
 /// A row of [`DECLARED`]: the declaration's name, the test targets that its command selects beside
@@ -6352,7 +6354,7 @@ const SEARCHED: &str = "a report";
 /// holds no row for a target that the lane script hands no name to.
 const DECLARED: [Declared; 5] = [
     (
-        "TSAN_FILTERS",
+        FILTERS,
         &["storage_unit", "cell_unit"],
         false,
         true,
@@ -6360,20 +6362,26 @@ const DECLARED: [Declared; 5] = [
         Some(false),
     ),
     (
-        "TSAN_POSITIVE",
+        POSITIVE,
         &["storage_unit", "cell_unit"],
         true,
         false,
         "tsan",
         Some(false),
     ),
-    ("TSAN_CONTROL", &[], true, false, "tsan", Some(false)),
+    (CONTROL, &[], true, false, "tsan", Some(false)),
     ("TSAN_FRAME", &[SEARCHED], false, false, "tsan", None),
     (LITMUS, &[], true, true, "litmus", Some(true)),
 ];
 
 /// The lane script's list of its litmus step's loops, as a row of [`DECLARED`] names it.
 const LITMUS: &str = "LITMUS_TESTS";
+
+/// The filters of the ThreadSanitizer step's run, its positive case and its control, as rows of
+/// [`DECLARED`] name them. [`script_names`] holds the second to the two others.
+const FILTERS: &str = "TSAN_FILTERS";
+const POSITIVE: &str = "TSAN_POSITIVE";
+const CONTROL: &str = "TSAN_CONTROL";
 
 /// `first_field` is true where `path`, a path in the text of `word`, is what the lane hands on of that
 /// word, an element of the declaration of `row`. The path opens the element, and the element ends
@@ -6715,7 +6723,9 @@ fn runs(code: &str, ahead: &[Word]) -> bool {
 /// command's `--` an option of [`VALUED`] takes the next word as its value, whatever that word
 /// is: the reader takes no command in which such an option is the last word, where the test executable
 /// ends with an error, or stands directly ahead of a word that
-/// opens with `-`, so it reads no option's value as `--skip` or `--exact`. Each other name keeps
+/// opens with `-`, so it reads no option's value as `--skip` or `--exact`. Nor does it take one whose
+/// `--test-threads` has another value than a positive number, which the test executable refuses. Each
+/// other name keeps
 /// its own judgment, which [`script_names`] makes. The names of a command of the kernel package with
 /// a `--skip` and no `--exact` are
 /// [`Reach::Unread`]: the skip can leave out each test that such a name opens.
@@ -6826,6 +6836,18 @@ fn cargo_test(code: &str, words: &[Word]) -> Option<CargoTest> {
     if words[names..].windows(2).any(taken) || words[names..].last().is_some_and(valued) {
         return None;
     }
+    // The test executable reads the value as a `usize` and refuses 0 and every other text.
+    let uncounted = |(at, word): (usize, &Word)| {
+        let value = match word.text.strip_prefix("--test-threads") {
+            Some("") => words.get(at + 1).map(|next| next.text.as_str()),
+            Some(joined) => joined.strip_prefix('='),
+            None => None,
+        };
+        value.is_some_and(|value| !value.parse::<usize>().is_ok_and(|count| count > 0))
+    };
+    if words.iter().enumerate().skip(names).any(uncounted) {
+        return None;
+    }
     let exact = words[names..].iter().any(|word| word.text == "--exact");
     let skips = words[names..].windows(2);
     let skips = skips.filter(|pair| pair[0].text == "--skip");
@@ -6925,6 +6947,12 @@ fn cargo_test(code: &str, words: &[Word]) -> Option<CargoTest> {
 /// sees no function and no compound command around a declaration, and no value that `unset`, `read`
 /// or a name reference changes.
 ///
+/// The ThreadSanitizer step requires the passing line of its positive case from the run of its filters,
+/// which skips the control by its name. So a name of [`POSITIVE`] is a problem and is not returned
+/// where no name of [`FILTERS`] stands in it, by the test executable's own match, or where the one of
+/// [`CONTROL`] does. The filters are the paths of the list that this function returns: one outside
+/// `storage` and `host`, as `gate::`, takes no positive case here.
+///
 /// A string of the driver is searched by its value, each escape and each continued line taken by
 /// [`cfg_value`]. A `concat!` of literals there ([`joined`]) is a fault: each of its pieces would be
 /// judged as a name of its own.
@@ -7023,18 +7051,22 @@ fn script_names(top: &Path) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
                     let option = |before: &str| before != "--skip" && VALUED.contains(&before);
                     whole && !option(&words[at - 1].text)
                 });
-                let (reach, exact, ignored) = match (listed, named) {
+                let (reach, exact, ignored, row) = match (listed, named) {
                     (None, _) if case => continue,
                     (Some(found), _) if found.kept && first_field(&found.row, word, &path) => {
-                        (Reach::library(found.row.1), found.row.2, found.row.5)
+                        let (row, tests, exact, .., ignored) = found.row;
+                        (Reach::library(tests), exact, ignored, Some(row))
                     }
                     (_, Some(command))
                         if words[at - 1].text == "--skip" || command.leaves_out(path.as_str()) =>
                     {
                         continue;
                     }
-                    (_, Some(command)) => (command.reach.clone(), command.exact, command.ignored),
-                    _ => (Reach::Unread, false, None),
+                    (_, Some(command)) => {
+                        let reach = command.reach.clone();
+                        (reach, command.exact, command.ignored, None)
+                    }
+                    _ => (Reach::Unread, false, None, None),
                 };
                 names.push(ScriptName {
                     file: LANE_SCRIPT,
@@ -7042,9 +7074,32 @@ fn script_names(top: &Path) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
                     exact,
                     reach,
                     ignored,
+                    row,
                 });
             }
         }
+    }
+    let holds = |row: &str, test: &Text| {
+        let held = |name: &ScriptName| name.row == Some(row) && test.contains(&name.name);
+        names.iter().any(held)
+    };
+    let left_out = |name: &ScriptName| {
+        let (test, positive) = (&name.name, name.row == Some(POSITIVE));
+        positive && (!holds(FILTERS, test) || holds(CONTROL, test))
+    };
+    if let Some(at) = names.iter().position(left_out) {
+        problems.push(text!(
+            LANE_SCRIPT,
+            " declares ",
+            POSITIVE,
+            " with ",
+            names.remove(at).name,
+            ", which no filter of ",
+            FILTERS,
+            " takes or the skip of ",
+            CONTROL,
+            " leaves out"
+        ));
     }
     let path = top.join(KEYOPS_DRIVER);
     let driver = rust_source(&path)?;
@@ -7092,6 +7147,7 @@ fn script_names(top: &Path) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
                     Reach::Unread
                 },
                 ignored: whole.then_some(true),
+                row: None,
             });
         }
     }

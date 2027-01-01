@@ -8994,6 +8994,14 @@ fn twice(name: &str) -> String {
     format!("scripts/rust-lane.sh declares {name} a second time with =")
 }
 
+/// `left_out` is the refusal of `name`, the positive case of the ThreadSanitizer step, where the run of
+/// the step's filters leaves it out.
+fn left_out(name: &str) -> String {
+    format!(
+        "scripts/rust-lane.sh declares TSAN_POSITIVE with {name}, which no filter of TSAN_FILTERS takes or the skip of TSAN_CONTROL leaves out"
+    )
+}
+
 /// The routing case of `failover_unit`'s second tree. On the checkout, [`super::Split::routing`]
 /// reads `host/mod.rs` as the root that hands the tests of `host` to `failover_unit`, finds no
 /// problem, and `failover_unit`'s committed entry lists each test of `host` that a record of the
@@ -10748,6 +10756,19 @@ fn a_command_that_runs_no_test_explains_no_name_and_answers_for_no_keeper() {
         unrun("-p kestrike --lib -- --Z unstable-options --exact"),
         unrun("-p kestrike --lib -- -Zunstable-options --exact"),
         unrun("-p kestrike --lib -- -qZ --skip zz --exact"),
+        unrun("-p kestrike --lib -- --test-threads=auto --exact"),
+        unrun("-p kestrike --lib -- --test-threads auto --exact"),
+        unrun("-p kestrike --lib -- --test-threads=0 --exact"),
+        (
+            "-p kestrike --lib -- --test-threads=1 --exact",
+            vec![],
+            vec![],
+        ),
+        (
+            "-p kestrike --lib -- --test-threads 2 --exact",
+            vec![],
+            vec![],
+        ),
         (
             "-p kestrike --lib --message-format=json -- --color=never --exact",
             vec![],
@@ -11547,6 +11568,49 @@ fn a_list_answers_only_where_bash_keeps_it_at_its_close() {
 const CONTROL: &str =
     "TSAN_CONTROL=storage::gate::tests::negative_control_a_relaxed_take_races_the_guarded_counter";
 
+/// The ThreadSanitizer step requires the passing line of its positive case from the run of the filters,
+/// which takes a test whose name holds a filter and leaves out each test whose name holds the control's.
+/// With the registry's rows of the keeper of [`CHURN_CASE`] gone and that name in the positive case's
+/// place, it answers for the keeper beside the script's own filters and beside the keeper's module as the
+/// filter. Beside filters that do not take it, it is refused as a case that the run leaves out and the
+/// keeper keeps its problem. So is it where the control has the same name, which the run skips: there the
+/// control, which the step runs by itself, answers for the keeper.
+#[test]
+fn a_positive_case_that_the_filters_run_leaves_out_answers_for_no_keeper() {
+    const FILTERS: &str = "TSAN_FILTERS=(storage:: ";
+    let unnamed = format!("the module storage::churn_tests:: of storage{NO_LANE}");
+    let rows = [
+        (FILTERS, FILTERS.to_owned(), vec![]),
+        (
+            FILTERS,
+            "TSAN_FILTERS=(storage::churn_tests:: ".to_owned(),
+            vec![],
+        ),
+        (
+            FILTERS,
+            "TSAN_FILTERS=(storage::gate:: ".to_owned(),
+            vec![unnamed, left_out(CHURN_CASE)],
+        ),
+        (
+            CONTROL,
+            format!("TSAN_CONTROL={CHURN_CASE}"),
+            vec![left_out(CHURN_CASE)],
+        ),
+    ];
+    let found: Vec<_> = rows
+        .iter()
+        .map(|(from, to, _)| {
+            let problems = witnessed(|script| {
+                let positive = |name: &str| format!("TSAN_POSITIVE={name}");
+                replace_in(script, &positive(GATE_CASE), &positive(CHURN_CASE));
+                replace_in(script, from, to);
+            });
+            (*from, to.clone(), problems)
+        })
+        .collect();
+    assert_eq!(found, rows);
+}
+
 /// Bash hands each element of a declaration on whole, with what is joined to a path in it. So a
 /// path answers for its keeper only where it is its element's whole text. With the registry's rows
 /// of the keeper of [`CHURN_CASE`] gone, each element stands in the script's own declaration, and
@@ -11643,6 +11707,8 @@ fn a_path_inside_a_declared_element_is_no_name_that_the_lane_hands_on() {
 ///   word of its line, declare nothing that the table holds: a keeper's test in either is refused
 ///   as one no command explains. A row's name behind another word assigns the variable a second time,
 ///   and so does the script's own declaration behind a glued one: each takes that refusal as well.
+/// - The script's own positive case is a test of `storage::gate`. A row whose filters do not take it, or
+///   whose control stands in its name, holds the refusal of a positive case that the run leaves out.
 #[test]
 fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
     const SCRIPT: &str = "scripts/rust-lane.sh";
@@ -11663,6 +11729,7 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
         )
     };
     let unread = unread_of(GATE_CASE);
+    let positive = vec![left_out(GATE_CASE)];
     let plain = |file: &str, name: &str| {
         vec![format!(
             "{file} names {name} on a command that runs the ignored tests alone, and no ignored test has that name: the command runs no test of it"
@@ -11687,13 +11754,13 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
             SCRIPT,
             CONTROL.to_owned(),
             "TSAN_CONTROL=storage::gate::".to_owned(),
-            no_name(SCRIPT, "storage::gate::"),
+            [no_name(SCRIPT, "storage::gate::"), positive.clone()].concat(),
         ),
         (
             SCRIPT,
             CONTROL.to_owned(),
             "TSAN_CONTROL=storage::gate::tests::".to_owned(),
-            no_name(SCRIPT, "storage::gate::tests::"),
+            [no_name(SCRIPT, "storage::gate::tests::"), positive.clone()].concat(),
         ),
         (
             SCRIPT,
@@ -11711,15 +11778,18 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
             SCRIPT,
             "TSAN_FILTERS=(storage:: ".to_owned(),
             "TSAN_FILTERS=(storage::hit_tests:: ".to_owned(),
-            vec![],
+            positive.clone(),
         ),
         (
             SCRIPT,
             "TSAN_FILTERS=(storage:: ".to_owned(),
             "TSAN_FILTERS=(storage::readiness:: ".to_owned(),
-            vec![format!(
-                "{SCRIPT} names the filter storage::readiness::, which opens no test of storage_unit"
-            )],
+            vec![
+                format!(
+                    "{SCRIPT} names the filter storage::readiness::, which opens no test of storage_unit"
+                ),
+                left_out(GATE_CASE),
+            ],
         ),
         (
             SCRIPT,

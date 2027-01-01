@@ -69,3 +69,23 @@ assignment now has to be `NAME=(`. Reason: behind
 the check read the path of a step that runs it as a documentation case's. An
 array whose one assignment is `NAME+=(cargo)` is refused as well, though Bash
 fills it.
+
+**A value of `--test-threads` is a positive number.** The decision on a command
+takes the next word as the value of an option that has one and asks nothing of
+it. `cargo_test` now takes no command whose `--test-threads` has a value that
+the test executable refuses, glued to the option or as the next word: 0, no
+number, or nothing. Reason: of `--exact NAME --test-threads=auto` the test
+executable prints that the argument must be a number above 0 and runs no test.
+The values of the other options are still not asked.
+
+**The positive case is a test that the filters' run takes.** The decision on
+the lane credits `TSAN_POSITIVE` by its own row alone. `script_names` now holds
+its name to the two other rows of that run: a filter of `TSAN_FILTERS` has to
+stand in it, as the test executable matches a filter, and the name of
+`TSAN_CONTROL`, which the run hands to `--skip`, must not. A positive case that
+the run leaves out takes a sentence of its own and answers for no keeper.
+Reason: the lane requires that test's passing line of the run, so the lane ends
+red there, while the check credited the name. The check compares the filters
+that it reads as paths of `storage` or `host`. A filter of another form, as
+`gate::`, takes no positive case for it, and the author of such a list sees the
+refusal.
