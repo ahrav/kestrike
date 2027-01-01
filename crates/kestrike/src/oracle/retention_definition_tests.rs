@@ -4,7 +4,7 @@
 //!
 //! The check gives wrong words on some of these histories. The counts of a
 //! comparison say how many, so a change of either judge that moves a count shows
-//! here. One that trades a wrong word for another of the same kind moves none.
+//! here. One that trades a wrong word for another of the same kind may move none.
 
 use super::action::ActionKind;
 use super::checker::check;

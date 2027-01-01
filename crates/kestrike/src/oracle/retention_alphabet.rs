@@ -175,7 +175,9 @@ impl Ahead {
 /// - two operations open at once, and one open across more than one step;
 /// - a label of the other key, and a label's second pair of units;
 /// - a publication with no deadline;
-/// - an operation that begins between two captures of one cut.
+/// - an operation that begins between two captures of one cut;
+/// - a publication with a clock sample or with a deadline at another offset, and
+///   a lookup at a second other than the fixed ones.
 pub(super) fn each(operations: usize, visit: &mut impl FnMut(&[Step])) {
     Ahead::default().extend(operations, visit);
 }

@@ -15,9 +15,11 @@ written apart from the check so that the two can disagree.
 - The definition cannot take the check's place: it has no memo and no
   bound, so more than a few overlapping operations are out of its reach.
 - The comparison registers how many histories the two part on. Each such
-  number is a fault that is known and owed a repair in the check, and no
-  word that the check is right there. A change that moves one registers
-  the new number and says why it moved.
+  number counts histories on which the check breaks the definition's rules,
+  and it is owed a repair in the check. It is no word that the check is
+  right on the others. On a history that breaks the recorder's rule in the
+  definition's documentation, neither word says what the product did. A
+  change that moves a number registers the new one and says why it moved.
 - Where the two disagree on one history, the rules in the definition's
   documentation decide which one is wrong.
 
