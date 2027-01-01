@@ -8,9 +8,10 @@ ahead of its first use of the namespace, and the core's private
 helpers rest on the method that calls them. Given a namespace other
 than the one the core was built with, the two readers now panic with
 the pairing's words. Until now `first` read the given namespace's
-upload and returned its first fragment's length, and `holds_share`
-held the given table's census against the core's own count of
-uploads, both with no check.
+upload and returned its first-fragment cut while that upload takes
+data, and `holds_share` held the given table's census against the
+core's own count of uploads, both with no check. The cut that `first`
+returns for the core's own namespace does not change.
 
 Reason: the upload core's check already says that the core requires
 the namespace used at construction and that a mismatch panics, and
@@ -21,11 +22,15 @@ for a pair every other such method refuses, answer from another
 namespace's table. The check holds one invariant: a core reads and
 indexes by the namespace it was built with, and by no other.
 
-No path of the product reaches a mismatch, so the change alters what
-the product does for a foreign pair alone. The callers outside tests
-are `Client::uploads_hold_their_share` and `Client::put_first` of
-`crates/kestrike/src/net/client.rs`, and each passes the core and the
-namespace of its own client.
+No in-tree endpoint caller reaches a mismatch. The callers outside
+tests are `Client::uploads_hold_their_share` and `Client::put_first`
+of `crates/kestrike/src/net/client.rs`, and each passes the core and
+the namespace of its own client, so for them the change alters
+nothing. `UploadCore`, its constructor, `ClientRequests::new` and
+`first` are public: a caller outside the tree can hand `first`
+another namespace in safe code and then gets the pairing's panic,
+which the docs of the type and of the reader state as the caller's
+precondition.
 
 The case `the_upload_cores_readers_refuse_another_namespace` of
 `crates/kestrike/src/net/upload_tests.rs` calls each of the two with

@@ -549,6 +549,8 @@ type Hashed = ([u8; DATA_DIGEST_LEN], u32);
 
 /// The client's uploads: their timers, due frames and source slots.
 ///
+/// The core requires the `ClientRequests` namespace used at construction. The type, its constructor and [`first`](UploadCore::first) are public, so the pairing is the caller's precondition: each method that takes a namespace panics where it is given another, with "an upload core runs over the namespace it was built from".
+///
 /// - A slot on the free list holds no fragment and no device reference; every other slot is on the chain of the upload whose fragment it holds, ascending by index.
 /// - The event that leaves a held slot unneeded, a receipt past its fragment or its upload's decision or cancel, frees it unless a device still reads it, which sets the `PARKED` bit of `pending` until a later release frees it.
 /// - `timers` holds, by table slot, the time `tick` next acts on each undecided upload, and no timer elsewhere.
@@ -1168,7 +1170,11 @@ impl<'a> UploadCore<'a> {
         requests.upload(id)?.outcome
     }
 
-    /// The first fragment's length of upload `id` while [`supply_with`](Self::supply_with) takes its fragments; `None` otherwise.
+    /// The first-fragment cut of upload `id` while [`supply_with`](Self::supply_with) takes its fragments; `None` otherwise. The cut is the geometry's limit on the first fragment's length and not that fragment's length: the first fragment of an object shorter than the cut is shorter.
+    ///
+    /// # Panics
+    ///
+    /// Where `requests` is another namespace than the one the core was built with.
     pub fn first(&self, requests: &ClientRequests<'_>, id: RequestId) -> Option<u32> {
         self.check_pair(requests);
         let upload = requests.upload(id)?;

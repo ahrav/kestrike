@@ -1973,7 +1973,7 @@ pub(super) fn deliver<'p>(
     deliver_at(client, pool, crc, session, hit, index, 0);
 }
 
-/// [`deliver`] at `now_us`. The frame is encoded under the epoch of `session`, the epoch of every frame that the session table admits under that session, and the client takes the header decoded from those bytes, so the header and the lease are one frame's. A case that delivers a frame of a replaced or a foreign session passes that session.
+/// [`deliver`] at `now_us`. The frame is encoded under the epoch of `session`, and the client takes the header parsed from those bytes, so the header and the lease are one frame's and the header's epoch matches the session's. The helper parses the frame and runs no session table. A case that delivers a frame of a replaced or a foreign session passes that session.
 pub(super) fn deliver_at<'p>(
     client: &mut impl StaleFrames<'p>,
     pool: &'p PacketPool,
@@ -1996,7 +1996,7 @@ pub(super) fn deliver_at<'p>(
     client.data(session, &header, lease, now_us);
 }
 
-/// The DATA frame `frame` as the session table admits it under `session`: the header decoded from the datagram's bytes, and those bytes, encoded under the session's epoch with `body` behind the header. A case that hands the core a DATA header beside a lease takes both from here, so the two are one frame's and the header carries its session's epoch.
+/// The DATA frame `frame` encoded under the epoch of `session` and parsed again: the header parsed from the datagram's bytes, and those bytes, with `body` behind the header. The header is a parsed one whose epoch matches the session's, and no more: the helper runs no session table, and [`datagram`] fixes the frame's transport fields, its sequence at 1. A case that hands the core a DATA header beside a lease takes both from here, so the two are one frame's.
 fn admitted_data(crc: Crc32c, session: Admitted, frame: Header, body: &[u8]) -> (Header, Vec<u8>) {
     let bytes = datagram(crc, frame, session.epoch, 1, [body, &[]]);
     let header = parse(crc, &bytes, false)
@@ -3297,7 +3297,7 @@ fn a_wanted_handle_holds_only_under_the_state_it_was_answered_for() {
         .unwrap();
     let get = last_sent(&mut client, 0);
     let hit = hit_for(&get, 3 * 8192);
-    // Fragment `index` as the session admits it: its decoded header, and the datagram's bytes for its lease.
+    // Fragment `index` parsed under the session's epoch: its header, and the datagram's bytes for its lease.
     let admitted =
         |index: u32| admitted_data(crc, SESSION, fragment_of(&hit, index), &[index as u8; 8192]);
     let fragment = |index: u32| admitted(index).0;
@@ -5201,7 +5201,7 @@ fn due_agrees_with_what_poll_sends() {
                 let at = rng.below(live.len() as u64) as usize;
                 let (_, hit, next) = live[at];
                 if next < 6 {
-                    // The header of the frame that the helper below delivers, as the session admits it.
+                    // A header equal to the one the helper below delivers: parsed from a frame of the same fields, under the session's epoch.
                     let (header, _) =
                         admitted_data(crc, SESSION, fragment_of(&hit, next), &[next as u8; 8192]);
                     let wanted = client.wants(SESSION, &header);

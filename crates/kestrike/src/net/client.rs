@@ -1499,7 +1499,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
             Sent::Failed(None).record(report);
             *refused_retry_us = Some(now_us.saturating_add(config.upload.retry_us));
         }
-        // Only the sealed prefix goes to the transport; every staged frame past the ones it took or lost stays due, but for a final ACK whose kept receipt does not outlast the poll, as the fetch core's module text states.
+        // Only the sealed prefix goes to the transport; every staged frame past the ones it took or lost is due again and stays due where its request and its session outlast the turn, but for a final ACK whose kept receipt does not outlast the poll, as the fetch core's module text states.
         let total = data + sealed;
         // Where the datagram that starts at the poll's first frame ends: the GET block when it starts there.
         let first = if block.contains(&0) {
@@ -1549,7 +1549,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
                 (false, _) => config.upload.retry_us,
             };
             *refused_retry_us = Some(now_us.saturating_add(retry_us));
-            // The frames the transport refused stay due for the next sending poll, with the fetch core's one exception: a final ACK stays due only where its kept receipt outlasts this poll.
+            // The frames the transport refused are due again for the next sending poll where their request and its session outlast this turn: a session whose send sequence ran out in it is ended behind this put-back, with its requests. A final ACK stays due only where its kept receipt outlasts this poll, which is the fetch core's exception.
             for frame in &asked[done.min(fetched)..] {
                 fetch.unsend(requests, *frame);
             }
