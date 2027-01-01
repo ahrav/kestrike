@@ -14,6 +14,8 @@
 //! slot, or the placement order, each of which must disagree with the
 //! storage somewhere in the script.
 
+use std::collections::BTreeSet;
+
 use super::churn_tests::{BODY_CAP, Geometry, METADATA_CAP, churn_storage};
 use super::layout::{IO_UNIT, LayoutError};
 use super::owner::Storage;
@@ -38,6 +40,13 @@ pub(super) fn free_runs(storage: &Storage<TestPlatform>) -> Vec<(u64, u64)> {
     let live = storage.live_pool().expect("a live pool");
     let mut access = live.lock().expect("the pool gate");
     access.tables().extents().free_set()
+}
+
+/// The units of `runs`, each run as `(start, len)`.
+pub(super) fn units_of(runs: &[(u64, u64)]) -> BTreeSet<u64> {
+    runs.iter()
+        .flat_map(|&(start, len)| start..start + len)
+        .collect()
 }
 
 /// How a probe's claim ended: the extent it took, or the refusal.

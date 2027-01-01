@@ -2259,9 +2259,8 @@ fn listed(storage: &Storage<TestPlatform>, slot: usize) -> Vec<(u64, u32)> {
 
 /// The units of the allocator's free set, read under one pool hold.
 fn free_set(storage: &Storage<TestPlatform>) -> std::collections::BTreeSet<u64> {
-    (crate::storage::boundary_tests::free_runs(storage).into_iter())
-        .flat_map(|(at, len)| at..at + len)
-        .collect()
+    use crate::storage::boundary_tests::{free_runs, units_of};
+    units_of(&free_runs(storage))
 }
 
 /// The placement history, on the storage with a sequence arena. Its property is the closed case of
@@ -2272,9 +2271,9 @@ fn free_set(storage: &Storage<TestPlatform>) -> std::collections::BTreeSet<u64> 
 /// returned extent included; the shard hold that would build its owner reads the cutoff.
 ///
 /// 1. A cold tenure fills the bystander and then the entry, one extent each, publishes a checkpoint of both
-///    through the store double and opens its suffix. Once the suffix's blocks landed the history calls nothing on
-///    the volume but the reads of its readiness word and of its durable prefix word, so the tenure's device is
-///    given no command from there to the crash.
+///    through the store double and opens its suffix. Once the helper's wait at the suffix's open ended the history
+///    calls nothing on the volume but the reads of its readiness word and of its durable prefix word, so the
+///    tenure's device is given no command from there to the crash.
 /// 2. A fill of an object of two extents is promised. The entry is removed by `Storage::remove`, which tells no
 ///    client and adds no coverage, and slot service runs.
 /// 3. `Storage::close`.
@@ -2336,6 +2335,14 @@ fn placement_behind_a_close(plant: bool) -> Placement {
     .expect("premise: the tenure's suffix is recorded");
     assert!(opened, "premise: the tenure's suffix log opens");
     let at_open = writes(&dev.control);
+    let idle = (storage.pool().capture_lock())
+        .expect("premise: the capture mutex")
+        .suffix
+        .idle();
+    assert!(
+        idle && dev.volume.metadata.delta.is_none(),
+        "premise: the opened suffix is idle, so the wait for its blocks ends on its first check"
+    );
     landed(&storage, &mut dev);
     let checkpoint = read.value().checkpoint;
     assert_eq!(
@@ -2431,7 +2438,8 @@ fn placement_behind_a_close(plant: bool) -> Placement {
     let at_return = writes(&dev.control);
 
     // Step 5. One call's budget funds both extents. The free set is read ahead of the placement and behind it,
-    // and the units that left it are the units the placement took.
+    // and the units that left it are the units the placement took. The object's first extent holds 62 units of
+    // payload behind a header shorter than one unit, and its second the last five bytes behind a header of its own.
     let free_ahead = free_set(&storage);
     assert_eq!(
         placing.place(&mut budget()),
@@ -2444,11 +2452,13 @@ fn placement_behind_a_close(plant: bool) -> Placement {
         .flat_map(|&(at, len)| at..at + u64::from(len))
         .collect();
     named.sort_unstable();
+    let lengths: Vec<u32> = placed.iter().map(|&(_, len)| len).collect();
     assert_eq!(
-        (placed.len(), named),
-        (2, taken),
-        "premise: behind the close the builder's sequence lists two extents, and the units they name are, each \
-         once, the units the placement took from the allocator's free set: {placed:?}"
+        (lengths, named),
+        (vec![63, 1], taken),
+        "premise: behind the close the builder's sequence lists the object's two extents, of 63 units and of one, \
+         and the units they name are, each once, the units the placement took from the allocator's free set: \
+         {placed:?}"
     );
 
     // Step 6. A granted fill is aborted, and the judge reports the grant.
@@ -2500,11 +2510,11 @@ fn placement_behind_a_close(plant: bool) -> Placement {
     }
 }
 
-/// Judges one placement history in the order of its steps 4 to 8. Behind the suffix's landing the history calls
-/// nothing on the volume but the reads of its readiness word and of its durable prefix word, which stage and
-/// submit no command, so the device's count cannot move from there whatever the storage does: its two comparisons
-/// pin that schedule and show that the REMOVE's block reached no device. The first comparison starts at the
-/// suffix's open. The opened suffix holds no record, so the helper's wait for its blocks finds the log idle and
+/// Judges one placement history in the order of its steps 4 to 8. After the helper's wait at the suffix's open the
+/// history calls nothing on the volume but the reads of its readiness word and of its durable prefix word, which
+/// stage and submit no command, so the device's count cannot move from there whatever the storage does: its two
+/// comparisons pin that schedule and show that the REMOVE's block reached no device. The first comparison starts at
+/// the suffix's open. The opened suffix holds no record, so the helper's wait for its blocks finds the log idle and
 /// ticks nothing, and the volume gets no turn between the count's sample at the open and the wait's end.
 /// Step 8 judges the bystander's bytes ahead of the entry's, and that the successor's lookup found the entry's key
 /// ahead of the entry's bytes, so the control, which expects the message of the entry's bytes, passes only where
