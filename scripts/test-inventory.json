@@ -7268,6 +7268,7 @@
             "net::takeover_history_tests::fleet::alarm_tests::the_reconciler_read_scenarios_fire_the_reconciler_store_rows_and_their_control_fails_them",
             "net::takeover_history_tests::fleet::alarm_tests::the_scheduled_row_lists_each_scenario_that_states_a_set_and_each_control",
             "net::takeover_history_tests::fleet::alarm_tests::the_store_instance_scenario_fires_store_instance_change_and_its_control_fails_it",
+            "net::takeover_history_tests::fleet::alarm_tests::the_unheld_loss_scenario_fires_hold_no_holder_and_a_silent_park_reads_it_missing",
             "net::takeover_history_tests::fleet::alarm_tests::the_unknown_bump_scenario_fires_unknown_recovery_write_and_its_control_fails_it",
             "net::takeover_history_tests::fleet::degraded_tests::a_control_plane_outage_is_admitted_once_a_zone_and_only_for_a_zone_with_a_double",
             "net::takeover_history_tests::fleet::degraded_tests::a_control_plane_outage_over_a_host_loss_takes_over_by_enrolled_standbys_and_repairs_after_the_heal",
@@ -12157,6 +12158,7 @@
             "alarms-tiny-settle root 1",
             "alarms-az-settle root 1",
             "alarms-reenroll root 1",
+            "alarms-unheld-loss root 1",
             "alarms-standby-loss root 1",
             "alarms-standby-silent root 1",
             "alarms-double-loss root 1",
@@ -12275,7 +12277,7 @@
             "^fleet: scheduled zone: 41 checks passed$",
             "^fleet: scheduled repair-and-host: 90 checks and 25 crash cells passed$",
             "^fleet: scheduled roots-and-replays: 7 checks passed$",
-            "^fleet: scheduled alarms: 124 sets passed, 1 not run, 24 not judged, 4 controls failed by the rule$"
+            "^fleet: scheduled alarms: 125 sets passed, 1 not run, 24 not judged, 4 controls failed by the rule$"
           ]
         }
       ]

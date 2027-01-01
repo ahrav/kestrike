@@ -1069,6 +1069,11 @@ impl Config {
         Self::repair(root, Scenario::Reenroll)
     }
 
+    /// The host loss of [`Config::reenroll`] with the lost host's registrations ended ([`Scenario::UnheldLoss`]).
+    pub(crate) fn unheld_loss(root: u64) -> Self {
+        Self::repair(root, Scenario::UnheldLoss)
+    }
+
     pub(crate) fn slot_moved(root: u64) -> Self {
         Self::repair(root, Scenario::SlotMoved)
     }

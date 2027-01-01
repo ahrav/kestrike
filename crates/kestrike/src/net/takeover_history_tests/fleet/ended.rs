@@ -289,8 +289,11 @@ impl Fleet<'_> {
         done.unwrap_or(false)
     }
 
+    /// The crash of `member` under an armed case's [`Boot`], or, with none armed, under [`Boot::Crash`] in a
+    /// scenario whose crash ends the host's registrations ([`super::hosts::Scenario::unregisters`]).
     pub(super) fn ended_boot(&mut self, member: usize) {
-        let Some(form) = with(|case| case.boot).flatten() else {
+        let scripted = (self.config.scenario.unregisters()).then_some(Boot::Crash);
+        let Some(form) = with(|case| case.boot).flatten().or(scripted) else {
             return;
         };
         let (round, cells) = (self.round, self.cells.len());

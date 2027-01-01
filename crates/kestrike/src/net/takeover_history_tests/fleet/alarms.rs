@@ -447,6 +447,9 @@ const ZONE_LOST: &[&str] = &[
 /// zone's status names s2's blocker `QuorumUnreachable` (`quorum-unreachable`; QUORUM-PREMISE in
 /// `failover::zone_loop::plan`), and s2 has no live owner until H4 returns and H5 takes it over (`shard-silent`).
 ///
+/// A host loss that ends the host's registrations ([`Scenario::UnheldLoss`]) fires the rows of the same loss with its
+/// registrations kept and, on the reports of the hosts whose restarts park for want of a holder, `hold-no-holder`.
+///
 /// A restart whose bump's reply is unknown holds, and its host's reports carry the held entry with that store outcome
 /// (`unknown-recovery-write`). A lost volume reads lost on the zone's status (`volume-lost`), and its owner's
 /// restart over the lost device holds at a device check, which the held entry carries (`hold-device`). The lost
@@ -595,6 +598,12 @@ pub(crate) fn expected(config: &super::Config) -> Expected {
         Settle => &[],
         StandbyLoss | StandbySilent => &["host-silent"],
         Reenroll => FENCED_SILENT,
+        UnheldLoss => &[
+            "hold-no-holder",
+            "host-silent",
+            "owner-attach-ended",
+            "shard-silent",
+        ],
         PartitionRepair => FENCED_SILENT,
         Racing => FENCED_SILENT,
         AttachSurvivor => FENCED_SILENT,

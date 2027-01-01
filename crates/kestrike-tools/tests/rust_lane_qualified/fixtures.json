@@ -648,8 +648,9 @@
         [72, 74],
         [75, 299],
         "fleet: scheduled alarms-held-ring root 1: pass",
+        "fleet: scheduled alarms-unheld-loss root 1: pass",
         [299, 405],
-        "fleet: scheduled alarms: 124 sets passed, 1 not run, 24 not judged, 4 controls failed by the rule"
+        "fleet: scheduled alarms: 125 sets passed, 1 not run, 24 not judged, 4 controls failed by the rule"
       ]
     }
   }

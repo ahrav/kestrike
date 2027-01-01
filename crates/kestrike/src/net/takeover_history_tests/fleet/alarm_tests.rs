@@ -275,7 +275,7 @@ fn scenarios() -> Vec<(String, Config)> {
     use super::hosts::WaveCase;
     use super::reconcile::CrashCell;
     use super::volumes::ReplaceCell;
-    let named: [(&str, Config); 53] = [
+    let named: [(&str, Config); 54] = [
         ("restarts", Config::six(1)),
         ("host-loss", Config::host_loss(1)),
         ("partition-loss", Config::partition_loss(1)),
@@ -293,6 +293,7 @@ fn scenarios() -> Vec<(String, Config)> {
         ("tiny-settle", Config::tiny_settle(1)),
         ("az-settle", Config::az_settle(1)),
         ("reenroll", Config::reenroll(1)),
+        ("unheld-loss", Config::unheld_loss(1)),
         ("standby-loss", Config::standby_loss(1)),
         ("standby-silent", Config::standby_silent(1)),
         ("double-loss", Config::double_loss(1)),
@@ -423,17 +424,22 @@ fn stated(config: &Config) -> Verdict {
 
 /// Whether `report`'s credit ([`Report::credit`]) is the one its scenario states on root 1. The credit reads what
 /// [`member`] leaves out: a serving-duty exit the scenario does not script, every named verdict, and each verdict
-/// the scenario judges that is still open. A scenario's credit passes, but for seven: the foreign registrant and
-/// the foreign attachment fail by the flip request with no volume lost, which their withdrawal makes, and the five
+/// the scenario judges that is still open. A scenario's credit passes, but for eight: the foreign registrant and
+/// the foreign attachment fail by the flip request with no volume lost, which their withdrawal makes, the host loss
+/// that ends the lost host's registrations fails by [`oracles::UNSETTLED`], and the five
 /// scenarios whose store read returns a record regressed or under another namespace run under the store-kill
-/// profile, which earns none. A failed credit is the first failed verdict and reads none behind it, so the two
-/// foreign scenarios' credit counts only as their run's one failure: every failed verdict the credit reads
-/// ([`Report::failures`]) fails by the flip request. The verdicts such a run leaves open are not compared here.
+/// profile, which earns none. A failed credit is the first failed verdict and reads none behind it, so the credit
+/// of these three scenarios counts only as their run's one failure: every failed verdict the credit reads
+/// ([`Report::failures`]) fails by the scenario's rule. The verdicts such a run leaves open are not compared here.
 fn credited(report: &Report) -> bool {
     let credit = report.credit();
-    let flip = |failed: &Verdict| failed.rule() == Some(oracles::FLIP_REQUEST);
+    let alone = |rule| {
+        let by = |failed: &Verdict| failed.rule() == Some(rule);
+        by(&credit) && report.failures().all(by)
+    };
     match report.config.scenario {
-        Scenario::Foreign | Scenario::ForeignAttach => flip(&credit) && report.failures().all(flip),
+        Scenario::Foreign | Scenario::ForeignAttach => alone(oracles::FLIP_REQUEST),
+        Scenario::UnheldLoss => alone(oracles::UNSETTLED),
         Scenario::PageRegressed
         | Scenario::RecordRegressed
         | Scenario::RecordNamespace
@@ -475,7 +481,7 @@ fn a_scheduled_member_counts_only_with_the_credit_its_scenario_states() {
     }
 }
 
-/// A failed credit names one verdict, so the verdicts of the two scenarios that state one are read here, each by
+/// A failed credit names one verdict, so the verdicts of the two foreign scenarios are read here, each by
 /// its value. On root 1 the foreign attachment's run and the foreign registrant's fail the volume verdict by the
 /// flip request, at their one request, and no other: one owner, the retained set, the settle and the host share
 /// pass, no request reached an untouched shard, the census reads no reservation, and a one-zone run judges no
@@ -620,7 +626,7 @@ fn every_scenario_fires_its_expected_alarm_set_on_its_scheduled_root() {
         Verdict::Unrun(alarms::INCOMPLETE)
     );
     assert_eq!(alarms::fleet_verdict(&passed), Verdict::Pass);
-    assert_eq!((passed.len(), not_run, not_judged), (124, 1, 24));
+    assert_eq!((passed.len(), not_run, not_judged), (125, 1, 24));
     // A wrong expected set fails by the rule text: a fault scenario's set with a row its run does not fire, and the
     // clean scenario's empty set over a settle whose census cap lies below its shard count.
     let text = "the fired alarm rows differ from the scenario's expected set";
@@ -875,6 +881,40 @@ fn fires_its_set_with(config: Config, row: &str) {
         matches!(stated, Expected::Rows(rows) if rows.contains(&row)),
         "{row}"
     );
+}
+
+/// On root 1 the host loss that ends the lost host's registrations fires its stated set, `hold-no-holder` among it.
+/// Its settle verdict is the one verdict that fails, by [`oracles::UNSETTLED`], which is the credit it states: with
+/// that verdict passed, and with a second verdict failed beside it, [`credited`] refuses the report. A failed credit
+/// reads no witness, so [`member`] holds the three refused takeovers and the three parks. Control: with the parks'
+/// publication taken out (`Case::silent`) the same configuration reads `hold-no-holder` missing.
+#[test]
+fn the_unheld_loss_scenario_fires_hold_no_holder_and_a_silent_park_reads_it_missing() {
+    use super::ended_tests::{armed, case_of};
+    let config = Config::unheld_loss(1);
+    let report = run_shared(&config).expect("a run that ends");
+    assert_eq!(report.alarms(), Verdict::Pass, "{}", report.summary());
+    assert!(
+        matches!(alarms::expected(&config), Expected::Rows(rows) if rows.contains(&"hold-no-holder"))
+    );
+    assert_eq!(member(&report), Verdict::Pass, "{}", report.summary());
+    let failed: Vec<_> = report.failures().map(Verdict::rule).collect();
+    assert_eq!(failed, [Some(oracles::UNSETTLED)], "{}", report.summary());
+    assert!(credited(&report), "{}", report.summary());
+    let mut settled = report.clone();
+    settled.verdicts.settles = Verdict::Pass;
+    let mut shared = report;
+    shared.verdicts.within_share = Verdict::Fail(oracles::ROLES, "host 1004".into());
+    assert_eq!(shared.credit().rule(), Some(oracles::UNSETTLED));
+    assert!(!credited(&settled) && !credited(&shared));
+    let silent = super::ended::Case {
+        silent: true,
+        ..case_of(None, None)
+    };
+    let silent = armed(&config, silent).report;
+    let at = "missing [\"hold-no-holder\"] extra [\"moved-unserved\", \"producer-missing\"]";
+    let missing = Verdict::Fail(alarms::ALARM_SET, at.to_owned());
+    assert_eq!(silent.alarms(), missing, "{}", silent.summary());
 }
 
 /// The unknown-bump scenario fires its stated set, `unknown-recovery-write`: H3's restart of s3 holds at a bump
@@ -2293,9 +2333,8 @@ fn a_due_report_a_hosts_writer_refuses_in_a_run_fails_the_alarm_verdict() {
 /// The catalog rows, in catalog order, that no judged scenario's expected set holds and that [`alarms::IDLE`] does
 /// not hold: the fleet's alarm oracle judges each of them by its absence alone, as an extra row of a run that fires
 /// it.
-const UNJUDGED: [&str; 77] = [
+const UNJUDGED: [&str; 76] = [
     "hold-recorded-holder",
-    "hold-no-holder",
     "hold-store",
     "suffix-only",
     "load-refused",

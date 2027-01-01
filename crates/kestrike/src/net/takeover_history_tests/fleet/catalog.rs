@@ -2,8 +2,8 @@
 //! replacement, unknown-reply, restart, takeover and successive-owner cell tables, with the outcome its runs must end
 //! in, and the sweeps over it. The list is kept by hand: [`every_scenario`] sweeps it, and [`root_digests`] passes it
 //! to [`digests`]. The deploy waves and their cases, the planned handoffs and their fault cells, `UnknownBump`,
-//! `Forged`, `ForeignAttach`, `RecordNamespace`, `SharedStall`, `EarlierFormat`, `DeposedCandidate` and the two
-//! reconciler-read scenarios run on their own tests. The drawn cycles of `Config::large` are scheduled apart:
+//! `Forged`, `ForeignAttach`, `RecordNamespace`, `SharedStall`, `EarlierFormat`, `DeposedCandidate`, `UnheldLoss` and
+//! the two reconciler-read scenarios run on their own tests. The drawn cycles of `Config::large` are scheduled apart:
 //! [`root_digests`] ends with their digest line ([`cycles_digest`]), and `cycles::discovery` runs their roots.
 //!
 //! `Report::hosted_credit` returns the first failed verdict of `Report::failures` before calling

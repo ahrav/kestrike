@@ -97,6 +97,12 @@ pub(crate) enum Scenario {
     Settle,
     /// H0's loss of [`Scenario::HostLoss`], then the reconciler re-enrolls standbys.
     Reenroll,
+    /// H0's loss of [`Scenario::Reenroll`], whose crash ends each registration of H0 as well
+    /// ([`Scenario::unregisters`]), and H0 stays lost. Nobody then holds the volumes of H0's three shards: each named
+    /// standby's takeover refuses `Holder` behind its record write, and its successor's restart refuses
+    /// `Check::Unheld` and parks on a status that it publishes to the end of the run. No takeover serves such a
+    /// volume and the zone loop names no blocker for it, so the run's settle verdict fails.
+    UnheldLoss,
     /// H5, standby of s2 and s4 and owner of none, crashes.
     StandbyLoss,
     /// H5, standby of s2 and s4 and owner of none, pauses for [`PAUSE_ROUNDS`] rounds: its reports stop while the
@@ -534,6 +540,7 @@ impl Scenario {
             Self::SupervisedKill => 53,
             Self::ImpairedReread => 54,
             Self::HeldRing => 55,
+            Self::UnheldLoss => 56,
             Self::SingleLoss(_) => 68,
         };
         let cell = match self {
@@ -822,6 +829,7 @@ impl Scenario {
         matches!(
             self,
             Self::Reenroll
+                | Self::UnheldLoss
                 | Self::SlotMoved
                 | Self::StandbyLoss
                 | Self::HeldRing
@@ -843,6 +851,11 @@ impl Scenario {
                 | Self::DeposedCandidate
                 | Self::Successive(super::successive::Cell::ThirdHost)
         )
+    }
+
+    /// Whether a host crash of the scenario ends each registration of that host.
+    pub(super) fn unregisters(self) -> bool {
+        self == Self::UnheldLoss
     }
 
     /// Whether the scenario's credit reads `verdict`; a failing verdict counts in every scenario.
@@ -1104,7 +1117,7 @@ impl Scenario {
                 }
                 script
             }
-            Self::SlotMoved => vec![crash(vec![0], Trigger::When(booted))],
+            Self::SlotMoved | Self::UnheldLoss => vec![crash(vec![0], Trigger::When(booted))],
             Self::SingleLoss(case) => case.script(),
             Self::StandbyLoss => {
                 let mut script = vec![crash(vec![5], Trigger::When(booted))];
@@ -1943,6 +1956,8 @@ pub(crate) const STANDBY_LOSS_TAKEOVER: &str = "a shard whose owner survived was
 pub(crate) const PROBER_PREMISE: &str = "premise prober-quorum missing";
 pub(crate) const FULL_CENSUS: &str = "witness census-lists-every-shard missing";
 pub(crate) const REENROLLED: &str = "witness reenrolled missing";
+pub(crate) const UNHELD_REFUSED: &str = "witness takeovers-refused-with-no-holder missing";
+pub(crate) const UNHELD_PARKED: &str = "witness restarts-parked-with-no-holder missing";
 pub(crate) const REPLACED: &str = "witness standby-replaced missing";
 pub(crate) const FRESH_HOSTS: &str = "witness fresh-hosts missing";
 pub(crate) const QUORUM_UNREACHABLE: &str = "witness quorum-unreachable missing";
@@ -3397,6 +3412,19 @@ fn outcome(report: &super::Report) -> Result<Vec<(bool, &'static str)>, super::V
             vec![(moved(first, h0) && moved(second, h3), RING_MOVED)]
         }
         Scenario::Reenroll => vec![(taken.len() >= 3, TAKEOVERS), (needed >= 4, REENROLLED)],
+        Scenario::UnheldLoss => {
+            let owned = BTreeSet::from([1, 2, 3]);
+            let refused = (log.takeovers.iter())
+                .filter(|attempt| attempt.refused.as_deref() == Some("Holder"))
+                .map(|attempt| attempt.shard);
+            let parked = (log.parks.iter())
+                .filter(|park| park.exit == unheld && park.left.is_none())
+                .map(|park| park.shard);
+            vec![
+                (refused.collect::<BTreeSet<_>>() == owned, UNHELD_REFUSED),
+                (parked.collect::<BTreeSet<_>>() == owned, UNHELD_PARKED),
+            ]
+        }
         Scenario::SlotMoved => vec![(recon.slot_moved.is_some(), SLOT_MOVED)],
         Scenario::StandbyLoss => vec![(after_loss(Repair::Need(Need::Standby)) >= 1, REPLACED)],
         Scenario::DoubleLoss => vec![(fresh_hosts >= 2, FRESH_HOSTS)],
