@@ -37,16 +37,20 @@
 //!   neither cited nor excluded is open.
 //! - `items`: one graded criterion each, in one of the [`DOMAINS`]: `id`, `domain`, `class` (a
 //!   class row or null), `requirement` (its class row's requirement when that row names one),
-//!   `criterion`, `kind`, `source`, `applicability`, `invalidators`, `max_age_days` (null until the
-//!   lead of a ticket sets it in a reviewed change; what lifts the gate `evidence-age` stands in
-//!   its `lifts_when`), `floor` (a [`FLOORS`] id or null) and `gap_owner`.
+//!   `criterion`, `kind`, `source`, `applicability`, `invalidators`, `max_age_days`, `floor`
+//!   (a [`FLOORS`] id or null) and `gap_owner`.
 //!   `applicability` is `applicable`, or, for an item with a null or retention `floor`, an object
 //!   with a reason under `not_applicable` and an `approver`, null until a reviewer of another model
 //!   family than the author's approves. `invalidators` are labels of [`INVALIDATORS`], each
-//!   naming the change that voids the item's evidence: `check` reads the labels as declarations,
-//!   and `max_age_days` sets the age limit in days for evidence about state outside the
-//!   repository. An applicable item of a class row has a `kind` outside that row's
-//!   `excluded` map.
+//!   naming the change that voids the item's evidence: `check` reads the labels as declarations.
+//!   `max_age_days` is the greatest age in days, an integer of at least 1, at which the item's
+//!   evidence counts. The readiness lead sets it in a reviewed change, as a policy and from no
+//!   measurement. `judge` ages a reviewer entry, a game-day run record and a runbook rehearsal by
+//!   it; for an item of any other source, or of none, it says when a person reads the evidence
+//!   again. A new item may hold null until its value is set: `judge` then ages none of its
+//!   evidence, and `check` lists the item as an open item of the gate `evidence-age`, whose
+//!   `lifts_when` says what lifts it. An applicable item of a class row has a `kind` outside that
+//!   row's `excluded` map.
 //! - An item's `source` is one of:
 //!   - null, an open gap;
 //!   - `review`, which a named reviewer grades;
