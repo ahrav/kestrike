@@ -2767,10 +2767,11 @@ fn role_s_end(name: &str, output: &Output) -> String {
 #[test]
 fn a_role_s_failed_summary_stands_quoted_in_the_text_of_its_end() {
     const SUMMARY: &str = "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured";
+    const OTHER: &str = "test result: FAILED. 2 passed; 3 failed; 0 ignored; 0 measured";
     let output = Output {
         status: ExitStatus::from_raw(101 << 8),
         stdout: format!("running 1 test\ntest a ... FAILED\n\n{SUMMARY}\n").into_bytes(),
-        stderr: format!("error: test failed\n{SUMMARY}\n").into_bytes(),
+        stderr: format!("error: test failed\n{OTHER}\n").into_bytes(),
     };
     let text = role_s_end("a", &output);
     let lines: Vec<&str> = text.lines().collect();
@@ -2778,9 +2779,11 @@ fn a_role_s_failed_summary_stands_quoted_in_the_text_of_its_end() {
     let quoted = |line: &str| line.ends_with(SUMMARY) && !line.starts_with("test result:");
     assert_eq!(
         lines.iter().filter(|line| quoted(line)).count(),
-        2,
+        1,
         "{text}"
     );
+    let other = |line: &str| line.ends_with(OTHER) && !line.starts_with("test result:");
+    assert_eq!(lines.iter().filter(|line| other(line)).count(), 1, "{text}");
     assert!(
         !lines.iter().any(|line| line.starts_with("test result:")),
         "{text}"
@@ -2834,8 +2837,8 @@ fn a_process_started_again_returns_a_freed_run_of_chunks_behind_the_free_of_a_la
 /// holds the role's three readings to that case's bounds. It pins the role by the role's id,
 /// which names the role alone only while this process holds its children unreaped. In a process
 /// that ignores `SIGCHLD` or sets `SA_NOCLDWAIT` on it the kernel would reap the role: there the
-/// reader ends in the line [`UNHELD`] and the case does not run. The guard is one read ahead of
-/// the role's start; a disposition changed behind it, or another waiter of the process, stays
+/// reader ends in the line [`UNHELD`] and the case fails there, ahead of the role's start. The
+/// guard is one read; a disposition changed behind it, or another waiter of the process, stays
 /// outside it.
 #[cfg(target_env = "gnu")]
 fn the_role_s_freed_run_read_from_outside() {
