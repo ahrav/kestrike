@@ -1,6 +1,7 @@
 //! [`judge_order`] returns the reasons a profile's observed events fail observer order, the frontier each
 //! observation names or one of the profile's conjunction chains. [`unmatched_acknowledgements`] returns
-//! the reasons a dependent role's acknowledgements match no readiness its `after` role recorded. Each
+//! the reasons a dependent role's acknowledgements match no readiness its `after` role recorded, or
+//! start behind the exit of an `after` role that declares a closing line. Each
 //! returns its reasons in order, an empty list where the receipts hold, and reads its arguments alone.
 //!
 //! The functions read a decoded value by Python's rules. Reading a missing required member returns a
@@ -622,14 +623,22 @@ fn sole<'a>(
     }
 }
 
-/// `readiness` returns the `ready` ordinal of `entry` when it strictly exceeds the `start` ordinal and
-/// both events match their kinds, `profile_name`, `after`, `episode` and `entry`'s `id`.
+/// A readiness of an `after` role's case: its `ready` ordinal, and beside it what the case
+/// records under `end`. The outer option is empty where the case records nothing there, a null
+/// included. The inner one holds the ordinal of the case's exit event, an event of the kind `exit`
+/// that matches as the case's `start` and `ready` do and holds an integer ordinal, and is empty
+/// for every other value.
+type Ready<'a> = (&'a Value, Option<Option<&'a Value>>);
+
+/// `readiness` returns the [`Ready`] of `entry` when its `ready` ordinal strictly exceeds the
+/// `start` ordinal and both events match their kinds, `profile_name`, `after`, `episode` and
+/// `entry`'s `id`.
 fn readiness<'a>(
     entry: &'a Object,
     profile_name: &Text,
     after: &Value,
     episode: &Value,
-) -> Option<&'a Value> {
+) -> Option<Ready<'a>> {
     let (Value::Object(ready), Value::Object(start)) =
         (member(entry, "ready"), member(entry, "start"))
     else {
@@ -643,12 +652,35 @@ fn readiness<'a>(
             && equal(member(event, "case"), member(entry, "id"))
     };
     let (begun, at) = (member(start, "ordinal"), member(ready, "ordinal"));
+    let exit = match member(entry, "end") {
+        Value::Null => None,
+        Value::Object(end) if named(end, "exit") => {
+            Some(Some(member(end, "ordinal")).filter(|at| ordinal(at)))
+        }
+        _ => Some(None),
+    };
     (named(ready, "ready")
         && named(start, "start")
         && ordinal(begun)
         && ordinal(at)
         && less(begun, at) == Some(true))
-    .then_some(at)
+    .then_some((at, exit))
+}
+
+/// `served` returns whether the `start` of `entry`, a case that [`acknowledged`] holds, stands
+/// ahead of the exit of a case of `ready` whose readiness its `ack` acknowledges: that case
+/// records nothing under `end`, or the `start` ordinal stands strictly below the ordinal of its
+/// exit event.
+fn served(entry: &Object, ready: &[Ready<'_>]) -> bool {
+    let (Value::Object(ack), Value::Object(start)) = (member(entry, "ack"), member(entry, "start"))
+    else {
+        return false;
+    };
+    let (acknowledges, begun) = (member(ack, "acknowledges"), member(start, "ordinal"));
+    let ahead = |exit: Option<&Value>| exit.is_some_and(|exit| less(begun, exit) == Some(true));
+    ready
+        .iter()
+        .any(|(held, exit)| same(held, acknowledges) && exit.is_none_or(ahead))
 }
 
 /// `acknowledged` returns `Ok(true)` when `ack.acknowledges` matches a `ready` ordinal strictly below
@@ -660,7 +692,7 @@ fn acknowledged(
     profile_name: &Text,
     role: &Text,
     episode: &Value,
-    ready: &[&Value],
+    ready: &[Ready<'_>],
 ) -> Result<bool, Text> {
     let (Value::Object(ack), Value::Object(start)) = (member(entry, "ack"), member(entry, "start"))
     else {
@@ -684,7 +716,7 @@ fn acknowledged(
     }
     let (acked, begun) = (member(ack, "ordinal"), member(start, "ordinal"));
     Ok(named
-        && ready.iter().any(|held| same(held, acknowledges))
+        && ready.iter().any(|(held, _)| same(held, acknowledges))
         && ordinal(acked)
         && ordinal(begun)
         && ordinal(acknowledges)
@@ -695,7 +727,9 @@ fn acknowledged(
 /// `unmatched_acknowledgements` returns one reason for each role of `profile`'s `roles`, in their order,
 /// whose `after` is non-null, for which `by_role` holds exactly one section each for the role and its
 /// predecessor, and one of whose cases acknowledges no readiness the predecessor recorded before the
-/// case's start. `by_role` holds each role's value with its sections, in first-seen order, under keys that
+/// case's start or, where the predecessor declares a closing line, does not start ahead of the
+/// predecessor's exit. The role's first such case gives the one reason. `by_role` holds each role's
+/// value with its sections, in first-seen order, under keys that
 /// differ by [`same`]; the first pair whose key matches a role decides its sections.
 ///
 /// A case acknowledges a readiness where its `ack` and `start` and the predecessor case's `start` and
@@ -704,6 +738,17 @@ fn acknowledged(
 /// section's `episode`, every ordinal is an integer and no boolean, `acknowledges` is the `ready` ordinal,
 /// and the ordinals rise strictly from the predecessor's `start` through `ready` and `ack` to the case's
 /// `start`.
+///
+/// A predecessor declares a closing line where `after` is a text that names a declared role whose
+/// `closing` is truthy: such a role serves until it is closed. A case that acknowledges a readiness
+/// of such a role starts ahead of its exit where the predecessor's case of that readiness records,
+/// under `end`, an event of the kind `exit` that is named as its `start` and `ready` are and holds an
+/// integer ordinal, and the case's `start` ordinal stands strictly below it. A predecessor's case
+/// that records another value there lets no case start ahead of its exit. One that records nothing
+/// there, a null included, is not held here: this function reads the receipts' own events, and the
+/// command `judge` refuses a recorded case with no exit event beside its run's files. No pair whose
+/// predecessor declares no closing line is held to an exit: a role that is ready and then exits of
+/// itself is followed behind its exit.
 ///
 /// # Errors
 ///
@@ -743,22 +788,32 @@ pub fn unmatched_acknowledgements(
         let Some(predecessor) = sole(by_role, |key| same(key, after)) else {
             continue;
         };
+        let closes = matches!(after, Value::String(name) if matches!(roles.get_text(name),
+            Some(Value::Object(followed)) if truthy(member(followed, "closing"))));
         let episode = member(section, "episode");
         let mut ready = Vec::new();
         for entry in cases_of(predecessor, after)? {
             ready.extend(readiness(entry?, profile_name, after, episode));
         }
         for entry in cases_of(section, &Value::String(role.clone()))? {
-            if !acknowledged(entry?, profile_name, role, episode, &ready)? {
-                reasons.push(text!(
-                    "role ",
-                    role,
+            let entry = entry?;
+            let reason = if !acknowledged(entry, profile_name, role, episode, &ready)? {
+                text!(
                     " acknowledges no readiness the ",
                     str_of(after),
                     " role recorded before its start"
-                ));
-                break;
-            }
+                )
+            } else if closes && !served(entry, &ready) {
+                text!(
+                    " does not start ahead of the exit event of the ",
+                    str_of(after),
+                    " role's case whose readiness it acknowledges"
+                )
+            } else {
+                continue;
+            };
+            reasons.push(text!("role ", role, reason));
+            break;
         }
     }
     Ok(reasons)

@@ -940,6 +940,143 @@ fn each_part_of_an_acknowledgement_gives_its_reason() {
     expect(&several, A);
 }
 
+const SERVING: &str = "role dep does not start ahead of the exit event of the owner role's case \
+                       whose readiness it acknowledges";
+
+/// The reasons of `unmatched_acknowledgements` over the base `after its owner` behind `edits`, a
+/// JSON array of edits as a row of the recorded file holds them. The script judged no pair by
+/// an exit event, so these states stand here and in no recorded row.
+fn after_its_owner(edits: &str) -> Vec<String> {
+    let Some(Value::Object(bases)) = RECORDED.get("bases") else {
+        panic!("the recorded file holds its bases");
+    };
+    let mut case = bases.get("after its owner").expect("the base").clone();
+    let Value::Array(edits) = json::parse(edits).expect("the edits are JSON") else {
+        panic!("the edits are an array");
+    };
+    for edit in &edits {
+        apply(&mut case, edit);
+    }
+    let case = object(&case);
+    let profile = object(case.get("profile").expect("a base holds its profile"));
+    let Some(Value::Array(sections)) = case.get("sections") else {
+        panic!("a base holds its sections");
+    };
+    let sections: Vec<&Object> = sections.iter().map(object).collect();
+    let name = text(case.get("profile_name").expect("a base names its profile"));
+    let reasons = unmatched_acknowledgements(name, profile, &grouped(&sections));
+    let reasons = reasons.unwrap_or_else(|fault| panic!("{edits:?}: {fault}"));
+    reasons.iter().map(Text::to_string).collect()
+}
+
+/// A role that declares a closing line serves until it is closed, so a role that follows it
+/// starts ahead of the exit event of the case whose readiness it acknowledges. In the base the
+/// owner starts at the ordinal 1 and is ready at 2, and the dependent acknowledges at 3 and
+/// starts at 4. With a closing line declared for the owner and its exit event at 5, no reason
+/// stands. The dependent has its reason where it acknowledges at 4 and starts at 5 behind an
+/// exit event at 3, where the exit event holds the ordinal of its start, and where what the owner's
+/// case records under `end` is no exit event that is named as its other events are and holds an
+/// integer ordinal. An owner's case that records nothing there, or a null, gives no reason: the
+/// function reads the receipts' own events, and the command refuses such a case beside its run's
+/// files. A pair whose followed role declares no closing line, or an empty one, has no reason
+/// in any of these states, and an acknowledgement that matches no readiness keeps its own
+/// reason ahead of this one. A judge that holds the acknowledgement and the start to the
+/// readiness alone gives no reason for the start behind the exit; one that holds every pair
+/// gives it for the owner with no closing line; and one that takes any object under `end`
+/// gives none for the exit event of another kind, role, case, episode or profile.
+#[test]
+fn a_role_that_follows_a_closing_role_starts_ahead_of_that_role_s_exit_event() {
+    let exit = |member: &str, value: &str, ordinal: &str| {
+        let mut event = object(
+            &json::parse(
+                r#"{"episode": "e", "profile": "p", "role": "owner", "kind": "exit", "case": "o1"}"#,
+            )
+            .expect("the event is JSON"),
+        )
+        .clone();
+        event.insert("ordinal", json::parse(ordinal).expect("an ordinal"));
+        if !member.is_empty() {
+            event.insert(member, json::parse(value).expect("a member's value"));
+        }
+        let event = json::line_sorted(&Value::Object(event));
+        format!(r#"[["sections", 0, "cases", 0, "end"], {event}]"#)
+    };
+    let closing = r#"[["profile", "roles", "owner", "closing"], "closed"]"#;
+    let late = r#"[["sections", 1, "cases", 0, "ack", "ordinal"], 4],
+                  [["sections", 1, "cases", 0, "start", "ordinal"], 5]"#;
+    let judged = |edits: &[&str]| after_its_owner(&format!("[{}]", edits.join(", ")));
+    let whole = exit("", "", "5");
+    let early = exit("", "", "3");
+    assert!(judged(&[closing, &whole]).is_empty(), "a whole pair");
+    assert_eq!(
+        judged(&[closing, &early, late]),
+        [SERVING],
+        "the dependent acknowledges and starts behind the owner's exit event"
+    );
+    assert_eq!(
+        judged(&[closing, &exit("", "", "4")]),
+        [SERVING],
+        "the exit event holds the ordinal of the dependent's start event"
+    );
+    let null = r#"[["sections", 0, "cases", 0, "end"], null]"#;
+    for (edits, state) in [
+        (vec![closing], "no exit event"),
+        (vec![closing, null], "a null"),
+    ] {
+        assert!(judged(&edits).is_empty(), "the owner records {state}");
+        let late = [edits.as_slice(), &[late]].concat();
+        assert!(
+            judged(&late).is_empty(),
+            "the owner records {state}, a late start"
+        );
+    }
+    for other in ["5", r#""exit""#, "[]", "true"] {
+        let other = format!(r#"[["sections", 0, "cases", 0, "end"], {other}]"#);
+        assert_eq!(judged(&[closing, &other]), [SERVING], "{other}");
+    }
+    let unnamed = [
+        ("kind", r#""end""#),
+        ("role", r#""dep""#),
+        ("case", r#""o0""#),
+        ("episode", r#""f""#),
+        ("profile", r#""q""#),
+    ];
+    for (member, value) in unnamed {
+        assert_eq!(
+            judged(&[closing, &exit(member, value, "5")]),
+            [SERVING],
+            "an exit event of another {member}"
+        );
+    }
+    for ordinal in ["true", "5.0", r#""5""#, "null"] {
+        assert_eq!(
+            judged(&[closing, &exit("", "", ordinal)]),
+            [SERVING],
+            "an exit event of the ordinal {ordinal}"
+        );
+    }
+    let undeclared = [
+        "",
+        r#"[["profile", "roles", "owner", "closing"], ""]"#,
+        r#"[["profile", "roles", "owner", "closing"], null]"#,
+    ];
+    for closing in undeclared {
+        let declared: Vec<&str> = [closing]
+            .into_iter()
+            .filter(|edit| !edit.is_empty())
+            .collect();
+        let with = |edits: &[&str]| judged(&[declared.as_slice(), edits].concat());
+        assert!(with(&[&early, late]).is_empty(), "{closing}: a late start");
+        assert!(with(&[]).is_empty(), "{closing}: no exit event");
+    }
+    let unmatched = r#"[["sections", 1, "cases", 0, "ack", "acknowledges"], 1]"#;
+    assert_eq!(
+        judged(&[closing, &early, late, unmatched]),
+        [ACKNOWLEDGES],
+        "an acknowledgement of no readiness"
+    );
+}
+
 /// A fault site: the prefix of its rows' ids, the function, the member its faults name, the words of its
 /// statement, and each shape's suffix of the id with the kind the fault names.
 type Site = (

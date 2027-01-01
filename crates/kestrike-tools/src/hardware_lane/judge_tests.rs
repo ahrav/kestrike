@@ -3364,9 +3364,11 @@ fn exit_events_with_no_host_or_clock_reading_tie_no_receipts_to_one_run() {
 /// lines written twice: a line that equals the recorded event is no second attempt. With the
 /// second owner's events in the log and one exit event of the client's case, the first
 /// attempt's pair is refused by the owner's case, the second in the order of the roles. With the
-/// second client's as well, the first owner beside either client is refused by the client's
+/// second client's as well, the first attempt's pair is refused by the client's
 /// case: the log holds, for that case, an exit event other than the one the client's receipt
-/// records. Beside the second owner each client is refused ahead of its files, by the pass: it
+/// records. The first owner beside the second client is refused ahead of its files, by the
+/// pass: that client starts behind the owner's exit event. Beside the second owner each client
+/// is refused so as well: it
 /// acknowledges the first owner's readiness. A judge that asks the log for each recorded exit
 /// event alone credits the first owner's pairs, one that counts a case's exit lines refuses the
 /// repeated lines, and one that asks for a second attempt of the first recorded case alone
@@ -3398,14 +3400,16 @@ fn a_log_that_holds_two_attempts_of_a_case_credits_no_pair() {
     assert_eq!(judged_over(&head, [&first[0], &first[1]]), refused);
     assert_eq!(judged_over(&head, [&first[1], &first[0]]), refused);
     let client_again = lay_run(&written, "client-again", &a_later_attempt(&client));
-    for client in [&client_again, &first[1]] {
-        let refused = refused_by(&[
-            attempted("client", client, "client", CLIENT_CASE),
-            attempted("owner", &first[0], "client", CLIENT_CASE),
-        ]);
-        assert_eq!(judged_over(&head, [&first[0], client]), refused);
-        assert_eq!(judged_over(&head, [client, &first[0]]), refused);
-    }
+    let refused = refused_by(&[
+        attempted("client", &first[1], "client", CLIENT_CASE),
+        attempted("owner", &first[0], "client", CLIENT_CASE),
+    ]);
+    assert_eq!(judged_over(&head, [&first[0], &first[1]]), refused);
+    assert_eq!(judged_over(&head, [&first[1], &first[0]]), refused);
+    let late = "role client does not start ahead of the exit event of the owner role's case whose \
+                readiness it acknowledges\n";
+    let (code, line, _) = judged_over(&head, [&first[0], &client_again]);
+    assert!(code == 1 && line.ends_with(late), "{line}");
     let unacknowledged =
         "role client acknowledges no readiness the owner role recorded before its start\n";
     for client in [&client_again, &first[1]] {
@@ -3414,14 +3418,85 @@ fn a_log_that_holds_two_attempts_of_a_case_credits_no_pair() {
     }
 }
 
-/// Two attempts of the profile under one artifacts directory and the episode `e1`, each cut ahead
-/// of one role's exit event: the first attempt's owner ended and its client did not, and the
-/// second attempt's client ended and its owner did not, a second later and ten ordinals on, as
-/// the observer numbers an event that it appends behind the first attempt's, so the two start
+/// The paired owner declares a closing line and serves until it is closed, so the client that
+/// follows it starts ahead of the owner's exit event. The owner's case ends with its exit event
+/// at the ordinal 10. A client of a later attempt, ten ordinals on, acknowledges the owner's
+/// readiness at 13 and starts at 14, and one log holds the owner's events and that client's in
+/// the order of their ordinals, each exit event of the status 0 and each role's `end` event.
+/// Every event the two receipts record stands in the log, and the judge refuses the pair ahead
+/// of its files, by the pass: the client does not start ahead of the exit event of the owner's
+/// case. The pair as its run left it credits, and with the client's start event moved behind
+/// the owner's exit event in the log alone, where the receipts' ordinals stand as the run left
+/// them, the reads refuse it: the client's first observation then stands in the log ahead of
+/// the start event of its case. A judge that holds a client's
+/// acknowledgement and start to the owner's readiness alone credits the later client.
+#[test]
+fn a_client_that_began_behind_its_owner_s_exit_event_earns_no_credit() {
+    let mut written = Written::new();
+    let head = paired_head(&mut written);
+    let [owner, client] = pair();
+    let late = a_later_attempt(&client);
+    let ordinal = |receipt: &Value, key: &str| {
+        json::text(member(
+            object(&parsed(&event_line(receipt, key))),
+            "ordinal",
+        ))
+    };
+    assert_eq!(
+        [
+            ordinal(&owner, "end"),
+            ordinal(&late, "ack"),
+            ordinal(&late, "start")
+        ],
+        ["10", "13", "14"],
+        "the owner's exit, then the later client's acknowledgement and start"
+    );
+    let places = [
+        lay_run(&written, "owner", &owner),
+        lay_run(&written, "client-again", &late),
+    ];
+    let refused = refused_by(&[
+        "role client does not start ahead of the exit event of the owner role's case whose \
+         readiness it acknowledges"
+            .to_owned(),
+    ]);
+    assert_eq!(judged_over(&head, [&places[0], &places[1]]), refused);
+    assert_eq!(
+        judged_over(&head, [&places[1], &places[0]]),
+        refused,
+        "the client's receipt first"
+    );
+    let (_written, head, [owner, client]) = laid_once(&pair());
+    let credited = (0, CREDITED.to_owned(), String::new());
+    assert_eq!(judged_over(&head, [&owner, &client]), credited);
+    let log = log_beside(&owner);
+    let events = planted_log(&log);
+    let start = format!("{}\n", event_line(&pair()[1], "start"));
+    let exit = format!("{}\n", event_line(&pair()[0], "end"));
+    let without = events.replacen(&start, "", 1);
+    assert_ne!(without, events, "the log holds the client's start event");
+    let moved = without.replacen(&exit, &format!("{exit}{start}"), 1);
+    assert_ne!(moved, without, "the log holds the owner's exit event");
+    fs::write(&log, moved).expect("the log is written");
+    let ahead = format!(
+        "records the event 'pressure' that the observer's log {} does not hold between the \
+         case's start event and its exit event",
+        shown(&log_beside(&client))
+    );
+    assert_eq!(
+        judged_over(&head, [&owner, &client]),
+        refused_by(&[uncredited("client", CLIENT_CASE, &ahead)]),
+        "the log holds the client's start event behind the owner's exit event"
+    );
+}
+
+/// One attempt's pair under one artifacts directory and the episode `e1`, beside a later attempt
+/// of each role's case that was cut ahead of its exit event, a second later and ten ordinals on,
+/// as the observer numbers an event that it appends behind the first attempt's, so the two start
 /// events of a case differ in their ordinals as well. The one log holds one exit event for each
 /// case and each role's `end` event, and the reads of each receipt leave no defect. With the
 /// start event that each of the
-/// two receipts records in the log, the first owner's receipt beside the second client's
+/// two receipts records in the log, the pair
 /// credits. It credits still with each of the two
 /// lines written twice: a start event that equals the recorded one is no second attempt. With
 /// the cut owner's start event ahead of those lines, each receipt is refused by the owner's case,
@@ -3430,7 +3505,7 @@ fn a_log_that_holds_two_attempts_of_a_case_credits_no_pair() {
 /// case, the first such case. The cut attempts' lines stand ahead of the recorded ones: between
 /// the start event a case records and its exit event, another start event of the case is a
 /// defect of that receipt's own reads, ahead of this check. With an exit event of the client's
-/// case at the first attempt's
+/// case at the cut attempt's
 /// readings in the log as well, each receipt has the reason of a second exit event of that
 /// case, which stands ahead of the reason of a start event. Each state holds in both orders of
 /// the receipts. A judge that holds a log to the exit events alone credits the refused states;
@@ -3447,17 +3522,14 @@ fn a_log_that_holds_two_starts_of_a_case_credits_no_pair() {
     let [owner_again, client_again] = [&owner, &client].map(a_later_attempt);
     let places = [
         lay_run(&written, "owner", &owner),
-        lay_run(&written, "client-again", &client_again),
+        lay_run(&written, "client", &client),
     ];
     let log = log_beside(&places[0]);
     let exits = planted_log(&log);
-    let own = [
-        event_line(&owner, "start"),
-        event_line(&client_again, "start"),
-    ];
+    let own = [event_line(&owner, "start"), event_line(&client, "start")];
     let cut = [
         event_line(&owner_again, "start"),
-        event_line(&client, "start"),
+        event_line(&client_again, "start"),
     ];
     let ordinal = |line: &str| json::text(member(object(&parsed(line)), "ordinal"));
     for (own, cut) in own.iter().zip(&cut) {
@@ -3508,7 +3580,7 @@ fn a_log_that_holds_two_starts_of_a_case_credits_no_pair() {
         refused(restarted, "client", CLIENT_CASE),
         "the log holds both cut start events as well"
     );
-    let ended = event_line(&client, "end");
+    let ended = event_line(&client_again, "end");
     assert_eq!(
         judged(&format!("{cut}\n{ended}\n"), &twice),
         refused(attempted, "client", CLIENT_CASE),
@@ -3516,9 +3588,9 @@ fn a_log_that_holds_two_starts_of_a_case_credits_no_pair() {
     );
 }
 
-/// Two attempts of the profile under one artifacts directory and the episode `e1`, each cut ahead
-/// of one role's exit event: the first attempt's owner ended and its client did not, and the
-/// second attempt's client ended, a second later and ten ordinals on, and its owner did not. The
+/// One attempt's pair under one artifacts directory and the episode `e1`, beside a later attempt
+/// of the client's case that was cut ahead of its exit event, a second later and ten ordinals
+/// on. The
 /// log holds the exit event that each of the two receipts records, each role's `end` event and
 /// one start event of the
 /// client's case. Where that is the start event the client's receipt records, the pair credits.
@@ -3536,11 +3608,11 @@ fn a_log_that_holds_another_attempt_s_start_alone_credits_no_pair() {
     let client_again = a_later_attempt(&client);
     let places = [
         lay_run(&written, "owner", &owner),
-        lay_run(&written, "client-again", &client_again),
+        lay_run(&written, "client", &client),
     ];
     let log = log_beside(&places[0]);
     let whole = planted_log(&log);
-    let recorded = event_line(&client_again, "start");
+    let recorded = event_line(&client, "start");
     assert!(whole.contains(&recorded), "the planted log holds the start");
     let judged = |start: String| {
         let told = whole.replacen(&recorded, &start, 1);
@@ -3558,7 +3630,7 @@ fn a_log_that_holds_another_attempt_s_start_alone_credits_no_pair() {
     );
     let refused = refused_by(&[unheld("client", &places[1], CLIENT_CASE)]);
     assert_eq!(
-        judged(event_line(&client, "start")),
+        judged(event_line(&client_again, "start")),
         [refused.clone(), refused],
         "the log holds the other attempt's start event of the client's case alone"
     );
@@ -3613,8 +3685,9 @@ fn appended(log: &Path, lines: &[String]) {
 }
 
 /// Two sweeps under the episode `e1` append to one log. In the first the owner runs whole and
-/// the client is refused ahead of its first start, and in the second, a second later and ten
-/// ordinals on, the owner is refused so and the client runs whole. Each refusal leaves the
+/// the client is refused ahead of its first start, and in the second, which starts while that
+/// owner still serves,
+/// the owner is refused so and the client runs whole. Each refusal leaves the
 /// role's `end` event of the status 2 and no start and no exit event, so the log holds one exit
 /// event for each case and the files of each whole receipt leave no defect. The first sweep's
 /// owner beside the second sweep's client is refused, in both orders of the receipts, by the
@@ -3659,7 +3732,7 @@ fn end_events_of_two_attempts_of_a_judged_role_credit_no_pair() {
     let first = lay_run(&written, "owner", &owner);
     let log = log_beside(&first);
     appended(&log, &[refused_end("client", 1), refused_end("owner", 2)]);
-    let second = lay_run(&written, "client-again", &a_later_attempt(&client));
+    let second = lay_run(&written, "client-again", &client);
     let exits = |events: &str| events.matches(r#""kind": "exit""#).count();
     assert_eq!(exits(&planted_log(&log)), 2, "one exit event for each case");
     assert_eq!(
