@@ -180,18 +180,19 @@ fn rows(read: Vec<Result<Option<Item>, Fault>>) -> Vec<Result<u64, Fault>> {
     read.into_iter().map(|item| item.map(version)).collect()
 }
 
-/// Each call that `Table` sends requests for, with the version it answers on the opened table.
-const CALLS: [(&str, u64, Call); 8] = [
-    ("get", 1, |table, keys| rows(vec![table.get(&keys[0])])),
-    ("get_all", 1, |table, keys| rows(table.get_all(keys))),
-    ("a create", 1, |table, keys| {
+/// Each call that `Table` sends requests for, with the count of the two keys that it takes and the version it
+/// answers for each on the opened table.
+const CALLS: [(&str, usize, u64, Call); 8] = [
+    ("get", 1, 1, |table, keys| rows(vec![table.get(&keys[0])])),
+    ("get_all", 2, 1, |table, keys| rows(table.get_all(keys))),
+    ("a create", 1, 1, |table, keys| {
         let absent = format!("{}#absent", keys[0]);
         versions(vec![table.write(&absent, &Write::Create(vec![1]))])
     }),
-    ("an exact write", 2, |table, keys| {
+    ("an exact write", 1, 2, |table, keys| {
         versions(vec![table.write(&keys[0], &exact(keys)[0].1)])
     }),
-    ("write_all", 2, |table, keys| {
+    ("write_all", 2, 2, |table, keys| {
         let writes = exact(keys);
         let writes: Vec<_> = writes
             .iter()
@@ -199,20 +200,22 @@ const CALLS: [(&str, u64, Call); 8] = [
             .collect();
         versions(table.write_all(&writes))
     }),
-    ("a short ask", 2, |table, keys| {
+    ("a short ask", 2, 2, |table, keys| {
         asked(table, keys, Ask::Short)
     }),
-    ("the rest of an ask", 2, |table, keys| {
+    ("the rest of an ask", 2, 2, |table, keys| {
         asked(table, keys, Ask::Rest)
     }),
-    ("a full ask", 2, |table, keys| asked(table, keys, Ask::Full)),
+    ("a full ask", 2, 2, |table, keys| {
+        asked(table, keys, Ask::Full)
+    }),
 ];
 
 /// The description that names another table comes back behind a call, within the next one and ahead of the third.
 #[test]
 fn each_call_counts_ahead_of_the_change_of_tables_and_is_refused_from_then_on() {
     let refused = Fault::Error("ValidationException".to_owned());
-    for (name, version, call) in CALLS {
+    for (name, count, version, call) in CALLS {
         for key in [
             "shard#7",
             "volume#vol-0a",
@@ -229,11 +232,7 @@ fn each_call_counts_ahead_of_the_change_of_tables_and_is_refused_from_then_on() 
             let mut table = site.table();
             table.write("page#9#0", &Write::Create(vec![1])).unwrap();
             let all = |answer: &[Result<u64, Fault>], want: Result<u64, Fault>| {
-                assert!(!answer.is_empty(), "{name} {key}");
-                assert!(
-                    answer.iter().all(|one| *one == want),
-                    "{name} {key}: {answer:?} {want:?}"
-                );
+                assert_eq!(answer, vec![want; count], "{name} {key}");
             };
             all(&call(&mut table, &keys), Ok(version));
             site.restored(&backup);
