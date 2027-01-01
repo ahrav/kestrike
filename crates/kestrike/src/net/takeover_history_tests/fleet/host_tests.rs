@@ -241,20 +241,39 @@ pub(super) fn a_host_lost_in_several_roles_hands_its_shards_to_their_named_stand
 /// checkpoint that the shard's record named in the version which first names the taker owner. The device double's own
 /// capture tells the reads, so a load that reads a unit of another slot fails here whatever it installs, and a
 /// capture that overflowed tells nothing and fails too.
+///
+/// A read that one earlier write of the attach covers whole is left out of those units, as a read-back of the taker's
+/// own capture pass, and the check holds it to that: such reads are none, or one read of each unit, in order, of the
+/// checkpoint that the taker's tenure captured and a later version of the record names. Any further read behind a
+/// write fails, also one of a unit of that capture.
 fn each_takeover_s_load_reads_its_named_checkpoint_alone(report: &Report) {
-    use crate::failover::records::FIRST_SLOT_UNIT;
+    use crate::failover::records::{FIRST_SLOT_UNIT, NamedCheckpoint};
+    let units = |checkpoint: NamedCheckpoint| {
+        let first = FIRST_SLOT_UNIT as u32 + checkpoint.slot * layout().slot_units;
+        first..first + checkpoint.units
+    };
     for (at, (shard, versions)) in report.evidence.histories.iter().take(3).enumerate() {
         let row = &report.shards[at];
         let last = row.recoveries.last().expect("a takeover");
         let taken = versions.iter().find(|version| version.owner == last.host);
         let named = taken.and_then(|version| version.checkpoint);
         let named = named.expect("a takeover's record names a checkpoint");
-        let first = FIRST_SLOT_UNIT as u32 + named.slot * layout().slot_units;
+        let mut checkpoints = versions.iter().filter_map(|version| version.checkpoint);
+        let own = checkpoints.find(|own| own.session == degraded::fence_of(last.tenure));
+        let own = own.expect("a later version names the taker's own capture");
         assert_eq!(row.slot_reads.len(), row.recoveries.len());
+        let (load, back) = (row.slot_reads.last().cloned().flatten()).unzip();
         assert_eq!(
-            row.slot_reads.last(),
-            Some(&Some((first..first + named.units).collect())),
+            load,
+            Some(units(named).collect()),
             "a takeover's load reads, of the checkpoint slots, the units of its named checkpoint alone: shard {}",
+            shard.get()
+        );
+        let back = back.expect("a capture that holds every read");
+        assert!(
+            back.is_empty() || back.iter().copied().eq(units(own)),
+            "a takeover's reads behind a write that covers them read its own capture back, each unit once: shard {}: \
+             units {back:?}",
             shard.get()
         );
     }
@@ -270,12 +289,33 @@ fn each_takeover_s_load_reads_its_named_checkpoint_alone(report: &Report) {
     expected = "a takeover's load reads, of the checkpoint slots, the units of its named checkpoint alone: shard 1"
 )]
 fn control_a_takeover_whose_device_reads_a_unit_of_another_slot_fails_the_check_of_its_reads() {
+    a_host_loss_whose_taker_s_device_reads_a_unit_of_another_slot(false);
+}
+
+/// The same read behind a write that covers it, both ahead of every command in the capture that tells the reads of
+/// H3's takeover of s0. The read then counts as a read-back, and the load's reads are the named checkpoint's alone.
+/// H3's capture pass of s0 has read nothing back where the sweep starts on root 1, so the one unit is no read-back of
+/// its capture, though that capture comes to hold the unit. The run keeps its credit and every other assertion of the
+/// case, and the check fails.
+#[test]
+#[should_panic(
+    expected = "a takeover's reads behind a write that covers them read its own capture back, each unit once: shard 1: units [12]"
+)]
+fn control_a_takeover_whose_device_reads_a_unit_of_another_slot_behind_a_write_fails_the_check_of_its_reads()
+ {
+    a_host_loss_whose_taker_s_device_reads_a_unit_of_another_slot(true);
+}
+
+/// The host loss on root 1 with the stray read of both controls, behind a write of the unit where `behind_write` says
+/// so, and then the case's two checks.
+fn a_host_loss_whose_taker_s_device_reads_a_unit_of_another_slot(behind_write: bool) {
     use crate::failover::records::FIRST_SLOT_UNIT;
     let config = Config::host_loss(1);
     let (mut fleet, draws) = hosted_unstarted(&config);
     let named = fleet.record_now(0).checkpoint.expect("a seeded checkpoint");
     let other = (named.slot + 1) % layout().slots;
-    fleet.cells[0].stray_read = Some(FIRST_SLOT_UNIT as u32 + other * layout().slot_units);
+    let unit = FIRST_SLOT_UNIT as u32 + other * layout().slot_units;
+    fleet.cells[0].stray_read = Some((unit, behind_write));
     let _guards = super::guards(&config);
     let report = fleet.play_script(draws).expect("a run inside the limits");
     assert_eq!(report.credit(), Verdict::Pass, "{}", report.summary());
