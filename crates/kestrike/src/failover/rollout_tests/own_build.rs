@@ -297,6 +297,31 @@ fn each_command_decides(rows: Vec<(&str, FormatSet, Option<Detail>)>) {
     }
 }
 
+/// Report schema 8 is the highest that any tree of `main`'s history without `VolumeEntry::held_unrefused_load`
+/// sealed. The figure is read from git and from no constant under test, and a change that admits it owes a decision
+/// of its own. The set differs from this build's in its report row alone, so the report refuses it and no other family.
+#[test]
+fn a_build_at_report_schema_8_is_refused_beside_this_build() {
+    let current = FormatSet::current();
+    let before = with_row(current, Family::Report, Versions::one(8));
+    let refused = Err(FormatRefusal::PresentReads(Family::Report));
+    for rollback in [false, true] {
+        assert_eq!(
+            compatible(&before, &current, rollback),
+            refused,
+            "schema 8 as the present build, rollback {rollback}"
+        );
+        assert_eq!(
+            compatible(&current, &before, rollback),
+            refused,
+            "schema 8 as the target, rollback {rollback}"
+        );
+    }
+    assert!(!before.reads(&current, Family::Report));
+    assert!(!current.reads(&before, Family::Report));
+    each_command_decides(vec![("a target at schema 8", before, own_reads())]);
+}
+
 #[test]
 fn a_target_that_writes_a_coverage_page_this_build_cannot_read_is_refused_and_admits_nothing() {
     let current = FormatSet::current();

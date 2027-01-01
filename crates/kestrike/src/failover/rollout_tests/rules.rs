@@ -3641,30 +3641,39 @@ fn receipts(count: usize) -> (World, Gate, Action) {
         let [Decision::Admitted(action), Decision::Accepted] = outcome.decisions[..] else {
             panic!("handoff {n}: {:?}", outcome.decisions);
         };
+        assert_eq!(outcome.details, [None, None], "handoff {n}");
         first.get_or_insert(action);
     }
     (world, gate, first.expect("a count above zero"))
 }
 
-/// A gate keeps each handoff's receipt for its life, and holds at most `MAX_HOSTS` of them: once that many
-/// handoffs were admitted, a handoff under a new id is refused, while a replay of a held id still answers its first
-/// action and admits nothing.
+/// A gate holds at most `MAX_HOSTS` handoff receipts. The lookup runs ahead of the bound: once the gate holds that
+/// many, a copy of the first handoff is still answered from its row, marked a receipt, and admits nothing. The bound
+/// refuses a handoff under a new id before the gate reads the shard's record, so one at the record's tenure and one
+/// at a tenure the record does not hold both read `Receipts`, and neither carries a detail.
 #[test]
 fn a_gate_at_its_bound_of_handoff_receipts_refuses_a_new_handoff_and_answers_a_replay() {
     use crate::failover::zone_loop::directory::MAX_HOSTS;
     let (mut world, mut gate, first) = receipts(MAX_HOSTS);
+    let record = &world.records[&shard(1)];
+    let moved = Command::Handoff {
+        id: receipt_id(MAX_HOSTS + 1),
+        shard: shard(1),
+        generation: record.generation,
+        attempts: record.attempts + 1,
+    };
     let commands = vec![
         receipt_command(&world, MAX_HOSTS),
+        moved,
         receipt_command(&world, 0),
     ];
     let full = tick(&mut gate, &mut world, commands);
+    let refused = Decision::Refused(Reason::Receipts);
     assert_eq!(
         full.decisions,
-        [
-            Decision::Refused(Reason::Receipts),
-            Decision::Admitted(first)
-        ]
+        [refused, refused, Decision::Admitted(first)]
     );
+    assert_eq!(full.details, [None, None, Some(Detail::Receipt)]);
     assert_eq!(full.admitted, []);
 }
 
