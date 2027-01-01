@@ -167,7 +167,7 @@
   {"case": "a_committed_reach_observes_the_operator_hold_and_the_batches_its_injection_sets",
    "document": "verification/readiness/gamedays.json",
    "region": [{"member": ["entries", {"id": "GD-5"}, "oracle", "reach"]}],
-   "in": ["`holds.operator` true", "`holds.operator` false", "batch",
+   "in": ["the reconciler status read after the last stop and before the first start request shows `holds.operator` true", "`holds.operator` false", "batch",
           "and so does the status read before the first start request of every later batch",
           "no batch of a partition after a batch of a later one",
           "and after that read the run keeps the version RB-zone-return step 5 wrote to clear the drill's own hold and the next fresh admitted status showing that `directory_version` and `holds.operator` false, as restoration requires",
