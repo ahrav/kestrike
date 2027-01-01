@@ -1332,7 +1332,8 @@ impl Hand<'_> {
 }
 
 /// Behind an unproven driver stop, this process's owner lock holds custody of the device until the stop mark
-/// stands. `extending` requests more time for the process to write the stop mark before the unit sends SIGKILL.
+/// stands. `extending` requests more time for the process to write the stop mark before the unit's stop timeout
+/// runs out and the service manager gives the unit up with its owner running.
 fn extending(limit_s: u64) -> std::io::Result<Extending> {
     let timeout = Duration::from_millis(stop_timeout_ms(limit_s));
     let socket = std::env::var_os(super::extend::NOTIFY_SOCKET);

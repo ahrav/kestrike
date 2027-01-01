@@ -1519,7 +1519,7 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "Where the stop mark cannot be written behind an unproven stop, the owner does not end: it keeps the owner lock and writes the mark again each second, and ending it there is a killed owner",
         "From an unproven stop until its mark stands, the owner asks the service manager to extend its unit's stop timeout, once at the stop and again each second, or each quarter of that timeout where that is shorter.",
         "While the manager takes the asks, a stop of the unit by stop or by a failed start reaches that command's limit with the owner running: the command releases nothing and exits 1.",
-        "A reload of the service manager during that stop can end the owner at its unit's own stop timeout, which is a killed owner.",
+        "A reload of the service manager during that stop can put the unit's own stop timeout back: the manager sends no kill when it runs out, and the owner stays as an owner that sent no ask does.",
         "Over a state directory of another identity stop ends its units of the cycle and releases nothing: it exits 1 where it ended a unit now, a unit's end failed or it left a unit running, and 2 where it ended none and no custody mark holds it at 1",
         "The measure command takes that lock ahead of its admission and keeps it until its tenure holds the owner lock, or until it has handed the device back where no tenure does.",
         "A stop beside it ends no unit and releases nothing while the measure command keeps the lock, and its release is refused at the owner lock while the tenure runs.",
@@ -1584,10 +1584,20 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
         "start exits 1 where the test executable's path is unreadable or not UTF-8.",
         "start's wait for the open record fails where the owner's confirmed ready record holds another digest than the SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.",
         "fill and check exit 2 too where the pattern record that they read ahead of the ledger cannot be read or names another workload, seed or key count",
-        "The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit, which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole limit for the unit's end",
+        "The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit, which leaves it a quarter for its clean stop inside that timeout, and stop waits one whole limit for the unit's end",
+        "The unit's setting SendSIGKILL=no keeps the service manager from a kill when that timeout runs out: a stop of the unit, by stop or by a failed start, sends the owner the stop signal through the manager and no signal of its own, and an owner that does not end stays.",
+        "Where the owner of a unit that stop asked has not ended at stop's limit, stop exits 1, and the last line of its error stream names the unit in these words: the owner of the unit <run>-<cycle>-<ordinal> did not end inside the limit and was sent no kill.",
+        "stop asks a unit that stays listed once and releases nothing while the owner holds the owner lock; the owner stays as it was.",
+        "While that owner runs, a start over the state directory exits 2, a further stop exits 1 the same way, fill and check read no ended owner, and a release is refused at the owner lock.",
+        "A service manager that has waited a second stop timeout gives the unit up as failed with the owner left running, as systemd 252 did: no unit then shows the owner, start exits 2 at the owner lock, and stop finds no unit, releases nothing and exits 1.",
+        "Wait for the owner's end and run stop again, which releases once the owner has ended.",
+        "Where the cycle's order names a kill, end the unit by its name through the service manager and run stop behind it: that is a killed owner, and on a host with no IOMMU the next bind then waits for the proof of a quiet controller or for the host's next boot.",
     ] {
         assert!(unwrapped.contains(sentence), "{sentence}");
     }
+    // The usage text quotes the words of a stop at its limit as the stop writes them.
+    let quoted = super::units::outlasted("<run>-<cycle>-<ordinal>");
+    assert!(unwrapped.contains(&quoted), "{quoted}");
     let words = USAGE.split_whitespace().collect::<Vec<_>>().join(" ");
     let unnamed = "107 bytes at most; for start, on a file system that gives an unnamed file (O_TMPFILE), with /proc mounted: start links the identity record from such a file and takes its lifecycle lock through /proc/thread-self/fd; start also holds it, behind the owner lock and ahead of the device probe, to the soak store's rule for its state directory, outside the volatile roots by identity and on a file system whose type reads other than tmpfs and ramfs, and the owner's store holds it to that rule at each draw; stop, fill and check apply no such rule of their own; a scan of its records";
     assert!(words.contains(unnamed), "{unnamed}");

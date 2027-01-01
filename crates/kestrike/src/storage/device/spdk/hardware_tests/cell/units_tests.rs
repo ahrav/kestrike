@@ -18,9 +18,9 @@ use super::state;
 use super::tools::Watched;
 use super::units::{
     LISTING_BYTES, Listing, Live, OWNER_CASE, POLL, Ran, Runner, Stopped, Systemd, TOOL_PATH,
-    Units, Unlaunched, Waited, awaited, awaited_by, census, closed, ended, ended_by, jobs_words,
-    launched, list_words, live_units, named, none_above, over_budget, own_unit,
-    pending_ready_record, queued_units, ran, ready_digest, ready_record, reaped, run_words,
+    Units, Unlaunched, Waited, awaited, awaited_by, cased_words, census, closed, ended, ended_by,
+    jobs_words, launched, list_words, live_units, named, none_above, over_budget, own_unit,
+    pending_ready_record, prefix, queued_units, ran, ready_digest, ready_record, reaped, run_words,
     show_words, stated_over, stop_exit, stop_exit_by, stop_status, stop_timeout_ms, stop_words,
     system_tool, unit_name, waited,
 };
@@ -1540,6 +1540,7 @@ other-4-1.service loaded active running other
             "--property=LimitMEMLOCK=infinity",
             "--property=TimeoutStopSec=30000ms",
             "--property=NotifyAccess=main",
+            "--property=SendSIGKILL=no",
             "--setenv=KESTRIKE_CELL_RUN=made-run-1",
             "/opt/kestrike-test",
             "--exact",
@@ -3553,7 +3554,10 @@ fn a_unit_gone_behind_its_refused_read_is_no_unit_left_running() {
             &[&[&own, &gone], &[&own], &[&own]],
             &[(&own, held.as_str()), (&gone, "")],
             3,
-            Err("a unit of the cycle stayed active past the limit".to_owned()),
+            Err(format!(
+                "a unit of the cycle stayed active past the limit; the owner of the unit {own} did not end inside \
+                 the limit and was sent no kill"
+            )),
             vec![
                 list(),
                 read_of(&own),
@@ -4000,4 +4004,456 @@ fn the_units_of_systemd_read_a_unit_s_launch_from_the_environment_systemctl_show
     let request = ended.find("units.stop(&live.unit, limit_us)");
     assert!(read.is_some() && read < request, "{ended}");
     assert_eq!(ended.matches("units.stop(").count(), 1, "{ended}");
+}
+
+/// A service manager whose one unit stays listed. Its stop request leaves the clock at `after` and returns
+/// `error`, or where it has none answers that the unit ended. `kills` is whether that request is a kill.
+struct Overrun {
+    unit: String,
+    now: Rc<Cell<Option<u64>>>,
+    after: Option<u64>,
+    error: Option<String>,
+    kills: bool,
+    asked: u32,
+}
+
+impl Units for Overrun {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+        let live = Live {
+            unit: self.unit.clone(),
+            state: Some("deactivating".to_owned()),
+            named: true,
+        };
+        Ok(vec![live])
+    }
+
+    fn stop(&mut self, unit: &str, _: u64) -> Result<Stopped, String> {
+        assert_eq!(unit, self.unit);
+        self.asked += 1;
+        self.now.set(self.after);
+        match &self.error {
+            Some(error) => Err(error.clone()),
+            None => Ok(Stopped::Ended),
+        }
+    }
+
+    fn kills(&self) -> bool {
+        self.kills
+    }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// A stop request that returns its error with the clock at or past the limit, or unread, ran into the limit while
+/// its unit's owner still ran, and so did one whose unit the listing at the limit still names: the stop's error
+/// names the unit and says that the owner did not end and was sent no kill. An error that returns inside the limit
+/// says nothing of the owner, and neither does a stop whose request is a kill. Each way the unit is asked once.
+#[test]
+fn a_stop_that_runs_into_its_limit_names_the_unit_whose_owner_did_not_end_and_was_sent_no_kill() {
+    const LIMIT_US: u64 = 600_000_000;
+    let scratch = Scratch::new();
+    let base = base(scratch.path());
+    let unfinished = "systemctl stop made-run-1-4-1: systemctl: unfinished at the limit";
+    let refused = "systemctl stop made-run-1-4-1: exit status: 1";
+    let unkilled = "systemctl kill made-run-1-4-1: systemctl: unfinished at the limit";
+    let listed = "a unit of the cycle stayed active past the limit";
+    let outlasted =
+        "the owner of the unit made-run-1-4-1 did not end inside the limit and was sent no kill";
+    let named = |error: &str| format!("{error}; {outlasted}");
+    type Row<'r> = (&'r str, Option<&'r str>, Option<u64>, bool, String);
+    let rows: [Row<'_>; 8] = [
+        (
+            "a request's error at the limit",
+            Some(unfinished),
+            Some(LIMIT_US),
+            false,
+            named(unfinished),
+        ),
+        (
+            "a request's error past the limit",
+            Some(unfinished),
+            Some(LIMIT_US + 1),
+            false,
+            named(unfinished),
+        ),
+        (
+            "a request's error with the clock unread",
+            Some(unfinished),
+            None,
+            false,
+            named(unfinished),
+        ),
+        (
+            "a request's error inside the limit",
+            Some(refused),
+            Some(LIMIT_US - 1),
+            false,
+            refused.to_owned(),
+        ),
+        (
+            "a unit listed at the limit behind its request",
+            None,
+            Some(LIMIT_US),
+            false,
+            named(listed),
+        ),
+        (
+            "a unit listed with the clock unread behind its request",
+            None,
+            None,
+            false,
+            named(listed),
+        ),
+        (
+            "a kill's error at the limit",
+            Some(unkilled),
+            Some(LIMIT_US),
+            true,
+            unkilled.to_owned(),
+        ),
+        (
+            "a unit listed at the limit behind its kill",
+            None,
+            Some(LIMIT_US),
+            true,
+            listed.to_owned(),
+        ),
+    ];
+    for (what, error, after, kills, told) in rows {
+        let now = Rc::new(Cell::new(Some(1)));
+        let mut units = Overrun {
+            unit: unit_name(&base, 1),
+            now: Rc::clone(&now),
+            after,
+            error: error.map(str::to_owned),
+            kills,
+            asked: 0,
+        };
+        let mut clock = || now.get();
+        let ended = ended_by(
+            &base,
+            STATE,
+            &mut units,
+            (&mut clock, LIMIT_US),
+            &mut |_| {},
+        );
+        assert_eq!(ended, Err(told), "{what}");
+        assert_eq!(units.asked, 1, "{what}: one stop request");
+    }
+}
+
+const UNANSWERING: &str = "KESTRIKE_CELL_CASE_UNANSWERING_ROOT";
+const UNANSWERING_CASE: &str = concat!(
+    "storage::device::spdk::hardware_tests::cell::units_tests::",
+    "a_stop_of_an_owner_that_does_not_answer_the_stop_signal_fails_at_its_limit_and_leaves_the_owner_running",
+);
+/// The stand-in owner ends by itself at this age, so that no end of a case leaves one behind.
+const UNANSWERING_LIFE: Duration = Duration::from_secs(120);
+const UNANSWERING_PATIENCE: Duration = Duration::from_secs(60);
+static STOP_SIGNALS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+extern "C" fn stop_signal_counted(_: libc::c_int) {
+    STOP_SIGNALS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The stand-in owner: a process that counts each SIGTERM and does not end for one. It writes its process ID at
+/// `ready`, answers an entry at `ask` with its count at `answer`, and ends at an entry at `end` or at
+/// `UNANSWERING_LIFE`, with its count at `ended`.
+fn unanswering(root: &Path) {
+    let handler = stop_signal_counted as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    // SAFETY: the handler makes one atomic add, which is async-signal-safe, and touches nothing of the thread
+    // it interrupts.
+    let installed = unsafe { libc::signal(libc::SIGTERM, handler) };
+    assert_ne!(installed, libc::SIG_ERR, "the stop signal's handler");
+    let told = |name: &str, text: String| {
+        let staged = root.join(format!("{name}.tmp"));
+        std::fs::write(&staged, text).unwrap();
+        std::fs::rename(&staged, root.join(name)).unwrap();
+    };
+    let count = || {
+        STOP_SIGNALS
+            .load(std::sync::atomic::Ordering::SeqCst)
+            .to_string()
+    };
+    told("ready", std::process::id().to_string());
+    let began = Instant::now();
+    while !root.join("end").exists() && began.elapsed() < UNANSWERING_LIFE {
+        if root.join("ask").exists() && !root.join("answer").exists() {
+            told("answer", count());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    told("ended", count());
+}
+
+/// `stood` returns the text of the entry `name` of `root` once the stand-in owner has put it there.
+fn stood(root: &Path, name: &str) -> String {
+    let began = Instant::now();
+    loop {
+        if let Ok(text) = std::fs::read_to_string(root.join(name)) {
+            return text;
+        }
+        let waited = began.elapsed() < UNANSWERING_PATIENCE;
+        assert!(waited, "the stand-in owner left no entry {name}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn setting<'w>(words: &'w [String], name: &str) -> Option<&'w str> {
+    let named = format!("--property={name}=");
+    words.iter().find_map(|word| word.strip_prefix(&named))
+}
+
+/// A stand-in for the service manager over one unit whose main process is a child of the case. It takes the
+/// unit's settings from the launch's words, as the manager does: it sends the stop signal once and waits the stop
+/// timeout for the main process's end, and where that wait runs out it sends SIGKILL, unless the words hold
+/// `SendSIGKILL=no`. A main process that it may not signal again stays, and the stop request ends unfinished at its
+/// caller's limit.
+struct Keeping {
+    unit: String,
+    main: std::process::Child,
+    timeout: Duration,
+    kills: bool,
+    asked: Option<Instant>,
+    sent: Vec<libc::c_int>,
+}
+
+impl Keeping {
+    fn launched(unit: String, words: &[String], root: &Path) -> Self {
+        let timeout = setting(words, "TimeoutStopSec").unwrap();
+        let timeout = timeout.strip_suffix("ms").unwrap().parse().unwrap();
+        let mut owner = std::process::Command::new(std::env::current_exe().unwrap());
+        owner.args([
+            "--exact",
+            UNANSWERING_CASE,
+            "--nocapture",
+            "--test-threads=1",
+        ]);
+        owner.env(UNANSWERING, root);
+        owner.stdin(std::process::Stdio::null());
+        owner.stderr(std::process::Stdio::null());
+        let mut quiet = super::binding::spawn_quiet();
+        let spawned =
+            super::binding::spawned(&mut quiet, owner.stdout(std::process::Stdio::null()));
+        drop(quiet);
+        Self {
+            unit,
+            main: spawned.unwrap(),
+            timeout: Duration::from_millis(timeout),
+            kills: setting(words, "SendSIGKILL") != Some("no"),
+            asked: None,
+            sent: Vec::new(),
+        }
+    }
+
+    fn running(&mut self) -> bool {
+        self.main.try_wait().unwrap().is_none()
+    }
+
+    fn signal(&mut self, signal: libc::c_int) {
+        let main = libc::pid_t::try_from(self.main.id()).unwrap();
+        // SAFETY: the caller read the child as running, so it is unreaped and `main` still names it.
+        assert_eq!(unsafe { libc::kill(main, signal) }, 0);
+        self.sent.push(signal);
+    }
+}
+
+impl Drop for Keeping {
+    fn drop(&mut self) {
+        let _ = self.main.kill();
+        let _ = self.main.wait();
+    }
+}
+
+impl Units for Keeping {
+    fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
+        let state = match self.asked {
+            Some(_) => "deactivating",
+            None => "active",
+        };
+        let live = Live {
+            unit: self.unit.clone(),
+            state: Some(state.to_owned()),
+            named: true,
+        };
+        Ok(self.running().then_some(live).into_iter().collect())
+    }
+
+    fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String> {
+        assert_eq!(unit, self.unit);
+        if !self.running() {
+            return Ok(Stopped::Ended);
+        }
+        let asked = match self.asked {
+            Some(asked) => asked,
+            None => {
+                self.signal(libc::SIGTERM);
+                *self.asked.insert(Instant::now())
+            }
+        };
+        let mut timed_out = false;
+        loop {
+            if !self.running() {
+                return Ok(Stopped::Ended);
+            }
+            if !super::measure::inside(clock_us(), limit_us) {
+                return Err(format!(
+                    "systemctl stop {unit}: systemctl: unfinished at the limit"
+                ));
+            }
+            if !timed_out && asked.elapsed() >= self.timeout {
+                timed_out = true;
+                if self.kills {
+                    self.signal(libc::SIGKILL);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// An owner that does not end for the stop signal outlasts its unit's stop timeout under the launch's words: the
+/// manager sends it the one stop signal, the stop fails at its command's limit in the words that name the unit, and
+/// the owner still runs, answers and ends by itself with no signal's status.
+#[test]
+fn a_stop_of_an_owner_that_does_not_answer_the_stop_signal_fails_at_its_limit_and_leaves_the_owner_running()
+ {
+    if let Some(root) = std::env::var_os(UNANSWERING) {
+        return unanswering(Path::new(&root));
+    }
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let executable = std::env::current_exe().unwrap();
+    let executable = executable.to_str().unwrap();
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let mut base = base(root);
+    base.limit_s = 1;
+    let unit = unit_name(&base, 1);
+    let lane = (OWNER_CASE, super::subcommands::Started::Case);
+    let words = cased_words(&unit, base.limit_s, (&[], &[]), executable, lane).unwrap();
+    let mut manager = Keeping::launched(unit, &words, root);
+    let owner = stood(root, "ready");
+    assert_eq!(owner, manager.main.id().to_string(), "the owner's line");
+    let timeout = manager.timeout;
+    let mut clock = clock_us;
+    let limit_us = clock_us().unwrap() + base.limit_s * 1_000_000;
+    let began = Instant::now();
+    let stopped = ended(&base, STATE, &mut manager, (&mut clock, limit_us));
+    let waited = began.elapsed();
+    let failed = "systemctl stop made-run-1-4-1: systemctl: unfinished at the limit; the owner of the unit \
+                  made-run-1-4-1 did not end inside the limit and was sent no kill";
+    assert_eq!(stopped, Err(failed.to_owned()));
+    assert!(waited >= timeout, "{waited:?} passes the stop timeout");
+    let within = Duration::from_secs(base.limit_s) + UNANSWERING_PATIENCE;
+    assert!(waited < within, "{waited:?} ends at the limit");
+    assert_eq!(manager.sent, [libc::SIGTERM], "the one stop signal");
+    assert!(manager.running(), "the owner runs behind the stop");
+    std::fs::write(root.join("ask"), "").unwrap();
+    assert_eq!(stood(root, "answer"), "1", "the owner's stop signals");
+    std::fs::write(root.join("end"), "").unwrap();
+    let ended = manager.main.wait().unwrap();
+    assert!(ended.success(), "the owner ends by itself: {ended}");
+    assert_eq!(stood(root, "ended"), "1", "the owner's last count");
+}
+
+/// Whether the case can start a unit: it runs as root, and the host's service manager answers a listing.
+fn managed(base: &super::inputs::Base) -> bool {
+    let limit_us = clock_us().and_then(|now| now.checked_add(5_000_000));
+    let listed = |limit_us| Systemd::new(5).active(&prefix(base), limit_us).is_ok();
+    super::commands::own_euid() == 0 && limit_us.is_some_and(listed)
+}
+
+const UNMANAGED: &str =
+    "UNMANAGED no unit was started: the case starts one as root beside a service manager alone";
+
+/// The same owner under the host's service manager, where the case runs as root beside one, as a unit with the
+/// launch's settings and a limit of 8 s: the cell's stop of the unit fails at its limit, past the unit's stop
+/// timeout of 4 s, in the words that name the unit, and the owner still answers behind it and ends by itself,
+/// which an owner that a kill ended does not. The case prints `UNANSWERED` with the count of stop signals the owner
+/// got, and `UNMANAGED` where it started no unit.
+#[test]
+fn the_service_manager_sends_an_owner_that_does_not_answer_the_stop_signal_no_kill_at_its_stop_timeout()
+ {
+    use std::os::unix::fs::MetadataExt;
+    let scratch = Scratch::new();
+    let root = scratch.path();
+    let mut base = base(root);
+    base.run = format!("unanswering-{}", std::process::id());
+    base.limit_s = 8;
+    if !managed(&base) {
+        return super::said::written(&UNMANAGED);
+    }
+    let unit = unit_name(&base, 1);
+    let meta = std::fs::metadata(root).unwrap();
+    let state = (meta.dev(), meta.ino());
+    let executable = std::env::current_exe().unwrap();
+    let executable = executable.to_str().unwrap();
+    let env = [
+        (UNANSWERING.to_owned(), root.to_str().unwrap().to_owned()),
+        (
+            super::inputs::Reader::name("STATE_ID"),
+            format!("{}:{}", state.0, state.1),
+        ),
+    ];
+    let lane = (OWNER_CASE, super::subcommands::Started::Case);
+    let mut words = cased_words(&unit, base.limit_s, (&env, &[]), executable, lane).unwrap();
+    // The unit runs this case's stand-in in the owner's place, under the launch's own settings.
+    let at = words.iter().position(|word| word == executable).unwrap();
+    words.truncate(at + 1);
+    let stand_in = [
+        "--exact",
+        UNANSWERING_CASE,
+        "--nocapture",
+        "--test-threads=1",
+    ];
+    words.extend(stand_in.map(str::to_owned));
+    let mut units = Systemd::new(base.limit_s);
+    let launched = units.run(&words);
+    launched.unwrap_or_else(|unlaunched| panic!("{unlaunched}"));
+    let owner = stood(root, "ready");
+    let mut clock = clock_us;
+    let limit_us = clock_us().unwrap() + base.limit_s * 1_000_000;
+    let began = Instant::now();
+    let stopped = ended(&base, state, &mut units, (&mut clock, limit_us));
+    let waited = began.elapsed();
+    let stopped = stopped.unwrap_err();
+    let asked = format!("systemctl stop {unit}: systemctl: unfinished at the limit");
+    let outlasted =
+        format!("the owner of the unit {unit} did not end inside the limit and was sent no kill");
+    let worded = stopped.starts_with(&asked) && stopped.ends_with(&outlasted);
+    assert!(worded, "{stopped}");
+    let timeout = Duration::from_secs(4);
+    assert!(waited >= timeout, "{waited:?} passes the stop timeout");
+    let within = Duration::from_secs(base.limit_s) + UNANSWERING_PATIENCE;
+    assert!(waited < within, "{waited:?} ends at the limit");
+    std::fs::write(root.join("ask"), "").unwrap();
+    let signals: u32 = stood(root, "answer").parse().unwrap();
+    assert!(signals >= 1, "the owner got the stop signal");
+    std::fs::write(root.join("end"), "").unwrap();
+    let last: u32 = stood(root, "ended").parse().unwrap();
+    let began = Instant::now();
+    loop {
+        let limit_us = clock_us().unwrap() + 5_000_000;
+        if units.active(&prefix(&base), limit_us).unwrap().is_empty() {
+            break;
+        }
+        let waited = began.elapsed() < UNANSWERING_PATIENCE;
+        assert!(
+            waited,
+            "the unit {unit} stays listed behind its owner's end"
+        );
+        std::thread::sleep(POLL);
+    }
+    super::said::written(&format_args!(
+        "UNANSWERED {unit}: its stop failed behind {} ms of a limit of {} ms; its owner, process {owner}, ran \
+         on, had the stop signal {signals} times by then and {last} times in all, and ended by itself",
+        waited.as_millis(),
+        base.limit_s * 1_000
+    ));
 }

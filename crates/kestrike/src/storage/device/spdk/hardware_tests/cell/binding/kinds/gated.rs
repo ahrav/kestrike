@@ -240,6 +240,10 @@ impl<U: Units> Units for ByRecord<'_, U> {
         self.units.stop(unit, limit_us)
     }
 
+    fn kills(&self) -> bool {
+        self.units.kills()
+    }
+
     fn launched_over(
         &mut self,
         unit: &str,

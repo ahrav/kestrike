@@ -17126,6 +17126,19 @@ fn start_submits_one_unit_with_its_kind_s_variables_once_and_unwinds_that_unit()
     assert_eq!(count(&stated), 1, "{ahead:?}");
     assert_eq!(named("--property=TimeoutStopSec="), 1, "{ahead:?}");
     assert_eq!(count("--property=TimeoutStopSec=1000ms"), 1, "{ahead:?}");
+    // The unit's settings are these four and the names the launch unsets: the stop limit, with the word that keeps
+    // the service manager from a kill where it runs out, and no other bound or signal of the manager's.
+    let settings: Vec<&str> = (ahead.iter())
+        .filter_map(|word| word.strip_prefix("--property="))
+        .filter(|setting| !setting.starts_with("UnsetEnvironment="))
+        .collect();
+    let kept = [
+        "LimitMEMLOCK=infinity",
+        "TimeoutStopSec=1000ms",
+        "NotifyAccess=main",
+        "SendSIGKILL=no",
+    ];
+    assert_eq!(settings, kept, "{ahead:?}");
     let shown = [(LAUNCHED.to_owned(), bound.state.clone(), 1)];
     assert_eq!(units.shown, shown, "shows names the submitted unit");
     assert_eq!(
@@ -25095,4 +25108,110 @@ fn an_owner_s_failed_end_record_states_the_cause_its_tenure_hands_and_every_othe
         (0, Some(clean)),
         "a clean tenure states no cause"
     );
+}
+
+/// An owner that a stop did not end keeps the owner lock while it runs, and the unit's launch keeps the service
+/// manager from a kill. The case holds that lock in the owner's place and runs each next command's part over the
+/// state directory in the two states the manager shows: its unit still listed, and its unit no longer listed, as
+/// a unit that the manager gave up is, at a stop's request or ahead of it. A stop fails at its limit in the words
+/// that name the unit, or sees the unit gone, and exits 1; a start is refused ahead of any launch; a release is
+/// refused at the owner lock; no end record stands for fill and check to read an ended owner from; and the binding
+/// and the device stay as they stood. A stop of an owner that ends at its request reads apart from each: it returns
+/// no error, and its release goes ahead, takes the binding's record and hands the device back.
+#[test]
+fn each_next_command_over_an_owner_that_a_stop_did_not_end_leaves_it_and_reads_no_stopped_owner() {
+    use super::commands::{idle_with_room, released};
+    use super::units_tests::{Placed, launched_at};
+    let _quiet = super::binding::spawn_quiet();
+    let bound = Bound::on("nvme");
+    let (base, _) = admitted_on(&bound);
+    let (state, boot) = (bound.state.as_path(), bound.mappings.pair().1);
+    let identity = super::record::identity(&base, SERIAL, "nvme1n1");
+    state::publish(&bound.held(), super::record::IDENTITY, identity.as_bytes()).unwrap();
+    let record = bound.record();
+    assert!(record.is_some(), "premise: the device is bound on record");
+    let unrestored = (UNRESTORED.to_owned(), UNRESTORED.to_owned());
+    let binder = bound.binder();
+    let dir = directory_held(state);
+    let stride = base.limit_s * 1_000_000 / 16;
+    let now = std::cell::Cell::new(0);
+    let tick = || {
+        now.set(now.get() + stride);
+        Some(now.get())
+    };
+    let release = |serial: &str, limit: u64| {
+        released(&binder, serial, None, (&mut || tick(), limit), base.limit_s)
+    };
+    let listed = |stuck: bool| {
+        let launched = launched_at(held_id(state));
+        let mut units = Placed::of(vec![(UNIT.to_owned(), Ok(launched))]);
+        units.stuck = stuck;
+        units
+    };
+    let untouched = |what: &str| {
+        assert!(bound.record() == record, "{what}: the binding's record");
+        assert_eq!(bound.overrides(), unrestored, "{what}: the device");
+        let ended = end_status(state, 1, &base);
+        assert_eq!(ended, Ok(None), "{what}: no end record stands");
+    };
+    let custody = (Some(boot), false);
+    let outlasted = "a unit of the cycle stayed active past the limit; the owner of the unit made-run-1-4-1 did \
+                     not end inside the limit and was sent no kill";
+
+    // The owner's process holds the owner lock for as long as it runs.
+    let owner = locked(state);
+    for what in ["the first stop", "a second stop beside the unit"] {
+        let mut units = listed(true);
+        let stop = stopped(&base, held_id(state), &mut units, &mut || tick(), |limit| {
+            release(SERIAL, limit)
+        });
+        assert_eq!(stop, Err(outlasted.to_owned()), "{what}");
+        assert_eq!(units.stopped, [UNIT], "{what}: one stop request");
+        untouched(what);
+        let mut units = listed(true);
+        let exit = stop_run(
+            &base,
+            &dir,
+            &mut units,
+            &mut || tick(),
+            || Ok(release),
+            custody,
+        );
+        assert_eq!(exit, 1, "{what}: the command's exit");
+        untouched(what);
+    }
+    let mut units = listed(true);
+    let start = idle_with_room(lifecycle(state).unwrap(), &mut units, &base);
+    assert_eq!(start.err(), Some(2), "a start beside the unit");
+    assert_eq!(units.stopped.len(), 0, "a start asks no unit to stop");
+    untouched("a start beside the unit");
+
+    let gone = "a stop behind a unit that the manager gave up";
+    for mut units in [listed(false), Placed::of(Vec::new())] {
+        let stop = stopped(&base, held_id(state), &mut units, &mut || tick(), |limit| {
+            release(SERIAL, limit)
+        });
+        assert_eq!(stop, Ok(1), "{gone}: it released nothing");
+        untouched(gone);
+    }
+    let start = admitted_start(&base, euid(), |_| Ok(bindable(&base)));
+    let refused = start.map(drop).unwrap_err();
+    let held = "KESTRIKE_CELL_STATE: the owner lock: WouldBlock";
+    assert_eq!(refused, (2, held.to_owned()), "a start behind that unit");
+    let absent = !state.join(record_name("start", 2)).exists();
+    assert!(absent, "a refused start leaves no start record");
+    let limit = tick().unwrap() + 2_000_000;
+    assert_eq!(release(SERIAL, limit), (false, None), "a release");
+    untouched("a release");
+
+    drop(owner);
+    let mut units = listed(false);
+    let stop = stopped(&base, held_id(state), &mut units, &mut || tick(), |limit| {
+        release(SERIAL, limit)
+    });
+    assert_eq!(stop, Ok(1), "a stop of an owner that ends at its request");
+    assert_eq!(units.stopped, [UNIT], "that stop's one request");
+    assert_eq!(bound.record(), None, "that stop released the binding");
+    let restored = (RESTORED.to_owned(), UNRESTORED.to_owned());
+    assert_eq!(bound.overrides(), restored, "that stop released the device");
 }

@@ -210,8 +210,22 @@ invalidated, fails rule 1 in both arms where that last fill stands at a later ve
 fills are not credited; elsewhere an intact hit fails rule 2 in both arms behind a boundary record, and with
 no boundary record it is rule 6's to find, and the control arm leaves it unjudged.
 The unit's stop timeout is half of KESTRIKE_CELL_LIMIT_S: the owner drains for at most a quarter of the limit,
-which leaves it a quarter for its clean stop before the service manager kills it, and stop waits one whole
-limit for the unit's end. The owner's release of the device behind its stop has no deadline of its own: it
+which leaves it a quarter for its clean stop inside that timeout, and stop waits one whole
+limit for the unit's end. The unit's setting SendSIGKILL=no keeps the
+service manager from a kill when that timeout runs out: a stop of the unit, by stop
+or by a failed start, sends the owner the stop signal through the manager and no signal of its own,
+and an owner that does not end stays. Where the owner of a unit that stop asked has not ended at stop's limit,
+stop exits 1, and the last line of its error stream names the unit in these words: the owner of the unit
+<run>-<cycle>-<ordinal> did not end inside the limit and was sent no kill. stop asks a unit that stays listed once and
+releases nothing while the owner holds the owner lock; the owner stays as it was. While that owner runs, a
+start over the state directory exits 2, a further stop exits 1 the same way, fill and check read no ended
+owner, and a release is refused at the owner lock. A service manager that has waited a second stop timeout
+gives the unit up as failed with the owner left running, as systemd 252 did: no unit then shows the owner,
+start exits 2 at the owner lock, and stop finds no unit, releases nothing and exits 1. Wait for the owner's
+end and run stop again, which releases once the owner has ended. Where the cycle's order names a kill, end the
+unit by its name through the service manager and run stop behind it: that is a killed
+owner, and on a host with no IOMMU the next bind then waits for the proof of a quiet controller or for the
+host's next boot. The owner's release of the device behind its stop has no deadline of its own: it
 starts once the driver has stopped, whatever that timeout leaves. The owner's parting behind its stop has an
 end one sixteenth of the limit ahead of the unit's stop timeout, counted from the owner's first reading of the
 stop request while it serves. The end has no time left where the owner reads the stop request first ahead of
@@ -616,8 +630,8 @@ and ending it there is a killed owner. From an unproven stop until its mark
 stands, the owner asks the service manager to extend its unit's stop timeout, once at the stop and again each
 second, or each quarter of that timeout where that is shorter. While the manager takes the asks, a stop of the
 unit by stop or by a failed start reaches that command's limit with the owner running: the command releases
-nothing and exits 1. A reload of the service manager during that stop can end the owner at its unit's own stop
-timeout, which is a killed owner. The owner's queue holds each Rust
+nothing and exits 1. A reload of the service manager during that stop can put the unit's own stop timeout
+back: the manager sends no kill when it runs out, and the owner stays as an owner that sent no ask does. The owner's queue holds each Rust
 line sent through `said` until the mark stands. The owner and the measure command hold the lines that SPDK
 and DPDK log in a buffer of 65536 bytes until the queue is written, and write them behind it with the count
 of the lines a full buffer refused; where the mark's write fails, a thread of its own writes the lines held

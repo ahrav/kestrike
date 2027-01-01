@@ -92,6 +92,12 @@ pub(crate) trait Units {
 
     fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String>;
 
+    /// Whether [`Units::stop`] ends a unit by a kill, as the units of an ordered kill do. Every other `stop` asks
+    /// the service manager to stop the unit, which sends the unit's owner the stop signal and no kill.
+    fn kills(&self) -> bool {
+        false
+    }
+
     /// `launched_over` returns `Ok(())` when it reads the unit's environment within `limit_us` and [`stated_over`]
     /// accepts it for `state`. It returns the reason when the read fails or [`stated_over`] refuses.
     fn launched_over(&mut self, unit: &str, state: (u64, u64), limit_us: u64)
@@ -472,8 +478,9 @@ pub(crate) fn run_words(
     .expect("a case's process launches every case")
 }
 
-/// `TimeoutStopSec` bounds how long systemd waits for a hung owner to exit before forcing termination.
-/// `NotifyAccess=main` makes systemd accept the owner's requests to extend that wait.
+/// `TimeoutStopSec` is how long the service manager waits for the unit's processes to end behind the stop signal,
+/// and `NotifyAccess=main` makes it accept the owner's requests to extend that wait. `SendSIGKILL=no` keeps the
+/// manager from a kill where that wait runs out: an owner that the stop signal did not end is left running.
 pub(crate) fn cased_words(
     unit: &str,
     limit_s: u64,
@@ -489,6 +496,7 @@ pub(crate) fn cased_words(
         "--property=LimitMEMLOCK=infinity".to_owned(),
         format!("--property=TimeoutStopSec={}ms", stop_timeout_ms(limit_s)),
         "--property=NotifyAccess=main".to_owned(),
+        "--property=SendSIGKILL=no".to_owned(),
     ];
     words.extend(
         env.iter()
@@ -964,6 +972,12 @@ pub(crate) fn awaited_by(
 /// `ended` returns an error if [`Units::active`] or [`Units::stop`] fails, or if a row names no unit of the cycle.
 /// `ended` also returns an error if the clock reading after a listing is missing or at least `limit_us`.
 /// Each error names each recorded unit that the last listing may still show, with its reason.
+///
+/// An error names, in the words of [`outlasted`], each unit whose owner `ended` asked to stop and did not see ended
+/// inside the limit: a unit whose stop request returned an error while the clock read at or past `limit_us` or
+/// could not be read, and a unit that the listing at or past the limit still names behind its stop request.
+/// Units whose stop is a kill ([`Units::kills`]) get no such words. `ended` asks a unit that stays listed once and
+/// sends no signal itself.
 pub(crate) fn ended(
     base: &Base,
     state: (u64, u64),
@@ -971,6 +985,13 @@ pub(crate) fn ended(
     clock: Clock<'_>,
 ) -> Result<bool, String> {
     ended_by(base, state, units, clock, &mut std::thread::sleep)
+}
+
+/// The words of a stop whose limit passed while the owner of `unit` still ran behind the stop request. The unit's
+/// launch keeps the service manager from a kill ([`cased_words`]), and a stop whose units send none
+/// ([`Units::kills`]) sends none.
+pub(crate) fn outlasted(unit: &str) -> String {
+    format!("the owner of the unit {unit} did not end inside the limit and was sent no kill")
 }
 
 pub(crate) fn ended_by(
@@ -982,6 +1003,7 @@ pub(crate) fn ended_by(
 ) -> Result<bool, String> {
     let (mut ended_now, mut asked) = (false, Vec::new());
     let mut left: Vec<(String, String)> = Vec::new();
+    let spared = !units.kills();
     let named = |left: &[(String, String)]| {
         let kept = left
             .iter()
@@ -1006,7 +1028,13 @@ pub(crate) fn ended_by(
                 true => "the cycle's units were listed at or past the limit",
                 false => "a unit of the cycle stayed active past the limit",
             };
-            return Err(beside(late.to_owned(), &left));
+            let running = live
+                .iter()
+                .filter(|live| spared && live.named && asked.contains(&live.unit));
+            let late: Vec<String> = std::iter::once(late.to_owned())
+                .chain(running.map(|live| outlasted(&live.unit)))
+                .collect();
+            return Err(beside(late.join("; "), &left));
         };
         if live.is_empty() {
             return match left.is_empty() {
@@ -1036,7 +1064,14 @@ pub(crate) fn ended_by(
                     asked.push(live.unit);
                 }
                 Ok(Stopped::Absent) => {}
-                Err(error) => refused.push(error),
+                Err(error) => {
+                    // A stop request that returns its error at or past the limit saw no end of its unit inside it.
+                    let outlasting = spared && !clock().is_some_and(|now| now < limit_us);
+                    refused.push(match outlasting {
+                        true => format!("{error}; {}", outlasted(&live.unit)),
+                        false => error,
+                    });
+                }
             }
         }
         if !refused.is_empty() {
