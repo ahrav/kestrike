@@ -414,13 +414,19 @@ impl<'r> Judge<'r> {
     /// it, at or below the activated tenure and ahead of that tenure's first answered
     /// lookup, on a unit that the capture names or on the whole volume.
     ///
-    /// A restore read one of the captures that its cut holds of the entry ahead of
-    /// the restoring tenure. It retires the damage on a capture's row unit where no
-    /// damage row that can excuse the entry names any of those captures' row units
-    /// behind the restore's start, so the captures of one restore are judged
-    /// together. It retires no damage of a payload unit. For the activation a restore
-    /// of an earlier tenure counts only where it answered ahead of the activation, and
-    /// one of the activated tenure counts whenever it answered.
+    /// The row units that a restore can have read are those of every capture of the
+    /// entry in its cut ahead of the restoring tenure's activation. For each of them,
+    /// were it the one read, some capture on it that the activation is held to has to
+    /// be left with nothing that excuses it: no damage of its row unit behind the
+    /// capture and behind the restore's start, and no damage of its payload unit
+    /// behind the capture. Only then does the restore retire the damage ahead of it on
+    /// those row units. One unit whose captures all stay excused leaves a doubt, and a
+    /// doubt retires nothing. No restore retires damage of a payload unit.
+    ///
+    /// A restore undoes an end ahead of it, so the activation is held to each capture
+    /// ahead of the restore again. The restore has to name the activation's cut. One of
+    /// an earlier tenure counts only where it answered ahead of the activation, and one
+    /// of the activated tenure counts whenever it answered.
     fn is_excused(&self, rows: &[Row], held: usize) -> bool {
         let Held {
             by,
@@ -431,9 +437,6 @@ impl<'r> Judge<'r> {
         } = self.held[held];
         let cut = self.started[by].cut;
         let instant = |row: &Row| row.responded.map_or(0, |at| at.0);
-        let of_entry = |row: &&Row, kind: ActionKind| {
-            row.kind == kind && row.records_event() && (row.label, row.cut) == (Some(label), cut)
-        };
         let answered = |row: &&Row| {
             row.kind == ActionKind::Lookup
                 && self.tag(row) == by
@@ -448,24 +451,40 @@ impl<'r> Judge<'r> {
                     && first.is_none_or(|first| instant(row) < first)
             })
             .collect();
+        let struck = |unit: u32, behind: u32| {
+            (damage.iter()).any(|row| {
+                behind < instant(row) && row.damaged_unit.is_none_or(|damaged| damaged == unit)
+            })
+        };
+        // The captures that the activation is held to, by their units and places.
+        let captures: Vec<((u32, u32), u32)> = (self.held.iter())
+            .filter(|held| (held.by, held.label) == (by, label))
+            .filter_map(|held| held.units.zip(Some(held.at)))
+            .collect();
         let retires = |restore: &Row, unit: u32, damaged: u32| {
             let (start, _) = restore.interval();
             let activated = self.started[self.tag(restore)].at;
-            let may_have_read = |unit: u32| {
-                let mut captures = rows
-                    .iter()
-                    .filter(|row| of_entry(row, ActionKind::Captured) && instant(row) < activated);
-                captures.any(|row| row.captured_units.is_some_and(|units| units.0 == unit))
+            let read: Vec<u32> = (captures.iter())
+                .filter(|&&(_, at)| at < activated)
+                .map(|&((row_unit, _), _)| row_unit)
+                .collect();
+            let leaves_one = |&read: &u32| {
+                captures.iter().any(|&((row_unit, payload_unit), at)| {
+                    row_unit == read
+                        && !struck(row_unit, at.max(start))
+                        && !struck(payload_unit, at)
+                })
             };
-            damaged < start
-                && may_have_read(unit)
-                && !(damage.iter())
-                    .any(|row| start < instant(row) && row.damaged_unit.is_some_and(may_have_read))
+            damaged < start && read.contains(&unit) && read.iter().all(leaves_one)
         };
         let retired = |unit: u32, damaged: u32| {
-            let restores = (rows.iter()).filter(|row| of_entry(row, ActionKind::Restore));
+            let of_entry = |row: &&Row| {
+                row.kind == ActionKind::Restore
+                    && row.records_event()
+                    && (row.label, row.cut) == (Some(label), cut)
+            };
             let counts = |row: &&Row| self.tag(row) == by || instant(row) < self.started[by].at;
-            (restores.filter(counts)).any(|row| retires(row, unit, damaged))
+            (rows.iter().filter(of_entry).filter(counts)).any(|row| retires(row, unit, damaged))
         };
         damage.iter().any(|row| {
             at < instant(row)

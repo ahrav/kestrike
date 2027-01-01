@@ -136,7 +136,7 @@ fn hold(named: &[Named]) -> usize {
 
 #[test]
 fn the_definition_gives_each_named_history_the_word_that_is_due() {
-    assert_eq!(hold(NAMED), 19);
+    assert_eq!(hold(NAMED), 22);
 }
 
 #[test]
@@ -190,14 +190,14 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 4_914,
-        wrong_passes: 1_268,
-        wrong_failures: 332,
+        histories: 5_087,
+        wrong_passes: 1_269,
+        wrong_failures: 372,
         other_rule: 312,
-        other_row: 115,
+        other_row: 161,
         other_key_rule: 153,
         orders_part: 0,
-        orders_differ: 69,
+        orders_differ: 104,
     };
     assert_eq!(counts, registered);
 }
@@ -508,10 +508,10 @@ const NAMED: &[Named] = &[
     ("A1w? A2?@- 0<A T<0", PASS, 0, SAME),
     ("A1 0<A x1?@- T<0", LOST, 2, SAME),
     ("A1 0<A x1@- T<0", PASS, 0, SAME),
-    // A restore retires the damage ahead of it on the row units that it may have
-    // read, unless damage that counts struck one of them behind its start. Damage
-    // of a payload unit stays, and so does that of a capture made behind the
-    // restoring tenure's activation.
+    // A restore retires the damage ahead of it on the row units that it can have
+    // read, where each of them, were it the one read, leaves a capture that nothing
+    // excuses. Damage of a payload unit stays, and so does that of a row unit that
+    // only a capture behind the restoring tenure's activation names.
     ("A1 0<A qA T<0 rA T<0", LOST, 2, SAME),
     ("A1 0<A uA T<0 rA T<0", PASS, 0, SAME),
     ("A1 0<A T<0 (1rA qA )1 T<0", PASS, 0, PARTS),
@@ -526,6 +526,21 @@ const NAMED: &[Named] = &[
     ("A1 0<A 0<A+ qA qA+ T<0 rA T<0", LOST, 2, OTHER),
     ("A1 0<A 0<A+ qA T<0 rA qA+ T<0", PASS, 0, PARTS),
     ("A1 0<A uA T<0 0<A+ qA+ rA T<0", PASS, 0, PARTS),
+    ("A1 0<A uA T<0 0<A+ qA+ 0<A rA T<0", LOST, 7, OTHER),
+    // A unit whose captures all stay excused leaves a doubt: the restore may have read
+    // that one, and then it says nothing of the other.
+    ("A1 0<A uA 0<A+ T<0 qA+ rA T<0", PASS, 0, PARTS),
+    ("A1 0<A 0<A+ T<0 qA+ rA uA T<0", PASS, 0, PARTS),
+    // The restore undid the eviction, so the later activation is held to both captures.
+    ("A1 0<A eA 0<A+ qA+ T<0 rA qA T<0", PASS, 0, PARTS),
+    ("A1 0<A eA 0<A+ qA+ T<0 rA T<0", LOST, 2, OTHER),
+    // One capture of a unit that nothing excuses is enough, wherever it stands.
+    ("A1 0<A uA 0<A qA T<0 rA T<0", LOST, 4, SAME),
+    ("A1 0<A uA T<0 0<A qA rA T<0", LOST, 5, SAME),
+    ("A1 0<A 0<A+ qA+ T<0 rA qA 0<A T<0", LOST, 3, OTHER),
+    // The restore has to name the judged cut: the one from cut 1 retires nothing of
+    // cut 0.
+    ("A1 0<A qA 1<A T<1 rA T<0", PASS, 0, PARTS),
     ("A3 (1eA fB 0<A )1 pB5! T<0", LOST, 4, PARTS),
     ("A3 (1eA fB 0<A pB5! )1 T<0", PASS, 0, SAME),
     ("A1 eA (1neA 0<A )1 T<0", LOST, 4, PARTS),
