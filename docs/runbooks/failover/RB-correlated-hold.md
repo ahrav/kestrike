@@ -632,8 +632,8 @@ the lost shard, and every shard of the host is once its heartbeats stop.
   `error`, as step 5's Deviation says.
   `Replacing` at `Open` with no receipt, where `kestrike-record 'replacement#<shard>'` prints no receipt of the
   next generation, and `zones.events.errors.layout` rises from one document to the next: the loop starts no
-  replacement, and no blocker names the cause. The count is the zone's and names no shard, and a step of any shard that could not read a
-  volume's listing counts there too (`ReconcileError::Unlisted`), so read the shard's row and the directory beside it. A refusal of this shard's layout is one of three things, each with its own act. Compare the shard's
+  replacement, and no blocker names the cause. The count is the zone's and names no shard,
+  so read the shard's row and the directory beside it. A refusal of this shard's layout is one of three things, each with its own act. Compare the shard's
   `layout` in the directory file with the `layout:` line of `kestrike-record 'volume#<volume id>'` for the lost
   volume. Where they differ and the record's layout passes the five tests of `Layout::check_created` that [step 5](#step-5-watch-the-replacement)'s Deviation lists for `Open`, the directory differs from the record: the edit that ends it is the directory's,
   a file of a higher `version` whose `layout` of the shard is the record's
