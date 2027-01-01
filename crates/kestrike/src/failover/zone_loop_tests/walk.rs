@@ -153,8 +153,11 @@ struct Walk {
     sent: Vec<(u64, Host, Target)>,
     /// The turn at which the agents first read each record of another owner or attempt.
     synced: Vec<(u64, Target)>,
-    /// Each heartbeat of the owner to the standby its record names: the time it left, and its health bit.
-    beats: Vec<(u64, bool)>,
+    /// Each heartbeat of the owner to the standby its record names: the time it left, its sequence and its health bit.
+    beats: Vec<(u64, u64, bool)>,
+    /// Each heartbeat of that standby to the owner: the time it left, and whether it acknowledges the last of `beats` that
+    /// left on an earlier turn.
+    acks: Vec<(u64, bool)>,
     named: Vec<Host>,
     moves: Vec<Move>,
     reads: Vec<Read>,
@@ -224,6 +227,7 @@ impl Walk {
             sent: Vec::new(),
             synced: Vec::new(),
             beats: Vec::new(),
+            acks: Vec::new(),
             named: Vec::new(),
             moves: Vec::new(),
             reads: Vec::new(),
@@ -355,7 +359,13 @@ impl Walk {
             for (to, bytes) in out.heartbeats {
                 if (own, Some(to)) == (records[0].owner, records[0].standby) {
                     let (header, _) = beat::decode(&bytes, to, beat_key).unwrap();
-                    self.beats.push((now, header.healthy));
+                    self.beats.push((now, header.sequence, header.healthy));
+                }
+                if (to, Some(own)) == (records[0].owner, records[0].standby) {
+                    let (header, _) = beat::decode(&bytes, to, beat_key).unwrap();
+                    let last = self.beats.iter().rfind(|&&(at, ..)| at < now);
+                    let taken = last.is_some_and(|&(_, sequence, _)| header.ack == sequence);
+                    self.acks.push((now, taken));
                 }
                 next[index(to)].beats.push(bytes);
                 next[index(to)].senders.push(own);
@@ -956,9 +966,18 @@ fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_na
         sent.count()
     };
     assert_eq!(sends(&walk), 0);
-    let beats = walk.beats.iter().filter(|&&(at, _)| at >= named_us);
-    let healthy: Vec<bool> = beats.map(|&(_, healthy)| healthy).collect();
-    assert_eq!(healthy, vec![true; (waited_us / WINDOW) as usize]);
+    let beats: Vec<(u64, bool)> = (walk.beats.iter())
+        .filter(|&&(at, ..)| at >= named_us)
+        .map(|&(at, _, healthy)| (at / WINDOW, healthy))
+        .collect();
+    let windows = named_us / WINDOW..walk.now / WINDOW;
+    let each = windows.map(|window| (window, true));
+    assert_eq!(beats, Vec::from_iter(each.clone()));
+    let acks: Vec<(u64, bool)> = (walk.acks.iter())
+        .filter(|&&(at, _)| at >= named_us + WINDOW)
+        .map(|&(at, taken)| (at / WINDOW, taken))
+        .collect();
+    assert_eq!(acks, Vec::from_iter(each.skip(1)));
 
     planted("unmarked", || walk.tick());
     let mut nominated = walk.nominated.iter().map(|&(_, by, _)| by);
