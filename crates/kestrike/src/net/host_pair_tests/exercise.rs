@@ -684,7 +684,12 @@
 //!   it as a stale one.
 //! - The standby's case runs `start`, which must name a child that waits (`standby_us`), prints
 //!   `standby supervised and waiting`, runs `nominate` and prints its report line as
-//!   `observe: nominate volume=...`, serves its time, runs `stop` and releases the binding. What
+//!   `observe: nominate volume=...`, serves its time, runs `stop` and releases the binding. Around
+//!   its stop it reads the supervisor's record twice: ahead of it the record's newest child is the
+//!   one of the report line and serves now, and behind the stop at status 0 that child is the newest
+//!   still and ended at status 0. A child ahead of it is ordinary, as a waiting child leaves it that
+//!   ended behind the takeover's write. Where a look reads otherwise the case prints
+//!   `release skipped:` with what the record held, releases nothing and fails. What
 //!   `nominate` writes to standard error, its premise line, its limit line and its line on what starts
 //!   the takeover among it, goes to the
 //!   case's own.
@@ -844,8 +849,8 @@
 //! that does not start, the service manager or the owner program, ends the case in a panic, which
 //! leaves the marker, the mask and the unit as they stand. Which of a case's closures is the checks,
 //! which the acts ahead of the signal's command and which that command stands in the two host cases
-//! alone, as do the calls of the two looks of a release with no signal, ahead of the stop and
-//! behind it: the library's cases hold
+//! alone, as do the calls of the two looks around a stop, of the case with no signal and of the
+//! standby's case of a takeover: the library's cases hold
 //! the order over closures of their own, and no case that runs off a host holds the wiring. Nothing
 //! of either check has run on a host.
 //!
@@ -4646,6 +4651,45 @@ fn release_behind(
     }
 }
 
+/// The look of the standby's case of a takeover around its stop: `runs`, the supervisor's record
+/// read whole, holds the child of `nominated`, the report line of `nominate`, as its newest. Ahead
+/// of the stop, with `stopped` unset, that child serves now ([`still_served`]); behind the stop at
+/// status 0, with it set, it is the newest still and ended at status 0. A child ahead of the named
+/// one is ordinary, as a waiting child leaves it that ended behind the takeover's write; a child
+/// behind it, or another end of it, is a run whose named child did not serve to the case's stop.
+///
+/// # Errors
+///
+/// The line `release skipped: ...` with what the record held.
+fn served_through(
+    runs: std::io::Result<Vec<crate::bind::supervise::Run>>,
+    nominated: &str,
+    stopped: bool,
+    running: &dyn Fn(&crate::bind::supervise::Run) -> bool,
+) -> Result<(), String> {
+    use crate::bind::supervise::Waited;
+    let skipped = |why: String| format!("release skipped: {why}");
+    let runs =
+        runs.map_err(|unread| skipped(format!("the supervisor's record does not read: {unread}")))?;
+    let named = line_child(nominated);
+    let (_, served) = named.ok_or_else(|| skipped(format!("no child is named: {nominated}")))?;
+    if !stopped {
+        return still_served(Some(&runs), served, running).map_err(skipped);
+    }
+    let newest = runs
+        .last()
+        .filter(|run| run.start.incarnation.get() == served);
+    let what = match newest.map(|run| run.end.as_ref().map(|end| end.waited)) {
+        Some(Some(Waited::Exit(0))) => return Ok(()),
+        Some(Some(other)) => format!("ended at {other}, and not at status 0"),
+        Some(None) => "has no end".to_owned(),
+        None => "is not the record's newest".to_owned(),
+    };
+    Err(skipped(format!(
+        "behind the case's stop the child of nominate's line {what}: {nominated}"
+    )))
+}
+
 /// Holds the supervisor's record, as it reads ahead of a case's own stop, to the child that the
 /// follower named: the record's newest child is the child of the incarnation `served` and serves now
 /// ([`serves_now`]), `running` being the read of whether a child's process runs. A child that passes
@@ -7802,13 +7846,24 @@ fn succeeded(side: Side) {
             let (status, out) = ran(&binary, &["nominate", "--config", &config]);
             assert_eq!(status, Some(0), "nominate: {out}");
             let nominated = out.lines().find(|line| witnessed(NOMINATED, line));
-            eprintln!(
-                "observe: {}",
-                nominated.expect("nominate printed the child that serves")
-            );
+            let nominated = nominated.expect("nominate printed the child that serves");
+            eprintln!("observe: {nominated}");
             std::thread::sleep(serve);
+            // The release follows only a record whose newest child is the one of nominate's line,
+            // serving ahead of the stop and ended at status 0 behind it.
+            let directory = std::path::Path::new(&state);
+            let look = |stopped: bool| {
+                let runs = recorded_whole(directory);
+                let running = &crate::bind::supervise::running;
+                if let Err(line) = served_through(runs, nominated, stopped, running) {
+                    eprintln!("{line}");
+                    panic!("{line}");
+                }
+            };
+            look(false);
             let (status, out) = ran(&binary, &["stop", "--config", &config]);
             assert_eq!(status, Some(0), "stop: {out}");
+            look(true);
             waits
         }
     };
@@ -8168,6 +8223,61 @@ fn a_release_with_no_signal_follows_only_a_record_of_the_readiness_line_s_one_ch
     assert_eq!(behind(&signalled), Err(killed));
     let unread = std::io::Error::other("the record is longer than its reader's bound");
     assert_eq!(release_behind(Err(unread), serving), Err(dark.to_owned()));
+}
+
+/// The standby's case of a takeover releases only behind a record whose newest child is the one of
+/// `nominate`'s line, serving ahead of the case's stop and ended at status 0 behind it
+/// ([`served_through`]). A waiting child ahead of the named one is ordinary. A later child behind
+/// it, the named child ended ahead of the stop, and behind the stop the named child with no end or
+/// ended by a signal each turn the release down, as does a record that did not read. A look that
+/// took the newest child whichever it is releases behind a successor of the named child.
+#[test]
+fn a_standby_s_release_follows_only_a_record_whose_nominated_child_served_to_the_stop() {
+    let nominated = "nominate volume=vol-0a incarnation=2 serving_us=1150 witness=3.11.5";
+    let child = |n: u64, phase: &str| {
+        format!(
+            "start volume=vol-0a incarnation={n} at_us=100 pid=41 started=9 command=/bin/owner run\n\
+             status volume=vol-0a incarnation={n} at_us=110 phase={phase}\n"
+        )
+    };
+    let end = |n: u64, waited: &str| {
+        format!("end volume=vol-0a incarnation={n} at_us=120 {waited} label=none\n")
+    };
+    let look = |record: &str, stopped: bool| {
+        let runs = crate::bind::supervise::runs(record.as_bytes());
+        served_through(Ok(runs), nominated, stopped, &|_| true)
+    };
+    let skipped = |why: &str| Err(format!("release skipped: {why}"));
+    let behind = |what: &str| {
+        skipped(&format!(
+            "behind the case's stop the child of nominate's line {what}: {nominated}"
+        ))
+    };
+    let waited = format!("{}{}", child(1, "Standby"), end(1, "exit=3"));
+    let serves = format!("{waited}{}", child(2, "Serving"));
+    assert_eq!(look(&serves, false), Ok(()));
+    let stopped = format!("{serves}{}", end(2, "exit=0"));
+    assert_eq!(look(&stopped, true), Ok(()));
+    let later = format!("{serves}{}{}", end(2, "exit=3"), child(3, "Serving"));
+    let other = "the newest child of the supervisor's record, incarnation=3, is not the one that \
+                 served behind the kill, incarnation=2";
+    assert_eq!(look(&later, false), skipped(other));
+    let later = format!("{later}{}", end(3, "exit=0"));
+    assert_eq!(look(&later, true), behind("is not the record's newest"));
+    let ended = "the child that served behind the kill, incarnation=2, ended at exit=3 ahead of the \
+                 case's stop";
+    let early = format!("{serves}{}", end(2, "exit=3"));
+    assert_eq!(look(&early, false), skipped(ended));
+    assert_eq!(look(&serves, true), behind("has no end"));
+    let killed = format!("{serves}{}", end(2, "signal=9"));
+    let signalled = behind("ended at signal=9, and not at status 0");
+    assert_eq!(look(&killed, true), signalled);
+    let unread = || Err(std::io::Error::other("longer than the reader's bound"));
+    let dark = "the supervisor's record does not read: longer than the reader's bound";
+    for stopped in [false, true] {
+        let looked = served_through(unread(), nominated, stopped, &|_| true);
+        assert_eq!(looked, skipped(dark));
+    }
 }
 
 /// The owner's case of a takeover prints its readiness line only where the supervisor's record holds the
