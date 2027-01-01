@@ -20,13 +20,13 @@ is not put back: the final ACK that the client kept for a completed GET,
 where the same poll staged the first GET of a later request on that GET's
 wire slot or one of its calls carried such a request's BEGIN. That request
 drops the kept receipt, and its arrival ends the earlier GET at the owner.
-The next poll that sends offers those frames again, each under a new send
-sequence.
-Of the prefix that the transport took it offers no frame but the BEGIN of
+A later poll that sends offers each frame that stays due, within its batch
+and from its cursor, under a new send sequence. Of the
+prefix that the transport took such a poll offers no frame but the BEGIN of
 an upload whose PREPARE stood behind that prefix: until an AUTHORITY or a
 READY answers that upload, its BEGIN goes again ahead of its PREPARE, since
 the last datagram of a prefix can be one that the device did not send. The
-client's deadline names that poll one retry interval out at the latest.
+client's deadline names the next poll one retry interval out at the latest.
 
 A call that the transport fails, by `DatagramError::Failed` or
 `DatagramError::Closed`, reads as before: it loses its leading datagram,
