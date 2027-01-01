@@ -146,9 +146,10 @@ fn load(top: &Path, comparison: bool) -> Result<Declaration, Error> {
         check_comparison(&declared, &harnesses)?;
         if let Some((name, _)) = harnesses.iter().find(|(_, held)| held.checks.is_none()) {
             return Err(tool_failure(format!(
-                "{name} has no count in checks: run `bash scripts/rust-lane.sh kani-compare {name}`, then \
+                "{name} has no count in checks: run `bash scripts/rust-lane.sh kani-compare {name}`, or for \
+                 a harness of argument_only state a count of 1 and run its profile; then \
                  `bash scripts/tool.sh judge-kani counts --evidence DIR` with that run's evidence \
-                 directory, which prints the member"
+                 directory prints the count"
             )));
         }
     }

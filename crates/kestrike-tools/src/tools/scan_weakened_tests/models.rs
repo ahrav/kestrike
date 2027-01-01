@@ -110,8 +110,8 @@ pub fn dropped(old: &Listed, new: &Listed) -> Vec<Change> {
 ///
 /// # Errors
 ///
-/// `tla` refuses a head's text that the reader of definitions refuses, with the path and the reason, where the
-/// base's text declares a property.
+/// `tla` refuses a head's text that the reader of definitions refuses, with the path and the reason, where a
+/// property of the base's text counts one conjunct or more. With none there is nothing to lose.
 pub fn tla(
     path: &str,
     old: &str,
@@ -124,19 +124,23 @@ pub fn tla(
         .iter()
         .flat_map(|name| reached(&bodies, name))
         .collect();
-    let new = if new.is_empty() || properties.is_empty() {
-        Definitions::default()
-    } else {
-        definitions(new).map_err(|error| Failure::Refused(format!("{path}: {error}")))?
-    };
     let count = |body: &str| {
         let plain = unquoted(body);
         let joined = plain.matches("/\\").count();
         let leads = plain.trim_start().starts_with("/\\");
         usize::from(!leads) + joined
     };
-    let changes = properties.iter().filter_map(|name| {
-        let before = conjuncts(bodies[name], "TRUE", count);
+    let stated: Vec<(&str, usize)> = properties
+        .into_iter()
+        .map(|name| (name, conjuncts(bodies[name], "TRUE", count)))
+        .filter(|(_, before)| *before > 0)
+        .collect();
+    let new = if new.is_empty() || stated.is_empty() {
+        Definitions::default()
+    } else {
+        definitions(new).map_err(|error| Failure::Refused(format!("{path}: {error}")))?
+    };
+    let changes = stated.into_iter().filter_map(|(name, before)| {
         let after = new.get(name).map(|def| conjuncts(&def.body, "TRUE", count));
         (after.unwrap_or(0) < before).then(|| fell(format!("{name} conjuncts"), before, after))
     });

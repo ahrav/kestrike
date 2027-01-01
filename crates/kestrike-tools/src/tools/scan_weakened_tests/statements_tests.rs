@@ -32,8 +32,10 @@ fn sources(directory: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
-/// Harnesses in which the scan reads no assertion, under the reason. The declaration counts a control's covers.
-/// The scan does not see one of these lose its statement.
+/// Harnesses that the scan scores at zero, under the reason. The declaration counts a control's covers.
+/// The scan does not see one of these lose its statement. They are not all the harnesses that state covers
+/// alone: the two planted takes of `net/driver/table_kani.rs` score by a word, a method's name that an
+/// asserting function of that file has as well.
 #[rustfmt::skip]
 const UNASSERTING: [(&str, &[&str]); 1] = [("a control: its covers alone state that the planted rule differs", &[
     "failover::loss_kani::verification::each_planted_judgment_of_a_named_shard_differs_from_the_rule",

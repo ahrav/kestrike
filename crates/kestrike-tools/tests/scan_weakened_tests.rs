@@ -1291,18 +1291,21 @@ fn one_arrival_stands_for_one_departure() {
     repo.prove(&[(GRACE, GRACE_RUN), (TERMINAL, GRACE_RUN)]);
     let base = repo.git(&["rev-parse", "HEAD"]);
     let gone = "fn maintain() {}\n";
-    let head = repo.prove(&[
-        (GRACE, gone),
-        (TERMINAL, gone),
-        ("crates/kestrike/src/other.rs", GRACE_RUN),
-    ]);
-    assert_blocks(
-        &repo.scan_parent(&head),
-        &format!("statement-emptied:{TERMINAL} run assertions: 2 -> absent"),
-    );
-    repo.reset(base.trim());
     let moved = |name: &str| format!("verification/genmc/packages/kernels/src/{name}.rs");
     let (first, second) = (moved("first"), moved("second"));
+    let head = repo.prove(&[(GRACE, gone), (TERMINAL, gone), (&first, GRACE_RUN)]);
+    let run = repo.scan_parent(&head);
+    let found: Vec<&str> = (run.stdout.lines())
+        .filter(|line| line.contains("statement-emptied"))
+        .collect();
+    let line = format!("blocks statement-emptied:{TERMINAL} run assertions: 2 -> absent");
+    assert_eq!(
+        (run.code, found),
+        (Some(1), vec![line.as_str()]),
+        "{}",
+        run.stderr
+    );
+    repo.reset(base.trim());
     let head = repo.prove(&[
         (GRACE, gone),
         (TERMINAL, gone),
@@ -1312,6 +1315,41 @@ fn one_arrival_stands_for_one_departure() {
     let run = repo.scan_parent(&head);
     assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
     assert!(!run.stdout.contains("statement-emptied"), "{}", run.stdout);
+}
+
+/// A name that a case checks in another module is no statement of `Notes`, whose own counts none. The helper
+/// that the reader refuses there can lose nothing.
+#[test]
+fn a_head_s_model_that_the_reader_refuses_passes_where_its_base_states_nothing() {
+    let repo = Repo::new("statements-nothing");
+    let notes = "---- MODULE Notes ----\nSafety == TRUE\n====\n";
+    let unread = notes.replace("====", "LOCAL Helper == 1\n====");
+    repo.prove(&[
+        ("tla/Notes.tla", notes),
+        ("verification/tlc/expected.json", TLC_REGISTRY),
+    ]);
+    let run = repo.scan_parent(&repo.prove(&[("tla/Notes.tla", &unread)]));
+    assert_eq!(run.outcome(), (Some(0), ""), "{}", run.stderr);
+}
+
+/// The declaration of the base lacks its end. The change that repairs it is a finding that a reason clears,
+/// and the change that breaks it ends the scan.
+#[test]
+fn a_repaired_declaration_of_kani_blocks_until_a_reason_stands() {
+    let repo = Repo::new("statements-repaired");
+    let path = "verification/kani/expected.json";
+    let broken = DECLARED.trim_end().strip_suffix('}').expect("an object");
+    let base = repo.prove(&[(path, broken)]);
+    let line = format!("statement-emptied:{path} checks: unreadable -> 2 counts");
+    assert_blocks(&repo.scan_parent(&repo.prove(&[(path, DECLARED)])), &line);
+    repo.reset(&base);
+    let message = format!("change\n\nWeakens-Test: statement-emptied:{path}: the end is back");
+    let run = repo.scan_parent(&repo.proved(&[(path, DECLARED)], &message));
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    assert!(run.stdout.contains(&format!("acknowledged {line}")));
+    let run = repo.scan_parent(&repo.prove(&[(path, broken)]));
+    assert_eq!(run.code, Some(2), "{}{}", run.stdout, run.stderr);
+    assert!(run.stderr.contains(path), "{}", run.stderr);
 }
 
 /// The base's text is one that the reader refuses, and that alone stops no scan.

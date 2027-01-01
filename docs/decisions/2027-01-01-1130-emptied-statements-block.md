@@ -23,10 +23,14 @@ never blocks.
   meaning. A check that guesses at meaning stops right changes.
 - A conjunct that moves to another property of the same case is a right change that
   the class blocks. The line's reason names the property.
+- A model that its reader refuses at the head ends the scan only where its names counted
+  something at the base. A Kani declaration that is no JSON at the base is a finding, so
+  the change that repairs it lands with a reason.
 
-Limit: no check of the repository holds a narrower assumption, a smaller set
+Limit: no count of the repository need show a narrower assumption, a smaller set
 under a quantifier, a thread joined ahead of the read it should race, or a weaker
-condition in a standing assertion. A review reads for them. The class is a reading
+condition in a standing assertion. Another control of the same proof can refuse one,
+and none is there for each. A review reads for them. The class is a reading
 of text and no parser: a form that it does not see gets a cure where a proof of this
 repository has that form and the cure is a few lines, and its clause in the guide
 otherwise.

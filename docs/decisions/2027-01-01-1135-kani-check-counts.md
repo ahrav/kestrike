@@ -11,12 +11,13 @@ its profile was credited.
 
 - Fewer checks are refused, and so are more. A count that rises unseen would let a
   later fall back to the old number pass.
-- The number is a fact of a run, so no one writes it by hand:
-  `judge-kani counts` prints it from the evidence of one whole run, also of one that
-  the judge refused for a count, and refuses a run that is not whole.
+- The number is a fact of a run: `judge-kani counts` prints it from the evidence of
+  one whole run, also of one that the judge refused for a count, and refuses a run
+  that is not whole. A 1 that an author writes by hand for a new harness of
+  `argument_only` is the input of its first measurement and no measured count.
 - A change of the code under proof can move the count with no change of a harness.
   Its author states the new number in the same change. That is the cost of the
   rule.
 
 Limit: a count says how many checks a harness makes and not what they check. A
-narrower assumption, a weaker condition and a value compared with itself keep it.
+narrower assumption, a weaker condition and a value compared with itself can keep it.

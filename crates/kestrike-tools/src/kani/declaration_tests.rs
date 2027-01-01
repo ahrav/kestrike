@@ -179,8 +179,9 @@ fn each_broken_member_of_the_declaration_is_refused_by_name() {
         }),
         format!(
             "{single} has no count in checks: run `bash scripts/rust-lane.sh kani-compare {single}`, \
-             then `bash scripts/tool.sh judge-kani counts --evidence DIR` with that run's evidence \
-             directory, which prints the member"
+             or for a harness of argument_only state a count of 1 and run its profile; then \
+             `bash scripts/tool.sh judge-kani counts --evidence DIR` with that run's evidence \
+             directory prints the count"
         )
     );
     assert_eq!(

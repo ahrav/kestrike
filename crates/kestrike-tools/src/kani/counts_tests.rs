@@ -63,7 +63,7 @@ fn a_whole_run_gives_what_it_measured_and_names_no_other_harness() {
 #[test]
 fn a_run_that_is_not_whole_gives_no_count() {
     type Spoiled = (&'static str, fn(&Path), bool, &'static str);
-    let rows: [Spoiled; 6] = [
+    let rows: [Spoiled; 7] = [
         (
             "a batch with no output",
             |evidence| fs::remove_file(evidence.join("kani-2.txt")).expect("removed"),
@@ -75,6 +75,12 @@ fn a_run_that_is_not_whole_gives_no_count() {
             |evidence| fs::write(evidence.join("kani-99.txt"), COMPARED).expect("written"),
             false,
             "stray ['kani-99.txt']",
+        ),
+        (
+            "an output of a comparison beside them, with no command",
+            |evidence| fs::write(evidence.join("compare-with.txt"), COMPARED).expect("written"),
+            false,
+            "and compare-with.txt of kani-compare; counts reads one run",
         ),
         (
             "an output that changed behind the record",
@@ -166,7 +172,8 @@ fn compared(exit: &str, output: &str, beside: &[&str]) -> Result<Counted, Error>
 
 #[test]
 fn a_comparison_gives_the_count_of_its_run_under_the_arguments() {
-    let counted = compared("0\n", COMPARED, &[]).expect("the comparison gives its count");
+    let other_arm = ["compare-without.argv", "compare-without.txt"];
+    let counted = compared("0\n", COMPARED, &other_arm).expect("the comparison gives its count");
     assert_eq!(counted.member, "  \"checks\": {\n    \"m::new\": 7\n  },\n");
     assert_eq!(counted.left, (2, 3));
     let one = COMPARED.replace("2 of 2 cover", "1 of 1 cover");
@@ -188,7 +195,13 @@ fn a_comparison_gives_the_count_of_its_run_under_the_arguments() {
             "0\n",
             COMPARED,
             &[RUN_RECORD],
-            "the evidence holds both of kani-run.json",
+            "the evidence holds kani-run.json of the lane kani",
+        ),
+        (
+            "0\n",
+            COMPARED,
+            &["kani-99.txt"],
+            "the evidence holds kani-99.txt of the lane kani",
         ),
     ] {
         let words = words(compared(exit, output, beside));
@@ -196,5 +209,5 @@ fn a_comparison_gives_the_count_of_its_run_under_the_arguments() {
     }
     let empty = Scratch::new("kani-counts-empty");
     let words = words(counts(&checkout(), &empty.0));
-    assert!(words.contains("neither of kani-run.json"), "{words}");
+    assert!(words.contains("holds no run of the lane kani"), "{words}");
 }

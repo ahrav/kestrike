@@ -111,9 +111,23 @@ fn took(counts: &mut Vec<usize>, least: usize) -> bool {
 }
 
 /// `fewer` reports each harness whose count of checks falls from the Kani declaration `old` to `new`, each
-/// text empty at a commit that lacks it.
+/// text empty at a commit that lacks it. An `old` that is no JSON is one finding, since no fall from it can
+/// be read.
+///
+/// # Errors
+///
+/// `fewer` refuses a `new` that is no JSON.
 pub fn fewer(old: &str, new: &str) -> Result<Vec<Change>, Failure> {
-    let (old, new) = (declared_checks(old)?, declared_checks(new)?);
+    let new = declared_checks(new)?;
+    let Ok(old) = declared_checks(old) else {
+        let [old, new] = ["unreadable".to_owned(), format!("{} counts", new.len())];
+        return Ok(vec![Change::new(
+            Class::StatementEmptied,
+            "checks".to_owned(),
+            Shown::Word(old),
+            Shown::Word(new),
+        )]);
+    };
     let falls = old.into_iter().filter_map(|(name, old)| {
         let new = new.iter().find(|(kept, _)| *kept == name)?.1;
         (new < old).then(|| fell(format!("{name} checks"), old, Some(new)))

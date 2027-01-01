@@ -1,6 +1,7 @@
 //! The count of checks of each harness that one whole run measured: the numbers that the declaration's
 //! `checks` member holds.
 
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::RUN_RECORD;
@@ -14,9 +15,8 @@ use crate::genmc::refusal::{Error, lookup, tool_failure};
 use crate::json::{self, Value};
 use crate::text::Text;
 
-/// The command and the output of a comparison's run under the CBMC arguments, the arguments of the lane's
-/// own runs.
-const COMPARED: [&str; 2] = ["compare-with.argv", "compare-with.txt"];
+/// The output of a comparison's run under the CBMC arguments, the arguments of the lane's own runs.
+const COMPARED: &str = "compare-with.txt";
 
 /// The counts of the harnesses that a run measured.
 #[derive(Debug)]
@@ -28,32 +28,43 @@ pub struct Counted {
 }
 
 /// `counts` reads the counts of one whole run in `evidence`: a run of the lane `kani`, by its run record, or
-/// the run of `kani-compare` under the CBMC arguments, by its command and exit. The run passes each check of
+/// the run of `kani-compare` under the CBMC arguments, by its command and exit. The names of the directory
+/// say which: a lane's files start with `kani`, a comparison's with `compare`. The run passes each check of
 /// the judge that reads its output, but the one of the stored counts, so a run that this one check refused
 /// gives its counts. It does not say at which revision the run was made.
 ///
 /// # Errors
 ///
-/// `counts` gives a tool failure for evidence with neither record or with both, and propagates the errors of
-/// the declaration's reader, of the run's or the comparison's records and of [`judge_batch`].
+/// `counts` gives a tool failure for evidence with no file of either kind or with files of both, and
+/// propagates the errors of the declaration's reader, of the run's or the comparison's records and of
+/// [`judge_batch`].
 pub fn counts(top: &Path, evidence: &Path) -> Result<Counted, Error> {
     let mut expected = declaration_with_unlisted(top)?;
     for harness in expected.harnesses.values_mut() {
         harness.checks = None;
     }
     let held = Evidence::new(evidence);
-    let results = match (
-        held.file(RUN_RECORD)?.is_some(),
-        held.file(COMPARED[0])?.is_some(),
-    ) {
-        (true, false) => of_the_lane(&held, &expected)?,
-        (false, true) => of_a_comparison(evidence, &held, &expected)?,
-        (recorded, _) => {
-            let words = if recorded { "both" } else { "neither" };
+    let names = held.names()?;
+    let first = |kind: &[u8]| {
+        names
+            .iter()
+            .filter(|name| name.as_bytes().starts_with(kind))
+            .min()
+    };
+    let results = match (first(b"kani"), first(b"compare")) {
+        (Some(_), None) => of_the_lane(&held, &expected)?,
+        (None, Some(_)) => of_a_comparison(evidence, &held, &expected)?,
+        (Some(lane), Some(compared)) => {
             return Err(tool_failure(format!(
-                "the evidence holds {words} of {RUN_RECORD} and {}; counts reads one run",
-                COMPARED[0]
+                "the evidence holds {} of the lane kani and {} of kani-compare; counts reads one run",
+                Text::from_os(lane),
+                Text::from_os(compared)
             )));
+        }
+        (None, None) => {
+            return Err(tool_failure(
+                "the evidence holds no run of the lane kani and none of kani-compare".to_owned(),
+            ));
         }
     };
     let lines: Vec<String> = results
@@ -97,11 +108,10 @@ fn of_a_comparison(
     expected: &Declaration,
 ) -> Result<Results, Error> {
     let (names, _) = compared_run(directory, expected, "with")?;
-    let entry = evidence.file(COMPARED[1])?;
+    let entry = evidence.file(COMPARED)?;
     let Some(Entry::File { bytes, .. }) = entry.as_deref() else {
         return Err(tool_failure(format!(
-            "the evidence holds no regular file {}",
-            COMPARED[1]
+            "the evidence holds no regular file {COMPARED}"
         )));
     };
     let text = String::from_utf8_lossy(bytes);
