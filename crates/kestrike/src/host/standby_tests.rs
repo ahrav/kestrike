@@ -5822,6 +5822,8 @@ pub(super) struct Took {
     pub(super) tenure: Option<Target>,
     /// The class of the refusal that ended the wait.
     pub(super) class: Option<super::recover_tests::Class>,
+    /// The typed cause of the wait's end.
+    pub(super) cause: Option<Cause>,
     /// What the fencer released, as [`Stood::device`] names it.
     pub(super) device: &'static str,
     /// The keys of the wait's store writes, in order.
@@ -5885,6 +5887,7 @@ pub(super) fn takes_over(
         exit: stood.exit,
         tenure: stood.tenure,
         class: stood.class,
+        cause: stood.cause,
         device: stood.device,
         writes: writes(&stood.calls),
         recovery: (part.kind, part.outcome, part.check, part.next),

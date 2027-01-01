@@ -16,11 +16,13 @@ use super::*;
 use crate::failover::report::alarm_tests::{Deltas, Input, catalog, evaluate, row};
 use crate::failover::report::{ExitStatus, Members, RecordedRole};
 use crate::failover::restart::tests::store;
+use crate::failover::takeover;
 use crate::failover::takeover::tests::{attach_b, fence_owner, shard_record, with_c};
 use crate::host::duties::transfer_tests::committed_transfer;
 use crate::host::recover_tests::Identity;
 use crate::host::serve::tests::warm_volume_certified;
 use crate::host::standby_tests::{Took, takes_over, waits};
+use crate::storage::HolderRefusal;
 use crate::storage::device::sim::Captured;
 
 /// What a shard record says of its tenure: the owner, the standby and the attempts.
@@ -147,6 +149,7 @@ impl Taken {
                 exit: None,
                 tenure: Some(target(owner, attempts)),
                 class: None,
+                cause: None,
                 device: "driver",
                 writes: vec![
                     Key::Shard(shard()),
@@ -163,10 +166,11 @@ impl Taken {
         }
     }
 
-    /// A takeover that `check` refuses behind its compare-and-swap, its one write: the wait ends for a rerun.
+    /// A takeover refused behind its compare-and-swap, its one write: the wait ends for a rerun. A report names the
+    /// check by `class`, which keeps less of it than the typed `cause` of the wait's end.
     fn refused(
         (from, to): (Road, Road),
-        check: RecoveryCheck,
+        (cause, class): (Cause, RecoveryCheck),
         device: &'static str,
         issued: &[&'static str],
     ) -> Self {
@@ -177,17 +181,24 @@ impl Taken {
             took: Took {
                 exit: Some(Exit::Rerun(Rerun::Takeover)),
                 tenure: None,
-                class: Some((check, RecoveryNext::Restart)),
+                class: Some((class, RecoveryNext::Restart)),
+                cause: Some(cause),
                 device,
                 writes: vec![Key::Shard(shard())],
                 recovery: (
                     Some(RecoveryKind::Takeover),
                     Some(RecoveryOutcome::Refused),
-                    Some(check),
+                    Some(class),
                     Some(RecoveryNext::Restart),
                 ),
             },
         }
+    }
+
+    /// A takeover whose connect refuses, which issues no reservation command.
+    fn unconnected(roads: (Road, Road)) -> Self {
+        let connect = Cause::Open(OpenReason::Driver(SpdkAttachError::Connect));
+        Self::refused(roads, (connect, RecoveryCheck::Ready), "refused", &[])
     }
 }
 
@@ -917,9 +928,8 @@ fn a_handoff_target_held_on_its_lineage_arm_reads_unhealthy_once_the_outgoing_ow
 fn a_takeover_stopped_behind_its_write_restarts_through_the_lineage_arm_under_a_designation() {
     let from: Road = (a_host(), Some(c_host()), 4);
     let (taken, named) = stopped();
-    let ready = RecoveryCheck::Ready;
     let left: Road = (c_host(), None, 5);
-    let refused = Taken::refused((from, left), ready, "refused", &[]);
+    let refused = Taken::unconnected((from, left));
     assert_eq!(taken, refused, "the takeover whose connect refuses");
     restarts_beside_a_designation(|| stopped().1, 5);
     a_designation_behind_a_held_restart(&named, 5);
@@ -939,7 +949,8 @@ fn a_takeover_stopped_behind_its_write_restarts_through_the_lineage_arm_under_a_
         Some(&designating),
     );
     let beside: Road = (c_host(), Some(b_host()), 5);
-    let unfenced = RecoveryCheck::Unfenced;
+    let unfenced = Cause::Takeover(takeover::Check::Unfenced);
+    let unfenced = (unfenced, RecoveryCheck::Unfenced);
     let refused = Taken::refused((from, beside), unfenced, "driver", &commands);
     assert_eq!(taken, refused, "a designation inside the takeover");
     assert_eq!(answered.take(), Some(Ok(beside)), "that designation");
@@ -962,9 +973,9 @@ fn taken_back() -> (Result<Road, StoreError>, Taken, World) {
 
 /// A, designated over a successor that stopped while A's own pair still holds the reservation, takes the shard back
 /// in two incarnations. Its takeover commits and refuses at its first Report: the holder is its own pair, which no
-/// lineage preempt names. The wait ends for a rerun, and A's next incarnation, one attempt on, preempts that pair
-/// and serves. A designation of B that commits in that incarnation's connect holds it at its bump, and the rerun
-/// behind it serves with the standby kept.
+/// lineage preempt names, and the wait's typed cause says so. The wait ends for a rerun, and A's next incarnation, one
+/// attempt on, preempts that pair and serves. A designation of B that commits in that incarnation's connect holds it
+/// at its bump, and the rerun behind it serves with the standby kept.
 ///
 /// The readings are an incarnation's [`Ends`], a takeover's [`Taken`] and the road that a designation answered.
 #[test]
@@ -979,7 +990,8 @@ fn a_predecessor_designated_over_a_stopped_successor_takes_the_shard_back_in_two
     let designated: Road = (c_host(), Some(a_host()), 6);
     assert_eq!(answered, Ok(designated), "the predecessor's designation");
     let back: Road = (a_host(), None, 7);
-    let holds = RecoveryCheck::Holder;
+    let own_holds = Cause::Takeover(takeover::Check::Holder(HolderRefusal::Own));
+    let holds = (own_holds, RecoveryCheck::Holder);
     let refused = Taken::refused((designated, back), holds, "driver", &["report"]);
     assert_eq!(taken, refused, "the takeover on its own holder");
     let (ends, _) = comes_up(&world, Begins::under(Label::Takeover));
@@ -1274,8 +1286,7 @@ fn a_predecessor_s_takeover_that_stops_behind_its_write_leaves_the_successor_s_l
     let (ends, _) = comes_up(&world, begins);
     let designated: Road = (c_host(), Some(a_host()), 7);
     let back: Road = (a_host(), None, 8);
-    let ready = RecoveryCheck::Ready;
-    let stopped = Taken::refused((designated, back), ready, "refused", &[]);
+    let stopped = Taken::unconnected((designated, back));
     assert_eq!(acted.taken.take(), Some(stopped), "the stopped takeover");
     assert_eq!(
         ends,
