@@ -218,23 +218,30 @@ fn a_full_block_takes_22_to_24_uploads_that_each_evict_an_object_and_29_to_33_in
         };
         let own = (Crc32c::detect(), shard());
         assert!(log.open(own, (limits(2_048), &layout(J)), suffix, 0));
-        let mut ended = vec![0_usize; 1];
+        // The uploads whose last byte stands in each block, and those that two blocks share.
+        let (mut ended, mut shared, mut whole) = (Vec::new(), 0, 0);
         for n in 0..FILLS {
             let evicted = CaptureEntry {
                 session: SESSION - back,
                 ..resident(n)
             };
             let gone = log.append(0, &remove(&evicted, Cause::Evict));
+            let (head, (_, open)) = (log.head(), log.queued());
             let stored = log.append(0, &Record::Insert(resident(FILLS + n)));
             assert!(gone.is_ok() && stored.is_ok(), "{n}: {gone:?}, {stored:?}");
-            ended.resize(log.head() as usize + 1, 0);
-            *ended.last_mut().expect("the open block") += 1;
+            let rest = log.queued().1;
+            if n == 0 {
+                whole = rest - open;
+            }
+            shared += usize::from(log.head() > head && open > 0 && (1..whole).contains(&rest));
+            ended.resize(log.last_block() as usize + 1, 0_usize);
+            *ended.last_mut().expect("the upload's last block") += 1;
             while let Some((lsn, _)) = take(&mut log) {
                 log.written(lsn);
             }
         }
-        // The last block is still open.
-        ended.pop();
+        assert!(shared > 0, "{write:?}: a record goes on in the next block");
+        ended.truncate(log.head() as usize);
         let least = ended.iter().copied().min().expect("full blocks");
         let most = ended.iter().copied().max().expect("full blocks");
         (write, short_removals, back, (least, most))

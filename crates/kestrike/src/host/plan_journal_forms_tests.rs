@@ -58,7 +58,8 @@ struct Journal {
     kinds: BTreeSet<u8>,
 }
 
-fn parts(page: &[u8]) -> Vec<(u8, &[u8])> {
+/// The first part of each record that opens in `page`: its kind, the record's count of parts and the part's body.
+fn parts(page: &[u8]) -> Vec<(u8, u16, &[u8])> {
     const FIRST_SECTOR: usize = 512;
     const HEADER: usize = 116;
     const PART_HEADER: usize = 16;
@@ -66,11 +67,12 @@ fn parts(page: &[u8]) -> Vec<(u8, &[u8])> {
     let (mut parts, mut at) = (Vec::new(), 10);
     for _ in 0..payload[8] {
         let word = |from| u16::from_le_bytes([payload[at + from], payload[at + from + 1]]);
-        let (kind, len, index) = (payload[at], usize::from(word(2)), word(12));
+        let (kind, len) = (payload[at], usize::from(word(2)));
+        let (index, count) = (word(12), word(14));
         let body = at + PART_HEADER;
         at = body + len;
         if index == 0 {
-            parts.push((kind, &payload[body..at]));
+            parts.push((kind, count, &payload[body..at]));
         }
     }
     let sealed = &page[16..24] == b"IMGCKDS1";
@@ -90,7 +92,7 @@ fn journal_of(volume: &Volume, layout: &crate::failover::records::Layout) -> Jou
         read.blocks += 1;
         digest.update(page);
         read.kinds
-            .extend(parts(page).into_iter().map(|(kind, _)| kind));
+            .extend(parts(page).into_iter().map(|(kind, ..)| kind));
     }
     let bytes = digest.finalize();
     read.digest = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -255,13 +257,14 @@ fn lived(
 struct Replayed {
     own: usize,
     earlier: usize,
-    /// The keys that an insert behind their short removal stores again.
+    /// The keys that an insert stores again behind a short removal of the running session that names them.
     again: BTreeSet<[u8; 32]>,
 }
 
-/// The short removals that a start reads: those of a block whose session and LSN lie in a suffix of the shard record,
-/// below its certified end where a later session follows. A key is stored again where a later insert of it follows such
-/// a removal of the object that a block read earlier stored under the removal's own allocation and session.
+/// The short removals that a start reads: those of a block whose session and LSN lie in a suffix of the shard record
+/// from the cut on, inside its region and below its certified end where a later session follows. A removal names its
+/// key by the insert of its own allocation and session, which can stand below the cut. A key is stored again where an
+/// insert of it follows a removal that names an object of the removal's own session.
 fn short_removals_above_the_cut(
     volume: &Volume,
     layout: &crate::failover::records::Layout,
@@ -281,6 +284,7 @@ fn short_removals_above_the_cut(
                 .iter()
                 .any(|later| later.session != suffix.session);
             let end = if closed { suffix.certified } else { suffix.end };
+            let end = end.min(suffix.start + crate::failover::records::delta_blocks(layout));
             suffix.session == session(page) && (suffix.start..end).contains(&lsn(page))
         })
     };
@@ -290,7 +294,8 @@ fn short_removals_above_the_cut(
     let (mut found, mut keys) = (Replayed::default(), BTreeMap::new());
     let (mut gone, cut) = (BTreeSet::new(), shard.cut);
     for page in pages.into_iter().filter(|page| read(page)) {
-        for (kind, body) in parts(page) {
+        for (kind, count, body) in parts(page) {
+            assert_eq!(count, 1, "premise: each record stands whole in one block");
             let new = match kind {
                 7 | 8 => {
                     let earlier = body[8] & 0x80 != 0;
@@ -301,7 +306,8 @@ fn short_removals_above_the_cut(
                     if lsn(page) >= cut {
                         found.own += usize::from(!earlier);
                         found.earlier += usize::from(earlier);
-                        gone.extend(keys.get(&(word(&body[..8]), of)).copied());
+                        let named = keys.get(&(word(&body[..8]), of)).filter(|_| !earlier);
+                        gone.extend(named.copied());
                     }
                     &body[if earlier { 17 } else { 9 }..]
                 }

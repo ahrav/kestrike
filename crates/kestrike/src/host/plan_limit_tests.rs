@@ -455,7 +455,7 @@ fn a_full_drive_at_250_000_small_puts_a_second_beside_a_store_of_40_milliseconds
 /// the step ahead of them until the step behind them lands. At 340,000 PUTs a second the log takes more than 1,024
 /// blocks in that time where a block holds 22 evicting PUTs, in the long form of a removal. The first blocks of that
 /// load come fast enough for a pass to be asked within its first 50 ms. In the short form they do not, and the first
-/// pass waits for half the region, 3 s into the same load.
+/// pass waits for half the region, which this load does not reach.
 ///
 /// A step that raises the reserved end within the margin alone can leave 1,024 blocks and a few for it: every PUT
 /// then stands behind the pass that publishes half a second into the load.

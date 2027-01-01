@@ -3763,8 +3763,9 @@ fn the_sizing_page_states_the_plan_s_figures() {
         let rows = crate::storage::FILLS_A_BLOCK.into_iter();
         rows.filter(move |(_, shortened, ..)| *shortened == short)
     };
-    let long = held(false).map(|(.., (least, _))| least).min();
-    let short = held(true).map(|(.., (_, most))| most).max();
+    // What a cut takes and what removals hold are bounds, so each form counts the fullest block.
+    let most = |short: bool| held(short).map(|(.., (_, most))| most).max();
+    let (long, short) = (most(false), most(true));
     let (long, short) = (
         long.expect("a long form") as u64,
         short.expect("a short form") as u64,
