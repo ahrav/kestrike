@@ -14,7 +14,9 @@
 //! as read. A row over `entries.ended_exit` compares the exit's tenure and operation with those it last fired on. The
 //! later tenure of a returning series is activated and carries its own ended exit, so each of the three reads another
 //! key there. A returning series of such a row shows each tenure with its condition clear before it first holds, so a
-//! row that takes the key of a tenure it has not fired on misses the firing. Its other series open on a hold.
+//! row that takes the key of a tenure it has not fired on misses the firing. Its other series open on a hold. A
+//! record that clears a row over `entries.retention` carries no account: the report contract fixes a tenure's account
+//! once it is known, so the one account a series shows a tenure is the control's, behind a record with none.
 
 use core::slice;
 
@@ -70,8 +72,11 @@ enum Over {
     Edge,
 }
 
+/// The entry part whose account the report contract fixes for a tenure once it is known.
+const ACCOUNT: &str = "entries.retention.";
+
 /// The entry parts whose fields a row reads once a tenure or once an ended exit, whatever its operator.
-const ONCE: [&str; 2] = ["entries.retention.", "entries.ended_exit."];
+const ONCE: [&str; 2] = [ACCOUNT, "entries.ended_exit."];
 
 /// What the census reads of a row, each field from the row's JSON.
 struct Shape<'r> {
@@ -183,7 +188,9 @@ impl<'r> Shape<'r> {
     }
 
     /// The accepted records of a series that shows the row `shows`, one step apart. A record that holds is the last
-    /// step of the row's control and one that clears the last step of its clean twin. The ticks of a series of
+    /// step of the row's control and one that clears the last step of its clean twin. A record that clears a row over
+    /// [`ACCOUNT`] is the control's last step with no account: the clean twin carries a known one, and no tenure
+    /// changes a known account for another. The ticks of a series of
     /// statuses go on from that step's own tick, since a status that counts more late surveys than its tick is
     /// refused.
     ///
@@ -197,12 +204,19 @@ impl<'r> Shape<'r> {
             steps.pop().unwrap()
         };
         let counts = ["delta", "flat"].contains(&op);
-        let (hold, clear) = match op {
+        let (hold, mut clear) = match op {
             "in" | "positive" | "full" | "ratio" | "above" => (last("control"), last("clean")),
             "delta" | "flat" => (last("control"), last("control")),
             "absent" => (Step::Tick, last("clean")),
             _ => panic!("{}: the census composes no series for {op}", row["id"]),
         };
+        if self.signal.starts_with(ACCOUNT) {
+            clear = hold.clone();
+            let Step::Report { entries, .. } = &mut clear else {
+                panic!("{}: a control that ends on no report", row["id"]);
+            };
+            entries[0].retention = None;
+        }
         let mut shows = shows.to_vec();
         if counts || op == "absent" {
             shows.insert(0, Clear);
