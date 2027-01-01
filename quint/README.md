@@ -374,6 +374,18 @@ change that adds such a control to a record or takes one out changes the
 table. `verify-receipts admit` requires the
 control's violation text to equal its `control_text` at the time it runs.
 
+A case can end ahead of its search. Its `quint.log` then holds
+`[TLC] Compiling to TLA+ (via Apalache)...`, no line of TLC's, and a bare
+`error: error` at its end. Such a case says nothing about its model. The word is
+all that Quint prints of a failed answer of the Apalache server, which
+translates the model. The runner has Quint's client log that answer: read the
+last `ended with status: code=N details="..."` above the word. `N` is a gRPC
+status. 13 with no text is an exception inside the server, such as a stack that
+ran out. The runner gives the server's threads 8 MiB of stack through
+`JVM_ARGS`, ahead of the caller's own words there, so a caller's `-Xss` counts.
+A case that did not pass keeps the server's log under `_apalache-out` in its
+directory.
+
 A count is exact and belongs to the tool pins: a tool bump or a model edit
 updates the counts in the same change. The judge compares the count the
 runner's `judge` reads from each passing TLC case's retained `quint.log` with
