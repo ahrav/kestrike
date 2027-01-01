@@ -272,7 +272,7 @@ blocked for an x86-64 host that lacks a condition of its Pass.
 | Steps 7, 9 and 10's conditions | Step 9 | 1440 | the bound of a recovery on `1d0f:cd02`, adopted against its measured figure with its margin |
 | Steps 7, 9 and 10's conditions | Step 10 | 1514 | the stated rollout of a change of the report schema |
 | Step 7's entry read | Step 7 | 1132 | the read that shows an owner entry's status published after the bound |
-| Step 7's entry read | Step 7 | 1141 | the read of the send the bound counts from |
+| Step 7's entry read | Step 7 | 1141 | the read of the send the bound counts from, and of the first and the last instant at which a lost loop could have sent a request that no log names |
 | Step 11's launch records | Required access | 12 | the access to each listed host's launch record |
 | Step 11's launch records | Required access | 12 | the access to each listed host's deployment record, to each zone's set of retired hosts and to each retired host's deployment record |
 | Step 11's launch records | Step 11 | 1564 | the read of a host's launch record |
@@ -1142,7 +1142,7 @@ blocked for an x86-64 host that lacks a condition of its Pass.
   with the bound: the step passes only where the deployment the change leaves gives the bound, the read of the
   send it counts from, the read of the last instant at which a lost loop could have sent a request that no log names, and the read of an entry's status published after it. With the bound and without one of
   these reads, that step's wait still ends by its three proofs alone, and its stop holds the zone's dispatch as it
-  does with no bound. It ends no hold for an action whose owner's report shows the
+  does with no bound. A tenure that the pair of statuses clears owes both ends of that time: the read of the first instant, with the status from ahead of it, and the read of the last one, with the status from behind the bound. Without the first the pair clears nothing, and an entry whose exit names no operation still does. It ends no hold for an action whose owner's report shows the
   request taken (`received`, `draining`, `withdrawn`, `waiting`, `exited`, `overtaken` or `restarting-*`), and it shows
   nothing of a transfer write an owner already submitted: there that step's three proofs, and for a transfer
   its read of the write, stand past the bound. An `Abandon`
@@ -1158,7 +1158,7 @@ blocked for an x86-64 host that lacks a condition of its Pass.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the transport's stated bound, or the request's expiry field and the check that reads it; and
   the read that gives the send the bound counts from, the read that gives a lost loop's last possible send, and the read that shows an entry's status published after
-  the bound, each with one reading, or the words that it reads blocked.
+  the bound, each with one reading, or the words that it reads blocked. For a tenure that the pair of statuses clears, also the first instant at which an unlogged request could have left, with the status from ahead of it, and the last one, with the status from behind the bound.
 
 ### Step 8: A retirement proves that its volume is its shard's
 
