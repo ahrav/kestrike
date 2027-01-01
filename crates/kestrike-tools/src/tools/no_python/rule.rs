@@ -195,8 +195,9 @@ fn blank(rest: &[u8]) -> usize {
     }
 }
 
-/// `word` tells whether `byte` belongs to a word of Rust source: an ASCII letter, a digit, `_`
-/// or a byte of a character outside ASCII.
+/// `word` returns `true` for an ASCII letter, an ASCII digit, `_` and every byte at or above
+/// `0x80`, also one that valid UTF-8 never holds. It judges one byte alone: the bytes of white
+/// space outside ASCII pass it as well, and [`blank`] tells where that white space ends a word.
 fn word(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80
 }
@@ -247,12 +248,12 @@ type Cut<'a> = (Vec<(usize, Piece<'a>)>, Vec<usize>);
 /// quote that opens no char literal stays a mark. A byte order mark ahead of the first piece is
 /// no piece, and neither is white space, Rust's white space outside ASCII and a vertical tab
 /// among it. A raw identifier is the word behind its `r#`. Beside the pieces `pieces` gives,
-/// for each piece that a char literal stands behind with no piece between, the count of the
-/// pieces up to that literal, each once and in the source's order: a comment and white space
-/// between the two are no piece. The pieces take `most` bytes at the
-/// most, and so do those counts, of which there is one a piece at the most: the room for
-/// each list is charged and reserved ahead of what it takes, and a spent limit or a
-/// refused reserve gives `None`.
+/// for each char literal, the count of the pieces ahead of it, each count once and in the
+/// source's order: 0 for a literal ahead of the first piece, and one count for literals with no
+/// piece between them, as a comment and white space are no piece. The pieces take `most` bytes
+/// at the most, and so do those counts, of which there is at the most one more than there are
+/// pieces: the room for each list is charged and reserved ahead of what it takes, and a spent
+/// limit or a refused reserve gives `None`.
 fn pieces(held: &[u8], most: usize) -> Option<Cut<'_>> {
     let mut found: Vec<(usize, Piece<'_>)> = Vec::new();
     let (mut literals, mut left) = (Vec::new(), most);
