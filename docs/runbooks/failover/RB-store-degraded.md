@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 101 |
+| Revision | 102 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped if step R1 holds it stopped, and the case is escalated with one of two statements ("not shown closed" without step R1). Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -13,7 +13,7 @@
 | Decision authority | `{oncall}` for the outage and for step H1; `{oncall}` and `{escalation_store}` for the restore; `{oncall}` and `{approver}` for steps R2 and W1; `{oncall}` for step L1, and `{oncall}` and `{escalation_store}` for step L2. |
 | Highest effect and overlays | IRREVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED (step R2, the stop of every owner and standby process that opened the table name, `TBD - BLOCKS EXECUTION`); IRREVERSIBLE, TWO-PERSON-REQUIRED (step W1, a watermark restore, `TBD - BLOCKS EXECUTION`); READ-ONLY for the outage; REVERSIBLE for the reconciler stop; the effect of step L2, the repair of a host's watermark log, reads `TBD - BLOCKS EXECUTION` |
 | Execution ownership | `{oncall}` executes. |
-| Verification | Outage: `entries.invalidations` falls back below its limit, and `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused` stop rising on every owner; `complete.store` reads true in `status.json`. The gauge counts the held INVALIDATEs and the acknowledged ones whose INVALIDATED waits for room in its asker's reply ring, so a gauge at its limit beside store counters that stand still can be answers that wait for ring space, and is then no store outage. Restore: where a `withdrawn-regression` page opened step R3 without step R1, step R3's statement reads not shown closed; otherwise every reconciler unit of step R1 stays stopped, or step R3's statement reads not shown closed and names the unit that could not be shown stopped; the escalation is acknowledged with step R3's statement, closed or not shown closed. An outage path that ends at an escalation or at an act marked `TBD - BLOCKS EXECUTION`: the documents and the unit's state read as before, and the escalation is acknowledged. A host owner's failed watermark log (steps L1 and L2): the entry reads `entries.watermark` `log`, and the shard record reads as step L1 read it, or, where step L1 could not read or decode it, the lines its read printed are recorded with the tenure marked not read; or the entry reads `clear` on a later report, and that entry's `entries.tenure` and the shard record's `ver` at that read, or the lines its read printed where the record is not read or decoded, are recorded with the escalation; or a later report holds no entry for the volume, and the last report that held it and the shard record's `ver` at that read, or the lines its read printed where the record is not read or decoded, are recorded with the escalation; or a later report's entry for the volume is a held restart's diagnostic entry (`entries.phase` held, `entries.ended` `held`), whose `entries.watermark` is unavailable: the watermark is unread, which shows no repair of the log, and that entry's `entries.recovery.check`, `entries.recovery.store` and `entries.tenure`, the last report that read `log` and the shard record's `ver` at that read, or the lines its read printed where the record is not read or decoded, are recorded with the escalation. A rerun's session comes from its own acknowledged write (`Rerun` in `host/exit.rs`), so under `clear` the record can read otherwise than step L1 first read it, and under a held entry whose `entries.recovery.store` reads `log` at check `bump` the store can hold that bump, so the record can stand one attempt above step L1's reading; neither is a failed verification. On each branch the escalation is acknowledged. |
+| Verification | Outage: `entries.invalidations` falls back below its limit, and `entries.store.unknown`, `entries.store.unavailable` and `entries.store.refused` stop rising on every owner; `complete.store` reads true in `status.json`. The gauge counts the held INVALIDATEs and the acknowledged ones whose INVALIDATED waits for room in its asker's reply ring, so a gauge at its limit beside store counters that stand still can be answers that wait for ring space, and is then no store outage. Restore: where a `withdrawn-regression` page opened step R3 without step R1, step R3's statement reads not shown closed; otherwise every reconciler unit of step R1 stays stopped, or step R3's statement reads not shown closed and names the unit that could not be shown stopped; the escalation is acknowledged with step R3's statement, closed or not shown closed. An outage path that ends at an escalation or at an act marked `TBD - BLOCKS EXECUTION`: the documents and the unit's state read as before, and the escalation is acknowledged. A host owner's failed watermark log (steps L1 and L2): the entry reads `entries.watermark` `log`, and the shard record reads as step L1 read it, or, where step L1 could not read or decode it, the lines its read printed are recorded with the tenure marked not read; or the entry reads `clear` on a later report, and that entry's `entries.tenure` and the shard record's `ver` at that read, or the lines its read printed where the record is not read or decoded, are recorded with the escalation; or a later report holds no entry for the volume, and the last report that held it and the shard record's `ver` at that read, or the lines its read printed where the record is not read or decoded, are recorded with the escalation; or a later report's entry for the volume is a held restart's diagnostic entry (`entries.phase` held, `entries.ended` `held`), whose `entries.watermark` is unavailable: the watermark is unread, which shows no repair of the log, and that entry's `entries.recovery.check`, `entries.recovery.store` and `entries.tenure`, the last report that read `log` and the shard record's `ver` at that read, or the lines its read printed where the record is not read or decoded, are recorded with the escalation; or, for `store-regression` whose firing named all three values of step G1 of the store guide and whose `log` label came from the firing or a later report, a later entry reads `unavailable`. In that case the entry is recorded as `unavailable` beside the firing, with the report's writer boot and sequence. Beside the `log` label and the read that gave it stand the words that the later read shows no repair of the log. The entry's `entries.tenure` as read and the shard record's `ver` at that read, or the lines its read printed where the record is not read or decoded, are recorded with the escalation that step G1 takes from step L1's `clear` branch. The same record is required for a `log` taken from the report field without all three firing values; keep the diagnostic fields above for a held restart. A rerun's session comes from its own acknowledged write (`Rerun` in `host/exit.rs`), so under `clear` the record can read otherwise than step L1 first read it, and under a held entry whose `entries.recovery.store` reads `log` at check `bump` the store can hold that bump, so the record can stand one attempt above step L1's reading; neither is a failed verification. On each branch the escalation is acknowledged. |
 | Escalation | `{escalation_store}`; `{escalation_owner}` for an outage that outlasts `{store_wait}` (step 2), for a gauge that stays at its limit beside store counters that stand still (step 3), for a restore (steps R2 and R3), for a host clock that reads wrong (step H1), for a lookup that the unit's task limit or its busy helpers refused (step 1), for a start line whose host is another than `dynamodb.{region}.amazonaws.com` (step 1), and for a denial, an expired token, a refused signature or a failed credential read of the role the service signs as (step 1), and for one owner whose `entries.store.refused` or `entries.store.unavailable` rises while the reconciler reads the store and the provider's check passes (steps 1 and 3); `{escalation_network}` for a fault of the name service or the network path of `{reconciler_host}` (steps 1 and H1). |
 | Entry points | `store-unknown-rate`, `store-refused-rate`, `store-unavailable-rate`, `store-unknown-rate-reconciler`, `mutation-backlog-full` (ticket, this slug); `store-unread` for a failed read, `warm-up-unended` with the source `store` and `publication-stuck` with a rising store counter (ticket, each through its guide: the store guide `RB-route-store`, the control-plane guide `RB-route-control-plane` and the recovery guide `RB-route-recovery`); `replacement-refused` whose entry reads `entries.store.unknown` and `entries.store.refused` together at its `entries.captures.abandoned` or above it (page, through step P1 of the recovery guide `RB-route-recovery`); `shard-unserved` for an owner whose entry reads `entries.withheld` true (page, through step 2 of [RB-shard-unserved](RB-shard-unserved.md#step-2-open-the-runbook-of-the-cause)); a store restore planned or detected (`store-instance-change`, `store-instance-change-reconciler`, `store-regression`, `store-regression-reconciler`, `withdrawn-regression`, read in the store guide `RB-route-store`); the line of a failed open of the store table at a start of the reconciler, which step 3 of RB-control-plane sends to step 1 (behind `status-absent`). A host owner's failed watermark log: `store-regression` with `entries.watermark` `log` (page, through the store guide). `shard-recovering` for a serving entry refused `admission` whose `entries.store.unavailable` rose (ticket, through [RB-blocker](RB-blocker.md#a-shard-that-stays-recovering)). `serving-window-closed` whose entry reads `entries.refusal` `admission` with an age of null (ticket, through the device guide `RB-route-device`). `hold-store` for a restart held on a store error of the class `unavailable` (page, through step S1 of [RB-blocker](RB-blocker.md#step-s1-check-the-store)). |
 | Evidence | Report entries and `status.json` documents across the outage, the unit's exit status, in `{evidence_store}`; for a host owner's failed watermark log, the entry's fields, the shard record's decode with its `ver`, or the lines its read printed where it could not be read or decoded (step L1), and the escalation record (step L2). |
@@ -688,8 +688,11 @@ them.
 - **Effect:** REVERSIBLE
 - **Precondition:** a restore is planned, a person takes a zone out of service
   ([RB-control-plane](RB-control-plane.md#a-zone-taken-out-of-service)), or a read shows, as in step 1, that a client whose configuration names
-  `{store_table}` withdrew under `Regression`, `Checkpoint` or `Namespace`. A client that withdrew under `Log`
-  alone does not meet it, and neither does the reconciler's own client where
+  `{store_table}` withdrew under `Regression`, `Checkpoint` or `Namespace`. A `regression` or `checkpoint` that G1
+  kept from the matched firing or a field read meets the withdrawal condition for a client shown to name
+  `{store_table}`, even if the current field no longer shows it; so does a `Namespace` observation for that client.
+  Opening the section is not itself that showing. A client that withdrew under `Log` alone does not meet it, and
+  neither does the reconciler's own client where
   [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) (exit 3) read another table,
   another state path or a record of a later format than the stopped build reads. Where none holds and a `withdrawn-regression` page opened this section, go to step
   R3.
@@ -739,9 +742,10 @@ them.
     printed under the lock ahead of that line, the unit's own state ahead of the holds; a run that finds
     the hold of a run standing, a `hold` line without the `end` line of its run, writes `-` for both and
     changes no earlier line. On both sides of the two words the run reads the unit's jobs,
-    `systemctl list-jobs --no-legend --full kestrike-reconciler.service`, once ahead of them and once behind
-    them: it exits 0 and prints one
-    row for each job the unit has, and nothing where it has none. A row of either listing whose third word reads `start` or
+    `systemctl list-jobs --no-legend --full kestrike-reconciler.service`, once ahead of them and once behind them. Use
+    the full name including `.service`: the short-name filter can print no jobs and exit 0 even when the unit has a
+    job. Do not count that as an empty list. A successful listing with the full name exits 0 and prints one row for
+    each job the unit has, and nothing where it has none. A row of either listing whose third word reads `start` or
     `restart`, beside an `<active>` word of `inactive` or `failed`, is a start that waits in the queue, or that
     left it between the two listings, and
     that the stop below cancels or ends: the run writes `activating` for `<active>`, the word of a unit whose start
@@ -872,9 +876,10 @@ them.
   names, and `find` reports each as `No such file or directory`. These reads cover no cron job, no script, no person
   who runs `systemctl start` and no unit installed behind them. Behind that, on every unit of
   the target, whatever `is-enabled` read, `sudo systemctl stop kestrike-reconciler`, which exits 0: a stop
-  job that a start replaced fails, and the unit can read `inactive` behind it while that start waits. On
-  any other exit make the stop again, and a unit whose stop command does not exit 0 inside the Timeout
-  takes no `held` line and is not shown stopped (the Deviation). The stop alone holds a
+  job that a start replaced fails, and the unit can read `inactive` behind it while that start waits. Record the time
+  and exit of the first stop and what the job listings, state and journal show it ended or replaced; record an
+  unidentified outcome as unread. On any other exit make the stop again, and a unit whose stop command does not exit 0
+  inside the Timeout takes no `held` line and is not shown stopped (the Deviation). The stop alone holds a
   unit until the next boot of its host, which starts an enabled unit (`WantedBy=multi-user.target` in the
   unit file). Read both values back, `systemctl is-enabled kestrike-reconciler` and
   `systemctl is-active kestrike-reconciler`, which print `disabled` and `inactive` or `failed`, and the
@@ -894,8 +899,10 @@ them.
   that reads `enabled` then is disabled and synced again as above, ahead of its stop. A unit that reads
   `active`, `activating`, `reloading` or `deactivating` was started behind this run's `held` line: stop it
   again, `sudo systemctl stop kestrike-reconciler`, which also waits out a stop that is under way, and record
-  the exit status of that stop command. Write a
-  further `held` line with the values read behind those acts, and release the lock. A unit whose values
+  the exit status of that stop command. Before releasing the lock, read `systemctl is-active kestrike-reconciler` even
+  behind a failed second stop; record the read time and reply or read failure with that stop's exit. Do not write a
+  further `held` line on a failed stop. Otherwise write the further `held` line with both values read behind those
+  acts. Release the lock by the Action's rule. A unit whose values
   cannot be read then, or that reads neither `inactive` nor `failed` behind the stop, is not shown stopped
   (the Deviation). A unit whose second stop command does not exit 0 is not shown stopped either (the
   Deviation). A start that takes no lock, by a person or by another unit, and that lands behind this
@@ -989,47 +996,69 @@ them.
   hold no end. This run's own hold stands alone: return the unit to the state of the latest
   `hold` line that carries one, the unit's own state ahead of the holds. Ahead of the enable and the start,
   follow the table check of
-  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) with the record of each
-  run of step R1 whose rollback left the unit under another run's hold, an `end` line that reads `left` and
-  that the run wrote while the `hold` line of another run stood without that run's `end` line, and for which
-  no later checked start of that unit on that host is recorded; step 3 requires each such run's reply to
-  show its recorded `TableId` before any start it would otherwise give the unit, this rollback makes its
-  enable and its start under the same check, and without it if the file shows no such line. Where the check
-  refuses, enable nothing and start nothing, record the refusal as that step states and write this run's
-  `end` line with `left` and both values read. A unit that line reads `enabled`:
+  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) for each run of step R1 with an
+  outstanding return for this unit on this host, as RB-control-plane step 3's Action defines it. Use the locked file,
+  R1's evidence and step 3's evidence, including the records of checked starts. Require each outstanding run's reply
+  to show its recorded `TableId` before the enable and the start. Omit the check for earlier runs only when those
+  records account for them and show no outstanding return. This rollback still requires `describe-table` to show the
+  `TableId` it recorded. Decide the return from the table, jobs, state and exit records before either act. If the
+  table check refuses, or if a start owed by the saved state is refused for an exit, an unread outcome or a unit not
+  shown stopped, enable nothing and start nothing. Under this run's written hold, confirm `disabled`, using the
+  Action's disable, sync and read-back if needed. Refer a table refusal as step 3 states and a refused stop outcome to
+  `{escalation_store}`. Record the prior setting, the reason, the escalation and both actual words with `left` when
+  neither return act was made. If disablement or the end is not established, keep the hold and escalate; do not claim
+  an unread state. A deliberately inactive unit's return to its known boot setting is not a refused start. For an
+  allowed return restore the saved setting as follows. A unit that line reads `enabled`:
   `sudo systemctl enable kestrike-reconciler`, `sync -f /etc/systemd/system`, and
   `systemctl is-enabled kestrike-reconciler` prints `enabled`. Where the `enable` or its `sync` fails, or
   `is-enabled` prints another word, start nothing and write no `end` line: this run's hold stands, and the
   rollback is made again or escalated to `{escalation_store}` with the failed command and both values read.
   Behind that, a unit that line reads `active`,
   `activating` or `reloading`: `sudo systemctl start kestrike-reconciler`, but only if the unit's status and
-  journal, or the Evidence's row of a queued start, show that the first stop behind that line ended a run,
-  or a start the unit had pending
+  journal, or the Evidence's row of a queued start, account for the run or pending start recorded at that line and
+  each run that began behind it through this step's later stop or state read, and show that the first stop itself
+  ended a run or cancelled a start the unit had pending
   (`Restart=always` leaves the unit `activating` between two runs, and the
-  Action writes that word for a start that waited in the queue). If they show the unit's last run ended
-  with exit 1 (if that stop reached the run), 2, 3, 4 or 126, leave the unit stopped (for 3 take this step's
-  Deviation): the line then calls for no start. If they cannot distinguish those outcomes, leave it stopped,
+  Action writes that word for a start that waited in the queue). If the run at the hold line or any run behind it
+  exited 2, 3, 4 or 126, whether it ended by itself or either stop reached it, record the run and exit and leave the
+  unit stopped; for 3 take this step's Deviation. A later run ending with exit 0 does not discharge that refusal. If
+  the first stop reached a run that then exited 1, record that run and its exit and leave the unit stopped. An exit 1
+  that came by itself ahead of that stop is no such refusal: it left a restart pending, and where the stop cancelled
+  that restart the start is owed. If the records cannot tell those outcomes apart, leave it stopped,
   record which outcome is unknown and escalate to `{escalation_store}` with the file and each record of step
   R1 that was read. Behind an issued start,
   `systemctl is-active kestrike-reconciler` prints `active` while that run goes on. A unit that line reads
   `inactive`, `failed` or
   `deactivating` gets no start, unless the line reads `deactivating` and the jobs that its run recorded ahead
   of the first stop showed a listed `start` or `restart` job for that unit. On that showing, use that run's
-  state and jobs reads, the unit's status and its journal. If the run that was stopping at the listing
-  exited 3 or 4, or a run that started behind the listing ended by itself before the stop or exited 2, 3, 4
-  or 126, record that run's exit and leave the unit stopped; for 3 take this step's Deviation. If the unit is not
-  shown stopped, give no start and take the Deviation. If the reads cannot account for the listed job, the
+  state and jobs reads, the unit's status and its journal. If the run stopping at the listing or a run that started
+  behind it exited 2, 3, 4 or 126, whether before a stop or after it reached the run, record the run and its exit and
+  leave the unit stopped; for 3 take this step's Deviation. If the first stop reached a run that then exited 1, also
+  record the run and its exit and leave the unit stopped. A run that ended by itself with a restart-eligible exit
+  ahead of that stop is not an exit refusal on that account. Use the jobs, state and journal to establish what the
+  first stop actually ended or cancelled; an eligible exit does not establish the listed job's outcome. If the unit is
+  not shown stopped, give no start and take the Deviation. If the reads cannot account for the listed job, the
   exit of the run that was stopping at the listing and every run started behind the listing, leave the unit
   stopped, record which outcome is unknown and escalate to `{escalation_store}` with the file and each
-  record of step R1 that was read. Only where none of those refusals applies and the records show that of
-  the stops behind that line, only the first ended a run started behind the listing, and that no such run
-  ended by itself before the stop, return it as for a unit that line reads `activating`. For the unit's own
+  record of step R1 that was read. Only where none of those refusals applies and the records show that the first stop
+  ended a run started after the listing, that the listed job was not replaced before a run began, and that no later
+  stop ended such a run, return the unit as for a line that reads `activating`. If the listed job was replaced before
+  a run began, the first stop merely cancelled a pending restart, or a later stop ended a run started after the
+  listing, leave the unit stopped, record the jobs and stops, and escalate to `{escalation_store}`. Cancelling a job
+  is not ending a run. For the unit's own
   return, `Restart=always`, the 75-second wait and the exception for exits 2, 3, 4 and 126 do not tell the
   responder what jobs the list shows in the stop phase or during the wait. If the `deactivating` unit's list
   showed no such job or could not be read, a return is not shown; on that record, as on `inactive` or
   `failed`, the rollback gives no start even where a stop of this step
   ended a run that started behind the line. A unit that line reads `unknown` gets neither act: escalate to
-  `{escalation_store}` with the file. Behind the last act on the unit, read the file once more: each line is
+  `{escalation_store}` with the file. For a return this rollback refuses because of an exit, an outcome the reads
+  cannot establish, or a unit not shown stopped, `{oncall}` escalates now to `{escalation_store}` with the file, the
+  run and its exit or what could not be read, and the unit's state as read. After the written `end` and release of the
+  lock, if a locked read shows the file free of holds and the unit whose return was refused is shown stopped with an
+  identified exit, refer it by that exit, with any earlier exit that refused the return, to
+  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service). That step decides whether to start.
+  A unit returned to its intended inactive state does not take this referral. Behind the last act on the unit, read
+  the file once more: each line is
   appended under the lock, so it holds the lines this run read and no other. A `hold` line that it holds
   beside them was written by a run that took no lock: undo this run's enable and start, with the disable, its
   sync and the stop of the Action, write `left`, and escalate to `{escalation_store}` with the file. Write
@@ -1055,7 +1084,9 @@ them.
   No hold in the file admits a restore: the Action's read of both values immediately ahead of what follows
   this step does. On a detected entry there is no rollback: the name points at the table after the event, and the unit stays
   stopped.
-  The rollback's start runs the file that the unit's `ExecStart=` names as it stands on disk and waits for no
+  For a checked start, join each skipped run's table reply to this unit and host, the subsequent start time and that
+  start's `status_schema=` or first status line in the Rollback evidence. The rollback's start runs the file that the
+  unit's `ExecStart=` names as it stands on disk and waits for no
   reader check: the status reader entry of
   [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
   gates an install and holds no start. Behind the start, take the entry's running-file record, as that entry
@@ -1070,12 +1101,15 @@ them.
   as [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) lets a record carry
   it. For every unit, the words of `is-enabled` and `is-active` and the rows of `list-jobs` read under the
   lock ahead of the run's `hold` line, with their read time, whether the rows showed a listed `start` or
-  `restart` job and, where the jobs could not be read, that in place of an empty list; for each unit found
-  started at the Action's later read, the time of its second stop and the exit status of the stop command;
+  `restart` job and, where the jobs could not be read, that in place of an empty list; the first stop's time, exit and
+  identified run or replaced job, or what could not be identified; for each unit found started at the Action's later
+  read, the time of its second stop and the exit status of the stop command, with the
+  timed state read or its failure behind a failed second stop;
   for each start that the Rollback made or refused under the table check, each run that was checked and
   its recorded `TableId` or what could not be identified, and for each `describe-table` attempt the time
   and the returned `Table.TableId` or why none was read; the lines that each read of a torn tail
-  printed, with the time of their copy to `{escalation_store}`. A copy of each
+  printed, with the time of their copy to `{escalation_store}`. For each refused return, the saved boot setting, why
+  it was withheld, the actual boot setting and state or failed reads, and the referral for that unit. A copy of each
   host's `{hold_file}` behind each line this run wrote, with each `Removed` line, the exit of each `sync`,
   the reads of the start paths and the listing of the host's processes, and each escalation. The file
   on the host is the record that gates: a reader with no shell
@@ -1235,7 +1269,13 @@ store, so it is no ground for the steps of [a store restore](#store-restore).
 ### Step L1: Read the withdrawal
 
 - **Effect:** READ-ONLY
-- **Precondition:** a host report entry reads `entries.watermark` `log`.
+- **Precondition:** a host report entry reads `entries.watermark` `log`, or step G1 of the store guide
+  `RB-route-store` kept `log` for this host, shard and volume from a matched `store-regression` firing or a report.
+  Where the Deviation asks for the last report that held the entry, or the last that read `log`, identify the latest
+  such report known from the reads. If it is known from the firing alone, record the matched field and value and the
+  referenced writer host, writer boot and sequence; record that the report itself was not read. The match does not
+  establish whether a later report also held the entry. Mark the last report as unread if it cannot be identified, and
+  mark any entry fields not established by the reads as unread.
 - **Target proof:** the host, shard and volume of the entry the alarm names.
 - **Action:** read `entries.watermark`, `entries.withdrawal` and `entries.serving` of the entry over several
   reports ([reading a host report](README.md#reading-a-host-report)), and the shard record
@@ -1266,8 +1306,13 @@ store, so it is no ground for the steps of [a store restore](#store-restore).
   `host/agent.rs` can leave out the entry of a process that runs. It does not show that the incarnation ended.
   `store-regression` is quiet on a missing entry, and that end of the alarm shows no repair of the log either.
   Record the last report that held the entry and the shard record's `ver`, or the lines its read printed where
-  the record cannot be read or decoded, and escalate as step L2 states. A later report's entry for the volume
-  is a held restart's diagnostic entry (`entries.phase` held, `entries.ended` `held`):
+  the record cannot be read or decoded, and escalate as step L2 states. For `store-regression` where G1 recorded
+  `log`, if a later entry reads `entries.watermark` `unavailable`, record it as `unavailable` beside the firing with
+  the report's writer boot and sequence. Beside `log` and the read that gave it, record that the later read shows no
+  repair of the log. Record `entries.tenure` as read and the shard record's `ver` at that read, or the lines its read
+  printed if unread or undecoded; escalate as on the `clear` branch. For a held restart keep the following additional
+  evidence. A later report's entry for the volume is a held restart's diagnostic entry (`entries.phase` held,
+  `entries.ended` `held`):
   that entry reads `entries.watermark` unavailable at every check, so the watermark is
   unread, and neither that reading nor a quiet `store-regression` shows a repair of the log. Where its
   `entries.recovery.store` reads `log` at check `bump`, the store can hold that bump, and the shard record can
