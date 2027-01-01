@@ -1317,41 +1317,82 @@ fn a_failed_reinitialization_refuses_the_attach_time_start() {
     assert_eq!(supervisor.requests(), 0);
 }
 
-/// A port's re-initialization whose capture is refused memory returns the native layer's answer, and the stop behind the failed restart runs. The restart turns the function's bus mastering back on ahead of the driver's re-initialization, so a process that an allocation fails there ends with the function in reach of memory and no stop. In a child process of the case's own, an earlier capture has opened the capture's stream, and a stopped port whose re-initialization is the native driver's is reset, which sets bus mastering. The test allocator then refuses the next allocation of the thread, from the entry of the re-initialization on. The native layer refuses the port's ID, which names no port, with a line of its log and `ENODEV`, and the refusal meets the capture's copy of that line: the step returns its error, which names the reset and that code, and the port's stop clears bus mastering, proves it, and asks for no containment.
+/// A port's re-initialization whose capture is refused memory returns its own answer, and the stop behind the failed restart runs. The restart turns the function's bus mastering back on ahead of the driver's re-initialization, so a process that an allocation fails there ends with the function in reach of memory and no stop. In a child process of the case's own, an earlier capture has opened the capture's stream, standard error is a pipe the case reads, and each row's stopped port is reset, which sets bus mastering. From the entry of the re-initialization to the return of its error the test allocator refuses every allocation of the process.
 ///
-/// The case rejects a re-initialization whose capture sets a string aside ahead of its call, as the capture of a start's initialization does: that allocation meets the refusal with bus mastering on, which ends the child.
-#[cfg(debug_assertions)]
+/// The premise is the capture's own: behind its first use it has asked the allocator for nothing when its callback runs, read as the thread's count of allocation calls at the capture's entry and inside the callback.
+///
+/// The first row's step runs with the native driver, so its re-initialization is the native arm's own. The native layer refuses the port's ID, which names no port, with a line of its log and `ENODEV`. The step asks the allocator once, for the capture's copy of that line, and is refused: it returns `ENODEV`, its error names the reset and that code, and what it replays on standard error is the line of a lost log, whole and alone. The second row's port has a scripted re-initialization that returns 0 with no log, as one whose copy was refused. The step asks the allocator for nothing: it reads the line of a lost log as borrowed text, replays it, finds no placement in it and returns `ENOTSUP`. Behind either step the port does not start, its stop clears bus mastering and proves it, and no containment is asked.
+///
+/// The case rejects a native arm whose capture sets a string aside ahead of its call, as the capture of a start's initialization does: that allocation meets the refusal with bus mastering on, which ends the child. It rejects a capture that reserves ahead of its call by a request the allocator may refuse, which the count reads as a second request, a step that forms text for a refused copy, and one that takes a re-initialization with no log for one that wrote nothing, which reads the placement's check as passed or replays no line.
+#[cfg(all(debug_assertions, not(loom)))]
 #[test]
 fn a_re_initialization_whose_capture_is_refused_memory_returns_its_answer_and_its_port_stops() {
-    use crate::instrument::{refusals, refuse_next};
+    use super::log_tests::Unread;
+    use crate::instrument::{allocations, refusals, refuse_every};
     crate::exact_child::run(
         "native::ena_tests::a_re_initialization_whose_capture_is_refused_memory_returns_its_answer_and_its_port_stops",
         Duration::from_secs(60),
         || {
+            super::env::init_tests::harness_waits();
             let ((), _) = super::env::capture(|| ());
-            let (env, arena) = (Environment::detached(), new_arena());
-            let mut registration = ready(&env, &arena);
-            let dir = Dir::new(0x0402, Some(true));
-            let supervisor = Arc::new(Recorder::new());
-            let port = restartable(&dir, &mut registration, true, Arc::clone(&supervisor));
-            let mut port = port.resetting_natively();
-            assert_eq!(Port::reset(&mut port), Ok(()));
+            let entered = allocations();
+            let (inside, _) = super::env::capture_copy(allocations);
+            assert_eq!(inside, entered, "the premise: a warm capture's entry");
+            // The line of a lost log, written out by hand.
+            let lost = "kestrike: the native log's copy was refused its memory: the log is lost\n";
             let mastering = super::pci::BUS_MASTER;
-            assert_eq!(dir.command() & mastering, mastering, "the premise");
-            let fired = refusals();
-            refuse_next();
-            let step = Port::reinitialize(&mut port);
-            let fired = refusals() - fired;
-            assert_eq!(fired, 1, "the premise: the copy of the log was refused");
-            assert!(step.is_err(), "the native layer refuses the ID");
-            let refused = PortError::Native("reset", -libc::ENODEV);
-            assert_eq!(port.restart_error(), Some(refused));
-            assert!(Port::stop(&mut port).is_ok(), "the stop behind the restart");
-            assert_eq!(dir.command() & mastering, 0, "bus mastering is off");
-            let proof = port.stop_proof().expect("the stop proves again");
-            registration.device_stopped(proof).unwrap();
-            let _undone = undone(registration);
-            assert_eq!(supervisor.requests(), 0);
+            let attached = Llq {
+                entry: 128,
+                push: 96,
+            };
+            // Each row: whether the step's driver is the native one, the requests the step makes of the allocator, each of them refused, the step's result and its error.
+            let rows = [
+                (
+                    true,
+                    1,
+                    libc::ENODEV,
+                    PortError::Native("reset", -libc::ENODEV),
+                ),
+                (false, 0, libc::ENOTSUP, PortError::Llq),
+            ];
+            for (native, asked, code, refused) in rows {
+                let (env, arena) = (Environment::detached(), new_arena());
+                let mut registration = ready(&env, &arena);
+                let dir = Dir::new(0x0402, Some(true));
+                let supervisor = Arc::new(Recorder::new());
+                let mut port = restartable(&dir, &mut registration, true, Arc::clone(&supervisor))
+                    .driver_reset_uncopied(attached, 0);
+                assert_eq!(Port::reset(&mut port), Ok(()));
+                assert_eq!(dir.command() & mastering, mastering, "the premise");
+                let mut error = Unread::standard_error();
+                let (calls, fired) = (allocations(), refusals());
+                refuse_every(true);
+                let step = match native {
+                    true => port.natively(Port::reinitialize),
+                    false => Port::reinitialize(&mut port),
+                };
+                let recorded = port.restart_error();
+                refuse_every(false);
+                let (calls, fired) = (allocations() - calls, refusals() - fired);
+                error.restored();
+                let replayed = error.read_behind(0, |text| text.len() >= lost.len());
+                assert_eq!(
+                    (calls, fired),
+                    (asked, asked),
+                    "native {native}: the requests"
+                );
+                assert_eq!(step, Err(code), "native {native}: the step's result");
+                assert_eq!(recorded, Some(refused), "native {native}: the step's error");
+                assert_eq!(replayed, lost, "native {native}: the replayed bytes");
+                assert_eq!(error.held(), 0, "native {native}: nothing behind the line");
+                assert_eq!(Port::start(&mut port), Err(libc::EINVAL), "native {native}");
+                assert!(Port::stop(&mut port).is_ok(), "native {native}: the stop");
+                assert_eq!(dir.command() & mastering, 0, "bus mastering is off");
+                let proof = port.stop_proof().expect("the stop proves again");
+                registration.device_stopped(proof).unwrap();
+                let _undone = undone(registration);
+                assert_eq!(supervisor.requests(), 0, "native {native}");
+            }
         },
     );
 }

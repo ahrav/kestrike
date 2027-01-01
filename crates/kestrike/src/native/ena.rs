@@ -393,19 +393,6 @@ fn native(step: &'static str, rc: c_int) -> Result<(), PortError> {
     }
 }
 
-/// The native driver's re-initialization of port `id`, with a copy of the log it wrote: `None` where the
-/// allocator refused the copy. The function's bus mastering is back on ahead of this call, where an
-/// allocation that fails would end the process ahead of the stop behind a failed restart, so the capture
-/// sets nothing aside and allocates nothing ahead of the call ([`capture_copy`]).
-///
-/// # Safety
-///
-/// The port is stopped and its function was reset, so no stale queue survives re-initialization.
-unsafe fn native_reset(id: u16) -> (c_int, Option<String>) {
-    // SAFETY: the caller's contract.
-    capture_copy(|| unsafe { sys::rte_eth_dev_reset(id) })
-}
-
 /// `llq` returns `Some` only when all placement policies are `Low latency` and the count of parsed,
 /// identical entry sizes matches the nonzero policy count.
 pub(crate) fn llq(log: &str) -> Option<Llq> {
@@ -1467,8 +1454,9 @@ impl EnaPort<'_> {
         self.allowance_ids.set([None; ALLOWANCES.len()]);
         let table = self.shared.map(Registrations::table);
         let (rc, log) = match &mut self.driver {
+            // The function's bus mastering is back on ahead of this call, where an allocation that fails would end the process ahead of the stop behind a failed restart: the capture sets nothing aside and allocates nothing ahead of the call, and gives no log where the allocator refuses its copy.
             // SAFETY: the port is stopped and its function was reset, so no stale queue survives re-initialization.
-            Driver::Native => unsafe { native_reset(self.id) },
+            Driver::Native => capture_copy(|| unsafe { sys::rte_eth_dev_reset(self.id) }),
             #[cfg(test)]
             Driver::Scripted { reset, .. } => reset(),
         };
@@ -1692,6 +1680,20 @@ impl EnaPort<'_> {
         self
     }
 
+    /// Runs `step` on the port with the native driver in the scripted one's
+    /// place and puts the scripted driver back behind it, so a stop behind
+    /// the step is the scripted one. As for
+    /// [`native_driver`](Self::native_driver), the port's ID names no port
+    /// of the native layer, so the step's native calls reach no device.
+    /// The exchange asks the allocator for nothing.
+    pub(crate) fn natively<T>(&mut self, step: impl FnOnce(&mut Self) -> T) -> T {
+        assert_eq!(self.id, u16::MAX, "a detached port's ID names no port");
+        let scripted = std::mem::replace(&mut self.driver, Driver::Native);
+        let out = step(self);
+        self.driver = scripted;
+        out
+    }
+
     /// Makes the port's driver re-initialization return `rc` and `log` as
     /// the log its probe wrote, and gives the port `attached` as its
     /// attach-time placement. A detached port's re-initialization otherwise
@@ -1706,17 +1708,14 @@ impl EnaPort<'_> {
         self
     }
 
-    /// Makes the port's driver re-initialization the native driver's own, with its capture, and leaves the
-    /// scripted stop and close in place. The port's ID names no port of the native layer, which checks the ID
-    /// at the head of the call and refuses it there, so the call reaches no device.
-    pub(crate) fn resetting_natively(mut self) -> Self {
-        assert_eq!(self.id, u16::MAX, "a detached port's ID names no port");
-        let id = self.id;
+    /// Makes the port's driver re-initialization return `rc` and no log, as a re-initialization whose log's
+    /// copy the allocator refused, and gives the port `attached` as its attach-time placement.
+    pub(crate) fn driver_reset_uncopied(mut self, attached: Llq, rc: c_int) -> Self {
         let Driver::Scripted { reset, .. } = &mut self.driver else {
             unreachable!("a detached port's driver is scripted");
         };
-        // SAFETY: the ID names no port, so the native layer refuses the call ahead of any queue.
-        *reset = Box::new(move || unsafe { native_reset(id) });
+        *reset = Box::new(move || (rc, None));
+        self.report.llq = attached;
         self
     }
 

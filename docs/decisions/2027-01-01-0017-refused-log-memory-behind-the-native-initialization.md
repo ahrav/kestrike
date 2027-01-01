@@ -30,7 +30,7 @@ What a refusal costs, place by place:
   the driver's call, so it sets nothing aside: it takes its log
   through `capture_copy`, which allocates nothing ahead of the call,
   and reads the line as borrowed text where the copy was refused
-  (`native_reset`, `crates/kestrike/src/native/ena.rs`).
+  (`revive_driver`, `crates/kestrike/src/native/ena.rs`).
 - A failed initialization's log goes to its keeper itself, with no
   copy where the kept log holds nothing yet. An environment keeps its
   log, so its keeper gets a copy where the allocator grants one and
