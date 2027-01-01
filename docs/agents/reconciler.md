@@ -6411,8 +6411,8 @@ reads the file that `--config` names by its absolute path, so it reads a
 file that no unit names as it reads the installed one. Where the two builds
 read one format of the configuration file, that run takes the installed
 file and the order goes on here. Where they read different formats, the
-file changes with the executable, and the next paragraph states the order
-from this run to the start. Place the
+file changes with the executable, and the paragraph below on the
+configuration file states the order from this run to the start. Place the
 new file with
 `install -m 0755 <the new file> /usr/local/bin/kestrike-reconciler`,
 which replaces the name; `cp` over the name of a file that runs fails
@@ -6435,13 +6435,17 @@ whether the kept file goes back, since the new line can name a true
 hazard; the kept file goes back only where `sha256sum` of it, read again
 at that time, prints the digest of its running-file record, which covers
 it under the status reader entry. It goes back by the same acts and in the
-order that the status reader entry states, also where the unit is stopped:
-under the unit's lock, `install -m 0755` writes the kept copy under the
-staged name, and the second name of the replaced file, the rename and the
-reads at the path follow. The kept unit file, the reload, the restart and
+order that the status reader entry states, also where the unit is stopped or
+ends at each start, and then under the directory file's lock and behind the
+`verdict` that the paragraph below on a stopped unit gives: under the unit's
+lock, `install -m 0755` writes the kept copy under the staged name, and the
+second name of the replaced file, the rename and the reads at the path
+follow. The kept unit file, the reload, the restart and
 the running-file record of the run behind it come next. Behind a
 new run that ended ahead of its `status_schema=` line, the entry's
-put-back takes the place of that order. Each second block below is the one
+put-back takes the place of that order: it returns the file without that lock
+as well, and its start alone waits for the lock and the `verdict`. Each
+second block below is the one
 other order: it installs over a unit that it stopped under the same lock.
 The unit file that goes back holds `LimitCORE=1` in its
 `[Service]` section, whichever build it starts: a kept unit file that
@@ -6455,7 +6459,8 @@ it does. A kept unit file of a build earlier than the unit's `Type=exec`
 holds `Type=simple`, and the type goes back with it.
 Where the two builds read different formats of the
 configuration file, the former build's file goes back with the kept
-executable, in the order of the next paragraph: the kept executable alone
+executable, in the order of the paragraph below on that file: the kept
+executable alone
 ends its start at exit 2 on the new build's file. On a stopped unit that
 restart is a start of that step,
 behind its read of the hold of step R1 of
@@ -6464,23 +6469,37 @@ read does not hold the return of a file that started with that input
 where it stands.
 
 Where the unit is stopped or ends at each start, no document shows that the
-kept executable reads the directory file as it stands. So ahead of each
-start of a kept executable on such a unit, in this order, in the put-back of
-the status reader entry and in the way back below, take the directory file's
-lock by part 1 of
+former executable reads the directory file as it stands. So hold the
+directory file's lock ahead of each start of the former executable on such a
+unit, and have that executable load the file under the lock first. This
+holds for the kept file's return above, by the staged install and by the
+status reader entry's put-back alike; for the former pair that a cut upgrade
+leaves at the unit's path; and for the way back below. Take this lock ahead
+of the unit's lock, by part 1 of
 [the edit rules](../runbooks/failover/README.md#editing-the-directory-file)
-in a shell of its own, and run the kept executable's `verdict`, which loads
-the directory file as well, on the configuration file that the start will
-read:
-`{ sudo -u kestrike-reconciler <the kept copy> verdict --config <that file>; echo "verdict $?"; }`.
-Go on only behind `verdict 0` or `verdict 5`, and release the lock by part 6
-behind the read of that start alone. Behind any other end start nothing,
-release the lock and escalate as step 3 of
-`docs/runbooks/failover/RB-control-plane.md` states. A shell that ends ahead
-of the start lets the lock go: take the lock and the `verdict` again then,
-also where a way back that was cut goes on from an `install` line. Another
-edit between the `verdict` and the start could write a format that the former
-build refuses
+in a shell of its own, unless this return holds it already. Under it run the
+former executable's `verdict` as the service's user: the kept copy's, or that
+of `/usr/local/bin/kestrike-reconciler` where the former file stands there,
+as behind a put-back or a cut upgrade that renamed nothing. The first block
+of the way back runs it on `config.json.kept`. In every other case run:
+
+```sh
+{ sudo -u kestrike-reconciler <the former executable> verdict --config /etc/kestrike-reconciler/config.json; echo "verdict $?"; }
+```
+
+Go on only behind `verdict 0` or `verdict 5`. Behind any other end start
+nothing, release the lock and escalate as
+[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
+states. Keep the lock through the start, and release it by part 6 behind the
+first status line of the run that the start began, under its own
+`InvocationID`, as that step reads a start. Where no such line comes, judge
+the start by that step's reads and its timeout, and release the lock behind
+the record of its outcome. Where the lock was lost ahead of the start,
+release the unit's lock, take the directory file's and then the unit's again,
+read the holds again, and run the `verdict` again on the configuration file
+that the start will read, also where a way back that was cut goes on from an
+`install` line. An edit between the `verdict` and the start could write a
+format that the former build refuses
 ([RB-rollback](../runbooks/failover/RB-rollback.md#what-the-code-does)).
 
 The configuration file changes with the executable where the two builds
@@ -6615,10 +6634,11 @@ Behind a cut, a block that ended ahead of its last line or a shell that
 was lost, read where the order stands ahead of any further command:
 `jq -r .format -- "$config"` prints the format of the file at the unit's
 path. Where it prints 1, nothing was renamed and the former pair stands:
-behind the second block's lines up to the answer, start a unit that the
-block stopped, with the directory file's lock and the kept executable's
-`verdict` on `$config` ahead of that start as stated above, and take the
-order again from its first block. Where it prints 2, the rename was
+start a unit that the block stopped, and take the order again from its first
+block. Ahead of that start release the unit's lock where this shell still
+holds it, take the directory file's lock, enter the second block's lines up
+to the answer, and run the installed executable's `verdict`, as the paragraph
+above on a stopped unit states. Where it prints 2, the rename was
 made: enter neither block from its top, and go on from the first `install`
 line of the second block, in the shell that holds the lock or, in a new
 shell of root, behind that block's lines up to the answer. From a file of
@@ -6673,8 +6693,10 @@ which shows the table's identity (`Table.TableId`) and, from the
 operator's own host, that the store answers the `DescribeTable` a start
 opens the table with; and the read of the holds that the second
 block opens with. The first of the three loads the directory file that stands
-as well: run it under that file's lock, as stated above for each start of a
-kept executable on a stopped unit. The escalation owner of
+as well, so it is the `verdict` that the paragraph above on a stopped unit
+asks for, run on `config.json.kept`, which the second block puts at the
+unit's path. Where the first block ran ahead of the directory file's lock,
+take the lock and enter the block's last line again. The escalation owner of
 [step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service),
 who rules whether the kept file goes back, approves the second block on
 those three, also where the table's read fails: while the store does not
@@ -6707,9 +6729,10 @@ A cut of the way back leads back. Where `jq -r .format -- "$config"`
 prints 2, nothing was renamed and the new pair stands: behind this block's
 lines up to the answer, start a unit that the block stopped. Where it prints 1,
 go on from the first `install` line of this block, as stated above for
-the upgrade, and where the shell that held the directory file's lock has
-ended, take that lock and the kept executable's `verdict` on `$config` in a
-new one first. Take neither the upgrade's blocks nor a kept copy of the new
+the upgrade, with the directory file's lock still held. Where it was lost,
+take both locks again as the paragraph above on a stopped unit states, read
+the format of `$config` again, and run the kept copy's `verdict` on `$config`
+ahead of that line. Take neither the upgrade's blocks nor a kept copy of the new
 build's file there: each puts the zone back on the build that is being
 taken back.
 
