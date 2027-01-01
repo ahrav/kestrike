@@ -10,6 +10,7 @@ use super::history::History;
 use super::ids::{ClientId, ClockSample, CutId, KeyId, Label, OpId, Tenure};
 use super::obligation::Obligation;
 use super::outcome::{Failure, NoInformation, Outcome, VisibilityCause};
+use super::row::Row;
 use super::script::Script;
 use super::verdict::{Inconclusive, Verdict};
 
@@ -1551,6 +1552,14 @@ enum UnitStep {
     /// The same, and the restore is followed by a second hit, invoked and answered inside the lookup and released with
     /// no delivery. The samples are the second hit's and the lookup's.
     ServedBehindASecondHit(CutId, [u64; 2]),
+    /// The same hit with its complete delivery, with the lookup open while damage lands on the unit and while a second
+    /// hit is invoked behind the damage, answered and released with no delivery. The samples are the second hit's and
+    /// the lookup's.
+    ServedAcrossDamage(u32, [u64; 2]),
+    /// The current tenure's eviction of the entry.
+    Evicted,
+    /// A miss of the entry's key that the recovery's own evidence records, with a later sample than any live row's.
+    RecoveredMiss,
     /// The current tenure's hit of the entry with a complete delivery, inside its open restore of the entry from the
     /// cut.
     ServedInsideRestore(CutId),
@@ -1567,9 +1576,11 @@ enum UnitStep {
 /// restoring tenure's activation name. Where they name two, it read one of them, and the captures are judged together:
 /// the entry is lost where the excuse of one is false whichever it read. A complete delivery whose lookup comes
 /// behind the damage reads the payload unit of the restored copy, of the tenure's own copy, or of either: the restored
-/// copy can have answered unless the lookup comes before the restore, and the own copy unless it comes after. A row
+/// copy can have answered unless the lookup comes before the restore, and the own copy unless it comes after one or
+/// after the tenure's eviction of the entry. A row
 /// unit is a unit of its cut's checkpoint, so another cut's restore reads another unit, and captures on two payload
-/// units leave open which one was read.
+/// units leave open which one was read. A capture that bears one number twice is that of a fill which the load replays
+/// from the journal: the number is its payload unit's, and a restore read the journal's record.
 ///
 /// The controls stand last. Each has a read that retires the excuse of at least one capture, so the entry reads lost.
 /// Each names a rule that doubts too much and excuses the loss. The first rejects a rule that reads captures up to the
@@ -1744,6 +1755,55 @@ fn damage_is_retired_only_by_evidence_that_binds_the_damaged_unit() {
             excused(),
         ),
         (
+            "a delivery whose lookup was open at the damage, with a second hit of an equal sample behind it",
+            &[Captured(cut, (0, 1)), ServedAcrossDamage(1, [1, 1])],
+            excused(),
+        ),
+        (
+            "a delivery whose lookup was open at the restore, with the tenure's own copy on another unit",
+            &[
+                Captured(cut, (0, 1)),
+                Damaged(1),
+                Activated(cut),
+                Captured(second, (2, 3)),
+                ServedAcrossRestore(cut),
+            ],
+            excused(),
+        ),
+        (
+            "a restore of a fill that the journal holds, whose one number is its payload unit's",
+            &[
+                Captured(cut, (7, 7)),
+                Damaged(7),
+                Activated(cut),
+                Restored(cut),
+            ],
+            excused(),
+        ),
+        (
+            "the same, with a capture on a row unit of the checkpoint behind the activation",
+            &[
+                Captured(cut, (7, 7)),
+                Activated(cut),
+                Captured(cut, (8, 7)),
+                Damaged(7),
+                Restored(cut),
+            ],
+            excused(),
+        ),
+        (
+            "a restore that may have read the journal's record of a fill, on a damaged payload unit",
+            &[
+                Captured(cut, (7, 7)),
+                Captured(cut, (0, 1)),
+                Damaged(7),
+                Damaged(0),
+                Activated(cut),
+                Restored(cut),
+            ],
+            excused(),
+        ),
+        (
             "control: a capture of the judged cut between the activation and the restore that read the damaged unit",
             &[
                 Captured(cut, (0, 1)),
@@ -1852,6 +1912,35 @@ fn damage_is_retired_only_by_evidence_that_binds_the_damaged_unit() {
             ],
             lost(),
         ),
+        (
+            "control: a delivery whose lookup was open at the damage, with a second hit of a lower sample behind it",
+            &[Captured(cut, (0, 1)), ServedAcrossDamage(1, [1, 2])],
+            lost(),
+        ),
+        (
+            "control: the same, with the tenure's own copy evicted ahead of the lookup",
+            &[
+                Captured(cut, (0, 1)),
+                Damaged(1),
+                Activated(cut),
+                Captured(second, (2, 3)),
+                Evicted,
+                ServedAcrossRestore(cut),
+            ],
+            lost(),
+        ),
+        (
+            "control: a delivery behind a restore, with a recovered miss of a later sample ahead of the restore",
+            &[
+                Captured(cut, (0, 1)),
+                Damaged(1),
+                Activated(cut),
+                RecoveredMiss,
+                Restored(cut),
+                Served,
+            ],
+            lost(),
+        ),
     ];
     let whole = |s: &mut Script, op| {
         s.deliver(op, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
@@ -1903,6 +1992,17 @@ fn damage_is_retired_only_by_evidence_that_binds_the_damaged_unit() {
                     s.close(restore, None);
                     open_from = Some(cut);
                 }
+                ServedAcrossDamage(unit, [between, answered]) => {
+                    let lookup = s.begin_lookup(K, ClockSample::Seconds(answered));
+                    s.damaged(RECOVERED, Some(unit));
+                    let second = s.begin_lookup(K, ClockSample::Seconds(between));
+                    let second = s.end_lookup(second, HIT, Some(A));
+                    s.release_key(second, K);
+                    let op = s.end_lookup(lookup, HIT, Some(A));
+                    whole(&mut s, op);
+                }
+                RecoveredMiss => s.recovered_lookup(RECOVERED, K, MISSING, None),
+                Evicted => s.evict(K, A),
                 RefusedAgain => {
                     let attempt = s.begin_publish(K, A, BODY, None);
                     s.close(attempt, Some(REFUSED));
@@ -1915,6 +2015,11 @@ fn damage_is_retired_only_by_evidence_that_binds_the_damaged_unit() {
             let restores = rows.iter_mut();
             for row in restores.filter(|row| row.kind == ActionKind::Restore) {
                 row.cut = row.cut.or(open_from);
+            }
+            let recovered =
+                |row: &&mut Row| row.kind == ActionKind::Lookup && row.evidence.is_recovery();
+            for row in rows.iter_mut().filter(recovered) {
+                row.clock = Some(ClockSample::Seconds(9));
             }
         });
         let last = |accounts: Vec<super::preservation::Preserved>| {
@@ -2769,5 +2874,40 @@ fn a_binding_holds_a_settled_invalidation_from_its_own_entry_alone() {
             let unknown = Verdict::Inconclusive(Inconclusive::UnknownExclusion { op });
             assert_eq!(judged, unknown, "{covers:?}, {bound}");
         }
+    }
+}
+
+/// A lookup that the tenure answered bounds its damage by its place and not by its answer. The miss reads second 1,
+/// and the publication of the other key reads second 2 and is answered ahead of the damage, so the miss stands ahead
+/// of it, though its answer came behind. It had already shown the loss. With equal samples nothing places the miss,
+/// and the damage excuses. The entry is lost where the tenure restored nothing, and never served where it restored it.
+#[test]
+fn damage_behind_the_place_of_the_first_answered_lookup_excuses_nothing() {
+    use super::preservation::{NEVER_SERVED, preserved};
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    for (restored, second) in [(false, 1), (false, 2), (true, 1), (true, 2)] {
+        let (cut, tenure) = (CutId(1), Tenure { g: 1, a: 0 });
+        let mut s = Script::new();
+        s.publish(K, A, BODY);
+        s.captured(RECOVERED, (K, A), cut, (0, 1));
+        s.activate(RECOVERED, Some(tenure), Some(cut));
+        if restored {
+            s.restore(K, A, cut);
+        }
+        let lookup = s.begin_lookup(K, ClockSample::Seconds(1));
+        let mut other = s.begin_publish(J, C, BODY, None);
+        other.set_clock(ClockSample::Seconds(second));
+        s.close(other, Some(ACK));
+        s.damaged(RECOVERED, Some(1));
+        s.end_lookup(lookup, MISSING, None);
+        let judged = preserved(&s.finish());
+        let judged = judged.map(|accounts| accounts[0].excused.clone());
+        let due = match (second, restored) {
+            (1, _) => Ok(vec![(K, A)]),
+            (_, true) => Err(Some((Obligation::Restart, NEVER_SERVED))),
+            (_, false) => Err(Some((Obligation::Restart, lost))),
+        };
+        let judged = judged.map_err(|verdict| verdict.violated());
+        assert_eq!(judged, due, "{restored}, {second}");
     }
 }

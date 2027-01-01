@@ -61,11 +61,13 @@
 //! unit, or the unit that a `LoadRefused` row of the activation names (the
 //! retention module states the rule, [`damages`]), is
 //! recorded after the capture, is tagged at or below the activated tenure,
-//! and precedes the first lookup of the member's key answered at or above
-//! that tenure after the activation, or the tenure's first such lookup when
-//! the key was never looked up. The bound is the member's own key's first
+//! and stands behind no lookup of the member's key, or of any key when that
+//! one was never looked up, answered at or above that tenure after the
+//! activation. A lookup stands ahead of the damage where its
+//! answer does, or where an operation of its tenure between the two says so.
+//! The bound is the member's own key's
 //! lookup because damage recorded after that lookup cannot explain what it
-//! answered; retention's bound, the tenure's first lookup of any key, is a
+//! answered; retention's bound, a lookup of any key that the tenure answered, is a
 //! conservative tenure-wide choice, and it bounds here as well a damage row
 //! that excuses by a `LoadRefused` row. A damage row stops excusing a member by
 //! the member's own unit once a read behind the row must have read that unit
@@ -425,23 +427,17 @@ fn excused_by_damage(
     (entry, members): (&Row, &[&Row]),
 ) -> bool {
     let of_entry = |row: &Row| row.key() == entry.key() || row.acquired_key() == entry.key();
-    let first = |of_key: bool| {
-        rows.iter()
-            .filter(|row| {
-                after_activation(row, log, activation)
-                    && row.outcome.is_some_and(Outcome::is_answer)
-                    && (!of_key || of_entry(row))
-            })
-            .filter_map(|row| row.responded)
-            .min()
+    let replied = |row: &Row| {
+        after_activation(row, log, activation) && row.outcome.is_some_and(Outcome::is_answer)
     };
-    let serving = first(true).or_else(|| first(false));
+    let looked_up = rows.iter().any(|row| replied(row) && of_entry(row));
+    let serving = |row: &Row| replied(row) && (!looked_up || of_entry(row));
     damaged_before(
         rows,
         log,
         activation,
         entry.responded,
-        serving,
+        &serving,
         |row, all| {
             let named = all.iter().copied().filter(|row| row.damaged_unit.is_some());
             let named: Vec<&Row> = named.collect();

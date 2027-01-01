@@ -97,7 +97,8 @@ pub(crate) struct Row {
     /// capture belongs to, a cut record names, a drop gave up, or a refused
     /// load left.
     pub(crate) cut: Option<CutId>,
-    /// A captured entry's row unit and payload unit.
+    /// A captured entry's row unit and payload unit. One number twice names the payload
+    /// unit alone, of a fill whose record lies in the journal, on a unit that no row names.
     pub(crate) captured_units: Option<(u32, u32)>,
     /// The unit a damage row names; `None` names the whole volume. On a
     /// `LoadRefused` row, the unit of a journal block that the load read.
