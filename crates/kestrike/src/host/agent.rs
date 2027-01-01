@@ -37,9 +37,10 @@
 //!   holds a nomination it sent for the shard whose target reads the record's generation and an attempt below the
 //!   record's, and where it took no status of a served tenure ([`Status::served`]) of that shard and volume, in
 //!   that generation, above the target's. For that it keeps, for each volume, shard and generation, the highest
-//!   tenure that such a status named, whatever the volume's later ones name. The mark ends at a status of a served
-//!   tenure of the role, at an accepted sync that no longer names this host owner of the shard with that volume
-//!   active, and with the agent, which keeps it in memory.
+//!   tenure that such a status named, whatever the volume's later ones name, until the volume's store is erased
+//!   ([`Agent::erased`]). The mark ends at a status of a served tenure of the role, at an accepted sync that no
+//!   longer names this host owner of the shard with that volume active, and with the agent, which keeps it in
+//!   memory.
 //!   The agent reads the synced record and the statuses it took and no result of a write, so where that
 //!   nomination stands it also marks a planned transfer's target, a role that another host held between two
 //!   syncs and a role whose serving status never reached it, and it reads a role gained after a sync ended the
@@ -647,7 +648,8 @@ pub struct Agent {
     /// the volume and kept while the agent runs.
     baselines: Vec<Baseline>,
     /// The highest tenure that a status of a served tenure named of each shard, volume and generation, kept while
-    /// the agent runs: what the takeover mark reads of a role's service (HOST-HEALTH).
+    /// the agent runs or until [`Agent::erased`] names the volume: what the takeover mark reads of a role's service
+    /// (HOST-HEALTH).
     served: Vec<(Shard, VolumeId, (ShardGeneration, ActivatedEpoch))>,
     peer_read_at: Option<u64>,
     placed_read_at: Option<u64>,
@@ -1561,15 +1563,17 @@ impl Agent {
     }
 
     /// Drops what the agent holds of `volume` from the statuses it took: the volume's row, its latch with the
-    /// grace that runs on it (HELD-RESTART-LATCH), and each exit, final status and last status that the agent
-    /// kept of the volume for a later report. The caller says so where the store those statuses spoke of was
-    /// erased under an agent that runs on, as the lab build's supervisor does where its record reads emptied by
-    /// a `reset`: no later seal carries an entry of a status the agent took ahead of the call. The order of
-    /// incarnations (INCARNATION-ORDER), the baselines, the progress totals and the counts of refused frames
-    /// stay: they are the agent's boot's and its processes' and not the store's, so a late status of an
-    /// incarnation below the volume's newest is dropped behind the call as ahead of it. The one caller's agent is
-    /// given no sync. Under a sync the call leaves the roles and their unreported runs as they stand, and what
-    /// HOST-HEALTH then reads of a role whose row the call dropped is held by no case.
+    /// grace that runs on it (HELD-RESTART-LATCH), each exit, final status and last status that the agent kept of
+    /// the volume for a later report, and the tenures the volume served, which the takeover mark reads
+    /// (HOST-HEALTH). The caller says so where the store those statuses spoke of was erased under an agent that
+    /// runs on, as the lab build's supervisor does where its record reads emptied by a `reset`: no later seal
+    /// carries an entry of a status the agent took ahead of the call, and no tenure served ahead of it bars a
+    /// takeover's mark in the next store. The order of incarnations (INCARNATION-ORDER), the baselines, the progress
+    /// totals and the counts of refused frames stay: they are the agent's boot's and its processes' and not the
+    /// store's, so a late status of an incarnation below the volume's newest is dropped behind the call as ahead of
+    /// it. The one caller's agent is given no sync. Under a sync the call leaves the roles and their unreported runs
+    /// as they stand, and what HOST-HEALTH then reads of a role whose row the call dropped is held by no case, but
+    /// for the takeover's mark.
     #[cfg_attr(
         not(test),
         allow(dead_code, reason = "the supervisor's sealer alone calls it")
@@ -1578,6 +1582,7 @@ impl Agent {
         self.unlatch(volume);
         (self.statuses).retain(|kept| kept.status.volume != volume);
         (self.left).retain(|left| left.volume != volume);
+        (self.served).retain(|&(_, served, _)| served != volume);
     }
 
     /// Whether a record of the last sync supports the latch of `held`: it lists this host owner of the latch's

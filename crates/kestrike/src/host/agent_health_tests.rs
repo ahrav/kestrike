@@ -1354,6 +1354,28 @@ fn a_served_tenure_above_the_nomination_outlasts_each_later_service_of_the_volum
     );
 }
 
+/// The volume serves attempt 6, a store is erased, and a takeover at attempt 3 of the same shard, volume and
+/// generation never serves. The first arm erases the volume's own store, and the second another volume's.
+#[test]
+fn a_tenure_served_ahead_of_its_store_s_erasure_bars_no_mark_behind_it() {
+    let served = Status {
+        tenure: Some(tenure_above(4)),
+        ..status(1, Phase::Serving)
+    };
+    let read = [served.volume, status(2, Phase::Serving).volume].map(|erased| {
+        let mut agent = agent();
+        turn(&mut agent, 0, Some(&[above(4)]), &[served]);
+        agent.erased(erased);
+        let waiting = [start(1, Phase::Standby, None)];
+        turn(&mut agent, 0, Some(&[prior()]), &waiting);
+        let sent = nominations(&nominate(&mut agent));
+        assert_eq!(sent.len(), 1, "premise: the nomination is sent");
+        turn(&mut agent, 50, Some(&[above(1)]), &[]);
+        healthy_at_a_hold(&mut agent, 2)
+    });
+    assert_eq!(read, [true, false], "a hold behind the takeover");
+}
+
 /// The owner bumps its record and then hands the shard to this host by a planned transfer, which leaves the
 /// record two attempts above the nomination. The agent reads the record and cannot tell that transfer from a
 /// takeover behind a bump, so it marks the role where it still holds the nomination.
