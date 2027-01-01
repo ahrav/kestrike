@@ -24,8 +24,8 @@ for that one call in `<directory>`, as [A fresh build](#a-fresh-build) states.
 Two callers start the binary by its path in place of the launcher: the `workspace` lane names
 `target/tools/<host>/debug/kestrike-tools . peak-rss run` as Cargo's runner, as
 [The tool peak-rss](#the-tool-peak-rss) states, and the generated-traces tests for binder, capture, coverage, creation,
-detect, detect-witness, keyops, loss, prefix, preserve, route, standbys, suffix and tenure start the binary that
-`KESTRIKE_REPLAY_TOOLS` names as
+detect, detect-witness, displaced, join, keyops, loss, prefix, preserve, route, standbys, suffix and tenure start the
+binary that `KESTRIKE_REPLAY_TOOLS` names as
 `<binary> <top> <tool> <arguments>`, which in the `quint` lane is the lane's own
 [fresh build](#a-fresh-build).
 
@@ -729,6 +729,12 @@ A case whose family is outside the run table makes each form refuse
 with exit 2, as do operands of another form, a name given twice and a name that no case holds.
 A listing that a read ended for want of room, of a model's text or of a replay's model or trace, is no refusal: it ends with exit 3 and the reader's one line on standard error, and a caller that takes exit 2 as the runner's answer about its cases takes exit 3 as a failed start.
 
+The `compiled` word makes the TLA+ texts under `tla/suffixClosed/` and `tla/suffixAttempt/` again and
+compares them with the committed files, as
+[the Quint guide](../../quint/README.md#tla-texts-of-the-two-modules) states.
+`crates/kestrike-tools/tests/quint_compiled.rs` holds the comparison with stand-ins for `quint` and
+`jar`.
+
 The case `the_whole_listing_holds_each_declared_case_with_its_input_texts_and_its_module` of
 `crates/kestrike-tools/src/quint_check/listing_tests.rs` holds the listing to the dispatch: each case in
 its order with its declaration's fields, the input texts the dispatch gives and a join case's module.
@@ -747,15 +753,17 @@ counts.
 A model file can hold a second module behind its first, as `quint/suffix.qnt` holds `suffixClosed`.
 `opening_end` of `crates/kestrike-tools/src/quint_check/forms.rs` gives the end of the first one: behind the
 first line that is `}` where a later line opens with `module `, and the file's end where none does. The
-text up to there is the copy that every case over the first module takes and that a join takes of each
+text up to there is the copy that every case over the first module takes and that a join typecheck or search takes of each
 source, and it is what the replay traces' `model_sha256` and the recordings' pins digest. The writer
 `suffix_fixtures` puts that text into a new directory under `TMPDIR`, hands it to the shared trace
-writer as the model and removes the directory. So a change of the second module moves none of them. The cases over the second module copy the
+writer as the model and removes the directory. An edit confined to the second module that leaves its column-zero `module `
+opening recognizable does not move those first-module copies or digests. The cases over the second module copy the
 whole file. The two readers of a model's credited properties (`crates/kestrike-tools/src/judge_quint/properties.rs`
 and `crates/kestrike-tools/src/verify_receipts/models.rs`) take a copy of either extent as the file's own,
 and they look a property up over the whole file, so no value of the second module takes the name of one of
-the first. `quint/joins.qnt` is read apart from this: its typecheck copies the whole file, and each other case
-one projection. The suffix family also lists the cases over `quint/attempt.qnt`. Each takes that file
+the first. `quint/joins.qnt` is read apart from this: its typecheck and its three replays copy the whole file, and each other case
+one projection. A trace of the joins pins `joins.qnt` and the source models of its projection by their whole files, so a
+change of the second module of `quint/suffix.qnt` moves each trace of capture with suffix and of a pass's publication too. The suffix family also lists the cases over `quint/attempt.qnt`. Each takes that file
 whole beside the first module of `quint/suffix.qnt`, and the two readers of credited properties, which
 look a family's properties up in the file of the family's name, credit none of its own.
 
@@ -1081,7 +1089,7 @@ runs it ahead of its first start of a cached tool and behind an install.
 join reads the shard from, and `host-run` a host run's name. `sources --revision SHA` prints nothing at exit 0
 where HEAD names the commit `SHA`, an empty `SHA` standing for a checkout without a commit, no entry stands at
 the root `.cargo/config`, and each file under the paths of `BUILT` in
-`crates/kestrike-tools/src/judge_quint/sources.rs` (the workspace manifest, the compiled packages, the writer's sources, the data files that sources of `crates/kestrike` embed from outside its directory, and the models' directory `quint`) is tracked, unchanged from the commit and held by an index
+`crates/kestrike-tools/src/judge_quint/sources.rs` (the workspace manifest, the compiled packages, the writer's sources, the data files that sources of `crates/kestrike` embed from outside its directory, the models' directory `quint`, and the two directories of TLA+ texts under `tla/`) is tracked, unchanged from the commit and held by an index
 entry Git compares, and holds the bytes of its blob in the commit, which the word hashes from the worktree through
 no clean filter and no stat cache: a link's target text, and a regular file's bytes where it stands as the kind its mode names with that mode's owner execute bit. `Cargo.lock` stands in `BUILT`, and the lane's lock check also compares it with its own bytes at the lane's start. `scripts/hardware-profiles.json`, `scripts/recovery-package-lines.json`, `scripts/test-inventory.json`, `tla/Recovery.tla`, `verification/obligations.json`, `verification/pairs/model.pict` and `verification/pairs/rows.tsv`, which sources of `crates/kestrike` embed, stand in `BUILT` too. The word compares no file outside `BUILT`: a file the builds or the runner's cases read from elsewhere, such as a data file that a test of the tools crate embeds, passes where it differs from the commit, and the two starts compare the worktree at two moments, not the bytes a build read between them. The word reads HEAD ahead of its scans and again behind them, each time as the ref `HEAD` itself, through `git show-ref --verify --hash HEAD`: Git's revision lookup takes a tag or a branch named `HEAD` for an unborn HEAD, and this read takes neither. HEAD is unborn where `git show-ref` ends its read with exit 128 and the one line `fatal: 'HEAD' - not a valid ref`, read under `LC_ALL=C`, `git symbolic-ref` names a ref under `refs/` for it, `git show-ref --exists` exits 2 for that ref, and `git for-each-ref` exits 0 with no ref of that name in its listing; the word compares the ref's name as bytes. A HEAD that names a tag, a tree or a blob, as `git cat-file -t` reads its object, and every other failed read end the word with `git show-ref could not read the checkout's commit: <reason>`; the reason for such a HEAD is `HEAD names the <type> <id>, and the Quint lane reads a commit`. A read that names another commit than `SHA` ends the word with `the checkout moved from the commit <SHA> to the commit <found> while the Quint lane ran`, also where both commits hold the same tree; the line holds `none` in the place of an empty `SHA` and of an unborn HEAD. The check is a sample of its reads: a HEAD that moves and returns between the two reads of HEAD passes, and so does a move behind the second read. A single built file under another process's write lease opens by a retry that ends at the word's 60-second Git limit, and a lease that outlasts it ends the check with the open's error. A file below a built directory is read by the walk of `crates/kestrike-tools/src/red_green/tree.rs`, whose second open behind a write lease waits until the kernel breaks the lease, and waits on a FIFO put at that name between the two opens until a writer opens it. An entry below a built directory that the commit lacks, a nested repository's
 `.git`, an empty directory and a FIFO among them, differs. The lane starts it ahead of its tools' build and again behind its runner. `judge --evidence DIR [--revision SHA]` writes

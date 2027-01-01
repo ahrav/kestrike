@@ -3231,14 +3231,13 @@ fn with_net(scratch: &Top) -> PathBuf {
     }
     let root = "crates/kestrike/src/mod.rs";
     fs::copy(top().join(root), scratch.scratch.0.join(root)).expect("the root is copied");
-    // The catalog cites tests that this module below a directory of `net` keeps.
-    let kept = "takeover_history_tests/preserve_replay.rs";
+    // The catalog cites tests that these modules below a directory of `net` keep.
     fs::create_dir(net.join("takeover_history_tests")).expect("the directory is made");
-    fs::copy(
-        top().join("crates/kestrike/src/net").join(kept),
-        net.join(kept),
-    )
-    .expect("the file is copied");
+    for leaf in ["preserve_replay.rs", "join_replay.rs"] {
+        let kept = Path::new("takeover_history_tests").join(leaf);
+        let from = top().join("crates/kestrike/src/net").join(&kept);
+        fs::copy(from, net.join(&kept)).expect("the file is copied");
+    }
     write_plants(
         scratch,
         &[
@@ -4185,11 +4184,14 @@ fn a_path_the_check_cannot_resolve_beside_the_keepers_of_net_refuses_them() {
             "net::client::",
             "net::owner::",
             "net::takeover_history_tests::preserve_replay::",
+            "net::takeover_history_tests::join_replay::",
         ];
         let cited = [
             vec![
                 unread("client"),
                 unread("owner"),
+                // One for each of the two keepers below that module.
+                unread("takeover_history_tests"),
                 unread("takeover_history_tests"),
                 LEFT_OUT.to_owned(),
             ],
