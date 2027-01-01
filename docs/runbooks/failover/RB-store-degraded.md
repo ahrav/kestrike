@@ -322,7 +322,9 @@
       whose file stands as a hold by that rule, an absent file among them: for that one, also record that step R1's
       disposition of the unit is unknown, and never that none was recorded, and escalate to
       `{escalation_store}` with what was read. This read stops no unit, and a unit that starts again by
-      itself still does so. The branches below apply to a unit that no hold holds.
+      itself still does so. For a unit of unknown disposition take only the reads and the escalations that the
+      branches below give for its exit status: no start, no repair and no way into RB-control-plane step 3. The
+      branches below apply whole to a unit that no hold holds.
     - Exit 1 with `store table ...: DescribeTable call failed` and `stage: Connect` or `stage: Exchange` in the
       line: the start asked for the table twice, one call right behind the other, and the second call, which the
       line names, ended on the wire, before its first request byte or before a complete reply, which the outage itself gives. The unit starts again by itself; read
@@ -431,8 +433,9 @@
 - **Effect:** READ-ONLY
 - **Precondition:** step 1, and the provider's check or the hosts' entries show an outage.
 - **Target proof:** as step 1.
-- **Action:** escalate to `{escalation_store}`; take no write. Read the same fields every `{store_poll}`.
-  While a shard row reads `Unobserved`, the zone's count of lost volumes holds that shard's volume only where
+- **Action:** escalate to `{escalation_store}`; take no write. Read the same fields every `{store_poll}`. A unit that
+  step R1 keeps stopped publishes no `status.json`: read the hosts' entries and the provider's check of step 1 in its
+  place. While a shard row reads `Unobserved`, the zone's count of lost volumes holds that shard's volume only where
   an earlier tick judged it lost: a
   volume that fails while its shard is unread raises `volume-lost` on the first status of a tick that reads
   the shard, and none before it, and `store-unread` is the sign meanwhile
@@ -442,7 +445,10 @@
 - **Timeout:** `{store_wait}`.
 - **Deviation:** a host's store client withdraws during the outage (`entries.watermark` names `log`): follow
   [a host owner's failed watermark log](#a-host-owners-failed-watermark-log). `{store_wait}` passes with no
-  recovery: escalate again to `{escalation_owner}` and keep observing.
+  recovery: escalate again to `{escalation_owner}` and keep observing. For a unit that step R1 keeps stopped, the
+  observing ends when a readable, healthy provider's check and comparable owner entries show that the outage has
+  cleared. Keep observing while those reads are inconclusive. This step starts nothing: follow step R1's rules on the
+  unit's return, its referral behind the hold among them.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the series of reads.
@@ -750,9 +756,9 @@ them.
     left it between the two listings, and
     that the stop below cancels or ends: the run writes `activating` for `<active>`, the word of a unit whose start
     is owed, and records the row in the Evidence. Where a listing fails, the run writes `unknown` for
-    `<active>`. Beside an `<active>` word of `deactivating` the run records the listing's rows with their
-    read time: a restart issued by a responder, as in RB-census step 3,
-    is a stop followed by a start, and this step's stop can replace a conflicting pending job.
+    `<active>`. Beside an `<active>` word of `deactivating` the run records the rows of both listings, each with its
+    read time: a restart issued by a responder, as in RB-census step 3, is a stop followed by a start, and this step's
+    stop can replace a conflicting pending job.
   - `held <run> <time> <enabled> <active>` is the reading behind a disable and a stop, and
     `end <run> <time> <returned or left> <enabled> <active>` the Rollback's result for the unit, written
     behind its last act.
@@ -1069,25 +1075,24 @@ them.
   `hold` line and each start that line called for was issued, and `left` where the rollback made neither
   act. The `end` line is written behind its `written` alone: a try that printed
   `taken out` leaves the hold standing for every reader, and the run reads the holds again under the lock
-  ahead of its next try. Then release the lock. `returned` states the boot setting and an issued start: an `active` reading
-  shows the unit's state at that read alone. Where the start was issued and `is-active` prints another word
-  than `active`, write the `end` line with the values read all the same, release the lock, and take the unit
-  to [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) by its exit status,
-  since that step repairs nothing under a standing hold. The enable and the start stand ahead of the `end`
-  line, and a cut between them leaves this run's hold over a unit that reads `enabled` or runs, which a boot
-  inside the cut starts. That side of a cut keeps the record: the file names the run that owes the return and
-  the state to return to, each start and each repair that reads the holds waits, a run of this Action
-  disables and stops the unit again, and Retry or reconcile ends the cut. What such a boot starts is the
-  unit this rollback was returning, under the one hold that stood, on the table this step recorded. An `end`
-  line ahead of the enable would leave a cut with no hold over a unit that reads `disabled` and inactive,
-  which the next run of this step would record as the unit's own state, with no line that owes the return.
-  No hold in the file admits a restore: the Action's read of both values immediately ahead of what follows
-  this step does. On a detected entry there is no rollback: the name points at the table after the event, and the unit stays
-  stopped.
-  For a checked start, join each skipped run's table reply to this unit and host, the subsequent start time and that
-  start's `status_schema=` or first status line in the Rollback evidence. The rollback's start runs the file that the
-  unit's `ExecStart=` names as it stands on disk and waits for no
-  reader check: the status reader entry of
+  ahead of its next try. Then release the lock. `returned` states the boot setting and that any start that the line
+  called for was issued, not that it succeeded. If a start was issued, record its command's exit status separately; an
+  `active` reading shows the unit's state at that read alone. Where the start was issued and `is-active` prints
+  another word than `active`, write the `end` line with the values read all the same, release the lock, and take the
+  unit to [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) by its exit status, since
+  that step repairs nothing under a standing hold. The enable and the start stand ahead of the `end` line, and a cut
+  between them leaves this run's hold over a unit that reads `enabled` or runs, which a boot inside the cut starts.
+  That side of a cut keeps the record: the file names the run that owes the return and the state to return to, each
+  start and each repair that reads the holds waits, a run of this Action disables and stops the unit again, and Retry
+  or reconcile ends the cut. What such a boot starts is the unit this rollback was returning, under the one hold that
+  stood, on the table this step recorded. An `end` line ahead of the enable would leave a cut with no hold over a unit
+  that reads `disabled` and inactive, which the next run of this step would record as the unit's own state, with no
+  line that owes the return. No hold in the file admits a restore: the Action's read of both values immediately ahead
+  of what follows this step does. On a detected entry there is no rollback: the name points at the table after the
+  event, and the unit stays stopped. For a checked start, join each skipped run's table reply to this unit and host,
+  the subsequent start time and that start's `status_schema=` or first status line in the Rollback evidence. The
+  rollback's start runs the file that the unit's `ExecStart=` names as it stands on disk and waits for no reader
+  check: the status reader entry of
   [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
   gates an install and holds no start. Behind the start, take the entry's running-file record, as that entry
   states.
@@ -1099,20 +1104,20 @@ them.
   status ahead of the disable, which drops the exit status and the `InvocationID` of a stopped unit. A
   `configuration file: ...` line among the journal lines that the status prints goes into the record only
   as [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) lets a record carry
-  it. For every unit, the words of `is-enabled` and `is-active` and the rows of `list-jobs` read under the
-  lock ahead of the run's `hold` line, with their read time, whether the rows showed a listed `start` or
+  it. For every unit, the words of `is-enabled` and `is-active` and the rows of both listings of `list-jobs` read
+  under the lock ahead of the run's `hold` line, each with its read time, whether the rows showed a listed `start` or
   `restart` job and, where the jobs could not be read, that in place of an empty list; the first stop's time, exit and
   identified run or replaced job, or what could not be identified; for each unit found started at the Action's later
   read, the time of its second stop and the exit status of the stop command, with the
   timed state read or its failure behind a failed second stop;
-  for each start that the Rollback made or refused under the table check, each run that was checked and
-  its recorded `TableId` or what could not be identified, and for each `describe-table` attempt the time
-  and the returned `Table.TableId` or why none was read; the lines that each read of a torn tail
-  printed, with the time of their copy to `{escalation_store}`. For each refused return, the saved boot setting, why
-  it was withheld, the actual boot setting and state or failed reads, and the referral for that unit. A copy of each
-  host's `{hold_file}` behind each line this run wrote, with each `Removed` line, the exit of each `sync`,
-  the reads of the start paths and the listing of the host's processes, and each escalation. The file
-  on the host is the record that gates: a reader with no shell
+  for each start command that the Rollback issued, its exit status, apart from the later reading of `is-active`; for
+  each start that the Rollback made or refused under the table check, each run that was checked and its recorded
+  `TableId` or what could not be identified, and for each `describe-table` attempt the time and the returned
+  `Table.TableId` or why none was read; the lines that each read of a torn tail printed, with the time of their copy
+  to `{escalation_store}`. For each refused return, the saved boot setting, why it was withheld, the actual boot
+  setting and state or failed reads, and the referral for that unit. A copy of each host's `{hold_file}` behind each
+  line this run wrote, with each `Removed` line, the exit of each `sync`, the reads of the start paths and the listing
+  of the host's processes, and each escalation. The file on the host is the record that gates: a reader with no shell
   on that host reads the copy and takes a hold as standing until the copy carries its `end` line.
 
 ### Step R2: Stop every owner and standby process that opened the table name
