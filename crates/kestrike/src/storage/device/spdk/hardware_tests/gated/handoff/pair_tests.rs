@@ -135,7 +135,8 @@ pub(super) fn handed_over(doubled: &mut Doubled, threaded: bool, fault: Option<I
     let given = Given::default();
     let left = Mutex::new(Err("the tenure runs".to_owned()));
     let store = |_: &Path| unlocked(left.lock().unwrap().clone());
-    let found = |record: bool| {
+    let found = |record: Option<bool>| {
+        let Some(record) = record else { return };
         if !looked.swap(true, Ordering::AcqRel) {
             assert!(!record, "the owner stands still until the command looked");
             let over = threaded || waits(|| gone.load(Ordering::Acquire));
@@ -224,11 +225,14 @@ fn unended(cycle: &Cycle, end: Option<&str>) {
     }
 }
 
+/// The fault that [`asked_by`] asks for, whether the unit has gone, and what runs behind the open that the command accepted.
+type Asked<'a> = (Option<Instant>, &'a AtomicBool, &'a dyn Fn());
+
 /// `handoff` asked over the records of `cycle` as they stand, with the ask taken away: its exit, and whether it printed.
-/// The unit is listed until `gone`.
+/// The unit is listed until it has gone.
 fn asked_by(
     cycle: &Cycle,
-    (fault, gone): (Option<Instant>, &AtomicBool),
+    (fault, gone, accepted): Asked<'_>,
     store: &dyn Fn(&Path) -> Result<Stored, String>,
     timing: Timing<'_>,
 ) -> (i32, bool) {
@@ -236,7 +240,12 @@ fn asked_by(
     let mut unit = Unit(unit_name(cycle.base(), 1), gone);
     let by = (own_euid(), STANDBY, fault);
     let mut out = Vec::new();
-    let seams: Seams<'_> = (&mut unit, store, &|_| ());
+    let looked = |record: Option<bool>| {
+        if record.is_none() {
+            accepted();
+        }
+    };
+    let seams: Seams<'_> = (&mut unit, store, &looked);
     let exit = transfer(&cycle.exercise, by, seams, timing, &mut out);
     (exit, !out.is_empty())
 }
@@ -261,7 +270,8 @@ pub(super) fn repeated(
     store: &dyn Fn(&Path) -> Result<Stored, String>,
 ) -> (i32, bool) {
     let timing: Timing<'_> = (&mut clock_us, &mut |_| panic!("a wait behind a gone unit"));
-    asked_by(cycle, (fault, &AtomicBool::new(true)), store, timing)
+    let by: Asked<'_> = (fault, &AtomicBool::new(true), &|| ());
+    asked_by(cycle, by, store, timing)
 }
 
 /// `handoff` asked once more while the unit of `cycle` lives. No end record stands at its first look. `other` stands at the
@@ -279,7 +289,8 @@ fn overwritten(
         state::publish(cycle.dir(), &record_name("end", 1), end.as_bytes()).unwrap();
         gone.store(ends.len() == 0, Ordering::Release);
     };
-    let ran = asked_by(cycle, (fault, &gone), store, (&mut clock_us, &mut pause));
+    let timing: Timing<'_> = (&mut clock_us, &mut pause);
+    let ran = asked_by(cycle, (fault, &gone, &|| ()), store, timing);
     assert_eq!(ends.len(), 0, "the looks at {other} and at {own}: {ran:?}");
     ran
 }
@@ -287,7 +298,7 @@ fn overwritten(
 /// `handoff` asked again behind the transfer's end, or behind that of its fault, as the start's own launch, another one and
 /// none write it. An open record that names no launch takes the end of none alone, and one that names `a` takes that of `a`
 /// alone. Each other end is refused behind the unit's stop, by its words and by whose it is. While the unit runs it is no
-/// end of the start: the command waits behind it and takes the end of `a`.
+/// end of the start: the command waits behind it and takes the end of `a`, or ends at its limit and says whose it is.
 pub(super) fn ends_by_launch(
     cycle: &Cycle,
     fault: Option<Instant>,
@@ -313,15 +324,10 @@ pub(super) fn ends_by_launch(
     let refused = |whose: &str| {
         let said = fault.map_or("status 0", |fault| fault.cause());
         let road = "ended by another road than its transfer's";
-        let why = format!("cell: start 1 {road}: {said}, stated by {whose}");
+        let why = format!("cell: start 1 {road}: {said}; its end record {whose}");
         ((1, false), vec![why])
     };
-    let another = |id: &str| {
-        refused(&format!(
-            "another launch than the start's: {}",
-            id.repeat(32)
-        ))
-    };
+    let another = |id: &str| refused(&format!("is another launch's, {}", id.repeat(32)));
     assert_eq!(
         ["", "a", "b"].map(asks),
         [taken(), another("a"), another("b")],
@@ -332,7 +338,7 @@ pub(super) fn ends_by_launch(
     let mut named: Value = serde_json::from_str(&kept).unwrap();
     named["launch"] = "a".repeat(32).into();
     std::fs::write(&open, format!("{named}\n")).unwrap();
-    let none = refused("no launch, and the start's open names one");
+    let none = refused("names no launch, and its open names one");
     assert_eq!(
         ["", "a", "b"].map(asks),
         [none, taken(), another("b")],
@@ -345,6 +351,19 @@ pub(super) fn ends_by_launch(
         let ran = overwritten(cycle, fault, (&other, &end("a")), store);
         assert_eq!(ran, (0, true), "{other}");
     }
+    // The unit lives on past the limit.
+    unended(cycle, Some(&end("b")));
+    let (_said, mut reads) = (Deferred::begin(), 0..);
+    let mut late = || Some(clock_us()? + reads.next()? * 1_000_000 * cycle.base().limit_s);
+    let timing: Timing<'_> = (&mut late, &mut |_| panic!("a wait past the limit"));
+    let by: Asked<'_> = (fault, &AtomicBool::new(false), &|| ());
+    let ran = asked_by(cycle, by, store, timing);
+    let late = "was not seen ended behind its transfer inside the limit";
+    let why = format!(
+        "cell: start 1 {late}; its end record is another launch's, {}",
+        "b".repeat(32)
+    );
+    assert_eq!((ran, waiting()), ((1, false), vec![why]));
     std::fs::write(open, kept).unwrap();
 }
 
@@ -370,22 +389,19 @@ fn opens(path: &Path, act: impl FnOnce()) -> usize {
     masks.filter(|mask| mask & libc::IN_OPEN != 0).count()
 }
 
-/// `handoff` asked once more, with the start record replaced by another start's behind the open that the command accepted,
-/// where it first reads its clock: its exit, whether it printed, and the start that it asked.
+/// `handoff` asked once more, with the start record replaced by another start's behind the open that the command accepted:
+/// its exit, whether it printed, and the start that it asked.
 fn restarted(cycle: &Cycle, store: &dyn Fn(&Path) -> Result<Stored, String>) -> ((i32, bool), Of) {
     let start = cycle.dir().join(record_name("start", 1));
     let kept = std::fs::read_to_string(&start).unwrap();
     let other = start_record(cycle.base(), 1, BOOT, (7, None, None), true);
     assert_ne!(other, kept);
-    let mut replaced = false;
-    let mut clock = || {
-        if !std::mem::replace(&mut replaced, true) {
-            std::fs::write(&start, &other).unwrap();
-        }
-        clock_us()
-    };
-    let timing: Timing<'_> = (&mut clock, &mut |_| panic!("a wait behind a gone unit"));
-    let ran = asked_by(cycle, (None, &AtomicBool::new(true)), store, timing);
+    let replaces = || std::fs::write(&start, &other).unwrap();
+    let timing: Timing<'_> = (&mut clock_us, &mut |_| panic!("a wait behind a gone unit"));
+    let by: Asked<'_> = (None, &AtomicBool::new(true), &replaces);
+    let ran = asked_by(cycle, by, store, timing);
+    let stands = std::fs::read_to_string(&start).unwrap();
+    assert_eq!(stands, other, "premise: the other start's record stands");
     let ask = recorded::<Ask>(cycle.dir(), ASK, 1, cycle.base()).unwrap();
     std::fs::write(&start, kept).unwrap();
     (ran, ask.expect("an ask").of)

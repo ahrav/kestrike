@@ -80,12 +80,12 @@ pub(super) fn exited(ran: Result<(), Cut>) -> i32 {
 pub(super) type Stored = (ShardRecord, Box<dyn Any>);
 
 /// What `handoff` reads of the host beside the state directory, the cycle's units and [`Stored`], and what it runs behind
-/// each look of its wait for the owner's record, which is told whether one stood. The last read, behind the unit's end,
-/// tells it nothing.
+/// the open that it accepted, told nothing, and behind each look of its wait for the owner's record, told whether one stood.
+/// It runs nothing behind the last read, which follows the unit's end.
 pub(super) type Seams<'s> = (
     &'s mut dyn Units,
     &'s dyn Fn(&Path) -> Result<Stored, String>,
-    &'s dyn Fn(bool),
+    &'s dyn Fn(Option<bool>),
 );
 
 /// The owner lock of the state directory `dir`, which no owner holds any more.
@@ -125,10 +125,11 @@ fn asked(
     let mut exercise = exercise.clone();
     exercise.base.state = pinned(&held);
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
+    let limit_us = window(clock, base.limit_s).map_err(unmet)?;
     let workload = commands::admitted_workload(&exercise).map_err(refused)?;
     let (ordinal, open, [started, opened]) =
         last_open_line(&exercise, &workload).map_err(refused)?;
-    let limit_us = window(clock, base.limit_s).map_err(unmet)?;
+    looked(None);
     let opened: Option<Value> = serde_json::from_str(&opened).ok();
     let launch = opened.and_then(|open| Some(open.get("launch")?.as_str()?.to_owned()));
     let accepted = || unmet(format!("the open of start {ordinal} was refused"));
@@ -166,17 +167,22 @@ fn asked(
     loop {
         let answer = recorded::<Handoff>(dir, HANDOFF, ordinal, base).map_err(unmet)?;
         let answer = answer.filter(|answer| answer.of == ask.of);
-        looked(answer.is_some());
+        looked(Some(answer.is_some()));
         if let Some(why) = answer.and_then(|answer| answer.refused) {
             return Err(unmet(format!("the owner sent no request: {why}")));
         }
         let live = units.active(&prefix(base), limit_us).map_err(unmet)?;
         let end = ending_stated(dir, ordinal, base).map_err(unmet)?;
         // An end that names another launch than the accepted open does, or none beside an open that names one, is no end of
-        // this start. The owner's own can still take its place while the unit runs.
+        // this start. The owner's own can still take its place while a unit of the cycle runs.
         let (end, other) = match end {
             Some(end) if end.3 != launch => (None, Some(end)),
             end => (end, None),
+        };
+        let whose = match &other {
+            None => String::new(),
+            Some((.., Some(id))) => format!("; its end record is another launch's, {id}"),
+            Some(_) => "; its end record names no launch, and its open names one".to_owned(),
         };
         let own = end
             .as_ref()
@@ -186,7 +192,7 @@ fn asked(
             });
         if !inside(clock(), limit_us) {
             return Err(unmet(format!(
-                "start {ordinal} was not seen ended behind its transfer inside the limit"
+                "start {ordinal} was not seen ended behind its transfer inside the limit{whose}"
             )));
         }
         if own && live.is_empty() {
@@ -200,16 +206,11 @@ fn asked(
             Some(_) => own,
         };
         if live.is_empty() || !pending {
-            let whose = other.as_ref().map(|(.., of)| match of {
-                Some(id) => format!(", stated by another launch than the start's: {id}"),
-                None => ", stated by no launch, and the start's open names one".to_owned(),
-            });
             let said =
                 |(status, _, caused, _): EndStated| caused.unwrap_or(format!("status {status}"));
             let said = end.or(other).map_or("no end record".to_owned(), said);
             return Err(unmet(format!(
-                "start {ordinal} ended by another road than its transfer's: {said}{}",
-                whose.unwrap_or_default()
+                "start {ordinal} ended by another road than its transfer's: {said}{whose}"
             )));
         }
         pause(ASK_AGAIN);

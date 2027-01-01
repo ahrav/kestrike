@@ -3443,7 +3443,7 @@ handed back; the words `Exit::Rerun(ControllerEvent)` alone stand for each of th
 the request. The end record does not say whether the driver's stop was proven. The case states `former_end`: `cause`, that member or null where the end record states
 none, and `at`, the end record's modification time in whole seconds by this host's clock. `former_end` is
 null where no end record of the last start stands, as behind a killed owner, where the entry at that name is
-an end record of another run, cycle or start, and where an owner listened at either look. The case exits 2 for
+an end record of another run, cycle or number, and where an owner listened at either look. The case exits 2 for
 a session at or below the former's or one no tenure activated, for no record, a record of another host or
 open, a record that already names a successor session, a held lock, and a ledger with no fill at or below
 `last_seq`.
@@ -4136,13 +4136,14 @@ the sibling that hold lasts to `stop`, so a sibling shows no later Publish.
   the owner, the generation and the attempt of the shard record. It exits 2 for a word or a state directory that it cannot
   take. It exits 1 with no line where that state does not come inside the limit, where the owner ended otherwise or refused
   the ask, for a second ask of one start, and where a `fill` holds the ledger. An end record that names another launch than
-  A's open record, or none beside an open record that names one, is no end of A: `handoff` waits behind it while A's unit
-  runs, and once that unit is gone exits 1 and says whose it is.
+  A's open record, or none beside an open record that names one, is no end of A: `handoff` waits behind it while any unit
+  of the run's cycle runs on A. Once none does it exits 1 and says whose it is. So it does at the limit, which can come
+  first. Where neither record names a launch, `handoff` knows the end by its number alone.
 
   `left` proves what A left, and not that the command exited 0: its line can fail behind the record. So the caller copies
   the record and the store, and counts the cycle, only with that call's own `HANDOFF` line and its exit 0. A `handoff` that
   exits 1 ends the use of A's tenure. B can stay named A's standby, and a request that left ahead of the ask's end can
-  still act, so A is stopped ahead of any other step. No request leaves behind that end.
+  still act, so A is stopped ahead of any other step. The owner looks at the limit ahead of each attempt to send.
 - **`handoff_successor`** is the gated `start` of B over the copy, the product's restart of the host that the shard record
   names. B's owner refuses with the code `carried`, ahead of every device step, a store that names no transfer of its own
   checkpoint's tenure to B, a store of another volume and one that enrolls no pair of B's instance. A store of B's volume

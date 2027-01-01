@@ -12003,7 +12003,8 @@ fn a_ready_publication_that_installed_nothing_leaves_the_line_that_an_earlier_ca
 }
 
 /// A publisher that confirms another record inside itself, ahead of its own write or behind it, and then fails leaves
-/// the cleanup the file of its own write. So does one that spells its target otherwise than its caller, and one whose
+/// the cleanup the file of its own write. So does one that writes the other record there by itself, ahead of its own, one
+/// that spells its target otherwise than its caller, and one whose
 /// directory sync failed, beside a ready record that stands. The attempt's one look at the open record's name fails in
 /// that last row, and once more where the publisher confirmed the ready record ahead of its own write. The open record
 /// that each installed goes, and the refusal takes its name beside the confirmed ready record. A reader finds both.
@@ -12015,6 +12016,7 @@ fn a_publisher_that_fails_leaves_its_own_file_to_the_cleanup_however_it_wrote() 
         NestsAhead,
         NestsAheadUnseen,
         NestsBehind,
+        PutsAhead,
         Respells,
         Unseen,
     }
@@ -12022,6 +12024,7 @@ fn a_publisher_that_fails_leaves_its_own_file_to_the_cleanup_however_it_wrote() 
         Row::NestsAhead,
         Row::NestsAheadUnseen,
         Row::NestsBehind,
+        Row::PutsAhead,
         Row::Respells,
         Row::Unseen,
     ] {
@@ -12053,6 +12056,13 @@ fn a_publisher_that_fails_leaves_its_own_file_to_the_cleanup_however_it_wrote() 
                 Row::NestsBehind => {
                     put(dir, name, bytes, form)?;
                     confirmed = ready();
+                }
+                Row::PutsAhead => {
+                    let line = ready_record(base, 1, &digest);
+                    let ready = super::units::ready_name(1);
+                    put(dir, &ready, line.as_bytes(), Put::Replacing)?;
+                    confirmed = true;
+                    put(dir, name, bytes, form)?;
                 }
                 Row::Respells => put(dir, &format!("./{name}"), bytes, form)?,
                 Row::Unseen => {
@@ -19206,7 +19216,11 @@ fn owner_cleanup(blocked_end: bool) -> String {
         state.join(took).is_dir(),
         state.join(end).is_dir(),
     );
-    let failed = end_record(&base, 1, Ended::Failed);
+    let launched = super::inputs::Base {
+        launch: launch_at(&state),
+        ..base.clone()
+    };
+    let failed = end_record(&launched, 1, Ended::Failed);
     let end = match (end, state::read(&state, &record_name("end", 1))) {
         (true, _) => "blocked",
         (false, Ok(Some(read))) if read == failed => "failed",

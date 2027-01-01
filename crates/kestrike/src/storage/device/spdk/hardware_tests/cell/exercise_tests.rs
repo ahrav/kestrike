@@ -5018,6 +5018,13 @@ fn an_end_record_reads_with_a_cause_and_without_one_and_a_cause_outside_its_form
         let entry = std::fs::OpenOptions::new().write(true).open(path).unwrap();
         entry.set_modified(written).unwrap();
     };
+    let another = Base {
+        launch: Some(super::inputs::Launch {
+            id: "f".repeat(32),
+            state: (1, 1),
+        }),
+        ..base.clone()
+    };
     for (line, status, claimed, cause) in [
         (CLEAN, 0, true, None),
         (FAILED, 1, false, None),
@@ -5031,7 +5038,7 @@ fn an_end_record_reads_with_a_cause_and_without_one_and_a_cause_outside_its_form
         lodge(line);
         let launch = line.contains("\"launch\"").then(|| id.to_owned());
         // The reader's own launch decides nothing: a command that holds one reads the end of every other.
-        for base in [base, &launched] {
+        for base in [base, &launched, &another] {
             assert_eq!(ending(dir, 1, base), Ok(Some((status, claimed))), "{line}");
             assert_eq!(end_status(dir, 1, base), Ok(Some(status)), "{line}");
             assert_eq!(
