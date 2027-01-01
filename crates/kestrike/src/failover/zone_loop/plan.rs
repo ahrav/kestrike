@@ -1062,7 +1062,7 @@ pub(crate) fn fence_ends(
 
 /// `omits` returns `Some(true)` when the survey's listing of the record's active volume lacks the directory instance
 /// of `host`, and `None` when the survey lacks that listing or the directory lacks the host's row.
-fn omits(view: &ZoneView, record: &ShardRecord, host: Host) -> Option<bool> {
+pub(super) fn omits(view: &ZoneView, record: &ShardRecord, host: Host) -> Option<bool> {
     let entry = view.directory.host(host)?;
     let ids = view.listing(record.active)?;
     Some(ids.iter().all(|id| id != entry.instance.as_str()))

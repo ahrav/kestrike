@@ -20,6 +20,9 @@ enum Shape {
     PairedOwnerFlips,
     PairedOwnerStarting,
     CanaryStandbyAway,
+    /// The listing of shard 2's volume omits the canary's host from the canary's landing on, and each attach request
+    /// of it ends with no attachment. The host still reports its wait.
+    CanaryStandbyUnlisted,
 }
 
 impl Shape {
@@ -95,6 +98,8 @@ struct Seen {
     alarm: Option<usize>,
     paired: Option<ShardState>,
     held_ticks: usize,
+    /// Whether the gate still held the canary unreleased behind the last tick.
+    unreleased: bool,
     /// The last tick on which shard 2's record named the canary's host as standby.
     stood: usize,
     /// The first tick that read `Done`, with the standby named in shard 2's record on that tick.
@@ -110,6 +115,13 @@ fn tick(cell: &mut Actuated, shape: Shape, seen: &mut Seen) {
         shape.edits(owned);
         true
     };
+    if shape == Shape::CanaryStandbyUnlisted {
+        let active = cell.shard(PAIRED).active;
+        cell.fixture.world.detach(active, instance(2));
+        let attach = &mut cell.fixture.world.faults.attach;
+        attach.clear();
+        attach.extend([super::super::world::AttachFault::Unlanded; 4]);
+    }
     let waits = |number: u64, shard: u32| !(away && (number, shard) == (2, PAIRED));
     let survey = surveyed_waiting(cell, keep, waits);
     let survey = acted(cell, survey);
@@ -118,6 +130,8 @@ fn tick(cell: &mut Actuated, shape: Shape, seen: &mut Seen) {
         (outcome.admitted.iter()).map(|action| (action.host.get(), action.shard.0.get()));
     seen.admitted.extend(admitted);
     seen.last = Some((outcome.state, outcome.reason));
+    let canary = |action: &crate::failover::rollout::Action| action.shard.0.get() == CANARY;
+    seen.unreleased = cell.zone.unreleased().unwrap().iter().any(canary);
     seen.ticks += 1;
     if let (State::Held, Some(reason)) = (outcome.state, outcome.reason) {
         seen.held.get_or_insert((seen.ticks, reason));
@@ -267,6 +281,19 @@ fn the_loop_s_wave_holds_beside_a_canary_whose_standby_stops_waiting_until_anoth
         assert_eq!(read.admitted, [(2, CANARY), (4, NEXT)], "{behind}");
         assert_eq!(read.paired, Some(ShardState::Protected), "{behind}");
     }
+}
+
+/// Rejects a reading of the two reports alone: the restarted host says that it waits for shard 2, and the volume it
+/// waits on is not attached to it.
+#[test]
+fn a_canary_whose_host_is_gone_from_its_pair_s_volume_listing_is_not_released() {
+    let read = rolled(Shape::CanaryStandbyUnlisted);
+    assert!(
+        matches!(read.paired, Some(ShardState::Enrolling { .. })),
+        "premise: the survey asks the attachment again: {read:?}"
+    );
+    assert_eq!(read.admitted, [(2, CANARY)], "{read:?}");
+    assert!(read.unreleased, "{read:?}");
 }
 
 fn returned(shape: Shape) -> (Seen, Vec<(usize, u32)>, Seen) {

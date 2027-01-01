@@ -149,7 +149,7 @@ use crate::failover::zone_loop::evidence::{HostEvidence, loss_run};
 use crate::failover::zone_loop::observe::{Exit, Observation, ZoneView, debtor};
 use crate::failover::zone_loop::plan::{
     Moves, Plan, Step, Survey, admitted, created, displaced, evidenced, inert, need_of,
-    next_generation, owner_hold, pending, takes_over,
+    next_generation, omits, owner_hold, pending, takes_over,
 };
 use crate::failover::zone_loop::replace::admits;
 use crate::failover::zone_loop::sources::{Delivery, RequestSink};
@@ -764,6 +764,10 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     });
                     standby.is_some_and(|standby| takes_over(&self.bounds, standby, records, true))
                 });
+                let unlisted = records.is_some_and(|records| {
+                    let omits = |standby| omits(view, &records.record, standby) == Some(true);
+                    records.record.standby.is_some_and(omits)
+                });
                 Some(ShardFact {
                     shard: seen.shard,
                     record: records.map(|records| &records.record),
@@ -779,6 +783,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     capped: row.state == ShardState::Protected && row.closed.is_some(),
                     completable,
                     fencing,
+                    unlisted,
                 })
             })
             .collect();
