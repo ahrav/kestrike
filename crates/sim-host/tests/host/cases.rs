@@ -9002,6 +9002,22 @@ fn a_slow_record_put_delays_the_next_one_until_it_ends() {
     assert_record_cadence(slow_pair(&logged[from..]).expect("a put after a slow one"));
 }
 
+/// The lines of `log` that a put of a key under `prefix` logged, each with
+/// its place: a `call` as the put's first act and a `done` once it has
+/// stored its object.
+fn put_lines<'a>(log: &'a [Value], prefix: &str) -> Vec<(usize, &'a Value)> {
+    log.iter()
+        .enumerate()
+        .filter(|(_, entry)| {
+            entry["command"] == "aws"
+                && entry["op"] == "put-object"
+                && entry["key"]
+                    .as_str()
+                    .is_some_and(|key| key.starts_with(prefix))
+        })
+        .collect()
+}
+
 /// After a stop signal during a sweep, one put of the record follows the
 /// sweep's exit and the final snapshot upload, and it stores `stopped`.
 ///
@@ -9015,11 +9031,13 @@ fn the_stopped_record_is_stored_after_the_final_snapshot_upload() {
     case.assign(&build, &["a"], 600);
     case.script("sweep.suspects", "3");
     // The fake holds the first put of the record, which the runner starts
-    // at its start, for ten minutes ahead of its store. The runner starts
-    // no put of the record while one is under way, so the held put is the
-    // only one ahead of the signal, whenever the signal lands, and each
-    // put the log holds behind it is one the runner started behind the
-    // signal.
+    // at its start, ahead of its store. The runner starts no put of the
+    // record while one is under way, so the held put is the only one
+    // ahead of the signal, and each put the log holds behind it is one
+    // the runner started behind the signal. The host gives a put of the
+    // record two minutes and would then start another, so the hold
+    // stands for the case's own waits, a minute each, and not for a
+    // case that is kept from running for longer than that.
     case.script("aws.hang.prefix", "hosts/");
     let runner = case.start();
     case.wait_for(
@@ -9072,17 +9090,7 @@ fn the_stopped_record_is_stored_after_the_final_snapshot_upload() {
         .iter()
         .position(|entry| entry["command"] == "sweep" && entry["event"] == "exit")
         .expect("the sweep's exit");
-    let uploads: Vec<(usize, &Value)> = log
-        .iter()
-        .enumerate()
-        .filter(|(_, entry)| {
-            entry["command"] == "aws"
-                && entry["op"] == "put-object"
-                && entry["key"]
-                    .as_str()
-                    .is_some_and(|key| key.starts_with(&format!("roots/{root}/")))
-        })
-        .collect();
+    let uploads = put_lines(&log, &format!("roots/{root}/"));
     for name in sim_host::snapshot::OBJECTS {
         let key = sim_host::snapshot::key(&root, name);
         assert!(
@@ -9354,27 +9362,43 @@ fn a_failing_stopped_record_put_leaves_the_last_running_record() {
             .is_some_and(|error| error.contains(RECORD))
     });
     let stored = case.object(RECORD);
-    let asked = fake::now_ms();
+    // The last object of an upload of the root is stored a second and a
+    // half behind its call, so a put of the record that starts while the
+    // final upload is under way is logged ahead of that upload's `done`.
+    let root = root_of(&case, &build).expect("a root");
+    case.script(
+        &format!(
+            "aws.delay.{}",
+            sim_host::snapshot::key(&root, sim_host::snapshot::STATUS).replace('/', "_")
+        ),
+        "1500",
+    );
+    // Each line the log gains from here on is written behind this count.
+    let asked = case.log().len();
     stop(runner);
-    let final_pass = calls(&case, "aws")
+    let log = case.log();
+    let uploads = put_lines(&log, "roots/");
+    let final_pass = uploads
         .iter()
-        .filter(|call| {
-            call["op"] == "put-object"
-                && call["key"]
-                    .as_str()
-                    .is_some_and(|key| key.starts_with("roots/"))
-        })
-        .map(time)
+        .filter(|(place, entry)| *place >= asked && entry["event"] == "done")
+        .map(|(place, _)| *place)
         .max()
-        .expect("the final snapshot upload");
-    assert!(final_pass >= asked, "the final pass ran after the signal");
-    let finals = put_times(&case, RECORD)
-        .into_iter()
-        .filter(|put| *put >= final_pass)
-        .count();
+        .expect("the final snapshot upload stores an object behind the signal");
+    let puts = record_puts(&case);
+    let finals: Vec<&RecordPut> = puts.iter().filter(|put| put.called > final_pass).collect();
     assert_eq!(
-        finals, 1,
-        "one put of the stopped record after the final pass"
+        finals.len(),
+        1,
+        "one put of the stopped record behind the last object the final pass stored: {puts:?}"
+    );
+    let late: Vec<&(usize, &Value)> = uploads
+        .iter()
+        .filter(|(place, _)| *place > finals[0].called)
+        .collect();
+    assert!(
+        late.is_empty(),
+        "the stopped record's put is called once the final pass has stored its objects; \
+         these lines of an upload stand behind that call: {late:?}"
     );
     let local = case.health();
     assert_eq!(local["phase"], "stopped");
