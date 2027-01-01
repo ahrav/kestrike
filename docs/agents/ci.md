@@ -726,7 +726,8 @@ Pull requests and pushes to `main` run, in dependency order:
    of the four, thirty-two in the lane, each on a thread of its own,
    since a case sleeps through the stints and gaps it plays in whole
    seconds, as [Tests](sim-hosts.md#tests) states. A build's `campaign`
-   in its cases is a launcher of four lines. In the frame of
+   in its cases is a launcher of four lines, but for the two longer
+   programs that section names. In the frame of
    2026-12-19 a profile of the `tools` executable read 0.13 percent of
    its processor time in Cargo, 0.09 percent in rustc and 64.6 percent
    in the tools' own binary, which its cases start on fixtures, so its
@@ -1639,8 +1640,12 @@ builds the package's empty test target again. In a `--doc` call rustdoc
 compiles and runs the doc tests. A
 call runs whatever the call ahead of it in its row ended with, and a stream
 runs to its end whatever another's status. The tool changes no variable, so
-`RUST_TEST_THREADS` holds for each test program, and Cargo runs up to three
-test programs at once where one command runs one. A package that no row names runs in
+each test program reads the caller's `RUST_TEST_THREADS`, and Cargo runs up to three
+test programs at once where one command runs one. A libtest program runs that
+many test threads. The simulation host's `host` executable has a runner of its
+own and holds eight cases side by side for each thread the variable names, so
+with the variable at 1 it holds eight; a `--test-threads=1` word behind `--`
+holds it to one. A package that no row names runs in
 the last stream, so a new member needs no row. `cargo test --doc` runs a
 library's doc tests whatever its `doctest` field says, so the last stream's
 `--doc` call excludes by name each member whose library sets
