@@ -305,8 +305,8 @@ impl Seconds {
     /// The start of A that falls on this second. The first behind the take-back meets Reservation Conflict at its
     /// own preempt, behind its bump, unless A's connect refuses from the take-back on. A start on a second of
     /// `answers` serves, says that it serves one second on, and publishes up to the last of them, where a serving turn
-    /// ends it in [`fault`]. Each other start meets an attach error at its connect, writes no bump and holds within
-    /// its second. The next follows the supervisor's backoff, which doubles from [`BACKOFF_US`] to
+    /// ends it in [`fault`]. Each other start calls its connector once, meets the attach error there, writes no bump
+    /// and holds within its second. The next follows the supervisor's backoff, which doubles from [`BACKOFF_US`] to
     /// [`BACKOFF_CAP_US`] and begins again behind a tenure that served, and carries the label of the exit ahead of it.
     fn start(&mut self) {
         let Some(due) = self.next.take_if(|due| due.at == self.at) else {
@@ -331,15 +331,23 @@ impl Seconds {
             return;
         }
         let bumps = due.run == RERUN && self.laid.refused.is_none();
-        let (refused, issued) = match bumps {
+        let (refused, open, issued) = match bumps {
             true => {
                 self.world.registry.borrow_mut().mutation_status = Some(conflict());
-                (None, vec!["report", "preempt"])
+                let preempt = restart::Check::Preempt(restart::Failed(Some(conflict())));
+                (None, Cause::Restart(preempt), vec!["report", "preempt"])
             }
-            false => (Some(SpdkAttachError::Connect), Vec::new()),
+            false => {
+                let connect = SpdkAttachError::Connect;
+                let driver = OpenReason::Driver(connect.clone());
+                (Some(connect), Cause::Open(driver), Vec::new())
+            }
         };
+        let connects = Rc::new(Cell::new(0));
+        let connecting = Rc::clone(&connects);
         let begins = Begins {
             refused,
+            connecting: Box::new(move || connecting.set(connecting.get() + 1)),
             ..Begins::under(due.ended)
         };
         let (ends, statuses) = comes_up(&self.world, begins);
@@ -347,8 +355,9 @@ impl Seconds {
         let attempts = from.2 + u32::from(bumps);
         let recovery = target(a_host(), attempts);
         let to: Road = (a_host(), from.1, attempts);
-        let held = (Exit::Held { recovery }, to, issued);
-        assert_eq!((ends.exit, ends.to, ends.issued), held, "A's start at {at}");
+        let held = (Exit::Held { recovery }, to, Opening::Refused(open), issued);
+        let left = (ends.exit, ends.to, ends.open, ends.issued);
+        assert_eq!((left, connects.get()), (held, 1), "A's start at {at}");
         self.feed.run(&statuses, due.run, (at, at), at);
         self.next = Some(Due {
             at: at + 1 + due.backoff / STATUS_US,
