@@ -1240,6 +1240,26 @@ fn the_held_sentence_names_the_graded_interval_of_the_highest_rate_and_the_earli
             "{name}"
         );
     }
+    // The two equal rates of the third row, with the requests of the later interval ahead in the file.
+    let later_first = times_of(&["31", "32", "33", "34"], 16..22, &[]);
+    assert_eq!(
+        said(rates(&base, &run, "10", &later_first, Some("15"), "0")),
+        r#"('held', ["each interval from 15 stays within 1 requests/s above the baseline's 0 requests in 10 s; the highest observed interval [15, 30) holds 6 origin requests in 15 s"], False)"#
+    );
+    // The stop at -1e-20 joins the rest of [-1, 0) to [0, 1). One request in 1 + 1e-20 s is a lower rate than
+    // one in the 1 s of [1, 2), and the doubles of the two lengths are equal.
+    let nearly_equal = rates(
+        &window("-2", "-1"),
+        &window("-1", "2"),
+        "1",
+        &["0.5", "1.5"],
+        Some("-1e-20"),
+        "0",
+    );
+    assert_eq!(
+        said(nearly_equal),
+        r#"('held', ["each interval from -1e-20 stays within 1 requests/s above the baseline's 0 requests in 1 s; the highest observed interval [1, 2) holds 1 origin requests in 1 s"], False)"#
+    );
 }
 
 /// A finding over a baseline window [2, 6) with uncounted parts is a finding over the whole window with no
