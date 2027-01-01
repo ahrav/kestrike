@@ -1,21 +1,24 @@
 //! The tests check the first tick on which `shard-unserved` fires in the zone loop's `ZonePart` sequence.
 
-use crate::failover::records::{EventKind, Host, MAX_EVENTS, ShardRecord};
+use crate::failover::loss::Health;
+use crate::failover::reconcile::StandbyGate;
+use crate::failover::records::{EventKind, Host, MAX_EVENTS, Record, ShardRecord};
 use crate::failover::report::alarm_tests::controls::slot;
 use crate::failover::report::alarm_tests::fired_on_parts;
 use crate::failover::report::status::{ALARMS, Alarmed, CLASSES, Class, ZonePart, closed_at};
 use crate::failover::report::{Hold, Phase, Refusal, VolumeEntry};
 use crate::failover::serving::State;
-use crate::failover::sim::host;
+use crate::failover::sim::{host, layout};
 use crate::failover::zone_loop::Tick;
 use crate::failover::zone_loop::directory::DirectoryState;
 use crate::failover::zone_loop::evidence::HostEvidence;
 use crate::failover::zone_loop::status::{Blocker, ShardState, Unserved};
 use crate::net::ownership::ShardGeneration;
-use crate::storage::store::{Key, Outcome, Store, Write};
+use crate::storage::store::Key;
 
 use super::actuate::{Cell, plant_shard, plant_volume, shard};
-use super::observe::S;
+use super::loss::{garble, overwrite};
+use super::observe::{S, reconciler};
 use super::takeover_fence::{FRESH_US, nominating};
 use super::wide_record::{NARROW_END, chain_ending_at};
 
@@ -1177,12 +1180,25 @@ fn with_no_report_source_only_a_retired_owner_of_the_zone_s_own_table_runs_a_clo
     }
 }
 
+/// Plants a loss receipt of shard 1 whose record format is above every format that this build decodes.
+fn later_receipt(cell: &Cell) {
+    let evidence = (cell.shard(1).active, Health::Lost);
+    let receipt = reconciler(cell.store())
+        .replacement(&StandbyGate::qualified(), shard(1), evidence, 0, layout())
+        .unwrap();
+    let mut bytes = receipt.unwrap().value().encode();
+    // Bytes 4..6 encode the record format in big-endian order.
+    bytes[4..6].copy_from_slice(&u16::MAX.to_be_bytes());
+    overwrite(cell.store(), Key::Replacement(shard(1)), bytes);
+}
+
 /// Every read of a host's report fails. From `LISTED` on the directory lists shard 1 and, as retired, its owner, whose
-/// instance has ended. `Ahead` is what the directories before it show of the store table. Shard 1's live attach entry
-/// binds its owner's instance in the rows of `Ahead::Foreign`, and one that no directory lists, as in the table of
-/// another fleet, in the others. `unread` names a key that does not read and its ticks. Where `undecoded` holds, the
-/// record of shard 1's active volume holds bytes that do not decode, from the start on. `starts` is the clock's first
-/// tick: its page fires at the bound behind that tick, and a row with no such tick has no clock and no page.
+/// instance has ended. `Ahead` is what the directories before it show of the store table, and `Held` is what shard 1's
+/// records hold. An instance that shard 1's live attach entry binds is its owner's in the rows of `Ahead::Foreign`,
+/// and one that no directory lists, as in the table of another fleet, in the others. `unread` names a key that does not
+/// read and its ticks. `reads` is `Observation::records_foreign` on the ticks ahead of `TIED`, on those from `TIED` to
+/// `LISTED`, at `LISTED` and on every tick behind it. `starts` is the clock's first tick: its page fires at the bound
+/// behind that tick, and a row with no such tick has no clock and no page.
 #[test]
 fn the_last_reading_of_the_table_as_foreign_holds_the_clock_of_a_retired_owner_whose_report_is_unread()
  {
@@ -1193,60 +1209,84 @@ fn the_last_reading_of_the_table_as_foreign_holds_the_clock_of_a_retired_owner_w
     enum Ahead {
         /// No host, and a shard with no record: no binding reads.
         Nothing,
-        /// No host, and shard 1, whose binding names an instance that the directory does not list.
+        /// No host, and shard 1, whose binding, where it has one, names an instance that the directory does not list.
         Foreign,
         /// Shard 2, whose binding names its owner's instance: the hosts are listed from `TIED` on.
         Own,
+    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Held {
+        /// The live attach entry of the active volume's record binds an instance.
+        Bound,
+        /// Every record decodes, and that entry binds no instance.
+        Unbound,
+        /// The active volume's record holds bytes that do not decode, from the start on.
+        Undecoded,
+        /// As `Bound`, and at `LISTED` a replacement receipt arrives in a format that this build does not decode.
+        LaterReceipt,
     }
     let (absent, record) = (Key::Shard(shard(9)), Key::Shard(shard(1)));
     let census = Key::Standbys(super::observe::ZONE);
     let active = Key::Volume(Cell::new(6, 1).shard(1).active);
     let on = |key, tick| Some((key, tick..=tick));
     let behind = |key, tick| Some((key, tick..=LAST));
+    // Whether the table reads as another fleet's.
+    let (none, no, yes) = (None, Some(false), Some(true));
+    #[rustfmt::skip]
     let rows = [
-        (Ahead::Nothing, false, None, None),
-        (Ahead::Nothing, false, on(absent, LISTED - 1), None),
-        (Ahead::Nothing, false, on(record, LISTED), None),
-        (Ahead::Nothing, false, on(census, LISTED), None),
+        (Ahead::Nothing, Held::Bound, None, [none, none, yes, yes], None),
+        (Ahead::Nothing, Held::Bound, on(absent, LISTED - 1), [none, none, yes, yes], None),
+        (Ahead::Nothing, Held::Bound, on(record, LISTED), [none, none, none, yes], None),
+        (Ahead::Nothing, Held::Bound, on(census, LISTED), [none, none, none, yes], None),
         // A read that fails and a record that does not decode are no reading of the table, so they start no clock.
-        (Ahead::Nothing, false, on(active, LISTED), None),
-        (Ahead::Nothing, false, behind(active, LISTED), None),
-        (Ahead::Nothing, true, None, None),
-        (Ahead::Foreign, false, None, Some(LISTED)),
-        (Ahead::Foreign, false, on(active, LISTED), Some(LISTED + 1)),
+        (Ahead::Nothing, Held::Bound, on(active, LISTED), [none, none, none, yes], None),
+        (Ahead::Nothing, Held::Bound, behind(active, LISTED), [none; 4], None),
+        (Ahead::Nothing, Held::Undecoded, None, [none; 4], None),
+        (Ahead::Foreign, Held::Bound, None, [yes, yes, no, no], Some(LISTED)),
+        (Ahead::Foreign, Held::Bound, on(active, LISTED), [yes, yes, none, no], Some(LISTED + 1)),
         // The binding read at the listing ties the table to the zone for each later survey that cannot tell.
-        (
-            Ahead::Foreign,
-            false,
-            behind(active, LISTED + 1),
-            Some(LISTED),
-        ),
+        (Ahead::Foreign, Held::Bound, behind(active, LISTED + 1), [yes, yes, no, none], Some(LISTED)),
         // The last binding read is another fleet's, whatever the binding ahead of it tied.
-        (Ahead::Own, false, behind(active, LISTED + 1), None),
+        (Ahead::Own, Held::Bound, behind(active, LISTED + 1), [yes, no, yes, none], None),
+        // Another fleet's volume that reads whole and binds no instance does not tie the table to the zone.
+        (Ahead::Nothing, Held::Unbound, None, [none; 4], None),
     ];
-    for (number, (ahead, undecoded, unread, starts)) in rows.into_iter().enumerate() {
-        let row =
-            format!("row {number}, {ahead:?} ahead, undecoded {undecoded}, unread {unread:?}");
+    // Each of these pins a limit of the rule and no wanted end. Shard 1 is the zone's own and its owner's host is gone,
+    // but no survey of the run reads the table as the zone's, so the clock never starts and no page comes.
+    let limits = [
+        (
+            "a limit, the zone's own volume binds no instance",
+            (Ahead::Foreign, Held::Unbound, None, [none; 4], None),
+        ),
+        (
+            "a limit, the zone's own receipt is of a later format",
+            (
+                Ahead::Foreign,
+                Held::LaterReceipt,
+                None,
+                [yes, yes, none, none],
+                None,
+            ),
+        ),
+    ];
+    let rows = rows.map(|row| ("the rule", row)).into_iter().chain(limits);
+    for (number, (name, (ahead, held, unread, reads, starts))) in rows.enumerate() {
+        let row = format!("row {number}, {name}: {ahead:?} ahead, {held:?}, unread {unread:?}");
         let mut cell = Cell::new(6, 2);
         let (owner, beside) = (cell.shard(1).owner, cell.shard(2).owner);
-        let bound = match ahead {
-            Ahead::Foreign => owner.get(),
-            Ahead::Nothing | Ahead::Own => 900,
+        let bound = match (held, ahead) {
+            (Held::Unbound, _) => None,
+            (_, Ahead::Foreign) => Some(owner.get()),
+            (_, Ahead::Nothing | Ahead::Own) => Some(900),
         };
-        for (number, bound) in [(1, bound), (2, beside.get())] {
-            plant_volume(&cell, number, |held| {
-                let attach = held.events.last_mut().unwrap();
-                attach.instance = Some(crate::failover::sim::instance(bound));
+        for (number, bound) in [(1, bound), (2, Some(beside.get()))] {
+            plant_volume(&cell, number, |volume| {
+                let attach = volume.events.last_mut().unwrap();
+                attach.instance = bound.map(crate::failover::sim::instance);
             });
         }
-        if undecoded {
-            let held = cell.store().0.borrow().current(&active).cloned().unwrap();
-            let write = Write::Exact {
-                expect: held.version,
-                value: vec![0xff; held.value.len()],
-            };
-            let written = cell.store().clone().write(&active, &write);
-            assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+        if held == Held::Undecoded {
+            garble(cell.store(), active);
         }
         cell.fixture.world.faults.reports = (1..=cell.fixture.hosts).map(host).collect();
         cell.lose(owner.get());
@@ -1267,6 +1307,9 @@ fn the_last_reading_of_the_table_as_foreign_holds_the_clock_of_a_retired_owner_w
                 }
                 cell.list(owner, DirectoryState::Retired);
             }
+            if held == Held::LaterReceipt && at == LISTED {
+                later_receipt(&cell);
+            }
             let failed = unread.as_ref().filter(|(_, ticks)| ticks.contains(&at));
             cell.faults.borrow_mut().unread = failed.map(|(key, _)| *key);
             let directory = Ok(cell.fixture.directory());
@@ -1274,18 +1317,12 @@ fn the_last_reading_of_the_table_as_foreign_holds_the_clock_of_a_retired_owner_w
             assert!(tick.survey.plan().steps.is_empty(), "{row}: tick {at}");
             cell.now_us += 10 * S;
             let listed = at >= LISTED;
-            let binds_other = match ahead {
-                Ahead::Nothing => listed && !undecoded,
-                Ahead::Foreign => !listed,
-                Ahead::Own => listed || at < TIED,
-            };
-            let foreign = failed.is_none() && binds_other;
+            let period = [TIED, LISTED, LISTED + 1].partition_point(|&from| from <= at);
             let reading = tick.survey.observation().records_foreign();
-            let read_foreign = reading == Some(true);
-            assert_eq!(read_foreign, foreign, "{row}: the table at tick {at}");
+            assert_eq!(reading, reads[period], "{row}: the table at tick {at}");
             let runs = starts.filter(|&first| at >= first);
             let counted = runs.map(|first| (at - first) as u64 * 10 * S);
-            let warm_up = ahead == Ahead::Foreign && runs.is_none();
+            let warm_up = ahead == Ahead::Foreign && held == Held::Bound && runs.is_none();
             let read = clock(&tick).map(|held| held.counted_us);
             if listed {
                 let pair = (read, tick.part.flags.warm_up);
