@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 51 |
+| Revision | 52 |
 | Status | DRAFT |
 | Outcome | Each orphan that carries a token tag and each retired volume is found and proven by its tag and by the store's records, and is deleted under two-person control once the delete step names its command; until then the procedure ends with the proof recorded. A tagged volume left `Provisioning` is found and proven the same way, and joins the retired volumes once its record reads retired: by step 4 under two-person control, which names no command yet, or by [RB-volume-unnamed](RB-volume-unnamed.md) for one that lists impaired or lost. |
 | Applies to / excludes | A cache volume that no volume record or receipt records (an orphan), a tagged volume whose record still reads `Provisioning` as its create wrote it, which no shard record names and no pending receipt records (a volume left `Provisioning`), and a volume whose record reads retired. Excludes a displaced volume still recorded active ([RB-volume-unnamed](RB-volume-unnamed.md)); the retirement of a volume left `Provisioning` that lists impaired or lost, which the same runbook holds, so that such a volume enters here once its record reads retired; and an untagged volume that no volume record holds: neither its tag nor a record ties it to this cache, so step 1 records it and escalates. |
@@ -259,7 +259,7 @@
       the adapter refuses, so the two acts leave the receipt `Open` with no create sent. A lab build of the owner's
       program runs the two acts by one word, `kestrike-owner abandon --config FILE --shard ID --volume ID --others N`.
       It runs only on the lab host that built it ([RB-activation](RB-activation.md)), on the table that FILE
-      names, and a default build refuses it with status 2. The volume is the one that the receipt
+      names, and a default build refuses it with status 2. For that word the scan of this step's proof is held to the account, the Region and the table that FILE names, by its `region` and `table` lines, and repeated against that table right before the word; the word's lock is the state directory's on this host alone and holds out no process of another host that reads the same table. The volume is the one that the receipt
       records, and N is a count that the caller gives of other volumes that read impaired or lost. Above 0 the next
       attempt of a receipt that reads `cause: loss` opens held, unless the receipt was released. The receipt of an
       exit has cases of its own with N above 0. An exit that still stands, whose receipt was not released and whose
@@ -273,7 +273,7 @@
       0 the code cannot judge; `Named` for a volume that the shard record names spare while the volume's record reads
       short of retired; and `ForeignVolume` for a volume whose record names another shard or none. Ahead of the
       table's open it ends with status 1 and `the mappings were written on another instance than this host's` over
-      a state directory whose mappings another instance wrote, and with
+      a state directory whose mappings another instance wrote, with `the assignment names another instance than this host` over one whose assignment another host's `init` signed, with `the mappings map another volume than the assignment's, or none` over one whose mappings map another volume or none, and with
       `the host's instance or its boot cannot be read` on a host whose instance or boot does not read, each with the act that
       [RB-volume-unnamed step 3](RB-volume-unnamed.md#step-3-retire-the-stranded-volume) gives. A command that
       ended with status 8 or 12, or by a signal, can be given again word for word: behind a move that landed the
@@ -436,7 +436,7 @@
   program runs the act by the word `kestrike-owner retire --config FILE --shard ID --volume ID`, on the lab host
   that built it alone and on the table that FILE names, and a default build refuses it
   ([RB-volume-unnamed step 3](RB-volume-unnamed.md#step-3-retire-the-stranded-volume) gives its access, its line and
-  its statuses).
+  its statuses). For that word the scan of this step's Target proof is held to the account, the Region and the table that FILE names and repeated against that table right before the word, and the word's lock is this host's alone.
   The production command takes the version of the volume record that both persons read, the `ver:` line of step 2's
   read, and refuses any other version ahead of its first write. `retire` conditions its writes on a read of its own,
   so over an attach record that commits behind the reviewed read it would retire a volume that step 2 stops for.

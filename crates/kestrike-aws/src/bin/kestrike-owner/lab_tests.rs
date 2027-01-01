@@ -2912,6 +2912,68 @@ fn the_act_words_run_over_the_configuration_s_store_and_report_its_versions() {
     }
 }
 
+/// `retire` and `abandon` hold the verified assignment to this host and to the mapped volume ahead of the
+/// table's open. The assignment is the one `init` signed on [`INSTANCE`] for the mapped volume, and the
+/// table is seeded, so a word that went on would open it and read its records. On a host that reads as
+/// another instance and whose mappings that instance wrote, as a state directory carried to another host
+/// with its key and its assignment and bound there anew, each word ends with status 1 and the line that
+/// the assignment names another instance. Over mappings that a later bind of this host wrote for another
+/// volume, and over mappings that map none, each ends with the line of the mapped volume. No row opens
+/// the table or sends it a request. A word that built its gate from an assignment it held to no host, or
+/// to no volume, opens its session in the first two rows.
+#[test]
+fn the_act_words_hold_the_assignment_to_this_host_and_to_the_mapped_volume_ahead_of_the_table() {
+    const OTHER: &str = "i-0fedcba9876543210";
+    let _locks = locking();
+    let (files, state, config) = lab_host("acts-held", None);
+    let config = config.to_str().expect("a path of text");
+    let (status, ..) = invoked(&["init", "--config", config], Some(INSTANCE));
+    assert_eq!(status, Some(DONE));
+    seed_records(&state);
+    let table = tabled(&state);
+    let asked = (table.opens(), table.calls());
+    let failed = |line: &str| {
+        let line = format!("kestrike-owner: {line}\n");
+        (Some(FAILED), String::new(), line)
+    };
+    let words = [("retire", &[][..]), ("abandon", &["--others", "0"])];
+    let ends = |identity: (&str, &str), refusal: &str, row: &str| {
+        for (word, count) in words {
+            let line = [word, "--config", config, "--shard", "1", "--volume", STRAY];
+            let ended = invoked_in(&[&line, count].concat(), Some(identity));
+            assert_eq!(
+                ended,
+                failed(&format!("{word}: {refusal}")),
+                "{word}, {row}"
+            );
+        }
+        let unopened = (table.opens(), table.calls());
+        assert_eq!(unopened, asked, "{row}: no open and no request");
+    };
+    let signed = Mappings::ruled_at(&state).expect("the mappings");
+    let carried = Mappings {
+        instance: OTHER.into(),
+        ..signed
+    };
+    let written = carried.write(&kestrike::bind::mappings_path(&state));
+    written.expect("the mappings another host's bind wrote");
+    let another = "the assignment names another instance than this host";
+    ends((OTHER, BOOT), another, "another host's mappings");
+    let unmapped = "the mappings map another volume than the assignment's, or none";
+    let rebound = NvmeBinding {
+        volume: "vol-0fedcba9876543210".into(),
+        serial: "vol0fedcba9876543210".into(),
+        ..mapping(DeviceKind::Ebs, 0x8061)
+    };
+    record(&state, Some(&rebound));
+    ends((INSTANCE, BOOT), unmapped, "another volume");
+    record(&state, None);
+    ends((INSTANCE, BOOT), unmapped, "no volume");
+    for dir in [files, state] {
+        std::fs::remove_dir_all(dir).expect("the directory's removal");
+    }
+}
+
 #[test]
 fn an_act_s_report_gives_an_open_outcome_and_a_refused_line_statuses_of_their_own() {
     let host = Host::system();

@@ -5,7 +5,12 @@
 //! assignment does not verify opens none, and neither does one whose mappings another instance wrote, as a
 //! directory copied from another host holds them: the locked record is held to the instance the word read.
 //! It is held to no boot: the words open no device, so a host that started again retires and abandons by
-//! the receipt it holds with no new bind. The table's open runs under that
+//! the receipt it holds with no new bind. The assignment that the lock verified is held to this host and
+//! to the mapped volume ahead of the table's open as well (`held`): it names the instance the word read
+//! and the volume the mappings map, so a state directory that carries another host's assignment, or one
+//! whose mappings a later bind wrote for another volume, builds no standby's gate and opens no session.
+//! That check asks no boot and no answer of the metadata service, for the same reason: a word that an
+//! operator runs over a volume in trouble does not wait for a bind. The table's open runs under that
 //! lock and can take two of the store's request deadlines (`table`), and the lines of the log's staging
 //! entries that the session's sweep removed follow the lock's own. A configuration of several owners is refused by the key `owners`
 //! with [`REFUSED`], ahead of the lock and of the open: the owners of one drive keep the file store, and
@@ -17,8 +22,9 @@
 use std::ffi::OsString;
 use std::path::Path;
 
-use kestrike::bind::{KeptStaging, OwnerLock};
+use kestrike::bind::{KeptStaging, NvmeBinding, OwnerLock};
 use kestrike::failover::acts::{self, Act};
+use kestrike::failover::assignment::AuthenticatedAssignment;
 use kestrike::failover::reconcile::{ReconcileError, Reconciler, StandbyGate, Touched, Written};
 use kestrike::failover::records::VolumeId;
 use kestrike::host::lab::{lab_provision, lab_store};
@@ -77,6 +83,29 @@ impl<'a> Words<'a> {
     }
 }
 
+/// What the two words hold of the verified `assignment` ahead of the table's open: it names `host`, the
+/// instance the word read, and it names the volume that `mapped`, the locked mappings' controller, maps.
+/// Returns that controller. It compares the two fields and nothing else: no boot, and no answer of the
+/// metadata service.
+///
+/// # Errors
+///
+/// Each as the text the word prints behind its own lead: an assignment of another instance, and mappings
+/// that map another volume than the assignment's or no volume.
+fn held(
+    assignment: &AuthenticatedAssignment,
+    host: &str,
+    mapped: Option<NvmeBinding>,
+) -> Result<NvmeBinding, String> {
+    let named = assignment.fields();
+    if named.instance != host {
+        return Err("the assignment names another instance than this host".to_owned());
+    }
+    mapped
+        .filter(|nvme| nvme.volume == named.volume)
+        .ok_or_else(|| "the mappings map another volume than the assignment's, or none".to_owned())
+}
+
 fn acted<S: Store + Send>(
     lock: &mut OwnerLock,
     words: &Words<'_>,
@@ -94,7 +123,7 @@ fn acted<S: Store + Send>(
     if mappings.instance != host {
         return Err("the mappings were written on another instance than this host's".to_owned());
     }
-    let nvme = mappings.nvme.ok_or("the mappings record no volume")?;
+    let nvme = held(&assignment, host, mappings.nvme)?;
     let (_, client, (_, kept)) = lab_store(lock, &nvme, store()?, call_us)?;
     swept.extend(kept);
     let mut reconciler = Reconciler::new(client);

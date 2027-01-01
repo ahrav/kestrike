@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 41 |
+| Revision | 42 |
 | Status | DRAFT |
 | Outcome | The stranded volume reads retired, the receipt its count latched is released, and the zone's later losses are judged on their own evidence again; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume recorded as it is. |
 | Applies to / excludes | A volume whose record is short of retired, which EC2 lists impaired or lost, and which no shard record names active or spare and no pending replacement receipt names created (a receipt is pending while its request's generation is above its shard record's, whatever reach that record states): the displaced volume of a flip that committed and whose retirement did not finish, the displaced volume of a completed generation change of a single-reach shard that its own record names, or a volume that a create left `Provisioning` with no receipt to record it ([RB-orphan-cleanup](RB-orphan-cleanup.md) names that class and holds the delete of a retired volume). A volume that [RB-correlated-hold step 2](RB-correlated-hold.md#step-2-read-the-held-receipt) names by its shard's receipt is in scope whatever EC2 lists it as: the created volume of a receipt at or below its shard record's generation, which refuses that shard's replacement until the volume reads retired. Excludes an orphan that no volume record holds (the orphan cleanup procedure [RB-orphan-cleanup](RB-orphan-cleanup.md)), and the volume of a replacement create still in flight: one whose `kestrike:create-token` names a generation above its shard record's, or the generation and attempt of a receipt that reads `Issued`. The loop's retry of that create records the volume only where the receipt is pending, its request's generation one above the shard record's (`replace` in `failover/zone_loop/replace.rs`, `pending` in `failover/zone_loop/plan.rs`); a receipt at or below its shard record's generation gets no retry, and the call that settles its token, `Reconciler::create_replacement`, has no production command (step 2's Deviation). A volume that a create left `Provisioning` is in flight only while its shard's receipt reads `Open` or `Issued` at the token's own generation and attempt: once that receipt has moved past the token (step 2), no retry records the volume, and it is in scope whatever generation its shard record reads. |
@@ -347,7 +347,7 @@ the record again (`stepped` in `host/duties.rs`).
 - **Effect:** IRREVERSIBLE, TWO-PERSON-REQUIRED
 - **Precondition:** steps 1 and 2 hold on a fresh read; `{approver}` checked them.
 - **Target proof:** the shard number of step 2 and the volume id of step 1, and step 1's scan repeated right
-  before the act: no shard record of the table names the volume active or spare. `retire` reads the volume
+  before the act: no shard record of the table names the volume active or spare. For the lab word below, the scan is held to the account, the Region and the table that the word's FILE names, by its `region` and `table` lines, and it is repeated against that table right before the word: a scan of another table, or of that name in another account or Region, shows nothing of the records the word writes. `retire` reads the volume
   record and the record of the shard it is given, and no other shard's record.
 - **Action:** `TBD - BLOCKS EXECUTION`. The act is `Reconciler::retire(shard, displaced)`
   (`failover/reconcile.rs`), which takes no gate; no production command reaches it. The act proves the pairing
@@ -361,7 +361,7 @@ the record again (`stepped` in `host/duties.rs`).
   ([RB-activation](RB-activation.md)). The word works on the table that FILE names, under the watermark log of
   FILE's state directory, and a default build refuses it with status 2, so the mark stands. The word does not refuse a
   volume that a pending receipt records as created on a shard of shared reach; the Global abort does. It takes that
-  directory's owner lock: beside a running owner, or a second word, it ends with status 1 and reads no record. A table
+  directory's owner lock, which is this host's alone: beside a running owner of that state directory, or a second word on it, it ends with status 1 and reads no record, and it holds out no process of another host that reads the same table. A table
   that holds no record of the volume ends it with status 1 and `failed Store(Absent)`. A state directory that holds no
   watermark log, as one in which no `reset --config FILE` has come as far as its last act, ends it with status 1 and a line that
   names that word, with no record read. A state directory whose mappings another instance wrote, as one copied
@@ -374,7 +374,7 @@ the record again (`stepped` in `host/duties.rs`).
   with DIR the state directory's absolute path. Escalate to `{escalation_owner}` with its output where it
   prints no such line, as over a record that is refused, unread or none, and where no host of that instance
   stands, as behind a replaced instance over a restored disk. Where `kestrike-inspect bind-record` has not returned three minutes
-  behind its start, leave that shell as it is and escalate as well. A host whose
+  behind its start, leave that shell as it is and escalate as well. A state directory whose assignment names another instance than the host, as one carried to another host with its key and bound there anew, ends it with status 1 and `the assignment names another instance than this host`, and one whose mappings map another volume than the assignment's, or no volume, ends it with status 1 and `the mappings map another volume than the assignment's, or none`, each ahead of the table's open: run the word on the host whose `init` signed that assignment, over the volume it was signed for. A host whose
   instance or boot does not read ends it with status 1 and `the host's instance or its boot cannot be read`: run the
   word again in the host's own mount namespace, and escalate where the line stays. The word holds the mappings
   to no boot: behind a restart of the host it runs with no new bind. Its line gives the version at which it read
