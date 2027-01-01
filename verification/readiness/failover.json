@@ -101,7 +101,7 @@
   },
   "budgets": {
    "owner": "game-day package leads",
-   "lifts_when": "every budget of the game-day catalog holds a value the package lead sets with its reason in a reviewed diff of that catalog, and gamedays_sha256 pins the catalog's bytes",
+   "lifts_when": "every budget of the game-day catalog holds a value the package lead sets with its reason in a reviewed diff of that catalog, the failover readiness lead has settled each value that several packages share, and gamedays_sha256 pins the catalog's bytes",
    "lifted": false
   },
   "authority": {
@@ -455,7 +455,7 @@
    "floor": null,
    "gap_owner": "failover operations lead (O-6)"},
   {"id": "recovery-budgets", "domain": "slos-and-failure-semantics", "class": null, "requirement": "R7",
-   "criterion": "the package lead sets each per-class budget the game-day hypotheses name: planned-handoff dark time, fresh-host recovery time, re-enrollment drain, origin load and alarm delivery time",
+   "criterion": "the package lead sets each per-class budget the game-day hypotheses name, as the gate budgets states it for a shared one: planned-handoff dark time, fresh-host recovery time, re-enrollment drain, origin load and alarm delivery time",
    "kind": "review", "source": "review", "applicability": "applicable", "invalidators": ["policy"],
    "max_age_days": null, "floor": null, "gap_owner": "game-day package leads (O-7)"},
   {"id": "outcome-catalog", "domain": "slos-and-failure-semantics", "class": null, "requirement": "R7",

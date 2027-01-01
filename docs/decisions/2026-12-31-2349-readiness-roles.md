@@ -19,7 +19,8 @@ as `O-7`, names the open question behind the item, and it stays.
   `re-enrollment-drain` and `origin-load` are today.
 - The failover readiness lead sets each maximum evidence age and records
   the two roles of `authority`, in a reviewed change.
-- An approver is somebody other than the author of the change.
+- The author of a change does not approve it. A not-applicable item
+  needs the approver that the text of the readiness module asks for.
 - A role's title gives no authority. It says who does the work on an
   item. It approves no launch, accepts no risk, lifts no gate and grants
   no access.
