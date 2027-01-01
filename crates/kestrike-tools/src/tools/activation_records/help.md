@@ -167,9 +167,10 @@ from the header table as a page shows it, so a runbook outside the strict form i
 the table opens with the cells `Row` and `Content` behind a first line that opens with `# ` and one
 or more blank lines, and it ends at a blank line, where another block starts, such as a heading or a
 fence, or at the count of cells where a page ends a table. A row behind that end is no row of it. A
-runbook that one of the two commits lacks, as behind a rename, is not compared. Where the row at the
-base gives no number, every number at the head stands above it. Both commits are read from Git's
-object store as `check` reads one.
+mark of a figure that stands directly above the table, as `<!-- figures: bound -->`, is no line of
+the text, as for `readiness check`. A runbook that one of the two commits lacks, as behind a rename,
+is not compared. Where the row at the base gives no number, every number at the head stands above
+it. Both commits are read from Git's object store as `check` reads one.
 
 The word has four limits: it reserves no number among open branches, so two of them can hold one
 number until the second is joined; it recovers no undercount that the base holds; it judges

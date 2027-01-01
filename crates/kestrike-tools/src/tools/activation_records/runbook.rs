@@ -26,7 +26,7 @@ use std::fmt;
 use std::ops::Range;
 
 use super::form::{EFFECT_ITEM, Form, Line, REVISION};
-use crate::readiness::{EFFECT, header_cells, is_blank, walk};
+use crate::readiness::{EFFECT, header_cells, is_blank, judged, walk};
 
 /// The word an Effect item holds for the step that two persons decide.
 pub const MARK: &str = "TWO-PERSON-REQUIRED";
@@ -181,17 +181,20 @@ fn absent(row: &str) -> String {
 }
 
 /// `header_revision` reads the row [`REVISION`] of the runbook `text` from its header table and
-/// holds no other line to a form. The table stands under a first line that opens with `# ` and one
-/// or more blank lines, and it is read as the page shows it, by [`header_cells`]: it ends where
-/// another block starts, a heading or a fence among them, and not at an empty line alone. No line
-/// behind that end is read.
+/// holds no other line to a form. It reads the [`judged`] form of `text`, in which a mark of a
+/// figure is no line, as `readiness check` reads a page; a text that holds such a mark is read
+/// whole for its marks. The table stands under a first line that opens with `# ` and one or more
+/// blank lines, and it is read as the page shows it, by [`header_cells`]: it ends where another
+/// block starts, a heading or a fence among them, and not at an empty line alone. No line behind
+/// that end is walked for the row.
 ///
 /// # Errors
 ///
 /// `header_revision` returns one sentence for a text with no such table, for a table with no row
 /// `Revision` or with two, and for a content that is no number.
 pub(super) fn header_revision(text: &str) -> Result<u64, String> {
-    let mut lines = walk(text);
+    let text = judged(text, false);
+    let mut lines = walk(&text);
     let titled = lines.next().is_some_and(|line| line.1.starts_with("# "))
         && lines.next().is_some_and(|line| is_blank(line.1));
     let cells = if titled {

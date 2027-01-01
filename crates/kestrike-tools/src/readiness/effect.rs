@@ -151,7 +151,7 @@ fn settled(content: &str) -> String {
 /// figure below it came about, and a page shows nothing of it. Where `numbered` is true a blank line stands in
 /// its place, so every line keeps its number. Where it is false the line goes, so a header below a mark stands
 /// on the third line, where its readers look for it. Every other comment stays.
-pub(super) fn judged(content: &str, numbered: bool) -> Cow<'_, str> {
+pub fn judged(content: &str, numbered: bool) -> Cow<'_, str> {
     let taken = marks(content);
     if taken.is_empty() {
         return content.into();

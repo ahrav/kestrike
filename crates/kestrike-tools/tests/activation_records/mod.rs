@@ -1219,6 +1219,37 @@ fn a_row_that_opens_with_a_name_of_no_ascii_tag_ends_no_header_table() {
     }
 }
 
+/// A mark of a figure above the header table is a line that the page does not show, and
+/// `readiness check` reads the table below it. The word reads the row there as well: over a base
+/// that reads 42 below the mark, a changed head that keeps 42 is refused by both numbers, and one
+/// at 43 passes. A reader that takes the mark's line for the table's first one reads no row at
+/// either commit. A comment that is no mark stays a line of the text, so a head with one above its
+/// table has lost its row.
+#[test]
+fn a_mark_of_a_figure_above_the_header_table_hides_no_revision() {
+    let repo = Repo::new("activation-records-marked-table");
+    let under = |comment: &str, revision: &str| {
+        let table = "\n| Row | Content |\n| --- | --- |\n| Owner";
+        revised(revision).replace(table, &format!("\n{comment}{table}"))
+    };
+    let mark = "<!-- figures: bound -->";
+    let base = repo.commit(&[(PATH, under(mark, "42"))]);
+    let kept = under(mark, "42").replace("the signed record.", "the record, signed.");
+    repo.commit(&[(PATH, kept)]);
+    let refusal = format!(
+        "activation-records: {PATH}: at the head `Revision` reads 42, and at the base {base} \
+         `Revision` reads 42; a changed runbook reads a number above its base's\n"
+    );
+    assert_eq!(refused(revisions(&repo, &["--base", &base])), refusal);
+    repo.commit(&[(PATH, under(mark, "43"))]);
+    let pass = format!("changed runbooks: 1; each reads a `Revision` above that of {base}\n");
+    assert_eq!(passed(revisions(&repo, &["--base", &base])), pass);
+    repo.commit(&[(PATH, under("<!-- figure: bound -->", "44"))]);
+    let said = refused(revisions(&repo, &["--base", &base]));
+    let lost = "at the head the header table holds no row `Revision`, and at the base ";
+    assert!(said.contains(lost), "{said}");
+}
+
 /// The name of a runbook that turns from a file into a directory, or back, stands in the trees of
 /// both commits. A comparison of files alone sees one file lost and another made, and says that
 /// no runbook changed.

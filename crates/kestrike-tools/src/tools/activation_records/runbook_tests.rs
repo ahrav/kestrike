@@ -173,6 +173,25 @@ fn a_header_table_ends_at_the_page_s_limits_of_cells_and_of_empty_cells() {
     assert_eq!(behind("a\n".repeat(524_289)), lost);
 }
 
+/// A mark of a figure above the header table is a line that the page does not show, and
+/// `readiness check` reads the table below it, so the row is read there as well, below two blank
+/// lines too. A reader that takes the mark's line for the table's first one finds no row. A
+/// comment that is no mark stays a line of the text, and so does a mark that a blank line parts
+/// from the table, which covers no block: a reader that passes every comment reads a row there.
+#[test]
+fn a_mark_of_a_figure_above_the_header_table_hides_no_revision() {
+    let under = |above: &str| {
+        let table = "| Row | Content |\n| --- | --- |\n| Revision | 43 |\n";
+        header_revision(&format!("# A runbook\n\n{above}{table}"))
+    };
+    let lost = Err("the header table holds no row `Revision`".to_owned());
+    assert_eq!(under("<!-- figures: bound -->\n"), Ok(43));
+    assert_eq!(under("\n<!-- figures: bound -->\n"), Ok(43));
+    assert_eq!(under("<!-- figure: bound -->\n"), lost);
+    assert_eq!(under("<!-- note -->\n"), lost);
+    assert_eq!(under("<!-- figures: bound -->\n\n"), lost);
+}
+
 #[test]
 fn a_name_in_braces_is_a_role_slot_and_every_other_backticked_span_is_text() {
     let action = "`ada` decides; `{approver}`, here `grace`, signs, and `ada` records it";
