@@ -2,7 +2,6 @@
 //!
 //! No case here opens a session of the driver's: the driver's policy makes every opening, the first at its first turn. An owner is relaunched in place by [`Scene::kill`] and [`Scene::launch`]: the standing owner stops, and a new one starts at the same address from a boot nonce of its own, over a storage of its own, holding no session. The cases of a parked get hold a fill open at the owner through the scene's uploader, a second client of the owner on a link of its own, whose one session the fixture opens.
 
-use std::cell::Cell;
 use std::rc::Rc;
 
 use crate::failover::route::HighWater;
@@ -27,7 +26,7 @@ use crate::storage::owner_fixture::SimControl;
 use crate::storage::{CacheVersion, EngineBudget};
 
 use super::session_limits::end_shown;
-use super::staged::{Stage, Staging};
+use super::staged::{Gave, Stage, Staging};
 use super::{
     OPEN_US, POLICY, Plant, ROUND_US, SIZES, Scene, Sizes, config, deliveries_of, plant, refusal,
     scene_built, scene_over, scene_sized, slot_zero,
@@ -724,13 +723,18 @@ fn a_short_wait_ends_under_a_long_put(ahead: usize, ring: usize) {
     });
 }
 
-/// [`short_wait`] over [`Staged`](super::staged::Staged) with no receive ring, where a full batch of dropped datagrams stands ahead of the owner's and the receive call of the deadline's turn does with the frames it draws what `stage` says.
-fn a_short_wait_ends_behind_a_staged_receive(stage: Stage) {
-    let staged = Rc::new(Cell::new(Stage::Pass));
-    let carrier = Staging(Rc::clone(&staged));
+/// [`short_wait`] over [`Staged`](super::staged::Staged) with no receive ring, where a full batch of dropped datagrams stands ahead of the owner's and the receive call of the deadline's turn does with the frames it draws what `stage` says. Requires that call, the one staged call of the scene, to have given `gave`.
+fn a_short_wait_ends_behind_a_staged_receive(stage: Stage, gave: Gave) {
+    let staging = Rc::new(Staging::default());
+    let carrier = Rc::clone(&staging);
     scene_over(0x10AD, slot_zero, &[], SIZES, 0, carrier, |mut scene| {
         let ahead = (SIZES.batch as usize, 0);
-        let sessions = short_wait(&mut scene, 0, ahead, false, || staged.set(stage));
+        let sessions = short_wait(&mut scene, 0, ahead, false, || staging.stage.set(stage));
+        assert_eq!(
+            staging.gave.get(),
+            Some(gave),
+            "what the staged receive call of the deadline's turn drew, returned and attributed to the second endpoint"
+        );
         settled(scene, sessions);
     });
 }
@@ -790,6 +794,52 @@ fn over_a_ring_of_two_batches_the_read_through_reads_three_batches_and_opens_beh
     a_short_wait_ends_under_a_long_put(3 * batch, ring);
 }
 
+/// The bound of THE READ-THROUGH rounds a ring that is no whole count of batches up: over a ring of nine buffers and a batch of eight it is two turns. The owner falls silent, a get's wait ends and sets the silence deadline one floor past its admission, and from the deadline's turn on eight datagrams that do not parse stand on the link at each turn, so each receive draws a batch and no poll accepts one. The record reads up with its deadline at the deadline's turn and one round later, and holds an opening that began two rounds behind the deadline. Each standing is written out and none is worked from the bound: a bound that divides the ring by the batch and drops the remainder is one turn, and opens one round later.
+#[test]
+fn over_a_ring_of_nine_and_a_batch_of_eight_a_due_deadline_is_judged_two_rounds_later() {
+    assert_eq!(SIZES.batch, 8, "premise: the hub's batch is eight");
+    let sizes = Sizes { ring: 9, ..SIZES };
+    scene_sized(0x10AD, slot_zero, &[], sizes, |mut scene| {
+        scene.open(1);
+        scene.silent = true;
+        let deadline_us = scene.now() + POLICY.silence_floor_us;
+        let short = scene.submit(key(1), Request::Get, &[], 3 * ROUND_US);
+        let waited = scene.end(short, 4).outcome;
+        let up = Standing::Up {
+            silence_us: Some(deadline_us),
+        };
+        assert_eq!(
+            (waited, scene.driver.record().standing),
+            (Outcome::Expired, up),
+            "premise: the get's wait ended it and set the deadline one floor past its admission"
+        );
+        while scene.now() < deadline_us {
+            scene.round();
+        }
+        let before = arrivals(&scene).0;
+        let standings = [(); 3].map(|()| {
+            for _ in 0..8 {
+                scene.net.borrow_mut().inject(0, &UNPARSEABLE);
+            }
+            scene.round();
+            scene.driver.record().standing
+        });
+        assert_eq!(
+            arrivals(&scene).0 - before,
+            24,
+            "premise: each of the three turns received its eight datagrams"
+        );
+        let opening = Standing::Opening {
+            began_us: deadline_us + 2 * ROUND_US,
+        };
+        assert_eq!(
+            standings,
+            [up, up, opening],
+            "the standing behind the deadline's turn, one round later and two rounds later"
+        );
+    });
+}
+
 /// A datagram of the owner that the link hands over out of arrival order is outside THE READ-THROUGH's premises. A full batch of dropped datagrams stands at the deadline's turn over a ring of two batches, whose bound is two turns, and the link holds the owner's datagrams back. The deadline's turn keeps the passed time back; the next turn's receive draws nothing, so that turn is handed its passed time and opens, one turn inside the bound, and the READY of its opening ends the put `Unknown`. A read-through that waited its bound out whatever its receive drew opens a turn later.
 #[test]
 fn a_turn_whose_receive_draws_nothing_ends_the_read_through_inside_its_bound() {
@@ -801,16 +851,26 @@ fn a_turn_whose_receive_draws_nothing_ends_the_read_through_inside_its_bound() {
     });
 }
 
-/// THE READ-THROUGH reads what the receive drew and not what it returned: the transport refuses inside its receive the full batch that stands ahead of the owner's datagram at the deadline's turn, and returns none of it. The turn keeps the passed time back, the next turn's poll accepts the owner's datagram, and the put ends `Published` under its session. A turn that weighed the count its receive returned, or what its polls received, opens over the healthy owner.
+/// THE READ-THROUGH reads what the receive drew and not what it returned: the transport refuses inside its receive the full batch that stands ahead of the owner's datagram at the deadline's turn, and returns none of it. The turn keeps the passed time back, the next turn's poll accepts the owner's datagram, and the put ends `Published` under its session. The staged call is held to what the case names: eight frames drawn and none returned. A turn that weighed the count its receive returned, or what its polls received, opens over the healthy owner.
 #[test]
 fn a_batch_the_transport_refuses_in_its_receive_keeps_a_due_deadlines_judgment_back() {
-    a_short_wait_ends_behind_a_staged_receive(Stage::Refuse);
+    let gave = Gave {
+        drawn: 8,
+        returned: 0,
+        second: 0,
+    };
+    a_short_wait_ends_behind_a_staged_receive(Stage::Refuse, gave);
 }
 
-/// THE READ-THROUGH counts a frame whichever endpoint it was filed for: on a transport of one queue the full batch ahead of the owner's datagram at the deadline's turn is filed for the driver's second endpoint, so the poll of the endpoint whose deadline is due receives nothing. The turn keeps the passed time back, the next turn's poll accepts the owner's datagram, and the put ends `Published` under its session. A turn that weighed what the endpoint's own poll received opens over the healthy owner.
+/// THE READ-THROUGH counts a frame whichever endpoint it was filed for: on a transport of one queue the full batch ahead of the owner's datagram at the deadline's turn is filed for the driver's second endpoint, so the poll of the endpoint whose deadline is due receives nothing. The turn keeps the passed time back, the next turn's poll accepts the owner's datagram, and the put ends `Published` under its session. The staged call is held to what the case names: eight frames drawn and eight returned, each filed for the second endpoint. A turn that weighed what the endpoint's own poll received opens over the healthy owner.
 #[test]
 fn a_batch_filed_for_another_endpoint_keeps_a_due_deadlines_judgment_back() {
-    a_short_wait_ends_behind_a_staged_receive(Stage::Beside);
+    let gave = Gave {
+        drawn: 8,
+        returned: 8,
+        second: 8,
+    };
+    a_short_wait_ends_behind_a_staged_receive(Stage::Beside, gave);
 }
 
 /// The reader that THE READ-THROUGH asks says a silence deadline is due exactly where the decision opens a record that reads up on the passed time: at each standing of the decision's table, against that table's column of the passed time at [`NOW`] and against the decision one microsecond to each side of it. A reader that took a deadline still ahead as due, or a down record's next-open time as a silence, fails a row.

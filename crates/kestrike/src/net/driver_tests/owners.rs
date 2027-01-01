@@ -668,6 +668,77 @@ fn negative_control_a_router_that_tries_the_next_slot_serves_a_dark_slots_reques
     the_two_slot_history();
 }
 
+/// THE READ-THROUGH counts its turns for each endpoint alone. A put of 200,000 bytes is under way at slot 0 when both owners of the two-slot scene stall, and one get of each slot's key, both admitted in one turn inside the stall, ends by its wait: both records read up under one silence deadline. The scene's link ends report no receive ring, so the bound is one turn. At the deadline's turn two datagrams that do not parse stand on each endpoint's link: the receive draws the four, neither poll accepts one, and both records still read up with the deadline. Slot 0's owner takes its first turn since the stall behind that turn, so the next turn's receive draws datagrams of that owner alone: endpoint 0's poll accepts one, which clears its deadline, and the put ends `Published` under the session it began in; endpoint 1, whose one turn is spent, holds an opening that began in that turn. A count that the two endpoints share is spent by endpoint 0 in the deadline's turn, so endpoint 1 opens there; and a clearing at one endpoint that starts the other's count anew keeps endpoint 1 up a turn longer.
+#[test]
+fn two_endpoints_due_in_one_turn_are_each_read_through_by_a_count_of_their_own() {
+    owners(0x2511, &two_slots(), 2, 2, |mut scene| {
+        scene.launch(0, (SHARDS[0], 1, 0));
+        scene.launch(1, (SHARDS[1], 1, 0));
+        scene.until(4_000, "both owners serve", |scene| {
+            scene.serves(0) && scene.serves(1)
+        });
+        let sessions = scene.driver.session_generation(0);
+        let object = payload(200_000, 1);
+        let long = scene.submit(key(102), put_of(1, &object), &object, 5_000_000);
+        for _ in 0..4 {
+            scene.round();
+        }
+        for cell in &mut scene.cells {
+            cell.silent = true;
+        }
+        for _ in 0..5 {
+            scene.round();
+        }
+        let deadline_us = scene.now() + POLICY.silence_floor_us;
+        let gets =
+            [100, 101].map(|first| scene.submit(key(first), Request::Get, &[], 3 * ROUND_US));
+        let waited = gets.map(|id| scene.end(id, 4).outcome);
+        let standings = |scene: &Owners<'_>| [0, 1].map(|at| scene.driver.record_of(at).standing);
+        let up = Standing::Up {
+            silence_us: Some(deadline_us),
+        };
+        assert_eq!(
+            (waited, standings(&scene)),
+            ([Outcome::Expired; 2], [up; 2]),
+            "premise: each get's wait ended it and set its endpoint's deadline one floor past the one admission"
+        );
+        while scene.now() < deadline_us {
+            scene.round();
+        }
+        scene.cells[0].silent = false;
+        for cell in &scene.cells {
+            for _ in 0..2 {
+                cell.net.borrow_mut().inject(0, &[0xA5; 40]);
+            }
+        }
+        let drawn = scene.driver.counters().received;
+        scene.round();
+        let at_the_deadline = (standings(&scene), scene.driver.counters().received - drawn);
+        assert_eq!(
+            at_the_deadline,
+            ([up; 2], 4),
+            "both records behind the deadline's turn, whose receive drew four datagrams that neither poll accepted"
+        );
+        scene.round();
+        let opening = Standing::Opening {
+            began_us: deadline_us + ROUND_US,
+        };
+        let heard = Standing::Up { silence_us: None };
+        assert_eq!(
+            standings(&scene),
+            [heard, opening],
+            "one round later: endpoint 0 behind its owner's datagram and endpoint 1 behind its one turn, of {} datagrams drawn since the deadline's turn",
+            scene.driver.counters().received - drawn - 4
+        );
+        let ended = scene.end(long, 5_000).outcome;
+        assert_eq!(
+            (ended, scene.driver.session_generation(0)),
+            (Outcome::Published, sessions),
+            "the put under way at slot 0 and the session generation of its endpoint"
+        );
+    });
+}
+
 /// The rounds the history of THE ROWS' WORD runs beside its dark endpoint: three openings of the fixtures' client, each [`OPEN_US`] long, with the backoffs of one and of two opening times between them.
 const DARK_ROUNDS: u64 = 7 * OPEN_US / ROUND_US;
 
