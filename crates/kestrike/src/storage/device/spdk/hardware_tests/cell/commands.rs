@@ -3,6 +3,7 @@ macro_rules! unit_test {
     ($($test:tt)*) => { $crate::command_unit_test! { $($test)* } };
 }
 
+use std::collections::BTreeSet;
 use std::io::{BufRead, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -10,7 +11,7 @@ use std::time::Duration;
 
 use super::super::AbortOnUnwind;
 use super::binding::{Binder, Host, Manifest, OwnerLock, Recorded};
-use super::channel::{Call, Remote, SOCKET, dial};
+use super::channel::{Call, Remote, Replied, Reply, SOCKET, dial};
 use super::device::{
     Spdk, Teardown, authorities, cell_arena, finish, held_dir, no_iommu_allowed, reported,
     state_of, unbound,
@@ -36,6 +37,7 @@ use super::measure::{
     held_to, inside, kernel_node, kernel_read, mark_written, marked, pause_node, placed,
     poll_slice, read_within, released_then, reused_under, state_rule, tagged, unrecorded_read,
 };
+use super::ops::{Op, Request};
 use super::owner::{
     Attach, Cut, ENGINE_BUDGET, FORM, OpenRecord, Opened, Refused, Shape, Storages, Turn, cpus,
     open, opened_row, startable,
@@ -3207,6 +3209,19 @@ pub(crate) fn last_open_line(
     }
 }
 
+/// `unsucceeded` is an error where the last start of `dir` is another than `last`, which the caller selected
+/// ahead of its dial. An owner listens behind the record of its own start, so a connection made ahead of an
+/// answer of `Ok` is to start `last`.
+pub(crate) fn unsucceeded(dir: &Path, last: u64) -> Result<(), String> {
+    match last_start(dir) {
+        Ok(stands) if stands == last => Ok(()),
+        Ok(_) => Err(format!(
+            "another start than start {last} opened behind the read of its records"
+        )),
+        Err(error) => Err(format!("the state directory: {:?}", error.kind())),
+    }
+}
+
 /// `answering` dials `dir/owner.sock` once without blocking. A nonblocking Unix socket connect can report
 /// `WouldBlock` when the listener's accept queue is full, so that result counts as a listening owner.
 pub(crate) fn answering(dir: &Path) -> Result<bool, String> {
@@ -3776,6 +3791,90 @@ pub(crate) fn formless(dir: &Path) -> Result<(), String> {
 
 const CHECK_FORM: u64 = 1;
 
+/// The kind of the record of the filled keys that a check missed, `cell-missed.<ordinal>`. [`Refilling`] lodges
+/// it, and no command of a cycle removes it.
+const MISSED: &str = "missed";
+
+/// `missed_path` is the path of the record of start `last`, where a person finds which keys missed.
+fn missed_path(dir: &Path, last: u64) -> String {
+    // A command spells the directory it holds by its descriptor, which names nothing behind its end.
+    let dir = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_owned());
+    dir.join(record_name(MISSED, last)).display().to_string()
+}
+
+/// `unrepaired` is an error where a refill by an earlier check of start `last` cannot be excluded: behind a refill
+/// a read no longer shows what the start lost. Any entry under the record's name counts, whatever it holds, so a
+/// record that does not read, or that names another start or session, is never taken for the record of no miss.
+///
+/// # Errors
+///
+/// Words that name the record's path and say that an entry stands there, or the kind of a lookup's error that is
+/// no absent entry.
+fn unrepaired(dir: &Path, last: u64) -> Result<(), String> {
+    let found = match std::fs::symlink_metadata(dir.join(record_name(MISSED, last))) {
+        Ok(_) => "stands".to_owned(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => format!("is not read, {:?}", error.kind()),
+    };
+    Err(format!(
+        "{} {found}: a refill by an earlier check of start {last} cannot be excluded, so this check does not \
+         pass that start",
+        missed_path(dir, last)
+    ))
+}
+
+/// `Refilling` is the connection of a check, which sends a fill only as a refill, behind its read of every key.
+/// Ahead of the first fill that it hands on it lodges the record `cell-missed.<ordinal>` of the judged start:
+/// the run, the cycle, the ordinal, the session of the start's open, and the keys of `filled`, those whose last
+/// ledger row is a fill, that a read missed. It hands on no fill where the record cannot be lodged, an entry that
+/// stands at the record's name among the causes, and `open` is whether none stood ahead of the first read.
+struct Refilling<'r, C> {
+    call: C,
+    open: bool,
+    at: (&'r Base, u64, Option<u64>),
+    filled: BTreeSet<u64>,
+    missed: Vec<u64>,
+    lodged: bool,
+}
+
+impl<C: Call> Call for Refilling<'_, C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        if request.op == Op::Fill && !self.lodged {
+            let (base, last, session) = self.at;
+            let name = record_name(MISSED, last);
+            let line = serde_json::json!({
+                "form": FORM,
+                "run": base.run,
+                "cycle": base.cycle,
+                "ordinal": last,
+                "session": session,
+                "keys": self.missed,
+            });
+            state::lodged_first(&base.state, &name, format!("{line}\n").as_bytes()).map_err(
+                |error| {
+                    let path = missed_path(&base.state, last);
+                    let why = format!("{path} is not recorded, {:?}", error.kind());
+                    match unrepaired(&base.state, last) {
+                        Ok(()) => format!("{why}, so this check refills no key"),
+                        Err(stands) => format!("{why}; {stands}"),
+                    }
+                },
+            )?;
+            self.lodged = true;
+        }
+        let reply = self.call.call(request)?;
+        let missed = request.op == Op::Get && reply.replied == Replied::Miss;
+        if missed && self.filled.contains(&request.key) {
+            self.missed.push(request.key);
+        }
+        Ok(reply)
+    }
+
+    fn refills(&self) -> bool {
+        self.open
+    }
+}
+
 const UNREPLACED: &str = "no reconciler and no provider runs on the cell, so nothing on the cell could start a \
                           replacement; the crate's case over the loss decision is the evidence that a host loss \
                           starts none";
@@ -3815,6 +3914,15 @@ pub(crate) fn check_report(
 /// With no `publisher` it refuses the cycle of a takeover ([`formless`]) with exit 2, ahead of the ledger, the
 /// connection and the report: this check knows no rule of a takeover, and its report would take the place of the
 /// crash exercise's.
+///
+/// Ahead of the first refill that it sends, `checked` lodges the record `cell-missed.<ordinal>` of the filled
+/// keys that missed ([`Refilling`]). Where an entry stands under that name as its own requests begin, it sends
+/// no refill, and a verdict that holds exits 1 with no `RESULT` and no publication, so an earlier report of the
+/// start stays. A verdict that fails is printed and published as at a first check, unless a refill could turn it.
+///
+/// Behind its connection and ahead of its first request for a key, `checked` reads the last start again
+/// ([`unsucceeded`]): where another start stands it exits 1 with no `RESULT` and leaves no record, so no refill
+/// reaches an owner whose start the record would not name.
 ///
 /// The check holds the ledger's lock from its read of the ledger to its return, so its own publication runs
 /// under that lock. A caller that publishes a report behind the check's return hands a [`Seam::keeping`] and
@@ -3921,7 +4029,10 @@ pub(crate) fn checked<'p, C: Call>(
         peer: peered,
         start_us,
     };
-    let mut call = match opening.open {
+    let connect = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
+        connect(exercise, pattern, opening).and_then(|call| unsucceeded(dir, last).map(|()| call))
+    };
+    let call = match opening.open {
         Opened::Refused => match listening(&exercise.base.state) {
             Ok(false) => None,
             Ok(true) => match connect(exercise, &pattern, &opening) {
@@ -3935,6 +4046,22 @@ pub(crate) fn checked<'p, C: Call>(
             Err(error) => return failed(&error),
         },
     };
+    let mut filled = BTreeSet::new();
+    for line in &ledger.lines {
+        match line.op {
+            Op::Fill => filled.insert(line.key),
+            _ => filled.remove(&line.key),
+        };
+    }
+    let earlier = unrepaired(dir, last);
+    let mut call = call.map(|call| Refilling {
+        call,
+        open: earlier.is_ok(),
+        at: (base, last, opening.session),
+        filled,
+        missed: Vec::new(),
+        lodged: false,
+    });
     let call = call.as_mut().map(|call| call as &mut dyn Call);
     let read = kept.is_some().then(|| ledger.clone());
     let held = (ledger, &mut book);
@@ -3943,6 +4070,15 @@ pub(crate) fn checked<'p, C: Call>(
             let result = super::returned::ruled(result, returned);
             let result = super::replace::ruled(result, changed);
             let report = check_report(exercise, last, &result, unanswered);
+            // A verdict that holds can rest on the earlier check's refills. One that fails was read by this check
+            // and stands, but for the two rules that ask for the hit or the row of a refill.
+            let turned = match result["reason_code"].as_str() {
+                Some("check:3") => opening.emptied(),
+                code => result["ok"] == true || code == Some("check:4"),
+            };
+            if let (true, Err(reason)) = (turned, earlier) {
+                return failed(&reason);
+            }
             let published = match publisher {
                 Some(publish) => {
                     let name = record_name("check", last);

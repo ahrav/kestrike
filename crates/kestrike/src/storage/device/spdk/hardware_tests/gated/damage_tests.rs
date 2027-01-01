@@ -598,12 +598,14 @@ impl Behind {
     }
 
     /// The exit and the reason code of the check under `word` where the owner answers as `served`, over the ledger as
-    /// it stood ahead of the live check. A report stands behind it exactly where it gave a verdict.
+    /// it stood ahead of the live check and with no record of the keys that an earlier check refilled. A report stands
+    /// behind it exactly where it gave a verdict.
     fn judged(&self, word: Word, served: &Served) -> (i32, Option<String>) {
         let dir = self.cycle.dir();
         std::fs::write(dir.join(LEDGER), &self.ledger).unwrap();
         let report = dir.join(record_name("check", self.last));
         let _ = std::fs::remove_file(&report);
+        let _ = std::fs::remove_file(dir.join(record_name("missed", self.last)));
         let (exit, out) = checked(&self.cycle.exercise, word, |_, _, _| Ok(served.clone()));
         assert_eq!(report.exists(), exit == 0, "{word:?}: {exit} {out}");
         (exit, coded(&out))

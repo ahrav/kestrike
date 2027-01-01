@@ -23339,6 +23339,24 @@ fn check_counts_missed_fills_at_each_key_s_first_read_ahead_of_its_refill() {
     let report: Value = serde_json::from_str(text.trim_end()).unwrap();
     assert_eq!(report["result"]["ok"], true, "{report}");
     assert_eq!(report["missed_fills"], filled, "{report}");
+    // The cell's own check follows its record too: a second check finds each key served, and passes nothing.
+    let recorded = check_entry(&cell, "missed").expect("the record of the missed keys");
+    let recorded: Value = serde_json::from_str(recorded.trim_end()).unwrap();
+    assert_eq!(
+        recorded["keys"].as_array().map(Vec::len),
+        Some(filled),
+        "{recorded}"
+    );
+    assert_eq!(
+        cell.check(&seen("b1", true), Some(&mut mem)),
+        (1, String::new())
+    );
+    assert_eq!(check_entry(&cell, "check"), Some(text));
+}
+
+/// The entry `cell-<kind>.1` of the cell, as it reads.
+fn check_entry(cell: &Cell, kind: &str) -> Option<String> {
+    state::read(cell.dir(), &record_name(kind, 1)).unwrap()
 }
 
 /// Under `cut`, the `event` arm rejects an open with a raised generation under rule 7. The `control` arm passes
