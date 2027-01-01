@@ -8,7 +8,7 @@ use super::view_tests::{Events, Listing};
 use super::{Duties, Open};
 use crate::failover::records::CoveragePage;
 use crate::failover::report::Resume;
-use crate::failover::serving::{Cause, Event};
+use crate::failover::serving::{Cause, Event, State};
 use crate::host::lane::tests::bounds;
 use crate::host::lane::{Lane, Plane};
 use crate::host::serve::loop_tests::{ROUND_US, Stage, TestOwner, staged};
@@ -1460,13 +1460,36 @@ fn a_regression_behind_another_reply_of_its_job_withdraws_the_authority_under_it
 /// page 0's refusal, and neither reply gives a write basis, a continuation or an acknowledgment. The status the
 /// tenure publishes at its end carries the regression beside a clear watermark, and sealed as a report it fires the
 /// one paging row `withdrawn-regression`.
+///
+/// The twin job tells which of the two replies gave that cause. Its page 0 is the same malformed page, and its page 1
+/// comes back at the known version as the known page, byte for byte, so the store shows no regression. The fencing
+/// answers the same refusal and the tenure ends with the same exit, which the duties name for a serving authority as
+/// well, but the authority serves on with no cause and no report row fires.
 #[test]
 fn a_re_read_at_its_known_version_with_another_value_behind_a_malformed_one_withdraws_the_authority_as_a_regression()
  {
+    for conflict in [true, false] {
+        a_re_read_at_its_known_version_behind_a_malformed_one(conflict);
+    }
+}
+
+/// One job of the case above. Page 1's re-read returns another value than the known page where `conflict` holds, and
+/// the known page otherwise.
+fn a_re_read_at_its_known_version_behind_a_malformed_one(conflict: bool) {
     use crate::failover::records::Record;
     use crate::failover::report::alarm_tests::{catalog, report_rows_firing, row, severity};
     use crate::failover::report::{RecoveryStatus, Watermark, Withdrawal};
     use crate::storage::page_coverage::encode_entries;
+    // What each job leaves: the authority's state and cause, the ending entry's withdrawal, and the rows that fire.
+    let (authority, withdrawal, rows): (_, _, &[_]) = if conflict {
+        (
+            (State::Withdrawn, Some(Cause::Regression)),
+            Some(Withdrawal::Regression),
+            &[("withdrawn-regression", "page", 1)],
+        )
+    } else {
+        ((State::Serving, None), None, &[])
+    };
     staged(|mut stage| {
         let (duties, probe) = page_duties(&stage);
         let mut duties = duties.linked(super::Linked {
@@ -1511,8 +1534,10 @@ fn a_re_read_at_its_known_version_with_another_value_behind_a_malformed_one_with
                         Some(acknowledged.version()),
                         "premise: the store acknowledged page 1's write and holds the version below it"
                     );
+                    let mut entries = vec![lost.unwrap()];
+                    entries.extend(conflict.then(|| entry(key_on(1, pages, 2))));
                     let other = CoveragePage {
-                        entries: encode_entries(&[lost.unwrap(), entry(key_on(1, pages, 2))]),
+                        entries: encode_entries(&entries),
                         ..acknowledged.value().clone()
                     };
                     plant(1, &other);
@@ -1521,7 +1546,7 @@ fn a_re_read_at_its_known_version_with_another_value_behind_a_malformed_one_with
                         (acknowledged.version(), own, Ok(())),
                         "premise: page 1 stands at its known version under the own fence and keeps the successor rule"
                     );
-                    assert_ne!(&other, acknowledged.value());
+                    assert_eq!(&other != acknowledged.value(), conflict);
                     let malformed = CoveragePage {
                         fence: own,
                         saturated: true,
@@ -1543,10 +1568,11 @@ fn a_re_read_at_its_known_version_with_another_value_behind_a_malformed_one_with
                 );
                 if exit.is_some() {
                     assert_eq!(phase, 2, "the job of the two re-reads");
+                    let report = owner.authority_report();
                     assert_eq!(
-                        owner.authority_report().withdrawal,
-                        Some(Cause::Regression),
-                        "the turn that adopts the job reports page 1's regression"
+                        (report.state, report.withdrawal),
+                        authority,
+                        "conflict {conflict}: the turn that adopts the job reports page 1's regression alone"
                     );
                     let fencing = owner.coverage_mut().unwrap();
                     assert_eq!(
@@ -1569,7 +1595,7 @@ fn a_re_read_at_its_known_version_with_another_value_behind_a_malformed_one_with
                     );
                     assert_eq!(
                         (ending.withdrawal, ending.watermark),
-                        (Some(Withdrawal::Regression), Watermark::Clear),
+                        (withdrawal, Watermark::Clear),
                         "the regression is the fencing's, and the client's alarm stays clear"
                     );
                     let catalog = catalog();
@@ -1577,7 +1603,7 @@ fn a_re_read_at_its_known_version_with_another_value_behind_a_malformed_one_with
                     let fired: Vec<_> = (firing.iter())
                         .map(|(id, count)| (id.as_str(), severity(&row(&catalog, id)), *count))
                         .collect();
-                    assert_eq!(fired, [("withdrawn-regression", "page", 1)]);
+                    assert_eq!(fired, rows, "conflict {conflict}");
                     observed = true;
                 }
                 exit
