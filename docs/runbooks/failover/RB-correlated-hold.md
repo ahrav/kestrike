@@ -1029,9 +1029,10 @@ that count.
   `RetirementRequested` (`assess` in `failover/zone_loop/plan.rs` returns the request ahead of the receipt), one
   over a shard record of single reach on a tick where `drive` in `failover/zone_loop/succession.rs` gives its row
   no `Replacing`, as it gives none without evidence of the shard's loss for a receipt whose `judged:`
-  line does not read as that record does, and an unheld one whose shard's active volume reads available with no flip
-  awaited (`resumes` in `failover/zone_loop/plan.rs`), whatever cause the receipt names: `resumes` reads the
-  hold, the active volume's health and the awaited flip, and no cause.
+  line does not read as that record does, and an unheld one over a shard record of shared reach whose active
+  volume reads available with no flip awaited (`resumes` in `failover/zone_loop/plan.rs`), whatever cause the
+  receipt names: `resumes` reads the reach, the hold, the active volume's health and the awaited flip, and no
+  cause.
   So read the receipt `replacement#<shard>` and the shard record `shard#<shard>` of each shard the document lists,
   as step 2 reads them ([reading a store record](README.md#reading-a-store-record)). Leave out a receipt whose
   `generation:` is at or below its shard record's, one whose `phase:` does not read `created` and, under schema 11
