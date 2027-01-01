@@ -725,6 +725,16 @@ fn long_run(inventory: &Value) -> super::LaneRun {
     super::lane_run(&top(), inventory, lane, &all, None).expect("the sample run is built")
 }
 
+/// `credits` holds where the row judge credits `id` over the sample run of `lane` that prints `all`.
+fn credits(inventory: &Value, lane: &Value, id: &str, all: &[(Text, Vec<Text>)]) -> bool {
+    let sample = super::lane_run(&top(), inventory, lane, all, None);
+    let run = Text::from(sample.expect("the sample run is built").outcomes);
+    let summaries = parse_summaries(&run).expect("the run's cases read");
+    let judged = judge_rows(&top(), lane, &run, &summaries).expect("the judge reads the run");
+    let row = judged.iter().find(|row| super::row_id(row) == id);
+    super::at(row.expect("the lane judges the row"), &["credited"]) == Some(&Value::Bool(true))
+}
+
 /// The row's test asserts that the reader gives `UnorderedWriter` as its cause, and its witness holds
 /// the printed line to that verdict: the row judge credits the row over the lane's sample run and
 /// leaves it uncredited where the row's line names `Stale`, another cause of the reader.
@@ -738,14 +748,7 @@ fn the_writer_order_row_credits_the_verdict_its_sample_line_names_and_no_other()
         .find(|(name, _)| **name == "isa-aarch64")
         .expect("the architecture lane");
     let mut all = samples(&inventory).expect("every row has sample lines");
-    let credited = |all: &[(Text, Vec<Text>)]| {
-        let sample = super::lane_run(&top(), &inventory, lane, all, None);
-        let run = Text::from(sample.expect("the sample run is built").outcomes);
-        let summaries = parse_summaries(&run).expect("the run's cases read");
-        let judged = judge_rows(&top(), lane, &run, &summaries).expect("the judge reads the run");
-        let row = judged.iter().find(|row| super::row_id(row) == ROW);
-        super::at(row.expect("the lane judges the row"), &["credited"]) == Some(&Value::Bool(true))
-    };
+    let credited = |all: &[(Text, Vec<Text>)]| credits(&inventory, lane, ROW, all);
     let sampled = credited(&all);
     let (_, lines) = all
         .iter_mut()
@@ -758,6 +761,116 @@ fn the_writer_order_row_credits_the_verdict_its_sample_line_names_and_no_other()
     assert_eq!(named.matches(VERDICT).count(), 1, "{named}");
     *line = Text::from(named.replace(VERDICT, "Stale"));
     assert_eq!((sampled, credited(&all)), (true, false), "{named}");
+}
+
+/// Each row is a lane, one of its rows, a count that the row's sample lines print and the name of what it
+/// counts. A run whose line reads 0 there did none of that work, and its row stays uncredited.
+#[test]
+fn a_row_whose_line_counts_no_work_is_uncredited() {
+    let inventory = declared();
+    let sampled = samples(&inventory).expect("every row has sample lines");
+    for (lane, id, count, zero) in [
+        (
+            "search",
+            "serve-search-shallow",
+            "transitions: 34361",
+            "transitions: 0",
+        ),
+        (
+            "search-nightly",
+            "serve-search-nightly",
+            "transitions: 305447",
+            "transitions: 0",
+        ),
+        (
+            "search-nightly",
+            "serve-search-prefinal-ack",
+            "transitions: 176333",
+            "transitions: 0",
+        ),
+        (
+            "search-nightly",
+            "serve-search-completed-held",
+            "transitions: 77544",
+            "transitions: 0",
+        ),
+        (
+            "search-nightly",
+            "serve-search-pressed",
+            "transitions: 349995",
+            "transitions: 0",
+        ),
+        (
+            "long-run",
+            "long-run-gate",
+            "279981 of 409503 checks",
+            "0 of 409503 checks",
+        ),
+        (
+            "long-run",
+            "long-run-gate",
+            "279981 of 409503 checks",
+            "0 of 0 checks",
+        ),
+        (
+            "long-run",
+            "long-run-gate",
+            "333021 units published",
+            "0 units published",
+        ),
+        ("long-run", "long-run-gate", "5371 turnovers", "0 turnovers"),
+        (
+            "long-run",
+            "long-run-gate",
+            "33 fault members",
+            "0 fault members",
+        ),
+        ("long-run", "long-run-gate", "injected 186904", "injected 0"),
+        ("long-run", "long-run-gate", "affected 167405", "affected 0"),
+        (
+            "long-run",
+            "long-run-gate",
+            "device_commands 3/4",
+            "device_commands 0/4",
+        ),
+        (
+            "long-run",
+            "scaled-geometries",
+            "4410212 of 4914033 checks",
+            "0 of 4914033 checks",
+        ),
+        (
+            "long-run",
+            "scaled-geometries",
+            "4089422 of 4914034 checks",
+            "0 of 0 checks",
+        ),
+    ] {
+        let declared = test_lanes(&inventory);
+        let (_, lane) = declared
+            .iter()
+            .find(|(name, _)| **name == lane)
+            .expect("the lane");
+        let mut emptied = sampled.clone();
+        let (_, lines) = emptied
+            .iter_mut()
+            .find(|(row, _)| *row == id)
+            .expect("the row's sample lines");
+        let held = lines
+            .iter_mut()
+            .filter(|line| line.to_string().contains(count))
+            .map(|line| *line = Text::from(line.to_string().replace(count, zero)))
+            .count();
+        assert_eq!(held, 1, "{id}: {count}");
+        assert_eq!(
+            (
+                credits(&inventory, lane, id, &sampled),
+                credits(&inventory, lane, id, &emptied)
+            ),
+            (true, false),
+            "{id}: {zero}"
+        );
+    }
 }
 
 fn required_tests(inventory: &mut Value) -> &mut Vec<Value> {

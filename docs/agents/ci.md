@@ -6494,7 +6494,10 @@ reading that fails is reported as a configuration that differs behind the
 steps, with the cause behind those words. The detail of a stored run ends `Cargo's env table unread`, and no
 file of its evidence changes that. Neither detail states the bounds a
 model ran under: Loom takes them from the model's builder in the source
-at the judged commit wherever no `LOOM_` variable reaches the test. The
+at the judged commit wherever no `LOOM_` variable reaches the test. Neither
+states how many schedules the search ran, since Loom prints no such count: a
+passing case shows that no run of its body failed, and a case whose body starts
+no model passes too. The
 recipe is the hosted `loom` job's two steps under the
 workflow's `STABLE`, `NIGHTLY`, `LOOM`, `CARGO_BUILD_JOBS` and
 `RUST_TEST_THREADS`, and then the lane's receipt step. Both steps run
