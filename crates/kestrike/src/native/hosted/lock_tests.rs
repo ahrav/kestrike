@@ -1,10 +1,10 @@
 //! The handle's lock over real threads and the production timer: callers on several threads each read their own terminals from one polling thread, a wait returns at its deadline while no polling thread runs, a stop and a cancel wake every waiter, a cancel wakes the polling thread, the instants a turn publishes stand in order, and one request's path through the lock leaves its thread's allocation count unchanged.
 //!
-//! Where a wake must come first, a deadline far above the case's own run time stands, so a lost wake fails the case's time bound and does not hang it. [`ended`] is the file's bounded wait for a thread's end, and a case that calls it joins that thread nowhere ahead of it. Three joins wait with no bound for a thread that comes back only behind a wake: of the waiters behind a stop, of the waiter behind a cancel, and of the polling thread behind the close that follows a rekey. Every other join of the file stands behind a message its thread sent once its wait was back.
+//! Where a wake must come first, a deadline far above the case's own run time stands, so a lost wake fails the case's time bound and does not hang it. [`ended`] is the file's bounded wait for a thread's end, and a case that calls it joins that thread nowhere ahead of it. Three joins have no bound: of the waiters behind a stop, of the waiter behind a cancel, and of the polling thread behind the close that follows a rekey. The thread of each stands in a timed wait of a minute, which returns at its limit where no wake came, so a lost wake holds such a join for that minute and no longer. Every other join of the file stands behind a message its thread sent once its wait was back.
 //!
-//! A witnessed signal. Where a case claims that one signal of the polling condition brought a parked thread back, it reads that signal from the lock's probe on the thread whose call made it, beside the thread's return in time. A condition may return with no signal. Where a parked thread returned so ahead of the section that owes it the signal, that section reads no sleeper and signals none, and the case fails at its witness: such a run cannot show the wake.
+//! A witnessed signal. Where a case claims that one signal of the polling condition brought a parked thread back, it reads that signal from the lock's probe on the thread whose call made it, and its polling thread parks under [`Witnessed`], the wake fixture. In the test build the lock's polling condition is the probe's, whose one method makes the signal, counts it and notes it, so a noted signal was made. A condition may return with no signal. The fixture's wait filters such a return by the lock's count of its signals: the thread stays marked parked, inside that wait, until the lock has made a signal, and the fixture's one deadline fails the case where none came. Each such case runs in the two orders of [`Sleeper`]: with the thread in the condition's wait at the signal, and with the thread gone from that wait by itself ahead of it, where the signal reaches no thread.
 //!
-//! Six further timers stand in for the production one where it cannot show a clause. Under a clock over a wait that fails its case, the production clock and a clock that stands at one reading, a wait on a ticket that names no request and an idle whose time is not ahead of the clock return without a park. Under a clock the case moves by hand, whose wait has no timed return, three waiters parked on one ticket are woken by the take, the turn, the publication, the stop and the containment that ends their request, and the containment wakes the parked polling thread beside them, so a wake that the production timer's own deadline would hide is seen; under it the lock's probe reads where a publication makes its wakes, one for each written entry with a parked caller and each behind the release of the guard its section took, and which sections store the lock's word. Under the same wait over a clock that moves at each read, the waiters of several entries of one publication each read their own terminal, all with one `end_us`, and a take that ends its request stamps it with its second read. Under a wait that returns at once, with neither a signal nor its deadline, a wait reads its request pending and waits again, to the same deadline. Under a wait that returns so once on each thread and has no timed return from then on, the waiters are counted parked a second time and their request's publication wakes them there. Under a clock whose probed read tries the table's mutex, each call reads its time on its own side of the lock, a take that ends its request stamps it with its read under the lock, three calls that take no lock return beside a held section, a take of a pending ticket returns while a turn's section holds the lock, and a turn takes its section exactly where the last section left the table work. Under the hand-moved clock a take answers `Pending` for a queued or a driven request alone.
+//! Seven further timers stand in for the production one where it cannot show a clause. Under a clock over a wait that fails its case, the production clock and a clock that stands at one reading, a wait on a ticket that names no request and an idle whose time is not ahead of the clock return without a park. Under the wake fixture, round the production clock and round the hand-moved one, a cancel, a close and a containment each signal the polling thread they read parked, and that thread comes back by the signal. Under a clock the case moves by hand, whose wait has no timed return, three waiters parked on one ticket are woken by the take, the turn, the publication, the stop and the containment that ends their request, so a wake that the production timer's own deadline would hide is seen; under it the lock's probe reads where a publication makes its wakes, one for each written entry with a parked caller and each behind the release of the guard its section took, and which sections store the lock's word. Under the same wait over a clock that moves at each read, the waiters of several entries of one publication each read their own terminal, all with one `end_us`, and a take that ends its request stamps it with its second read. Under a wait that returns at once, with neither a signal nor its deadline, a wait reads its request pending and waits again, to the same deadline. Under a wait that returns so once on each thread and has no timed return from then on, the waiters are counted parked a second time and their request's publication wakes them there. Under a clock whose probed read tries the table's mutex, each call reads its time on its own side of the lock, a take that ends its request stamps it with its read under the lock, three calls that take no lock return beside a held section, a take of a pending ticket returns while a turn's section holds the lock, and a turn takes its section exactly where the last section left the table work. Under the hand-moved clock a take answers `Pending` for a queued or a driven request alone.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -80,24 +80,36 @@ fn ended<R>(thread: JoinHandle<R>, began: Instant, owed: &str) -> R {
     }
 }
 
-/// Returns once `lock` marks its polling thread parked in its idle, within [`PROMPT`] of `began`: from there on a call that gives the table work finds a sleeper to signal. The mark is read by one try of the table's mutex at each look, and the bound is held behind each look, the one that found the mark among them. So a thread that holds the mutex for good fails the case at the bound, where a read that waits for the mutex would stand behind that thread, and a mark found past the bound fails the case as one not found does.
-fn idle_parked<T: Timer>(lock: &Shared<T>, began: Instant) {
+/// Returns once a look at `lock`'s sleepers finds what `parked` asks of them, the polling thread's mark and the count of the callers parked on `entry`, within [`PROMPT`] of `began`; `owed` is what the case says where no look found it. Each look is one try of the table's mutex, and the bound is held behind each look, the one that found its answer among them. So a thread that holds the mutex for good fails the case at the bound, where a read that waits for the mutex would stand behind that thread, and an answer found past the bound fails the case as one not found does.
+fn parked_by<T: Timer>(
+    lock: &Shared<T>,
+    entry: u32,
+    began: Instant,
+    parked: fn((bool, u32)) -> bool,
+    owed: &str,
+) {
     loop {
-        let parked = lock.try_sleepers(0).is_some_and(|(polling, _)| polling);
-        assert!(began.elapsed() < PROMPT, "the polling thread parks");
-        if parked {
+        let found = lock.try_sleepers(entry).is_some_and(parked);
+        assert!(began.elapsed() < PROMPT, "{owed}");
+        if found {
             return;
         }
         thread::yield_now();
     }
 }
 
-/// A polling thread that answers every request it starts `Complete` in the turn that took it, and ends once admission is closed. It sleeps a minute between turns, so only a signal brings its next turn in time.
-fn polling(lock: &Lock) -> JoinHandle<()> {
-    let lock = Arc::clone(lock);
+/// Returns once `lock` marks its polling thread parked in its idle, by [`parked_by`]: from there on a call that gives the table work finds a sleeper to signal.
+fn idle_parked<T: Timer>(lock: &Shared<T>, began: Instant) {
+    let polling = |(polling, _)| polling;
+    parked_by(lock, 0, began, polling, "the polling thread parks");
+}
+
+/// A polling thread that answers every request it starts `Complete` in the turn that took it, and ends once admission is closed, or ahead of the first turn that finds `over` written, the flag of its case's unwind. It sleeps a minute between turns, so only a signal brings its next turn in time.
+fn polling(lock: &Lock, over: &Arc<AtomicBool>) -> JoinHandle<()> {
+    let (lock, over) = (Arc::clone(lock), Arc::clone(over));
     thread::spawn(move || {
         let (mut work, mut reports) = (Vec::with_capacity(16), Vec::new());
-        loop {
+        while !over.load(Ordering::SeqCst) {
             let (now_us, closed) = lock.drain(&mut work);
             for next in work.drain(..) {
                 let Work::Start { started, submit } = next else {
@@ -124,23 +136,24 @@ fn polling(lock: &Lock) -> JoinHandle<()> {
     })
 }
 
-/// Closes its lock's admission where its case unwinds. A case that fails ahead of its own close then leaves its polling thread a close to read, which ends that thread, where it would turn on behind the failed case.
-struct ClosedOnUnwind<'a>(&'a Lock);
+/// Tells its case's polling thread to end where the case unwinds: the drop writes the flag that [`polling`] reads ahead of each turn, and asks for no lock. A case that fails because a thread keeps the table's mutex unwinds through this drop and fails. A drop that closed admission would stand at that mutex, and the case would hang where it was to fail. The polling thread ends at its next turn, which its idle's minute can hold off, where no signal brings it.
+struct OverOnUnwind(Arc<AtomicBool>);
 
-impl Drop for ClosedOnUnwind<'_> {
+impl Drop for OverOnUnwind {
     fn drop(&mut self) {
         if thread::panicking() {
-            self.0.close();
+            self.0.store(true, Ordering::SeqCst);
         }
     }
 }
 
-/// Four threads each submit 25 gets through one lock and read, for each, the terminal of their own request once, with its instants in order; the table ends with no entry in use and no late result. Each caller's end is bounded ahead of its join, and so is each caller's wait for a free entry: a fault that leaves an entry in use for good fails the case at its bound, with no caller left turning, where a join alone would wait on a caller that asks for an entry for good. A case that fails so, ahead of its close, closes admission on its unwind, so the polling thread ends as well.
+/// Four threads each submit 25 gets through one lock and read, for each, the terminal of their own request once, with its instants in order; the table ends with no entry in use and no late result. Each caller's end is bounded ahead of its join, and so is each caller's wait for a free entry: a fault that leaves an entry in use for good fails the case at its bound, with no caller left turning, where a join alone would wait on a caller that asks for an entry for good. A case that fails so, ahead of its close, writes the flag of its unwind, and the polling thread ends at its next turn, where it reads that flag. The unwind asks for no lock, so a case that failed because a thread keeps the table's mutex fails, and does not stand at that mutex.
 #[test]
 fn four_threads_each_read_their_own_terminals_from_one_polling_thread() {
     let lock = lock(4);
-    let polling = polling(&lock);
-    let _closed = ClosedOnUnwind(&lock);
+    let over = Arc::new(AtomicBool::new(false));
+    let polling = polling(&lock, &over);
+    let _over = OverOnUnwind(over);
     let began = Instant::now();
     let callers: Vec<_> = (0..4u64)
         .map(|caller| {
@@ -186,6 +199,55 @@ fn four_threads_each_read_their_own_terminals_from_one_polling_thread() {
     );
     let counters = lock.counters();
     assert_eq!((counters.entries_in_use, counters.late_results), (0, 0));
+}
+
+/// The fixture of a case with a polling thread, by itself. A case's unwind returns while a section holds the table's mutex: the probing clock holds a take's section at its clock read, and meanwhile a thread of the probe's unwinds through the fixture and finds its flag written. A fixture whose drop asked for the lock, as one that closed admission does, would stand at that mutex until the section's end, and the probe would find the unwind not returned within its bound. And the flag ends the polling thread at its next turn: with that thread parked in its idle, an unwind writes the flag, and a submit then signals the thread, which ends ahead of the turn and starts nothing. A polling thread that read no flag would start the request and idle again, and fails the bound on its end.
+#[test]
+fn a_case_s_unwind_asks_for_no_lock_and_ends_its_polling_thread_at_its_next_turn() {
+    /// An unwind through a fixture over `over`, raised with no panic hook run, so the case prints nothing of it.
+    fn unwound(over: &Arc<AtomicBool>) {
+        let unwinding = std::panic::AssertUnwindSafe(|| {
+            let _over = OverOnUnwind(Arc::clone(over));
+            std::panic::resume_unwind(Box::new(()));
+        });
+        let unwound = std::panic::catch_unwind(unwinding);
+        assert!(unwound.is_err(), "the fixture's frame unwound");
+        assert!(over.load(Ordering::SeqCst), "the unwind wrote the flag");
+    }
+    let probe = Arc::new(Probe::default());
+    let held = probed(Table::new(1, LIMITS), &probe);
+    let unwinds: Beside = |_, _| unwound(&Arc::new(AtomicBool::new(false)));
+    *probe.beside.lock().unwrap() = Some(unwinds);
+    // A take of a ticket that names no request reads its time under the lock, and the probed read stands there.
+    let zero = Ticket {
+        entry: 0,
+        generation: 0,
+    };
+    let found = probe.read_in(|| assert!(matches!(held.take(zero), Taken::Gone)));
+    let beside = Found {
+        held: true,
+        returned: Some(true),
+    };
+    assert_eq!(
+        found, beside,
+        "a case's unwind returns while a section holds the table's mutex"
+    );
+    probe.joined();
+
+    let lock = lock(1);
+    let over = Arc::new(AtomicBool::new(false));
+    let began = Instant::now();
+    let polling = polling(&lock, &over);
+    idle_parked(&lock, began);
+    unwound(&over);
+    // The submit signals the parked thread, which reads the flag ahead of the turn that would start the request.
+    let ticket = get(&lock, 1, FAR_US).unwrap();
+    let ends = "the polling thread reads the flag ahead of its next turn and ends";
+    ended(polling, began, ends);
+    assert!(
+        matches!(lock.take(ticket), Taken::Pending { .. }),
+        "the polling thread ended ahead of the turn and started nothing"
+    );
 }
 
 /// While polling is stalled, a submit returns even when the table is full. Each wait returns `Expired` with its own clock stamp satisfying `deadline_us <= decided_us < deadline_us + OVERDUE_US`. The first drain expires the queued request past its deadline with both stamps at the drain's time, and the lock drops and counts the `Complete` published after a cancel.
@@ -743,51 +805,147 @@ fn an_admission_published_alone_stands_in_the_terminal_a_stop_writes() {
     assert_eq!(terminal.decided_us, stopped.end_us());
 }
 
-/// A cancel wakes the parked polling thread, which takes it in its next turn. The polling thread starts the request, idles to a time a minute ahead and then turns once. The case cancels only once the lock marks that thread parked, and reads from the lock's probe, on its own thread, what the cancel did: it wrote the word for its work and signalled the polling condition. A cancel that read the sleeper and signalled nothing fails there, at once. The thread's one turn behind its idle holds the cancel of the started request alone: the cancel's section read the thread parked, so that turn stands behind the section, and a turn behind the wake that hands out nothing and leaves the cancel to a later one fails the case. One deadline, [`PROMPT`] behind the case's start, bounds the parked mark and the thread's end, and the thread's idle is due a minute behind its first turn, so no pass rests on the idle's own time, whenever the case's thread comes to its cancel. The thread idles once and turns once, so it ends by itself behind a failed case.
+/// How the polling thread of a case under [`Witnessed`] stands to the signal its case owes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sleeper {
+    /// The thread stands in the polling condition's wait when the signal is made.
+    InTheCondition,
+    /// The thread left the polling condition's wait by itself ahead of the signal, as a condition allows: it stands on a condition of the fixture's own, which no call of the lock signals, and comes back for the table's mutex once its case lets it, behind the call whose section read it parked. That call's signal reaches no thread.
+    LeftByItself,
+}
+
+/// The two orders, for a case that runs in each.
+const SLEEPERS: [Sleeper; 2] = [Sleeper::InTheCondition, Sleeper::LeftByItself];
+
+/// What a case shares with its [`Witnessed`].
+struct Witness<T> {
+    sleeper: Sleeper,
+    lock: OnceLock<Weak<Shared<Witnessed<T>>>>,
+    /// The time by which the signal has come, or the fixture fails its case.
+    deadline: Instant,
+    /// The waits on the polling condition that began, each counted under the table's lock.
+    parks: AtomicUsize,
+    /// Where a thread that left the polling condition's wait by itself stands until its case lets it back.
+    own: Condvar,
+    back: AtomicBool,
+}
+
+impl<T> Witness<T> {
+    /// Lets a thread that left the polling condition's wait by itself come back for the table's mutex. A case calls it behind the call that owes the signal; it changes nothing for a thread that stands in the condition.
+    fn back(&self) {
+        self.back.store(true, Ordering::SeqCst);
+        self.own.notify_all();
+    }
+}
+
+/// The wake fixture: the timer `T`, under a wait on the polling condition that returns once the lock has made a signal of that condition, by the lock's own count of those signals, and at nothing else. A return of the condition's wait that finds the count as it stood when the park began is filtered: the thread waits again, marked parked throughout, so a section that owes the signal reads the sleeper whenever it runs. No time of the idle's brings the thread back, and the one deadline fails the case on the waiting thread where no signal came by then. A signal made between a filtered return's look at the count and the start of the wait behind it wakes no thread, and that thread then stands to the deadline: a right lock fails there, and no lock passes there. The waits on the other conditions, an entry's and the rekey caller's, are `T`'s own.
+struct Witnessed<T>(T, Arc<Witness<T>>);
+
+impl<T: Timer> Timer for Witnessed<T> {
+    fn now_us(&self) -> u64 {
+        self.0.now_us()
+    }
+
+    fn wait<'a>(
+        &self,
+        mut table: MutexGuard<'a, Table>,
+        wake: &Condvar,
+        until_us: u64,
+    ) -> MutexGuard<'a, Table> {
+        let fixture = &self.1;
+        let lock = fixture.lock.get().and_then(Weak::upgrade);
+        let lock = lock.expect("the fixture names the lock it stands in");
+        let Some(made) = lock.polling_signals(wake) else {
+            return self.0.wait(table, wake, until_us);
+        };
+        fixture.parks.fetch_add(1, Ordering::SeqCst);
+        let left = || fixture.deadline.saturating_duration_since(Instant::now());
+        if fixture.sleeper == Sleeper::LeftByItself {
+            while !fixture.back.load(Ordering::SeqCst) {
+                assert!(!left().is_zero(), "the case lets the thread back");
+                let waited = fixture.own.wait_timeout(table, left());
+                table = waited.unwrap_or_else(PoisonError::into_inner).0;
+            }
+        }
+        while lock.polling_signals(wake) == Some(made) {
+            let owed = "a signal of the polling condition comes to the parked thread";
+            assert!(!left().is_zero(), "{owed}");
+            let waited = wake.wait_timeout(table, left());
+            table = waited.unwrap_or_else(PoisonError::into_inner).0;
+        }
+        table
+    }
+}
+
+/// A lock over `table` under the wake fixture round `timer`, whose polling thread stands to its signal as `sleeper` says, with what the case shares with the fixture. The fixture's one deadline stands [`PROMPT`] behind this call.
+fn witnessed<T: Timer>(
+    table: Table,
+    timer: T,
+    sleeper: Sleeper,
+) -> (Arc<Shared<Witnessed<T>>>, Arc<Witness<T>>) {
+    let wake = Arc::new(Witness {
+        sleeper,
+        lock: OnceLock::new(),
+        deadline: Instant::now() + PROMPT,
+        parks: AtomicUsize::new(0),
+        own: Condvar::new(),
+        back: AtomicBool::new(false),
+    });
+    let lock = Arc::new(Shared::new(table, Witnessed(timer, Arc::clone(&wake))));
+    let named = wake.lock.set(Arc::downgrade(&lock));
+    assert!(named.is_ok(), "a fixture names one lock");
+    (lock, wake)
+}
+
+/// A cancel wakes the parked polling thread, which takes it in its next turn, in each order of [`Sleeper`]. The polling thread starts the request, idles to a time a minute ahead under the wake fixture, and then turns once. The case cancels only once the lock marks that thread parked, and reads from the lock's probe, on its own thread, what the cancel did: it wrote the word for its work and signalled the polling condition. The probe's condition notes a signal in the method that makes it, so a cancel that read the sleeper and made no signal notes none and fails there, at once, in either order. The thread comes back from its idle by that signal alone: the fixture's wait filters every other return, and no time of the idle's brings it back. Its one turn behind the idle holds the cancel of the started request alone: the cancel's section read the thread parked, so that turn stands behind the section, and a turn behind the wake that hands out nothing and leaves the cancel to a later one fails the case. One deadline bounds the parked mark and the thread's end: [`PROMPT`] behind a reading taken ahead of the lock's making and of the polling thread's spawn, and the fixture's own stands no earlier. The thread idles once and turns once, so it ends by itself behind a failed case.
 #[test]
 fn a_cancel_wakes_the_polling_thread_which_takes_it_in_its_next_turn() {
-    let lock = lock(1);
-    let ticket = get(&lock, 1, FAR_US).unwrap();
-    let (begun, starts) = mpsc::channel();
-    let began = Instant::now();
-    let polling = {
-        let lock = Arc::clone(&lock);
-        thread::spawn(move || {
-            let mut work = Vec::with_capacity(2);
-            let (now_us, _) = lock.drain(&mut work);
-            let Some(Work::Start { started, submit }) = work.pop() else {
-                panic!("the request starts");
-            };
-            begun.send(started).unwrap();
-            lock.idle(now_us + FAR_US);
-            lock.drain(&mut work);
-            (work, submit)
-        })
-    };
-    let started = starts
-        .recv_timeout(PROMPT)
-        .expect("the polling thread starts the request");
-    idle_parked(&lock, began);
-    probe::arm(1);
-    assert!(lock.cancel(ticket));
-    assert_eq!(
-        probe::noted(),
-        [Noted::Stored(true), Noted::Signalled],
-        "the cancel writes the word for its work and signals the polling thread it read parked"
-    );
-    let woke = "the cancel woke the parked polling thread";
-    let (work, submit) = ended(polling, began, woke);
-    assert!(
-        matches!(work[..], [Work::Cancel { started: at }] if at == started),
-        "the one turn behind the wake holds the cancel of the started request: {work:?}"
-    );
-    let terminal = Terminal::of(submit, Outcome::Cancelled, lock.now_us());
-    lock.publish(&mut vec![
-        Report::Ended { started, terminal },
-        Report::Retired { started },
-    ]);
-    let counters = lock.counters();
-    assert_eq!((counters.entries_in_use, counters.late_results), (0, 0));
+    for sleeper in SLEEPERS {
+        let began = Instant::now();
+        let (lock, wake) = witnessed(Table::new(1, LIMITS), Monotonic::start(), sleeper);
+        let queued = lock.submit(KEY, Request::Get, 1, lock.now_us() + FAR_US);
+        let ticket = queued.expect("the free entry takes the get").ticket;
+        let (begun, starts) = mpsc::channel();
+        let polling = {
+            let lock = Arc::clone(&lock);
+            thread::spawn(move || {
+                let mut work = Vec::with_capacity(2);
+                let (now_us, _) = lock.drain(&mut work);
+                let Some(Work::Start { started, submit }) = work.pop() else {
+                    panic!("the request starts");
+                };
+                begun.send(started).unwrap();
+                lock.idle(now_us + FAR_US);
+                lock.drain(&mut work);
+                (work, submit)
+            })
+        };
+        let started = starts
+            .recv_timeout(PROMPT)
+            .expect("the polling thread starts the request");
+        idle_parked(&lock, began);
+        probe::arm(1);
+        assert!(lock.cancel(ticket));
+        assert_eq!(
+            probe::noted(),
+            [Noted::Stored(true), Noted::Signalled],
+            "the cancel writes the word for its work and signals the polling thread it read parked, {sleeper:?}"
+        );
+        wake.back();
+        let woke = "the cancel woke the parked polling thread";
+        let (work, submit) = ended(polling, began, woke);
+        assert!(
+            matches!(work[..], [Work::Cancel { started: at }] if at == started),
+            "the one turn behind the wake holds the cancel of the started request: {work:?}"
+        );
+        let terminal = Terminal::of(submit, Outcome::Cancelled, lock.now_us());
+        lock.publish(&mut vec![
+            Report::Ended { started, terminal },
+            Report::Retired { started },
+        ]);
+        let counters = lock.counters();
+        assert_eq!((counters.entries_in_use, counters.late_results), (0, 0));
+    }
 }
 
 /// With `work` and `reports` preallocated to twice `ENTRIES`, one request leaves the calling thread's allocation count unchanged from `submit` through `release`.
@@ -931,7 +1089,7 @@ impl Timer for Signalled {
     }
 }
 
-/// The polling thread's idle makes no timed wait where its time is not ahead of the clock. Each call that may not park runs over a wait that fails the case, so an idle that waits there fails at once and hangs nothing: at the production clock's own reading and at a time behind it; and at the reading of a clock that stands at zero, which is the time an idle sleep of zero asks for, where a time compared as behind the clock alone would park. A time ahead of the clock still parks: over the clock at zero and a wait with no timed return, an idle one microsecond ahead parks until the close signals it, which the case reads from the lock's probe on the closing thread. A time that comes between the idle's two reads of the clock, the one at its entry and the one under the lock, asks for no wait either, and the second read stands under the lock: over a clock that reads one microsecond short of the idle's time while the table's mutex is free and that time while a thread holds it, the idle returns and parks nothing, where an idle that read the clock a second time ahead of the lock, or once only, finds its time still ahead and parks.
+/// The polling thread's idle makes no timed wait where its time is not ahead of the clock. Each call that may not park runs over a wait that fails the case, so an idle that waits there fails at once and hangs nothing: at the production clock's own reading and at a time behind it; and at the reading of a clock that stands at zero, which is the time an idle sleep of zero asks for, where a time compared as behind the clock alone would park. A time ahead of the clock still parks: over the clock at zero and the wake fixture, an idle one microsecond ahead parks until the close signals it, which the case reads from the lock's probe on the closing thread, in each order of [`Sleeper`]. A time that comes between the idle's two reads of the clock, the one at its entry and the one under the lock, asks for no wait either, and the second read stands under the lock: over a clock that reads one microsecond short of the idle's time while the table's mutex is free and that time while a thread holds it, the idle returns and parks nothing, where an idle that read the clock a second time ahead of the lock, or once only, finds its time still ahead and parks.
 #[test]
 fn an_idle_whose_time_is_not_ahead_of_the_clock_returns_without_a_wait() {
     let lock = Shared::new(Table::new(1, LIMITS), NoPark(Monotonic::start()));
@@ -940,28 +1098,31 @@ fn an_idle_whose_time_is_not_ahead_of_the_clock_returns_without_a_wait() {
     let hand = Arc::new(Hand::default());
     let still = NoPark(Signalled(Arc::clone(&hand)));
     Shared::new(Table::new(1, LIMITS), still).idle(0);
-    let table = Table::new(1, LIMITS);
-    let lock = Arc::new(Shared::new(table, Signalled(Arc::clone(&hand))));
-    let parked = || hand.parked.load(Ordering::SeqCst);
-    let polling = {
-        let lock = Arc::clone(&lock);
-        thread::spawn(move || lock.idle(1))
-    };
-    let began = Instant::now();
-    while parked() == 0 {
-        assert!(began.elapsed() < PROMPT, "a time ahead of the clock parks");
-        thread::yield_now();
+    for sleeper in SLEEPERS {
+        let began = Instant::now();
+        let clock = Signalled(Arc::clone(&hand));
+        let (lock, wake) = witnessed(Table::new(1, LIMITS), clock, sleeper);
+        let parked = || wake.parks.load(Ordering::SeqCst);
+        let polling = {
+            let lock = Arc::clone(&lock);
+            thread::spawn(move || lock.idle(1))
+        };
+        while parked() == 0 {
+            assert!(began.elapsed() < PROMPT, "a time ahead of the clock parks");
+            thread::yield_now();
+        }
+        probe::arm(1);
+        lock.close();
+        assert_eq!(
+            probe::noted(),
+            [Noted::Stored(true), Noted::Signalled],
+            "the close writes its word and signals the idle it read parked, {sleeper:?}"
+        );
+        wake.back();
+        // The fixture's wait returns at a signal of the lock alone, so an idle the close did not signal stays parked and fails the bound on its thread's end.
+        ended(polling, began, "the close wakes the parked idle");
+        assert_eq!(parked(), 1);
     }
-    probe::arm(1);
-    lock.close();
-    assert_eq!(
-        probe::noted(),
-        [Noted::Stored(true), Noted::Signalled],
-        "the close writes its word and signals the idle it read parked"
-    );
-    // The wait has no timed return, so an idle the close did not signal stays parked and fails the bound on its thread's end.
-    ended(polling, Instant::now(), "the close wakes the parked idle");
-    assert_eq!(parked(), 1);
     let probe = Arc::new(Probe::default());
     let lock = probed(Table::new(1, LIMITS), &probe);
     probe.fixed_us.store(1, Ordering::SeqCst);
@@ -998,8 +1159,8 @@ fn signalled() -> (Arc<Shared<Signalled>>, Arc<Hand>, Ticket) {
     (lock, hand, tickets[0])
 }
 
-/// [`parked_readers`] under the hand-moved clock, each waiter sending its request's outcome.
-fn parked_waiters(lock: &Arc<Shared<Signalled>>, hand: &Hand, ticket: Ticket) -> Parked {
+/// [`parked_readers`] under a clock whose waits `hand` counts, each waiter sending its request's outcome.
+fn parked_waiters<T: Timer>(lock: &Arc<Shared<T>>, hand: &Hand, ticket: Ticket) -> Parked {
     parked_readers(lock, hand, ticket, |done| done.terminal().outcome)
 }
 
@@ -1319,7 +1480,7 @@ fn a_take_that_ends_its_request_stamps_it_with_its_clock_read_under_the_lock() {
 /// How far past the deadline the clock of [`Unsignalled`] stands when a wait behind its first returns.
 const OVERSLEPT_US: u64 = 3;
 
-/// A clock its case reads through [`Hand`], over a wait that never blocks and holds the table throughout. Each wait is asked to `DUE_US`, the deadline of the case's request: the first returns with the clock one microsecond short of it, with neither a signal nor its deadline, and each later one with the clock [`OVERSLEPT_US`] past it. A seventeenth read of the clock, or a seventeenth wait, fails the case: a call that makes so many has reached no deadline.
+/// A clock its case reads through [`Hand`], over a wait that never blocks and holds the table throughout. Each wait is asked to `DUE_US`, the deadline of the case's request: the first returns with the clock one microsecond short of it, with neither a signal nor its deadline, and each later one with the clock [`OVERSLEPT_US`] past it. A seventeenth read of the clock, or a seventeenth wait, fails the case: a call that makes so many has reached no deadline. Each wait reads the lock's probe at its entry: the thread's record since it was armed is empty there, or the case fails, and the wait arms the thread anew. So a store of the lock's word that a wait made ahead of a park, at a look that read its request pending, fails the case at that park, whatever the wait stores later.
 struct Unsignalled {
     hand: Arc<Hand>,
     reads: AtomicUsize,
@@ -1341,6 +1502,12 @@ impl Timer for Unsignalled {
         let parks = self.hand.parked.fetch_add(1, Ordering::SeqCst);
         assert!(parks < 16, "a wait parks and reaches no deadline");
         assert_eq!(until_us, DUE_US, "each wait is asked to the deadline");
+        let stored = probe::noted();
+        assert!(
+            stored.is_empty(),
+            "a wait stores no word ahead of a park, where its look read the request pending: {stored:?}"
+        );
+        probe::arm(2);
         let now_us = match parks {
             0 => DUE_US - 1,
             _ => DUE_US + OVERSLEPT_US,
@@ -1350,7 +1517,7 @@ impl Timer for Unsignalled {
     }
 }
 
-/// A waiter woken with its condition unchanged waits again. A publication signals an entry behind the release of its lock, so its wake can reach a waiter of that entry's next request, which has no terminal; the timer's wait may return so in any case. One wait on a queued get, whose timer first returns short of the deadline with no signal, reads its request pending, parks a second time, to the same deadline, and returns the expiry stamped at its clock read behind that deadline, and behind it the entry counts no parked caller. A wait that took its first return for its deadline would park once, and one that began its interval again would ask for a later time. The wait stores the lock's word once, false, at the look that ended the one queued request: a wait that wrote the word at each look stores it at each look that read the request pending as well.
+/// A waiter woken with its condition unchanged waits again. A publication signals an entry behind the release of its lock, so its wake can reach a waiter of that entry's next request, which has no terminal; the timer's wait may return so in any case. One wait on a queued get, whose timer first returns short of the deadline with no signal, reads its request pending, parks a second time, to the same deadline, and returns the expiry stamped at its clock read behind that deadline, and behind it the entry counts no parked caller. A wait that took its first return for its deadline would park once, and one that began its interval again would ask for a later time. The wait stores the lock's word once, false, at the look that ended the one queued request, and the case reads the probe's record at each park and behind the return: a wait that wrote the word at each look stores it at each look that read the request pending as well, and a wait that cleared the word ahead of its first park and stored nothing at its end, which hides the queued request from a turn while the waiter is parked, leaves the same one store behind its return and fails at that park.
 #[test]
 fn a_wait_woken_with_its_condition_unchanged_waits_again() {
     let hand = Arc::new(Hand::default());
@@ -1364,7 +1531,7 @@ fn a_wait_woken_with_its_condition_unchanged_waits_again() {
     assert_eq!(
         probe::noted(),
         [Noted::Stored(false)],
-        "the wait stores the word where it ended the one queued request, and at no look that read it pending"
+        "the wait stores the word where it ended the one queued request, behind its last park"
     );
     assert_eq!(
         hand.parked.load(Ordering::SeqCst),
@@ -1454,12 +1621,18 @@ fn a_stop_wakes_the_parked_waiters_of_a_request_it_ends() {
     assert_eq!(read, (WAITERS - 1, vec![Outcome::Stopped]));
 }
 
-/// `contain` wakes all three waiters on one ticket and the parked polling thread, and the case reads from the lock's probe, on the containing thread, that it signalled the polling condition. One waiter receives `Contained`; the other two receive `Gone`. The second ticket reads `Pending` before `contain` and `Contained` afterward, with a decision time of 5 µs and a deadline of 10 µs. The next turn answers closed, and a lend, a get and the refusal of a put through an earlier loan each answer `Contained`.
+/// `contain` wakes all three waiters on one ticket and the parked polling thread, and the case reads from the lock's probe, on the containing thread, that it signalled the polling condition; the polling thread parks under the wake fixture round the hand-moved clock, in each order of [`Sleeper`]. One waiter receives `Contained`; the other two receive `Gone`. The second ticket reads `Pending` before `contain` and `Contained` afterward, with a decision time of 5 µs and a deadline of 10 µs. The next turn answers closed, and a lend, a get and the refusal of a put through an earlier loan each answer `Contained`.
 #[test]
 fn a_containment_wakes_the_parked_waiters_and_the_parked_idle_and_answers_contained() {
+    SLEEPERS.into_iter().for_each(contained);
+}
+
+/// The containment's case in one order of [`Sleeper`].
+fn contained(sleeper: Sleeper) {
     let hand = Arc::new(Hand::default());
     let table = Table::new(3, LIMITS);
-    let lock = Arc::new(Shared::new(table, Signalled(Arc::clone(&hand))));
+    let began = Instant::now();
+    let (lock, wake) = witnessed(table, Signalled(Arc::clone(&hand)), sleeper);
     let submit = |mark: u64| {
         let queued = lock.submit(KEY, Request::Get, mark, DUE_US);
         queued.expect("a free entry takes the get").ticket
@@ -1474,7 +1647,7 @@ fn a_containment_wakes_the_parked_waiters_and_the_parked_idle_and_answers_contai
         let lock = Arc::clone(&lock);
         thread::spawn(move || lock.idle(DUE_US + 1))
     };
-    idle_parked(&lock, Instant::now());
+    idle_parked(&lock, began);
     let parked = parked_waiters(&lock, &hand, waited);
     hand.now_us.store(5, Ordering::SeqCst);
     assert!(matches!(
@@ -1490,13 +1663,14 @@ fn a_containment_wakes_the_parked_waiters_and_the_parked_idle_and_answers_contai
     assert_eq!(
         probe::noted(),
         [Noted::Stored(true), Noted::Signalled],
-        "the containment writes its word and signals the idle it read parked"
+        "the containment writes its word and signals the idle it read parked, {sleeper:?}"
     );
+    wake.back();
     let read = woken(parked, "the containment woke the waiters");
     assert_eq!(read, (WAITERS - 1, vec![Outcome::Contained]));
-    // `Signalled` has no timed return, so an idle the containment did not signal stays parked and fails the bound on its thread's end.
+    // The fixture's wait returns at a signal of the lock alone, so an idle the containment did not signal stays parked and fails the bound on its thread's end.
     let woke = "the containment wakes the parked idle";
-    ended(polling, Instant::now(), woke);
+    ended(polling, began, woke);
     assert!(lock.contained());
     let ended = done(lock.take(unread));
     assert_eq!(
@@ -1518,7 +1692,7 @@ fn a_containment_wakes_the_parked_waiters_and_the_parked_idle_and_answers_contai
     assert_eq!(refused.cause, Refusal::Contained);
 }
 
-/// A SIGNAL GOES WHERE A THREAD IS PARKED, the marks' side, over a clock the case moves by hand. With nobody parked the lock marks no polling thread and counts no waiter. Three waiters parked on one ticket are counted three, and behind the take that wakes them the count is zero again. A polling thread parked in its idle is marked, the close that wakes it signals the polling condition, which the case reads from the lock's probe on the closing thread, and behind that close the mark is down. A wait or an idle that parked unmarked would be signalled by no later call, which the lock's model shows in two controls.
+/// A SIGNAL GOES WHERE A THREAD IS PARKED, the marks' side, over a clock the case moves by hand. With nobody parked the lock marks no polling thread and counts no waiter. Three waiters parked on one ticket are counted three, and behind the take that wakes them the count is zero again. A polling thread parked in its idle is marked, over a second lock under the wake fixture and in each order of [`Sleeper`]; the close that wakes it signals the polling condition, which the case reads from the lock's probe on the closing thread, and behind that close the mark is down. A wait or an idle that parked unmarked would be signalled by no later call, which the lock's model shows in two controls.
 #[test]
 fn the_lock_counts_its_parked_waiters_and_marks_its_parked_polling_thread_until_each_wakes() {
     let (lock, hand, ticket) = signalled();
@@ -1535,27 +1709,31 @@ fn the_lock_counts_its_parked_waiters_and_marks_its_parked_polling_thread_until_
         "each left the count"
     );
     lock.release(expired).unwrap();
-    let began = hand.parked.load(Ordering::SeqCst);
-    let polling = {
-        let lock = Arc::clone(&lock);
-        thread::spawn(move || lock.idle(DUE_US + 1))
-    };
-    let clock = Instant::now();
-    while hand.parked.load(Ordering::SeqCst) == began {
-        assert!(clock.elapsed() < PROMPT, "the idle reaches its wait");
-        thread::yield_now();
+    for sleeper in SLEEPERS {
+        let clock = Instant::now();
+        let timer = Signalled(Arc::clone(&hand));
+        let (lock, wake) = witnessed(Table::new(1, LIMITS), timer, sleeper);
+        let polling = {
+            let lock = Arc::clone(&lock);
+            thread::spawn(move || lock.idle(DUE_US + 1))
+        };
+        while wake.parks.load(Ordering::SeqCst) == 0 {
+            assert!(clock.elapsed() < PROMPT, "the idle reaches its wait");
+            thread::yield_now();
+        }
+        assert_eq!(lock.sleepers(0), (true, 0), "the idle is marked");
+        probe::arm(1);
+        lock.close();
+        assert_eq!(
+            probe::noted(),
+            [Noted::Stored(true), Noted::Signalled],
+            "the close writes its word and signals the idle it read marked, {sleeper:?}"
+        );
+        wake.back();
+        // The fixture's wait returns at a signal of the lock alone, so a close that signalled nothing leaves the idle parked and fails the bound on its thread's end.
+        ended(polling, clock, "the close wakes the marked idle");
+        assert_eq!(lock.sleepers(0), (false, 0), "the mark is down");
     }
-    assert_eq!(lock.sleepers(ticket.entry), (true, 0), "the idle is marked");
-    probe::arm(1);
-    lock.close();
-    assert_eq!(
-        probe::noted(),
-        [Noted::Stored(true), Noted::Signalled],
-        "the close writes its word and signals the idle it read marked"
-    );
-    // The idle's wait has no timed return, so a close that signalled nothing leaves it parked and fails the bound on its thread's end.
-    ended(polling, Instant::now(), "the close wakes the marked idle");
-    assert_eq!(lock.sleepers(ticket.entry), (false, 0), "the mark is down");
 }
 
 /// What a probing clock shares with its case: whether its next read is probed, the lock it probes, the calls a thread of the probe's makes while that read stands, the readings it holds the clock at, the parks its case expects, what each probe found, and the threads of those calls.
@@ -2090,7 +2268,7 @@ fn a_turn_behind_a_removal_that_left_the_table_work_or_closed_takes_its_section(
     lock.release(expired).unwrap();
 }
 
-/// AN EMPTY TURN TAKES NO LOCK behind a wait that parked and then took the last work away, where the table's answer changed while the waiter was parked. A turn starts the one request, so the table holds no work at the waiter's first look, and the waiter parks. The start then goes back, which queues the request again and writes the word true, as the case reads from the lock's probe ahead of moving its clock, and the clock comes to the deadline. The waiter's next look ends the queued request there, the last work the table held, and writes the word false: the turn behind it reads its time with no lock, probed while the case still holds the completion. A wait that read the table's answer once, ahead of its first look, finds no change at its last look and leaves the word true, and so does a wait that writes the word at its first look alone. A return that answered `Ok` and queued nothing would leave the word false throughout, and the turn its free road for another reason than the wait's: it stores no word, and the case fails at the probe.
+/// AN EMPTY TURN TAKES NO LOCK behind a wait that parked and then took the last work away, where the table's answer changed while the waiter was parked. A turn starts the one request, so the table holds no work at the waiter's first look, and the waiter parks. The start then goes back, which queues the request again and writes the word true, as the case reads from the lock's probe ahead of moving its clock, and the clock comes to the deadline. The waiter's next look ends the queued request there, the last work the table held, and writes the word false: the turn behind it reads its time with no lock, probed while the case still holds the completion. A wait that read the table's answer once, ahead of its first look, finds no change at its last look and leaves the word true, and so does a wait that writes the word at its first look alone. A return that answered `Ok` and queued nothing would leave the word false throughout, and the turn its free road for another reason than the wait's: it stores no word, and the case fails at the probe. The case looks for the parked waiter by tries of the table's mutex, each inside its bound, so a waiter that kept the mutex through its park fails the case there and does not hold it.
 #[test]
 fn a_turn_behind_a_wait_that_parked_and_then_took_the_last_work_away_takes_no_lock() {
     let probe = Arc::new(Probe::default());
@@ -2111,10 +2289,8 @@ fn a_turn_behind_a_wait_that_parked_and_then_took_the_last_work_away_takes_no_lo
         thread::spawn(move || lock.wait(ticket))
     };
     let began = Instant::now();
-    while lock.sleepers(ticket.entry).1 == 0 {
-        assert!(began.elapsed() < PROMPT, "the waiter parks");
-        thread::yield_now();
-    }
+    let counted = |(_, waiters)| waiters > 0;
+    parked_by(&lock, ticket.entry, began, counted, "the waiter parks");
     probe::arm(1);
     let returned = lock.unstarted(started, submit);
     assert!(returned.is_ok(), "the start goes back");
@@ -2140,7 +2316,7 @@ fn a_turn_behind_a_wait_that_parked_and_then_took_the_last_work_away_takes_no_lo
     lock.release(expired).unwrap();
 }
 
-/// AN EMPTY TURN TAKES NO LOCK, by the word's stores, which the test build's word notes for the lock's probe: a section that writes through the conditional writer stores the word where it changed the table's answer and nowhere else, so it takes no line of the word from the polling thread where it left the answer as it stood; the close, the stop, a containment and a turn's own section write it whatever it was. Over three entries, each call's stores are read on the calling thread. The first queued request stores true, and a second one, a lend, a put through the lent buffer behind the two, a submit refused at the full table, a lend refused there, a take that reads `Pending` and a cancel of a ticket that names no request store nothing. The turn that starts the three requests stores false, and the turn behind it, which takes no lock, nothing. A publication of a terminal and its retirement, the take of that terminal and its release store nothing. A cancel of a driven request stores true, a take that reads it `Gone` nothing, and the publication that retires it, with its cancel taken by no turn, false. Each close stores true, the second over a table already closed. A turn of the closed table stores true and the stop stores true, and so does a containment behind them: each over a table whose answer it leaves as it stood. The discharge behind them stores nothing. A lock that wrote the word in every section that may change the answer stores at the second submit already; a put that wrote it whatever it was stores behind the two queued gets; and a turn or a containment that wrote it only where it changed the answer stores nothing over the closed table.
+/// AN EMPTY TURN TAKES NO LOCK, by the word's stores, which the test build's word notes for the lock's probe: a section that writes through the conditional writer stores the word where it changed the table's answer and nowhere else, so it takes no line of the word from the polling thread where it left the answer as it stood; the close, the stop, a containment and a turn's own section write it whatever it was. Over three entries, each call's stores are read on the calling thread. The first queued request stores true, and a second one, a lend, a put through the lent buffer behind the two, a submit refused at the full table, a lend refused there, a take that reads `Pending` and a cancel of a ticket that names no request store nothing. The turn that starts the three requests stores false, and the turn behind it, which takes no lock, nothing. A publication of a terminal and its retirement, the take of that terminal and its release store nothing. A cancel of a driven request stores true, a take that reads it `Gone` nothing, and the publication that retires it, with its cancel taken by no turn, false. Each close stores true, the second over a table already closed. A turn of the closed table stores true and the stop stores true: each over a table whose answer it leaves as it stood. The discharge stands directly behind the stop, as a runtime's does, with the start the polling side still held dropped as that side drops it when it is joined and gone: there the table reads closed as stopped, and the discharge stores nothing. A containment sets that reading to contained, so its store is read over a second table, closed apart: it stores true over the answer it leaves as it stood. A lock that wrote the word in every section that may change the answer stores at the second submit already; a put that wrote it whatever it was stores behind the two queued gets; a turn or a containment that wrote it only where it changed the answer stores nothing over the closed table; and a discharge that stored for a table that reads closed as stopped stores directly behind the stop, and nowhere behind a containment.
 #[test]
 fn a_section_that_leaves_the_table_s_answer_as_it_stood_stores_no_word() {
     let hand = Arc::new(Hand::default());
@@ -2207,7 +2383,7 @@ fn a_section_that_leaves_the_table_s_answer_as_it_stood_stores_no_word() {
         "the turn that took the work writes its word"
     );
     let mut starts = completions(work, now_us).into_iter();
-    let (Some((started, terminal)), Some((driven, late)), Some(_put), None) =
+    let (Some((started, terminal)), Some((driven, late)), Some(put), None) =
         (starts.next(), starts.next(), starts.next(), starts.next())
     else {
         panic!("the turn starts the three requests");
@@ -2248,14 +2424,18 @@ fn a_section_that_leaves_the_table_s_answer_as_it_stood_stores_no_word() {
     assert_eq!(stored, [true], "a turn of the closed table");
     assert!(matches!(turned, Some((_, true))), "admission is closed");
     assert_eq!(stores(&mut || lock.stop()), [true], "the stop");
-    assert_eq!(
-        stores(&mut || lock.contain()),
-        [true],
-        "a containment of the closed table"
-    );
+    // The polling side is gone with the one start it still held, the put's, whose terminal it never published.
+    drop(put);
     none(
         &mut || lock.discharge(),
-        "a discharge behind the stop and the containment",
+        "a discharge directly behind the stop",
+    );
+    let apart = Shared::new(Table::new(1, LIMITS), Signalled(Arc::clone(&hand)));
+    assert_eq!(stores(&mut || apart.close()), [true], "a close apart");
+    assert_eq!(
+        stores(&mut || apart.contain()),
+        [true],
+        "a containment of the closed table"
     );
 }
 

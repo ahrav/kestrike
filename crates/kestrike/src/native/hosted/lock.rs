@@ -260,8 +260,11 @@ impl<W> Drop for Ending<W> {
 /// The completion table under its lock, shared by every handle and the polling thread.
 pub(crate) struct Shared<T> {
     table: Mutex<Table>,
-    /// Signalled when the polling thread has work: a queued request, a cancel, a rekey that waits for its claim, or the close of admission.
+    /// Signalled when the polling thread has work: a queued request, a cancel, a rekey that waits for its claim, or the close of admission. In the test build it is the probe's condition, the standard one under a `notify_one` that makes the signal and notes it, so a case reads each signal of this condition that its thread made, whichever line of this module made it.
+    #[cfg(not(all(test, not(loom))))]
     polling: Condvar,
+    #[cfg(all(test, not(loom)))]
+    polling: probe::Polling,
     /// One condition for each entry, signalled when its request's terminal is written, taken or discarded.
     waiters: Box<[Condvar]>,
     /// Signalled when the answer to the table's one rekey can have changed: its decision, or the close of admission.
@@ -311,7 +314,10 @@ impl<T: Timer> Shared<T> {
             ),
             waiting: Apart(Word::new(table.waiting())),
             table: Mutex::new(table),
+            #[cfg(not(all(test, not(loom))))]
             polling: Condvar::new(),
+            #[cfg(all(test, not(loom)))]
+            polling: probe::Polling::new(),
             timer: Apart(timer),
         }
     }
@@ -494,8 +500,6 @@ impl<T: Timer> Shared<T> {
             attempted_us,
         })?;
         if parked {
-            #[cfg(all(test, not(loom)))]
-            probe::signalled();
             self.polling.notify_one();
         }
         Ok(Submitted {
@@ -578,8 +582,6 @@ impl<T: Timer> Shared<T> {
             self.waiters[ticket.entry as usize].notify_all();
         }
         if polling {
-            #[cfg(all(test, not(loom)))]
-            probe::signalled();
             self.polling.notify_one();
         }
         cancelled
@@ -607,8 +609,6 @@ impl<T: Timer> Shared<T> {
             }
             // The wait below releases the lock, so the polling thread is signalled ahead of it, once.
             if !std::mem::replace(&mut told, true) && self.polling_parked(&table) {
-                #[cfg(all(test, not(loom)))]
-                probe::signalled();
                 self.polling.notify_one();
             }
             table = self.timer.wait(table, &self.rekeying, deadline_us);
@@ -650,6 +650,12 @@ impl<T: Timer> Shared<T> {
         };
         let polling = self.polling_parked(&table);
         Some((polling, self.parked[entry as usize].load(Relaxed)))
+    }
+
+    /// How many signals of the polling condition this lock has made, where `wake` is that condition, and `None` where it is another, an entry's or the rekey caller's: for the wait of a case's polling thread, which tells a return behind a signal from one that came by itself.
+    #[cfg(all(test, not(loom)))]
+    pub(crate) fn polling_signals(&self, wake: &Condvar) -> Option<usize> {
+        std::ptr::eq(wake, &*self.polling).then(|| self.polling.signals())
     }
 
     /// Whether a thread holds the table's mutex at this call, the calling thread among them, for a case's clock that reads by it: one try of the mutex, which is given back at once where the try took it.
@@ -766,8 +772,6 @@ impl<T: Timer> Shared<T> {
         let parked = returned.is_ok() && self.polling_parked(&table);
         drop(table);
         if parked {
-            #[cfg(all(test, not(loom)))]
-            probe::signalled();
             self.polling.notify_one();
         }
         returned
@@ -804,8 +808,6 @@ impl<T: Timer> Shared<T> {
         let parked = self.polling_parked(&table);
         self.rekey_told(table);
         if parked {
-            #[cfg(all(test, not(loom)))]
-            probe::signalled();
             self.polling.notify_one();
         }
     }
@@ -844,8 +846,6 @@ impl<T: Timer> Shared<T> {
         let polling = self.polling_parked(&table);
         self.rekey_told(table);
         if polling {
-            #[cfg(all(test, not(loom)))]
-            probe::signalled();
             self.polling.notify_one();
         }
     }
