@@ -876,7 +876,7 @@ fn repeats(join: &[Case], others: &[Case]) -> Option<String> {
 }
 
 #[test]
-fn no_join_mutant_repeats_a_registered_mutant() {
+fn no_join_mutant_repeats_a_mutant_of_another_family() {
     let cases = DISPATCH.cases(&source()).unwrap();
     let (join, others): (Vec<Case>, Vec<Case>) =
         cases.into_iter().partition(|c| c.fields().family == "join");

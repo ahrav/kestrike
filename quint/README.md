@@ -344,14 +344,20 @@ recipe changed.
 
 ### Registry, counts and the recipe step
 
-A clause of a model is a value at a module's top with a capital first letter. Each
-one has a case that violates it, or it joins named values that each have one: the
-case `each_clause_of_a_model_has_a_case_that_violates_it_or_joins_values_that_have_one`
+A clause of a model is a `val` or a `temporal` at a module's top with a capital
+first letter. Each one has a case whose search violates it, or it joins names that
+each have one: the case
+`each_clause_of_a_model_has_a_case_that_violates_it_or_joins_values_that_have_one`
 of `crates/kestrike-tools/src/quint_check/names_tests.rs` names a clause that has
-neither. With such a case the lane turns red where a change empties the clause. Three
-things pass the check: a clause that is made weaker and still breaks in its case, a
-value with a small first letter that no case violates, and a clause of one model
-whose name a case of the same family violates in another.
+neither. With such a case the lane turns red where a change empties the clause. A
+case is the one way: the check holds no list of exceptions, and a sentence in a
+record discharges nothing. Write a clause as `val Name = ...`, two blanks deep, with
+no type and its `=` on the same line, and a join as `a and b`. The check refuses a
+clause in another form with its line. Three things pass it: a clause that is made
+weaker and still breaks in its case, a value with a small first letter that no case
+violates, and a clause of one model whose name a case of the same family violates
+in another. An edit of a model that has committed traces shows their digests first,
+and this check's word comes once those are taken again.
 
 `verification/quint/expected.json` restates each runner case in its `cases`
 map, one line per case, beside the `tests` list of case names and the
@@ -5977,7 +5983,7 @@ behind the publish, and the next takeover does not load the entry.
 | `run-lostBlockInsideItsCommand` | No ring turns here. One command carries blocks 0 and 1: block 1 lands, block 0 completes and a fault damages it. The load finds a block of the hole's own command behind it, takes the hole for the tail, reports no damage and installs nothing, and the acknowledged fill of block 0 is gone with no report. |
 | `run-twoLateBlocksLand` | No ring turns here. One command carries blocks 1 and 2, a fill of Y and the removal of X, and the host is lost with neither landed. The successor's load leaves both late, both land behind it, and its two store writes close the lost suffix at 1. The next takeover reads nothing of the two blocks: it loads X alone, and Y returns at no later load (`NoLateReturn`). |
 | `mutant-stray-keeps-the-ring` | Breaks `HistoryNotReused`: a made-up completion leaves the ring turning, block 4 takes the unit of block 0, and the stray attempt of block 0 lands over it. |
-| `mutant-stray-keeps-the-ring-over-a-pending-write` | The same fault, stopped at the seal of block 4: its pending write and the stray attempt of block 0 hold one unit, which breaks `AttemptsApart` ahead of any landing. |
+| `mutant-stray-keeps-the-ring-over-a-pending-write` | The same fault, stopped at the seal of block 4: its pending write and the stray attempt of block 0 hold one unit, which breaks `AttemptsApart` ahead of a landing of either over the other. |
 | `mutant-reuse-ahead-of-the-publication` | Breaks `HistoryNotReused`: a sent Publish raises the start and the capacity as an answered one does, and block 4 lands on the unit of block 0 while the record's cut is 0. |
 | `mutant-completed-lands-later` | Breaks `HistoryNotReused`: the posted completion leaves the hidden attempt of block 0, which lands over block 4. |
 | `mutant-ended-ring-raises-at-a-publication` | Breaks `HistoryNotReused`: an ended ring gets room as a turning one does, block 4 takes the unit of block 0, and the stray attempt of block 0 lands over it. |
@@ -6951,7 +6957,7 @@ checks it against the prefix model's Publishes and Confirms at finite bounds.
 
 ### Cases
 
-[The saturation family](../crates/kestrike-tools/src/quint_check/saturation.rs) declares 39 cases.
+[The saturation family](../crates/kestrike-tools/src/quint_check/saturation.rs) declares 43 cases.
 `saturation-safety` checks `safety` from the initial state at `BOUND = 8`:
 104,698 distinct states. Sixteen reachability witnesses are each checked as the
 inverted invariant: the chain, queue, reserved-end and slot refusals, a
@@ -7140,8 +7146,8 @@ single-model cases stay authoritative for their own models. Each join's
 `safety` keeps every source model's `safety` under the joint scheduler, and
 its own invariants state only the interface between them; none restates a
 stand-alone invariant under another name, and no join mutant carries the
-mutation list of a registered mutant. Two cases of the family's test file hold
-the texts: `no_join_mutant_repeats_a_registered_mutant` compares the mutation
+mutation list of another family's mutant. Two cases of the family's test file hold
+the texts: `no_join_mutant_repeats_a_mutant_of_another_family` compares the mutation
 lists, and `the_floor_rule_is_the_prefix_models_shrink_condition` holds the
 prefix-saturation floor rule to the prefix model's text. Both compare text
 alone, so an editor still reads whether two mutants or two conditions mean the
@@ -7429,8 +7435,8 @@ rows name. The mutants of `CheckpointRecovered`, `LiveAgrees`, `AcksAgree`,
 The 23 TLC join cases and `join-typecheck` took 544 seconds at eight
 workers on a shared development workstation, one case at a time, before the
 fallback's two cases and the mutants `acknowledged-entry-stays-live`,
-`recover-reads-acks-alone` and `cover-at-submission`. The
-first fourteen cases of coverage-replacement took 614 seconds one case at a time in
+`recover-reads-acks-alone` and `cover-at-submission`. The fourteen cases that
+coverage-replacement had ahead of `invalidate-keeps-the-entry` ran one at a time in
 the run that its bounds row names. These are not lane measurements.
 
 The mutant `generation-write-clears-the-pages` breaks by this history: tenure
@@ -7451,10 +7457,11 @@ tenure 1's acknowledged INVALIDATE and the generation write, at a FILL of the
 acknowledged version by tenure 1. `invalidate-keeps-the-entry` leaves the entry
 in the tenure's live set, and `refused-write-observed`, the change of
 `refused-write-acknowledged`, breaks `ObservedIsAdopted` at the observation itself.
-`moved-record-spends-the-requests` is made up: behind the generation write each
-step that leaves the coverage alone spends the requests that are left. It shows
-that `RequestsSuffice` speaks where a history runs out of them, and it stands for
-no fault of the protocol.
+`moved-record-spends-the-requests` moves the counter by hand: behind the generation
+write each step that leaves the coverage alone sets the next request past the limit,
+and no history issued those requests. It shows that `RequestsSuffice` speaks. A fault
+that would issue them is a duplicate INVALIDATE that is answered by a write of the page
+each time, and no case builds it.
 
 ### The replay of capture with suffix
 
@@ -12411,12 +12418,12 @@ the hold's receipt write then commits at the version it read.
 reads the page and writes the receipt back, the hold reads the receipt
 behind that and commits, and the seal commits at the page version it read.
 
-The first 56 cases took 740 case-seconds, the sum of the cases' own times, in
-one run at eight workers, one case at a time, on a 32-vCPU Graviton4
+The module's 56 cases ahead of `fence-adopts-no-entry` ran once, one at a time at eight
+workers, on a 32-vCPU Graviton4
 (Neoverse V2) host with nothing beside it,
 under Quint 0.33.0 and Apalache 0.62.1 with that host's aarch64 builds of
 Node.js v24.22.3 and Temurin 21.0.12.1; `loss-unfenced-safety-replaced`
-took 74 seconds of them. The whole loss family, 267 cases, ran once ahead
+took 74 seconds there. The whole loss family, 267 cases, ran once ahead
 of the statement `sealReadsSpare` and its mutation, in 6,230 case-seconds;
 the cases of its other two modules read no text of this one. The string
 Quint hands Apalache holds 19.9 million characters for the largest case,

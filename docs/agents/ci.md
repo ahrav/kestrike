@@ -3229,9 +3229,9 @@ when the step's test selection or the nightly pin changes.
   journal command to two blocks, both of which a load can leave late, which took
   8,996 case-seconds at eight workers beside other runs on that host under the same
   versions, the two searches that share `safety` 740 and 755 seconds for 5,805,108
-  distinct states each. The family has 282 cases since. The first 26 of
-  `quint/attempt.qnt` took 967 seconds in a run with nothing beside it, 76 of them in
-  the nine of a joined write. An earlier run, whose load left one block late at most,
+  distinct states each. The family has 282 cases since. The 26 cases that
+  `quint/attempt.qnt` had ahead of `abort-loses-the-unit` were timed in a run with nothing
+  beside it, the nine of a joined write among them. An earlier run, whose load left one block late at most,
   took 1,943 seconds for the twelve cases of the close of admission, 753 and 746 for
   the two searches that share `closedSafety`, at 21,132,893 distinct states each, and
   473 for `suffix-attempt-safety`, at 8,605,150. Beside them stand

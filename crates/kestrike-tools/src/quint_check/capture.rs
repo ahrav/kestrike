@@ -1,5 +1,5 @@
 //! Capture cases check reach cases for two witnesses, three directed runs, each with a twin whose
-//! witness holds at any turn, and eight mutants across five invariants. The replay case comes last
+//! witness holds at any turn, and nine mutants across six invariants. The replay case comes last
 //! and binds the committed traces of [`REPLAY_TRACES`], which the storage replay drives.
 
 use super::dispatch::Module;
@@ -28,12 +28,6 @@ const REUSE: &[&str] = &[
 #[rustfmt::skip]
 const VISITED: &[&str] = &[
     "bind(0,0)", "publish(0)", "start", "scan", "remove(0)", "release(0)", "scan", "scan", "complete", "crash", "load",
-];
-
-#[rustfmt::skip]
-const OVERFULL: &[&str] = &[
-    "bind(0,0)", "publish(0)", "bind(1,1)", "publish(1)", "bind(2,2)", "publish(2)", "start", "remove(0)", "remove(1)",
-    "remove(2)",
 ];
 
 #[rustfmt::skip]
@@ -93,7 +87,7 @@ const MUTANTS: [(&str, &[&str], forms::Mutation); 9] = [
         "alarm:alarm,bound:admitted.map(e => {...e, id: e.id + 1}),",
     )),
     // A removal that saves past the cap holds a third entry beside the two that the cap allows.
-    ("SideBounded", OVERFULL, ("side:if (grown.size() > CAP) st.side else grown", "side:grown")),
+    ("SideBounded", OVERFLOW, ("side:if (grown.size() > CAP) st.side else grown", "side:grown")),
 ];
 
 /// Each named mutant's rule breaks at the paired action of its recipe, counted from zero among that

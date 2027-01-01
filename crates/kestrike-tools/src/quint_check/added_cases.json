@@ -1,5 +1,5 @@
 {
-"about": "Cases the Rust runner declares beyond the rows of the recorded documents. Each row gives the case's family, its name, and the case of its family that the runner lists directly ahead of it (a recorded case or the case of an earlier row).",
+"about": "Cases the Rust runner declares beyond the rows of the recorded documents. Each row gives the case's family, its name, and the case of its family that the runner lists directly ahead of it (a recorded case or the case of another row).",
 "cases": [
 {"family": "mint", "name": "mint-mutant-write-skips-a-version-at-the-write", "after": "mint-mutant-write-skips-a-version"},
 {"family": "put", "name": "put-reach-witnessSuccessorBesideWaiting", "after": "put-reach-witnessRevokedBehindBase"},
