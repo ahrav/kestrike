@@ -6400,6 +6400,12 @@ Keep the reviewed head when only `main` advances. Update the source branch
 for a fix, a dependency, a conflict or an explicit base or stack requirement.
 Combine updates that can wait for the same push.
 
+Once a head has its required read and no open blocker, do not push a fix
+for a suggestion alone. The push changes the head and starts its reviews
+again. List the suggestion under "Review remainder" in the pull request's
+description, as [Landing](../DECISIONS.md#landing) directs. Include the fix
+when a blocker, a conflict or a failed check needs a push anyway.
+
 A [pre-push hook](#pre-push-checks) run satisfies a rule to run a check
 before pushing when it runs the required command on the same tip with the
 required inputs and base. Run it separately if the rule explicitly asks for
