@@ -383,6 +383,55 @@ fn a_last_write_of_the_receipt_that_fails_leaves_an_end_event_of_the_status_2() 
     assert_eq!(ended.out.lines().count(), 1, "{}", ended.out);
 }
 
+/// The lane writes a run's word into a new file of the run directory, so an entry that stands
+/// at the file's name fails the write, and the role halts ahead of its first case with the
+/// halt's code 2. The bench's open run holds a file `invocation` of another text and no lane.
+/// The role's cases halt with that code and run no case, the file's bytes stand as they were,
+/// the receipt reads uncredited by the word that could not be written and records no case,
+/// and the role's one event is its `end` event of the status 2, which holds no word. A lane
+/// that passes over the failed write runs the case beside a word that is not its own.
+#[test]
+fn a_word_that_cannot_be_written_halts_the_role_ahead_of_its_first_case() {
+    let bench = Bench::new("role-word-unwritten", profile("{}", "{}"));
+    let host = bench.host();
+    let mut execution = bench.execution(&host, &[], Path::new("/proc"));
+    execution.lane = None;
+    let run = execution.prepared.run.dir().expect("the run is open");
+    let word = run.join("invocation");
+    let stood = "the word of another run\n";
+    fs::write(&word, stood).expect("the file is written");
+    let halted = execution.cases(&bench.at("exe"));
+    assert!(matches!(halted, Err(Ending::Halt(2))), "{halted:?}");
+    let ended = finished(&bench, execution, halted.map(|()| 0), Object::new(), None);
+    let (code, ends, [credited, failure]) = ended.left();
+    assert_eq!(
+        (code, ends, credited),
+        (2, vec![status(2)], Value::Bool(false)),
+        "{}",
+        ended.out
+    );
+    let Value::String(failure) = failure else {
+        panic!("the receipt holds the role's failure, not {failure:?}")
+    };
+    let opening = "the word of the role's run cannot be drawn or written: ";
+    assert!(failure.to_string().starts_with(opening), "{failure}");
+    assert_eq!(
+        fs::read_to_string(&word).expect("the file reads"),
+        stood,
+        "the file at the word's name stands as it was"
+    );
+    let section = ended.section.expect("the role's end wrote the receipt");
+    assert_eq!(
+        section.get("cases"),
+        Some(&Value::Array(Vec::new())),
+        "the role ran no case"
+    );
+    let [end] = ended.events.as_slice() else {
+        panic!("the role's one event is its end event: {:?}", ended.events)
+    };
+    assert_eq!(end.get("invocation"), None, "the end event holds no word");
+}
+
 /// An end that the lane could not record leaves no credited receipt where the receipt's second
 /// write fails as well. The observer's directory is the save's staging name in the run
 /// directory, which the first write leaves absent and the append then makes, and the log's name

@@ -14,6 +14,8 @@ use kestrike_tools::fis_controller::MAPPINGS_BYTES;
 use kestrike_tools::json::{Object, Value};
 use kestrike_tools::python::hexdigest;
 
+use crate::process_support::marker;
+
 const CYCLE: &str = "storage::device::spdk::hardware_tests::warm_cycle::";
 const RESET: &str = "a_controller_reset_after_a_quiesced_close_keeps_the_retained_set_warm";
 const KILLED: &str = "a_killed_owner_keeps_the_retained_set_warm_for_its_restart";
@@ -490,17 +492,59 @@ fn past_the_limit() -> u64 {
 /// The lane lists the case through the stand-in ahead of its read of the file, so the mark tells
 /// a run of the case from a listing. The lane gives a run its word ahead of the preparation of
 /// its first case and not where a case starts, so the run directory of each unstarted case
-/// holds the file `invocation` beside the receipt, one line of text.
+/// holds the file `invocation` beside the receipt. The case reads the file through the bounded
+/// reader of a regular file and holds it to one line of text within the judge's 128 bytes,
+/// with no carriage return. The stand-in's first listing of a run writes down each file of a
+/// run's word that stands under the artifacts directory then, and the case holds the run's
+/// own file to that record, for the control's run and for each unstarted case: a lane that
+/// writes the word behind a case's two listings and ahead of its read of the mappings file
+/// leaves the file at the run's end and not at its first listing.
 #[test]
 fn an_oversized_mappings_file_ahead_of_a_case_leaves_the_case_unstarted_and_the_stand_in_not_run() {
     let past = past_the_limit();
     let (mut state, reset, root) = reset_role();
     let mark = state.at("ran");
+    // The stand-in's first listing of a run writes down each file of a run's word that stands
+    // under the artifacts directory then.
+    let listed = state.at("listed");
+    let stand_in = state.at("kestrike-stand-in");
+    let lists = "if [ \"$1\" = --list ]; then\n";
+    let records = format!(
+        "{lists}    [ -e '{root}/listed' ] ||\n        /usr/bin/ls '{root}'/artifacts/*/invocation > '{root}/listed' 2> /dev/null\n"
+    );
+    let stands = fs::read_to_string(&stand_in).expect("the stand-in reads");
+    assert!(
+        stands.contains(lists),
+        "the stand-in lists a case: {stands}"
+    );
+    fs::write(&stand_in, stands.replacen(lists, &records, 1)).expect("the stand-in is written");
+    let worded = |ran: &fixture::Lane, named_by: &str| {
+        let receipt = ran.receipt_path();
+        let run = receipt.parent().expect("the receipt stands in a directory");
+        let held = marker(&run.join("invocation"));
+        let held = held.unwrap_or_else(|error| panic!("{named_by}: the run's word: {error}"));
+        let word = String::from_utf8(held).expect("the run's word is text");
+        let line = word.strip_suffix('\n').filter(|line| !line.is_empty());
+        assert!(
+            line.is_some_and(|line| !line.contains(['\n', '\r'])) && word.len() <= 128,
+            "{named_by}: the run's word is one line within the judge's bound: {word:?}"
+        );
+        let first = fs::read_to_string(&listed);
+        let first = first.unwrap_or_else(|error| panic!("{named_by}: the first listing: {error}"));
+        let own =
+            |line: &str| Path::new(line).parent().and_then(Path::file_name) == run.file_name();
+        assert!(
+            first.lines().any(own),
+            "{named_by}: the run's word stood at its first listing, which found {first:?}"
+        );
+        fs::remove_file(&listed).expect("the first listing's record goes");
+    };
     fs::write(state.at("plan.then"), format!("echo ran > '{root}/ran'\n"))
         .expect("the stand-in's mark is planned");
     let ran = state.lane(reset.profile, &[]);
     assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
     assert!(mark.exists(), "the stand-in ran the control's case");
+    worded(&ran, "the control");
     fs::remove_file(&mark).expect("the control's mark goes");
     let mappings = fs::File::options()
         .write(true)
@@ -528,15 +572,7 @@ fn an_oversized_mappings_file_ahead_of_a_case_leaves_the_case_unstarted_and_the_
         for unrecorded in ["command", "start", "exit"] {
             assert_eq!(case.get(unrecorded), None, "{named_by}: {unrecorded}");
         }
-        let receipt = ran.receipt_path();
-        let run = receipt.parent().expect("the receipt stands in a directory");
-        let word = fs::read_to_string(run.join("invocation"));
-        let word = word.unwrap_or_else(|error| panic!("{named_by}: the run's word: {error}"));
-        let line = word.strip_suffix('\n').filter(|line| !line.is_empty());
-        assert!(
-            line.is_some_and(|line| !line.contains('\n')),
-            "{named_by}: the run's word is one line: {word:?}"
-        );
+        worded(&ran, named_by);
     };
     unstarted(state.lane(reset.profile, &[]), "the case's input");
     let role = at(

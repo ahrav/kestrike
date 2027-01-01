@@ -1,4 +1,5 @@
-//! The lane's judge credits a receipt only beside the files of the same run: the two transcripts of
+//! The lane's judge credits a receipt only beside the files it reads from the receipt's place: the
+//! two transcripts of
 //! each case in the receipt's own directory, and the exit event the case records, in the observer's
 //! log `observer/<episode>.jsonl` of the directory that holds that directory. Most cases run the
 //! fixture's role to a receipt the judge credits, then change one of those files behind the run
@@ -595,7 +596,8 @@ fn a_release_keeps_its_credit_only_with_its_two_observations_in_their_place_in_t
 /// a release to no transcript gives the two further receipts two answers: the one given the
 /// first run's start event it refuses, by the first run's `end` event, which stands between
 /// that start event and the second run's exit event, and the one given the first run's exit
-/// event too it credits. The case rejects that judge by either receipt, since it holds both
+/// event too it refuses by the word of that start event. The case rejects that judge by either
+/// receipt, since it holds both
 /// judgments to the transcripts' line.
 #[test]
 fn a_release_s_two_observations_of_an_earlier_run_earn_a_later_run_of_the_role_no_credit() {
@@ -705,8 +707,8 @@ fn a_release_s_two_observations_of_an_earlier_run_earn_a_later_run_of_the_role_n
 /// `absent` with its two events, the log holds the exit event the receipt names with the same
 /// word, and both observations stand between the start event and that exit event. The judge
 /// refuses the receipt by the first run's `end` event, which stands between the two: a judge
-/// that finds a case's start event and its exit event in the log each by itself credits the
-/// receipt by the second run's `end` event.
+/// that finds a case's start event and its exit event in the log each by itself refuses the
+/// receipt by the word of that exit event, which is the second run's.
 #[test]
 fn a_release_given_the_exit_event_and_the_word_of_a_later_run_of_the_role_earns_no_credit() {
     let once = "if [ ! -e \"$KESTRIKE_RELEASE_STATE_DIR/ran\" ]; then\n    \
@@ -1073,40 +1075,66 @@ fn a_release_whose_two_observations_trade_their_ordinals_in_the_receipt_alone_ea
 /// finds an event with no `name` by its `kind`, so the chain is met as before, and the judge
 /// refuses by the same sentence. A judge that reads an entry's `ready` and not its `killed`,
 /// and one that finds an entry's event by its `name` alone, each credit this receipt.
+///
+/// A third receipt is given the copy under `killed` with the release's name as its `kind` and
+/// a `name` that is the empty text, which the order judge passes over for the `kind` as it
+/// does an absent one, and beside it a `ready` event of the kind `ready` with no name, at an
+/// ordinal of its own. The judge refuses it by the same sentence. A judge that finds an event
+/// by its `kind` only where the member `name` is absent does not give that sentence, and
+/// neither does one that reads an entry's `killed` only where the entry holds no `ready`. The case
+/// sets the planted event's `kind`, takes its `name` away and sets the name it plants, so it
+/// asks nothing of the start event it copies but its ordinal.
 #[test]
 fn a_release_s_name_planted_under_ready_in_the_receipt_alone_earns_no_credit() {
     let (mut state, receipt) = chained();
     let log = log_of(&receipt);
     let events = fs::read_to_string(&log).expect("the observer's log reads");
     let recorded = fs::read_to_string(&receipt).expect("the receipt reads");
-    let planted = |key: &str, kind: &str, name: Option<&str>| {
+    let planted = |key: &str, kind: &str, name: Option<&str>, neutral: bool| {
         let mut whole = parsed(&recorded);
         let case = first_case(&mut whole);
-        let Value::Object(mut planted) = member(case, "start") else {
+        let Value::Object(start) = member(case, "start") else {
             panic!("the case records its start event")
         };
         assert_eq!(case.get(key), None, "the run left no {key} event");
-        assert_eq!(planted.get("name"), None, "a start event holds no name");
+        let mut planted = start.clone();
         planted.insert("kind", text(kind));
+        planted.remove("name");
         if let Some(name) = name {
             planted.insert("name", text(name));
         }
         case.insert(key, Value::Object(planted));
+        if neutral {
+            assert_eq!(case.get("ready"), None, "the run left no ready event");
+            let mut ready = start;
+            ready.insert("kind", text("ready"));
+            ready.remove("name");
+            ready.insert("ordinal", Value::Integer(1000_u64.into()));
+            case.insert("ready", Value::Object(ready));
+        }
         json::text(&Value::Object(whole))
     };
-    let ready = planted("ready", "ready", Some(RELEASED[1]));
+    let ready = planted("ready", "ready", Some(RELEASED[1]), false);
     fs::write(&receipt, ready).expect("the receipt is written");
     assert_eq!(
         state.judge(RELEASE, &[&receipt]),
         (1, release_refused(&held_otherwise(&log, RELEASED[1]))),
         "the release's name stands under ready in the receipt alone"
     );
-    let killed = planted("killed", RELEASED[1], None);
+    let killed = planted("killed", RELEASED[1], None, false);
     fs::write(&receipt, killed).expect("the receipt is written");
     assert_eq!(
         state.judge(RELEASE, &[&receipt]),
         (1, release_refused(&held_otherwise(&log, RELEASED[1]))),
         "the release's name stands under killed, as the event's kind, in the receipt alone"
+    );
+    let empty = planted("killed", RELEASED[1], Some(""), true);
+    fs::write(&receipt, empty).expect("the receipt is written");
+    assert_eq!(
+        state.judge(RELEASE, &[&receipt]),
+        (1, release_refused(&held_otherwise(&log, RELEASED[1]))),
+        "the release's name stands under killed, as the kind of an event whose name is empty, \
+         beside a ready event of another name"
     );
     assert_eq!(
         fs::read_to_string(&log).expect("the observer's log reads"),
@@ -1244,8 +1272,75 @@ fn kept_refused(reason: &str) -> String {
     )
 }
 
+/// The observer's log `events` and the receipt `recorded` of one run of the release role, each
+/// without the member `invocation` in any event: every line of the log, and the receipt's
+/// copies of the case's start event, its observations and its exit event, so that the receipt
+/// still names its own events in the log.
+fn with_no_word(events: &str, recorded: &str) -> [String; 2] {
+    let log: String = events
+        .lines()
+        .map(|line| json::line_sorted(&unworded(&Value::Object(parsed(line)))) + "\n")
+        .collect();
+    let mut whole = parsed(recorded);
+    let case = first_case(&mut whole);
+    for name in ["start", "end"] {
+        case.insert(name, unworded(&member(case, name)));
+    }
+    let Value::Array(observed) = member(case, "observed") else {
+        panic!("the case records its observations")
+    };
+    case.insert(
+        "observed",
+        Value::Array(observed.iter().map(unworded).collect()),
+    );
+    [log, json::text(&Value::Object(whole))]
+}
+
+/// Another word of a run than `word`, the one line of a run's file: the same digits behind
+/// another first digit.
+fn another_word(word: &str) -> String {
+    let first = if word.starts_with('0') { '1' } else { '0' };
+    format!("{first}{}", &word.trim_end_matches('\n')[1..])
+}
+
+/// The judge's answers over six rows that change the word of one event alone of the run whose
+/// log is `events` and whose receipt is `recorded`, by [`with_one_word`]: each of the two
+/// observations and then the exit event, once without the member and once with `other`.
+/// Beside them stand the refusals the case expects, each by `refused` over the sentence that
+/// names the row's event. The log and the receipt are left as the last row wrote them.
+fn one_word_rows(
+    state: &mut State,
+    receipt: &Path,
+    [events, recorded]: [&str; 2],
+    other: &str,
+    refused: fn(&str) -> String,
+) -> [Vec<(u8, String)>; 2] {
+    let log = log_of(receipt);
+    let rows = [
+        ("observed", Some(RELEASED[0])),
+        ("observed", Some(RELEASED[1])),
+        ("exit", None),
+    ];
+    let (mut judged, mut expected) = (Vec::new(), Vec::new());
+    for (kind, name) in rows {
+        for given in [None, Some(other)] {
+            let [lone_log, lone_receipt] = with_one_word(events, recorded, (kind, name), given);
+            fs::write(&log, lone_log).expect("the log is written");
+            fs::write(receipt, lone_receipt).expect("the receipt is written");
+            judged.push(state.judge(RELEASE, &[receipt]));
+            let event = match name {
+                Some(name) => format!("observation '{name}'"),
+                None => format!("{kind} event"),
+            };
+            expected.push((1, refused(&of_another_run(&log, &event))));
+        }
+    }
+    [judged, expected]
+}
+
 /// A release is credited only where its run left its word: the file `invocation` in the run
-/// directory and the member `invocation` of each event the run appended. The rows stand
+/// directory and the member `invocation` of four events of the log, the start event and the
+/// exit event the case records and the observation of each of the two names. The rows stand
 /// over a role that ran its case: a role that ends ahead of its first case draws no word and
 /// records no release. A run of the release
 /// role is credited as the lane left it, and each of its five events, the role's `end` event
@@ -1261,10 +1356,11 @@ fn kept_refused(reason: &str) -> String {
 /// second, and one that holds a release to its word only where the directory or an event holds
 /// one credits the third.
 ///
-/// Six rows more hold the judge to each event behind the start event by itself, over a second
+/// Six rows more hold the judge to each event behind the start event by itself, over each of
+/// two runs: the run above, which unlinks its record and ends on a null digest, and a second
 /// run of the role that leaves the record at its path, by [`kept`], so that its entry holds the
 /// recorded digest as its end digest and the judge names the case a release by its declared
-/// inputs. The run is credited as the lane left it. In each row the directory holds its file,
+/// inputs. Each run is credited as the lane left it. In each row the directory holds its file,
 /// the start event holds the word, and the word of one event alone is changed, in the log's
 /// line and in the receipt's copy of it alike, by [`with_one_word`]: the observation of each of
 /// the two names and the exit event, each once without the member and once with another word
@@ -1276,11 +1372,18 @@ fn kept_refused(reason: &str) -> String {
 /// of all four events differs from the directory's, and the start event is the first the
 /// judge asks. So a judge
 /// that compares the directory's word with the start event alone refuses them all; it credits
-/// each of the six rows. Every other run of these cases unlinks the record and leaves a null
-/// end digest, so a judge that holds a release to its word only where that digest is null
-/// refuses them all as well; it credits this run's rows too. A judge that passes over one of
-/// the three events credits that event's two rows, and one that passes over the start event
+/// each of the twelve rows. A judge that holds each event to the word only where the end digest
+/// is the recorded one, and the start event alone where it is null, credits the six rows of
+/// the run that unlinks its record. A judge that passes over one of
+/// the three events credits that event's rows, and one that passes over the start event
 /// refuses the second form by another sentence than the start event's.
+///
+/// The run that left its record, put back as the lane left it, is credited again, and is
+/// refused by the file that the directory lacks once that file is gone, and still where no
+/// event of the log and of the receipt holds the member either, as a lane that wrote no word
+/// left a release that kept its record: a judge that asks for the file only where the end
+/// digest is null credits both. With the link of the role's `end` event cut from that log as
+/// well, the judge refuses by that event, whose defect stands ahead of the release's.
 #[test]
 fn a_release_of_a_run_that_left_no_word_of_its_own_earns_no_credit() {
     let mut state = release_state(RELEASES);
@@ -1300,23 +1403,7 @@ fn a_release_of_a_run_that_left_no_word_of_its_own_earns_no_credit() {
     let log = log_of(&receipt);
     let events = fs::read_to_string(&log).expect("the observer's log reads");
     let recorded = fs::read_to_string(&receipt).expect("the receipt reads");
-    let unworded_log: String = events
-        .lines()
-        .map(|line| json::line_sorted(&unworded(&Value::Object(parsed(line)))) + "\n")
-        .collect();
-    let mut whole = parsed(&recorded);
-    let case = first_case(&mut whole);
-    for name in ["start", "end"] {
-        case.insert(name, unworded(&member(case, name)));
-    }
-    let Value::Array(observed) = member(case, "observed") else {
-        panic!("the case records its observations")
-    };
-    case.insert(
-        "observed",
-        Value::Array(observed.iter().map(unworded).collect()),
-    );
-    let unworded_receipt = json::text(&Value::Object(whole));
+    let [unworded_log, unworded_receipt] = with_no_word(&events, &recorded);
     let held = fs::read(&word);
     let _ = fs::remove_file(&word);
     assert_eq!(
@@ -1336,6 +1423,19 @@ fn a_release_of_a_run_that_left_no_word_of_its_own_earns_no_credit() {
         "each of the run's five events holds the one line of the directory's file"
     );
     fs::write(&word, held).expect("the word is put back");
+    let other = another_word(&written);
+    let [judged, refused] = one_word_rows(
+        &mut state,
+        &receipt,
+        [&events, &recorded],
+        &other,
+        release_refused,
+    );
+    assert_eq!(
+        judged, refused,
+        "over the run that unlinked its record, one event alone holds no word, and then another \
+         word, in the log and in the receipt's copy: each observation, then the exit event"
+    );
     fs::write(&log, &unworded_log).expect("the log is written");
     fs::write(&receipt, &unworded_receipt).expect("the receipt is written");
     assert_eq!(
@@ -1359,32 +1459,203 @@ fn a_release_of_a_run_that_left_no_word_of_its_own_earns_no_credit() {
     let events = fs::read_to_string(&log).expect("the observer's log reads");
     let recorded = fs::read_to_string(&receipt).expect("the receipt reads");
     let run = receipt.parent().expect("the receipt stands in a directory");
-    let word = fs::read_to_string(run.join("invocation")).expect("the run's word reads");
-    let first = if word.starts_with('0') { '1' } else { '0' };
-    let other = format!("{first}{}", &word.trim_end_matches('\n')[1..]);
-    let rows = [
-        ("observed", Some(RELEASED[0])),
-        ("observed", Some(RELEASED[1])),
-        ("exit", None),
-    ];
-    let (mut judged, mut refused) = (Vec::new(), Vec::new());
-    for (kind, name) in rows {
-        for given in [None, Some(other.as_str())] {
-            let [lone_log, lone_receipt] = with_one_word(&events, &recorded, (kind, name), given);
-            fs::write(&log, lone_log).expect("the log is written");
-            fs::write(&receipt, lone_receipt).expect("the receipt is written");
-            judged.push(state.judge(RELEASE, &[&receipt]));
-            let event = match name {
-                Some(name) => format!("observation '{name}'"),
-                None => format!("{kind} event"),
-            };
-            refused.push((1, kept_refused(&of_another_run(&log, &event))));
-        }
-    }
+    let word = fs::canonicalize(run)
+        .expect("the run directory resolves")
+        .join("invocation");
+    let other = another_word(&fs::read_to_string(&word).expect("the run's word reads"));
+    let [judged, refused] = one_word_rows(
+        &mut state,
+        &receipt,
+        [&events, &recorded],
+        &other,
+        kept_refused,
+    );
     assert_eq!(
         judged, refused,
-        "one event alone holds no word, and then another word, in the log and in the receipt's \
-         copy: each observation, then the exit event"
+        "over the run that left its record, one event alone holds no word, and then another \
+         word, in the log and in the receipt's copy: each observation, then the exit event"
+    );
+    fs::write(&log, &events).expect("the log is put back");
+    fs::write(&receipt, &recorded).expect("the receipt is put back");
+    assert_eq!(
+        state.judge(RELEASE, &[&receipt]),
+        (0, release_credited()),
+        "the release that left its record, put back as the lane left the run"
+    );
+    fs::remove_file(&word).expect("the word goes");
+    assert_eq!(
+        state.judge(RELEASE, &[&receipt]),
+        (1, kept_refused(&wordless(&word))),
+        "the directory of the run that left its record holds no word"
+    );
+    let [old_log, old_receipt] = with_no_word(&events, &recorded);
+    fs::write(&log, &old_log).expect("the log is written");
+    fs::write(&receipt, old_receipt).expect("the receipt is written");
+    assert_eq!(
+        state.judge(RELEASE, &[&receipt]),
+        (1, kept_refused(&wordless(&word))),
+        "neither the directory nor an event of the run that left its record holds a word"
+    );
+    let ends = |event: &Object| member(event, "kind") == text("end");
+    let end = old_log.lines().map(parsed).rfind(ends);
+    let end = end.expect("the log holds the role's end event");
+    let link = format!(
+        r#""last_exit": {}, "#,
+        json::text(&member(&end, "last_exit"))
+    );
+    let unlinked = old_log.replacen(&link, "", 1);
+    assert_ne!(unlinked, old_log, "the end event names its last exit event");
+    fs::write(&log, unlinked).expect("the log is written");
+    let reason = format!(
+        "the observer's log {} holds an end event of the role behind its last case's exit event \
+         that does not name that exit event",
+        Text::from_os(log.as_os_str()).repr()
+    );
+    assert_eq!(
+        state.judge(RELEASE, &[&receipt]),
+        refused_by_its_files(RELEASE, &reason),
+        "and the role's end event names no exit event"
+    );
+}
+
+/// The judge holds the receipt's copy of each of a release's two observations to the log's
+/// event in every member, the word of its run among them. A run of the release role is
+/// credited as the lane left it. The receipt's copy of the selection alone is then given
+/// another word of the same digits: the directory's file, the log and the copy's ordinal stand
+/// as the run left them. The judge refuses the receipt by the selection, whose event in the
+/// entry is not the event the log holds. A judge that holds a copy to the log's event by its
+/// name and its ordinal alone does not give that sentence.
+#[test]
+fn a_release_whose_receipt_alone_gives_its_selection_another_word_earns_no_credit() {
+    let mut state = release_state(RELEASES);
+    let observer = state.observer();
+    let ran = state.lane(RELEASE, &["--observer", &observer]);
+    assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
+    let receipt = ran.receipt_path();
+    assert_eq!(
+        state.judge(RELEASE, &[&receipt]),
+        (0, release_credited()),
+        "the release run as the lane left it"
+    );
+    let log = log_of(&receipt);
+    let events = fs::read_to_string(&log).expect("the observer's log reads");
+    let run = receipt.parent().expect("the receipt stands in a directory");
+    let word = fs::read_to_string(run.join("invocation")).expect("the run's word reads");
+    let mut whole = parsed(&fs::read_to_string(&receipt).expect("the receipt reads"));
+    let Some(Value::Array(observed)) = first_case(&mut whole).get_mut("observed") else {
+        panic!("the case records its observations")
+    };
+    let Some(Value::Object(selected)) = observed.first_mut() else {
+        panic!("the case records its selection")
+    };
+    assert_eq!(
+        [member(selected, "name"), member(selected, "invocation")],
+        [text(RELEASED[0]), text(word.trim_end_matches('\n'))],
+        "the selection stands first in the entry and holds the run's word"
+    );
+    selected.insert("invocation", text(&another_word(&word)));
+    fs::write(&receipt, json::text(&Value::Object(whole))).expect("the receipt is written");
+    assert_eq!(
+        state.judge(RELEASE, &[&receipt]),
+        (1, release_refused(&held_otherwise(&log, RELEASED[0]))),
+        "the receipt's copy of the selection alone holds another word"
+    );
+    assert_eq!(
+        fs::read_to_string(&log).expect("the observer's log reads"),
+        events,
+        "the log stands as the run left it"
+    );
+}
+
+/// The judge takes the file of a run's word in one form: at most 128 bytes of UTF-8 whose
+/// last is one line feed, ahead of it a text that is not empty and holds no line feed and no
+/// carriage return. A run of the release role is credited as the lane left it, and the case
+/// reads its file through the bounded reader of a regular file and holds it to that form. The
+/// file alone is then rewritten, with the log and the receipt as the run left them: the word
+/// with a carriage return ahead of its line feed, the word with no line feed, the word twice
+/// on two lines, a line feed alone, no byte, and the word with a byte that is no UTF-8. Each is
+/// refused by the sentence of a directory that holds no word of its run, which names the file's
+/// form. A judge that takes the file's first line as the word credits the first and the third.
+///
+/// The bound stands on the file's bytes. With a word of 127 bytes in the file, ahead of its
+/// line feed, and in each event of the log and of the receipt, the run is credited; with one
+/// of 128 bytes in all of them it is refused by the file's form. A judge that reads a line of
+/// any length credits the second.
+#[test]
+fn a_release_beside_a_file_of_its_word_in_another_form_earns_no_credit() {
+    let mut state = release_state(RELEASES);
+    let observer = state.observer();
+    let ran = state.lane(RELEASE, &["--observer", &observer]);
+    assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
+    let receipt = ran.receipt_path();
+    assert_eq!(
+        state.judge(RELEASE, &[&receipt]),
+        (0, release_credited()),
+        "the release run as the lane left it"
+    );
+    let run = receipt.parent().expect("the receipt stands in a directory");
+    let word = fs::canonicalize(run)
+        .expect("the run directory resolves")
+        .join("invocation");
+    let held = marker(&word).expect("the run's word reads as a bounded regular file");
+    let written = String::from_utf8(held).expect("the word is text");
+    let payload = written
+        .strip_suffix('\n')
+        .expect("a line feed ends the file");
+    assert!(
+        !payload.is_empty() && !payload.contains(['\n', '\r']) && written.len() <= 128,
+        "the lane wrote one line of text within the judge's bound: {written:?}"
+    );
+    let form = format!(
+        "the receipt's directory holds no word of its run at {}: the file is no one line of text \
+         within 128 bytes",
+        Text::from_os(word.as_os_str()).repr()
+    );
+    let mut not_text = payload.as_bytes().to_vec();
+    not_text.extend([0xff, b'\n']);
+    let forms: [(&str, Vec<u8>); 6] = [
+        (
+            "a carriage return ahead of the line feed",
+            format!("{payload}\r\n").into_bytes(),
+        ),
+        ("no line feed", payload.as_bytes().to_vec()),
+        (
+            "the word on two lines",
+            format!("{payload}\n{payload}\n").into_bytes(),
+        ),
+        ("a line feed alone", b"\n".to_vec()),
+        ("no byte", Vec::new()),
+        ("a byte that is no UTF-8", not_text),
+    ];
+    for (form_of, bytes) in forms {
+        fs::write(&word, bytes).expect("the word's file is written");
+        assert_eq!(
+            state.judge(RELEASE, &[&receipt]),
+            (1, release_refused(&form)),
+            "{form_of}"
+        );
+    }
+    let log = log_of(&receipt);
+    let events = fs::read_to_string(&log).expect("the observer's log reads");
+    let recorded = fs::read_to_string(&receipt).expect("the receipt reads");
+    let carried = events.matches(payload).count();
+    assert_eq!(
+        carried, 5,
+        "each of the run's five events holds the word once"
+    );
+    let of_length = |length: usize| format!("{payload}{}", "0".repeat(length - payload.len()));
+    let mut judged = Vec::new();
+    for length in [127, 128] {
+        let long = of_length(length);
+        fs::write(&word, format!("{long}\n")).expect("the word's file is written");
+        fs::write(&log, events.replace(payload, &long)).expect("the log is written");
+        fs::write(&receipt, recorded.replace(payload, &long)).expect("the receipt is written");
+        judged.push(state.judge(RELEASE, &[&receipt]));
+    }
+    assert_eq!(
+        judged,
+        [(0, release_credited()), (1, release_refused(&form))],
+        "a word of 127 bytes and one of 128, in the file and in every event"
     );
 }
 
