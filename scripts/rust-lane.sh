@@ -3375,6 +3375,10 @@ quint() {
   built=("$QUINT_TOOLS"/*/debug/kestrike-tools)
   [ "${#built[@]}" -eq 1 ] && [ -x "${built[0]}" ] || fail "the tools' build left no one binary under $QUINT_TOOLS"
   export KESTRIKE_REPLAY_TOOLS=${built[0]}
+  # One start a run, a single run's or the first shard's, holds the TLA+ texts under `tla/` to the Quint modules
+  # that they are made from.
+  [ "${shard:-0}" != 0 ] || step quint-compiled deadline 10m bash scripts/tool.sh quint-check compiled \
+    --quint "$prefix/npm/node_modules/.bin/quint" --output "$QUINT_TOOLS/compiled"
   argv=(bash scripts/tool.sh quint-check --quint "$prefix/npm/node_modules/.bin/quint" --workers "$workers"
     --output "$EVIDENCE/quint")
   if [ -n "$shard" ]; then
@@ -3967,7 +3971,9 @@ case "${1:-}" in
     QUINT_PREFIX=$(quint_prefix)
     QUINT_APALACHE=$(quint_apalache)
     step quinttools quint_tools "$QUINT_PREFIX" "$QUINT_APALACHE" ;;
-  quint) quint "${2:-}" ;;
+  quint)
+    [[ ${2:-} =~ ^(0|1|join)?$ ]] || { echo "usage: rust-lane.sh quint [0|1|join]" >&2; exit 2; }
+    quint "${2:-}" ;;
   fuzz | fuzz-smoke) fuzz "$1" ;;
   quarantine) quarantine ;;
   hardware) hardware ;;

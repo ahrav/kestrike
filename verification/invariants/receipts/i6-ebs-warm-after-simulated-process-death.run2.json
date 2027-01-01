@@ -1,0 +1,42 @@
+{
+  "key": {
+    "row": "i6-ebs-warm-after-simulated-process-death",
+    "mode": "live",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i6-ebs-warm-after-simulated-process-death",
+      "--job",
+      "workspace",
+      "--package",
+      "kestrike",
+      "--target",
+      "storage_unit",
+      "--test",
+      "storage::volume::warm::cycle_tests::a_killed_owner_keeps_the_retained_set_over_the_simulated_device_uncredited"
+    ],
+    "inputs": {
+      "crates/kestrike/src/storage/volume/warm_cycle_tests.rs": "6dc495cc8961c1f71f622a45a31f945fb10f52a1da21ef6ec1c46931c1ee42d8"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+    },
+    "outcome": "credited",
+    "detail": "kestrike storage_unit: workspace credited at a131ec793089df6a134441aae75a8d140e292ae5; storage::volume::warm::cycle_tests::a_killed_owner_keeps_the_retained_set_over_the_simulated_device_uncredited ... ok"
+  },
+  "run": {
+    "started": "2026-12-31T16:58:46Z",
+    "seconds": 34.964,
+    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "evidence": "stored",
+    "lane_receipt_sha256": "4d5c6a5e72d33f8bc8298f663ffbaf14097393b3d14a822d2d3352d962d3e7df"
+  }
+}
