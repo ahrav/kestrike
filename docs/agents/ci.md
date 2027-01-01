@@ -6088,13 +6088,15 @@ package, and where no untracked
 The inputs of a package are `src`, `tests`, `Cargo.toml` and `build.rs` of its
 directory `crates/<name>`, each with what stands below it, and a path at that
 directory's name or at `crates` stands for them.
-An ignored directory elsewhere is read by its own name and not for what it holds. It reads `HEAD`,
+An ignored directory elsewhere is read by its own name and not for what it holds. The
+lane asks Git for the inputs by their paths, so a build cache beside them is not walked, and with
+the settings of names that the row judge sets. It reads `HEAD`,
 the status and the marks again behind the suite and ahead of the selection's judgment
 for the `workspace` and the `loom` lane, ahead of its judge for the `tlc`
 lane, and at the script's end for all three. Each of these
 reads has 60 seconds, and one that runs past them is a read that Git
 cannot make. Where `HEAD` names another
-commit, the status or a mark shows a change, or Git cannot read them, it
+commit, the status or a mark shows a change, or the lane cannot read them, it
 fails, and it first unlinks the record where the evidence directory allows
 that. The record rests on what Git's status shows, read with
 `core.fileMode` on and with replace refs off: a difference that a clean
@@ -6191,10 +6193,15 @@ and the admission reads its sources there, so a checkout that holds an entry Git
 not track, an ignored one among them, at or under `crates/<name>/src`,
 `crates/<name>/tests`, `crates/<name>/Cargo.toml` or `crates/<name>/build.rs`, or at
 the package's name or at `crates`, is exit 2: commit
-the entry or take it out of the checkout. This check refuses no untracked
-entry elsewhere, so two kinds of file that no commit holds still reach a stored run
-unseen: the source of a target that a manifest places outside `src` and `tests`, and a
-file that a build script reads. The judge of a lane that lists its models by their names
+the entry or take it out of the checkout. Three entries of which Git's listing says
+nothing are exit 2 at or under those four names as well, tracked or not: one that is no regular
+file, no directory and no link, one named `.git`, and a link to a directory, behind which Git
+lists an untracked file at another path. The lane asks for neither of the first two, so one that
+stands in the checkout of a stored run alone is not seen; its listing names an untracked link. This check refuses no untracked
+entry elsewhere, so a file that no commit holds still reaches a stored run
+unseen by other paths, including the source of a target that a manifest places outside `src`
+and `tests`, a file that a build script reads, a file that a tracked source includes and one
+that a test opens while it runs. The judge of a lane that lists its models by their names
 in the checkout still does: a model under `tla/` on a row of the TLC lane,
 as that lane's paragraph below states, and a `.qnt` or `.py` entry directly
 under `quint/` on a row of the Quint lane, where the row says that the saved

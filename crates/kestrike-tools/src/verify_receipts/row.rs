@@ -494,18 +494,17 @@ fn commit(top: &Path, environ: &Environ) -> Result<String, Fault> {
 /// lists a link, and a directory that holds a repository of its own, as one entry, so an
 /// entry at one of those names can stand for every input below it. The listing is read
 /// against the index, which [`commit`] has held to the judged commit. Behind a listing that
-/// names no such entry, [`kinds`] refuses an entry of a kind that Git lists in no form.
+/// names no such entry, [`kinds`] refuses the entries there that Git's listing leaves open.
 ///
 /// An entry elsewhere refuses nothing: a file beside a package's [`INPUTS`], a build's
 /// output among them, is none that the listed readers open. What still passes is a file
-/// outside those names that the judged commit's own text leads a build or a reader to: a
-/// target that a manifest places elsewhere, a file that a build script reads, a source
-/// that the census names by a path outside a package's `src`, a module that a tracked
-/// source places elsewhere by a `path` attribute, a model under `quint/` that the listing of
-/// the Quint runner's cases reads for the admission, where the judged commit lacks it and
-/// the checkout holds a copy that Git does not track, and an entry named `.git`, which no
-/// listing of Git names. A file that
-/// enters and leaves between two calls is not seen either.
+/// outside those names that the judged commit's own text leads a build or a reader to, among
+/// them a target that a manifest places elsewhere, a file that a build script reads, a file
+/// that a tracked source includes, a source that the census names by a path outside a
+/// package's `src`, a module that a tracked source places elsewhere by a `path` attribute,
+/// and a model under `quint/` that the listing of the Quint runner's cases reads for the
+/// admission, where the judged commit lacks it and the checkout holds a copy that Git does
+/// not track. A file that enters and leaves between two calls is not seen either.
 ///
 /// # Errors
 ///
@@ -562,25 +561,38 @@ fn unnamed(top: &Path, environ: &Environ) -> Result<(), Fault> {
     match listed.lines().find(read) {
         None => kinds(top),
         Some(entry) => Err(refusal(format!(
-            "the checkout holds {entry}, which Git does not track, among the inputs of a package under {PACKAGES}, which a lane builds from and the admission reads by their paths in the checkout: the verdict would rest on a file that the judged commit does not hold; commit it or take it out of the checkout"
+            "the checkout holds {entry}, which Git does not track, at a path of the inputs of a package under {PACKAGES}: a lane that builds and the admission can read it there, and the judged commit does not hold it; commit it or take it out of the checkout"
         ))),
     }
 }
 
 /// `kinds` refuses a checkout that holds, at or under one of the [`INPUTS`] of a package's
-/// directory, an entry that is neither a regular file, a directory nor a link: a FIFO, a socket or a
-/// device. Git lists no such entry, tracked or not, so the listing of [`unnamed`] is silent
-/// on it, and a reader that is given its name opens it. The walk reads each entry's kind
-/// from the directory that holds it and opens directories alone, so it waits on no FIFO. It
-/// passes through no link, which Git lists as one entry, and reads the [`INPUTS`] of the
-/// directories directly under [`PACKAGES`], as the listing does. Of several such entries
-/// the refusal names the least by its path.
+/// directory, an entry of which the listing of [`unnamed`] says nothing. There are three: one
+/// that is neither a regular file, a directory nor a link, as a FIFO, a socket or a device is;
+/// one named `.git`; and a link to a directory, tracked or not, since Git lists what stands
+/// behind it at another path. A reader that is given such an entry's name, or a path below it,
+/// opens it. The walk reads each entry's kind from the directory that holds it and opens
+/// directories alone, so it waits on no FIFO. It passes through no link, and reads the
+/// [`INPUTS`] of the directories directly under [`PACKAGES`], as the listing does. Of several
+/// such entries the refusal names the least by its path.
 ///
 /// # Errors
 ///
 /// The checkout holds such an entry, which the refusal names by its path below the top; or
 /// a directory among the inputs cannot be listed.
 fn kinds(top: &Path) -> Result<(), Fault> {
+    const NO_FILE: [&str; 2] = [
+        "neither a regular file, a directory nor a link",
+        "Git lists no such entry, tracked or not, and a reader that is given its name opens it",
+    ];
+    const LINKED: [&str; 2] = [
+        "a link to a directory",
+        "Git lists what stands behind it at another path, where an entry that no commit holds does not show",
+    ];
+    const NAMED_GIT: [&str; 2] = [
+        "named .git",
+        "Git lists no entry of that name, and a reader that is given its path opens it",
+    ];
     let listed = |path: &Path| {
         let entries =
             fs::read_dir(path).and_then(|entries| entries.collect::<io::Result<Vec<_>>>());
@@ -605,20 +617,26 @@ fn kinds(top: &Path) -> Result<(), Fault> {
     }
     let mut other = Vec::new();
     while let Some((path, found)) = pending.pop() {
-        if found.is_dir() {
+        if path.ends_with(".git") {
+            other.push((path, NAMED_GIT));
+        } else if found.is_dir() {
             for entry in listed(&path)? {
                 pending.push((entry.path(), kind(&entry)?));
             }
-        } else if !found.is_file() && !found.is_symlink() {
-            other.push(path);
+        } else if found.is_symlink() {
+            if fs::metadata(&path).is_ok_and(|led| led.is_dir()) {
+                other.push((path, LINKED));
+            }
+        } else if !found.is_file() {
+            other.push((path, NO_FILE));
         }
     }
     match other.into_iter().min() {
         None => Ok(()),
-        Some(entry) => {
+        Some((entry, [what, why])) => {
             let entry = entry.strip_prefix(top).unwrap_or(&entry).display();
             Err(refusal(format!(
-                "the checkout holds {entry}, which is neither a regular file, a directory nor a link, among the inputs of a package under {PACKAGES}: Git lists no such entry, tracked or not, and a reader that is given its name opens it; take it out of the checkout"
+                "the checkout holds {entry}, which is {what}, among the inputs of a package under {PACKAGES}: {why}; take it out of the checkout"
             )))
         }
     }

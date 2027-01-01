@@ -844,17 +844,36 @@ unmounted() {
 
 # `package_inputs` holds the names of a package's directory that Cargo builds it from by default, as INPUTS of
 # crates/kestrike-tools/src/verify_receipts/row.rs does. A path there that Git does not track counts also where a rule
-# has Git ignore it: the build reads it and no commit holds it.
+# has Git ignore it: the build reads it and no commit holds it. The last listing asks for those paths by name, so Git
+# walks no build cache beside them, and each line of it counts. Git names a link, a file and a repository of its own
+# at a package's name by that name alone, so such an entry is asked for itself. The listings take the settings of
+# Git that the row command sets, whatever the repository's own say of the case of a name and of its quoting. A `grep`
+# that fails, which ends above 1, reads nothing, as a Git that fails does.
 commit_changes() {
-  local status marks hidden others named package_inputs=(src tests Cargo.toml build.rs)
+  local status marks hidden others entry name input asked=(crates) package_inputs=(src tests Cargo.toml build.rs)
+  local -x LC_ALL=C
+  local listed=(git -C "$1" --literal-pathspecs -c core.quotePath=true -c core.ignoreCase=false -c core.fsmonitor=false
+    -c core.untrackedCache=false --no-optional-locks ls-files -v)
+  if [[ -d $1/crates && ! -L $1/crates ]]; then
+    asked=()
+    for entry in "$1"/crates/{.*,*}; do
+      name=crates/${entry##*/}
+      [[ $name != crates/. && $name != crates/.. ]] || continue
+      if [[ ! -d $entry || -L $entry || -e $entry/.git || -L $entry/.git ]]; then
+        asked+=("$name")
+      else
+        for input in "${package_inputs[@]}"; do asked+=("$name/$input"); done
+      fi
+    done
+  fi
   status=$(deadline 60s git -C "$1" -c core.fsmonitor=false -c core.fileMode=true --no-optional-locks status --porcelain --untracked-files=no 2> /dev/null) \
-    && marks=$(deadline 60s git -C "$1" ls-files -v --cached --others --exclude-standard 2> /dev/null) \
-    && hidden=$(deadline 60s git -C "$1" ls-files -v --others --ignored --exclude-standard --directory 2> /dev/null) \
-    && others=$(deadline 60s git -C "$1" ls-files -v --others -- crates 2> /dev/null) || return 1
-  named=$(IFS="|"; printf %s "${package_inputs[*]//./[.]}")
-  marks=$({ grep -E -e '^[^H?]' -e '^\? "?crates/' <<< "$marks"
-    grep -E '^\? "?(.*/)?\.(cargo|gitattributes|gitignore)(/|"?$)' <<< "$marks"$'\n'"$hidden"
-    grep -E "^\? \"?crates(/[^/]+(/($named)(/.*)?)?)?/?\"?$" <<< "$others"; } || true)
+    && marks=$(deadline 60s "${listed[@]}" --cached --others --exclude-standard 2> /dev/null) \
+    && hidden=$(deadline 60s "${listed[@]}" --others --ignored --exclude-standard --directory 2> /dev/null) \
+    && others=$(deadline 60s "${listed[@]}" --others -- "${asked[@]}" 2> /dev/null) \
+    && marks=$({ grep -E -e '^[^H?]' -e '^\? "?crates/' <<< "$marks" || [ $? -eq 1 ]; } \
+      && { grep -E '^\? "?(.*/)?\.(cargo|gitattributes|gitignore)(/|"?$)' <<< "$marks"$'\n'"$hidden" || [ $? -eq 1 ]; }) \
+    || return 1
+  marks+=${marks:+$'\n'}$others
   if [ -n "$status" ]; then
     printf 'git status shows %s' "${status%%$'\n'*}"
   elif [ -n "$marks" ]; then
@@ -877,7 +896,7 @@ commit_record() {
     || [[ ! $found =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
     why="HEAD names no commit"
   elif ! changed=$(commit_changes "$top"); then
-    why="Git cannot read the checkout's status or index"
+    why="the checkout's status or index does not read"
   elif [ -n "$changed" ]; then
     why=$changed
   fi
@@ -901,7 +920,7 @@ commit_check() {
   local -x GIT_NO_REPLACE_OBJECTS=1
   [ -n "$LANE_COMMIT" ] || return 0
   found=$(deadline 60s git -C "$top" rev-parse --verify --quiet 'HEAD^{commit}' 2> /dev/null) || found=
-  changed=$(commit_changes "$top") || changed="Git cannot read the checkout's status or index"
+  changed=$(commit_changes "$top") || changed="the checkout's status or index does not read"
   [ "$found" != "$LANE_COMMIT" ] || [ -n "$changed" ] || return 0
   rm -f -- "$EVIDENCE/commit.txt" || true
   fail "the checkout left the commit the lane started on, $LANE_COMMIT: HEAD names ${found:-no commit}${changed:+, and $changed}; the run's evidence is of no one commit"
