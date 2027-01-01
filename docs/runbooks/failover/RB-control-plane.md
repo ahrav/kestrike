@@ -627,8 +627,8 @@
     `pages` covers, as below.
   - `item <n> of <action> is a row the listing cannot read ...`,
     `answered HTTP 200 with a reply the listing cannot use` and every other status or code: the provider's rows
-    or reply. `<n>` counts the action's rows in the order EC2 returned them, and a line on a row ends with the
-    volume ID or instance ID that the row holds, where it holds one. Escalate to `{escalation_owner}`
+    or reply. `<n>` counts the action's rows in the order EC2 returned them, and the line ends with the row's ID
+    field where that field reads as 1 to 64 ASCII letters, digits or hyphens. Escalate to `{escalation_owner}`
     with the line.
   - No line beside a false `complete.instances` or `complete.volumes`: take step 1's directory branch only
     where the document reads `directory_version` null or its rows read `Unobserved` with source `Directory`
