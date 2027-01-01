@@ -1182,8 +1182,9 @@ fn the_attached_driver_s_grant_selects_a_shape_that_attaches_again_at_its_table_
 /// teardown come right behind the second half, ahead of its verdict and of
 /// the three lines behind that, so neither a violation nor one of those
 /// lines, which standard error can refuse or hold, leaves the successor
-/// attached. The inconclusive check comes last, so an inconclusive run
-/// prints every line.
+/// attached; a violation is written through [`diagnose`] ahead of that stop
+/// and ends the case behind it. The inconclusive check comes last, so an
+/// inconclusive run prints every line.
 /// Each `observe:` line prints after the assertion it follows passed. The
 /// lines on the initial pairs and the rewrites go out behind the first half
 /// through [`diagnose`], so a run that fails later has them too, and a
@@ -1236,6 +1237,9 @@ fn the_volume_meets_the_persistence_contract_across_a_controller_disable() {
         )
     };
     drop(guard);
+    if let Err(violation) = &landed {
+        diagnose(format_args!("{}: {violation:?}", violation.label()));
+    }
     stop(&mut disk);
     teardown(registration, disk);
     let landed = landed.unwrap_or_else(|violation| panic!("{}: {violation:?}", violation.label()));
