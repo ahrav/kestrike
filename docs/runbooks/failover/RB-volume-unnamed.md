@@ -364,7 +364,13 @@ the record again (`stepped` in `host/duties.rs`).
   directory's owner lock: beside a running owner, or a second word, it ends with status 1 and reads no record. A table
   that holds no record of the volume ends it with status 1 and `failed Store(Absent)`. A state directory that holds no
   watermark log, as one in which no `reset --config FILE` has come as far as its last act, ends it with status 1 and a line that
-  names that word, with no record read. Its line gives the version at which it read each record and the version at which it wrote it, `not written`
+  names that word, with no record read. A state directory whose mappings another instance wrote, as one copied
+  from another host, ends it with status 1 and `the mappings were written on another instance than this host's`,
+  ahead of the table's open: run the word on the host whose bind wrote that state directory. A host whose
+  instance does not read ends it with status 1 and `the host's instance or its boot cannot be read`: run the
+  word again in the host's own mount namespace, and escalate where the line stays. The word holds the mappings
+  to no boot: behind a restart of the host it runs with no new bind. Its line gives the version at which it read
+  each record and the version at which it wrote it, `not written`
   for a record that it did not write, and `already retired` for a volume that was retired before. Status 0 is an act
   that ran to its end, 1 a refusal or a failure that left no write open, 2 a refused command line or configuration, 8
   an act that ran to its end whose line standard output refused, and 12 a write whose outcome stayed open, which the

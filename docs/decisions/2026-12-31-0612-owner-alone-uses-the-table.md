@@ -86,7 +86,12 @@ none.
   the run of one owner does: the records stand in the table and the
   client's watermark log in the state directory. That directory's owner
   lock holds two such commands, or a command and an owner, apart on one
-  host, as the entry says.
+  host, as the entry says. The words now read the host's instance, as
+  `run` reads it, and hold the locked mappings to it ahead of the
+  table's open, so a state directory copied from another host opens no
+  session on the table; they hold the mappings to no boot, since they
+  open no device; and a host whose instance does not read ends the word
+  with status 1.
 - The entry of 2026-12-29 that opens "The key `clock` of an owner's
   configuration names the clock that a lab owner reads, `segment` or
   `fixture`" says of a change of that word over a kept volume "the wipe

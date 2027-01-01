@@ -2801,24 +2801,18 @@ fn the_act_words_run_over_the_configuration_s_store_and_report_its_versions() {
     assert_eq!(abandon(MADE, "0"), failed(&format!("abandon: {locked}")));
     assert_eq!((snapshot([&files, &state]), table.calls()), before);
     drop(held);
-    // On a host that reads as another instance, and on this instance in a later boot, the state directory's
-    // mappings are not this host's from this boot, as in a directory copied from another host: each word
-    // ends with status 1 in the words a start refuses such mappings by, ahead of the table's open. A word
-    // that held the mappings to no host would open a session on the table both hosts read.
-    let later = "6f2a9a1c-0000-4000-8000-000000000002";
-    let hosts = [
-        (("i-0fedcba9876543210", BOOT), "Instance"),
-        ((INSTANCE, later), "Boot"),
-    ];
+    // On a host that reads as another instance the state directory's mappings are not this host's, as in a
+    // directory copied from another host: each word ends with status 1 and a line that names the instance,
+    // ahead of the table's open. A word that held the mappings to no host would open a session on the
+    // table both hosts read.
     let opens = table.opens();
-    for (identity, other) in hosts {
-        for (word, count) in [("retire", &[][..]), ("abandon", &["--others", "0"])] {
-            let line = [word, "--config", config, "--shard", "1", "--volume", STRAY];
-            let unheld =
-                format!("{word}: the mappings are not this host's from this boot: {other}");
-            let ended = invoked_in(&[&line, count].concat(), Some(identity));
-            assert_eq!(ended, failed(&unheld), "{word} on {identity:?}");
-        }
+    for (word, count) in [("retire", &[][..]), ("abandon", &["--others", "0"])] {
+        let line = [word, "--config", config, "--shard", "1", "--volume", STRAY];
+        let unheld =
+            format!("{word}: the mappings were written on another instance than this host's");
+        let copied = Some(("i-0fedcba9876543210", BOOT));
+        let ended = invoked_in(&[&line, count].concat(), copied);
+        assert_eq!(ended, failed(&unheld), "{word}");
     }
     // A host whose instance or boot does not read gives the word nothing to hold the mappings to: each word
     // ends with status 1 and says so.
@@ -2831,6 +2825,26 @@ fn the_act_words_run_over_the_configuration_s_store_and_report_its_versions() {
     let unopened = (snapshot([&files, &state]), table.calls(), table.opens());
     assert_eq!(unopened, (before.0, before.1, opens), "no open, no request");
     let unwritten = "volume record read at 1, not written; shard record read at 1, not written";
+    // On this instance in a later boot each word runs to its own end over the records: the words open no
+    // device, so a host that started again retires and abandons by the receipt it holds. A word that held
+    // the mappings to the boot would end here with the mappings' line and open no session.
+    let later = Some((INSTANCE, "6f2a9a1c-0000-4000-8000-000000000002"));
+    let named = [
+        "retire", "--config", config, "--shard", "1", "--volume", SERVED,
+    ];
+    let ended = invoked_in(&named, later);
+    assert_eq!(
+        ended,
+        failed(&format!("retire: refused Named: {unwritten}"))
+    );
+    let stale = [
+        "abandon", "--config", config, "--shard", "1", "--volume", STRAY, "--others", "1",
+    ];
+    let receipt = format!("receipt read at 1, not written; attempt 1 recorded {MADE}");
+    let stood = format!("volume record not read; shard record not read; {receipt}");
+    let ended = invoked_in(&stale, later);
+    assert_eq!(ended, failed(&format!("abandon: refused Stale: {stood}")));
+    assert_eq!(table.opens(), opens + 2, "each word opened its session");
     let rows = [
         ("1", SERVED, format!("refused Named: {unwritten}")),
         ("1", OTHERS, format!("refused ForeignVolume: {unwritten}")),

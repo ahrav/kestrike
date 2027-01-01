@@ -133,5 +133,20 @@
   {"case": "a_committed_stranded_volume_runbook_names_the_read_of_the_token_tag_and_the_volume_of_a_create_in_flight",
    "document": "crates/kestrike/src/bin/kestrike-record.rs",
    "region": [{"after": "} = *request;"}, {"before": "let phase = match phase {"}],
-   "in": ["line(out, \"generation\", generation.get());"]}
+   "in": ["line(out, \"generation\", generation.get());"]},
+  {"case": "a_committed_retirement_names_the_two_ends_of_a_lab_word_ahead_of_the_table_s_open",
+   "document": "docs/runbooks/failover/RB-volume-unnamed.md",
+   "region": [{"step": "3"}],
+   "in": ["A state directory whose mappings another instance wrote, as one copied from another host, ends it with status 1 and `the mappings were written on another instance than this host's`, ahead of the table's open: run the word on the host whose bind wrote that state directory.",
+          "A host whose instance does not read ends it with status 1 and `the host's instance or its boot cannot be read`: run the word again in the host's own mount namespace, and escalate where the line stays.",
+          "The word holds the mappings to no boot: behind a restart of the host it runs with no new bind."]},
+  {"case": "a_committed_retirement_names_the_two_ends_of_a_lab_word_ahead_of_the_table_s_open",
+   "document": "docs/runbooks/failover/RB-orphan-cleanup.md",
+   "region": [{"step": "2", "field": "Deviation"}],
+   "in": ["Ahead of the table's open it ends with status 1 and `the mappings were written on another instance than this host's` over a state directory whose mappings another instance wrote, and with `the host's instance or its boot cannot be read` on a host whose instance does not read, each with the act that [RB-volume-unnamed step 3](RB-volume-unnamed.md#step-3-retire-the-stranded-volume) gives."]},
+  {"case": "a_committed_retirement_names_the_two_ends_of_a_lab_word_ahead_of_the_table_s_open",
+   "document": "crates/kestrike-aws/src/bin/kestrike-owner/lab/acts.rs",
+   "region": [],
+   "in": ["return Err(\"the mappings were written on another instance than this host's\".to_owned());",
+          "let unread = format!(\"{word}: the host's instance or its boot cannot be read\");"]}
 ]}

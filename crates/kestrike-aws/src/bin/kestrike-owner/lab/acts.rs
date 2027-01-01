@@ -2,9 +2,10 @@
 //! under the state directory's watermark log (`lab_store`), runs one act of `kestrike::failover::acts` and
 //! reports each record's read and write outcomes, including known versions, on one line. The store is opened
 //! under the owner lock, behind the verified assignment and the mappings, so a state directory whose
-//! assignment does not verify opens none, and neither does one whose mappings are not this host's from this
-//! boot, as a directory copied from another host holds them: the locked record is held to the instance and
-//! the boot the word read, in the words a start refuses such mappings by. The table's open runs under that
+//! assignment does not verify opens none, and neither does one whose mappings another instance wrote, as a
+//! directory copied from another host holds them: the locked record is held to the instance the word read.
+//! It is held to no boot: the words open no device, so a host that started again retires and abandons by
+//! the receipt it holds with no new bind. The table's open runs under that
 //! lock and can take two of the store's request deadlines (`table`), and the lines of the log's staging
 //! entries that the session's sweep removed follow the lock's own. A configuration of several owners is refused by the key `owners`
 //! with [`REFUSED`], ahead of the lock and of the open: the owners of one drive keep the file store, and
@@ -82,7 +83,7 @@ fn acted<S: Store + Send>(
     store: impl FnOnce() -> Result<S, String>,
     call_us: u64,
     built: impl FnOnce() -> Result<BuiltHere, BuiltElsewhere>,
-    host: (&str, &str),
+    host: &str,
     swept: &mut Vec<KeptStaging>,
 ) -> Result<Act, String> {
     let assignment =
@@ -90,9 +91,9 @@ fn acted<S: Store + Send>(
     let mappings = lock
         .mappings()
         .map_err(|error| format!("the mappings: {error:?}"))?;
-    let current = mappings.check_current(host.0, host.1);
-    current
-        .map_err(|other| format!("the mappings are not this host's from this boot: {other:?}"))?;
+    if mappings.instance != host {
+        return Err("the mappings were written on another instance than this host's".to_owned());
+    }
     let nvme = mappings.nvme.ok_or("the mappings record no volume")?;
     let (_, client, (_, kept)) = lab_store(lock, &nvme, store()?, call_us)?;
     swept.extend(kept);
@@ -173,7 +174,9 @@ impl<S: Store + Send> Lab<'_, S> {
             );
             return Err(self.ended(REFUSED, line));
         }
-        let Some((shown, boot)) = (self.identity)() else {
+        // The one reader of the host's identity reads the instance and the boot together; the words hold the
+        // mappings to the instance alone.
+        let Some((shown, _)) = (self.identity)() else {
             let unread = format!("{word}: the host's instance or its boot cannot be read");
             return Err(self.ended(FAILED, unread));
         };
@@ -185,7 +188,7 @@ impl<S: Store + Send> Lab<'_, S> {
             || (self.store)(&config),
             config.store_call_us,
             built,
-            (&shown, &boot),
+            &shown,
             &mut swept,
         );
         drop(lock);
