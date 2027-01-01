@@ -147,6 +147,17 @@ fn headers(root: &Path, texts: &[(&str, &str)]) {
     }
 }
 
+/// Writes under `root` the headers that a stand-in install for `record` holds: those of [`headers`]
+/// with the `rte_build_config.h` of an install at `prefix` and a `spdk/config.h` of one setting.
+fn install_headers(root: &Path, prefix: &Path, lcores: u32) {
+    let config = build_config(prefix, lcores);
+    let settings = "#define SPDK_CONFIG_STAND_IN 1\n";
+    headers(
+        root,
+        &[("rte_build_config.h", &config), ("spdk/config.h", settings)],
+    );
+}
+
 /// Two installs that differ in their prefix alone have one header digest: the second, taken with the
 /// first's prefix as the record's, digests as the first does in the call without `--prefixes`. Their
 /// raw bytes digest otherwise, which refuses the second where a caller compares raw digests.
@@ -456,12 +467,7 @@ impl<'a> Tree<'a> {
     fn install(&self, name: &str, lcores: u32) -> PathBuf {
         let prefix = self.scratch.0.join(name);
         let root = prefix.join("include");
-        let config = build_config(&prefix, lcores);
-        let settings = "#define SPDK_CONFIG_STAND_IN 1\n";
-        headers(
-            &root,
-            &[("rte_build_config.h", &config), ("spdk/config.h", settings)],
-        );
+        install_headers(&root, &prefix, lcores);
         metadata(&prefix, &root);
         for archive in ["librte_eal.a", "libspdk_nvme.a"] {
             fs::copy(
@@ -534,6 +540,37 @@ impl<'a> Tree<'a> {
             prefix.display()
         );
     }
+
+    /// Starts `record` over the install at `prefix` and holds that the script turns it down: it ends
+    /// at another status than 0, names the record's digest `recorded` and the install's digest
+    /// `install`, which is another, and leaves the record as `stood`.
+    #[track_caller]
+    fn record_refuses(&self, prefix: &Path, stood: &str, recorded: &str, install: &str) {
+        assert_ne!(
+            install, recorded,
+            "premise: the install's headers digest otherwise than the record's"
+        );
+        let ran = self.install_sh(&["record", shown(prefix)]);
+        let refusal = said(&ran);
+        assert!(
+            !ran.status.success(),
+            "record takes the install at {}: {refusal}",
+            prefix.display()
+        );
+        assert!(
+            refusal.contains(recorded),
+            "record does not name the record's digest {recorded}: {refusal}"
+        );
+        assert!(
+            refusal.contains(install),
+            "record does not name the install's digest {install}: {refusal}"
+        );
+        assert_eq!(
+            fs::read_to_string(self.record_file()).expect("the record reads"),
+            stood,
+            "a refused install leaves the record as it was"
+        );
+    }
 }
 
 /// The lineage of the install at `prefix`, which is two lines: the `Source` line and the `Patches`
@@ -572,9 +609,11 @@ fn record_takes_an_install_at_another_prefix_than_its_record_s() {
     tree.record_takes(&second, &stood);
 }
 
-/// `record` refuses an install that differs from its record in one further define and names both
-/// digests: the record's, and the install's with its prefix replaced by the record's, which is the
-/// raw digest of the same headers with the record's prefix on the line that names it.
+/// `record` refuses an install that differs from its record in one further define: it ends at
+/// another status than 0, leaves the record as it stood and names both digests, the record's and the
+/// install's with its prefix replaced by the record's. The second is the raw digest of a twin, which
+/// holds each header that the install holds with the record's prefix on the line that names it, and
+/// it is another than the record's.
 #[test]
 fn record_refuses_an_install_with_one_further_define_changed_and_names_both_digests() {
     let scratch = case_scratch();
@@ -582,28 +621,12 @@ fn record_refuses_an_install_with_one_further_define_changed_and_names_both_dige
     let first = tree.install("first", 128);
     let third = tree.install("third", 256);
     let recorded = digest(&first.join("include"), None);
-    let taken = tree.write_record(&first.join("include"), &recorded);
+    let stood = tree.write_record(&first.join("include"), &recorded);
     let twin = scratch.0.join("twin");
-    headers(&twin, &[("rte_build_config.h", &build_config(&first, 256))]);
+    install_headers(&twin, &first, 256);
     let changed = digest(&twin, None);
 
-    let ran = tree.install_sh(&["record", shown(&third)]);
-    let refusal = said(&ran);
-    assert_eq!(
-        ran.status.code(),
-        Some(1),
-        "record prints {:?}",
-        String::from_utf8_lossy(&ran.stdout)
-    );
-    assert!(
-        refusal.contains(&recorded) && refusal.contains(&changed),
-        "record names neither {recorded} nor {changed}: {refusal}"
-    );
-    let record = fs::read_to_string(tree.record_file()).expect("the record reads");
-    assert_eq!(
-        record, taken,
-        "a refused install leaves the record as it was"
-    );
+    tree.record_refuses(&third, &stood, &recorded, &changed);
 }
 
 /// Where an include root gives no prefix, `record` compares the digest of the raw bytes: it takes an
