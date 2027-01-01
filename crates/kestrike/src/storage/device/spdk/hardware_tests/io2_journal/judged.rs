@@ -1,0 +1,386 @@
+//! The ignored case `judged` of the journal tenure: the checker of one cycle's measure run, in the form of the io2 case's. It reads the record that the case `measure` of this module published in the state directory, `cell-record`, and prints one line, `RESULT` and one JSON object of the six members the cell's `check` prints. It reads no samples, starts no tool and writes no file, and it reads no variable that names a device. The case compares no figure with a target: it holds each condition that the measure case held ahead of its print again from the numbers the record states, and `ok` is true where the record states exit 0, no cut and each of its three groups of rows as printed.
+//!
+//! - THE-RECORD-ALONE: every condition is read from the record's own members. A record of another form, run, cycle or kind, a record that lacks a member the case reads, a count that does not add up and a group that the record names withheld beside a printed line are each refused with words of their own, with exit 1 and no `RESULT` line.
+//! - THE-CONDITIONS-AGAIN: a group stated as printed is refused where its stretch's numbers do not let it stand, and a group withheld with a word that the numbers give, `unrun`, `flight`, `released`, `share`, `records` or `pass`, where the numbers read another word or none.
+//!
+//! The record read is the one that stands at the name, whichever measure of the run and cycle published it: a run's name and a cycle name no attempt. The measure publishes its record ahead of its lines, so `ok` shows neither a normal exit of the measure nor a delivery of its lines: a caller takes `RESULT` for a measure only where that measure exited 0 and its lines were captured.
+
+use std::io::Write;
+use std::path::Component;
+
+use serde_json::{Value, json};
+
+use super::super::cell::inputs::Reader;
+use super::super::cell::measure::tagged;
+use super::super::cell::owner::FORM;
+use super::super::cell::record::RECORD;
+use super::super::cell::said;
+use super::super::cell::state;
+use super::super::cell::tools::{Printed, limits_as_errors};
+use super::super::cell::units::digest_formed;
+use super::super::io2::admission::KIND;
+use super::super::io2::tenure::SHARE_PERCENT;
+use super::measure::{id, named};
+use super::run::Rows;
+
+/// The reason of a run whose record states a cut, or an exit other than 0.
+const CUT: &str = "judged:cut";
+/// The reason of a run whose capture span's lines alone were withheld, under the 95 percent rule or for released time.
+const CAPTURE_WITHHELD: &str = "judged:capture-withheld";
+/// The reason of every other run that printed a group of its rows short.
+const LINES: &str = "judged:lines";
+
+/// The members of the cell's record that a run of exit 0 states as null.
+const MARKS: [&str; 4] = ["teardown", "unstopped", "release", "limit"];
+
+const USAGE: &str = "\
+judged reads cell-record, the record that the case measure of this module published in the state directory, and
+prints one line: RESULT and one JSON object with the members ok, open, reason_code, format_version, first_hit_ms
+and refill_s. Run its ignored case behind the measure case of the same run and cycle:
+  <test executable> --ignored --exact storage::device::spdk::hardware_tests::io2_journal::judged::judged --nocapture
+Variables; every other variable of the measure case is left unread:
+  KESTRIKE_CELL_RUN    the run's name, as the measure case reads it
+  KESTRIKE_CELL_CYCLE  the cycle, a whole number
+  KESTRIKE_CELL_STATE  the state directory, an absolute path with no .. component; the case reads one file in it
+ok is true where the record states exit 0, no cut and each of its three groups of rows as printed: the load's
+rate, the two rows of the span journal and the two rows of the span journal-capture. Otherwise reason_code
+reads judged:cut where the record states a cut or an exit other than 0, judged:capture-withheld where the
+capture span's rows alone were withheld with the word share or released, and judged:lines for every other
+group that was withheld. open, format_version, first_hit_ms and refill_s are null: the run makes no restart.
+No figure is compared with a target.
+Exit 0 where the line was printed, whether ok reads true or false. Exit 1 with no RESULT line:
+where the state directory holds no cell-record or the record cannot be read;
+where the record is of another form, run, cycle or kind, or is not, byte for byte, the text the measure case
+writes for the value it parses to, with at most one line feed behind it;
+where the record lacks a member this case reads, the member journal_run among them, which the record of
+another entry's measure does not state;
+where a count does not add up: a stretch whose records, sealed or written blocks are not the difference of its
+two readings of the log, whose log reads fewer at its close than at its opening or more blocks written than
+sealed, whose rows are not the mix that a stretch which closed held (a get or a fill refused or failed, a hit
+in the load, another count of completed rows than the load's acknowledged fills, or than a span's hits and two
+rows for each acknowledged fill), whose microseconds in flight and released pass its length, or whose most
+unwritten blocks lie below either of its two readings; and a measures that is another number than the ids its
+three groups state;
+where a group is named withheld beside a printed line, or is stated as printed with a word of why not, as
+withheld with none, or as printed beside other ids than its rows';
+where a group is stated as printed and the numbers of its stretch do not let it stand: no stretch of its name,
+for the span journal a microsecond in flight or released or another count of records than its acknowledged
+fills, for the span journal-capture a released microsecond, less than 95 percent of its length in flight, a
+length of 0, another count of records than its acknowledged fills or a pass that did not run intact, and for
+each printed group a log that the record does not state as open, or a samples digest of its file that is no
+text of 64 lowercase hexadecimal digits;
+where a group is withheld with one of the words unrun, flight, released, share, records and pass and the
+numbers read another word or none, or with the word cut beside no cut of the record;
+and where the record's exit contradicts its lines: exit 0 with no id stated, another exit with one, or exit 0
+beside a teardown, unstopped, release or limit that is not null.
+Exit 1 as well where standard output refuses the line. Exit 2 with this text for a variable that is refused,
+and where the case cannot set the process to ignore SIGXFSZ.";
+
+fn usage(why: &str) -> i32 {
+    said::said(format_args!("judged: {why}\n{USAGE}"));
+    2
+}
+
+fn failed(why: &str) -> i32 {
+    said::said(format_args!("judged: {why}"));
+    1
+}
+
+/// The member `name` of `object`, or the refusal of an object that lacks it: a member that the record states as null is read as null, and one that it lacks is not.
+fn stated<'r>(object: &'r Value, name: &str) -> Result<&'r Value, String> {
+    (object.get(name)).ok_or_else(|| format!("the record states no {name}"))
+}
+
+/// The member `name` of `object` as an unsigned whole number, or the refusal of an object that lacks it or states another value there.
+fn counted(object: &Value, name: &str) -> Result<u64, String> {
+    let value = stated(object, name)?;
+    (value.as_u64()).ok_or_else(|| format!("the record's {name} is no unsigned whole number"))
+}
+
+/// One stretch as the record states it: the counts the case holds its conditions to.
+struct Stretch {
+    phase: String,
+    length_us: u64,
+    fills: u64,
+    records: u64,
+    in_flight_us: u64,
+    released_us: u64,
+}
+
+/// The refusal of a stretch whose count `of` does not add up.
+fn unsummed(phase: &str, of: &str) -> String {
+    format!("{phase}: its count of {of} does not add up")
+}
+
+/// Reads one stretch of the record's `stretches` and holds its counts to each other: `records`, `sealed` and `written` are the differences of the log's two readings, neither reading of the log states more blocks written than sealed and the closing one states no less than the opening one, the rows are the mix that a stretch which closed held, the microseconds in flight and released are no more than the length, and the most unwritten blocks lie at or above each of the two readings. The mix: a stretch closes only where no get was refused or failed and no fill refused or failed; the load's rows are its acknowledged fills and no hit; and a span's rows are its hits and two rows for each acknowledged fill, the get that missed and the fill it queued.
+fn stretch(value: &Value) -> Result<Stretch, String> {
+    let phase = stated(value, "phase")?.as_str();
+    let phase = phase.ok_or("the record's phase is no text")?.to_owned();
+    let log = stated(value, "log")?;
+    let (opened, closed) = (stated(log, "opened")?, stated(log, "closed")?);
+    let mut behind = [0, 0];
+    for name in ["records", "sealed", "written"] {
+        let (from, to) = (counted(opened, name)?, counted(closed, name)?);
+        if to.checked_sub(from) != Some(counted(value, name)?) {
+            return Err(unsummed(&phase, name));
+        }
+    }
+    for (at, read) in [opened, closed].into_iter().enumerate() {
+        let unwritten = counted(read, "sealed")?.checked_sub(counted(read, "written")?);
+        behind[at] = unwritten.ok_or_else(|| unsummed(&phase, "written"))?;
+    }
+    if counted(value, "unwritten_most")? < behind[0].max(behind[1]) {
+        return Err(unsummed(&phase, "unwritten_most"));
+    }
+    let mut unmet = 0u64;
+    for name in ["refused", "failed", "fills_refused", "fills_failed"] {
+        unmet = unmet.saturating_add(counted(value, name)?);
+    }
+    let (hits, fills) = (counted(value, "hits")?, counted(value, "fills")?);
+    let rows = match phase.as_str() {
+        "load" if hits == 0 => Some(fills),
+        "load" => None,
+        _ => fills
+            .checked_mul(2)
+            .and_then(|pairs| pairs.checked_add(hits)),
+    };
+    if unmet > 0 || rows != Some(counted(value, "completed")?) {
+        return Err(unsummed(&phase, "completed"));
+    }
+    let (length_us, in_flight_us, released_us) = (
+        counted(value, "length_us")?,
+        counted(value, "in_flight_us")?,
+        counted(value, "released_us")?,
+    );
+    if in_flight_us.saturating_add(released_us) > length_us {
+        return Err(unsummed(&phase, "in_flight_us"));
+    }
+    counted(value, "polls")?;
+    Ok(Stretch {
+        phase,
+        length_us,
+        fills,
+        records: counted(value, "records")?,
+        in_flight_us,
+        released_us,
+    })
+}
+
+/// The word that the numbers of `stretches` give for the lines of `rows`, or `None` where they let the lines stand: the measure case's own conditions, read again from what the record states. `unrun` where no stretch of the group's name closed; for the span "journal" `flight` for a microsecond in flight or released and `records` for another count of records than its acknowledged fills; for the span "journal-capture" `released` for a released microsecond, `share` for less than 95 percent of its length in flight or a length of 0, `records` as for the other span, and `pass` for a pass that did not run intact. The load's line is held to its stretch alone.
+fn read(rows: Rows, stretches: &[Stretch], intact: bool) -> Option<&'static str> {
+    let Some(span) = stretches.iter().find(|span| span.phase == rows.stretch()) else {
+        return Some("unrun");
+    };
+    let held = span.length_us > 0
+        && u128::from(span.in_flight_us) * 100
+            >= u128::from(span.length_us) * u128::from(SHARE_PERCENT);
+    match rows {
+        Rows::Rate => None,
+        Rows::Journal if span.in_flight_us > 0 || span.released_us > 0 => Some("flight"),
+        Rows::Capture if span.released_us > 0 => Some("released"),
+        Rows::Capture if !held => Some("share"),
+        _ if span.records != span.fills => Some("records"),
+        Rows::Capture if !intact => Some("pass"),
+        _ => None,
+    }
+}
+
+/// The name of a group of rows in the record, and of its samples file under `samples_sha256`.
+fn named_in(rows: Rows) -> (&'static str, &'static str) {
+    match rows {
+        Rows::Journal => ("journal", "journal"),
+        Rows::Capture => ("capture", "capture"),
+        Rows::Rate => ("rate", "journal"),
+    }
+}
+
+/// One group of the record's `rows`, held to the record's own numbers: whether it is stated as printed, with the word that withheld it and the count of the ids it states. A group is stated as printed with no word and the ids of its rows, each once, or as withheld with a word and no id. A printed group's stretch lets it stand by the numbers ([`read`]), the record states that the tenure's log read open, and its samples file states a digest; a group withheld with a word that the numbers give reads that word by them, and one withheld as `cut` stands beside a cut of the record. A stretch of the record states the log's reading at both of its ends, and the measure case cuts a stretch whose log reads not open at either, so the two readings are that condition of the stretch's rows.
+fn group(
+    record: &Value,
+    (rows, kind): (Rows, &str),
+    (stretches, intact): (&[Stretch], bool),
+) -> Result<(bool, Option<String>, u64), String> {
+    let run = stated(record, "journal_run")?;
+    let (name, file) = named_in(rows);
+    let stated_rows = stated(stated(run, "rows")?, name)?;
+    let printed = stated(stated_rows, "printed")?.as_bool();
+    let printed = printed.ok_or_else(|| format!("{name}: printed is neither true nor false"))?;
+    let withheld = match stated(stated_rows, "withheld")? {
+        Value::Null => None,
+        Value::String(word) => Some(word.clone()),
+        _ => return Err(format!("{name}: withheld is neither null nor a text")),
+    };
+    let targets = stated(stated_rows, "targets")?.as_array();
+    let targets = targets.ok_or_else(|| format!("{name}: targets is no list"))?;
+    let (measures, suffix) = named(rows);
+    let own: Vec<Value> = (measures.iter())
+        .map(|measure| Value::from(id(kind, measure, suffix)))
+        .collect();
+    let by_numbers = read(rows, stretches, intact);
+    match (printed, &withheld) {
+        (false, Some(_)) if !targets.is_empty() => {
+            return Err(format!("{name}: named withheld beside a printed line"));
+        }
+        (true, Some(_)) | (false, None) => {
+            return Err(format!(
+                "{name}: stated as printed with a word of why not, or as withheld with none"
+            ));
+        }
+        (true, None) => {
+            let listed = own.iter().all(|id| targets.contains(id)) && targets.len() == own.len();
+            if !listed {
+                return Err(format!(
+                    "{name}: stated as printed beside other ids than its rows'"
+                ));
+            }
+            if let Some(word) = by_numbers {
+                return Err(format!(
+                    "{name}: stated as printed beside a stretch that reads {word}"
+                ));
+            }
+            if stated(run, "log_open")? != &Value::Bool(true) {
+                return Err(format!(
+                    "{name}: stated as printed beside a log that did not read open"
+                ));
+            }
+            let digest = stated(stated(run, "samples_sha256")?, file)?.as_str();
+            if !digest.is_some_and(digest_formed) {
+                return Err(format!(
+                    "{name}: stated as printed beside no digest of its samples"
+                ));
+            }
+        }
+        (false, Some(word)) => {
+            let numbered = ["unrun", "flight", "released", "share", "records", "pass"];
+            if numbered.contains(&word.as_str()) && by_numbers != Some(word.as_str()) {
+                return Err(format!(
+                    "{name}: withheld as {word} beside a stretch that reads {by_numbers:?}"
+                ));
+            }
+            if word == "cut" && stated(record, "cut")?.is_null() {
+                return Err(format!(
+                    "{name}: withheld as cut beside no cut of the record"
+                ));
+            }
+        }
+    }
+    Ok((printed, withheld, targets.len() as u64))
+}
+
+/// The `RESULT` object of the measure run whose record is `text`, where that record is the journal case's, of the cell's form and of `run`, `cycle` and `kind`; otherwise what kept the record from being read as that run's. `text` is the measure case's serialized form of the value it parses to, with at most one line feed behind it: the comparison refuses a member stated twice at any depth, since the parser keeps the last value of a name. The record's stretches are each held to their own counts ([`stretch`]), its three groups to the stretches' numbers ([`group`]), its `measures` to the ids the groups state, and its exit to its lines: exit 0 stands beside one id or more and the cell's marks of an end that is not clean as null, and another exit beside no id. `ok` is true where the record states exit 0, no cut and each group as printed. The reasons stand in this order: [`CUT`] for a cut or an exit other than 0, [`CAPTURE_WITHHELD`] where the capture span's group alone is withheld, with the word `share` or `released`, and [`LINES`] for every other group withheld. The object holds the six members of the cell's `check`, four of them null: the run makes no restart.
+pub(super) fn resulted(text: &str, (run, cycle): (&str, u64), kind: &str) -> Result<Value, String> {
+    let record: Value =
+        serde_json::from_str(text).map_err(|_| "the record is no JSON text".to_owned())?;
+    if record.to_string() != text.strip_suffix('\n').unwrap_or(text) {
+        return Err("the record is not the text the measure case writes".to_owned());
+    }
+    let own = record["form"] == FORM
+        && record["run"] == run
+        && record["cycle"] == cycle
+        && record["kind"] == kind;
+    if !own {
+        return Err("the record is of another form, run, cycle or kind".to_owned());
+    }
+    let journal = stated(&record, "journal_run")?;
+    let exit = (stated(&record, "exit")?.as_i64()).ok_or("the record's exit is no whole number")?;
+    let cut = match stated(&record, "cut")? {
+        Value::Null => false,
+        Value::String(_) => true,
+        _ => return Err("the record's cut is neither null nor a text".to_owned()),
+    };
+    let listed = stated(journal, "stretches")?.as_array();
+    let listed = listed.ok_or("the record's stretches is no list")?;
+    let stretches = listed.iter().map(stretch).collect::<Result<Vec<_>, _>>()?;
+    let intact = match stated(journal, "pass")? {
+        Value::Null => false,
+        pass => stated(pass, "intact")? == &Value::Bool(true),
+    };
+    let numbers = (stretches.as_slice(), intact);
+    let mut ids = 0u64;
+    let mut groups = Vec::new();
+    for rows in [Rows::Journal, Rows::Capture, Rows::Rate] {
+        let (printed, withheld, stated_ids) = group(&record, (rows, kind), numbers)?;
+        ids += stated_ids;
+        groups.push((rows, printed, withheld));
+    }
+    if counted(&record, "measures")? != ids {
+        return Err("the record's measures does not add up to the ids its rows state".to_owned());
+    }
+    let mut marked = false;
+    for mark in MARKS {
+        marked |= !stated(&record, mark)?.is_null();
+    }
+    if (exit == 0) != (ids > 0) || (exit == 0 && marked) {
+        return Err("the record's exit contradicts its lines or its end".to_owned());
+    }
+    let printed = |of: Rows| {
+        groups
+            .iter()
+            .any(|(rows, printed, _)| *rows == of && *printed)
+    };
+    let capture_alone = printed(Rows::Journal) && printed(Rows::Rate) && {
+        let word = |(rows, _, word): &(Rows, bool, Option<String>)| {
+            (*rows == Rows::Capture).then(|| word.clone()).flatten()
+        };
+        let word = groups.iter().find_map(word);
+        matches!(word.as_deref(), Some("share" | "released"))
+    };
+    let whole = groups.iter().all(|(_, printed, _)| *printed);
+    let reason = match (cut || exit != 0, capture_alone, whole) {
+        (true, _, _) => Some(CUT),
+        (false, true, _) => Some(CAPTURE_WITHHELD),
+        (false, false, false) => Some(LINES),
+        (false, false, true) => None,
+    };
+    Ok(json!({
+        "ok": reason.is_none(),
+        "open": null,
+        "reason_code": reason,
+        "format_version": null,
+        "first_hit_ms": null,
+        "refill_s": null,
+    }))
+}
+
+/// The case over `var`, for a record of `kind`, with `out` as its standard output: exit 0 behind the `RESULT` line, exit 1 and no line where the state directory holds no record that [`resulted`] reads as this run's, exit 1 as well where `out` refuses the line, and exit 2 with the usage text for a refused variable. The record is read once, as a regular file of at most the cell's bound of a state text, with no link followed at its name.
+pub(super) fn judged_as(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    kind: &str,
+    out: &mut impl Write,
+) -> i32 {
+    let reader = Reader(var);
+    let read = (reader.run()).and_then(|run| Ok((run, reader.number("CYCLE")?)));
+    let (run, cycle) = match read {
+        Ok(scope) => scope,
+        Err(name) => return usage(&name),
+    };
+    let state = match reader.path("STATE") {
+        Ok(state) if !state.components().any(|part| part == Component::ParentDir) => state,
+        _ => return usage(&Reader::name("STATE")),
+    };
+    let text = match state::read(&state, RECORD) {
+        Ok(Some(text)) => text,
+        Ok(None) => return failed(&format!("the state directory holds no {RECORD}")),
+        Err(error) => return failed(&format!("{RECORD}: {:?}", error.kind())),
+    };
+    let result = match resulted(&text, (&run, cycle), kind) {
+        Ok(result) => result,
+        Err(why) => return failed(&format!("{RECORD}: {why}")),
+    };
+    match tagged(out, "RESULT", &result.to_string()) {
+        Ok(()) => 0,
+        Err(error) => failed(&format!("standard output: {:?}", error.kind())),
+    }
+}
+
+/// The checker of a measure run of the journal tenure; it ends the process with the command's status, since libtest's own failure status is 101. It ignores `SIGXFSZ` ahead of the case, so a write of the line that meets the process's file size limit returns an error and the case ends with exit 1.
+#[test]
+#[ignore = "needs a cell: the state directory of a run of this module's measure case, and KESTRIKE_CELL_RUN, KESTRIKE_CELL_CYCLE and KESTRIKE_CELL_STATE as that run had them"]
+fn judged() {
+    said::entered();
+    let status = match limits_as_errors() {
+        Ok(()) => judged_as(&|name| std::env::var_os(name), KIND, &mut Printed),
+        Err(reason) => usage(&reason),
+    };
+    std::process::exit(status);
+}

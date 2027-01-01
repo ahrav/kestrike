@@ -340,7 +340,8 @@ and the most unwritten blocks read at the stretch's two ends and at its settles 
 opening, the turns and the microseconds that the wait of the tenure's opening took, under the working value
 opening_bound_s; pass, its units, pace, encode time, whether it ran intact and what ended it early; polls, the
 count of the tenure's clock where the run's own steps ended, with polls_a_ns and clock_polls_most; cut_in, the
-stretch whose own step cut the run; each judge's refusal; and the working values.";
+stretch whose own step cut the run; each judge's refusal; and the working values. The case judged of this
+module reads that record.";
 
 fn usage(why: &str) -> i32 {
     said::said(format_args!("measure: {why}\n{USAGE}\n{NOTE}"));
