@@ -10,9 +10,6 @@
 //! in each row that holds one, and [`reworded`] states both differences once.
 
 use std::collections::BTreeMap;
-use std::sync::LazyLock;
-
-use regex::Regex;
 
 use crate::gameday::test_support::{
     Fixture, Judged, Judging, RECORDED, detail, encoded, field, field_mut, object, text, update,
@@ -109,17 +106,44 @@ fn stated(judged: &Judged) -> String {
 /// writes it, each as `line_sorted` spells it.
 const ESCAPED: (&str, &str) = ("\\\\u0378", "\\u0378");
 
-/// The clause that ends the library's `held` sentence of `origin-load`: its fixed words around the figures
-/// of one interval, or the words for a run with no request behind the stop.
-static HIGHEST: LazyLock<Regex> = LazyLock::new(|| {
-    let number = r"-?[0-9]+(\.[0-9]+)?(e[-+]?[0-9]+)?";
-    let interval = format!(
-        r"the highest observed interval \[{number}, {number}\) holds [0-9]+ origin requests in {number} s"
-    );
-    let undecided = "(, [0-9]+ more within the clock error of the stop)?";
-    let none = "no interval holds an origin request";
-    Regex::new(&format!("^; ({interval}{undecided}|{none})$")).expect("the pattern compiles")
-});
+/// The highest interval of each row that holds the reference's `held` sentence of `origin-load`, but for the
+/// rows of [`PEAKS`]. The held fixture's run window is [100, 400) in intervals of 30 s, and its stop at 112
+/// joins [112, 130) to [130, 160). Behind the stop its origin log holds 3 requests in those 48 s, then 2, 1,
+/// 2, 1, 1, 2, 1 and 2 in 30 s each, so the 2 from 160 on are the first of the highest rate.
+const PEAK: &str = "[160, 190) holds 2 origin requests in 30 s";
+
+/// The highest interval of each other such row, worked by hand from the row's own stop, clock error,
+/// interval and origin log. A stop at 100.5 or 101 joins [100.5, 130) or [101, 130) to [130, 160), which then
+/// holds the requests at 122, 143 and 150, and the one at 101 within the clock error of 1 or 0.75.
+const PEAKS: [(&str, &[usize]); 7] = [
+    (
+        "[100.5, 160) holds 3 origin requests in 59.5 s, 1 more within the clock error of the stop",
+        &[
+            4, 5, 50, 51, 52, 60, 61, 62, 63, 64, 65, 68, 72, 75, 76, 100, 102, 107, 110, 207,
+        ],
+    ),
+    // 62 requests at 99.75, ahead of the run window, and the one at 101 lie within 1 s of the stop.
+    (
+        "[100.5, 160) holds 3 origin requests in 59.5 s, 63 more within the clock error of the stop",
+        &[6],
+    ),
+    // 40 requests at 111.5 lie within 1 s of the stop at 112.
+    (
+        "[112, 160) holds 3 origin requests in 48 s, 40 more within the clock error of the stop",
+        &[7],
+    ),
+    // Intervals of 1.875 s: the stop at 112 joins [112, 113.125) to the next, which ends at 115 and holds 3
+    // requests at 113.25.
+    ("[112, 115) holds 3 origin requests in 3 s", &[8]),
+    // One request more, at 139.5 or at 120.
+    ("[112, 160) holds 4 origin requests in 48 s", &[17, 55]),
+    // No clock error, so the request at 101 is behind the stop at 100.5.
+    ("[100.5, 160) holds 4 origin requests in 59.5 s", &[126]),
+    (
+        "[101, 160) holds 3 origin requests in 59 s, 1 more within the clock error of the stop",
+        &[223],
+    ),
+];
 
 /// The `held` sentence of `no-origin-before-hit` as the reference writes it, and as the library does.
 const BEFORE_HIT: (&str, &str) = (
@@ -128,23 +152,22 @@ const BEFORE_HIT: (&str, &str) = (
      send time of its first hit; delivery order is unobserved",
 );
 
-/// `reworded` gives the reference's `record` the library's words where the library's record `given` states
-/// one of the two differences, and tells for `origin-load` and for `no-origin-before-hit` whether it did.
-/// The reference's sentence of `origin-load` opens the library's, and [`HIGHEST`] holds the rest.
-fn reworded(record: &mut Value, given: &Value) -> [bool; 2] {
+/// `reworded` gives the reference's `record` of row `at` the library's words where it holds one of the two
+/// sentences, and tells for `origin-load` and for `no-origin-before-hit` whether it did. The reference's
+/// sentence of `origin-load` opens the library's, and [`PEAKS`] or [`PEAK`] names the interval of the rest.
+fn reworded(record: &mut Value, at: usize) -> [bool; 2] {
     let take = |record: &mut Value, rule: &str, sentence: &str| {
         let entry = field_mut(field_mut(record, "rules"), rule);
         update(entry, &[("detail", Value::Array(vec![text(sentence)]))]);
     };
     let mut taken = [false; 2];
-    if let ([recorded], [library]) = (
-        detail(record, "origin-load").as_slice(),
-        detail(given, "origin-load").as_slice(),
-    ) && recorded.starts_with("each interval from ")
-        && let Some(clause) = library.strip_prefix(recorded.as_str())
-        && HIGHEST.is_match(clause)
+    if let [recorded] = detail(record, "origin-load").as_slice()
+        && recorded.starts_with("each interval from ")
     {
-        take(record, "origin-load", library);
+        let peak = PEAKS.iter().find(|(_, rows)| rows.contains(&at));
+        let peak = peak.map_or(PEAK, |(peak, _)| *peak);
+        let sentence = format!("{recorded}; the highest observed interval {peak}");
+        take(record, "origin-load", &sentence);
         taken[0] = true;
     }
     if detail(record, "no-origin-before-hit") == [BEFORE_HIT.0] {
@@ -201,10 +224,8 @@ fn each_recorded_evidence_is_judged_to_the_result_the_reference_gives() {
             named.insert("sha256", text(&hexdigest(seal)));
         }
         let judged = judging.judged_files(&files);
-        if let (Some(record @ Value::Object(_)), Some(library)) =
-            (expected.get_mut("record"), &judged.record)
-        {
-            let [origin, witness] = reworded(record, library);
+        if let Some(record @ Value::Object(_)) = expected.get_mut("record") {
+            let [origin, witness] = reworded(record, at);
             highest += usize::from(origin);
             before_hit += usize::from(witness);
             either += usize::from(origin || witness);
