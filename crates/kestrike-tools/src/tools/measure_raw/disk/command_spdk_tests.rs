@@ -218,38 +218,44 @@ fn clock_that_notes_the_grant(begun: Instant, asked: Duration) -> Duration {
     asked.max(Duration::from_secs(1))
 }
 
-/// `taken` runs the point of a cell that `made` builds with its line, and returns the cell
+/// `taken` runs the point of a cell that `made` hands it with its line, and returns the cell
 /// whose point was taken. On this road the command counts fio's own 42 s from ahead of fio's
-/// start, so a start that outlasts them cuts a run that no case asked to be cut. `taken` builds
-/// a new cell and runs the point once more, and no more than once, only on evidence that the
-/// run was not observed: the refusal is the command's sentence for that bound, whole, with one
-/// of its two ends of fio, the record ends 1 with it and holds no rung, and the stand-in's
-/// first line, which writes `starts`, was not found ahead of the bound's end, on the clock the
-/// command counted it from. A run that was cut though its stand-in had begun, any other
-/// refusal, and a second cut fail the case with what each attempt showed.
-fn taken(said: &str, made: impl Fn() -> (Cell, String)) -> Cell {
+/// start, so a start that outlasts them cuts a run that no case asked to be cut. `taken` asks
+/// `made` for one more cell and runs the point once more, and no more than once, only on
+/// evidence that the run was not observed: the refusal is the command's sentence for that
+/// bound, whole, with one of its three ends of fio, the record ends 1 with it and holds no rung,
+/// and the line that fio's stand-in writes into `order` as it begins its run through SPDK was
+/// not found ahead of the bound's end, on the clock the command counted it from. Only that run
+/// writes the line, so a fio that the condition ran ahead of the point does not stand for it.
+/// A run that was cut though its stand-in had begun, any other refusal, and a second cut fail
+/// the case with what each attempt showed.
+fn taken(said: &str, mut made: impl FnMut() -> (Cell, String)) -> Cell {
     let bound = "a run of fio reached its 42 s";
+    // A fio that began behind the bound's end is ended by the command's SIGINT, as a process
+    // that takes it or as one that it kills, or it has ended by itself ahead of the command's
+    // first look at it.
     let ends = [
         format!("{bound}, and SIGINT ended fio"),
         format!(
             "{bound}, and fio ended with signal: 2 (SIGINT), so its drives stay bound: reboot \
              the host ahead of the next bind"
         ),
+        format!("{bound} ahead of fio's end"),
     ];
     let mut cut: Option<String> = None;
     loop {
         let (mut cell, line) = made();
         cell.host.clock = clock_that_notes_the_grant;
         GRANTED.set(None);
-        let began = || !lines(&cell, "starts").is_empty();
+        let began = || lines(&cell, "order").iter().any(|line| line == "fio spdk");
         let (ran, began) = found(began, || ran(&cell, Word::Point, "spdk", &line));
         let Err(refusal) = ran else { return cell };
         let granted = GRANTED.get();
         let end = granted.map(|granted| granted + Duration::from_secs(42));
         let late = end.is_some_and(|end| began.is_none_or(|began| began >= end));
         let shown = format!(
-            "{refusal:?}, with fio granted its time at {granted:?} and its first line found at \
-             {began:?}"
+            "{refusal:?}, with fio granted its time at {granted:?} and its line in `order` found \
+             at {began:?}"
         );
         assert!(
             ends.contains(&refusal) && late && cut.is_none(),
