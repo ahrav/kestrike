@@ -9077,6 +9077,7 @@ enum First {
 /// `volume_state(record, volume) != Err(VolumeMismatch::ForeignShard)` triggers `Rerun::RoleChanged`.
 #[test]
 fn a_park_judges_one_role_read_for_another_shard_s_name_and_keeps_the_status_it_took() {
+    use crate::failover::records::Record;
     let (shard, holder) = (inputs().shard(), *inputs().holder());
     let another = crate::net::ownership::Shard::new(shard.get() + 1).unwrap();
     let starting = Status::idle(shard, holder.volume, run(2), Phase::Starting);
@@ -9209,6 +9210,21 @@ fn a_park_judges_one_role_read_for_another_shard_s_name_and_keeps_the_status_it_
             found,
             "{first:?}: what each call of `park` found in the cell"
         );
+        if late {
+            let (volume, record) = (Key::Volume(holder.volume), Key::Shard(shard));
+            let pair = [Request::Read(volume), Request::Read(record)];
+            let item = world.store.0.borrow().current(&volume).cloned().unwrap();
+            assert_eq!(
+                VolumeRecord::decode(&item.value).unwrap().shard,
+                Some(another),
+                "{first:?}: the late name stands behind the park"
+            );
+            assert_eq!(
+                ran.recorder.take(),
+                [&pair[..], &pair[..]].concat(),
+                "{first:?}: a role read ahead of the late name, and one behind it"
+            );
+        }
         assert_eq!(
             ending.unpublished.map(|status| *status),
             unpublished,
