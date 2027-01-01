@@ -23,6 +23,7 @@ use crate::storage::checkpoint::{PlacementRefusal, ReserveRefusal, StageRefusal}
 use crate::storage::device::sim::Media;
 use crate::storage::next_start_fixture::Composition;
 use crate::storage::owner_fixture::set_clock;
+use crate::storage::store::Version;
 use crate::storage::store::sim::{Arm, Shared};
 use crate::storage::volume_fixture::{BUFFER, specs_with};
 use crate::storage::{FillPublishError, InvalidateError, NextStart, SuffixShort};
@@ -2506,6 +2507,9 @@ struct Behind {
     /// The open, whether the roll holds the view and whether the duties hold the read they held at the move, on the
     /// turn that adopted the first view behind the move.
     adopted: (super::Open, bool, bool),
+    /// The record the duties held on that turn, and the one the move stored, each with its version.
+    read: Option<(Version, ShardRecord)>,
+    stored: (Version, ShardRecord),
     starts: u32,
     drained: bool,
     exit: Exit,
@@ -2527,6 +2531,7 @@ fn moved_behind_the_open(
         let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline(), 0);
         let store = stage.store.clone();
         let (mut held, mut adopted, mut drained) = (None, None, false);
+        let mut stored = None;
         let ended = Cell::new(false);
         let (served, _) = stage.serve_until(
             |_, _, stop| {
@@ -2556,6 +2561,7 @@ fn moved_behind_the_open(
                             moved(&mut record, session, &layout);
                             record
                         });
+                        stored = Some(crate::storage::store_tests::stored(&store));
                         match base {
                             Base::Older => assert!(duties.read.is_some(), "premise"),
                             Base::Absent => duties.read = None,
@@ -2578,15 +2584,20 @@ fn moved_behind_the_open(
                 if adopted.is_none() && duties.views > views && duties.viewing.is_none() {
                     let viewed = duties.rolling.as_ref().unwrap().viewed.is_some();
                     let kept = duties.read.as_ref().map(|read| read.version()) == version;
-                    adopted = Some((duties.open, viewed, kept));
+                    let read = duties.read.as_ref();
+                    let read = read.map(|read| (read.version(), *read.value()));
+                    adopted = Some(((duties.open, viewed, kept), read));
                 }
                 ended.set(now >= at + 64 * VIEW_US);
                 exit
             },
         );
-        assert!(held.is_some(), "premise: the tenure opened");
+        let stored = stored.expect("premise: the tenure opened");
+        let (adopted, read) = adopted.expect("premise: a view followed the move");
         Behind {
-            adopted: adopted.expect("premise: a view followed the move"),
+            adopted,
+            read,
+            stored,
             starts: starts(),
             drained,
             exit: served.exit,
@@ -2634,8 +2645,8 @@ fn a_later_view_of_a_suffix_under_no_checkpoint_starts_no_roll_and_stops_the_ope
 
 /// LOAD-BEFORE-CHAIN holds a view behind the open of a tenure whose attach loaded no checkpoint: each suffix of its
 /// record is the tenure's own. The tenure has published its first checkpoint, and both rows move its own suffix one
-/// block up. The row that leaves that block empty stands; the row that puts a predecessor's suffix on it stops the
-/// open.
+/// block up. The row that leaves that block empty stands, and the record that the move stored becomes the duties'
+/// read; the row that puts a predecessor's suffix on it stops the open.
 #[test]
 fn a_later_view_of_a_predecessors_suffix_stops_the_open_of_a_tenure_that_loaded_no_checkpoint() {
     use super::Open::Opened;
@@ -2665,7 +2676,7 @@ fn a_later_view_of_a_predecessors_suffix_stops_the_open_of_a_tenure_that_loaded_
     let stands: Move = |record, session, _| above_one_block(record, session, false);
     let behind = moved_behind_the_open(super::tests::unnamed_volume(), at, stands);
     assert_eq!(behind.adopted.0, Opened, "its own suffix alone: {behind:?}");
-    assert!(!behind.adopted.2, "its own suffix alone: {behind:?}");
+    assert_eq!(behind.read, Some(behind.stored), "its own suffix alone");
     let refused: Move = |record, session, _| above_one_block(record, session, true);
     let behind = moved_behind_the_open(super::tests::unnamed_volume(), at, refused);
     refused_behind_the_open("a predecessor's suffix", &behind);
