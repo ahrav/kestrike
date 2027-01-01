@@ -3594,7 +3594,9 @@ pub(super) fn read_start(
 /// the ledger that the standing check holds, whether the ledger still stands under its name or has left it:
 /// the name decides nothing of what a pass could read. A key that a row behind that count first filled admits
 /// no record, a key that a later row invalidated still does, and a record whose first count is 0 lists no key
-/// that its pass could read. A record
+/// that its pass could read. A record whose first count takes in a row under a later session than that of its
+/// own start's open is refused ahead of the hit and of the miss that it names, behind an interrupted start and
+/// behind none: no writer makes one, since the pass ran ahead of each such row. A record
 /// that those rows refuse and the whole ledger admits lists such a key: no read of its pass saw the
 /// key, and the ledger does not show that the record names nothing, so its evidence is unread and the cycle
 /// is no result, with no pass and no `check:1`. That holds for a record that names a hit with other bytes or
@@ -3713,6 +3715,17 @@ fn changed(
                  keys"
             )
         });
+        // The pass of a start ran ahead of each row that a later session wrote, so no `reuse` writes a first
+        // count that takes in such a row. A record that states one is refused here, ahead of the hit and of the
+        // miss that it names, whatever start it stands behind.
+        let seen = ahead(held.ledger, reused.pass[0]);
+        if let Some(line) = seen.lines.iter().find(|line| line.session > session) {
+            return refused(format!(
+                "the first count of the reuse record takes in a row under session {}, a later one than \
+                 session {session} of the open of start {recovery}, which no reuse writes",
+                line.session
+            ));
+        }
         let lookup = Interrupted::read(dir, base, recovery);
         // The record of the judged start that names no hit, behind an interrupted start: the rules of its own
         // `check` read its misses. Only a lookup that read such a start hands the record on. One that failed
@@ -3745,7 +3758,7 @@ fn changed(
             };
             // The record is held to the keys that its pass could read, by the bytes of the ledger that the
             // standing check holds: whether the ledger still stands under its name decides nothing of them.
-            let filled = domain_ahead(held.ledger, reused.pass[0]);
+            let filled = domain(&seen);
             return match written(&reused, Some(&filled)) {
                 Ok(()) if hit => Ok(Carried::Hit),
                 Ok(()) if whole => {
@@ -3764,7 +3777,7 @@ fn changed(
         if let Some(beyond) = beyond {
             return refused(beyond);
         }
-        let filled = domain_ahead(held.ledger, reused.pass[0]);
+        let filled = domain(&seen);
         match admitted(&interrupted, Some(&reused), Some(&filled)) {
             Ok(_) if hit => Ok(Carried::Hit),
             Ok(_) => {
@@ -3847,7 +3860,9 @@ fn ran_under(dir: &Path, start: u64, base: &Base, loaded: &str) -> Result<(), St
 /// `unserved_alone` judges the keys that `reused` names as missed, the admitted reuse record of start
 /// `recovery`, which opened under `session` and which no interruption stands ahead of ([`uninterrupted`]). It
 /// reads the ledger's rows ahead of the record's own `pass`, its first count: a row behind that count is one
-/// that the pass, a later `check` that refilled a key or a later start appended, and charges nothing.
+/// that the pass, a later `check` that refilled a key or a later start appended, and charges nothing. No row
+/// ahead of the count stands under a later session than the start's: [`changed`] refuses a record whose first
+/// count takes in such a row.
 ///
 /// It returns the count of the misses that fail, and beside it the refusal of the misses that no record of
 /// this check judges. A miss fails where the key's last act among those rows is a fill under the record's
@@ -3879,8 +3894,7 @@ fn unserved_alone(
     };
     ran_under(base.state.as_path(), recovery, &any_launch, &held.loaded)?;
     // The rows that the pass could read: those ahead of its own first count.
-    let mut read = ahead(held.ledger()?, reused.pass[0]);
-    read.lines.retain(|line| line.session <= session);
+    let read = ahead(held.ledger()?, reused.pass[0]);
     if let Some(why) = unbound(&read, opens) {
         return Err(why);
     }

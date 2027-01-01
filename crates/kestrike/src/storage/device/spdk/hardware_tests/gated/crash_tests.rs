@@ -9342,6 +9342,12 @@ fn a_hit_in_the_reuse_record_of_a_start_behind_no_interrupted_start_fails_the_ch
 /// filled first, while the whole ledger admits each record: what such a record names is not read, so the
 /// check of start 4 gives no result beside each, no pass and no `check:1`. The same tally at start 4,
 /// whose first count stands behind the fill, is that start's own and fails the cycle with `check:1`.
+///
+/// A first count that takes in the fill of start 4 admits that key at start 1 and at start 3, and no writer
+/// states one there: the pass of each ran ahead of each row of a later session. Such a record is refused in
+/// words that name the first such row's session, whether it names the hit or, at start 3, a miss of the key,
+/// and its cycle is no result. A check that holds a record to the keys of its rows alone fails the sound
+/// cycle with `check:1` beside the hit and passes it beside the miss.
 #[test]
 fn a_reuse_record_at_a_start_ahead_of_the_cycle_s_first_fill_names_no_hit_of_a_key_that_a_later_start_filled()
  {
@@ -9379,20 +9385,44 @@ fn a_reuse_record_at_a_start_ahead_of_the_cycle_s_first_fill_names_no_hit_of_a_k
         let name = record_name("reuse", ordinal);
         state::publish(dir, &name, line(&record).as_bytes()).unwrap();
     };
-    let (last, (sent, lone, behind, own), _) =
+    let (last, (sent, lone, behind, own, taken), _) =
         tenure(&cycle, (&mut rig, &mut doubled), (4, &given), |_| {
             let sent = fill(exercise, &given);
             let key = first_filled(exercise);
+            let held = Book::open(dir, &exercise.header()).unwrap();
+            let ledger = held.expect("the cycle's ledger").0;
+            let rows = ledger.lines.len() as u64;
             let standing = standing_check(exercise);
             met(1, None, (key, 0));
             let lone = (standing, check_with(exercise, None, 4));
             std::fs::remove_file(dir.join(record_name("reuse", 1))).unwrap();
+            // The records whose first count takes in the fill: the hit at each of the two starts, and at start
+            // 3 the miss of the key beside an exact hit of the next one.
+            let missing = || {
+                let record = json!({
+                    "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 3, "earlier": 2, "read": 2,
+                    "keys": [key, filled(&ledger)[1].0], "exact": 1, "other": [], "missed": [key],
+                    "pass": [rows, rows + 1], "ranges": 0, "covered": 0,
+                });
+                let record: Reused = serde_json::from_value(record).unwrap();
+                let name = record_name("reuse", 3);
+                state::publish(dir, &name, line(&record).as_bytes()).unwrap();
+            };
+            let taken = [(1, None, true), (3, Some(2), true), (3, Some(2), false)];
+            let taken = taken.map(|(ordinal, earlier, hit)| {
+                match hit {
+                    true => met(ordinal, earlier, (key, rows)),
+                    false => missing(),
+                }
+                let checked = check_with(exercise, None, 4);
+                let name = record_name("reuse", ordinal);
+                std::fs::remove_file(dir.join(&name)).unwrap();
+                (name, checked)
+            });
             met(3, Some(2), (key, 0));
             let behind = check_with(exercise, None, 4);
-            let held = Book::open(dir, &exercise.header()).unwrap();
-            let rows = held.expect("the cycle's ledger").0.lines.len() as u64;
             met(4, None, (key, rows));
-            (sent, lone, behind, check_with(exercise, None, 4))
+            (sent, lone, behind, check_with(exercise, None, 4), taken)
         });
     assert_eq!(
         (&last.stopped, sent),
@@ -9434,6 +9464,17 @@ fn a_reuse_record_at_a_start_ahead_of_the_cycle_s_first_fill_names_no_hit_of_a_k
             told.contains(name) && told.contains("filled a key that it lists"),
             "{report}"
         );
+    }
+    for (name, (exit, result, report)) in taken {
+        let told = report["no_result"].as_str().unwrap_or_default();
+        assert_eq!(
+            (exit, &result, result_of(&report)),
+            (1, &Value::Null, &Value::Null),
+            "{name} states a first count that takes in a row of start 4's session: no `reuse` writes it, and \
+             the cycle neither fails on what the record names nor passes by it: {report}"
+        );
+        let row = format!("takes in a row under session {}", sessions[3]);
+        assert!(told.contains(&name) && told.contains(&row), "{report}");
     }
     let (exit, result, report) = own;
     assert_eq!(
