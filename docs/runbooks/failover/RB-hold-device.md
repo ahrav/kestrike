@@ -904,8 +904,8 @@ the driver, and no host report carries it. A serving owner's entry shows the req
 EC2 reports the active volume impaired: its status checks read `warning` or `impaired`, or its state reads
 `creating`, `deleting`, `deleted`, or `error` on fewer than `loss_ticks` (2) complete observations in a row
 (`zone_loop/evidence.rs`); outside state `error`, a missing status row, `insufficient-data` and a status word
-that the listing does not know each give no health, in `creating`, `deleting` and `deleted` as well. The loop
-reads it impaired from the first such
+that the listing does not know each give no health and no impairment, in `creating`, `deleting` and `deleted` as
+well. The loop reads it impaired from the first such
 observation. The shard reads `VolumeImpaired` with the blocker `VolumeImpaired`, and the loop
 provisions nothing for it, alone or beside other impaired volumes. Beside a volume that reads lost, an impaired
 volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/loss.rs`).
