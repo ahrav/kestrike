@@ -1757,7 +1757,9 @@ fn a_witnessed_name_s_later_invocation_fails_with_its_own_panic() {
 
 /// The cases use `/dev/shm` when it resolves to a writable, searchable tmpfs directory and passes
 /// [`crate::scratch::checked`]. [`tmpfs_or`] takes a private tmpfs directory at mode `0o700` and the target of a
-/// link to one; it takes the fallback at mode `0o777`, at mode `0o1777` unless root owns the directory, and for a
+/// link to one, where that check passes each level above it: directly below a sticky `/dev/shm` that others can
+/// write, a level passes only where `statx` reports the mount IDs of the two and they name one mount. It takes
+/// the fallback at mode `0o777`, at mode `0o1777` unless root owns the directory, and for a
 /// checked base on another filesystem.
 #[test]
 fn the_cases_take_dev_shm_only_where_it_is_a_writable_tmpfs_directory() {

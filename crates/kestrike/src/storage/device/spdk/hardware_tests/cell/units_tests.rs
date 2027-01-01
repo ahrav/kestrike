@@ -2102,7 +2102,12 @@ fn each_wait_hands_its_own_deadline_to_the_units_it_asks() {
     std::fs::write(&live, "").unwrap();
     let units = Systemd::new(600);
     let started = dir.join("started");
-    let mark = ["-c".to_owned(), format!(": > '{}'", started.display())];
+    let words = |script: &str, paths: &[&Path]| -> Vec<String> {
+        let paths = paths.iter().map(|path| path.to_str().unwrap());
+        let words = ["-c", script, "sh"].into_iter().chain(paths);
+        words.map(str::to_owned).collect()
+    };
+    let mark = words(": > \"$1\"", &[&started]);
     let unstarted = Err("sh: the limit passed ahead of its start".to_owned());
     let passed = clock_us().unwrap() - 1;
     assert_eq!(
@@ -2131,8 +2136,7 @@ fn each_wait_hands_its_own_deadline_to_the_units_it_asks() {
         Err("sh: unfinished at the limit".to_owned()),
         "a child on fixed readings is ended at its own deadline where that deadline is the lesser limit"
     );
-    let script = format!(": > '{}'; {}", started.display(), marked(&live, &ended));
-    let words = ["-c".to_owned(), script];
+    let words = words(&starting(), &[&live, &ended, &started]);
     // The deadline can expire before `sh` starts, so the test retries to exercise the deadline on a running child.
     const HANDED_US: u64 = 300_000;
     const CALLS: u64 = 600_000_000 / HANDED_US;
@@ -2525,6 +2529,14 @@ fn shell(script: &str) -> std::process::Command {
     command
 }
 
+/// `shell_over` hands the shell `paths` as the arguments `$1`, `$2` and on of `script`, so the shell reads no
+/// character of a path as source.
+fn shell_over(script: &str, paths: &[&Path]) -> std::process::Command {
+    let mut command = shell(script);
+    command.arg("sh").args(paths);
+    command
+}
+
 /// A clock for one call of `ran`. It reads 0 at its first two readings and `base`'s time since the second from then
 /// on, so the limit handed to `ran` counts from `ran`'s second reading.
 pub(crate) fn since_the_spawn(
@@ -2591,13 +2603,18 @@ fn a_child_s_clock_reads_zero_through_its_second_reading_and_the_time_since_it_f
     assert_eq!([clock(), clock(), clock()], [Some(0), Some(0), None]);
 }
 
-fn outlasting(live: &Path) -> String {
-    let live = live.display();
-    format!("n=0; while [ -e '{live}' ] && [ $n -lt 3000 ]; do sleep 0.01; n=$((n + 1)); done")
+/// A shell loop that ends once the file `$1` is gone, or behind 3,000 turns of 10 milliseconds.
+const OUTLASTING: &str =
+    "n=0; while [ -e \"$1\" ] && [ $n -lt 3000 ]; do sleep 0.01; n=$((n + 1)); done";
+
+/// The script that runs [`OUTLASTING`] and makes the file `$2` at its own end.
+fn marked() -> String {
+    format!("{OUTLASTING}; : > \"$2\"")
 }
 
-fn marked(live: &Path, ended: &Path) -> String {
-    format!("{}; : > '{}'", outlasting(live), ended.display())
+/// The script that makes the file `$3` as it starts and then runs as [`marked`] does.
+fn starting() -> String {
+    format!(": > \"$3\"; {}", marked())
 }
 
 fn unended(live: &Path, ended: &Path) {
@@ -2607,8 +2624,8 @@ fn unended(live: &Path, ended: &Path) {
         "the call returned behind the end of the child's own run"
     );
     std::fs::remove_file(live).unwrap();
-    let script = marked(live, ended);
-    let whole = ran("sh", shell(&script), false, (&mut || Some(0), 1));
+    let whole = shell_over(&marked(), &[live, ended]);
+    let whole = ran("sh", whole, false, (&mut || Some(0), 1));
     assert!(
         matches!(&whole, Ok((status, _)) if status.success()),
         "{whole:?}"
@@ -2646,7 +2663,7 @@ fn a_failed_wait_is_no_limit_and_only_a_running_child_at_the_limit_is_killed() {
 fn a_listing_whose_pipe_outlives_the_child_ends_at_the_limit() {
     let scratch = Scratch::new();
     let exiting = scratch.path().join("exiting");
-    let script = format!("sleep 4 & echo listed; : > '{}'", exiting.display());
+    let listing = shell_over("sleep 4 & echo listed; : > \"$1\"", &[&exiting]);
     // The clock starts when it first sees `exiting`, so startup delays do not consume the pipe timeout.
     let mut opened = None::<Instant>;
     let mut clock = || {
@@ -2655,7 +2672,7 @@ fn a_listing_whose_pipe_outlives_the_child_ends_at_the_limit() {
         }
         Some(opened.map_or(0, |opened| opened.elapsed().as_micros() as u64))
     };
-    let ran = ran("sh", shell(&script), true, (&mut clock, 300_000));
+    let ran = ran("sh", listing, true, (&mut clock, 300_000));
     assert!(matches!(ran, Err(Ran::Unknown(why)) if why.contains("stayed open")));
     let since = opened.unwrap().elapsed();
     assert!(since < Duration::from_secs(3), "{since:?}");
@@ -2666,14 +2683,14 @@ fn a_listing_child_beside_a_writer_that_never_pauses_ends_once_its_output_passes
     let scratch = Scratch::new();
     let (live, ended) = (scratch.path().join("live"), scratch.path().join("ended"));
     std::fs::write(&live, "").unwrap();
-    let script = format!("yes & {}", marked(&live, &ended));
+    let writer = shell_over(&format!("yes & {}", marked()), &[&live, &ended]);
     let (mut since, mut last) = (since_the_spawn(clock_us), None);
     let mut clock = || {
         last = since();
         last
     };
     let limit = 10_000_000;
-    let ran = ran("sh", shell(&script), true, (&mut clock, limit));
+    let ran = ran("sh", writer, true, (&mut clock, limit));
     assert!(
         matches!(&ran, Err(Ran::Unknown(why)) if why.contains("bytes of output")),
         "{ran:?}"
@@ -2693,10 +2710,10 @@ fn the_systemd_tools_run_from_the_tool_path_with_path_alone() {
     assert!(absent.contains(TOOL_PATH), "{absent}");
 }
 
-/// `marking` returns a shell command whose `pre_exec` hook writes one byte to `mark` between fork and exec, so the
+/// `marking` returns `command` with a `pre_exec` hook that writes one byte to `mark` between fork and exec, so the
 /// length of the file behind `mark` shows whether a child has spawned. The command owns `mark`, so the descriptor
 /// the hook writes stays open for as long as the command can spawn.
-fn marking(script: &str, mark: std::fs::File) -> std::process::Command {
+fn marking(mut command: std::process::Command, mark: std::fs::File) -> std::process::Command {
     use std::os::fd::AsRawFd;
     use std::os::unix::process::CommandExt;
     let spawned = move || {
@@ -2709,7 +2726,6 @@ fn marking(script: &str, mark: std::fs::File) -> std::process::Command {
             Err(std::io::Error::last_os_error())
         }
     };
-    let mut command = shell(script);
     // SAFETY: Between fork and exec, the hook uses only async-signal-safe operations: it calls `libc::write` once and reads `errno` if `wrote != 1`.
     unsafe { command.pre_exec(spawned) };
     command
@@ -2731,7 +2747,7 @@ fn ran_reads_its_clock_ahead_of_the_spawn_guard_and_again_behind_it_ahead_of_the
     for listing in [false, true] {
         let scratch = Scratch::new();
         let mark = std::fs::File::create_new(scratch.path().join("spawned")).unwrap();
-        let command = marking("exit 0", mark.try_clone().unwrap());
+        let command = marking(shell("exit 0"), mark.try_clone().unwrap());
         let guarded = Arc::new(AtomicBool::new(false));
         let (told, first) = std::sync::mpsc::channel();
         let guard = super::binding::spawn_quiet();
@@ -2791,7 +2807,7 @@ fn a_limit_that_passes_behind_the_spawn_guard_starts_no_child() {
         let touched = scratch.path().join("touched");
         let mark = std::fs::File::create_new(scratch.path().join("spawned")).unwrap();
         let command = marking(
-            &format!("touch '{}'", touched.display()),
+            shell_over("touch \"$1\"", &[&touched]),
             mark.try_clone().unwrap(),
         );
         let mut readings = 0_u64;
@@ -2841,18 +2857,18 @@ fn ran_returns_the_exit_and_its_output_inside_the_limit_and_budget() {
     let (live, ended) = (scratch.path().join("live"), scratch.path().join("ended"));
     std::fs::write(&live, "").unwrap();
     let started = scratch.path().join("started");
-    let script = format!(": > '{}'; {}", started.display(), marked(&live, &ended));
+    let command = shell_over(&starting(), &[&live, &ended, &started]);
     let mut begun = || Some(u64::from(started.exists()));
-    let unfinished = ran("sh", shell(&script), false, (&mut begun, 1));
+    let unfinished = ran("sh", command, false, (&mut begun, 1));
     assert!(
         matches!(unfinished, Err(Ran::Unknown(why)) if why.contains("unfinished at the limit"))
     );
     unended(&live, &ended);
 
     let touched = scratch.path().join("touched");
-    let script = format!("touch '{}'", touched.display());
+    let command = shell_over("touch \"$1\"", &[&touched]);
     let passed = clock_us().unwrap();
-    let late = ran("sh", shell(&script), false, (&mut clock_us, passed));
+    let late = ran("sh", command, false, (&mut clock_us, passed));
     assert!(matches!(late, Err(Ran::Unstarted(why)) if why.contains("ahead of its start")));
     assert!(!touched.exists(), "no child starts past the limit");
 }
@@ -2997,17 +3013,14 @@ fn a_listing_whose_child_runs_past_the_limit_while_a_grandchild_holds_its_pipe_e
     let scratch = Scratch::new();
     let (live, holder) = (scratch.path().join("live"), scratch.path().join("holder"));
     std::fs::write(&live, "").unwrap();
-    let script = format!(
-        "({}) & echo $! > '{}'; wait",
-        outlasting(&live),
-        holder.display()
-    );
+    let script = format!("({OUTLASTING}) & echo $! > \"$2\"; wait");
+    let command = shell_over(&script, &[&live, &holder]);
     let mut held = None;
     let mut clock = || {
         held = held.or_else(|| running(&holder));
         Some(u64::from(held.is_some()))
     };
-    let ran = ran("sh", shell(&script), true, (&mut clock, 1));
+    let ran = ran("sh", command, true, (&mut clock, 1));
     assert!(
         matches!(&ran, Err(Ran::Unknown(why)) if why.contains("unfinished at the limit")),
         "{ran:?}"

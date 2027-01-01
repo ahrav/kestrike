@@ -561,7 +561,8 @@ fn every_outcome_maps_to_the_judges_stratum_name() {
 /// A directory another user can write is refused before the file is created.
 #[test]
 fn the_samples_file_is_created_new_and_never_through_a_link() {
-    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "hit-gate-samples", 0o777);
+    let base = crate::bind::fixture::temp_base();
+    let dir = crate::scratch::own_dir(&base, "hit-gate-samples", 0o700);
     let path = dir.join("run.samples");
     drop(create_samples(&path).expect("a new path is created"));
     assert!(

@@ -2177,7 +2177,7 @@ fn moded(own: &Dir, name: &str, mode: u32) -> PathBuf {
     made
 }
 
-/// A case's root is made only under a base on whose way no other user can rename an entry. A base with a write bit for others or for its group, and a private directory under such a base, are refused at the entry the bit stands on, with nothing made under either; a private directory of the case's own is taken, and the root stands in it.
+/// A case's root is made only under a base on whose way no other user can rename an entry. A base that is not sticky and has a write bit for others or for its group, and a private directory under such a base, are refused at the entry the bit stands on, with nothing made under either; a private directory of the case's own is taken, and the root stands in it. Where the case's own root stands directly below a sticky directory that its group or others can write, the rule takes that private directory only where `statx` reports the mount IDs of those two and they name one mount.
 #[test]
 fn a_base_that_another_user_can_write_is_refused_with_no_root_made_under_it() {
     let own = Dir::new();
