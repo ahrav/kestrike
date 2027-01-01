@@ -37,8 +37,9 @@ pub(super) fn host(path: &Path) -> Result<Opened, Invalid> {
 /// path the search path splits or expands; [`Invalid::Refused`] holding
 /// [`Refusal::Ancestor`](crate::store::Refusal::Ancestor) for a component
 /// of the given path or an ancestor of the resolved path that another user
-/// owns, that is group- or world-writable without the sticky bit, or that
-/// is a symlink; [`Invalid::Unreadable`] when a component's status or the
+/// owns, that is group- or world-writable without the sticky bit, that
+/// is a symlink, or that is not shown to stand on the mount of a sticky
+/// directory above it that others can write; [`Invalid::Unreadable`] when a component's status or the
 /// parent's resolution fails, which [`Unreadable::faulted`] classes as a
 /// refused input or a host fault. It names the output's parent directory
 /// where that resolution finds none, since an absent output is what the

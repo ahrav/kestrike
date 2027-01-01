@@ -668,6 +668,7 @@ fn overflow_user_at(path: &Path) -> Result<u32, String> {
         .ok_or_else(|| format!("premise: {path:?} holds a user ID and one line feed"))
 }
 
+#[derive(Clone, Copy)]
 struct Standing {
     owner: u32,
     mode: u32,
@@ -740,16 +741,18 @@ fn standing(dir: &Path) -> Result<Standing, String> {
 }
 
 /// `walked` visits `root` and its ancestors outermost first. Each visit
-/// opens the directory once.
+/// takes the directory from `read` once, which is [`standing`] outside a
+/// case with planted levels.
 fn walked(
     root: &Path,
+    read: impl Fn(&Path) -> Result<Standing, String>,
     mut holds: impl FnMut(&Path, &Standing) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut chain: Vec<&Path> = root.ancestors().collect();
     chain.reverse();
     chain
         .into_iter()
-        .try_for_each(|dir| holds(dir, &standing(dir)?))
+        .try_for_each(|dir| holds(dir, &read(dir)?))
 }
 
 fn kept(dir: &Path, read: &Standing, users: Users) -> Result<(), String> {
@@ -775,7 +778,7 @@ fn kept(dir: &Path, read: &Standing, users: Users) -> Result<(), String> {
 }
 
 fn kept_chain(root: &Path, users: Users) -> Result<(), String> {
-    walked(root, |dir, read| kept(dir, read, users))
+    walked(root, standing, |dir, read| kept(dir, read, users))
 }
 
 /// `setfsuid` returns the thread's previous file-system user ID as a C
@@ -1202,7 +1205,38 @@ fn admitted(mounts: &[Mount], id: u64, dir: &Path) -> Result<(), String> {
 }
 
 fn local_chain(root: &Path, mounts: &[Mount]) -> Result<(), String> {
-    walked(root, |dir, read| admitted(mounts, read.mount, dir))
+    walked(root, standing, |dir, read| {
+        admitted(mounts, read.mount, dir)
+    })
+}
+
+/// `fit_chain` holds each level on the way to `root`, as `read` gives it,
+/// to its owner, its mode and its mount. Directly below a sticky directory
+/// that its group or others can write, it also holds the level to that
+/// directory's mount. Other accounts can make entries there, and a mount
+/// over one shows the chain the mount's root in the entry's place.
+fn fit_chain(
+    root: &Path,
+    users: Users,
+    mounts: &[Mount],
+    read: impl Fn(&Path) -> Result<Standing, String>,
+) -> Result<(), String> {
+    let mut above: Option<Standing> = None;
+    walked(root, read, |dir, level| {
+        kept(dir, level, users)?;
+        admitted(mounts, level.mount, dir)?;
+        let crossed = above.replace(*level).is_some_and(|above| {
+            // `kept` passed the level above, so a write bit there is a sticky directory's.
+            above.mode & 0o022 != 0 && above.mount != level.mount
+        });
+        if crossed {
+            return Err(format!(
+                "premise: {dir:?} stands on the way to the scratch root on another mount than \
+                 the sticky directory above it, which its group or others can write"
+            ));
+        }
+        Ok(())
+    })
 }
 
 impl Scratch {
@@ -1221,11 +1255,7 @@ impl Scratch {
         case: &str,
         names: &'static [&'static str],
     ) -> Result<Self, String> {
-        let mounts = mounts(info)?;
-        walked(root, |dir, read| {
-            kept(dir, read, users)?;
-            admitted(&mounts, read.mount, dir)
-        })?;
+        fit_chain(root, users, &mounts(info)?, standing)?;
         let fresh = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -1647,6 +1677,45 @@ fn the_scratch_premise_fails_at_the_first_directory_others_can_write() {
              the case's user"
         ))
     );
+}
+
+/// The levels are planted: `/tmp` is a mount of its own below a `/` that
+/// only its owner can write, which the chain passes, and `/tmp/own`, the
+/// case's own directory, is another mount below it, which the chain refuses
+/// by name. Each of the two passes alone by its owner, its mode and its
+/// mount record, so a chain that compares no two levels takes the root.
+#[test]
+fn the_scratch_premise_fails_on_another_mount_below_a_sticky_directory() {
+    let users = Users {
+        caller: 1000,
+        overflow: 65534,
+        root: true,
+    };
+    let table = mounts(
+        b"1 0 8:1 / / rw - xfs /dev/a rw\n\
+        7 1 0:2 / /tmp rw - tmpfs tmpfs rw\n\
+        8 7 0:3 / /tmp/own rw - tmpfs tmpfs rw\n",
+    )
+    .unwrap();
+    for (owner, mode) in [(0, 0o41777), (1000, 0o41777), (0, 0o41770), (0, 0o41702)] {
+        let planted = |dir: &Path| {
+            let (owner, mode, mount) = match dir.to_str() {
+                Some("/") => (0, 0o40755, 1),
+                Some("/tmp") => (owner, mode, 7),
+                _ => (1000, 0o40700, 8),
+            };
+            Ok(Standing { owner, mode, mount })
+        };
+        assert_eq!(
+            fit_chain(Path::new("/tmp/own"), users, &table, planted),
+            Err(
+                "premise: \"/tmp/own\" stands on the way to the scratch root on another mount \
+                 than the sticky directory above it, which its group or others can write"
+                    .to_owned()
+            ),
+            "{owner} {mode:o}"
+        );
+    }
 }
 
 const RECORD: [&str; 4] = ["fifo", "long", "full", "link"];

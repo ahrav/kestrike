@@ -20,8 +20,10 @@
 //! on a view from [`View::unfenced`], `barrier` and `sync_file` return
 //! `Ok` at once.
 
-use std::ffi::CStr;
+use std::ffi::{CStr, CString};
 use std::fs::{OpenOptions, TryLockError};
+use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
@@ -51,9 +53,11 @@ impl View {
     /// directory; [`Error::Refused`] for a directory on another filesystem
     /// type than ext4 or xfs, or one another user owns or whose mode is
     /// not 0700, or holding [`Refusal::Ancestor`] when an ancestor is a
-    /// symlink, is owned by another non-root user, or is group- or
-    /// world-writable without the sticky bit; [`Error::Io`] when the mount
-    /// table or an ancestor's status cannot be read.
+    /// symlink, is owned by another non-root user, is group- or
+    /// world-writable without the sticky bit, or is sticky and not shown to
+    /// share its mount with the entry beneath it, as [`ancestors`] states;
+    /// [`Error::Io`] when the mount table or an ancestor's status cannot be
+    /// read.
     pub fn open(path: &Path) -> Result<Self, Error> {
         let unreadable = |error| Error::Unreadable(Unreadable::from(error));
         let path = step::call(Step::Open, || path.canonicalize()).map_err(unreadable)?;
@@ -481,14 +485,37 @@ fn copy_io(error: &std::io::Error) -> std::io::Error {
 /// symlink is refused, so a `..` component in `path` is checked at the
 /// directory it is spelled beneath.
 ///
+/// Where an ancestor carries the sticky bit and its group or others can
+/// write it, the entry of it that `path` names, which can be `path`
+/// itself, must stand on that ancestor's mount. Other users can make
+/// entries there, and a mount over one shows its own root in the entry's
+/// place. A `..` component and an absent `path` are no such entry. A mount
+/// ID is read at such an ancestor alone.
+///
 /// # Errors
 ///
 /// [`Error::Refused`] holding [`Refusal::Ancestor`] naming the nearest
-/// ancestor that fails; [`Error::Io`] for a failed status query.
+/// ancestor that fails, or the entry beneath a sticky one where the two
+/// mount IDs differ or either cannot be read; [`Error::Io`] for a failed
+/// status query.
 pub(crate) fn ancestors(path: &Path) -> Result<(), Error> {
+    ancestors_by(path, mount_at)
+}
+
+/// [`ancestors`] with `mount` as the reader of a path's mount ID.
+fn ancestors_by(path: &Path, mount: impl Fn(&Path) -> io::Result<u64>) -> Result<(), Error> {
+    let mut below = path;
     for ancestor in path.ancestors().skip(1) {
         let status = step::call(Step::Stat, || ancestor.symlink_metadata())?;
         admit(ancestor, &status)?;
+        if exposes(&status, below) {
+            let level = mount(below);
+            let missing = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+            if below != path || !level.as_ref().is_err_and(missing) {
+                one_mount((ancestor, mount(ancestor)), (below, level))?;
+            }
+        }
+        below = ancestor;
     }
     Ok(())
 }
@@ -499,22 +526,69 @@ pub(crate) fn ancestors(path: &Path) -> Result<(), Error> {
 /// caller creates it. The check runs before the caller creates anything,
 /// so a symlink in the given prefix is refused while every component below
 /// the first existing ancestor is still absent; the canonical path's check
-/// at the call site then covers the created path.
+/// at the call site then covers the created path. The rule's mount clause
+/// holds each existing component beneath a sticky ancestor.
 ///
 /// # Errors
 ///
 /// [`Error::Refused`] holding [`Refusal::Ancestor`] naming the nearest
 /// component that fails; [`Error::Io`] for a failed status query.
 pub(crate) fn given_ancestors(path: &Path) -> Result<(), Error> {
+    given_ancestors_by(path, mount_at)
+}
+
+/// [`given_ancestors`] with `mount` as the reader of a path's mount ID.
+fn given_ancestors_by(path: &Path, mount: impl Fn(&Path) -> io::Result<u64>) -> Result<(), Error> {
     let absolute = step::call(Step::Open, || std::path::absolute(path))?;
+    let mut below: Option<&Path> = None;
     for ancestor in absolute.ancestors() {
-        match step::call(Step::Stat, || ancestor.symlink_metadata()) {
-            Ok(status) => admit(ancestor, &status)?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        below = match step::call(Step::Stat, || ancestor.symlink_metadata()) {
+            Ok(status) => {
+                admit(ancestor, &status)?;
+                if let Some(below) = below.filter(|below| exposes(&status, below)) {
+                    one_mount((ancestor, mount(ancestor)), (below, mount(below)))?;
+                }
+                Some(ancestor)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),
-        }
+        };
     }
     Ok(())
+}
+
+/// The ID of the mount the entry at `path` stands on, read on an `O_PATH`
+/// handle, which reads nothing of the entry and waits for no writer of a
+/// FIFO.
+fn mount_at(path: &Path) -> io::Result<u64> {
+    let name = CString::new(path.as_os_str().as_bytes())?;
+    let held = step::call(Step::Open, || sys::open_nofollow(&name, libc::O_PATH))?;
+    step::call(Step::Stat, || sys::mount_id(&held))
+}
+
+/// Whether other users can make the entry `below` in the directory of
+/// `status`, which [`admit`] passed, so that its write bits are a sticky
+/// directory's. A `..` names no entry of it.
+fn exposes(status: &std::fs::Metadata, below: &Path) -> bool {
+    status.mode() & 0o022 != 0 && below.file_name().is_some()
+}
+
+/// Refuses the entry `below` unless its mount ID and that of `above`, the
+/// sticky directory it stands in, were both read and are equal.
+fn one_mount(
+    (above, upper): (&Path, io::Result<u64>),
+    (below, lower): (&Path, io::Result<u64>),
+) -> Result<(), Error> {
+    if matches!((upper, lower), (Ok(upper), Ok(lower)) if upper == lower) {
+        return Ok(());
+    }
+    Err(Refusal::Ancestor(format!(
+        "the entry {} is not shown to stand on the mount of {}, the sticky directory above it \
+         that its group or others can write",
+        below.display(),
+        above.display()
+    ))
+    .into())
 }
 
 /// Admits `ancestor` with `status` as a directory the running user or root
@@ -533,4 +607,113 @@ fn admit(ancestor: &Path, status: &std::fs::Metadata) -> Result<(), Error> {
 fn open(dir: &Dir, name: &CStr, flags: libc::c_int) -> Result<std::fs::File, Unreadable> {
     step::call(Step::Open, || sys::open_beneath(&dir.file, name, flags, 0))
         .map_err(Unreadable::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::{self, DirBuilder, Permissions};
+    use std::io;
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::path::{Path, PathBuf};
+
+    use super::super::fixture::{Case, scripted};
+    use super::{Error, Refusal, ancestors, ancestors_by, given_ancestors, given_ancestors_by};
+    use crate::step::Outcome;
+
+    const PAIRS: [(Option<u64>, Option<u64>); 4] = [
+        (Some(7), Some(8)),
+        (None, Some(7)),
+        (Some(7), None),
+        (None, None),
+    ];
+
+    fn sticky(case: &Case) -> (PathBuf, PathBuf) {
+        let sticky = case.root.join("sticky");
+        let held = sticky.join("held");
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&held)
+            .expect("the directories are made");
+        fs::set_permissions(&sticky, Permissions::from_mode(0o1777)).expect("the mode is set");
+        (sticky, held)
+    }
+
+    fn refusal(walk: &str, checked: Result<(), Error>) -> String {
+        match checked {
+            Err(Error::Refused(Refusal::Ancestor(sentence))) => sentence,
+            other => panic!("{walk} refuses no mount: {other:?}"),
+        }
+    }
+
+    fn sentence(sticky: &Path, held: &Path) -> String {
+        format!(
+            "the entry {} is not shown to stand on the mount of {}, the sticky directory above \
+             it that its group or others can write",
+            held.display(),
+            sticky.display()
+        )
+    }
+
+    /// The IDs are planted by path and nothing is mounted. Each walk names
+    /// the entry beneath the sticky directory, where the path ends at that
+    /// entry and where it goes on beneath it, through a component that is
+    /// absent too. A walk that judges owner and mode alone passes every
+    /// pair, one that compares only where both IDs are read passes the pairs
+    /// with `None`, and an `ancestors` that leaves `path` itself out passes
+    /// the path that ends at the entry.
+    #[test]
+    fn an_entry_on_another_mount_beneath_a_sticky_directory_is_refused() {
+        let case = Case::new();
+        let (sticky, held) = sticky(&case);
+        let refused = sentence(&sticky, &held);
+        for (above, below) in PAIRS {
+            let planted = |path: &Path| {
+                let id = match path {
+                    path if path == sticky => above,
+                    path if path == held => below,
+                    _ => Some(1),
+                };
+                id.ok_or_else(|| io::ErrorKind::Unsupported.into())
+            };
+            for path in [held.clone(), held.join("absent")] {
+                let told = refusal("ancestors", ancestors_by(&path, planted));
+                assert_eq!(told, refused, "{above:?} {below:?}");
+                let told = refusal("given_ancestors", given_ancestors_by(&path, planted));
+                assert_eq!(told, refused, "{above:?} {below:?}");
+            }
+        }
+    }
+
+    /// Each of the four steps that read the two IDs, an open and a status
+    /// query for each, fails in turn. The steps ahead of them are the
+    /// queries of the levels up to the sticky directory and, for
+    /// `given_ancestors`, the resolution of the path.
+    #[test]
+    fn an_id_whose_read_fails_beneath_a_sticky_directory_refuses_the_entry() {
+        let case = Case::new();
+        let (sticky, held) = sticky(&case);
+        let refused = sentence(&sticky, &held);
+        for read in 0..4 {
+            let fails = |ahead: usize| [(ahead + read, Outcome::Errno(libc::EIO))];
+            let (checked, _) = scripted(fails(1), || ancestors(&held));
+            let told = refusal("ancestors", checked.expect("the call returns"));
+            assert_eq!(told, refused, "read {read}");
+            let (checked, _) = scripted(fails(3), || given_ancestors(&held));
+            let told = refusal("given_ancestors", checked.expect("the call returns"));
+            assert_eq!(told, refused, "read {read}");
+        }
+    }
+
+    /// A name still absent beneath a sticky directory is no entry to hold
+    /// to a mount: the caller makes it there.
+    #[test]
+    fn an_absent_name_beneath_a_sticky_directory_passes_both_walks() {
+        let case = Case::new();
+        let (sticky, _) = sticky(&case);
+        let absent = sticky.join("absent");
+        ancestors(&absent).expect("an absent path passes");
+        given_ancestors(&absent).expect("an absent path passes");
+        given_ancestors(&absent.join("deeper")).expect("an absent component passes");
+    }
 }

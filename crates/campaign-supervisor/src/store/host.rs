@@ -90,7 +90,9 @@ impl PrivateDir {
 /// with mode 0700, and returns a handle on it. Before anything is
 /// created, the path and each existing ancestor must be a directory that
 /// the effective UID or root owns, that is free of group and other write
-/// permission or sticky, and that is no symlink. The opened directory is
+/// permission or sticky, and that is no symlink; an entry directly beneath
+/// a sticky one that others can write must stand on its mount. The opened
+/// directory is
 /// owned by the effective UID with every group and other permission bit
 /// clear, so no other user can create, replace or lock an entry in it. It
 /// lies on a filesystem a state directory accepts, a read-write xfs or

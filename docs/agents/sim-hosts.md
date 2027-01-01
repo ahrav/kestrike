@@ -2214,7 +2214,11 @@ The state directory and its `roots`, `logs`, `builds`, `assignments` and
 `uploads` directories must belong to `sim` and be writable by no group or
 other user, and every existing directory above the state directory must
 be a real directory owned by root or `sim` and writable by no group or
-other user unless it is sticky. These checks run at start; they constrain
+other user unless it is sticky. A directory directly below such a sticky
+directory that others can write, as one below `/tmp`, must stand on that
+directory's mount, by the mount IDs the kernel reports; one on a mount of
+its own there is refused, and so is one whose ID, or the sticky
+directory's, cannot be read. These checks run at start; they constrain
 other users, not root or `sim`.
 
 ## Health and `status`
@@ -2901,7 +2905,8 @@ under `tmp` of Cargo's target directory, `target/tmp` by default,
 whatever `TMPDIR` reads, both by the rule `run` holds its state
 directory to: `TMPDIR`, or that `tmp`, and each directory above it up to
 `/` belongs to root or to the user who runs the tests, and its group or
-others can write it only where it is sticky. Where a user namespace
+others can write it only where it is sticky. A directory directly below
+such a sticky one stands on its mount. Where a user namespace
 shows root's directories under another user ID, as it can show `/home`
 and `/tmp`, each unit test that makes a scratch directory under one of
 them fails with `<directory> holds <scratch directory> and belongs to

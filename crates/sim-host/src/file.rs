@@ -227,16 +227,61 @@ fn make_dir_at(parent: &File, name: &OsStr) -> io::Result<()> {
 /// it opens or creates a child, it checks that the parent's handle belongs
 /// to root or this process's user and is writable by its group or others
 /// only when sticky, so a component another user plants during the call is
-/// refused by its handle's owner or type.
+/// refused by its handle's owner or type. A child of such a sticky parent
+/// that its group or others can write must stand on the parent's mount: a
+/// mount over an entry shows the walk its own root, and the entry it
+/// covers can be another user's. A child whose mount ID, or whose parent's,
+/// the kernel does not report is refused too, and for an unread parent
+/// nothing is created.
 pub fn private_dir(path: &Path) -> io::Result<()> {
     private(path, true)
 }
 
+/// [`private_dir`] for a directory that must exist: an absent component of
+/// `path` fails the call with `NotFound`.
 pub fn existing_private_dir(path: &Path) -> io::Result<()> {
     private(path, false)
 }
 
+/// The ID of the mount the held directory `dir` stands on.
+fn mount_id(dir: &File) -> io::Result<u64> {
+    let mut found = std::mem::MaybeUninit::<libc::statx>::zeroed();
+    // SAFETY: the empty NUL-terminated name with `AT_EMPTY_PATH` queries
+    // `dir` itself, which stays open for the call, and `found` is valid for
+    // writes of one `statx`.
+    let read = unsafe {
+        libc::statx(
+            dir.as_raw_fd(),
+            c"".as_ptr(),
+            libc::AT_EMPTY_PATH | libc::AT_STATX_DONT_SYNC,
+            libc::STATX_MNT_ID,
+            found.as_mut_ptr(),
+        )
+    };
+    if read != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `found` started zeroed, a valid `statx`, and the call returned 0.
+    let found = unsafe { found.assume_init() };
+    if found.stx_mask & libc::STATX_MNT_ID == 0 {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    Ok(found.stx_mnt_id)
+}
+
 fn private(path: &Path, create: bool) -> io::Result<()> {
+    private_by(path, create, mount_id)
+}
+
+/// The walk of [`private_dir`] and [`existing_private_dir`], with `mount`
+/// as the reader of a held directory's mount ID. It reads an ID only for a
+/// sticky parent that its group or others can write and for that parent's
+/// child.
+fn private_by(
+    path: &Path,
+    create: bool,
+    mount: impl Fn(&File) -> io::Result<u64>,
+) -> io::Result<()> {
     let absolute = if path.is_absolute() {
         path.to_owned()
     } else {
@@ -272,6 +317,18 @@ fn private(path: &Path, create: bool) -> io::Result<()> {
             )));
         }
         walked.push(name);
+        let crossed = || {
+            refused(format!(
+                "{} is not shown to stand on the mount of the sticky directory above it, which \
+                 its group or other users can write",
+                walked.display()
+            ))
+        };
+        let above = if meta.mode() & 0o022 != 0 && *name != OsStr::new("..") {
+            Some(mount(&dir).map_err(|_| crossed())?)
+        } else {
+            None
+        };
         let opened = match open_dir_at(&dir, name) {
             Err(error) if create && error.kind() == io::ErrorKind::NotFound => {
                 match make_dir_at(&dir, name) {
@@ -298,6 +355,9 @@ fn private(path: &Path, create: bool) -> io::Result<()> {
             }
             Err(error) => return Err(error),
         };
+        if above.is_some_and(|above| !mount(&dir).is_ok_and(|level| level == above)) {
+            return Err(crossed());
+        }
     }
     let meta = dir.metadata()?;
     match shared(&meta) {
@@ -985,6 +1045,70 @@ mod tests {
         )
         .expect("its mode");
         private_dir(&sticky.join("state")).expect("a directory under a sticky parent");
+        fs::remove_dir_all(&dir).expect("the directory is removed");
+    }
+
+    /// The IDs are planted by the directory each handle holds, and nothing
+    /// is mounted. A walk that judges owner and mode alone passes every
+    /// pair, and one that compares only where both IDs are read passes the
+    /// pairs with `None`. The refusal names the directory below the sticky
+    /// one, also where the path goes on below it.
+    #[test]
+    fn a_directory_on_another_mount_below_a_sticky_one_is_refused() {
+        let dir = scratch("crossing");
+        let sticky = dir.join("sticky");
+        let level = sticky.join("level");
+        private_dir(&level).expect("the two directories");
+        fs::set_permissions(
+            &sticky,
+            std::os::unix::fs::PermissionsExt::from_mode(0o1777),
+        )
+        .expect("its mode");
+        let identity = |meta: fs::Metadata| (meta.dev(), meta.ino());
+        let [upper, lower] =
+            [&sticky, &level].map(|path| identity(fs::metadata(path).expect("its metadata")));
+        let refusal = |path: &Path, create: bool, above: Option<u64>, below: Option<u64>| {
+            let planted = |held: &File| {
+                let id = match identity(held.metadata()?) {
+                    at if at == upper => above,
+                    at if at == lower => below,
+                    _ => Some(1),
+                };
+                id.ok_or_else(|| io::ErrorKind::Unsupported.into())
+            };
+            let refused = private_by(path, create, planted).expect_err("the walk refuses");
+            (refused.kind(), refused.to_string())
+        };
+        let expected = |named: &Path| {
+            let text = format!(
+                "{} is not shown to stand on the mount of the sticky directory above it, which \
+                 its group or other users can write",
+                named.display()
+            );
+            (io::ErrorKind::PermissionDenied, text)
+        };
+        let deeper = level.join("state");
+        for (above, below) in [
+            (Some(7), Some(8)),
+            (None, Some(7)),
+            (Some(7), None),
+            (None, None),
+        ] {
+            for (path, create) in [(&level, false), (&level, true), (&deeper, true)] {
+                assert_eq!(
+                    refusal(path, create, above, below),
+                    expected(&level),
+                    "{above:?} {below:?}"
+                );
+            }
+            assert!(!deeper.exists(), "the refusal creates nothing");
+        }
+        let absent = sticky.join("absent");
+        assert_eq!(refusal(&absent, true, None, Some(7)), expected(&absent));
+        assert!(
+            !absent.exists(),
+            "an unread parent's refusal creates nothing"
+        );
         fs::remove_dir_all(&dir).expect("the directory is removed");
     }
 

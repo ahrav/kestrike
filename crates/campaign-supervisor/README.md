@@ -56,7 +56,10 @@ names no option.
   (`data=ordered` or `data=journal`, barriers on). Every ancestor must be a
   directory owned by root or by you, free of group and other write
   permission (or sticky), and not a symlink; a 0755 parent owned by a
-  deployment account is refused. `campaign` refuses any other mount. This
+  deployment account is refused. `campaign` refuses any other mount. A
+  directory directly beneath a sticky ancestor that others can write, such
+  as `/tmp`, must lie on that ancestor's mount, so a path through a mount
+  at `/tmp/scratch` is refused. This
   covers the state directory, the archive that `sim archive` writes, and the
   directory where `sim` commands write run artifacts (`--artifacts`, default
   `target/kestrike-sim` under the working directory). The state path
