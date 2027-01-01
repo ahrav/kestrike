@@ -6925,6 +6925,8 @@ struct Taken {
     steps: u64,
     least_gap_us: u64,
     full: (u64, u64, u64),
+    /// The one-unit objects that published ahead of the measured time.
+    small: u64,
 }
 
 fn turned_to_the_largest(store_us: u64) -> (Exit, Taken) {
@@ -6995,6 +6997,9 @@ fn turned_to_the_largest(store_us: u64) -> (Exit, Taken) {
             let Some(outcome) = put_for(client, upload, key, body, round.now).0 else {
                 continue;
             };
+            if n < FILL && from.is_none() {
+                taken.small += u64::from(outcome == UploadOutcome::Published);
+            }
             if n >= FILL && outcome == UploadOutcome::Published {
                 taken.published += 1;
             } else if n >= FILL {
@@ -7018,6 +7023,10 @@ fn turned_to_the_largest(store_us: u64) -> (Exit, Taken) {
     assert!(
         evicted > 0 && free <= 2 * low,
         "premise: a full volume: {taken:?}"
+    );
+    assert!(
+        taken.small + 2 * EACH as u64 >= FILL,
+        "premise: each one-unit object but those still on their way published ahead of the large ones: {taken:?}"
     );
     (exit, taken)
 }
@@ -7141,6 +7150,7 @@ fn classed_serving(
 #[test]
 fn a_turn_of_an_ebs_owner_writes_the_bodies_of_a_whole_receive_batch_where_they_join_past_its_eight_commands()
  {
+    use crate::storage::device::sim::Captured;
     let classed = classed(Classed::EbsRated, CLASSED_KEYS);
     let planned = classed.2.owner.put;
     assert_eq!(
@@ -7154,8 +7164,26 @@ fn a_turn_of_an_ebs_owner_writes_the_bodies_of_a_whole_receive_batch_where_they_
     let mut ended = vec![vec![false; each]; 2];
     let (mut published, mut failed) = (0_usize, Vec::new());
     let (mut written, mut most) = (0_u64, 0_u64);
+    let payload = classed.2.layout().units * IO_UNIT as u64;
+    let mut elsewhere = Vec::new();
     let script = &mut |round: &mut Round<'_, '_>| {
         let now = PUTS.get().map_or(0, |puts| puts.write_commands);
+        round.control.set_capture_bound(1 << 16);
+        let capture = round.control.capture();
+        assert!(!capture.overflow, "premise: the capture holds every event");
+        let sent = (capture.events.iter()).filter_map(|event| match event {
+            Captured::Submitted {
+                operation: Operation::Write,
+                device,
+                ..
+            } if device.start() >= payload => Some(u64::from(device.byte_len()) / IO_UNIT as u64),
+            _ => None,
+        });
+        let sent: u64 = sent.sum();
+        round.control.clear_capture();
+        if sent != now - written {
+            elsewhere.push((now - written, sent));
+        }
         most = most.max(now - written);
         written = now;
         for (peer, client) in round.clients.iter_mut().enumerate() {
@@ -7182,6 +7210,11 @@ fn a_turn_of_an_ebs_owner_writes_the_bodies_of_a_whole_receive_batch_where_they_
     assert_eq!(
         most, 16,
         "the bodies one turn wrote at the most: a body of 1,000 bytes is one datagram, so a batch holds sixteen"
+    );
+    assert_eq!(
+        elsewhere,
+        [],
+        "each turn sends the device the one unit of each body that it took: (bodies, units) of the turns that did not"
     );
 }
 
@@ -14474,11 +14507,14 @@ fn placed_writes(supply: u32) -> Placed {
     let mut uploads = vec![vec![None; places]; 2];
     let mut turns_of = vec![vec![(0_u64, 0_u64); places]; 2];
     let mut writes = Vec::<(u64, u32)>::new();
-    let mut fifo = std::collections::VecDeque::<(u64, u32)>::new();
+    let mut fifo = std::collections::VecDeque::new();
     let (mut turns, mut busy_us, mut head) = (0_u64, 0_i64, 0_u64);
     let (mut longest_us, mut ended) = (0, [0_u64; 2]);
     let payload = classed.2.layout().units * IO_UNIT as u64;
     let script = &mut |round: &mut Round<'_, '_>| {
+        if round.stop.load(Ordering::Relaxed) {
+            return;
+        }
         turns += 1;
         if turns > 300 {
             (classed.3).blank_behind(&classed.2.layout(), round.now);
@@ -14493,10 +14529,13 @@ fn placed_writes(supply: u32) -> Placed {
         assert!(!capture.overflow, "premise: the capture holds every event");
         for event in capture.events.iter().filter(|_| turns > 300) {
             if let Captured::Submitted {
-                operation, device, ..
+                token,
+                operation,
+                device,
+                ..
             } = event
             {
-                fifo.push_back((device.start(), device.byte_len()));
+                fifo.push_back((*token, device.start(), device.byte_len()));
                 if *operation == Operation::Write && device.start() >= payload {
                     writes.push((device.start(), device.byte_len()));
                 }
@@ -14506,12 +14545,13 @@ fn placed_writes(supply: u32) -> Placed {
         if turns > 300 {
             busy_us = (busy_us + ROUND_US as i64).min(ROUND_US as i64);
             while busy_us > 0
-                && let Some((start, len)) = fifo.pop_front()
+                && let Some((token, start, len)) = fifo.pop_front()
             {
                 let seek = if start == head { 0 } else { 700 };
                 busy_us -= 100 + 380 * i64::from(len) / 262_144 + seek;
                 head = start + u64::from(len);
-                round.control.tick(1);
+                // The command that the seek is priced for is the one that ends.
+                round.control.post(token);
             }
         }
         for (peer, client) in round.clients.iter_mut().enumerate() {
@@ -14546,6 +14586,12 @@ fn placed_writes(supply: u32) -> Placed {
             }
         }
         if writes.len() >= COMMANDS {
+            let standing = (uploads.iter().zip(&turns_of))
+                .flat_map(|(uploads, turns_of)| uploads.iter().zip(turns_of))
+                .filter(|(upload, _)| upload.is_some());
+            for (_, (_, since)) in standing {
+                longest_us = longest_us.max((turns - since) * ROUND_US);
+            }
             round.pace.set(1);
             round.stop.store(true, Ordering::Relaxed);
         }
