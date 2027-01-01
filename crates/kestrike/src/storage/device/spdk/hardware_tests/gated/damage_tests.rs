@@ -423,14 +423,19 @@ fn awaited(what: &str, mut stands: impl FnMut() -> bool) {
     }
 }
 
+/// Runs `client` behind `stands`, which tells whether the open record of its start stands.
+fn behind_open<T>(stands: impl FnMut() -> bool, client: impl FnOnce() -> T) -> T {
+    awaited("the open record", stands);
+    client()
+}
+
 /// Runs `client` beside the tenure of start `ordinal` once its open record stands. The tenure of the crash cases' rig
 /// goes on to its client where that record did not come inside its own wait. The client's failure would then name
 /// another cause, and the end of a client that does nothing would ask for the tenure's stop ahead of its open. Each call
 /// of a client ends at the exercise's own limit.
 fn opened<T>(exercise: &Exercise, ordinal: u64, client: impl FnOnce() -> T) -> T {
     let open = exercise.base.state.join(record_name("open", ordinal));
-    awaited("the open record", || open.exists());
-    client()
+    behind_open(|| open.exists(), client)
 }
 
 /// Whether the last status of start `ordinal` holds the owner's entry of its volume.
@@ -2810,6 +2815,32 @@ fn the_step_refuses_a_cycle_that_a_wipe_left_in_part() {
     cell.damaged(word);
     let marked = std::fs::read_to_string(place("cell-lifecycle.lock")).unwrap();
     assert!(marked.contains(&own), "the step's own marks: {marked}");
+}
+
+/// A client that is asked ahead of its start's open record runs behind that record. The record comes here only once the
+/// client looked for it in vain, or once the client ran without a look, so the order that failed by chance in the case
+/// of a kill stands in each run.
+///
+/// Rejects a client that goes on without the record.
+#[test]
+fn a_client_asked_ahead_of_the_open_record_runs_behind_it() {
+    let (looked, published) = (AtomicBool::new(false), AtomicBool::new(false));
+    let stood = std::thread::scope(|threads| {
+        let client = threads.spawn(|| {
+            let stands = || {
+                let stands = published.load(Ordering::Acquire);
+                looked.store(true, Ordering::Release);
+                stands
+            };
+            behind_open(stands, || published.load(Ordering::Acquire))
+        });
+        awaited("the client's first look", || {
+            looked.load(Ordering::Acquire) || client.is_finished()
+        });
+        published.store(true, Ordering::Release);
+        client.join().unwrap()
+    });
+    assert!(stood, "the client ran ahead of the open record");
 }
 
 /// A step whose decode behind its write gives another answer than the failed chunk check ends with no record, also where
