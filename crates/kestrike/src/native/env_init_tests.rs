@@ -1038,6 +1038,39 @@ fn a_refused_growth_of_the_held_lines_keeps_whole_lines_and_loses_the_rest() {
     });
 }
 
+#[cfg(all(debug_assertions, not(loom)))]
+const SHARED: &str = "native::env::init_tests::a_line_that_finds_the_hold_s_room_full_behind_an_empty_capture_is_counted_and_not_kept";
+
+/// Under a hold, an initialization whose capture shows nothing leaves the held lines in the hold's buffer, so a line that a step behind it writes shares the buffer's room with them. In a child process of the case's own, a start under a hold writes lines of 1000 bytes ahead of its initialization until the buffer, of 65,536 bytes, holds 65 of them and has refused five; its initialization returns 0 with an empty capture; and its timers' step writes one more such line. No allocation is refused. The start comes up with an empty probe log, and the log it keeps holds the 65 lines and the count of six refused lines: the timers' line found no room, and it is counted with the five.
+///
+/// The case states the cost of a capture that goes back alone, and rejects a start that loses the late line with no count of it, and one that puts held lines into the probe log of a capture that shows nothing.
+#[cfg(all(debug_assertions, not(loom)))]
+#[test]
+fn a_line_that_finds_the_hold_s_room_full_behind_an_empty_capture_is_counted_and_not_kept() {
+    crate::exact_child::run(SHARED, std::time::Duration::from_secs(120), || {
+        let line = format!("{}\n", "l".repeat(999));
+        let offered = std::ffi::CString::new(line.clone()).unwrap();
+        let mut script = Script::healthy(CORE);
+        script.hook = Some(Box::new(move |step| match step {
+            Step::PreInit => (0..70).for_each(|_| logged(&offered)),
+            Step::Timers => logged(&offered),
+            _ => {}
+        }));
+        script.returns = Some(Box::new(|| super::capture(|| 0)));
+        let latch = Arc::clone(&script.latch);
+        let reservation = Reservation::of(&latch).expect("a fresh latch reserves");
+        let mut kept = String::new();
+        // SAFETY: The child's sole thread has exclusive access to the SPDK and DPDK log settings during installation.
+        let started = unsafe {
+            Environment::held_with(&config(&ALLOWED), None, script, reservation, &mut kept)
+        };
+        let env = started.expect("the start comes up");
+        assert_eq!(env.probe_log(), "", "the capture's own log");
+        let count = "kestrike: the held log's buffer refused 6 lines\n";
+        assert_eq!(kept, [line.repeat(65).as_str(), count].concat());
+    });
+}
+
 const UNREADY: &str = "native::env::init_tests::a_start_over_named_files_that_a_refused_page_hold_left_unready_is_refused_and_not_handed_back";
 
 #[test]

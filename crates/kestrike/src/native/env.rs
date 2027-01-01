@@ -872,7 +872,8 @@ impl<S: EnvSteps> EnvSteps for Held<S> {
     unsafe fn init(&mut self, opts: &sys::spdk_env_opts) -> (i32, String) {
         // SAFETY: `Held::init`'s caller meets the contract of `S::init`.
         let (rc, captured) = unsafe { self.0.init(opts) };
-        // A CAPTURE THAT SHOWS NOTHING GOES BACK ALONE: an empty capture and the line of a lost one tell their reader ([`probed`]) that the init's log shows nothing, and held text ahead of either would read as a log that shows no call of a driver. The held lines stay in the buffer and reach the kept log with the lines the hold takes later.
+        // A CAPTURE THAT SHOWS NOTHING GOES BACK ALONE: an empty capture and the line of a lost one tell their reader ([`probed`]) that the init's log shows nothing. Held lines ahead of an empty capture would read as a log with no call of a driver in it, and held text that ends inside a line would take the line of a lost log onto its last line, where the reader does not find it. The held lines stay in the buffer and reach the kept log with the lines the hold takes later, behind the capture's line where it has one.
+        // THE COST: the buffer is not emptied here, so the lines of the steps behind the init share its room with the lines held ahead of it. A line that finds the buffer full is counted and not kept, with every allocation granted, and the count goes out with the later take.
         if captured.is_empty() || captured == LOST {
             return (rc, captured);
         }

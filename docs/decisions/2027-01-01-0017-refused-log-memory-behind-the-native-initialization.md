@@ -1,4 +1,4 @@
-# 2027-01-01. Memory the allocator refuses between the native initialization's return and the environment stage's return ends no start whose log shows a bus probe or shows nothing: it costs lines of the native log, and the initialization's result returns as it came; what stands behind that return is left to its own work
+# 2027-01-01. Memory the allocator refuses between the native initialization's return and the environment stage's return ends no start that may have probed a device: it costs lines of the native log, and the initialization's result returns as it came; what stands behind that return is left to its own work
 
 A start's native initialization turns the bus mastering of its network
 function on, so from that initialization's return the start ends by a
@@ -17,11 +17,14 @@ destination makes of each line with the count line of dropped lines
 (`Handoff::offer`, `crates/kestrike/src/native/handoff.rs`;
 `Queue::counted`, `crates/kestrike/src/native/log.rs`). Each
 now asks its growth of the allocator (`grown`) or needs none, and the
-initialization's result returns as it was. One allocation of the
-stretch stays as it was: the last words of an initialization whose log
-shows lines and no call of a driver for an allowed device
-(`last_words`). That failure stands ahead of the bus and touched no
-device, so a refusal there ends a process with nothing in reach.
+initialization's result returns as it was. That holds on the paths
+that may have probed a device: a start whose initialization
+succeeded, and one that failed with a log that shows the probe of an
+allowed device or shows nothing. One allocation of the stretch stays
+as it was, the text of an error ahead of the bus: the last words of an
+initialization whose log shows lines and no call of a driver for an
+allowed device (`last_words`). That failure touched no device, so a
+refusal there ends a process with nothing in reach.
 
 What a refusal costs, place by place:
 
@@ -45,10 +48,14 @@ What a refusal costs, place by place:
   where the allocator grants the two one string, and are dropped where
   it does not: the initialization's own log is the one a reader looks
   for the bus's calls in. A log that shows nothing, an empty capture
-  or the line of a lost one, goes back alone and the held lines follow
-  it in the kept log: held text ahead of it, with a line feed or with
-  none, would read as a log that shows no call of a driver, and a
-  probed start would be classed as one that failed ahead of the bus.
+  or the line of a lost one, goes back alone, and the held lines
+  follow it in the kept log. Held lines ahead of an empty capture
+  would read as a log with no call of a driver in it, and held text
+  that ends inside a line would take the line of a lost log onto its
+  last line, where its reader does not find it: either way a probed
+  start would be classed as one that failed ahead of the bus. Held
+  text that ends with its line feed would not hide the line; the rule
+  is one for every held text.
 - A refused growth while the held lines are taken keeps the bytes
   taken ahead of it up to their last line feed. Those lines reach the
   log where they are text, which moves them with no copy, or where the
@@ -87,9 +94,11 @@ What a refusal can still do, beside the loss of lines:
   collected as any text is, as said above: a refusal there ends the
   process, with no device in reach.
 
-What stays as it is: the order of a kept log, the initialization's
-results and their reading by `EnvError::probed`, and the last words of
-an initialization that failed ahead of the bus.
+What stays as it is: the initialization's results and their reading
+by `EnvError::probed`, the last words of an initialization that failed
+ahead of the bus, and the order of a kept log but in one place: under
+a hold, the line of a lost log stands ahead of the held lines, where
+the initialization's own log stood behind them.
 `RB-bind-volume.md` of `docs/runbooks/failover/` gets its sentence on
 a kept log that holds less than the libraries wrote in a change of its
 own, with its revision and the word table's rows; `docs/client-host.md`
@@ -150,6 +159,13 @@ the two join the work `allocation-free-road-to-the-asking`. So does
 the take of the held lines under a standing hold, which ends at a
 short take: a writer that refills the hold's buffer between takes
 keeps it taking, and this change made that loop the road of a refused
-growth as well. A refusal is told by `LOST`, and by the destination's
+growth as well. A capture that shows nothing goes back with the
+hold's buffer not emptied, so the lines of the steps behind the
+initialization share its room with the lines held ahead of it: a line
+that finds the buffer full is counted and not kept, with every
+allocation granted, where the buffer was emptied at the
+initialization's return before. One case fills a hold to its bound
+under an empty capture and reads the late line's count. A refusal is
+told by `LOST`, and by the destination's
 count of dropped lines where it is printed: lines lost at any other
 place leave no word of their own.
