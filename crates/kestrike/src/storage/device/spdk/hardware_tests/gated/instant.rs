@@ -1,7 +1,18 @@
-//! The nine named states of the cache's write path and the two words of a gated command that name one.
+//! The nine named states of the cache's write path, the two words of a gated command that name one, the
+//! launch of a start whose owner holds at a state of its open, and the fill that prints a state's line.
 //!
 //! Invariants:
 //!
+//! - HELD-BEHIND-ITS-TRIP: a held start prints `HELD`, and a fill prints `INSTANT`, only behind the confirmed
+//!   trip record of its own start and of the state its words name ([`super::point::held`]): the start that
+//!   launched the unit, and the state directory's last start for a fill. A record of another run, cycle,
+//!   start or state is refused, and a record beside the mark of a pending publish is none. A fill prints its
+//!   line once, and with no such record it prints none and exits 1.
+//! - CELL'S-STEPS: the held launch ([`held_launched`]) takes the steps of the cell's launch ahead of the
+//!   unit's submit, in their order, and submits the unit through the cell's own function. A case holds the
+//!   restated steps to the cell's text. A start is held only where the unit it launches is handed a state
+//!   whose write the open issues and no writes record stands ([`held_at`]); every other start is launched by
+//!   the cell's launch itself.
 //! - POINT-WORDS: `KESTRIKE_CELL_POINT` names a state of [`Instant::POINTS`], and `KESTRIKE_CELL_INSTANT` a
 //!   state of [`Instant::ALL`].
 //! - EVENT-ALONE: The writes record's reader, [`named`], reads the instant's word under the event arm alone.
@@ -113,7 +124,15 @@ of another tenure than
 cell-writes states, exit 2. The start that
 finds its cycle's cell-writes reads the held unit behind the record's pieces, and the gated check prints
 check:held-unit where that unit does not read whole as its hold requires, as it stood at the hold for a kept
-write and as the write's for a landed one, and where the cycle held no unit.";
+write and as the write's for a landed one, and where the cycle held no unit.
+A start whose unit holds at activation-write or root-slot-write, a state of its open, is a held start: once
+the confirmed cell-trip of its own start and state stands it prints HELD with the state's name and exits 0,
+with its unit left at the hold, no device handed back and no open record. The cell's line on a unit that
+ended with no open record is of a unit that ended; a held start's unit stays until the interruption or a
+stop ends it. The fill of gated::commands reads the same two words. With a state it prints INSTANT with the
+state's name once the confirmed cell-trip of the last start and of that state stands, behind the pattern's
+acts for a state of a fill and with no act for a state of the open, and exits 1 with no line where none
+stands; with no state it is the cell's fill.";
 
 /// One named state of the write path. [`Instant::ALL`] and [`WORDS`] list the nine in one order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
