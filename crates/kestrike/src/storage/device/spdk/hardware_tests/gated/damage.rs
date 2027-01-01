@@ -86,9 +86,12 @@ use crate::host::recover::labeled;
 use crate::index::KeyHasher;
 use crate::native::Environment;
 use crate::net::ownership::{Shard, session_of};
+use crate::storage::AllocationId;
 use crate::storage::device::BlockWrite;
 use crate::storage::geometry::EXTENT_LIMIT;
 use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::portable::PortableExpiry;
+use crate::storage::portable::recovery::malformed;
 use crate::storage::record::Crc32c;
 use crate::storage::recovery::checkpoint::{
     self, Checkpoint, Chunk, Reread, SlotDecode, SlotLoad, UnitDamage, run,
@@ -647,8 +650,9 @@ impl Reading<'_> {
         Ok((session_of(generation, epoch), limits))
     }
 
-    /// The product's load of `slot` with no suffix behind it, for a reader of the last tenure's session.
-    fn loaded(&self, slot: &[Vec<u8>]) -> Result<SlotLoad, String> {
+    /// The product's load of `slot` with the suffixes of `journals` behind it, or with none, for a reader of the last
+    /// tenure's session.
+    fn loaded(&self, slot: &[Vec<u8>], journals: &[Journal]) -> Result<SlotLoad, String> {
         let (shard, layout, units) = (
             &self.stored.shard,
             self.stored.layout,
@@ -662,24 +666,75 @@ impl Reading<'_> {
         let (reader, limits) = self.reader()?;
         // The decode takes the writer's key pair from unit 0 in place of this hasher's.
         let hasher = (KeyHasher::with_key_pair(0, 0), 1);
-        let alone = (layout, 0, &[][..]);
-        let decode = SlotDecode::new(self.seal, checkpoint, units, reader, limits, hasher, alone);
+        let suffixes = match journals {
+            [] => (layout, 0, &[][..]),
+            _ => (layout, shard.cut, shard.ancestry.as_slice()),
+        };
+        let decode = SlotDecode::new(
+            self.seal, checkpoint, units, reader, limits, hasher, suffixes,
+        );
         let mut decode = decode.ok_or("the slot's decode did not start")?;
+        let blocks = journals
+            .iter()
+            .flat_map(|journal| journal.lsns.clone().zip(&journal.blocks));
+        let blocks: BTreeMap<u64, &Vec<u8>> =
+            blocks.map(|(lsn, (_, bytes))| (lsn, bytes)).collect();
+        for (&lsn, &bytes) in &blocks {
+            decode.blocks(lsn, 1, bytes.clone());
+        }
         let window = |first: u32, count: u32| slot[first as usize..][..count as usize].concat();
         let mut job = decode.window(0, units, window(0, units));
         loop {
             while let Some(work) = job.take().or_else(|| decode.work()) {
                 decode.landed(run(work));
             }
-            // The decode classes a unit that fails its check behind a second read of it.
-            let Some(Reread::Units { first, count }) = decode.take_reread(|_, _| false) else {
-                break;
-            };
-            job = decode.window(first, count, window(first, count));
+            // The decode classes a unit or a block that fails its check behind a second read of it.
+            match decode.take_reread(|_, _| true) {
+                Some(Reread::Units { first, count }) => {
+                    job = decode.window(first, count, window(first, count));
+                }
+                Some(Reread::Blocks { lsn, count }) => {
+                    let again = blocks.range(lsn..lsn + count).map(|(_, bytes)| &bytes[..]);
+                    decode.blocks(lsn, count, again.collect::<Vec<_>>().concat());
+                }
+                None => break,
+            }
         }
         decode
             .finish()
             .ok_or_else(|| "a job of the slot's decode failed".to_owned())
+    }
+
+    /// Holds `whole`, the product's load of the slot with the suffixes behind it, to what a warm open asks of it: the
+    /// guard's verdict on the entries that it would install, no entry withheld, and of each row with a deadline one that
+    /// its conversion takes.
+    ///
+    /// # Errors
+    ///
+    /// What the load lacks. Such a history opens no start warm, whatever the step damages.
+    fn admitted(&self, whole: &SlotLoad) -> Result<(), String> {
+        let withheld = (whole.slot_withheld, whole.suffix.withheld);
+        if whole.verdict.is_err() || !whole.installable() || withheld != (0, 0) {
+            return Err(format!(
+                "the slot and the journal load together as {:?} with {:?} and {withheld:?} entries withheld",
+                whole.verdict, whole.damage
+            ));
+        }
+        let mut rows = whole.shards.iter().flatten().flat_map(Chunk::placed);
+        let odd = rows.find(|(_, row, _)| {
+            let expiry = row.expiry();
+            let untagged = AllocationId::of_record_tag(row.identity.allocation).incarnation() == 0;
+            expiry != PortableExpiry::ABSENT
+                && (untagged || malformed((expiry.deadline_ns, expiry.lifetime_ms)))
+        });
+        match odd {
+            None => Ok(()),
+            Some((_, row, _)) => Err(format!(
+                "the history holds a row that no warm open restores: {:?} with {:?}",
+                row.identity,
+                row.expiry()
+            )),
+        }
     }
 
     /// The product's replay of the suffixes of `image`: the entries that stand behind it, which a load takes beside the
@@ -769,7 +824,7 @@ impl Reading<'_> {
     ///
     /// The damage that the load met instead.
     fn chunk_failed(&self, slot: &[Vec<u8>], unit: u32) -> Result<(), String> {
-        let load = self.loaded(slot)?;
+        let load = self.loaded(slot, &[])?;
         let one = load.damage.as_ref().is_some_and(|damage| {
             let first = damage.first == UnitDamage::Chunk { unit };
             first && damage.failed == [unit] && damage.unread.is_empty()
@@ -1092,10 +1147,16 @@ fn strike<'a, R: CellRig<'a>>(
         damage: None,
     };
     // A decode or a replay that did not end tells nothing of a target, so it is no refusal.
-    let load = reading.loaded(&image.units).map_err(Unstruck::Failed)?;
+    let load = reading
+        .loaded(&image.units, &[])
+        .map_err(Unstruck::Failed)?;
     let (live, replay) = reading.replay(&image).map_err(Unstruck::Failed)?;
     let chosen = reading.chosen(&image, (&load, &live, &replay), word);
-    let Some(chosen) = chosen.map_err(Unstruck::Refused)? else {
+    let chosen = chosen.map_err(Unstruck::Refused)?;
+    let whole = reading.loaded(&image.units, &image.journals);
+    let admitted = reading.admitted(&whole.map_err(Unstruck::Failed)?);
+    admitted.map_err(Unstruck::Refused)?;
+    let Some(chosen) = chosen else {
         return Ok(found);
     };
     // The check reads the record by the same rule, so the step writes nothing that it could not state.

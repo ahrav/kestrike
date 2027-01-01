@@ -1058,18 +1058,39 @@ fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
         session: named.session,
         capture: named.capture,
     };
-    let compact = compact_slot(BlockWrite::Atomic, identity, &entries, &[(0, 48), (0, 1)]);
-    assert_eq!(named.units as usize, compact.len(), "premise");
-    restored(&mut cell, &[]);
-    for (at, bytes) in (0..).zip(&compact) {
-        let at = layout.prefix_unit(slot, at).unwrap() as usize * IO_UNIT;
-        cell.rig.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(&bytes[..]);
-    }
+    let compact = |cell: &mut Cell<'_>, entries: &[CaptureEntry]| {
+        let units = compact_slot(BlockWrite::Atomic, identity, entries, &[(0, 48), (0, 1)]);
+        assert_eq!(named.units as usize, units.len(), "premise");
+        restored(cell, &[]);
+        for (at, bytes) in (0..).zip(&units) {
+            let at = layout.prefix_unit(slot, at).unwrap() as usize * IO_UNIT;
+            cell.rig.media.borrow_mut()[at..at + IO_UNIT].copy_from_slice(&bytes[..]);
+        }
+    };
+    compact(&mut cell, &entries);
     cell.certified_to(first);
     let form = "whose rows the step does not place";
     refused(&mut cell, &[CheckpointUnit], form);
     let control = cell.struck(Word::None).unwrap();
     assert_eq!((control.units, control.damage), (3, None));
+
+    // A row that passes the slot's decode can be one that the cache's conversion refuses: the next start then opens
+    // nothing, whatever the step does, and the control is no baseline.
+    for (what, incarnation, lifetime_ms, taken) in [
+        ("a sound row with a deadline", 2, 1_000, true),
+        ("a row with a deadline and no incarnation", 0, 1_000, false),
+        ("a row with a deadline and no lifetime", 2, 0, false),
+    ] {
+        let mut entries = entries.clone();
+        entries[0].allocation = (100 << 32) | incarnation;
+        (entries[0].deadline_ns, entries[0].lifetime_ms) = (1 << 60, lifetime_ms);
+        compact(&mut cell, &entries);
+        if taken {
+            assert_eq!(cell.struck(Word::None).unwrap().damage, None, "{what}");
+        } else {
+            refused(&mut cell, &[Word::None], "a row that no warm open restores");
+        }
+    }
 }
 
 /// Asserts what the check beside the serving owner printed, sent and published for a cycle that its rule passes, and

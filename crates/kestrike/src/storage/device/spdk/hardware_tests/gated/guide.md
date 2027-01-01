@@ -3736,15 +3736,18 @@ generation leave the starts behind it none.
 
 A device with no such target ends the step with exit 2, nothing written and a reason that states what the slot or
 the suffix holds. So does, under every word, a slot or a journal that the cache's own load and replay do not install
-whole ahead of the step: a hole below the certified end or ahead of a block of a later command, and a block that
-passes its checks and holds an invalid record. A recovery that ignores the step's damage and refuses that one would
-pass. The unflushed tail of a suffix is no damage, also where blocks of the hole's own command landed behind it: a load
-takes nothing of them, so a record there refills no key of a damaged unit, and it stands in `takes` of a damaged
-block. `journal-certified` also refuses a newest suffix with a removal whose fill no block read names, since that block
-could be the lowest with a record of the pattern, and `journal-uncertified` one with such a removal at or behind its
-target. Under `checkpoint-unit` such a removal changes neither list and refuses nothing. A damaging word refuses a
-slot or a journal that holds a key of the pattern at a version that the pattern does not fill, and lists that the
-check would refuse in the record. An entry of another key is known and stands in no list. Such a cycle gives no result.
+whole ahead of the step: a hole below the certified end or ahead of a block of a later command, a block that passes
+its checks and holds an invalid record, a slot and a journal that the load's guard refuses together, and a row that
+the cache's conversion refuses, which has a deadline and no incarnation or a malformed deadline. The step gives the
+load the whole payload and the format's bound on extents: it does not hold the history to the owner's own reserve
+and largest object. A recovery that ignores the step's damage and refuses that one would pass. The unflushed tail of
+a suffix is no damage, also where blocks of the hole's own command landed behind it: a load takes nothing of them,
+so a record there refills no key of a damaged unit, and it stands in `takes` of a damaged block. `journal-certified`
+also refuses a newest suffix with a removal whose fill no block read names, since that block could be the lowest
+with a record of the pattern, and `journal-uncertified` one with such a removal at or behind its target. Under
+`checkpoint-unit` such a removal changes neither list and refuses nothing. A damaging word refuses a slot or a
+journal that holds a key of the pattern at a version that the pattern does not fill, and lists that the check would
+refuse in the record. An entry of another key is known and stands in no list. Such a cycle gives no result.
 
 **The damage.** The step complements 4 bytes of the target, from byte 128 on: one burst of 32 bits, which the
 target's crc32c never misses. The header ends at or below that byte and stays whole, so the target fails its chunk
