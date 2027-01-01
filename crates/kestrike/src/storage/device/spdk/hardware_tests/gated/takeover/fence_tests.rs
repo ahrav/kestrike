@@ -830,7 +830,10 @@ pub(super) fn standing(dir: &Path, kind: &str, ordinal: u64) -> Option<Value> {
 }
 
 /// `without` runs `act` while the record of `kind` stands as `change` leaves it, or gone for a null value, and puts
-/// the record back behind it.
+/// the record back behind it. A record that stands keeps its file. The record can be read ahead of its worker's last look
+/// at it, and a worker that finds another file there takes its record for unconfirmed and answers no further ask. No
+/// worker reads a record while it is written here: it reads the open only between an ask and its answer, and no case
+/// changes the ask of a tenure that runs.
 pub(super) fn without<T>(
     dir: &Path,
     (kind, ordinal): (&str, u64),
@@ -838,13 +841,18 @@ pub(super) fn without<T>(
     act: impl FnOnce() -> T,
 ) -> T {
     let name = record_name(kind, ordinal);
+    let at = dir.join(&name);
+    let put = |text: &str| match at.exists() {
+        true => std::fs::write(&at, text).unwrap(),
+        false => state::publish(dir, &name, text.as_bytes()).unwrap(),
+    };
     let stood = state::read(dir, &name).unwrap().expect("the record");
     match change(&stood) {
-        Some(text) => state::publish(dir, &name, text.as_bytes()).unwrap(),
-        None => std::fs::remove_file(dir.join(&name)).unwrap(),
+        Some(text) => put(&text),
+        None => std::fs::remove_file(&at).unwrap(),
     }
     let done = act();
-    state::publish(dir, &name, stood.as_bytes()).unwrap();
+    put(&stood);
     done
 }
 
