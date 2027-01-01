@@ -1224,24 +1224,42 @@ fn started(cell: &Cell) -> Option<u32> {
         .ok()
 }
 
+thread_local! {
+    /// The instant from which the command of the case on this thread counts its limit.
+    static BEGUN: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// The microseconds since `BEGUN`, as the clock of a case whose point names a start instant: the
+/// instant and the limit's end then count from one reading of the host's clock.
+fn us_since_begun() -> Result<u64, String> {
+    let begun = BEGUN.get().ok_or("the case set no instant to count from")?;
+    Ok(begun.elapsed().as_micros() as u64)
+}
+
 #[test]
 fn the_command_s_limit_ends_fio_and_leaves_no_process() {
     bounded(|bound| {
-        // Every attempt is the default point under a limit of `bound + 1` s, a second more on
-        // the first than the tool gives `fio --version`. `--start-at-us` holds the point's load
-        // back to 11 s ahead of the limit's end, on the clock that `begun` is read from, so the
-        // point's own bound of 42 s ends 31 s behind the limit on every attempt, past the 29 s
-        // in which the command may return. A longer limit gives the starts ahead of the load
-        // more room and the load itself none.
+        // Every attempt is the default point, whose own bound is 42 s from behind its start,
+        // under a limit of `bound + 1` s: a second more on the first than the tool gives
+        // `fio --version`. The room that the start of the point's fio has ahead of the limit's
+        // end rises with the attempts: 11 s, 21 s, then 31 s. Up to 21 s that is the whole
+        // limit, and the line names no start instant, so the load starts as soon as the
+        // command comes to it. At 41 s and 81 s `--start-at-us` holds the load back to 31 s
+        // ahead of the limit's end, counted from `begun` as the limit is. The limit's end
+        // stands ahead of the own bound on every attempt, and the command's return is held to
+        // the seconds that end 2 s ahead of that bound: 29 s, 19 s, then 9 s.
         let limit = bound + 1;
-        let cell = Cell::new("measure-raw-limit");
+        let room = limit.min(31);
+        let mut cell = Cell::new("measure-raw-limit");
+        cell.host.now_us = us_since_begun;
         cell.write("behavior", "exec sleep 600\n");
+        let held = match limit - room {
+            0 => String::new(),
+            ahead => format!(" --start-at-us {}", ahead * 1_000_000),
+        };
+        let line = format!("{} --cpus 0 --limit-s {limit} {POINT}{held}", cell.drive(0));
         let begun = Instant::now();
-        let at = now_us().expect("the clock") + (limit - 11) * 1_000_000;
-        let line = format!(
-            "{} --cpus 0 --limit-s {limit} {POINT} --start-at-us {at}",
-            cell.drive(0)
-        );
+        BEGUN.set(Some(begun));
         let end = begun + Duration::from_secs(limit);
         // The event is the process id that fio's stand-in wrote, found whole ahead of the
         // limit's end on the clock of `begun`. The times of the file stand on another clock
@@ -1266,7 +1284,7 @@ fn the_command_s_limit_ends_fio_and_leaves_no_process() {
             missed(&cell, limit, took, &refusal);
             return false;
         }
-        let within = Duration::from_secs(limit)..Duration::from_secs(limit + 29);
+        let within = Duration::from_secs(limit)..Duration::from_secs(limit + 40 - room);
         assert!(within.contains(&took), "{took:?}");
         assert_eq!(
             refusal,
