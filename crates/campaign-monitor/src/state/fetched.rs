@@ -1,6 +1,5 @@
-//! How a poller result reaches the screen: a snapshot swaps in whole and
-//! every tab keeps its selected item, and the shown age counts from the
-//! moment its fetch returned.
+//! How a poller result reaches the screen: a snapshot swaps in whole, and
+//! the shown age counts from the moment its fetch returned.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -12,11 +11,12 @@ use crate::state::derived::Derived;
 impl App {
     /// Applies one poller result. A snapshot replaces the shown one,
     /// re-resolves the active focus and those on the back stack, and keeps
-    /// each tab's selected item selected while it is still listed; its
-    /// history write error, if any, replaces the shown error. A snapshot
-    /// with the shown one's `observed_ms` keeps the shown one's fetch time,
-    /// so a source that serves the same observation again ages and turns
-    /// stale. An error keeps the previous snapshot and shows the message.
+    /// each tab's selection on the first item with the same identity, else
+    /// on the saved row, clamped; its history write error, if any, replaces
+    /// the shown error. A snapshot with the shown one's `observed_ms` keeps
+    /// the shown one's fetch time, so a source that serves the same
+    /// observation again ages and turns stale. An error keeps the previous
+    /// snapshot and shows the message.
     /// Returns the snapshot replaced, so the caller chooses the thread that
     /// frees it.
     /// While paused, a snapshot is held instead, its history write error

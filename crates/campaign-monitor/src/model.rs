@@ -159,10 +159,10 @@ pub fn glyph(outcome: &Outcome) -> char {
 /// `by_label` count settled jobs by outcome. `attempts` counts attempt
 /// rows with a finish time, and `finished_last_hour` those finished from
 /// `observed_ms.saturating_sub(HOUR_MS)` through `observed_ms`, both
-/// included. A finish stamped after the observation counts in `attempts`
-/// alone. The wall quantiles take the zero-based index
-/// `ceil((n - 1) * q / 100)` of the sorted wall times of rows whose finish
-/// follows their intent.
+/// included. A finish later than the observation counts in `attempts` and
+/// not in `finished_last_hour`. The wall quantiles take the zero-based
+/// index `ceil((n - 1) * q / 100)` of the sorted wall times of rows whose
+/// finish follows their intent.
 #[derive(Debug, Clone, Default)]
 pub struct Totals {
     pub by_state: BTreeMap<JobState, u64>,

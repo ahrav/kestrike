@@ -262,8 +262,7 @@ mod tests {
             "format": 1, "observed_ms": 7, "state": "/s",
             "jobs": [{"id": "a", "profile": "get", "campaign": "c", "run": 0, "variant": "v",
                       "state": "settled", "result": {"attempt": 1, "class": "violation"},
-                      "attempts": [{"number": 1, "attempt": "a-0001", "finished_ms": 7},
-                                   {"number": 2, "attempt": "a-0002", "finished_ms": 8}]}],
+                      "attempts": [{"number": 1, "attempt": "a-0001"}]}],
             "findings": [{"id": "a-0001"}],
             "failure_groups": [{"kind": "violation", "identity": "02aa",
                                 "findings": ["a-0001"], "profiles": ["get"], "runs": [0],
@@ -279,8 +278,8 @@ mod tests {
         assert_eq!(totals["by_outcome"]["violation"], 1);
         assert_eq!(totals["by_state"]["settled"], 1);
         assert_eq!(totals["by_domain"]["service"], 1);
-        assert_eq!(totals["attempts"], 2);
-        assert_eq!(totals["finished_last_hour"], 1);
+        assert_eq!(totals["attempts"], 0);
+        assert_eq!(totals["finished_last_hour"], 0);
         assert_eq!(totals["findings"], 1);
         assert_eq!(totals["release_blockers"], 0);
         assert_eq!(totals["free_bytes"], 1u64 << 40);
@@ -299,6 +298,19 @@ mod tests {
             .find(|signal| signal.detector == "failure-group")
             .unwrap();
         assert_eq!(group["key"], json!(source.key()));
+    }
+
+    #[test]
+    fn the_json_report_counts_the_finishes_of_the_last_hour() {
+        for (observed_ms, recent) in [(7_200_000, 2), (10_800_001, 0)] {
+            let report = json_report(&crate::state::tests::four_finishes(observed_ms), &[]);
+            let totals = &report["totals"];
+            assert_eq!(
+                json!([totals["attempts"], totals["finished_last_hour"]]),
+                json!([4, recent]),
+                "observed at {observed_ms}"
+            );
+        }
     }
 
     fn scratch(name: &str) -> PathBuf {

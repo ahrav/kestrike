@@ -473,6 +473,22 @@ fn snapshot(jobs: Vec<serde_json::Value>) -> Snapshot {
     parsed(json!({"jobs": jobs}))
 }
 
+/// Four finished attempts seen at `observed_ms`. At 7,200,000 one finish is
+/// too old for the last hour, two bound it and one is later than the
+/// observation; at 10,800,001 all but the last are too old.
+pub(crate) fn four_finishes(observed_ms: u64) -> Snapshot {
+    let jobs: Vec<_> = [3_599_999, 3_600_000, 7_200_000, 18_000_000]
+        .into_iter()
+        .enumerate()
+        .map(|(n, finished_ms)| {
+            let mut job = settled(n, "p", "pass");
+            job["attempts"][0]["finished_ms"] = json!(finished_ms);
+            job
+        })
+        .collect();
+    parsed(json!({"observed_ms": observed_ms, "jobs": jobs}))
+}
+
 #[test]
 fn a_smaller_snapshot_clamps_the_selection_to_its_last_row() {
     let mut app = profiles(20);
@@ -1209,6 +1225,45 @@ fn back_and_enter_reopen_a_signal_whose_jobs_a_poll_changed() {
         listed.sort();
         assert_eq!(listed, jobs, "{title}, focus cleared: {clear_the_focus}");
     }
+}
+
+/// With the focus cleared, only the return point sees the poll between, and
+/// only its jobs at that poll lead to the row that Back takes.
+#[test]
+fn back_and_enter_follow_a_signal_through_two_polls_with_its_focus_cleared() {
+    let first = settled(1, "a", "unsuccessful");
+    let second = settled(2, "b", "unsuccessful");
+    let other = settled(4, "d", "engine-failure");
+    let mut app = Monitor::new();
+    app.feed(snapshot(vec![first.clone(), other.clone()]), Duration::ZERO);
+    app.tab = Tab::Signals;
+    app.select(1);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(listed_ids(&app), [id(1)]);
+    press(&mut app, KeyCode::Char('f'));
+    for jobs in [
+        vec![
+            first,
+            second.clone(),
+            settled(3, "c", "unsuccessful"),
+            other.clone(),
+        ],
+        vec![
+            settled(1, "a", "pass"),
+            second,
+            settled(3, "c", "engine-failure"),
+            other,
+        ],
+    ] {
+        app.feed(snapshot(jobs), Duration::ZERO);
+    }
+    control(&mut app, 'o');
+    // {1,2,3} last matched; row 0 is engine-failure {3,4}, row 1 unsuccessful {2}: 3 is in row 0.
+    assert_eq!((app.tab, app.selected()), (Tab::Signals, 0));
+    press(&mut app, KeyCode::Enter);
+    let mut listed = listed_ids(&app);
+    listed.sort();
+    assert_eq!(listed, [id(3), id(4)]);
 }
 
 /// The signal names job 1, then jobs 1 and 2, then job 2 alone. Only its

@@ -45,21 +45,22 @@ counts and the worst signal.
 | `--color never\|16\|256\|truecolor` | override color detection |
 | `--ascii` | ASCII glyphs for consoles without Unicode |
 
-The warning that the state filesystem fills within a day compares the
-newest sample, taken at `T`, with one at least an hour older, and the
-monitor reads the newest 10,000 samples of a history file. Where 10,000 of
-them fall in `(T - 1 h, T]`, none is an hour old, and the monitor gives no
-forecast and no notice of that. So that interval, open at its old end, has
-room for 9,999 samples, the newest included: 9,999 / 3,600 s is about 2.8 a
-second. One watch at `--interval 1` records at most 3,600 an hour, and each
-`r` can add one. Three that share a file can record 3 × 3,600 = 10,800.
+The warning that the state filesystem fills within a day needs a sample
+with free bytes that is at least an hour older than the snapshot. The
+detector sees the newest samples of a history, 10,000 at most, and the
+current observation normally takes one of the places. Where no sample is
+old enough, the monitor gives no forecast and no notice of that.
+
+While the snapshot's clock runs with the wall clock, a watch of one poll a
+second records 3,600 samples an hour, and three that share a history
+record 10,800. A source whose clock runs slower fills the hour sooner. The
+remedy is fewer samples in each history: a `--history` file for each
+watch, or fewer polls.
 
 Watches and `check` runs share one default history file when they have the
 same home directory and the same source (`--state`, `--ssh` and
-`--campaign`) and give neither `--history` nor `--no-history`. Give each
-watch its own `--history` when together they record more than 9,999 samples
-an hour. The critical signals for low space and for no free inodes need no
-history.
+`--campaign`) and give neither `--history` nor `--no-history`. The critical
+signals for low space and for no free inodes need no history.
 
 ## Tabs
 

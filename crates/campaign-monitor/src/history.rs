@@ -33,14 +33,14 @@ use crate::snapshot::Snapshot;
 use crate::source::printable;
 
 /// The most samples [`History::samples`] returns and a compaction keeps.
-/// The forecast of a full disk compares the newest of them, taken at `T`,
-/// with one at least an hour older. Where `KEPT` of them fall in
-/// `(T - 1 h, T]`, none is an hour old and the forecast is gone without a
-/// notice. So that interval, open at its old end, has room for `KEPT - 1` =
-/// 9,999 samples, the newest included: about 2.8 a second. A watch records
-/// at most one a second, 3,600 an hour, beside those `r` asks for. Three
-/// that share a file can record 10,800, so watches that together record
-/// more than 9,999 an hour need a history file each.
+/// The forecast of a full disk needs one of them with free bytes that is
+/// at least an hour older than the snapshot; without one there is no
+/// forecast and no notice. The current observation normally takes one of
+/// the places. While the snapshot's clock runs with the wall clock, a watch
+/// of one poll a second records 3,600 samples an hour, and three that share
+/// a history record 10,800. A source whose clock runs slower fills the hour
+/// sooner. The remedy is fewer samples in each history: a history file for
+/// each watch, or fewer polls.
 pub const KEPT: usize = 10_000;
 
 /// The longest history line, newline included. Loading skips a longer line

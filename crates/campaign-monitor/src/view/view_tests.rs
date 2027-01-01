@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::poll::Fetch;
 use crate::state::JobFilter;
-use crate::state::tests::{Monitor, key, parsed};
+use crate::state::tests::{Monitor, four_finishes, key, parsed};
 use crate::tui::theme::{ColorDepth, Glyphs};
 use ratatui::style::Modifier;
 
@@ -523,11 +523,9 @@ fn a_snapshot_taken_within_the_poll_schedule_is_not_stale() {
 #[test]
 fn the_trend_plots_attempt_counts_once_two_samples_exist() {
     let mut app = app(vec![job(0, "get", "pass")], json!({}));
-    let mut recent = job(1, "get", "pass");
-    recent["attempts"][0]["finished_ms"] = json!(5_060_000);
     let next = parsed(json!({
         "format": 1, "observed_ms": 5_060_000, "state": "/state",
-        "jobs": [job(0, "get", "pass"), recent],
+        "jobs": [job(0, "get", "pass"), job(1, "get", "pass")],
     }));
     app.feed(next, Duration::from_millis(3));
     let shown = screen(&app, 120, 40);
@@ -536,10 +534,19 @@ fn the_trend_plots_attempt_counts_once_two_samples_exist() {
         shown.contains("last 2 samples · finished attempts 1-2"),
         "{shown}"
     );
-    assert!(
-        shown.contains("attempts   2 finished · 1 in the last hour"),
-        "{shown}"
-    );
+}
+
+#[test]
+fn overview_counts_the_finishes_of_the_last_hour() {
+    for (observed_ms, line) in [
+        (7_200_000, "attempts   4 finished · 2 in the last hour"),
+        (10_800_001, "attempts   4 finished · 0 in the last hour"),
+    ] {
+        let mut app = Monitor::new();
+        app.feed(four_finishes(observed_ms), Duration::ZERO);
+        let shown = screen(&app, 120, 40);
+        assert!(shown.contains(line), "Overview lacks {line:?}:\n{shown}");
+    }
 }
 
 #[test]
@@ -716,9 +723,14 @@ fn help_grows_to_its_wrapped_rows_while_the_screen_has_room() {
             shown.contains("· queued") && !shown.contains("help · rows"),
             "help hides rows with room below it:\n{shown}"
         );
+        let edge = shown
+            .lines()
+            .find_map(|line| Some(line.split_once("┌ help ·")?.0.chars().count()))
+            .unwrap_or_else(|| panic!("no help popup:\n{shown}"));
         let mut below = shown.lines().skip_while(|line| !line.contains("· queued"));
-        assert!(
-            below.nth(1).is_some_and(|line| line.starts_with('└')),
+        assert_eq!(
+            below.nth(1).and_then(|line| line.chars().nth(edge)),
+            Some('└'),
             "help does not end below its last row at {height} rows:\n{shown}"
         );
     }
@@ -745,14 +757,14 @@ fn help_on_overview_lists_the_keys_that_act_after_g() {
         .and_then(|(_, rest)| rest.split_once("Severity"))
         .map(|(section, _)| section)
         .unwrap_or_else(|| panic!("help on Overview lacks \"After g\":\n{help}"));
-    for (listed, label) in [
-        ("gt", "next tab"),
-        ("gT", "previous tab"),
-        ("esc", "cancel"),
-    ] {
+    let rows: Vec<String> = after_g
+        .lines()
+        .map(|row| row.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect();
+    for entry in ["gt next tab", "gT previous tab", "esc cancel"] {
         assert!(
-            after_g.contains(&format!("{listed:<21} {label}")),
-            "\"After g\" on Overview lacks {listed:?}:\n{help}"
+            rows.iter().any(|row| row.contains(entry)),
+            "\"After g\" on Overview lacks {entry:?}:\n{help}"
         );
     }
     assert!(!after_g.contains("gg "), "{help}");
