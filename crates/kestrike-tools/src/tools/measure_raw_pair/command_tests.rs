@@ -2119,7 +2119,7 @@ mod on_files {
         let held = |rows: usize| {
             let mut held = paths.clone();
             held[1] = scratch.0.join(format!("held-{rows}-volume.samples"));
-            fs::write(&held[1], paged(&held_open(Which::Volume, 4, rows))).unwrap();
+            put(&held[1], &paged(&held_open(Which::Volume, 4, rows)));
             held
         };
         for rows in [3000, 64] {
@@ -2149,6 +2149,13 @@ mod on_files {
     /// all start at or ahead of the first end among them, with the file's path, the row's line and the sentence on
     /// standard error, standard output unwritten and no record made. The volume's fixture file with the rows
     /// of its part `read`, at depth 4, one behind another is refused at the part's fourth row, at line 3,260.
+    /// That file holds no page line and its call states no pilot: the volume's own read stands ahead of the
+    /// check of a file with no page line. The same file with both readings of the statistics page at every
+    /// part, as [`paged`] writes them, is turned down at that row with the same sentence, with no purpose
+    /// stated, standard output unwritten and no record made. [`paged`] lays fifteen lines ahead of that row,
+    /// the three lines of each reading of the parts `open` and `read-1` and of the open reading of the part
+    /// `read`, so the row is line 3,275 of that file. That file differs from the fixture pair's volume in
+    /// the order of the part's rows alone.
     /// The fixture pair, whose volume starts the rows of that part in batches of four, gives the seven lines
     /// and the record. The usage states the rule.
     #[test]
@@ -2167,6 +2174,16 @@ mod on_files {
             format!("measure-raw-pair: {:?}: line 3260: {reason}\n", alone[1])
         );
         assert!(absent(&record), "no record for a refused file");
+        let mut lined = paths.clone();
+        lined[1] = scratch.0.join("lined-serial-volume.samples");
+        put(&lined[1], &paged(&serial("read")));
+        let (status, out, err) = recorded_run(&lined, &record);
+        assert_eq!((status, out.as_str()), (1, ""), "with its page lines");
+        assert_eq!(
+            err,
+            format!("measure-raw-pair: {:?}: line 3275: {reason}\n", lined[1])
+        );
+        assert!(absent(&record), "no record with its page lines");
         let (status, out, _) = recorded_run(&paths, &record);
         assert_eq!((status, out), (0, printed()), "batches of four rows");
         assert!(record.exists(), "the record of the pair that is taken");
