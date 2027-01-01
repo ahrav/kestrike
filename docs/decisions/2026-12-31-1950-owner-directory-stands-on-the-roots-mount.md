@@ -3,12 +3,14 @@
 `owners_root::own_directory` of `crates/kestrike/src/bind/owners_root.rs`
 opens `owner.<k>` through the root it is given and follows no link
 there. It now compares the mount ID of the directory it opened with the
-root's, by `HeldDirectory::mounts_below`, the read that already holds a
-record's file to its directory's mount. Where the two differ, as for a
+root's, by `HeldDirectory::mounts`, the read that already holds a
+record's file to its directory's mount, which it hands a duplicate of
+the opened directory's descriptor. Where the two differ, as for a
 directory that is mounted at the name, it refuses with both mount IDs.
-Where either cannot be read, a kernel that reports no mount ID among
-the causes, it refuses with that error. The refusal stands ahead of the
-lock's file and of the lock's request, so it makes and locks nothing.
+Where the duplicate cannot be made or either mount ID cannot be read, a
+kernel that reports no mount ID among the causes, it refuses with that
+error. The refusal stands ahead of the lock's file and of the lock's
+request, so it makes and locks nothing.
 
 Every caller of the opener gets the refusal: `OwnerLock::acquire_below`,
 through which the provision of a root of several owners and the start
@@ -36,9 +38,9 @@ The fault was found by reading; no run shows a loss.
 
 The other choice, a sentence in the provision's text and in a guide
 that a mount at an owner's name is the operator's to keep out, was not
-taken. The comparison costs one read of two mount IDs at an open that
-is made once for a lock, and one place holds it for every caller, where
-a sentence would hold it for none.
+taken. The comparison costs one duplicate of a descriptor and one read
+of two mount IDs at an open that is made once for a lock, and one place
+holds it for every caller, where a sentence would hold it for none.
 
 Limits:
 

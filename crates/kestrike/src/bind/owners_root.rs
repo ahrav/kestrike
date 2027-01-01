@@ -21,6 +21,7 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
+use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -113,7 +114,8 @@ pub fn drive_above(directory: &Path) -> Result<Option<OwnerPlace<'_>>, MappingsE
 /// `NotADirectory` for a link, one that leads nowhere among them, and for every other entry that is no directory.
 /// `InvalidData`, with both mount IDs in its text, for a directory on another mount than the root, as one that is
 /// mounted at the name; the error of the two mount IDs' read, behind the words that the mounts cannot be
-/// compared, with `Unsupported` where the kernel reports no mount ID. The other errors are those of
+/// compared, with `Unsupported` where the kernel reports no mount ID, and behind the same words the error of the
+/// duplicate of the opened directory's descriptor that the read takes. The other errors are those of
 /// [`HeldDirectory::subdirectory`].
 pub(super) fn own_directory(root: &HeldDirectory, state_dir: &Path) -> io::Result<HeldDirectory> {
     let (_, name) = HeldDirectory::split(state_dir)?;
@@ -126,7 +128,10 @@ pub(super) fn own_directory(root: &HeldDirectory, state_dir: &Path) -> io::Resul
             }
             _ => error,
         })?;
-    match root.mounts_below(&own) {
+    // The duplicate shares the opened directory's open file description, so the mount ID read through it is that
+    // of the directory this returns. It closes behind the read.
+    let below = own.as_fd().try_clone_to_owned().map(fs::File::from);
+    match below.and_then(|below| root.mounts(&below)) {
         Ok((below, above)) if below == above => Ok(own),
         Ok((below, above)) => {
             let other = format!(
