@@ -651,19 +651,19 @@ follow:
   the client admitted. A description of a table can lag, so a process that opens `{store_table}` after the name
   was bound to the restored table can still read the old `TableId` and then belongs to the next kind. Its start time
   does not show which one it holds.
-- A process that read the old `TableId` keeps it as its namespace (`Table`, same file), and the restored shard
-  records name that same namespace, so its `Namespace` check passes. `Regression` withdraws it only at a record
-  that reads below a mark it holds, differs from the mark at the mark's version, or is absent under a mark
-  (`storage/store/watermark.rs`), and it does not say which table answered. That lasts until its client finds the
-  other table (ONE-TABLE), which takes a description that comes back with the other `TableId`. The client asks for
-  one behind the first write that the restored table acknowledges to it, a takeover compare-and-swap and a coverage
-  page included, and behind its first successful read there once the process has built a write or had an answer
-  that no table has the name. A write whose reply is lost, and a description that is throttled, fails or names no
-  table, find nothing. Until the client has found it, a write can stand on the restored table, and on those two
-  premises the client reports it unknown. A process that builds no write, as the reconciler's service, and that
-  made no call while no table had the name asks for no description, so none of its reads finds the other table.
-  Once the client has found the other table, the process sends no request: each read and each write is refused, and
-  the client withdraws under `Namespace` at its next call. While no table has the
+- A process that read the old `TableId` keeps it as its namespace (`Table`, same file), and the
+  restored shard records name that same namespace, so its `Namespace` check passes. `Regression` withdraws it only
+  at a record that reads below a mark it holds, differs from the mark at the mark's version, or is absent under a
+  mark (`storage/store/watermark.rs`), and it does not say which table answered. That lasts until its client finds
+  the other table (ONE-TABLE), which takes a description that comes back with the other `TableId`. The client asks
+  for one behind the first write that the restored table acknowledges to it, a takeover compare-and-swap and a
+  coverage page included, and behind its first successful read there once the process has built a write or had an
+  answer that no table has the name. A write whose reply is lost, and a description that is throttled, fails or
+  names no table, find nothing. Until the client has found it, a write can stand on the restored table, and on
+  those two premises the client reports it unknown. A process that builds no write, as the reconciler's service,
+  and that made no call while no table had the name asks for no description, so none of its reads finds the other
+  table. Once the client has found the other table, the process sends no request: each read and each write is
+  refused, and the client withdraws under `Namespace` at its next call. While no table has the
   name each call fails and withdraws no client, and a table that comes back with its own `TableId` stops none. A
   client of a build without ONE-TABLE, a rule that no record format and no watermark format carries, goes on
   reading and writing. A shard record that names no checkpoint where the client adopted one is no `Checkpoint` regression when it is the cold fallback's clear ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)): no checkpoint, cut 0 and no suffix, where the adopted checkpoint's capturing session is one a tenure activates (a generation below `2^32 - 1` and a nonzero even epoch `2E`) and the record's `E` is above that `E`. The client keeps the adopted checkpoint as its floor, so an older checkpoint, or the adopted one under another slot or unit count, still withdraws it. This admission is in a build whose `Watermark::check_checkpoint` asks `cleared`; no record format and no watermark format carries it. A store client of an earlier artifact that adopted a checkpoint at the record's generation reads the cleared record as a `Checkpoint` regression and withdraws. [RB-rollback](RB-rollback.md) states the order of builds that follows.
