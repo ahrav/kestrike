@@ -234,7 +234,8 @@ fn the_form_s_test_volume_is_the_fixture_s_volume_on_either_tree() {
 /// A shape that states its CPU pair has its storage built on a thread whose affinity does not read. The pair is made of
 /// CPUs 3, 7 and 11 with the owner on 7, so 3 and 11 are left to the storage's recovery and to a thread that the plan sets
 /// one apart for. The thread's filter answers each read of an affinity with `EINVAL`. A shape with no pair needs that read,
-/// and its plan names it in place of a panic.
+/// and its plan names it in place of a panic. Where the thread's affinity reads, such a shape has the CPUs of the thread but
+/// one, which the thread stood on.
 #[test]
 fn a_shape_with_a_cpu_pair_has_its_storage_where_the_thread_s_affinity_does_not_read() {
     let statement = |code: u32, jt: u8, k: u32| libc::sock_filter {
@@ -273,7 +274,12 @@ fn a_shape_with_a_cpu_pair_has_its_storage_where_the_thread_s_affinity_does_not_
     assert_eq!(paired, Ok(CpuSet::from_cpus(&[3, 11]).unwrap()));
     let why = unpaired.expect_err("a shape with no pair needs the affinity");
     assert!(why.starts_with("cpus: the affinity: "), "{why}");
-    assert_eq!(recovery(None), Ok(CpuSet::current().unwrap()));
+    let (own, beside) = (CpuSet::current().unwrap(), recovery(None).unwrap());
+    assert!(
+        beside.cpus().all(|cpu| own.contains(cpu)),
+        "{beside:?} of {own:?}"
+    );
+    assert_eq!(beside.len(), (own.len() - 1).max(1));
 }
 
 /// A plan names each count that its layout cannot hold, on a volume of 64 MiB, 16,384 units.

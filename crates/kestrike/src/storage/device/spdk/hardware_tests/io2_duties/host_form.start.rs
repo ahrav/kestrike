@@ -56,7 +56,8 @@ where
 ///
 /// The arena stands on memory node 0 whatever the CPU of the shape's owner, as the arenas of this tree's cell do, beside the
 /// storage's volume and its placement. The measured tree's owner has its arena on the node of its CPU, and that tree's form
-/// refuses a pair on another node than 0, so no run compares two owners whose arenas stand apart.
+/// refuses a pair that states another node than 0, so no run compares two owners whose arenas stand apart. This form reads
+/// no node and refuses no pair.
 ///
 /// The endpoint is the fixture's for one client with a place for each request that the shape keeps in flight, a GET or a
 /// PUT. Every request slot is backed by a read's record and buffers, which this owner asks of all its slots, and the slots

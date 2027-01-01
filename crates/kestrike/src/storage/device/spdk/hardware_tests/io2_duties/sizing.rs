@@ -72,16 +72,24 @@ pub(super) fn caps(classes: &[Class]) -> (usize, usize) {
 }
 
 /// The CPUs that the owner of `shape` has for other threads than its own: those of the shape's pair, or those of the calling
-/// thread where the shape states none.
+/// thread where the shape states none, but for the one that the thread stands on. A thread that may use one CPU alone keeps
+/// it. A shape with no pair pins no thread, so its owner can come to another CPU later.
 ///
 /// # Errors
 ///
-/// The text names the read of the thread's affinity.
+/// The text names the read of the thread's affinity or of its CPU.
 pub(super) fn beside(shape: &Shape) -> Result<CpuSet, String> {
-    match shape.cpus {
-        Some(cpus) => Ok(cpus.recovery()),
-        None => CpuSet::current().map_err(|error| format!("cpus: the affinity: {error}")),
+    if let Some(pair) = shape.cpus {
+        return Ok(pair.recovery());
     }
+    let mut cpus = CpuSet::current().map_err(|error| format!("cpus: the affinity: {error}"))?;
+    // SAFETY: any thread may ask for the number of the CPU that it stands on.
+    let standing = unsafe { libc::sched_getcpu() };
+    let standing = usize::try_from(standing).map_err(|_| "cpus: the thread's own CPU")?;
+    if cpus.len() > 1 {
+        cpus.remove(standing);
+    }
+    Ok(cpus)
 }
 
 /// What the shape's objects charge, in units.

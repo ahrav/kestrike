@@ -8,7 +8,7 @@ use std::io::Write;
 use std::ops::Range;
 use std::thread::Scope;
 
-use super::super::cell::binding::Rated;
+use super::super::cell::binding::{Rated, node_of};
 use super::super::cell::ops::Outcome;
 use super::super::cell::owner::Shape;
 use super::super::cell::shape::{Record, Values};
@@ -54,6 +54,7 @@ const KIND: DeviceKind = DeviceKind::Ebs;
 
 /// The start of this tree's owner over a volume of the module's kind, which the host's side of a plan is read from.
 mod deployed {
+    use std::cmp::Reverse;
     use std::net::{Ipv4Addr, SocketAddrV4};
     use std::path::PathBuf;
 
@@ -69,14 +70,20 @@ mod deployed {
     use crate::storage::CpuSet;
 
     /// The plan that [`Plan::starting`] makes of a volume of `shape`'s bytes for its keys and its largest body, at the
-    /// rates of `asked` and for one client, over `cpus`, the CPUs beside the owner's own. It sets the highest of them apart
-    /// for the checks of bodies and leaves the others to the recovery helpers, one at the least. The members that no count
-    /// of the plan rests on hold any value.
+    /// rates of `asked` and for one client, over `cpus`, the CPUs beside the owner's own. Where the shape states a CPU pair
+    /// the checks of bodies take the CPUs of [`seat`], with the nodes that `node_of` states. With no pair the plan's own
+    /// choice stands, the highest of `cpus`. The others are the recovery helpers', one at the least. The members that no
+    /// count of the plan rests on hold any value.
     ///
     /// # Errors
     ///
     /// The refusal of the limits, or the plan's own, in its words.
-    pub(super) fn plan(shape: &Shape, asked: &Asked, cpus: CpuSet) -> Result<Plan, String> {
+    pub(super) fn plan(
+        shape: &Shape,
+        asked: &Asked,
+        cpus: CpuSet,
+        node_of: impl Fn(u32) -> Option<u32>,
+    ) -> Result<Plan, String> {
         let (bounds, periods) = timed(asked.limits).map_err(|cut| cut.what)?;
         let (_, body) = caps(&shape.classes);
         let config = Config {
@@ -120,11 +127,28 @@ mod deployed {
         };
         let plan = Plan::starting(&config, cpus, Some(&mapped))
             .map_err(|refused| format!("the host's plan: {refused}"))?;
-        let checks = plan.body_check_cpus().to_vec();
         match shape.cpus {
-            Some(pair) => plan.seated(cpus, (&checks, None), pair.node()),
+            Some(pair) => {
+                let near = |cpu| node_of(cpu) == pair.node();
+                let checks = seat(cpus, plan.body_checkers(), near);
+                plan.seated(cpus, (&checks, None), pair.node())
+            }
             None => Ok(plan),
         }
+    }
+
+    /// The CPUs that a start of the host grants the checks of bodies over `cpus`, those beside the owner's own, `asked` of
+    /// them at most: the lowest one stays with the recovery helpers, and of the others the start takes those on the owner's
+    /// node, which `near` tells, ahead of the rest, and the highest first. The plan does not know the nodes and takes the
+    /// highest wherever it lies, so the start of an owner seats the checks anew (`OwnerBudgets::enter`), as this does.
+    /// That start also passes by a CPU that another owner of the host has entered. Nothing here reads those entries, so this
+    /// is its answer on a host that runs no other owner.
+    fn seat(cpus: CpuSet, asked: usize, near: impl Fn(u32) -> bool) -> Vec<usize> {
+        let mut free: Vec<usize> = cpus.cpus().skip(1).collect();
+        free.sort_by_key(|&cpu| (!u32::try_from(cpu).is_ok_and(&near), Reverse(cpu)));
+        free.truncate(asked);
+        free.sort_unstable();
+        free
     }
 
     /// Holds `record`, which a rig of the plan is built from, to the attach of `plan`. The cell makes its record of a kind
@@ -173,7 +197,9 @@ mod deployed {
 ///   the waits, and the packets kept from data use. `Plan::owner` asks for a storage that the same plan initialized, so the
 ///   form makes one for the call and drops it.
 /// - The CPUs of the threads that check bodies apart from the owner's own, and those that are left to the recovery helpers.
-///   At the rates of the kind's workload the host starts one such thread, on the highest CPU beside the owner's.
+///   At the rates of the kind's workload the host starts one such thread. Over a CPU pair it stands on the CPU that a start
+///   takes on a host with no other owner, the highest one on the owner's node where the pair has one there beside the
+///   helpers'.
 ///
 /// The storage of a tenure stays the module's own: its layout holds a checkpoint slot for each pass and a journal block for
 /// each fill, and its watermarks stand at the floor of the owner's places, where the host's stand above it.
@@ -190,6 +216,7 @@ mod deployed {
 /// thread's affinity, and the plan's refusal of the shape or the rates, in its words.
 /// Sizes at which the cell's record of the rates is another attach than the plan's.
 /// A record with an engine budget of its own, which neither this storage nor the tenure's would keep.
+/// The CPUs of a shape with no pair leave out the one that its thread stands on.
 pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
     if let Some(bytes) = shape.record.as_ref().and_then(Record::budget) {
         return Err(format!(
@@ -202,7 +229,7 @@ pub(super) fn host(shape: &Shape, asked: &Asked) -> Result<Host, String> {
             "cpus: the owner's CPU is on memory node {node}, and the start commit's owner has its arena on node 0 whatever its CPU"
         ));
     }
-    let plan = deployed::plan(shape, asked, beside(shape)?)?;
+    let plan = deployed::plan(shape, asked, beside(shape)?, node_of)?;
     if let (Some(_), Some(short)) = (shape.cpus, plan.body_check_shortfall()) {
         return Err(short);
     }
@@ -455,6 +482,11 @@ mod deployed_tests {
     use crate::storage::owner_fixture::TestPlatform;
     use crate::storage::{AttachShape, CpuSet, NodeMask, PoolKind};
 
+    /// The host's own plan for `shape`, which states no CPU pair.
+    fn planned(shape: &Shape, asked: &Asked) -> crate::host::plan::Plan {
+        super::deployed::plan(shape, asked, beside(shape).unwrap(), |_| None).unwrap()
+    }
+
     /// A plan runs the attach that the host plans at the same rates: the rig's shape and storage poll, the pools of its
     /// arena, and the join of its storage. The case takes each value from the host's own plan and states none, so a form
     /// that keeps the case's record or leaves the join out fails here. The two rules by which the kind places a fill, the
@@ -468,7 +500,7 @@ mod deployed_tests {
     fn a_plan_runs_the_host_s_own_attach_whole_and_with_its_join() {
         let shape = small(24, &[(48, 241_011)], RECORD).unwrap();
         let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
-        let host = super::deployed::plan(&shape, &asked(), beside(&shape).unwrap()).unwrap();
+        let host = planned(&shape, &asked());
         let values = plan.shape().values();
         let ran = AttachShape {
             read_ops: values.read_ops,
@@ -529,6 +561,59 @@ mod deployed_tests {
         assert_eq!(planned(&[3, 7, 11], &slow), Ok((vec![], held(&[3, 11]))));
         let why = planned(&[3, 7], &asked()).expect_err("no CPU for the thread");
         assert!(why.starts_with("body checks: 0 of 1 threads"), "{why}");
+    }
+
+    /// The checks of bodies take the CPU that a start of the host grants them, and not the one that the host's plan names
+    /// ahead of it. The owner has CPU 7 of node 0, and CPU 3 is the helpers' as the lowest. Of 9 and 11 the start takes the
+    /// one on the owner's node, and the higher one where both or neither lie there. The case states each node itself. A form
+    /// that keeps the plan's choice has 11 each time.
+    #[test]
+    fn the_checks_of_bodies_take_the_cpu_that_a_start_of_the_host_grants_them() {
+        let held = |cpus: &[usize]| CpuSet::from_cpus(cpus).unwrap();
+        let pair = cpus_of(Ok(held(&[3, 7, 9, 11])), Ok(7)).unwrap();
+        let pair = pair.on(Some(0));
+        let shape = Shape {
+            cpus: Some(pair),
+            ..small(24, &[(48, 241_011)], RECORD).unwrap()
+        };
+        for (nine, eleven, granted, helpers) in [
+            (Some(0), Some(1), 9, [3, 11]),
+            (Some(0), None, 9, [3, 11]),
+            (Some(0), Some(0), 11, [3, 9]),
+            (Some(1), Some(1), 11, [3, 9]),
+        ] {
+            let node_of = |cpu| match cpu {
+                9 => nine,
+                11 => eleven,
+                _ => Some(0),
+            };
+            let plan = super::deployed::plan(&shape, &asked(), pair.recovery(), node_of).unwrap();
+            assert_eq!(plan.body_check_cpus(), [granted], "{nine:?} {eleven:?}");
+            let storage = plan.storage(TestPlatform::heap(4096)).unwrap();
+            assert_eq!(storage.recovery.cpus, held(&helpers));
+        }
+    }
+
+    /// A shape with no CPU pair goes on without the thread of the checks where the thread that plans it may use no third CPU,
+    /// since one is the owner's own and one the helpers'. Each thread of the case is held to as many CPUs as it names, as
+    /// far as the case's own thread has them. A form that counts the owner's CPU among those beside it states a thread over
+    /// two CPUs, and one that refuses such a shape as it refuses a pair fails there too.
+    #[test]
+    fn a_shape_with_no_pair_has_a_thread_of_the_checks_from_its_third_cpu_on() {
+        let own: Vec<usize> = CpuSet::current().unwrap().cpus().collect();
+        for (count, helpers, threads) in [(1, 1, 0), (2, 1, 0), (3, 1, 1)] {
+            let Some(cpus) = own.get(..count) else {
+                continue;
+            };
+            let held = CpuSet::from_cpus(cpus).unwrap();
+            let planned = std::thread::spawn(move || {
+                held.apply_current().unwrap();
+                let shape = small(24, &[(48, 241_011)], RECORD).unwrap();
+                let host = Plan::new(&shape, &[24], 24, 8).unwrap().host;
+                (host.helpers.len(), host.checks.len())
+            });
+            assert_eq!(planned.join().unwrap(), (helpers, threads), "{count} CPUs");
+        }
     }
 
     /// A plan whose sizes give another attach than the cell's record of its rates is refused with both. 100,000 keys of
@@ -596,15 +681,15 @@ mod deployed_tests {
     }
 
     /// A serving tenure's owner checks bodies on as many threads beside its own as its plan states, in each call of the
-    /// watch. A bring-up that is handed no CPU for them starts none. On a host whose thread may use one CPU alone the plan
-    /// states none either, as a start of the host does there.
+    /// watch. A bring-up that is handed no CPU for them starts none. On a host whose thread may use fewer than three CPUs the
+    /// plan states none either.
     #[test]
     fn a_tenure_s_owner_checks_bodies_on_the_threads_that_its_plan_states() {
         let (shape, residents) = mixed(4);
         let plan = Plan::new(&shape, &residents, 8, 32).unwrap();
         let stated = stated(&plan).check_threads;
         let free = CpuSet::current().unwrap().len();
-        assert_eq!(stated, usize::from(free > 1), "premise: one thread");
+        assert_eq!(stated, usize::from(free > 2), "premise: one thread");
         let mut calls = 0;
         watched(&(shape, residents), &mut |turn| {
             assert_eq!(turn.check_threads(), Some(stated));
@@ -663,7 +748,7 @@ mod deployed_tests {
             ((small, few), asked(), false),
             ((workload, many), asked(), true),
         ] {
-            let host = super::deployed::plan(&shape, &asked, beside(&shape).unwrap()).unwrap();
+            let host = planned(&shape, &asked);
             let storage = host.storage(TestPlatform::heap(4096)).unwrap();
             let owner = host.owner(&storage).unwrap();
             let plan = Plan::over(&shape, &residents, shape.keys, 8, &asked).unwrap();
