@@ -2835,7 +2835,10 @@ fn no_lane_starts_behind_a_client_whose_own_tally_names_an_end_of_the_cycle() {
 /// the ask behind the early return would serve a request once in a check period, a second call of
 /// the service in the file would have the hook poll the driver's admin queue on turns that no request asked
 /// for, beside the polls of the owner's own turn for its own page, and a connect that
-/// kept its handle from the cell would leave every request with no answer.
+/// kept its handle from the cell would leave every request with no answer. The helper's start is handed
+/// the state directory that the owner lock holds, by the one line of the file's code that calls it: a start
+/// handed the configuration's path would look that path up again, and would clean the directory that
+/// stands there behind a rename of the locked one.
 #[test]
 fn the_hook_runs_the_page_ask_ahead_of_its_early_return_and_names_the_driver_s_service_once() {
     let tenure = include_str!("tenure.rs");
@@ -2843,6 +2846,14 @@ fn the_hook_runs_the_page_ask_ahead_of_its_early_return_and_names_the_driver_s_s
     let calls: Vec<&str> = tenure.lines().filter(code).collect();
     let named = calls.iter().filter(|line| line.contains("service_disk"));
     assert_eq!(named.count(), 1, "one line of code names the service call");
+    let started = calls.iter().filter(|line| line.contains("paging("));
+    let started: Vec<&str> = started.map(|line| line.trim()).collect();
+    let held = "let mut paging = paging(threads, (cpus, stage.lock.directory()), &waiting, err);";
+    assert_eq!(
+        started,
+        [held],
+        "the helper's start is handed the directory the owner lock holds"
+    );
     let capture = "Ok((disk, _)) => paged.set(Some(disk.statistics())),";
     let captured = calls.iter().filter(|line| line.trim() == capture);
     assert_eq!(

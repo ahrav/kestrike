@@ -101,7 +101,8 @@
 //!   turn looks again, so no helper waits for an answer to a request that no turn took. The files of the
 //!   page exchange (`kestrike::bind::supervise::page`) are a helper thread's alone, which stands in the
 //!   incarnation's scope as the status relay does and places itself on the recovery CPUs ahead of its first
-//!   look: it takes a request from the state directory, hands it to the hook through a channel of one and
+//!   look: it takes a request from the state directory that the owner lock holds, which it is handed held
+//!   and looks up by no path, hands it to the hook through a channel of one and
 //!   sets the flag, hands on no other until the hook's answer to it came, and writes each answer. The hook
 //!   offers an answer without a wait and writes to no
 //!   descriptor (LINES-NEVER-WAIT). The helper ends when the scope's body drops the hook's side, at the
@@ -121,7 +122,7 @@ use std::time::Duration;
 
 use kestrike::bind::supervise::frames;
 use kestrike::bind::supervise::page::{Exchange, OWNER_LOOK, Request};
-use kestrike::bind::{FreshRecords, NvmeBinding};
+use kestrike::bind::{FreshRecords, HeldDirectory, NvmeBinding};
 use kestrike::failover::admission::AdmissionError;
 use kestrike::failover::attachments::InstanceId;
 use kestrike::failover::fresh::Refusals;
@@ -533,12 +534,13 @@ fn page_helper(
 }
 
 /// Starts the helper of the page ask on a thread of `threads`, placed on the recovery CPUs `cpus` as the
-/// status relay is, over the state directory `state`, and returns the hook's side. Where the helper does
+/// status relay is, over the held state directory `state`, the one the owner lock holds, and returns the
+/// hook's side. Where the helper does
 /// not start, is not placed or refuses the exchange's directory, this thread says so in one line on `err`,
 /// no request is ever handed on, and the owner answers no page.
 fn paging<'scope, 'env>(
     threads: &'scope std::thread::Scope<'scope, 'env>,
-    (cpus, state): (CpuSet, &'env Path),
+    (cpus, state): (CpuSet, &'env HeldDirectory),
     waiting: &'env AtomicBool,
     err: &Handoff,
 ) -> Paging<'env> {
@@ -908,8 +910,10 @@ where
         }
         let _publishing = publishing;
         // The helper runs for as long as this side stands, which the scope's body drops at its end, behind
-        // the incarnation's return and where it unwinds (PAGES-IN-TURN).
-        let mut paging = paging(threads, (cpus, &config.state), &waiting, err);
+        // the incarnation's return and where it unwinds (PAGES-IN-TURN). Its exchange stands in the state
+        // directory the owner lock holds, which the helper is handed held: a lookup of the configured path
+        // could name another directory by now.
+        let mut paging = paging(threads, (cpus, stage.lock.directory()), &waiting, err);
         let lane = |client: &mut Option<Client<S, L>>| {
             let start = |client: &mut Option<Client<S, L>>| {
                 Lane::start(gate, threads, client, storage, cpus)

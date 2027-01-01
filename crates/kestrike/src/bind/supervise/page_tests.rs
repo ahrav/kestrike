@@ -1,17 +1,19 @@
 //! The cases of the page exchange: a word's request taken once and its answer read back, two requests at
 //! once, the requests the owner's side removes with no answer, what its start removes, a word that no owner
-//! answers, and a directory of another mode. Each case stands in a state directory of its own. A word's
+//! answers, a directory of another mode, and a start over a held state directory that was renamed away.
+//! Each case stands in a state directory of its own. A word's
 //! clock is the case's, and the case plays the other side inside the word's pause, between two of its
 //! looks, so no case waits on a thread or on real time.
 
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::super::super::fixture::temp_base;
+use super::super::super::held_directory::HeldDirectory;
 use super::{DIRECTORY_NAME, Edge, Exchange, Request, Unanswered, Withdrawn, asked};
 
 /// A reading's three lines, as an answer holds them.
@@ -20,6 +22,11 @@ const PAGE: &str = "{\"page\":\"open\",\"asked_us\":1,\"returned_us\":2,\"sequen
 /// A private directory of the case's own, which stands for a state directory.
 fn state(tag: &str) -> PathBuf {
     crate::scratch::own_dir(&temp_base(), tag, 0o700)
+}
+
+/// The state directory at `state`, held, as an owner's start is handed the one its lock holds.
+fn held(state: &Path) -> HeldDirectory {
+    HeldDirectory::open(state).expect("the state directory is held")
 }
 
 /// The names of the entries of `dir`, sorted.
@@ -59,7 +66,7 @@ fn form(id: &str, run: &str, at: &str, deadline_us: u64) -> String {
 #[test]
 fn a_word_s_request_is_taken_once_and_its_answer_comes_back_whole() {
     let state = state("page-exchange");
-    let owner = Exchange::begin(&state).expect("the owner's side begins");
+    let owner = Exchange::begin(&held(&state)).expect("the owner's side begins");
     let exchange = state.join(DIRECTORY_NAME);
     let mode = |path: &Path| fs::metadata(path).expect("an entry").mode() & 0o7777;
     assert_eq!(mode(&exchange), 0o700);
@@ -105,7 +112,7 @@ fn a_word_s_request_is_taken_once_and_its_answer_comes_back_whole() {
 #[test]
 fn two_requests_at_once_are_handed_on_by_their_deadlines_and_each_gets_its_own_answer() {
     let state = state("page-two");
-    let owner = Exchange::begin(&state).expect("the owner's side begins");
+    let owner = Exchange::begin(&held(&state)).expect("the owner's side begins");
     let exchange = state.join(DIRECTORY_NAME);
     let order = RefCell::new(Vec::new());
     let serve = |_: Duration| {
@@ -150,7 +157,7 @@ fn two_requests_at_once_are_handed_on_by_their_deadlines_and_each_gets_its_own_a
 #[test]
 fn a_request_that_is_cut_of_another_form_or_under_another_name_is_removed_and_never_handed_on() {
     let state = state("page-unread");
-    let owner = Exchange::begin(&state).expect("the owner's side begins");
+    let owner = Exchange::begin(&held(&state)).expect("the owner's side begins");
     let exchange = state.join(DIRECTORY_NAME);
     let whole = |id: &str| form(id, "span-1", "open", 45_000_000);
     let long = format!("{}{}", whole("45000000-18"), " ".repeat(200));
@@ -251,7 +258,7 @@ fn the_owner_s_side_removes_what_stood_at_its_start_and_a_directory_of_another_m
     let state = state("page-start");
     let silent = || asked(&state, ("span-1", Edge::Open), || Some(1), |_| ());
     assert!(matches!(silent(), Err(Unanswered::Absent)), "no directory");
-    drop(Exchange::begin(&state).expect("the owner's side begins"));
+    drop(Exchange::begin(&held(&state)).expect("the owner's side begins"));
     let exchange = state.join(DIRECTORY_NAME);
     let stood = [
         "answer-1-1",
@@ -266,7 +273,7 @@ fn the_owner_s_side_removes_what_stood_at_its_start_and_a_directory_of_another_m
     let shared = |mode: u32| fs::set_permissions(&exchange, fs::Permissions::from_mode(mode));
     for mode in [0o755, 0o750, 0o500] {
         shared(mode).expect("the directory's mode");
-        let begun = Exchange::begin(&state)
+        let begun = Exchange::begin(&held(&state))
             .map(drop)
             .map_err(|error| error.kind());
         assert_eq!(begun, Err(io::ErrorKind::PermissionDenied), "{mode:o}");
@@ -278,7 +285,7 @@ fn the_owner_s_side_removes_what_stood_at_its_start_and_a_directory_of_another_m
     }
     shared(0o700).expect("the directory's mode");
     assert_eq!(names(&exchange), stood);
-    drop(Exchange::begin(&state).expect("the owner's side begins"));
+    drop(Exchange::begin(&held(&state)).expect("the owner's side begins"));
     assert_eq!(names(&exchange), ["kept"]);
     fs::remove_dir_all(&exchange).expect("the directory's removal");
     by_hand(
@@ -287,7 +294,10 @@ fn the_owner_s_side_removes_what_stood_at_its_start_and_a_directory_of_another_m
         "a file under the directory's name\n",
         0o600,
     );
-    assert!(Exchange::begin(&state).is_err(), "a file under the name");
+    assert!(
+        Exchange::begin(&held(&state)).is_err(),
+        "a file under the name"
+    );
     assert!(
         matches!(silent(), Err(Unanswered::Refused(_))),
         "a file under the name"
@@ -307,7 +317,7 @@ fn the_owner_s_side_removes_what_stood_at_its_start_and_a_directory_of_another_m
 #[test]
 fn a_word_that_no_owner_answers_withdraws_its_request_and_says_what_the_withdrawal_saw() {
     let state = state("page-silent");
-    let owner = Exchange::begin(&state).expect("the owner's side begins");
+    let owner = Exchange::begin(&held(&state)).expect("the owner's side begins");
     let exchange = state.join(DIRECTORY_NAME);
     // Each read of the clock stands one second behind the read before it: the deadline is 45,000,000, and
     // the read at 48,000,000 is the first more than two seconds behind it.
@@ -370,4 +380,40 @@ fn a_word_that_no_owner_answers_withdraws_its_request_and_says_what_the_withdraw
     }
     assert_eq!(names(&exchange), Vec::<String>::new());
     fs::remove_dir_all(state).expect("the case's directory is removed");
+}
+
+/// The owner's side begins in the directory it is handed, held, and in no directory that stands under that
+/// one's path by then. The case holds a state directory whose exchange holds a request and an answer,
+/// renames that directory away and makes a second one under the first one's path, whose exchange holds a
+/// request and an answer of its own. The start over the held directory removes the first one's two entries,
+/// under the name the case gave it, and leaves the second one's two as they stood. A start that looked the
+/// state directory's path up again would remove the second one's entries and leave the first one's.
+#[test]
+fn the_owner_s_side_begins_in_the_directory_it_holds_and_not_in_the_one_under_its_path() {
+    let base = state("page-held");
+    let (path, moved) = (base.join("state"), base.join("moved"));
+    let stand = |state: &Path, stood: [&str; 2]| {
+        let exchange = state.join(DIRECTORY_NAME);
+        let mut private = fs::DirBuilder::new();
+        private.recursive(true).mode(0o700);
+        private.create(&exchange).expect("an exchange's directory");
+        for name in stood {
+            by_hand(&exchange, name, "left by an earlier incarnation\n", 0o600);
+        }
+        exchange
+    };
+    stand(&path, ["answer-1-1", "request-1-1"]);
+    let first = held(&path);
+    fs::rename(&path, &moved).expect("the held directory is renamed away");
+    let second = stand(&path, ["answer-2-2", "request-2-2"]);
+    let renamed = moved.join(DIRECTORY_NAME);
+    assert_eq!(names(&renamed), ["answer-1-1", "request-1-1"]);
+    drop(Exchange::begin(&first).expect("the owner's side begins"));
+    let left = (names(&second), names(&renamed));
+    let wanted = (
+        vec!["answer-2-2".to_owned(), "request-2-2".to_owned()],
+        Vec::new(),
+    );
+    assert_eq!(left, wanted, "under the path, and in the held directory");
+    fs::remove_dir_all(base).expect("the case's directory is removed");
 }

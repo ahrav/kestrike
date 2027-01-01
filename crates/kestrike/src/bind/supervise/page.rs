@@ -24,6 +24,11 @@
 //! - NOTHING-OLDER: the owner's side removes every request and answer that stands at its start. Each is
 //!   older than the incarnation that starts, whose driver numbers its readings anew, and a deadline of
 //!   an earlier boot names a time of a clock that began again.
+//! - HELD-START: the owner's side makes, holds and empties the exchange's directory through the held state
+//!   directory it is handed, the one its caller holds the owner lock of, and looks no path up. A state
+//!   directory that was renamed behind its lock is still the one the start works in, and a directory that
+//!   took its path keeps every entry. The word's side holds no lock and opens the state directory by its
+//!   path.
 //! - NO-ANSWER-TO-THE-UNREAD: a request that is cut, of another form, under another name than its `id`
 //!   or otherwise not the text [`Request`] writes is removed and handed to nobody.
 //! - OWN-REQUEST-GONE: the word's side withdraws its own request at its end, by an unlink. Where no answer
@@ -192,21 +197,21 @@ impl Exchange {
         Ok(Self { directory, user })
     }
 
-    /// The owner's side at its start, over the state directory at `state`: it makes the directory where
-    /// none stands and removes every request and answer in it, staging entries of either among them
-    /// (NOTHING-OLDER).
+    /// The owner's side at its start, over the held state directory `state`, the one its caller holds the
+    /// owner lock of: it makes the directory where none stands and removes every request and answer in it,
+    /// staging entries of either among them (NOTHING-OLDER). It looks no path up, so it works in the
+    /// directory `state` holds, whatever stands under that directory's path by then (HELD-START).
     ///
     /// # Errors
     ///
-    /// The error of the state directory's open, of the directory's creation, of its hold
-    /// ([`held`](Self::held)), of its listing or of a removal that failed otherwise than by finding nothing.
-    pub fn begin(state: &Path) -> io::Result<Self> {
-        let state = HeldDirectory::open(state)?;
+    /// The error of the directory's creation, of its hold ([`held`](Self::held)), of its listing or of a
+    /// removal that failed otherwise than by finding nothing.
+    pub fn begin(state: &HeldDirectory) -> io::Result<Self> {
         match state.make_directory(OsStr::new(DIRECTORY_NAME), 0o700) {
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
             _ => {}
         }
-        let begun = Self::held(&state)?;
+        let begun = Self::held(state)?;
         let exchanged = |name: &[u8]| {
             name.starts_with(REQUEST.as_bytes()) || name.starts_with(ANSWER.as_bytes())
         };
