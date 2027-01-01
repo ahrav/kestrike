@@ -596,10 +596,14 @@ pub use aside::{ESCALATE, Unmoved, move_kept};
 pub(crate) use aside::{kept_record, kept_stage};
 pub use authority::FreshRecords;
 pub(crate) use authority::{
-    ASSIGNMENT_NAME, AUTHORITY_NAME, AttachAuthority, HOST_KEY_NAME, OWNER_LOG_NAME,
-    REFUSAL_PREFIX, STATE_DIRECTORY_RULE, UNCONFIRMED_PREFIX, held_authority_directory,
-    named_volatile, owner_log_entry, state_file_cause,
+    ASSIGNMENT_NAME, AUTHORITY_NAME, AttachAuthority, HOST_KEY_NAME, REFUSAL_PREFIX,
+    STATE_DIRECTORY_RULE, UNCONFIRMED_PREFIX, held_authority_directory, named_volatile,
+    owner_log_entry, state_file_cause,
 };
+// The one reader of the name outside the module is the session's module, which compiles for tests and
+// under the lab cfg alone; every build reads the rule of its three forms, `owner_log_entry`.
+#[cfg(any(test, kestrike_lab))]
+pub(crate) use authority::OWNER_LOG_NAME;
 #[cfg(test)]
 pub(crate) use authority::{authority_directory, private_read};
 pub(crate) use behind_open::Opened;
