@@ -16,8 +16,12 @@
 //! - TAKEOVER-BEHIND: for a cycle that a takeover's word arms, `check` applies [`Taken::ruled`] behind every rule
 //!   below that gives a report and a verdict, and publishes that ruling's report as its one report. The report then
 //!   holds the takeover's records also where these rules pass the standing report through, and a verdict that holds here
-//!   can still be withheld there or fail as `check:overwrite` or `check:readback`. A cycle that these rules refuse with
+//!   can still be withheld there or fail as `check:overwrite`, `check:readback` or, where the former is on another host,
+//!   by a rule on that host's records. A cycle that these rules refuse with
 //!   no verdict has the takeover's records in its report and none of the takeover's rules.
+//! - ONE-BOUNDARY: the standing check reads the boundary record once and leaves it to `check` as it judged by it. The
+//!   takeover's rules and the report take that reading, and `check` prints the standing check's lines `INVALIDATED` behind
+//!   its own verdict. So no report states another boundary than the one that its verdict rests on.
 //! - ONE-REPORT: `check` holds the standing check's report in memory and publishes at most one report under
 //!   the final name `cell-check.<ordinal>`, behind its own judgment: the standing bytes for a cycle it passes
 //!   through; the report as the crash's rules return it for a cycle they judge, with its `result` or with none;
@@ -156,6 +160,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::super::cell::binding::{Binder, Host};
+use super::super::cell::boundary::{INVALIDATED, Record as Marked};
 use super::super::cell::channel::{Call, Replied, Reply};
 use super::super::cell::commands::{
     self, Seen, Var, last_open, outside_state, own_euid, stated_as, told,
@@ -1057,12 +1062,7 @@ pub(super) fn filling_with<C: Call>(
         .and_then(|workload| commands::patterned(exercise, &workload));
     match begun {
         Ok((_, stands)) if !stands || second => {}
-        Ok(_) => {
-            return usage(
-                "the cycle's pattern record stands: an earlier fill connected, and the owner may count one \
-                 acknowledgment more than the ledger holds rows",
-            );
-        }
+        Ok(_) => return usage(commands::PATTERN_STANDS),
         Err(why) => return usage(&why),
     }
     let noting = |exercise: &Exercise, pattern: &Pattern, opening: &Opening| {
@@ -1474,33 +1474,11 @@ impl Reused {
     /// cycle or ordinal, for one that lacks a member or holds one outside the type, and for text that is
     /// another than [`instants::line`]'s rendering of the record read.
     pub(super) fn read(exercise: &Exercise, ordinal: u64) -> Result<Option<Self>, String> {
-        let (base, name) = (&exercise.base, record_name("reuse", ordinal));
+        let base = &exercise.base;
         let key = exercise.keys.to_string().len() + 1;
         let keys = usize::try_from(exercise.keys).unwrap_or(usize::MAX);
         let limit = state::TEXT_LIMIT.saturating_add(keys.saturating_mul(2 * key));
-        let unread = |kind: std::io::ErrorKind| format!("{name}: {kind:?}");
-        let read = state::read_bounded(&base.state, &name, limit);
-        let Some(bytes) = read.map_err(|error| unread(error.kind()))? else {
-            return Ok(None);
-        };
-        let text = String::from_utf8(bytes).ok();
-        let text = text.filter(|text| text.len() <= limit);
-        let text = text.ok_or_else(|| unread(std::io::ErrorKind::InvalidData))?;
-        let unformed = || format!("{name} is no record");
-        let value: Value = serde_json::from_str(&text).map_err(|_| unformed())?;
-        let own = value["form"].as_u64() == Some(FORM)
-            && value["ordinal"].as_u64() == Some(ordinal)
-            && value["run"].as_str() == Some(&base.run)
-            && value["cycle"].as_u64() == Some(base.cycle);
-        if !own {
-            return Err(format!("{name} is of another form, run, cycle or ordinal"));
-        }
-        let record: Self = serde_json::from_value(value)
-            .map_err(|_| format!("{name} holds other members than its kind's"))?;
-        if instants::line(&record) != text {
-            return Err(unformed());
-        }
-        Ok(Some(record))
+        instants::recorded_within(&base.state, "reuse", ordinal, base, limit)
     }
 }
 
@@ -4675,8 +4653,13 @@ pub(super) fn reported(
 }
 
 fn line_of(printed: &str, tag: &str) -> Option<String> {
-    let line = |line: &str| line.strip_prefix(tag)?.strip_prefix(' ').map(str::to_owned);
-    printed.lines().find_map(line)
+    lines_of(printed, tag).next().map(str::to_owned)
+}
+
+/// `lines_of` is what stands behind `tag` in each line of `printed` that it opens, in their order.
+fn lines_of<'p>(printed: &'p str, tag: &'p str) -> impl Iterator<Item = &'p str> {
+    let line = move |line: &'p str| line.strip_prefix(tag)?.strip_prefix(' ');
+    printed.lines().filter_map(line)
 }
 
 /// `left` is what the standing check of start `start` left: the `RESULT` and the `CLOCK` that it printed, and its
@@ -4770,7 +4753,8 @@ thread_local! {
 /// that hold pins and for the start that [`read_start`] names: the one the standing check judged. Ahead of the
 /// standing check it samples, in that directory, the last start and the digest of the record that names it, as
 /// [`super::reading::launched`] reads it, and where no later start began [`read_start`] holds the start it
-/// names to both.
+/// names to both. It takes that hold and that sample by [`super::check::sampled`], as the reading exercise's
+/// check does.
 ///
 /// Where the standing check exits 0 it takes the ledger's lock over from that check, through
 /// [`commands::Seam::keeping`], with the ledger as that check read it, and holds the lock with no release from
@@ -4875,15 +4859,15 @@ pub(crate) fn checking<C: Call>(
         Ok(held) => held,
         Err(why) => return usage(&why),
     };
-    exercise.base.state = commands::pinned(&held);
-    let start = match last_start(&exercise.base.state) {
-        Ok(start) => start,
+    let sampled = match super::check::sampled(held) {
+        Ok(sampled) => sampled,
         Err(error) => return usage(&format!("the state directory: {:?}", error.kind())),
     };
+    let (held, start, launch) = (sampled.dir, sampled.start, sampled.launch);
+    exercise.base.state = commands::pinned(&held);
     if let Err(why) = takeover::judges(&exercise.base, start, form) {
         return usage(&why);
     }
-    let launch = super::reading::launched(&exercise.base.state, start);
     let reads = RefCell::new(Reads::default());
     // Behind a refused open that no owner listens behind, the standing check makes no request.
     let heard = |dir: &Path| {
@@ -4914,7 +4898,8 @@ pub(crate) fn checking<C: Call>(
     let seams = (heard, tapped);
     let publisher: commands::Publish<'_> = &mut hold;
     let mut kept = None;
-    let seam = commands::Seam::keeping(publisher, &mut kept);
+    let mut marked = None;
+    let seam = commands::Seam::keeping(publisher, &mut kept).stating(&mut marked);
     let standing = commands::checked(&exercise, seen, seams, clock, &mut printed, seam);
     if unended_fill.get() {
         return 2;
@@ -4944,7 +4929,14 @@ pub(crate) fn checking<C: Call>(
             }
             let sampled = (start, launch.as_deref());
             let stood = (&handed, &*printed, &ledger);
-            concluded((&exercise, taking), sampled, &reads, stood, book, out)
+            concluded(
+                (&exercise, taking, marked),
+                sampled,
+                &reads,
+                stood,
+                book,
+                out,
+            )
         }
         // The standing check exits 0 only behind its publisher's answer and with the ledger's hold left to its
         // caller, so this arm judges no cycle.
@@ -4997,7 +4989,9 @@ fn exited(lines: std::io::Result<()>, exit: i32) -> i32 {
 /// `reads`, the report it `handed`, the lines it `printed` and the `ledger` it judged, publishes the one report
 /// of the command as [`checking`] states it, prints the lines and returns the exit status. `sampled` is the
 /// last start that stood
-/// ahead of the standing check with the digest of its record, as [`checking`] sampled them. Every publication
+/// ahead of the standing check with the digest of its record, as [`checking`] sampled them. `marked` is the boundary
+/// record that the standing check judged by: the rules of a takeover and the report take that reading of it and no
+/// other. The standing check's lines `INVALIDATED` follow the verdict's. Every publication
 /// goes under the name the report was handed under, which
 /// [`read_start`] holds to the judged start.
 ///
@@ -5006,7 +5000,7 @@ fn exited(lines: std::io::Result<()>, exit: i32) -> i32 {
 /// answer, ahead of the lines; on a way out that publishes nothing it drops it as it returns. A start that the check
 /// judged under another form than `taking` ends it with 2 on such a way out.
 fn concluded(
-    (exercise, taking): (&Exercise, Option<Taking>),
+    (exercise, taking, marked): (&Exercise, Option<Taking>, Option<Marked>),
     sampled: (u64, Option<&str>),
     reads: &Reads,
     (handed, printed, ledger): (&Handed, &str, &Ledger),
@@ -5034,7 +5028,7 @@ fn concluded(
                 }
             };
             Ok(Some(
-                Taken::of(exercise, read, taking).ruled(report, verdict),
+                Taken::of(exercise, read, taking, marked.clone()).ruled(report, verdict),
             ))
         });
         judged.map_err(|why| (Some(read), why))
@@ -5059,7 +5053,11 @@ fn concluded(
             }
             match verdict {
                 Ok((result, clock)) => tagged(out, "RESULT", &result.to_string())
-                    .and_then(|()| tagged(out, "CLOCK", &clock)),
+                    .and_then(|()| tagged(out, "CLOCK", &clock))
+                    .and_then(|()| {
+                        let mut stood = lines_of(printed, INVALIDATED);
+                        stood.try_for_each(|line| tagged(out, INVALIDATED, line))
+                    }),
                 Err(why) => return failed(&why),
             }
         }
@@ -5068,7 +5066,7 @@ fn concluded(
             if let Some(read) = read {
                 let voided = voided(exercise, read, handed, &why).and_then(|mut report| {
                     if let Some(taking) = taking {
-                        Taken::of(exercise, read, taking).stated(&mut report);
+                        Taken::of(exercise, read, taking, marked.clone()).stated(&mut report);
                     }
                     publish(&format!("{report}\n"))
                         .map_err(|error| format!("{name}: {:?}", error.kind()))
@@ -5151,8 +5149,9 @@ impl<S: Signals> Units for Killing<'_, S> {
 /// directory once and reads each record through that handle. It runs the standing stop of its kind ahead of the
 /// lifecycle lock, where a refusal is a usage error. Under that lock `kill_run` reads the identity record once
 /// and makes that stop's comparison on that read, through [`identified`] and [`compared`], so this command
-/// hands it the kind's release and no second read of the identity: its `own` runs the stop's admission of the
-/// state path again under the lock, as the standing stop of the kind does there, and reads no identity. Its
+/// hands it the kind's release and no second read of the identity. It reads its base once, at its start, and
+/// uses that base throughout: the stop of its kind takes it, and its `own` resolves no path and reads no
+/// identity, so a state path that another entry takes behind the hold ends no kill ahead of its signal. Its
 /// release is the standing release's two parts, the settlement and the `RELEASE` line, with the line written
 /// into the buffer that `kill_run` prints behind its `KILL` lines, and it answers with the settlement's refusal
 /// where the device was not released, beside the directory that the settlement's step admitted under the owner
@@ -5164,7 +5163,7 @@ pub(crate) fn kill_command(var: Var<'_>) -> i32 {
     let host = Host::system();
     let caller = (own_euid(), &host);
     let stop =
-        |base: &Base| commands::ebs_stop(var, Binder::new(Host::system(), base.state.clone()));
+        |base: &Base| commands::ebs_stop(base, Binder::new(Host::system(), base.state.clone()));
     let read = Reader(var).stop_base().and_then(|base| {
         commands::ruled(&base, 0, caller)?;
         let held = commands::state_opened(&base.state, 0)?;
@@ -5180,9 +5179,6 @@ pub(crate) fn kill_command(var: Var<'_>) -> i32 {
     let boot = host.instance_and_boot().map(|(_, boot)| boot);
     let custody = (boot.as_deref(), no_iommu_allowed());
     let own = || {
-        // The standing stop's placement admission of the state path, under the lifecycle lock as the stop of
-        // the kind runs it there. It reads no identity record: `kill_run` has read and compared it.
-        Reader(var).stop_base()?;
         let binder = Binder::new(Host::system(), base.state.clone());
         Ok(move |serial: &str, limit: u64, line: &mut Vec<u8>| {
             released_into(&binder, serial, limit, line)
@@ -5493,7 +5489,7 @@ fn reuse() {
 }
 
 #[test]
-#[ignore = "needs a cell: root, a disposable EBS volume that gated start bound behind a kill, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text"]
+#[ignore = "needs a cell: root, a disposable EBS volume that gated start bound behind a kill or that successor_start took over, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text, with KESTRIKE_CELL_TAKEOVER where the start was given a takeover's form"]
 fn check() {
     commands::run(check_command);
 }

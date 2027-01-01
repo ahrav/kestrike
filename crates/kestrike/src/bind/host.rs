@@ -1664,7 +1664,12 @@ impl Host {
     /// included, is part of the value. `None` for an unreadable file, a
     /// file of more than [`ATTRIBUTE_BYTES`] bytes or bytes outside UTF-8.
     pub(super) fn attribute(path: &Path) -> Option<String> {
-        let mut text = Self::bounded(File::open(path).ok()?, ATTRIBUTE_BYTES)?;
+        Self::attribute_in(File::open(path).ok()?)
+    }
+
+    /// As [`attribute`](Self::attribute), of a file that is open.
+    pub(super) fn attribute_in(file: File) -> Option<String> {
+        let mut text = Self::bounded(file, ATTRIBUTE_BYTES)?;
         if text.ends_with('\n') {
             text.pop();
         }
@@ -1874,12 +1879,9 @@ impl Host {
     /// [covers](Self::kernel) it.
     pub(crate) fn pci_id(&self, bdf: &str) -> Option<(u16, u16)> {
         let hex = |file| {
-            u16::from_str_radix(
-                self.kernel_text(&self.pci(bdf).join(file))?
-                    .strip_prefix("0x")?,
-                16,
-            )
-            .ok()
+            let attribute = self.pci(bdf).join(file);
+            let text = Self::read_within(self.kernel(&attribute).ok()?, ATTRIBUTE_BYTES)?;
+            u16::from_str_radix(text.strip_prefix("0x")?, 16).ok()
         };
         Some((hex("vendor")?, hex("device")?))
     }

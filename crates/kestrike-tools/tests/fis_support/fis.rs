@@ -790,6 +790,10 @@ impl Seam for Stage<'_> {
         self.plane.close_log(log)
     }
 
+    fn resolve(&mut self, path: &std::path::Path) -> io::Result<std::path::PathBuf> {
+        self.plane.resolve(path)
+    }
+
     fn judge(
         &mut self,
         record: &mut Record<'_>,
