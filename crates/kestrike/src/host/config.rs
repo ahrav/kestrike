@@ -34,6 +34,8 @@
 //!   lab cfg opens no such store and refuses the key by its name.
 //! - PERIOD-ABOVE-SERVICE: `report_period_us` is at least [`DEVICE_REPORT_PERIOD_FLOOR_US`], twice the service of
 //!   one Report ([`REPORT_SERVICE_US`]).
+//! - DEADLINES-ABOVE-FLOOR: `report_deadline_us` and `preempt_deadline_us` are each at least
+//!   [`RESERVATION_DEADLINE_FLOOR_US`].
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -59,6 +61,12 @@ use crate::failover::zone_loop::config::{DETACH_SETTLE_FLOOR_US, window_reaches}
 use crate::storage::{REPORT_SERVICE_US, ReservationLimits, ReservationLimitsError};
 
 pub const DEVICE_REPORT_PERIOD_FLOOR_US: u64 = 2 * REPORT_SERVICE_US;
+
+/// The least Report deadline and the least preempt deadline the loader takes, in microseconds. A standby that has
+/// not served uses both for the first time behind the store write that names it the shard's owner. A command that
+/// outlives its deadline there refuses the takeover, and each rerun reads the same file, so a deadline the device
+/// cannot meet leaves the shard with no server.
+pub const RESERVATION_DEADLINE_FLOOR_US: u64 = 100_000;
 
 /// The most bytes a configuration file or a principal key file holds.
 pub const FILE_BYTES: u64 = 64 << 10;
@@ -300,6 +308,11 @@ pub enum ConfigError {
     PairCap(Key),
     WindowSettle(Key),
     DeviceReportPeriod {
+        key: Key,
+        value: u64,
+        floor: u64,
+    },
+    ReservationDeadline {
         key: Key,
         value: u64,
         floor: u64,
@@ -646,8 +659,9 @@ impl Config {
     /// each with the keys it was handed; `PairCap`, naming `registrant_max`, for bounds whose pair cap is
     /// below `PAIR_CAP_MIN`; `WindowSettle`, naming `window_us`, for a window that reaches the detach settle
     /// floor (`window_reaches`); `DeviceReportPeriod`, naming `report_period_us`, for a period below
-    /// [`DEVICE_REPORT_PERIOD_FLOOR_US`]; and `Periods` from its constructor, with the keys it was handed. No
-    /// file returns `Disagree`.
+    /// [`DEVICE_REPORT_PERIOD_FLOOR_US`]; `ReservationDeadline`, naming `report_deadline_us` ahead of
+    /// `preempt_deadline_us`, for a deadline below [`RESERVATION_DEADLINE_FLOOR_US`]; and `Periods` from its
+    /// constructor, with the keys it was handed. No file returns `Disagree`.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         Self::parse(&read(path).map_err(ConfigError::File)?)
     }
@@ -774,6 +788,18 @@ impl Config {
                 value: report_period_us,
                 floor: DEVICE_REPORT_PERIOD_FLOOR_US,
             });
+        }
+        for (key, value) in [
+            ("report_deadline_us", report_deadline_us),
+            ("preempt_deadline_us", preempt_deadline_us),
+        ] {
+            if value < RESERVATION_DEADLINE_FLOOR_US {
+                return Err(ConfigError::ReservationDeadline {
+                    key: Key::Field(key),
+                    value,
+                    floor: RESERVATION_DEADLINE_FLOOR_US,
+                });
+            }
         }
         agreed(limits, &bounds)?;
         let periods = Periods::new(&bounds, view_us, listing_us, deadlines)

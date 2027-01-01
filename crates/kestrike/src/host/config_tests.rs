@@ -1259,6 +1259,22 @@ fn a_report_deadline_below_a_tenth_of_a_second_is_refused() {
     assert!(VALID.contains("report_deadline_us=100000\n") && parse(VALID).is_ok());
 }
 
+#[test]
+fn a_reservation_deadline_below_the_floor_is_refused_with_its_key_its_value_and_the_floor() {
+    for key in ["report_deadline_us", "preempt_deadline_us"] {
+        for value in [1, 99_999] {
+            assert_eq!(
+                parse(&with(key, &value.to_string())).map(drop),
+                Err(ConfigError::ReservationDeadline {
+                    key: Key::Field(key),
+                    value,
+                    floor: 100_000,
+                })
+            );
+        }
+    }
+}
+
 /// The file's limits and bounds come from the same two keys, so the disagreement is reached through the check
 /// itself: limits and bounds that differ in the registrant bound or in the Report deadline.
 #[test]
