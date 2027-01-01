@@ -24,9 +24,11 @@
 //! filter that states `known` in the place of `in`, which a `delta` row alone may hold, sets aside every record
 //! whose count it finds known, a whole number that is not negative, 0 among them, so a row can stand aside for the
 //! row that reads that count. A record
-//! set aside is no held one: the row reads its own count there as on any record, so the count's reset identity
-//! keeps its highest reading, and takes the record as a report with no rise, which ends a latch as an omitted entry
-//! does and fires nothing (`Rule::aside`). Among the
+//! set aside is no held one: a `delta` row outside a command's pair reads its own count there as on any record,
+//! so the count's reset identity keeps its highest reading, and takes the record as a report with no rise, as it
+//! takes a report that omits the entry: the record adds a rise of zero to the row's window and fires nothing
+//! (`Rule::aside`). That ends a latch where the window is one report, which the zero then fills; under a longer
+//! window an earlier rise stays in the window and the latch stands with it. Among the
 //! records a guard filter on a source-completeness flag (`zones.flags.reports`, `zones.flags.instances`,
 //! `zones.flags.volumes`, `zones.flags.store`) matches, the evaluator holds those that fail the row's condition,
 //! holds under `again` 0 those whose count is at most the run's last one (`Rule::above_last`), and evaluates the
@@ -674,11 +676,12 @@ fn structural(row: &Value, name: &str, level: bool) -> bool {
 }
 
 /// Refuses a `where` or `guard` that is not a list of filters, each an object of exactly a contract `field` and the
-/// labels or flag values `in` it. A guard filter may hold `known` true in the place of `in` and names a number
-/// then, a count of the row's own series and no field of the record, which every entry of one report shares, on a
-/// `delta` row alone: the evaluator takes a record set aside so as a report with no rise, which no other
-/// condition reads. A field at or below a nested array, and an entry or zone field on a row whose signal reads
-/// another series, also trigger a refusal.
+/// labels or flag values `in` it. A guard filter may hold `known` true in the place of `in` and names a counter
+/// of the contract then, a number that counts for the row's own series and no field of the record, which every
+/// entry of one report shares, on a `delta` row alone: the evaluator takes a record set aside so as a report with
+/// no rise, which no other condition reads, and a number that is no counter, as a shard's, is known on every
+/// entry and would set every record aside. A field at or below a nested array, and an entry or zone field on a
+/// row whose signal reads another series, also trigger a refusal.
 fn validate_filters(
     row: &Value,
     contract: &Contract,
@@ -1661,11 +1664,11 @@ impl<'r> Rule<'r> {
     /// Takes a record that a `known` guard of a `delta` row sets aside, whose rise is the other row's to raise.
     /// The row reads its count there all the same, so the count's reset identity keeps its highest reading and a
     /// failure that the other row read is no rise on a later record that the guard lets through. The record then
-    /// counts as a report with no rise, as one that omits the entry does: it adds nothing to the window, so it
-    /// ends a latch, and it fires nothing, at the saturated value too. What the row keeps of a series therefore
-    /// ends one way: the latch at the first accepted report that shows the row no rise, which a record set aside,
-    /// an omitted entry and a first reading that is a baseline each are, and the highest reading of an identity
-    /// never.
+    /// counts as a report with no rise, as one that omits the entry does: it adds a rise of zero to the window
+    /// and fires nothing, at the saturated value too. Under a window of one report that zero is the whole window,
+    /// so it ends a latch; under a longer window an earlier rise stays in the window, and the latch stands while
+    /// the window's rises reach the row's count. The highest reading of an identity never ends. The rows of a
+    /// command's pair do not come here: they hold no latch and fire from the pair's mark (`Command::fired`).
     fn aside(
         &self,
         state: &mut Series,
