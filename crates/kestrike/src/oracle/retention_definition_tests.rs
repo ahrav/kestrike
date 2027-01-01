@@ -13,7 +13,7 @@ use super::obligation::Obligation;
 use super::retention_alphabet::{each, each_edit};
 use super::retention_definition::{
     COVERED_END, COVERED_HIT, COVERED_RESTORE, Fault, LIVE_ONLY, LOST, REVOKED, STALE, UNCAPTURED,
-    definition,
+    UNSAMPLED, definition,
 };
 use super::retention_notation::{Step, line, rows, steps, stored};
 use super::row::Row;
@@ -190,14 +190,14 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 4_586,
-        wrong_passes: 1_264,
+        histories: 4_626,
+        wrong_passes: 1_265,
         wrong_failures: 304,
         other_rule: 310,
         other_row: 98,
-        other_key_rule: 145,
+        other_key_rule: 147,
         orders_part: 0,
-        orders_differ: 51,
+        orders_differ: 52,
     };
     assert_eq!(counts, registered);
 }
@@ -489,6 +489,12 @@ const NAMED: &[Named] = &[
     // leaves it open.
     ("A1 0<A T<0 m! qA", LOST, 2, SAME),
     ("A1 0<A T<0 m? qA", PASS, 0, SAME),
+    // A clock that read unavailable: no publication and no unanswered invalidation
+    // takes hold by it.
+    ("A1@-<10 hA", UNSAMPLED, 1, SAME),
+    ("A1w? A2?@- 0<A T<0", PASS, 0, SAME),
+    ("A1 0<A x1?@- T<0", LOST, 2, SAME),
+    ("A1 0<A x1@- T<0", PASS, 0, SAME),
     ("A3 (1eA fB 0<A )1 pB5! T<0", LOST, 4, PARTS),
     ("A3 (1eA fB 0<A pB5! )1 T<0", PASS, 0, SAME),
     ("A1 eA (1neA 0<A )1 T<0", LOST, 4, PARTS),

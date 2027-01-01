@@ -20,6 +20,9 @@
 //!   clock sample or another row. The rule on dropped cuts and the key search read
 //!   no capture. The capture counts into whichever cut it is recorded, also one
 //!   that no activation names, and it bars no acknowledged publication.
+//! - A publication whose clock read unavailable does not land, and breaks a rule of
+//!   the key model where it is acknowledged. An unanswered invalidation of that
+//!   kind covers nothing. An acknowledged one needs no sample and takes hold.
 //! - A capture row alone fails no history. So the pass of
 //!   `A1 B2w? 0<B T<0 B3? 1<B T<1`, in the [notation](super::retention_notation),
 //!   is of the second takeover's omission alone and says nothing in the first
@@ -101,6 +104,7 @@ const SECOND_END: &str = "a removal selected a label already removed";
 const FILL_CURRENT: &str = "an eviction while a fill is current";
 const EARLY_EXPIRY: &str = "expiry removed a label before its deadline";
 const EARLY_END: &str = "a visibility end by expiry before the deadline";
+pub(super) const UNSAMPLED: &str = "a publication acknowledged without a clock sample";
 pub(super) const REVOKED: &str = "a fill revoked by an invalidation or a tenure change published";
 const UNFILLED: &str = "a publication without an acknowledged fill";
 const TWICE: &str = "a publication label was published twice";
@@ -351,12 +355,15 @@ impl<'r> Judge<'r> {
     fn unit(&self, row: &'r Row, key: KeyId) -> Option<Unit<'r>> {
         let own = row.key() == Some(key);
         let acknowledged = row.outcome == Some(Outcome::Acknowledged);
+        let unavailable = row.clock == Some(ClockSample::Unavailable);
         let what = match row.kind {
             ActionKind::Captured if own && row.records_event() => What::Capture,
             _ if row.evidence.is_recovery() => return None,
             ActionKind::Fill if own && acknowledged => What::Fill,
             ActionKind::Publish | ActionKind::Replace if own => What::Publication,
-            ActionKind::Invalidate if own && (acknowledged || unanswered(row)) => {
+            ActionKind::Invalidate
+                if own && (acknowledged || (unanswered(row) && !unavailable)) =>
+            {
                 What::Invalidation
             }
             ActionKind::Lookup
@@ -612,7 +619,9 @@ impl<'r> Judge<'r> {
         let fill = fill.map(|fill| state.fills.remove(fill));
         let revoked = (fill.iter())
             .any(|(_, _, revoked)| revoked.iter().any(|&cover| names(cover, row.version)));
-        let refusal = if revoked {
+        let refusal = if row.clock == Some(ClockSample::Unavailable) {
+            Some(UNSAMPLED)
+        } else if revoked {
             Some(REVOKED)
         } else if fill.is_none() {
             Some(UNFILLED)
@@ -626,8 +635,7 @@ impl<'r> Judge<'r> {
             state.fail_by(refusal.map(|text| (text, 1)), unit);
             return vec![state];
         }
-        let unavailable = row.clock == Some(ClockSample::Unavailable);
-        let lands = unanswered(row) && !unavailable && !state.seen.contains(&label);
+        let lands = unanswered(row) && !state.seen.contains(&label);
         if !answered && (!lands || refusal.is_some()) {
             return vec![state];
         }
