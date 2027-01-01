@@ -20,6 +20,7 @@ use crate::hardware_lane::manifest_path;
 use crate::host_stop::{Delivered, Disk, Interrupted, Record};
 use crate::json::{self, Object, Value};
 use crate::measurement_frame::test_support::Opens;
+use crate::paths::tests::Scratch;
 use crate::rust_text::code;
 use crate::text::Text;
 
@@ -521,11 +522,14 @@ fn the_launch_s_reader_opens_the_mappings_file_once() {
 }
 
 /// The plane of a run that ends ahead of its readiness. It answers one describe, with the
-/// contract's volume as an eligible target, hands out one case, which has ended, and reads a
-/// clock that stands still.
+/// contract's volume as an eligible target, and keeps that call's words. While it answers, it
+/// renames the staged record over the mappings file, as a writer publishes a whole file. It
+/// hands out one case, which has ended, and reads a clock that stands still.
 #[derive(Default)]
 struct Early {
-    describes: usize,
+    calls: Vec<Vec<OsString>>,
+    /// The staged record and the mappings file it takes the place of during the describe.
+    publish: Option<(PathBuf, PathBuf)>,
     starts: usize,
 }
 
@@ -574,8 +578,11 @@ impl Seam for Early {
         words: &[OsString],
         _: Duration,
     ) -> Result<Option<Value>, Interrupted> {
-        assert_eq!(self.describes, 0, "a second call: {words:?}");
-        self.describes += 1;
+        assert!(self.calls.is_empty(), "a second call: {words:?}");
+        self.calls.push(words.to_vec());
+        if let Some((staged, mappings)) = self.publish.take() {
+            fs::rename(staged, mappings).expect("the staged record is published");
+        }
         let described = format!(
             r#"{{"Volumes": [{{"VolumeId": "{VOLUME}", "VolumeType": "gp3",
                 "Tags": [{{"Key": "disposable", "Value": "true"}}],
@@ -598,23 +605,41 @@ impl Seam for Early {
     }
 }
 
-/// The count of opens at the episode's boundary. With the mappings file prepared, the run of an
-/// episode whose first describe names an eligible target and whose case has ended ahead of its
-/// readiness opens the file twice: the first target check's read and the launch's. The watch
-/// stands on a directory that holds the mappings file and nothing else, the revision's `git` is
-/// a link to `/usr/bin/echo`, and the count is the one `Opens::counted` gives for the test
-/// process, with the limits the case of [`mapped_facts`] names. A launch that takes the facts it
-/// stores from a further read of the path makes three opens, which the count of
-/// [`mapped_facts`] alone does not see.
+/// The count of opens and the freshness of the launch's facts, on one run. The mappings file
+/// holds an eligible record, and another eligible record of the contract's volume, which
+/// differs in its `nvme.bdf` alone, is staged beside it. The episode's one describe, whose
+/// words the case holds, names an eligible target, and the staged record takes the file's place
+/// by a rename while that call is answered; the case has ended ahead of its readiness. The run
+/// opens the mappings file twice, for the first target check's read and for the launch's, and
+/// the launch identity holds the published record's digest, the SHA-256 that `sha256sum` prints
+/// for the record written out here, and its one function.
+///
+/// A launch that takes the facts it stores from a further read of the path makes three opens,
+/// also one that opens again only where it meets a record other than the one the check read,
+/// which makes two opens over a file that stays as it is. The count of [`mapped_facts`] alone
+/// does not see the launch.
+///
+/// The scratch directory is the checked helper's, so a temporary directory whose path holds a
+/// colon, or one that others can write with no sticky bit, is refused ahead of the `git` the
+/// launch starts from a directory of that scratch on its `PATH`; that `git` is a link to
+/// `/usr/bin/echo`. The watch stands on a directory that holds the two records and nothing
+/// else, each with a watch of its own, and the count is the one `Opens::counted` gives for the
+/// test process, with the limits the case of [`mapped_facts`] names.
 #[test]
-fn a_run_that_ends_ahead_of_readiness_opens_the_mappings_file_twice() {
-    let scratch = scratch();
-    let (held, bin) = (scratch.join("held"), scratch.join("bin"));
+fn a_run_over_a_record_published_during_its_describe_opens_the_file_twice_and_stores_its_facts() {
+    let own = "format=4\nnvme.volume=vol-0123456789abcdef0\nnvme.bdf=0000:00:1f.0\n\
+               nvme.kind=ebs\nnvme.pci=1d0f:8061\n";
+    let published = "format=4\nnvme.volume=vol-0123456789abcdef0\nnvme.bdf=0000:00:1e.0\n\
+                     nvme.kind=ebs\nnvme.pci=1d0f:8061\n";
+    let digest = "2bc509523fa68b38e5f1bf2c4c406a1573561a43e102243bdeefb19ccaf54a06";
+    let scratch = Scratch::new("fis-mappings-run");
+    let (held, bin) = (scratch.0.join("held"), scratch.0.join("bin"));
     fs::create_dir(&held).expect("the watched directory is made");
     fs::create_dir(&bin).expect("the directory of the stand-in git is made");
     std::os::unix::fs::symlink("/usr/bin/echo", bin.join("git")).expect("the git is linked");
-    let path = held.join("mappings");
-    fs::write(&path, EBS).expect("the mappings file is written");
+    let (path, staged) = (held.join("mappings"), held.join("mappings.staged"));
+    fs::write(&path, own).expect("the mappings file is written");
+    fs::write(&staged, published).expect("the other record is staged");
     let top = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()
@@ -631,15 +656,18 @@ fn a_run_that_ends_ahead_of_readiness_opens_the_mappings_file_twice() {
     .expect("the contract parses");
     let operator = check_operator(&contract).expect("the contract is admitted");
     let (observer, artifacts, custody) = (
-        scratch.join("observer").into_os_string(),
-        scratch.join("artifacts").into_os_string(),
-        scratch.join("custody").into_os_string(),
+        scratch.0.join("observer").into_os_string(),
+        scratch.0.join("artifacts").into_os_string(),
+        scratch.0.join("custody").into_os_string(),
     );
     let hardware = manifest_path(&top);
     let lane = Text::from("true");
     let environ = vec![
         (OsString::from("PATH"), bin.into_os_string()),
-        (OsString::from("KESTRIKE_MAPPINGS"), path.into_os_string()),
+        (
+            OsString::from("KESTRIKE_MAPPINGS"),
+            path.clone().into_os_string(),
+        ),
     ];
     let invocation = Invocation {
         episode: "unit".as_ref(),
@@ -658,18 +686,32 @@ fn a_run_that_ends_ahead_of_readiness_opens_the_mappings_file_twice() {
     let name = Text::from("fis-read-latency");
     let mut episode: Episode<'_, Over> =
         Episode::new(&Disk, invocation, manifest, &name, &operator).expect("the episode is built");
-    let mut plane = Early::default();
+    let mut plane = Early {
+        publish: Some((staged, path)),
+        ..Early::default()
+    };
     let quiet = Delivered::new();
     let mut record = Record::new(&quiet);
     let mut opens = Opens::own(&held);
     let ran = episode.run(&mut plane, &Disk, &mut record);
     let counted = opens.counted();
     assert!(ran.is_ok(), "the run ends with no error: {ran:?}");
+    let describe = [
+        "ec2",
+        "describe-volumes",
+        "--volume-ids",
+        VOLUME,
+        "--region",
+        "us-east-1",
+        "--output",
+        "json",
+    ];
     assert_eq!(
-        (plane.describes, plane.starts),
-        (1, 1),
-        "the first describe and the case's start"
+        plane.calls,
+        [describe.map(OsString::from).to_vec()],
+        "the one call is the first target check's describe"
     );
+    assert_eq!(plane.starts, 1, "the case's one start");
     assert_eq!(
         episode.section().get("first_failure"),
         Some(&Value::String(Text::from(
@@ -677,16 +719,27 @@ fn a_run_that_ends_ahead_of_readiness_opens_the_mappings_file_twice() {
         ))),
         "the run ends at the readiness wait"
     );
-    assert!(
-        episode.launch_identity().is_some(),
-        "the launch stored its identity"
+    let Some(Value::Object(identity)) = episode.launch_identity() else {
+        panic!("the launch stored its identity");
+    };
+    let Some(Value::Object(facts)) = identity.get("mappings") else {
+        panic!("the identity holds the file's facts: {identity:?}");
+    };
+    assert_eq!(
+        (facts.get("sha256"), facts.get("functions")),
+        (
+            Some(&Value::String(Text::from(digest))),
+            Some(&Value::Array(vec![Value::String(Text::from(
+                "0000:00:1e.0"
+            ))])),
+        ),
+        "the identity holds the digest and the function of the published record"
     );
     assert_eq!(
         counted.get("mappings"),
         Some(&2),
         "the first target check and the launch each open the file once"
     );
-    fs::remove_dir_all(&scratch).expect("the scratch directory goes");
 }
 
 /// `contents` propagates `EIO` from either pass even after that pass has supplied a complete
@@ -972,12 +1025,23 @@ fn long_volume_and_pair() -> Vec<u8> {
     format!("nvme.volume={long}\nnvme.kind=ebs\nnvme.pci={long}\n").into_bytes()
 }
 
+/// [`EBS`] with 100,000 further `nvme.pci` lines, each of an empty value.
+fn many_pairs() -> Vec<u8> {
+    [EBS, "nvme.pci=\n".repeat(100_000).as_bytes()].concat()
+}
+
 /// Line counts keep the refusal short even when a damaged mappings file contains long or repeated
 /// values. An eligible pair with one more `nvme.kind` line whose value is too long to list is
 /// refused with the counts of both keys' lines: the record rule judges every line it counted, also
-/// one whose value it does not keep.
+/// one whose value it does not keep. A record with no volume ends in the sentence of no volume,
+/// also where its lines pass the limits.
 #[test]
 fn a_refusal_of_long_or_many_values_states_the_counts_of_the_lines() {
+    assert_eq!(
+        refusal("nvme.kind=\n".repeat(9).as_bytes()),
+        "the mappings record no volume",
+        "nine kind lines and no volume"
+    );
     assert_eq!(
         refusal(&long_kind()),
         "the mappings record 1 nvme.kind and 1 nvme.pci lines whose values are too many or too long to list, which is no EBS volume"
@@ -1036,50 +1100,57 @@ fn a_refusal_of_long_or_many_values_states_the_counts_of_the_lines() {
 /// A refusal that states the counts copies no value past the listing's limits: the record rule
 /// counts the `nvme.kind` and `nvme.pci` lines as it scans and copies a value only while the
 /// refusal could still list it. The values it copied ahead of a limit stay held to the call's
-/// end, so what it asks of the allocator is bounded by the listing's limits and not by the file.
+/// end, so what it asks of the allocator for a record of valid UTF-8 is bounded by the
+/// listing's limits and not by the file. Each of the four records is valid UTF-8, so its
+/// decoded text is the record's own bytes; the decoded text of a record with bytes outside
+/// UTF-8 is a copy, which the bound does not cover.
 ///
 /// The bound is 4 KiB, taken from what the sentence can need. The sentence of the counts is 127
-/// bytes for the 100,001 kind lines. Until the scan passes a limit it may hold what a listing
-/// would print: at most 8 values of at most 256 bytes together, each behind a handle of three
-/// words, 24 bytes on a 64-bit target. Those are 575 bytes, and the bound is seven times that,
-/// which leaves room for a text and a list that grow by doubling, where each reallocation counts
-/// with its whole new size. The count is of the bytes the call asks for on the test's thread,
-/// whether or not it frees them: one handle for each of the 100,001 kind lines is 2.4 MB, one
-/// byte for each is 100 KB, and a copy of the long value is a mebibyte, each above the bound.
+/// bytes for the 100,001 lines of one key. Until the scan passes a limit it may hold what a
+/// listing would print: at most 8 values of at most 256 bytes together, each behind a handle of
+/// three words, 24 bytes on a 64-bit target. Those are 575 bytes, and the bound is seven times
+/// that, which leaves room for a text and a list that grow by doubling, where each reallocation
+/// counts with its whole new size. The count is of the bytes the call asks for on the test's
+/// thread, whether or not it frees them: one handle for each of 100,001 lines is 2.4 MB, one
+/// byte for each is 100 KB, and a copy of a long value is a mebibyte, each above the bound.
 ///
-/// The third record is valid UTF-8, so its decoded text is the record's own bytes, and it holds
-/// a volume of a mebibyte and a pair value of a mebibyte beside one kind. Each record is built
-/// ahead of the counted call. A rule that copies the volume where it meets it, ahead of the
-/// refusal, asks for that mebibyte, and so does one that keeps a pair value past the limits.
+/// The records: 100,000 further kind lines of an empty value, which a scan that bounds the
+/// lines of pair values alone copies; one kind value of a mebibyte; a volume of a mebibyte and
+/// a pair value of a mebibyte beside one kind, where a rule that copies the volume where it
+/// meets it, ahead of the refusal, asks for that mebibyte, and so does one that keeps a pair
+/// value past the limits; and 100,000 further pair lines of an empty value, which a scan that
+/// bounds the bytes of the pair values it copies, and not their count, copies one by one. Each
+/// record is built ahead of the counted call.
 #[test]
 fn a_refusal_that_states_the_counts_copies_no_value_past_the_listing_s_limits() {
-    let long = long_volume_and_pair();
-    assert!(
-        std::str::from_utf8(&long).is_ok() && long.len() <= MAPPINGS_BYTES,
-        "the long record is valid UTF-8 within the format's byte bound"
-    );
-    for (data, sentence) in [
-        (
-            many_kinds(),
-            "the mappings record 100001 nvme.kind and 1 nvme.pci lines whose values are too many or too long to list, which is no EBS volume",
-        ),
-        (
-            long_kind(),
-            "the mappings record 1 nvme.kind and 1 nvme.pci lines whose values are too many or too long to list, which is no EBS volume",
-        ),
-        (
-            long,
-            "the mappings record 1 nvme.kind and 1 nvme.pci lines whose values are too many or too long to list, which is no EBS volume",
-        ),
-    ] {
-        let (refused, asked) = crate::heap::asked(|| record(&data));
+    let records = [
+        many_kinds(),
+        long_kind(),
+        long_volume_and_pair(),
+        many_pairs(),
+    ];
+    for data in &records {
+        assert!(
+            std::str::from_utf8(data).is_ok() && data.len() <= MAPPINGS_BYTES,
+            "each record is valid UTF-8 within the format's byte bound"
+        );
+    }
+    let sentences = [
+        "the mappings record 100001 nvme.kind and 1 nvme.pci lines whose values are too many or too long to list, which is no EBS volume",
+        "the mappings record 1 nvme.kind and 1 nvme.pci lines whose values are too many or too long to list, which is no EBS volume",
+        "the mappings record 1 nvme.kind and 1 nvme.pci lines whose values are too many or too long to list, which is no EBS volume",
+        "the mappings record 1 nvme.kind and 100001 nvme.pci lines whose values are too many or too long to list, which is no EBS volume",
+    ];
+    for (row, (data, sentence)) in records.iter().zip(sentences).enumerate() {
+        let (refused, asked) = crate::heap::asked(|| record(data));
         assert_eq!(
             refused.map_err(|refused| refused.to_string()),
-            Err(sentence.to_owned())
+            Err(sentence.to_owned()),
+            "record {row}"
         );
         assert!(
             asked < 1 << 12,
-            "the record rule asked for {asked} bytes behind: {sentence}"
+            "the record rule asked for {asked} bytes behind record {row}: {sentence}"
         );
     }
 }

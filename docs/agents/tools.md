@@ -7737,7 +7737,9 @@ and a guard returns each mode to 0700 ahead of the scratch tree's removal. One c
 the stand-in `lexical` in the place of `canonicalize`, which resolves `..` from the components of the
 path as such a `realpath` does, and holds `file/../empty` to the lookup's `ENOTDIR`. That case, the
 row of the spelling over the path limit and, where the modes bind, the row of a `..` behind the mode
-0600 directory fail on Linux where the lookup is taken out of `resolved_by`.
+0600 directory fail on Linux where the lookup is taken out of `bound` of
+`crates/kestrike-tools/src/fis_controller/bound.rs`, which `resolved_by` calls and which the fault
+controller's close-out calls for the hardware manifest's path.
 `crates/kestrike-tools/tests/native_install.rs` starts the built binary and holds the script's pin to
 the line `arm-part` prints and the script's `LISTED` to the tool's, the lines of `archives` and the
 digest of `patches` to the host's `sha256sum`, `apply` to a Git tree of its own and the answer of

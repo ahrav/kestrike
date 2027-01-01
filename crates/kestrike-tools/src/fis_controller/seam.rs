@@ -1,12 +1,14 @@
-//! The seam a phase takes: the call, the clocks with their sleep, the lane's case and the close of
-//! the handle the run opened on that case's log. A phase reaches the system through one [`Seam`]
-//! value and its [`Case`], so a test passes its own plane, clock and case. Each effect is one method
-//! of [`Seam`] with its own types, so an effect is added as a method beside the others.
+//! The seam a phase takes: the call, the clocks with their sleep, the lane's case, the close of
+//! the handle the run opened on that case's log and the resolution of the hardware manifest's
+//! path. A phase reaches the system through one [`Seam`] value and its [`Case`], so a test passes
+//! its own plane, clock and case. Each effect is one method of [`Seam`] with its own types, so an
+//! effect is added as a method beside the others.
 
 use std::ffi::OsString;
 use std::fmt;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::failure::Failure;
@@ -16,7 +18,8 @@ use crate::hardware_host::{Clocks, Reservation};
 use crate::host_stop::{Interrupted, Record};
 use crate::json::Value;
 
-/// The call, the clocks, the case's start and the close of the run's handle on the case's log.
+/// The call, the clocks, the case's start, the close of the run's handle on the case's log and the
+/// resolution of the hardware manifest's path.
 pub trait Seam {
     type Clocks: Clocks;
     type Case: Case;
@@ -103,6 +106,19 @@ pub trait Seam {
     /// The error of the close.
     fn close_log(&mut self, log: File) -> io::Result<()> {
         close(log)
+    }
+
+    /// Resolves `path`, the hardware manifest's path in its pure spelling, to a path with its
+    /// links, `.` and `..` resolved. The close-out asks once for each credited receipt, behind
+    /// its own lookup of `path` and ahead of its look at the resolved path, which it holds to
+    /// the entry that lookup found. The default implementation is `fs::canonicalize`. A seam
+    /// that wraps another seam forwards `resolve` to it.
+    ///
+    /// # Errors
+    ///
+    /// The error of the resolution.
+    fn resolve(&mut self, path: &Path) -> io::Result<PathBuf> {
+        fs::canonicalize(path)
     }
 
     fn judge(

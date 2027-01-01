@@ -672,6 +672,15 @@ fn a_record_that_turns_local_ahead_of_the_launch_is_invalid_and_starts_no_case()
     assert_eq!(ran.case_log, None);
 }
 
+/// The windows of the absent mappings file: each role with the name of its temporary directory
+/// and that name as the program writes it, between double quotation marks where a name with an
+/// apostrophe can take them, and between apostrophes. The first name holds an apostrophe and a
+/// backslash, the second an apostrophe, a tab and two double quotation marks.
+const QUOTED: [(&str, &str, Option<&str>, &str); 2] = [
+    ("apostrophe", "it's\\so", Some("it's\\\\so"), "it\\'s\\\\so"),
+    ("quotes", "it's\t\"so\"", None, "it\\'s\\t\"so\""),
+];
+
 /// While the first target check describes the volumes, the mappings file changes to the same record
 /// under another volume, to an empty file, or to no file. The launch reads the file anew and takes
 /// the target check's verdict and the launch identity's facts from that one read: each run is
@@ -680,22 +689,20 @@ fn a_record_that_turns_local_ahead_of_the_launch_is_invalid_and_starts_no_case()
 /// `unexpected targets` for the other volume, the record rule's for the empty file, and the read's
 /// for the absent file, which names the file as the program writes it: `'<d>/mappings'` stands for
 /// the representation of that path under the scene's directory, with the quotation marks the
-/// representation takes. In a window, whose role names its temporary directory, `it's` for the
-/// role `apostrophe` and `it's "so"` for the role `quotes`, the scene of the absent file also
-/// holds its sentence to the path written out by the rule of the representation, taken over the
-/// whole path: between double quotation marks and as it stands where it holds an apostrophe and
-/// no double quotation mark, and else between apostrophes with a backslash ahead of each
-/// backslash and each apostrophe. The observer log of
+/// representation takes. In a window of [`QUOTED`], whose temporary directory the role names, the
+/// scene of the absent file also holds its whole sentence to the path written out. The window's
+/// directory stands in it as the row spells it, with the scene's directory and the file's name
+/// behind it: between double quotation marks where the row gives that spelling and no name
+/// above the window's directory holds such a mark, and else between apostrophes. The names
+/// above the window's directory, which the host gives, stand with a backslash ahead of each
+/// backslash and each mark. The observer log of
 /// the last refused scene holds a line that is no event, which a read of the frontier would return
 /// as the run's error. In the control the file's own bytes are written again at that moment, and
 /// the case starts.
 #[test]
 fn a_mapping_that_changes_ahead_of_the_launch_s_read_is_invalid_and_starts_no_case() {
-    let quoted = match crate::fis_support::window::role().as_deref() {
-        Some("apostrophe") => Some("it's"),
-        Some("quotes") => Some("it's \"so\""),
-        _ => None,
-    };
+    let role = crate::fis_support::window::role();
+    let quoted = QUOTED.iter().find(|row| Some(row.0) == role.as_deref());
     let slow = || {
         describe(
             Some(crate::fis_support::episode::described(&[volume(&[])])),
@@ -752,27 +759,33 @@ fn a_mapping_that_changes_ahead_of_the_launch_s_read_is_invalid_and_starts_no_ca
             ("INVALID".to_owned(), sentence.clone()),
             "{change}: the check's own sentence"
         );
-        if let Some(parent) = quoted.filter(|_| change == "no file") {
+        if let Some((_, parent, double, single)) = quoted.filter(|_| change == "no file") {
             let path = scene.path("mappings");
             let path = path.to_str().expect("the scratch path is UTF-8");
             let directory = scene.scratch.path().file_name().and_then(OsStr::to_str);
             let directory = directory.expect("the scene's directory has a name that is text");
-            assert!(
-                path.ends_with(&format!("/{parent}/{directory}/mappings")),
-                "the scene lies below the window's directory {parent}: {path}"
-            );
-            let (mark, name) = if path.contains('\'') && !path.contains('"') {
-                ('"', path.to_owned())
-            } else {
-                ('\'', path.replace('\\', "\\\\").replace('\'', "\\'"))
+            let above = path
+                .strip_suffix(&format!("/{parent}/{directory}/mappings"))
+                .unwrap_or_else(|| panic!("the scene lies below the window's directory: {path}"));
+            let (mark, name) = match double.filter(|_| !above.contains('"')) {
+                Some(name) => ('"', name),
+                None => ('\'', *single),
             };
+            let mut written = String::from(mark);
+            for character in above.chars() {
+                if character == '\\' || character == mark {
+                    written.push('\\');
+                }
+                written.push(character);
+            }
+            written.push_str(&format!("/{name}/{directory}/mappings{mark}"));
             assert_eq!(
                 sentence,
                 format!(
                     "the mappings file cannot be read: [Errno 2] No such file or directory: \
-                     {mark}{name}{mark}"
+                     {written}"
                 ),
-                "the path stands between the marks its whole text takes"
+                "the window's directory stands as its row spells it"
             );
         }
         assert_eq!(
@@ -887,14 +900,15 @@ fn a_record_published_during_the_first_check_is_the_one_the_launch_identity_name
 }
 
 /// The refusal of an absent mappings file names the path as the program writes it, whichever
-/// quotation marks the path holds. The windows run the scenes of the changed mappings file under
-/// a temporary directory whose name holds an apostrophe, `it's`, and under one whose name holds
-/// a double quotation mark as well, `it's "so"`; each scene's own directory lies below that name.
+/// quotation marks the path holds. The windows of [`QUOTED`] run the scenes of the changed
+/// mappings file under a temporary directory whose name holds an apostrophe and a backslash,
+/// and under one whose name holds an apostrophe, a tab and two double quotation marks; each
+/// scene's own directory lies below that name.
 #[test]
 fn the_refusal_of_an_absent_mappings_file_holds_under_a_directory_named_with_an_apostrophe() {
     use crate::fis_support::window::{passed, window};
     let name = "fis_controller::run::a_mapping_that_changes_ahead_of_the_launch_s_read_is_invalid_and_starts_no_case";
-    for (role, directory) in [("apostrophe", "it's"), ("quotes", "it's \"so\"")] {
+    for (role, directory, ..) in QUOTED {
         let scratch = crate::fis_support::Folder::new("run-quoted");
         let parent = scratch.path().join(directory);
         crate::paths::tests::private_dir(&parent).expect("the directory is made");

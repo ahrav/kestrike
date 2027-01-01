@@ -27,22 +27,30 @@
 //! credited receipt goes to the judge, which compares the four itself.
 //!
 //! A credited receipt is judged against the hardware manifest under one name. The finish
-//! resolves the path the invocation gives once, ahead of the judgment, and strictly: the
-//! kernel looks up the path's pure spelling, every name of it, and the resolution follows only
-//! where that lookup finds a file. The judge reads the manifest at the resolved path, and a
-//! credited section records that path beside the digest the receipt holds, which the judge
-//! held to the bytes it read there. A link on the given path that moves behind the resolution
-//! changes neither the file judged nor the path recorded. A path that does not resolve, as one
-//! with an absent name, a link that loops or a name the system cannot traverse, gives no
-//! credit and no error of the finish: the judge is not asked, the section records that the
-//! receipt cannot be judged against the manifest, with the path as given and the lookup's
-//! error, and the proof is withheld.
+//! resolves the path the invocation gives once, ahead of the judgment, and strictly, through
+//! [`bound`]: the kernel looks up the path's pure spelling, every name of it; the seam resolves
+//! the path only where that lookup finds an entry; and the entry at the resolved path is held
+//! to the one the lookup found, by device and inode. The judge reads the manifest at the
+//! resolved path, and a credited section records that path beside the digest the receipt
+//! holds, which the judge held to the bytes it read there. A link on the given path that moves
+//! behind the resolution changes neither the file judged nor the path recorded.
+//!
+//! A path that does not resolve gives no credit and no error of the finish: one with an absent
+//! name, a link that loops or a name the system cannot traverse, one whose resolution fails,
+//! and one whose resolved path names another entry than the lookup found. The judge is not
+//! asked and the proof is withheld. The refusal, that the receipt cannot be judged against the
+//! manifest, with the path as given and the lookup's error or the resolved path that differs,
+//! goes to the section through `fail` of the section: it sets the inconclusive verdict and the
+//! first failure only where no failure stands, and a failure that stands keeps its place. The
+//! proof is withheld either way.
 
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::Duration;
 
+use super::bound::{Unbound, bound};
 use super::deadline::duration;
 use super::episode::{Episode, field};
 use super::failure::{Failure, SystemError};
@@ -337,17 +345,35 @@ impl<C: Case> Episode<'_, C> {
         };
         // One resolution of the manifest's path serves the judgment and the record: the judge
         // reads the manifest at the resolved path, and the section names that path beside the
-        // digest the judge held to the file there. The kernel's lookup of the path as spelled
-        // comes first, since it looks every name up: the C library's `realpath` behind
-        // `fs::canonicalize` can back over a `..` with no search of the directory ahead of it.
-        // A path the system cannot traverse so resolves to no file, and the receipt is then
-        // one that cannot be judged.
+        // digest the judge held to the file there. `bound` looks the path up in the kernel as
+        // spelled, every name of it, ahead of the resolution, and holds the entry at the
+        // resolved path to the device and the inode that lookup found. A path the system
+        // cannot traverse, or one whose resolved name is another entry, so resolves to no
+        // file, and the receipt is then one that cannot be judged.
         let spelled = pure(manifest);
-        let resolved = fs::metadata(&spelled).and_then(|_| fs::canonicalize(&spelled));
+        let identity =
+            |path: &Path| fs::metadata(path).map(|found| ((found.dev(), found.ino()), ()));
+        let resolved = bound(&spelled, identity, |path| seam.resolve(path));
         record.read()?;
         let resolved = match resolved {
-            Ok(resolved) => resolved,
-            Err(error) => return self.rejected(record, unjudged(Text::from(error.to_string()))),
+            Ok((resolved, ())) => resolved,
+            Err(unbound) => {
+                let why = match unbound {
+                    Unbound::Unresolved(error) => Text::from(error.to_string()),
+                    Unbound::Unseen(resolved, error) => text!(
+                        "the resolved path ",
+                        resolved.as_path(),
+                        " cannot be looked up: ",
+                        error.to_string()
+                    ),
+                    Unbound::Another(resolved) => text!(
+                        "the resolved path ",
+                        resolved.as_path(),
+                        " names another file than the path as given"
+                    ),
+                };
+                return self.rejected(record, unjudged(why));
+            }
         };
         let judgment = judge::Judgment {
             top: self.invocation.top,
@@ -416,8 +442,9 @@ impl<C: Case> Episode<'_, C> {
         Ok(())
     }
 
-    /// Records, as an inconclusive failure, that the hardware judge rejects the case's lane
-    /// receipt for `defect`, and withholds the proof.
+    /// Withholds the proof for `defect`, for which the hardware judge rejects the case's lane
+    /// receipt. The refusal goes to the section through [`Episode::fail`]: it sets the
+    /// inconclusive verdict and the first failure only where no failure stands.
     fn rejected(&mut self, record: &mut Record<'_>, defect: Text) -> Result<Proof, Failure> {
         let reason = text!(
             "the hardware judge rejects the case's lane receipt: ",

@@ -35,6 +35,7 @@ use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use crate::fis_controller::bound::{Unbound, bound};
 use crate::ownership::{SHARED, real_uid};
 use crate::tools::fis_controller::writable_and_searchable;
 use crate::tools::json_field::document::Stop;
@@ -148,21 +149,32 @@ fn view(path: &Path) -> io::Result<Seen> {
     read(&statx(libc::AT_FDCWD, Some(&name), 0, mask)?)
 }
 
+/// What [`view`] sees of `path`, behind the identity that two looks of one directory share: the
+/// device, the inode and the mount ID.
+fn looked(path: &Path) -> io::Result<((Identity, Option<u64>), Seen)> {
+    view(path).map(|seen| ((seen.identity, seen.mount), seen))
+}
+
+/// The refusal of a PREFIX `named` whose spelling names another directory than `real`.
+fn another(named: &str, real: &Path) -> String {
+    format!(
+        "{named} names another directory than {}, the path its links resolve to by their text; \
+         name PREFIX through that path",
+        real.display()
+    )
+}
+
 /// `canonicalize` resolves link text, but the kernel follows `/proc/<pid>/root` into the named
 /// process's filesystem view, so `spelled` can name another directory than `real`, or the same
 /// one through another mount.
 fn same(spelled: &Path, real: &Path, named: &str) -> Result<Seen, String> {
     let seen =
-        |path: &Path| view(path).map_err(|error| format!("{named} cannot be looked up: {error}"));
-    let (by_spelling, by_text) = (seen(spelled)?, seen(real)?);
-    if (by_spelling.identity, by_spelling.mount) == (by_text.identity, by_text.mount) {
-        return Ok(by_text);
+        |path: &Path| looked(path).map_err(|error| format!("{named} cannot be looked up: {error}"));
+    let ((by_spelling, _), (by_text, seen)) = (seen(spelled)?, seen(real)?);
+    if by_spelling == by_text {
+        return Ok(seen);
     }
-    Err(format!(
-        "{named} names another directory than {}, the path its links resolve to by their text; \
-         name PREFIX through that path",
-        real.display()
-    ))
+    Err(another(named, real))
 }
 
 /// On failure, `private` returns a reason the caller can append to the directory path.
@@ -312,9 +324,12 @@ pub fn resolved(prefix: &OsStr) -> Result<Admitted, String> {
     resolved_by(prefix, |path| fs::canonicalize(path))
 }
 
-/// `stat` walks every component of the spelled path in the kernel, so `file/../empty` fails the
-/// lookup with `ENOTDIR` before `canonicalize` runs. Where `canonicalize` simplifies
-/// `file/../empty` lexically, it looks up the sibling `empty` alone.
+/// `resolved_by` judges PREFIX with `canonicalize` as the resolution of
+/// [`bound`](crate::fis_controller::bound::bound), whose lookup walks every component of the
+/// spelled path in the kernel, so `file/../empty` fails the lookup with `ENOTDIR` before
+/// `canonicalize` runs. Where `canonicalize` simplifies `file/../empty` lexically, it looks up
+/// the sibling `empty` alone. `bound` holds the resolved path to the directory that lookup
+/// found, for the reason [`same`] states.
 fn resolved_by(
     prefix: &OsStr,
     canonicalize: impl FnOnce(&Path) -> io::Result<PathBuf>,
@@ -326,11 +341,18 @@ fn resolved_by(
     }
     listed(spelled, &named)?;
     let path = Path::new(prefix);
-    let real = match fs::metadata(path).and_then(|_| canonicalize(path)) {
-        Ok(real) => real,
+    let (real, seen) = match bound(path, looked, canonicalize) {
+        Ok((real, seen)) => (real, Ok(seen)),
+        Err(Unbound::Unseen(real, error)) => {
+            (real, Err(format!("{named} cannot be looked up: {error}")))
+        }
+        Err(Unbound::Another(real)) => {
+            let refusal = another(&named, &real);
+            (real, Err(refusal))
+        }
         // The lookup fails with `ENOENT` for a missing entry and for a link whose target is
         // missing; `symlink_metadata` finds the link.
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+        Err(Unbound::Unresolved(error)) if error.kind() == io::ErrorKind::NotFound => {
             return match fs::symlink_metadata(path) {
                 Err(lookup) if lookup.kind() == io::ErrorKind::NotFound => absent(spelled, &named),
                 Err(lookup) => Err(format!("{named} cannot be looked up: {lookup}")),
@@ -339,12 +361,14 @@ fn resolved_by(
                 )),
             };
         }
-        Err(error) => return Err(format!("{named} cannot be resolved: {error}")),
+        Err(Unbound::Unresolved(error)) => {
+            return Err(format!("{named} cannot be resolved: {error}"));
+        }
     };
     let bytes = real.as_os_str().as_bytes();
     let real_named = shown(bytes);
     listed(bytes, &format!("{named} resolves to {real_named}, which"))?;
-    let seen = same(path, &real, &named)?;
+    let seen = seen?;
     shared(spelled, &named)?;
     empty(&real_named, fs::read_dir(&real))?;
     if !writable_and_searchable(real.as_os_str()) {
