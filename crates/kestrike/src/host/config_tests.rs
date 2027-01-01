@@ -1776,6 +1776,64 @@ fn the_loader_reads_the_judged_parent() {
     assert_eq!(loaded, Ok(b"judged\n".to_vec()));
 }
 
+/// The kernel resolves the file's path once, as the open of the whole path did, and a path it declines is no
+/// file. The walk reads each link's text itself and opens each name alone, so it passes what the kernel
+/// declines: a link on a mount that follows none, for which the stand-in answers as such a mount does, a path
+/// longer than the kernel takes, and a `.` behind a directory the caller may not search. A loader that read
+/// below the walk's directory with no word of the kernel returns the file's bytes for the first two and
+/// `Kind` for the third.
+#[test]
+fn a_path_the_kernel_declines_is_no_file() {
+    let scratch = Scratch::new("owner-config");
+    let (keys, link) = (scratch.path("keys"), scratch.path("link"));
+    fs::DirBuilder::new().mode(0o700).create(&keys).unwrap();
+    std::os::unix::fs::symlink(&keys, &link).unwrap();
+    let file = keys.join("owner.conf");
+    fs::write(&file, b"kept\n").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let through = link.join("owner.conf");
+    let kept = Ok(b"kept\n".to_vec());
+    assert_eq!(read(&through), kept, "the twin: a link the kernel follows");
+    crate::bind::UNFOLLOWED.set(Some(libc::ELOOP));
+    assert_eq!(
+        (read(&through), crate::bind::UNFOLLOWED.take()),
+        (Err(FileError::Open), None),
+        "(a link the kernel follows for nobody, the lookup left unmade)"
+    );
+
+    let mut long = keys.clone().into_os_string();
+    long.push("/".repeat(4096));
+    long.push("owner.conf");
+    let long = PathBuf::from(long);
+    assert_eq!(
+        fs::symlink_metadata(&long)
+            .map(drop)
+            .map_err(|error| error.raw_os_error()),
+        Err(Some(libc::ENAMETOOLONG)),
+        "the premise: the kernel declines the path"
+    );
+    assert_eq!(read(&long), Err(FileError::Open), "4,096 separators");
+
+    // Root searches a directory of any mode.
+    if user() != Ok(0) {
+        let closed = scratch.path("closed");
+        fs::DirBuilder::new().mode(0o700).create(&closed).unwrap();
+        let spelled = closed.join(".");
+        assert_eq!(
+            read(&spelled),
+            Err(FileError::Kind),
+            "the twin: a directory"
+        );
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(
+            read(&spelled),
+            Err(FileError::Open),
+            "no search of the last directory"
+        );
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+}
+
 /// The file rules over an owner, a mode and a length, in that order, for a process of user 1000: a file of root
 /// or of the process, closed to group and others, of at most the bound.
 #[test]

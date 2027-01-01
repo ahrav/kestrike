@@ -1175,6 +1175,13 @@ fn examined<T>(answer: io::Result<T>) -> io::Result<T> {
     answer
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The errno that the kernel's next resolution of a spelling behind the walk answers on this test thread,
+    /// in the kernel's place. A mount that follows no link answers `ELOOP` for a spelling through a link.
+    pub(crate) static UNFOLLOWED: Cell<Option<i32>> = const { Cell::new(None) };
+}
+
 /// `path` is `/` for the root and the resolved parent's path joined with the name for each child. The walk
 /// reads `meta` and `kind` from the descriptor it opened for the entry. `link` holds that descriptor of a link
 /// until the walk reads the link's text from it.

@@ -615,7 +615,7 @@ pub use binder::{
     prepare_state_dir, private_state_dir, shell_word,
 };
 #[cfg(test)]
-pub(crate) use binder::{OPENED, STAND_IN_TYPE};
+pub(crate) use binder::{OPENED, STAND_IN_TYPE, UNFOLLOWED};
 pub(crate) use binder::{Trusted, VFIO, owned, private_held};
 pub use block_device::Part;
 pub use boot_mark::{BOOT_MARK_NAME, BootMark, BootMarkRefusal, MarkedBoot};

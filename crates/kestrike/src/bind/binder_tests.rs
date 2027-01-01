@@ -4141,6 +4141,28 @@ fn a_preparation_whose_call_answers_eio_is_refused_with_the_entry_and_that_error
             "nothing is made behind a failed lookup of {level:?}"
         );
     }
+    // A failed step keeps its error ahead of any judgment by the spelling: under a spelling that begins with
+    // `/proc`, the lookup, and the open, the metadata and the type of `/` and of `/proc`, each fail the run
+    // with the call's error. A rule that sorted by the spelling first would answer a refusal by rule there.
+    let through = Path::new("/proc/self/root").join(state.strip_prefix("/").unwrap());
+    for call in 0.. {
+        EIO_AFTER.set(Some(call));
+        let error = prepare_state_dir(&through, euid()).expect_err("a path through /proc");
+        let refusal = StateDirRefusal::of(&error).expect("the error carries its refusal");
+        if EIO_AFTER.take().is_some() {
+            let by_rule = matches!(refusal.fault(), StateDirFault::Untrusted(PathFault::Proc));
+            assert_eq!(
+                (by_rule, call),
+                (true, 7),
+                "(a run whose every call answers is refused by rule, the calls ahead of that rule): {error}"
+            );
+            break;
+        }
+        assert!(
+            matches!(refusal.fault(), StateDirFault::Unexamined(_, failed) if failed.raw_os_error() == Some(libc::EIO)),
+            "call {call} under a spelling through /proc: {error}"
+        );
+    }
 }
 
 /// When the overflow UID equals the effective UID or 0, the two path-returning checks report the first path entry
@@ -4372,6 +4394,76 @@ fn a_preparation_makes_each_missing_level_below_the_directory_it_judged() {
         "(the entries of the planted directory, which took the judged directory's name; the levels made in \
          the judged directory; the preparation, whose path leads to no state directory by then)"
     );
+}
+
+/// The closing walk of a preparation ends at a directory. The act is the one of the case above, and the
+/// planted directory holds `missing/state` as a private regular file: the closing walk admits the file's
+/// owner and mode, and a preparation that dropped the entry's kind there would answer success over a state
+/// directory that is a file.
+#[test]
+fn a_preparation_whose_path_ends_at_a_file_by_its_close_is_refused() {
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = private_scratch("closing-kind");
+    let [judged, planted, aside] =
+        ["judged", "planted", "aside"].map(|name| scratch.path().join(name));
+    for directory in [&judged, &planted, &planted.join("missing")] {
+        fs::DirBuilder::new().mode(0o700).create(directory).unwrap();
+    }
+    record_at(planted.join("missing").join("state"), b"").unwrap();
+    let state = judged.join("missing").join("state");
+    let swapped = super::replay_control::ahead_of("walkEnd", {
+        let (judged, aside) = (judged.clone(), aside.clone());
+        move || {
+            fs::rename(&judged, &aside).unwrap();
+            fs::rename(&planted, &judged).unwrap();
+        }
+    });
+    let prepared = prepare_state_dir(&state, euid()).map_err(|error| error.kind());
+    drop(swapped);
+    assert!(
+        aside.is_dir() && state.is_file(),
+        "the premise: the act ran, so the path ends at the planted file"
+    );
+    assert_eq!(prepared, Err(io::ErrorKind::AlreadyExists));
+}
+
+/// The kernel resolves the spelling of a preparation once, and a spelling it declines is refused with the
+/// lookup's error and nothing made. The walk reads each link's text itself, so it passes a link that the
+/// kernel follows for nobody, as on a mount with `nosymfollow`, for which the stand-in answers: a
+/// preparation that went by the walk alone would take a standing link at the end as the directory and make
+/// a missing level below a link. The twin of each row, where the kernel follows the link, is prepared.
+#[test]
+fn a_preparation_over_a_spelling_the_kernel_declines_is_refused_and_makes_nothing() {
+    use super::binder::UNFOLLOWED;
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = private_scratch("declined");
+    let (target, link) = (scratch.path().join("target"), scratch.path().join("link"));
+    fs::DirBuilder::new().mode(0o700).create(&target).unwrap();
+    symlink(&target, &link).unwrap();
+    let declined = format!(
+        "{}: {}",
+        link.display(),
+        io::Error::from_raw_os_error(libc::ELOOP)
+    );
+    for (state, row) in [
+        (link.clone(), "a standing link at the end"),
+        (link.join("made"), "a missing level below a link"),
+    ] {
+        UNFOLLOWED.set(Some(libc::ELOOP));
+        let refused = prepare_state_dir(&state, euid()).map_err(|error| error.to_string());
+        assert_eq!(
+            (
+                refused,
+                UNFOLLOWED.take(),
+                fs::read_dir(&target).unwrap().count()
+            ),
+            (Err(declined.clone()), None, 0),
+            "{row}: (the preparation, the lookup left unmade, the entries of the link's target)"
+        );
+        let followed = prepare_state_dir(&state, euid()).map_err(|error| error.to_string());
+        assert_eq!(followed, Ok(()), "{row}: the twin");
+    }
+    assert!(target.join("made").is_dir(), "the twin made its level");
 }
 
 #[test]
@@ -9189,6 +9281,76 @@ fn admit_state_dir_admits_a_directory_that_stands_and_makes_none() {
         ),
         "(an absent directory, [it, its parent] stands afterwards, a directory that stands, its entries, a \
          regular file of this user at the name)"
+    );
+}
+
+/// `make_state_dir` makes its one level as an entry of the directory its walk judged and holds. An act at the
+/// end of the walk of the parent renames the parent away and gives its name to another private directory: a
+/// maker that went by the path behind the walk would make the level in the planted directory and answer
+/// success. The path leads into the planted directory by then, where no state directory stands, so the call
+/// is refused.
+#[test]
+fn make_state_dir_makes_its_level_below_the_directory_it_judged() {
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = private_scratch("make-held-parent");
+    let [judged, planted, aside] =
+        ["judged", "planted", "aside"].map(|name| scratch.path().join(name));
+    for directory in [&judged, &planted] {
+        fs::DirBuilder::new().mode(0o700).create(directory).unwrap();
+    }
+    let swapped = super::replay_control::ahead_of("walkEnd", {
+        let (judged, aside) = (judged.clone(), aside.clone());
+        move || {
+            fs::rename(&judged, &aside).unwrap();
+            fs::rename(&planted, &judged).unwrap();
+        }
+    });
+    let made = super::binder::make_state_dir(&judged.join("state"), euid());
+    drop(swapped);
+    assert!(aside.is_dir(), "the premise: the act ran");
+    assert_eq!(
+        (
+            fs::read_dir(&judged).unwrap().count(),
+            aside.join("state").is_dir(),
+            made.map_err(|error| error.kind()),
+        ),
+        (0, true, Err(io::ErrorKind::NotFound)),
+        "(the entries of the planted directory, which took the judged directory's name; the level made in the \
+         judged directory; the call, whose path leads to no state directory by then)"
+    );
+}
+
+/// `admit_state_dir` reads the kind of the entry its walk ended at. The walk ends at a private regular file,
+/// and an act at its end renames the file's parent away and gives its name to a directory that holds a
+/// directory under the file's name: an admission that read the kind by the path behind the walk would admit
+/// a directory that no walk judged.
+#[test]
+fn admit_state_dir_reads_the_kind_of_the_entry_it_judged() {
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = private_scratch("admit-held-end");
+    let [judged, planted, aside] =
+        ["judged", "planted", "aside"].map(|name| scratch.path().join(name));
+    for directory in [&judged, &planted, &planted.join("state")] {
+        fs::DirBuilder::new().mode(0o700).create(directory).unwrap();
+    }
+    let state = judged.join("state");
+    record_at(&state, b"").unwrap();
+    let swapped = super::replay_control::ahead_of("walkEnd", {
+        let (judged, aside) = (judged.clone(), aside.clone());
+        move || {
+            fs::rename(&judged, &aside).unwrap();
+            fs::rename(&planted, &judged).unwrap();
+        }
+    });
+    let admitted = super::binder::admit_state_dir(&state, euid());
+    drop(swapped);
+    assert!(
+        aside.is_dir() && state.is_dir(),
+        "the premise: the act ran, so the path ends at the planted directory"
+    );
+    assert_eq!(
+        admitted.map_err(|error| error.kind()),
+        Err(io::ErrorKind::AlreadyExists)
     );
 }
 
