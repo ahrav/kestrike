@@ -2305,11 +2305,14 @@ impl std::io::Write for Counted<'_> {
 /// The samples text that a run of the fixture's tape by the fixture's plan had written at its `flushes`-th
 /// flush, and no text at none, over the scripted driver named for `case` and under a clock of which no read
 /// falls: read `n` returns `from_us` and `n` milliseconds. A case whose clock falls behind that flush reads
-/// the same clock up to it, so its run had written these bytes there. The text at the second flush is held
-/// here by [`parts`] and [`readings`] as well, which read it apart from the bytes of any run: it holds one
-/// part, named `open`, and two readings, that part's `open` and its `close`. A writer that named the open
-/// part otherwise, or left it out, writes the same bytes in both runs of a case that compares with this
-/// text, and fails here.
+/// the same clock up to it, so its run had written these bytes there. [`parts`] and [`readings`] parse this
+/// reference text where it is cut at the second flush, and its names are held here to words written out in
+/// this function, apart from the byte comparison with the run whose clock falls: one part, named `open`,
+/// and two readings, that part's `open` and its `close`. A writer that named the open part otherwise, or
+/// left its lines out and kept its flush, writes the same bytes in both runs and fails on this check. One
+/// that left the lines and the flush out moves the second flush to the part `read-1`: a case whose run
+/// names the part of its fall fails ahead of its call of this function, on that name, and a case whose run
+/// ends by an unwind, which names no part, fails on this check. No such writer passes.
 fn written(case: &str, flushes: usize, from_us: u64) -> String {
     /// A sink that notes the length of its text at each flush.
     struct Marked {

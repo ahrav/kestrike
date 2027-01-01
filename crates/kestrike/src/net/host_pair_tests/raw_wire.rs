@@ -2404,8 +2404,9 @@ fn run<'a, D: Datagrams<'a>>(
 
 /// SPAN: a clock as the pinger reads it: its read, in microseconds, and whether a read of it fell. Behind a
 /// read that fell the pinger starts no exchange, sends no queued datagram and ends no exchange as complete:
-/// a part does no further work of an exchange and an ask takes no further turn, since the reads their
-/// waits go on by then stand still.
+/// a part does no further work of an exchange and an ask takes no further turn. Both end on the flag that
+/// the read set, also where a later read stands above the old mark: the flag stays set, and the reads
+/// stand still only for as long as the clock reads below that mark.
 trait Clock {
     /// The clock's read.
     fn read(&self) -> u64;
