@@ -10762,6 +10762,8 @@ fn a_command_that_runs_no_test_explains_no_name_and_answers_for_no_keeper() {
         unrun("-p kestrike --lib -- --test-threads=auto --exact"),
         unrun("-p kestrike --lib -- --test-threads auto --exact"),
         unrun("-p kestrike --lib -- --test-threads=0 --exact"),
+        unrun("-p kestrike --lib -- --test-threads=1 --test-threads 2 --exact"),
+        unrun("-p kestrike --lib -- --nocapture --nocapture --exact"),
         (
             "-p kestrike --lib -- --test-threads=1 --exact",
             vec![],
@@ -10827,6 +10829,10 @@ fn the_value_of_an_option_of_the_test_executable_answers_for_no_keeper() {
         ),
         (
             format!("-p kestrike --lib -- --exact {CHURN_CASE} --skip"),
+            vec![unnamed.clone(), unread.clone()],
+        ),
+        (
+            format!("-p kestrike --lib -- --exact {CHURN_CASE} --test-threads=0"),
             vec![unnamed, unread],
         ),
     ];
@@ -11426,6 +11432,13 @@ fn a_declaration_that_its_lane_does_not_read_is_a_problem() {
         })
         .collect();
     let again = |line, name: &str| (line, vec![twice(name)]);
+    let indexed = |name: &str| {
+        let why = "with an element that opens with an index";
+        vec![format!("scripts/rust-lane.sh declares {name} {why}")]
+    };
+    let first = sole_edit("native::hosted::)", "[0]=native::hosted::)");
+    let unnamed = format!("the module storage::churn_tests:: of storage{NO_LANE}");
+    assert_eq!(first, [vec![unnamed], indexed("TSAN_FILTERS")].concat());
     let seconds = [
         again("TSAN_POSITIVE=index::a_case;\n", "TSAN_POSITIVE"),
         again("TSAN_POSITIVE=$OTHER\n", "TSAN_POSITIVE"),
@@ -11446,7 +11459,10 @@ fn a_declaration_that_its_lane_does_not_read_is_a_problem() {
         again("TSAN_FILTERS[0]+=x\n", "TSAN_FILTERS"),
         again("TSAN_FILTERS[i[0]=0]+=x\n", "TSAN_FILTERS"),
         again("TSAN_FILTERS+=x\n", "TSAN_FILTERS"),
+        again("LITMUS_TESTS+=x\n", "LITMUS_TESTS"),
         ("# TSAN_POSITIVE=index::a_case\n", vec![]),
+        ("TSAN_FILTERS+=([0]=index::)\n", indexed("TSAN_FILTERS")),
+        ("LITMUS_TESTS+=(\n[0]+=x\n)\n", indexed("LITMUS_TESTS")),
     ];
     let judged = seconds.clone().map(|(line, _)| (line, judged(line)));
     assert_eq!((found, judged), (rows.to_vec(), seconds));
@@ -11581,42 +11597,61 @@ const CONTROL: &str =
 /// With the registry's rows of the keeper of [`CHURN_CASE`] gone and that name in the positive case's
 /// place, it answers for the keeper beside the script's own filters and beside the keeper's module as the
 /// filter. Beside filters that do not take it, it is refused as a case that the run leaves out and the
-/// keeper keeps its problem. So is it where the control has the same name, which the run skips: there the
-/// control, which the step runs by itself, answers for the keeper.
+/// keeper keeps its problem. So is it where the control's value stands in its name, also where that value
+/// is no path, and where the control has the same name: the lane ends ahead of the control's own run there,
+/// so neither answers for the keeper. Each row says as well whether the positive case's own name stands,
+/// since the keeper's module as the filter answers for the keeper by itself. A filter that the name holds
+/// behind its start takes it too.
 #[test]
 fn a_positive_case_that_the_filters_run_leaves_out_answers_for_no_keeper() {
     const FILTERS: &str = "TSAN_FILTERS=(storage:: ";
-    let unnamed = format!("the module storage::churn_tests:: of storage{NO_LANE}");
+    let refused = vec![
+        format!("the module storage::churn_tests:: of storage{NO_LANE}"),
+        left_out(CHURN_CASE),
+    ];
+    let positive = |name: &str| format!("TSAN_POSITIVE={name}");
+    let edited = |from: &str, to: &str| {
+        let mut stands = false;
+        let problems = witnessed(|script| {
+            replace_in(script, &positive(GATE_CASE), &positive(CHURN_CASE));
+            replace_in(script, from, to);
+            let top = script.ancestors().nth(2).expect("the script has a top");
+            let (names, _) = super::script_names(top).expect("the script reads");
+            stands = names.iter().any(|name| name.row == Some(super::POSITIVE));
+        });
+        (stands, problems)
+    };
     let rows = [
-        (FILTERS, FILTERS.to_owned(), vec![]),
+        (FILTERS, FILTERS.to_owned(), (true, vec![])),
         (
             FILTERS,
             "TSAN_FILTERS=(storage::churn_tests:: ".to_owned(),
-            vec![],
+            (true, vec![]),
         ),
         (
             FILTERS,
             "TSAN_FILTERS=(storage::gate:: ".to_owned(),
-            vec![unnamed, left_out(CHURN_CASE)],
+            (false, refused.clone()),
         ),
         (
             CONTROL,
             format!("TSAN_CONTROL={CHURN_CASE}"),
-            vec![left_out(CHURN_CASE)],
+            (false, refused.clone()),
+        ),
+        (
+            CONTROL,
+            "TSAN_CONTROL=churn_tests".to_owned(),
+            (false, refused),
         ),
     ];
     let found: Vec<_> = rows
         .iter()
-        .map(|(from, to, _)| {
-            let problems = witnessed(|script| {
-                let positive = |name: &str| format!("TSAN_POSITIVE={name}");
-                replace_in(script, &positive(GATE_CASE), &positive(CHURN_CASE));
-                replace_in(script, from, to);
-            });
-            (*from, to.clone(), problems)
-        })
+        .map(|(from, to, _)| (*from, to.clone(), edited(from, to)))
         .collect();
     assert_eq!(found, rows);
+    let inner = positive("storage::churn_tests::host::a_case");
+    let inner = format!("TSAN_FILTERS=(host::a_case)\n{inner}\nOTHER=(storage:: ");
+    assert!(edited(FILTERS, &inner).0);
 }
 
 /// Bash hands each element of a declaration on whole, with what is joined to a path in it. So a

@@ -6471,6 +6471,8 @@ struct Listing {
     close: Option<usize>,
     /// True where Bash keeps the assignment, which for a list is judged at its close.
     kept: bool,
+    /// True where an element opens with an index, as `[0]=x`, which can take another element's place.
+    indexed: bool,
 }
 
 /// `LaneLine` is one line of the lane script: its code and the offset in it of the first `#` kept, as
@@ -6517,12 +6519,13 @@ fn declared(lines: &[LaneLine<'_>], place: usize) -> Option<Listing> {
         end,
         close,
         kept,
+        indexed: false,
     };
     if !row.3 {
         let alone = first.shell.is_empty() && words[1..].iter().all(|word| assigns(code, word));
         return alone.then(|| listing((place, first.range.end), Some(place), true));
     }
-    let (mut depth, mut end) = (0_usize, None);
+    let (mut depth, mut end, mut indexed) = (0_usize, None, false);
     let unseen = || Some(listing((place, 0), None, false));
     for (line, (code, kept, words)) in lines.iter().enumerate().skip(place) {
         if *kept < code.len() {
@@ -6540,9 +6543,11 @@ fn declared(lines: &[LaneLine<'_>], place: usize) -> Option<Listing> {
                 match mark {
                     '(' => depth += 1,
                     ')' if depth == 1 => {
-                        return end.map(|end| listing(end, Some(line), keeps(&code[at + 1..])));
+                        let listing = |end| listing(end, Some(line), keeps(&code[at + 1..]));
+                        return end.map(listing).map(|found| Listing { indexed, ..found });
                     }
                     ')' => depth -= 1,
+                    '[' => indexed |= *at == word.range.start || code[..*at].ends_with('('),
                     '\\' | '\'' | '"' => return unseen(),
                     _ => {}
                 }
@@ -6745,7 +6750,8 @@ fn opens<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<bool> {
 /// compares no such value with a name: it takes no command in which a word behind the `--`
 /// opens with `--skip=`, so a line whose command can leave out the name it holds stands for no
 /// keeper's run. The test executable refuses `--ignored` beside `--include-ignored` and runs no
-/// test: the reader takes no such command. Cargo refuses a value joined to a long option that takes
+/// test: the reader takes no such command, and none with one of its options but `--skip` twice, in either
+/// spelling, which it refuses as well. Cargo refuses a value joined to a long option that takes
 /// none, as in `--tests=NAME`, and the test executable does, as in `--exact=NAME`: neither runs a
 /// test, so the reader takes no command with such a word, which it knows by the option's absence from
 /// [`JOINED`] and from [`VALUED`]. The command
@@ -6879,6 +6885,14 @@ fn cargo_test(code: &str, words: &[Word]) -> Option<CargoTest> {
         (alone, false) => Some(alone),
         (false, true) => None,
     };
+    let options = words[names..]
+        .iter()
+        .filter_map(|word| word.text.split('=').next());
+    let mut once = options.filter(|option| option.starts_with("--") && *option != "--skip");
+    let mut seen = BTreeSet::new();
+    if !once.all(|option| seen.insert(option)) {
+        return None;
+    }
     let reach = if package == "kestrike" && !skips.is_empty() && !exact {
         Reach::Unread
     } else if package == "kestrike" {
@@ -6957,14 +6971,17 @@ fn cargo_test(code: &str, words: &[Word]) -> Option<CargoTest> {
 /// one of the same name that is no addition ([`replaces`]) are refused: each gives one problem,
 /// and each path of it, on every line of a list, is [`Reach::Unread`]. The assignments are counted by
 /// [`ASSIGNED`] in the code of each line outside the lists, so a `=` is refused also where
-/// [`declared`] takes no declaration from it. The reader
+/// [`declared`] takes no declaration from it. A list with an element that opens with an index is a
+/// problem as well, since Bash can put that element in the place of another. The reader
 /// sees no function and no compound command around a declaration, and no value that `unset`, `read`
 /// or a name reference changes.
 ///
 /// The ThreadSanitizer step requires the passing line of its positive case from the run of its filters,
-/// which skips the control by its name. So a name of [`POSITIVE`] is a problem and is not returned
-/// where no name of [`FILTERS`] stands in it, by the test executable's own match, or where the one of
-/// [`CONTROL`] does. The filters are the paths of the list that this function returns: one outside
+/// which skips each test whose name holds the control's value, and ends ahead of the control's own run
+/// where that line is missing. So a name of [`POSITIVE`] is a problem, and neither it nor a [`CONTROL`]
+/// of the same name is returned,
+/// where no name of [`FILTERS`] stands in it, by the test executable's own match, or where the value of
+/// [`CONTROL`] does, a path or not. The filters are the paths of the list that this function returns: one outside
 /// `storage` and `host`, as `gate::`, takes no positive case here.
 ///
 /// A string of the driver is searched by its value, each escape and each continued line taken by
@@ -6974,6 +6991,7 @@ fn script_names(top: &Path) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
     let (mut names, mut problems) = (Vec::new(), Vec::new());
     let mut listing: Option<Listing> = None;
     let mut assigned = BTreeSet::new();
+    let mut control = None;
     let script = read(&top.join(LANE_SCRIPT))?;
     let crlf = script
         .match_indices('\n')
@@ -6999,6 +7017,9 @@ fn script_names(top: &Path) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
         let begins = listing.as_ref().is_none_or(ended);
         if begins {
             listing = declared(&lines, place).filter(|_| opens[place]);
+            let skip = listing.as_ref().filter(|found| found.row.0 == CONTROL);
+            let value = skip.and_then(|_| words[0].text.split_once('='));
+            control = value.map(|(_, value)| Text::from(value)).or(control);
         }
         // The line of a list's close can hold an assignment behind it, and the lines ahead of that one
         // hold elements alone.
@@ -7027,6 +7048,10 @@ fn script_names(top: &Path) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
             if found.close.is_none() {
                 let unseen = " and shows this check no close of it";
                 problems.push(text!(LANE_SCRIPT, " opens the list ", name, unseen));
+            }
+            if found.indexed {
+                let indexed = " with an element that opens with an index";
+                problems.push(text!(LANE_SCRIPT, " declares ", name, indexed));
             }
         }
         let twice = |name| text!(LANE_SCRIPT, " declares ", name, " a second time with =");
@@ -7089,21 +7114,23 @@ fn script_names(top: &Path) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
             }
         }
     }
-    let holds = |row: &str, test: &Text| {
-        let held = |name: &ScriptName| name.row == Some(row) && test.contains(&name.name);
-        names.iter().any(held)
+    let takes = |test: &Text| {
+        let mut filters = names.iter().filter(|name| name.row == Some(FILTERS));
+        filters.any(|filter| test.contains(&filter.name))
     };
-    let left_out = |name: &ScriptName| {
-        let (test, positive) = (&name.name, name.row == Some(POSITIVE));
-        positive && (!holds(FILTERS, test) || holds(CONTROL, test))
+    let skips = |test: &Text| control.as_ref().is_some_and(|skip| test.contains(skip));
+    let left_out = |name: &&ScriptName| {
+        name.row == Some(POSITIVE) && (!takes(&name.name) || skips(&name.name))
     };
-    if let Some(at) = names.iter().position(left_out) {
+    if let Some(test) = names.iter().find(left_out).map(|name| name.name.clone()) {
+        let run = |name: &ScriptName| ![Some(POSITIVE), Some(CONTROL)].contains(&name.row);
+        names.retain(|name| name.name != test || run(name));
         problems.push(text!(
             LANE_SCRIPT,
             " declares ",
             POSITIVE,
             " with ",
-            names.remove(at).name,
+            test,
             ", which no filter of ",
             FILTERS,
             " takes or the skip of ",
@@ -7300,7 +7327,8 @@ struct Placed {
 /// a declaration explains and that the lists place: for the library's target where they place the
 /// filter there, and for each dedicated target of the command that they name. Where none of these
 /// builds a test that the filter opens, the filter is a problem of `shapes` and answers for no
-/// keeper. A filter with a form below it that `opened` leaves unread keeps the lists' judgment.
+/// keeper. A filter with a form below it that `opened` leaves unread keeps the lists' judgment. No
+/// source is asked for a test's whole name, so one that no test has is placed by its module.
 ///
 /// A name of the kernel package whose command, a Cargo test command, the one of a row of
 /// [`DECLARED`] or the replay's, runs no test of it by the
