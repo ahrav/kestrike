@@ -126,7 +126,7 @@ case "$1 $2" in
     [ -z "${STUB_MOVED:-}" ] || git -c user.name=case -c user.email=case@example.invalid \
       -c commit.gpgsign=false -c core.hooksPath= commit --quiet --allow-empty -m moved
     [ -z "${STUB_SLOW:-}" ] || trap 'echo term >> "$STUB_CALLS"; sleep 1; exit 143' TERM
-    [ -z "${STUB_HELD:-}" ] || { : > "$STUB_HELD"; while :; do sleep 0.05; done; }
+    [ -z "${STUB_HELD:-}" ] || { : > "$STUB_HELD"; while [ -e "$STUB_HELD" ]; do sleep 0.05; done; }
     exit 0 ;;
 esac
 exec /bin/bash "$@"
@@ -650,7 +650,7 @@ const TREES: [(&str, &str, &str, &str); 4] = [
     ("quint", "quint.tgz", "npm/node_modules", ".bin/quint"),
 ];
 
-const STAND_IN: &str = "#!/bin/sh\n[ -z \"${STUB_LOCK:-}\" ] || { kind=-x; [ \"${2:-}\" != ci ] || kind=-s; if flock -n $kind \"$STUB_LOCK\" true; then echo free; else echo held; fi >> \"$STUB_STARTS\"; }\nprintf '%s %s\\n' \"$0\" \"$*\" >> \"$STUB_STARTS\"\n[ \"${2:-}\" != ci ] || { cp -R \"$STUB_TREES/quint.tgz\" \"$4/node_modules\" && : > \"$4/node_modules/.package-lock.json\"; }\n";
+const STAND_IN: &str = "#!/bin/sh\n[ -z \"${STUB_ENTRY_LOCK:-}\" ] || { kind=-x; [ \"${2:-}\" != ci ] || kind=-s; if flock -n $kind \"$STUB_ENTRY_LOCK\" true; then echo free; else echo held; fi >> \"$STUB_STARTS\"; }\nprintf '%s %s\\n' \"$0\" \"$*\" >> \"$STUB_STARTS\"\n[ \"${2:-}\" != ci ] || { cp -R \"$STUB_TREES/quint.tgz\" \"$4/node_modules\" && : > \"$4/node_modules/.package-lock.json\"; }\n";
 
 const TAG: (&str, &str) = (
     "@informalsystems/quint/dist/src/apalache.js",
@@ -765,7 +765,7 @@ impl Kept {
     fn waits(&self, seconds: u32, ahead: &str) {
         let real = shell_word(&which("flock"));
         let stub = format!(
-            "#!/bin/bash\necho \"flock $1 $2 $3\" >> \"$STUB_CALLS\"\n{ahead}\nexec {real} \"$1\" \"$2\" {seconds} \"$4\"\n"
+            "#!/bin/bash\necho \"flock $1 $2 $3\" >> \"$STUB_CALLS\"\n{ahead}\nexec {real} \"$1\" \"$2\" {seconds} \"${{@:4}}\"\n"
         );
         executable(&self.lane.bin().join("flock"), &stub);
     }
@@ -807,6 +807,24 @@ fn a_quint_lane_waits_for_another_lane_s_install_and_fetches_nothing() {
     }
 }
 
+/// A lane takes an entry by the comparison behind its wait for the lock. The entry passes when the lane starts and
+/// differs by the time that the other lane ends, so the lane asks for the exclusive lock and fetches. A lane that
+/// compares ahead of its lock and keeps that result passes with the entry that differs.
+#[test]
+fn a_quint_lane_compares_the_entry_behind_its_wait_for_another_lane() {
+    let kept = cached(Some("none"), "none");
+    kept.waits(60, "");
+    let held = kept.held();
+    held.lock().expect("the case holds the exclusive lock");
+    let running = kept.lane.start(kept.command("quinttools"));
+    assert!(waited(|| calls(&kept.lane) == SHARED), "the lane asks");
+    plant(&kept.entry.join("jdk"), "bin/java", true);
+    held.unlock().expect("the other lane ends");
+    let (status, stdout, stderr) = running.wait(LIMIT);
+    assert_eq!(status.code(), Some(1), "{stdout}{stderr}");
+    assert_eq!(calls(&kept.lane), [SHARED, EXCLUSIVE, "curl\n"].concat());
+}
+
 /// A lane whose entry does not pass its comparison removes nothing of it while another lane holds the shared
 /// lock. Where that lane does not end, the wait does, with a refusal that names the lock. Where it ends and the
 /// entry passes by then, as behind a third lane's install, the lane takes the entry as it stands. A lane with no
@@ -836,7 +854,7 @@ fn a_quint_lane_removes_no_entry_that_another_lane_holds() {
         if !ends {
             let failure = kept.lane.read("evidence/failure.txt");
             let reason = format!(
-                "the lock {} of the Quint tool cache entry is held: another lane, or a process that one left, installs or runs its tools, and did not end within an hour; the lane starts nothing of the cached Quint install, ",
+                "the lock {} of the Quint tool cache entry did not come free for this lane within 3600 seconds; the lane starts nothing of the cached Quint install, ",
                 kept.lock().display()
             );
             assert!(failure.starts_with(&reason), "{failure}");
@@ -855,7 +873,7 @@ fn a_quint_lane_holds_its_lock_through_its_install_and_through_its_run() {
         executable(&kept.lane.bin().join("curl"), FETCHED);
         executable(&kept.lane.bin().join("tar"), UNPACKED);
         let mut command = kept.command("quint");
-        command.env("STUB_LOCK", kept.lock());
+        command.env("STUB_ENTRY_LOCK", kept.lock());
         let step = kept.lane.run(command);
         let starts = kept.starts().expect("a stand-in tool started");
         let asked: Vec<&str> = starts.lines().step_by(2).collect();
@@ -863,6 +881,30 @@ fn a_quint_lane_holds_its_lock_through_its_install_and_through_its_run() {
         let lock = fs::File::open(kept.lock()).expect("the lock's file stands");
         lock.try_lock().expect("the lane's lock ends with the lane");
     }
+}
+
+/// The lock stands while the model runner runs, and it is the shared one: another lane can run from the entry, and none
+/// can install it. A lane that drops its lock behind the tools' identity leaves the exclusive one free there, and a lane
+/// that keeps the exclusive one refuses the other lane.
+#[test]
+fn a_quint_lane_holds_the_shared_lock_while_its_runner_runs() {
+    let lane = Lane::new();
+    let root = rooted(&lane, true);
+    let marker = lane.path("held");
+    let mut command = quint(&lane, &root, &["quint", "1"]);
+    command.env("STUB_HELD", &marker);
+    let running = lane.start(command);
+    assert!(waited(|| marker.exists()), "the stand-in runner started");
+    let name = format!("home/.cache/kestrike-quint/{PREFIX}.lock");
+    let lock = fs::File::open(lane.path(&name)).expect("the lock's file stands");
+    lock.try_lock_shared().expect("another lane runs beside it");
+    lock.unlock().expect("that lane ends");
+    let installs = lock.try_lock();
+    let refused = matches!(installs, Err(fs::TryLockError::WouldBlock));
+    assert!(refused, "{installs:?}");
+    fs::remove_file(&marker).expect("the runner goes on");
+    let (status, stdout, stderr) = running.wait(LIMIT);
+    assert_eq!(status.code(), Some(0), "{stdout}{stderr}");
 }
 
 /// The change from the exclusive lock to the shared one lets another lane in, so the lane compares the entry once more
@@ -882,39 +924,38 @@ fn a_quint_lane_compares_its_install_again_under_the_shared_lock() {
     let failure = kept.lane.read("evidence/failure.txt");
     let entry = kept.entry.display();
     let reason = format!(
-        "the Quint tool cache entry {entry} changed between its install and the lane's shared lock; the lane starts nothing of the cached Quint install, "
+        "the Quint tool cache entry {entry} did not pass its comparison behind the lane's second shared lock; the lane starts nothing of the cached Quint install, "
     );
     assert!(failure.starts_with(&reason), "{failure}");
 }
 
-/// A lane with no `flock` on its search path ends ahead of its first look at the entry, and so does one whose lock
-/// cannot be opened.
+/// A lane that cannot take its lock ends, also where the entry would pass: with no `flock` on its search path, with one
+/// that fails at once under the status 1, which is no wait that passed, and where the lock's name is a directory or a
+/// link. The link leads to no file, and the lane makes none there.
 #[test]
 fn a_quint_lane_that_cannot_lock_its_cache_entry_ends_with_nothing_fetched() {
-    for absent in [true, false] {
-        let kept = cached(None, "none");
-        if absent {
-            fs::remove_file(kept.lane.path("shell/flock")).expect("the lane's flock goes");
-        } else {
-            directory(&kept.lock(), 0o700);
+    for lacks in ["flock", "start", "file", "link"] {
+        let kept = cached(Some("none"), "none");
+        let lock = kept.lock();
+        let target = kept.entry.with_extension("partial");
+        match lacks {
+            "flock" => fs::remove_file(kept.lane.path("shell/flock")).expect("the flock goes"),
+            "start" => executable(&kept.lane.bin().join("flock"), "#!/bin/bash\nexit 1\n"),
+            "file" => directory(&lock, 0o700),
+            _ => symlink(&target, &lock).expect("the link is made"),
         }
         let (step, starts) = kept.run("quinttools");
-        assert_eq!(step.code, Some(1), "{absent}: {}", shown(&step));
-        assert_eq!((calls(&kept.lane).as_str(), starts), ("", None), "{absent}");
+        assert_eq!(step.code, Some(1), "{lacks}: {}", shown(&step));
+        assert_eq!((calls(&kept.lane).as_str(), starts), ("", None), "{lacks}");
+        assert!(absent(&target), "{lacks}: the link's target is not made");
         let failure = kept.lane.read("evidence/failure.txt");
-        let lock = kept.lock();
-        let reason = if absent {
-            format!(
-                " on the lock {} of the Quint tool cache entry; the lane needs flock on PATH\n",
-                lock.display()
-            )
-        } else {
-            format!(
-                "the lane could not open the lock {} of the Quint tool cache entry\n",
-                lock.display()
-            )
+        let named = format!("the lock {} of the Quint tool cache entry", lock.display());
+        let reason = match lacks {
+            "flock" => format!("the lane could not take {named}: status "),
+            "start" => format!("the lane could not take {named}: status 1\n"),
+            _ => format!("{named} is a link or no regular file\n"),
         };
-        assert!(failure.ends_with(&reason), "{absent}: {failure}");
+        assert!(failure.starts_with(&reason), "{lacks}: {failure}");
     }
 }
 

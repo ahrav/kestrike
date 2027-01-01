@@ -3227,19 +3227,18 @@ quint_prefix() {
   bash scripts/tool.sh lane-read quint-prefix verification/quint/expected.json | sed "s|^|$HOME/.cache/kestrike-quint/|"
 }
 
-# Every lane under one home shares the cache entry, and an install removes it. QUINT_LOCK is the descriptor of the
-# lock file beside the entry, which no install removes. The lane's shell keeps it open, so a lock on it stands until the
-# shell and each child that has the descriptor have ended. A lane runs the tools under the shared lock and installs
-# under the exclusive one. `flock` lets the lock it holds go ahead of its wait for the other kind, and another lane can
-# install in that time, so quint_tools compares the entry behind each lock. A wait ends within the hour; the four
-# downloads and the `npm ci` of an install end within 50 minutes by their deadlines.
+# Lanes that share a cache entry share the lock file beside it, which no install removes. `locked`, a local of
+# quint_tools, is its descriptor: it stays open behind that function, and the lock on it goes with its last close, in
+# the lane's shell or in a child that kept it. A lane runs the tools under the shared lock and installs under the
+# exclusive one. Between the two kinds the lane can hold neither, and another lane can install there, so quint_tools
+# compares the entry behind each lock. Each wait is 3600 seconds, and 75 is the status of a wait that passed them.
 quint_lock() {
   local code=0
-  deadline 61m flock "$1" -w 3600 "$QUINT_LOCK" || code=$?
-  [ "$code" -ne 1 ] \
-    || fail "the lock $lock of the Quint tool cache entry is held: another lane, or a process that one left, installs or runs its tools, and did not end within an hour"
+  deadline 61m flock "$1" -w 3600 -E 75 "$locked" || code=$?
+  [ "$code" -ne 75 ] \
+    || fail "the lock $lock of the Quint tool cache entry did not come free for this lane within 3600 seconds"
   [ "$code" -eq 0 ] \
-    || fail "flock exited $code on the lock $lock of the Quint tool cache entry; the lane needs flock on PATH"
+    || fail "the lane could not take the lock $lock of the Quint tool cache entry: status $code"
 }
 
 # quint_cached reads `prefix` and `compared` of quint_tools, and passes where the entry holds the install that the
@@ -3254,15 +3253,22 @@ quint_cached() {
 }
 
 quint_tools() {
-  local prefix=$1 apalache=$2 cache=$HOME/.cache/kestrike-quint differs lock=$1.lock
+  local prefix=$1 apalache=$2 cache=${HOME-}/.cache/kestrike-quint differs lock=$1.lock locked=
   local -a compared
+  # A search path splits at each colon, and a relative entry names another directory in a child that runs elsewhere,
+  # so under such a `HOME` the bare name could reach another `quint` or `node`.
+  [[ ${HOME-} == /* && $HOME != *:* ]] \
+    || fail "HOME is no absolute path without a colon, so the pinned Quint cannot be one entry of the lane's search path: ${HOME-}"
   [[ $prefix == "$cache"/* && ${prefix#"$cache"/} =~ ^[0-9a-f]{12}(-[0-9a-f]{12}){4}$ ]] \
     || fail "the Quint tool cache entry is not 12 lowercase hexadecimal digits of each declared digest under $cache: $prefix; the lane removes no other path"
   [[ $apalache =~ ^apalache-dist-[0-9A-Za-z][0-9A-Za-z._+-]*$ ]] \
     || fail "the declared Apalache version gives ${apalache:-no name}, which names no one directory of the Quint tool cache entry; the lane makes no other path"
   compared=(bash scripts/tool.sh judge-quint installed --jdk "$prefix/jdk" --node "$prefix/node"
     --apalache "$prefix/home/$apalache" --modules "$prefix/npm/node_modules")
-  mkdir -p -- "$cache" && { exec {QUINT_LOCK}<> "$lock"; } 2> /dev/null \
+  # An open through a link would lock the file it names, which an install can remove.
+  [[ ! -L $lock && ( ! -e $lock || -f $lock ) ]] \
+    || fail "the lock $lock of the Quint tool cache entry is a link or no regular file"
+  mkdir -p -- "$cache" && { exec {locked}<> "$lock"; } 2> /dev/null \
     || fail "the lane could not open the lock $lock of the Quint tool cache entry"
   quint_lock -s
   quint_cached && return
@@ -3275,7 +3281,7 @@ quint_tools() {
       || fail "the Quint tools differ from their declaration behind their install: ${differs##*$'\n'}"
   fi
   quint_lock -s
-  quint_cached || fail "the Quint tool cache entry $prefix changed between its install and the lane's shared lock"
+  quint_cached || fail "the Quint tool cache entry $prefix did not pass its comparison behind the lane's second shared lock"
 }
 
 # Judges the Quint evidence under EVIDENCE, a single run's or a join's, and records the verdict's code.
@@ -3373,6 +3379,8 @@ quint() {
   if [ -n "$shard" ]; then
     prefix=$(cd "$prefix" && pwd -P && printf x)
     prefix=${prefix%$'\nx'}
+    [[ $prefix != *:* ]] \
+      || fail "the Quint tool cache entry resolves to a path with a colon, which cannot be one entry of the lane's search path: $prefix"
     EVIDENCE=$resolved
   fi
   workers=$(bash scripts/tool.sh json-field verification/quint/expected.json workers)
@@ -3987,10 +3995,6 @@ case "${1:-}" in
     # The lane records its commit ahead of its first tool.
     commit_record
     QUINT_COMMIT=$LANE_COMMIT
-    # A search path splits at each colon, and a relative entry names another directory in a child that runs elsewhere,
-    # so under such a `HOME` the bare name could reach another `quint`.
-    [[ ${HOME-} == /* && $HOME != *:* ]] \
-      || fail "HOME is no absolute path without a colon, so the pinned Quint cannot be one entry of the lane's search path: ${HOME-}"
     QUINT_PREFIX=$(quint_prefix)
     QUINT_APALACHE=$(quint_apalache)
     step quinttools quint_tools "$QUINT_PREFIX" "$QUINT_APALACHE"
