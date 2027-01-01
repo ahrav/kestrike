@@ -41,6 +41,7 @@ use std::num::NonZeroU32;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::super::cell::ops::{Class, Op, Outcome, Pattern, Request, content, key_bytes};
 use super::super::cell::owner::Cut;
@@ -66,6 +67,8 @@ const LEAST: usize = size_of::<u64>();
 const FRAGMENTS: u32 = (EXTENT_PAYLOAD / FRAGMENT_LEN as u64) as u32 + 1;
 /// The most source buffers that the product's client numbers.
 const SOURCES: u32 = 1 << 16;
+/// The clients that this process made so far, which numbers the next one.
+static MADE: AtomicU64 = AtomicU64::new(0);
 
 /// The product's client over the client's end of the link.
 type Wire<'m> = Client<'m, LinkEnd<'m>>;
@@ -486,6 +489,8 @@ pub(super) fn uploaded(outcome: UploadOutcome, late: bool) -> Outcome {
 /// The product's client with one session to the owner at the far end of its link.
 pub(super) struct TapeClient<'m> {
     client: Wire<'m>,
+    /// The client's number among those that its process made, which no other one of them has.
+    number: u64,
     /// The link's state, by which a case reads the datagrams that stand in it.
     pub(super) net: Rc<RefCell<Net<'m>>>,
     flights: Vec<Flight>,
@@ -532,6 +537,7 @@ impl<'m> TapeClient<'m> {
         contain(|| configured_client(0, config, pool, releases, link, sources, os_entropy, routes))
             .map(|client| Self {
                 client,
+                number: MADE.fetch_add(1, Ordering::Relaxed),
                 net,
                 flights: Vec::new(),
                 ended: Vec::new(),
@@ -542,6 +548,11 @@ impl<'m> TapeClient<'m> {
                 read_us: 0,
             })
             .map_err(|_| Cut::new("client: the initialization panicked"))
+    }
+
+    /// The client's number, by which a front knows the client that it was made over from every other one of the process.
+    pub(super) fn number(&self) -> u64 {
+        self.number
     }
 
     /// A reading of `clock`, the one clock of the client's life. A reading that a caller took of that clock itself goes

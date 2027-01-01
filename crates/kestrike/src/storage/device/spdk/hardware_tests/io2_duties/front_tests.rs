@@ -12,7 +12,8 @@ use super::super::cell::timed::{Row, Sample};
 use super::super::io2::tenure::Counted;
 use super::client::{Flight, Objects, TapeClient};
 use super::client_tests::{
-    Planned, SEED, WAIT_US, frames, mixed, now_us, planned, request, standing_over, watched_over,
+    Planned, SEED, WAIT_US, endpoint, frames, mixed, now_us, planned, request, standing_over,
+    unheard, watched_over,
 };
 use super::front::{Front, Tape, answered};
 use crate::net::link::Net;
@@ -795,6 +796,52 @@ fn a_first_step_that_reads_ahead_of_the_begin_is_a_cut() {
         let mut tape = armed(&rows, at + 20, objects, client);
         assert_eq!(step(&mut tape, client, at + 20), Ok(false));
         assert_eq!(client.in_flight(), 1, "a row at the begin");
+    });
+}
+
+/// A front is the front of the client that it was made over. An empty tape is armed on one client and stepped with another
+/// one, which stands over a link of its own, holds no flight, and whose clock reads a microsecond below the tape's begin.
+/// The arming holds the begin against the clock of the first client alone, so the second takes that reading, both count no
+/// flight, and a front that knew no client of its own would answer that the tape is done with no reading at its begin or
+/// behind it. The step is a cut that names the other client, and the front stays cut over its own client too. Where the
+/// other client holds a flight, the cut gives that flight up no more than it started it: the client's next turn still
+/// offers it. An empty tape that is stepped with its own client alone is done at its begin and is a cut a microsecond
+/// below it.
+#[test]
+fn a_front_that_is_stepped_with_another_client_than_its_own_is_cut_and_does_not_finish() {
+    let sized = mixed(4);
+    let owner = endpoint(&planned(&sized));
+    let objects = Objects {
+        seed: SEED,
+        classes: &sized.0.classes,
+    };
+    let begin = now_us() + 1_000;
+    let other = Err(Cut::new(
+        "front: a step with another client than the front's own",
+    ));
+    unheard(&owner, &mut |own| {
+        unheard(&owner, &mut |another| {
+            let mut tape = armed(&[], begin, objects, own);
+            assert_eq!(step(&mut tape, another, begin - 1), other);
+            assert_eq!(step(&mut tape, own, begin), other, "a cut front stays cut");
+            let begun = (begin - 1, begin - 1);
+            let stands = request(Op::Get, 0);
+            another.start(begun, stands, objects).unwrap();
+            let mut tape = armed(&[], begin, objects, own);
+            assert_eq!(step(&mut tape, another, begin - 1), other);
+            let mut ends = Vec::new();
+            let end = &mut |_, outcome, _| {
+                ends.push(outcome);
+                Ok(())
+            };
+            let turned = another.turn(&mut || Some(begin - 1), end);
+            assert_eq!(turned, Err(Cut::new("client: a request, NoSession")));
+            assert_eq!((another.in_flight(), ends), (1, vec![]), "given up");
+        });
+        let mut tape = armed(&[], begin, objects, own);
+        assert_eq!(step(&mut tape, own, begin - 1), Err(Cut::new("clock")));
+        let mut tape = armed(&[], begin, objects, own);
+        assert_eq!(step(&mut tape, own, begin), Ok(true));
     });
 }
 

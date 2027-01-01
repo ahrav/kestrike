@@ -12,7 +12,8 @@
 //!   it: that row's sample would hold a wait that no owner caused. [`Tape::checked`] walks the rows for that. A caller runs
 //!   it ahead of the reading that the span begins at, so that no sample holds the walk, and nothing here holds it to that.
 //!   The begin is a reading of the client's clock, held to the one ahead of it where the tape is armed: a begin below that
-//!   would give each row an intended time that the clock had passed, and no later step would show it. Nothing here bounds
+//!   would give each row an intended time that the clock had passed, and no later step would show it. That hold stands in
+//!   the client that the tape was armed on, so a front is stepped with that client alone ([`Front::step`]). Nothing here bounds
 //!   the time from the begin to the first step: what a caller does between the two stands in the samples of
 //!   the rows that are due by then. A get that misses is answered by a fill of its object, which is started ahead of the
 //!   tape's next row and whose sample holds the get's intended time. That is the order of the starts. Where a flight is free
@@ -48,14 +49,17 @@
 //! - ONE-FRONT: a front counts each flight that ends in a step of it, and one of an open tape samples it. The step that
 //!   counts an end hands its sample out, and a cut of the sample's taker ends that step: an end that the client read in the
 //!   same poll and has not handed out then has no count and no sample. So the counts are a whole tape's only where its
-//!   front answered that it is done. A front is cut where
+//!   front answered that it is done. A front knows the client that it was made over by that client's number, and a step
+//!   with another client is a cut that touches neither client: the other one's flights are none of the front's, and the
+//!   front's own client is not in hand. Over its own client a front is cut where
 //!   the client holds another number of flights than the front has standing. The comparison shows that the numbers agree and
 //!   not whose the flights are, so a client goes from one front to the next once the first has answered that it is done, and
 //!   a front that its caller left is stepped no more. The first cut ends a front: each later step answers it again and does
-//!   nothing else. In the step that cuts it the front withdraws the flights that stand ([`TapeClient::withdraw`]), so a
+//!   nothing else. In the step that cuts it over its own client the front withdraws the flights that stand
+//!   ([`TapeClient::withdraw`]), so a
 //!   caller that turns the client on until it holds no flight sends no request that had not left. It withdraws another
-//!   front's flights among them, which then read as errors there. So a front that is stepped over a client that is not its
-//!   own costs the other one its requests, and nothing here keeps the two apart. A caller that leaves a
+//!   front's flights of that client among them, which then read as errors there. So two fronts that are stepped over one
+//!   client in turns cost each other their requests, and nothing here keeps the two apart. A caller that leaves a
 //!   front ahead of its end with no cut withdraws them itself where it wants the same.
 
 use std::collections::VecDeque;
@@ -125,6 +129,8 @@ impl<'r> Tape<'r> {
 pub(super) struct Front<'r> {
     rows: &'r [Row],
     objects: Objects<'r>,
+    /// The number of the client that this front was made over ([`TapeClient::number`]).
+    client: u64,
     /// The most flights that stand at once.
     flights: u32,
     /// The span's begin of an open tape, and none for a load, whose rows start as flights come free.
@@ -152,6 +158,7 @@ impl<'r> Front<'r> {
         Self {
             rows,
             objects,
+            client: client.number(),
             flights: client.places,
             begin_us: None,
             next: 0,
@@ -209,7 +216,8 @@ impl<'r> Front<'r> {
         self.counts
     }
 
-    /// One step: turns `client` and hands `take` the sample of each request of an open tape that ended, then starts what
+    /// One step: turns `client`, the one that this front was made over, and hands `take` the sample of each request of an
+    /// open tape that ended, then starts what
     /// is due while a flight is free. Where it started something it does both again, so what it started is offered in this
     /// step already, and a row that came due meanwhile starts in it too. Returns whether the last request has ended. Ahead
     /// of the client's session a step turns the client alone, and a row that is due by then waits for the session inside its
@@ -217,10 +225,12 @@ impl<'r> Front<'r> {
     ///
     /// # Errors
     ///
-    /// The cut names a clock that does not read or goes back, also behind the span's begin, a load's fill that failed, a
+    /// The cut names another client than the one that the front was made over, a clock that does not read or goes back,
+    /// also behind the span's begin, a load's fill that failed, a
     /// request that the client starts no flight for, a client that holds another number of flights than the front has
     /// standing, or a count of flights that is none or passes those that the client has places for at the owner. Or it is
-    /// the client's or `take`'s own. A cut front answers the same cut from then on, and has withdrawn the client's flights.
+    /// the client's or `take`'s own. A cut front answers the same cut from then on, and has withdrawn the flights of its own
+    /// client, but for the cut of another client, which withdraws none.
     pub(super) fn step(
         &mut self,
         client: &mut TapeClient<'_>,
@@ -229,6 +239,11 @@ impl<'r> Front<'r> {
     ) -> Result<bool, Cut> {
         if let Some(cut) = &self.cut {
             return Err(cut.clone());
+        }
+        if client.number() != self.client {
+            let cut = Cut::new("front: a step with another client than the front's own");
+            self.cut = Some(cut.clone());
+            return Err(cut);
         }
         let stepped = self.stepped(client, clock, take);
         if let Err(cut) = &stepped {
