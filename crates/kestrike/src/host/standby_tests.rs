@@ -196,6 +196,8 @@ struct Standby<'t> {
     listed: Option<&'t dyn Fn() -> Result<Vec<String>, Unlisted>>,
     vet: &'t dyn Fn(&VolumeRecord, &ShardRecord) -> Result<(), String>,
     stated: Option<StatedLimits>,
+    /// The process id of the run that the wait publishes its statuses under; 7 unless a case sets it.
+    pid: u32,
 }
 
 struct Asked<'t> {
@@ -283,6 +285,7 @@ fn standby<'t>(
         listed: None,
         vet: &|_, _| Ok(()),
         stated: None,
+        pid: 7,
     }
 }
 
@@ -446,7 +449,7 @@ fn stood(
                 at
             },
             status: &link.status,
-            run: crate::host::link::tests::run(7),
+            run: crate::host::link::tests::run(run.pid),
             window_us: run.window_us,
             recovery: &mut attempts,
         },
@@ -5846,7 +5849,8 @@ fn target_raises(store: &Shared) {
     target.bump(&read).unwrap();
 }
 
-/// One wait of the former owner over `store` and `registry`, which finds the volume's recovery status `found` and takes
+/// One wait of the former owner over `store` and `registry`, as the run of process `pid` on a clock that reads `at`,
+/// which finds the volume's recovery status `found` and takes
 /// what `nominate` returns in each view period, and the statuses taken from its link's cell, in order. The cell is read
 /// once behind the wait's return, as a reader that comes late finds it. With `sampled` it is also taken at each period
 /// signal and at each call of the vetting step. That step runs behind a role read's publication and ahead of the
@@ -5856,11 +5860,12 @@ fn target_raises(store: &Shared) {
 fn former_owner_waits(
     store: &Shared,
     registry: &Control,
+    (pid, at): (u32, u64),
     found: crate::failover::report::RecoveryStatus,
     sampled: bool,
     nominate: &dyn Fn() -> Option<Revalidated>,
 ) -> (Stood, Vec<super::Status>) {
-    let (now, link) = (Cell::new(0), super::Link::default());
+    let (now, link) = (Cell::new(at), super::Link::default());
     let published = RefCell::new(Vec::new());
     let take = || published.borrow_mut().extend(link.status.take());
     let sample = || {
@@ -5876,6 +5881,7 @@ fn former_owner_waits(
             sample();
             Ok(())
         },
+        pid,
         ..standby(owner_host(), local_record(), registry, &now)
     };
     let mut script = |period: u32, stop: &AtomicBool| {
@@ -5981,10 +5987,14 @@ fn a_former_owner_designated_behind_a_handoff_takes_the_shard_back_through_its_w
 
         // [`c_standing`] gives the status of the standby that the record names, which is the former owner here.
         let (standing, witness) = (c_standing(&store), witness_of(&store));
-        let (waited, published) =
-            former_owner_waits(&store, &registry, RecoveryStatus::NO_ATTEMPT, true, &|| {
-                Some(witness)
-            });
+        let (waited, published) = former_owner_waits(
+            &store,
+            &registry,
+            (7, 0),
+            RecoveryStatus::NO_ATTEMPT,
+            true,
+            &|| Some(witness),
+        );
         let refused = arm != "preempted";
         let class = (RecoveryCheck::Holder, RecoveryNext::Restart);
         assert_eq!(
@@ -6095,7 +6105,9 @@ fn a_former_owner_designated_behind_a_handoff_takes_the_shard_back_through_its_w
 /// itself: no tenure, and each field of its recovery part absent, the count of attempts among them.
 /// Where the write did not commit, the record still names the handoff's target, which raises its `E` here before the
 /// next wait. The recovery status that the first wait left keeps the whole target the takeover aimed at, its owner
-/// among it. The next wait's status carries the unknown write at the target the takeover aimed at, and not at the raised
+/// among it. The next wait is another run on a later reading of the clock: its status names that run, is sampled at
+/// that reading, and gives the attempt's age from the first wait's reading. That status carries the unknown write at
+/// the target the takeover aimed at, and not at the raised
 /// one, and the row fires once over its entry; the wait takes the shard over in the record at the fence's mark, with no
 /// nomination, and reruns on its own holder as the second attempt. Where the write committed, the record names the
 /// former owner, and its restart acquires the tenure as the second attempt; the row fires once over an entry of the
@@ -6140,6 +6152,7 @@ fn a_takeover_write_of_unknown_outcome_leaves_the_wait_s_entry_without_its_recov
         let (waited, published) = former_owner_waits(
             &store,
             &registry,
+            (7, 0),
             RecoveryStatus::NO_ATTEMPT,
             sampled,
             &|| {
@@ -6235,14 +6248,18 @@ fn a_takeover_write_of_unknown_outcome_leaves_the_wait_s_entry_without_its_recov
             "{arm}: the target that the recovery status kept"
         );
         target_raises(&store);
+        // The next wait is another run, of process 8, and its clock reads 700 where the first wait's read 0.
         let (next, published) =
-            former_owner_waits(&store, &registry, waited.status, sampled, &|| None);
+            former_owner_waits(&store, &registry, (8, 700), waited.status, sampled, &|| {
+                None
+            });
         // The status names the target that the wait's own role read gives, C at `E = 7`. Its entry names the target the
-        // takeover aimed at, C at `E = 6`, by its tenure of `g = 3` and `2E = 12`.
+        // takeover aimed at, C at `E = 6`, by its tenure of `g = 3` and `2E = 12`, and the age of that takeover's
+        // attempt, which started at the first wait's reading of 0.
         let entry = VolumeEntry {
             tenure: ShardGeneration::new(3).zip(ActivatedEpoch::new(12)),
             recovery: Recovery {
-                age_us: Some(0),
+                age_us: Some(700),
                 ..unknown
             },
             ..standing.entry.expect("a standby's status has an entry")
@@ -6253,8 +6270,8 @@ fn a_takeover_write_of_unknown_outcome_leaves_the_wait_s_entry_without_its_recov
                 ..witness.target
             }),
             entry: Some(entry),
-            sampled_us: Some(0),
-            ..standing
+            sampled_us: Some(700),
+            ..super::Status::idle(shard(), volume_id(), run(8), Phase::Standby)
         };
         assert_eq!(
             published,

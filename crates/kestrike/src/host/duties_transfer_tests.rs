@@ -7520,6 +7520,9 @@ struct WatchedExit {
     /// further turn: the record and the agent's rows stand as that turn left them, the last receipt is no longer fresh
     /// and the silence behind it is inside the restart grace.
     stale: bool,
+    /// Each turn beside the duties that took no status from the link's cell, in order: the count of statuses that the
+    /// agent had taken ahead of it, and the health bit behind it.
+    idle: Vec<(usize, bool)>,
     /// The label that the successor's status carried to the agent: the label of the tenure's exit.
     successor: Option<crate::failover::report::Ended>,
 }
@@ -7528,7 +7531,9 @@ struct WatchedExit {
 /// `label`: once its open settles it receives `request`, and its transfer write meets `answer`. The agent of the
 /// owner's host turns ahead of every turn of the duties, one round of the stage's clock a turn, over the status the
 /// link's cell holds and the stored record. With `trailing` it syncs, through the tenure and one turn behind it, the
-/// record as its first turn read it.
+/// record as its first turn read it. The link is leaked, one group of allocations a call, since the stage builds the
+/// duties under a lifetime of its own choice and their link has to outlive each such lifetime; the process frees the
+/// links of a case's arms at its end.
 fn watched_exit(
     label: Option<crate::failover::report::Ended>,
     (request, answer): (Request, Answer),
@@ -7547,6 +7552,7 @@ fn watched_exit(
     let (agent, now, trails) = (RefCell::new(agent), Cell::new(0), Cell::new(trailing));
     let (first, last) = (Cell::new(None), Cell::new(None));
     let took = RefCell::new(Vec::new());
+    let idle = RefCell::new(Vec::new());
     let turn = |started: Option<Status>| {
         now.set(now.get() + crate::host::serve::loop_tests::ROUND_US);
         let stored = record_of(&store);
@@ -7563,6 +7569,9 @@ fn watched_exit(
             took.borrow_mut()
                 .push((status.phase, status.ended, healthy));
             last.set(Some(status));
+        } else if started.is_none() {
+            let ahead = took.borrow().len();
+            idle.borrow_mut().push((ahead, healthy));
         }
         healthy
     };
@@ -7585,6 +7594,8 @@ fn watched_exit(
             turn(None);
         },
     );
+    // The turns from here on stand in `behind`, so the turns with no status are those beside the duties alone.
+    let idle = idle.take();
     let ended = turn(None);
     let stale = (agent.borrow()).healthy(now.get() + crate::host::agent::STALE_US + 1);
     trails.set(false);
@@ -7602,6 +7613,7 @@ fn watched_exit(
         took: took.into_inner(),
         behind: [ended, synced, succeeded],
         stale,
+        idle,
         successor: starting.ended,
     }
 }
@@ -7612,7 +7624,10 @@ fn watched_exit(
 /// `Starting` status carries the exit's own label. A hold does not end with the freshness of its status: behind the
 /// exit's turn, with the record and the rows as that turn left them, the bit one microsecond past the staleness bound
 /// is the bit of that turn, which a rule that counts a hold only while its receipt is fresh turns healthy. Under
-/// `Rerun` and under none it reads healthy at each status, behind the tenure and past the staleness bound. The
+/// `Rerun` and under none the host reads healthy at each status, at each turn beside the duties that took no status,
+/// behind the tenure and past the staleness bound. Under `Held` it reads healthy at each turn that took no status
+/// ahead of the first `Withdrawn` status, the turns ahead of the first status among them, and a later such turn is
+/// held to no bit. The
 /// four cases are a requested restart, a transfer the store commits beside a prompt sync and beside a trailing one, and
 /// a transfer whose reply is lost and whose write did not commit. They take three roads of the duties, and the agent
 /// receives no `Closing` status on any. It takes the link's cell once ahead of each turn of the duties, so a status
@@ -7697,6 +7712,15 @@ fn a_planned_exit_under_the_label_held_reads_unhealthy_until_the_record_moves_or
                 watched.stale,
                 under(behind[0]),
                 "{arm}: the health bit behind the exit's turn, past the staleness bound and inside the grace"
+            );
+            // The first two statuses are the `Serving` ones, so a turn behind a third stands behind a withdrawal.
+            let unreported = watched.idle.iter().any(|&(ahead, _)| ahead == 0);
+            let healthy = (watched.idle.iter())
+                .all(|&(ahead, healthy)| healthy || (label == Some(Ended::Held) && ahead > 2));
+            assert!(
+                unreported && healthy,
+                "{arm}: the health bit at each turn that took no status, one ahead of the first status among them: {:?}",
+                watched.idle
             );
         }
     }
