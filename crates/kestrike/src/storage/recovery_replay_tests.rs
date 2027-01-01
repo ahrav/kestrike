@@ -86,7 +86,9 @@
 //! of its read.
 //!
 //! The check of a header expects the identity that a fill took, and the session of the tenure that is live, or of the
-//! first one where none is. It asks neither the bound nor the framing that a read of the volume asks of a header.
+//! first one where none is. It asks neither the bound nor the framing that a read of the volume asks of a header. The
+//! identity that the format's scan reads there has to be that fill's as well. A session is the word that the driver
+//! handed to the tenure's attach, and while the tenure is live its volume's own session has to be that word.
 //!
 //! Ahead of any step each action that TLC printed is held to the numbered states beside it: the two states printed at
 //! its ends are those two, in every variable of the model. A state printed with a member named twice is refused.
@@ -479,6 +481,9 @@ enum Driver {
     SealsAheadOfLanding,
     /// The check of a record's header takes none that another tenure than the reader's wrote.
     ReadsOwnAlone,
+    /// A `Land` behind the death leaves the record's header sealed with the version one below its fill's, and the check
+    /// of a record's header overlooks the version.
+    OverlooksVersion,
     /// The request that the volume builds from a lease names the version in the place of the session.
     AsksVersionAsSession,
     /// The warm load leaves in each slot a locator built again from its extent's start and unit count alone.
@@ -502,6 +507,8 @@ struct Dead {
 struct World {
     driver: Driver,
     medium: Media,
+    /// The session that the first tenure's attach took, 0 ahead of it.
+    first: u64,
     /// The identity that each model record's fill took and the unit it names.
     records: BTreeMap<Record, (RecordIdentity, u8)>,
     /// The extent of each unit that a reservation named, and the byte of the medium where it begins.
@@ -571,32 +578,38 @@ impl World {
         (self.unit(held) == Some(self.records[&record].1)).then_some(record)
     }
 
-    /// The record whose header starts `bytes`, the whole bytes of a record's extent: the one whose fill took the identity
-    /// for which the record format's own check, under a reader of session `reader`, takes that header as the one of an
-    /// object's sole extent, whose index and payload offset are zero. `Some(None)` where the format's scan claims a header
-    /// there that the check takes for no fill, and `None` where the scan claims none. What the scan reads in the header is
-    /// no part of what the check expects.
+    /// The record whose header starts `bytes`, the whole bytes of a record on `unit`'s extent: the one whose fill took
+    /// the identity that the format's scan reads there, and for which the record format's own check, under a reader of
+    /// session `reader`, takes that header as the one of an object's sole extent, whose index and payload offset are
+    /// zero. `Some(None)` where the scan claims a header there that is no such record's, and `None` where it claims none.
+    /// What the scan reads in the header is no part of what the check expects.
     fn headed(
         &self,
         format: &ValidRecordConfig,
         reader: u64,
+        unit: u8,
         bytes: &[u8],
     ) -> Option<Option<Record>> {
         let crc = Crc32c::detect();
-        claim_header(crc, format, bytes).ok()?;
+        let ((_, len_units), _) = *self.units.get(&unit)?;
+        let seen = claim_header(crc, format, bytes).ok()?.identity;
         let taken = |identity: &RecordIdentity| {
-            let expected = ExpectedHeader {
+            let mut expected = ExpectedHeader {
                 identity: *identity,
                 reader,
                 position: ExtentPosition {
                     index: 0,
                     offset: 0,
                 },
-                len_units: (bytes.len() / IO_UNIT) as u32,
+                len_units,
                 lengths: None,
             };
-            let admitted = self.driver != Driver::ReadsOwnAlone || identity.session == reader;
-            admitted && verify_header(crc, format, bytes, &expected).is_ok()
+            if self.driver == Driver::OverlooksVersion {
+                expected.identity.version = seen.version;
+            }
+            let own = expected.identity.session == expected.reader;
+            let admitted = self.driver != Driver::ReadsOwnAlone || own;
+            seen == *identity && admitted && verify_header(crc, format, bytes, &expected).is_ok()
         };
         let mut filled = self.records.iter();
         Some(filled.find_map(|(record, (identity, _))| taken(identity).then_some(*record)))
@@ -605,21 +618,24 @@ impl World {
     /// The record [`headed`](Self::headed) at the start of `unit`'s extent on the medium; `None` as well where no
     /// reservation has named the unit.
     fn header(&self, format: &ValidRecordConfig, reader: u64, unit: u8) -> Option<Option<Record>> {
-        self.headed(format, reader, &self.medium.borrow()[self.bytes(unit)?])
+        let medium = self.medium.borrow();
+        self.headed(format, reader, unit, &medium[self.bytes(unit)?])
     }
 
-    /// Seals the header on `unit`'s extent again, every checksum of it true, at the payload offset where the body
-    /// begins, behind the four bytes of metadata.
-    fn seal_at_body(&self, format: &ValidRecordConfig, unit: u8) -> Result<(), String> {
+    /// Seals the header on `unit`'s extent again, every checksum of it true: where the driver overlooks the version,
+    /// with the version one below the header's, and else at the payload offset where the body begins, behind the four
+    /// bytes of metadata.
+    fn seal_again(&self, format: &ValidRecordConfig, unit: u8) -> Result<(), String> {
         let crc = Crc32c::detect();
         let bytes = self.bytes(unit).ok_or("no such unit")?;
         let record = &mut self.medium.borrow_mut()[bytes];
         let claimed = claim_header(crc, format, record).map_err(|error| format!("{error:?}"))?;
-        let (layout, identity) = (claimed.layout, claimed.identity);
-        let position = ExtentPosition {
-            index: 0,
-            offset: 4,
-        };
+        let (layout, mut identity) = (claimed.layout, claimed.identity);
+        let mut position = ExtentPosition::FIRST;
+        match self.driver {
+            Driver::OverlooksVersion => identity.version -= 1,
+            _ => position.offset = 4,
+        }
         let sealed = encode_header(crc, &layout, &identity, position, record);
         sealed.map(drop).map_err(|error| format!("{error:?}"))
     }
@@ -655,10 +671,9 @@ impl World {
                 let longer = range.byte_len() + IO_UNIT as u32;
                 range = DeviceRange::new(range.start(), longer).ok()?;
             }
-            Some(Queued {
-                r: self.headed(format, reader, &control.submitted(token)?)??,
-                u: self.unit_at(range)?,
-            })
+            let u = self.unit_at(range)?;
+            let r = self.headed(format, reader, u, &control.submitted(token)?)??;
+            Some(Queued { r, u })
         };
         waiting.map(|command| written(command.token)).collect()
     }
@@ -724,6 +739,8 @@ struct Tenure<'s, 'a> {
     reused: Vec<ExtentReservation<'s, TestPlatform>>,
     volume: TestVolume<'s, 'a>,
     control: SimControl,
+    /// The session that the attach took from the driver.
+    session: u64,
     /// Whether the tenure stands behind the death.
     second: bool,
     /// Whether the storage admits a reservation: from the attach in the first tenure, and in the second from the
@@ -763,6 +780,7 @@ impl<'s, 'a> Tenure<'s, 'a> {
             };
             WarmSource::new(&record, layout(), &session, &coverage)
         });
+        let word = session.get();
         let authority = ServingAuthority::fixture_under(session);
         let authority = match source {
             Some(source) => warmed(authority, source.ok_or("no checkpoint to attach from")?),
@@ -776,6 +794,7 @@ impl<'s, 'a> Tenure<'s, 'a> {
             reused: Vec::new(),
             volume,
             control,
+            session: word,
             second,
             admits: !second,
             client,
@@ -840,8 +859,13 @@ impl<'s, 'a> Tenure<'s, 'a> {
                 self.turn("the fill's write", |tenure| {
                     tenure.open[open].fill.is_ready(&tenure.volume)
                 })?;
-                if world.driver == Driver::SealsBodyOffset {
-                    world.seal_at_body(&self.storage.record, write.u)?;
+                let seals = match world.driver {
+                    Driver::SealsBodyOffset => true,
+                    Driver::OverlooksVersion => self.second,
+                    _ => false,
+                };
+                if seals {
+                    world.seal_again(&self.storage.record, write.u)?;
                 }
                 Ok(())
             }
@@ -917,7 +941,7 @@ impl<'s, 'a> Tenure<'s, 'a> {
         let identity = RecordIdentity {
             key: object,
             allocation: fill.id().record_tag(),
-            session: self.volume.tenure_session(),
+            session: self.session,
             version: version.0,
         };
         world.records.insert(write.r, (identity, write.u));
@@ -938,7 +962,7 @@ impl<'s, 'a> Tenure<'s, 'a> {
             let submitted = self.control.submitted(commands[0]);
             let unit = world.bytes(write.u).ok_or("no such unit")?;
             world.medium.borrow_mut()[unit].copy_from_slice(&submitted.ok_or("no such write")?);
-            world.seal_at_body(&self.storage.record, write.u)?;
+            world.seal_again(&self.storage.record, write.u)?;
         }
         self.open.push(Open {
             write,
@@ -1152,10 +1176,14 @@ fn agree(
     if reused.as_ref() != Some(&state.vol.reused) {
         return Err("reservations".into());
     }
-    // A live tenure reads a record under its own session, and no other tenure reads one. Where none is live, with no
-    // volume attached or the second tenure's below live, the session is the first tenure's, the last that was.
+    // A live tenure reads a record under its own session, and no other tenure reads one. That session is the word that
+    // the driver handed to the attach, and the volume's own has to be it. Where no tenure is live, with no volume
+    // attached or the second tenure's below live, the session is the first tenure's, the last that was.
     let live = tenure.filter(|tenure| tenure.volume.readiness() == Readiness::Live);
-    let reader = live.map_or(session_at(3, 0).get(), |tenure| tenure.volume.session());
+    let reader = live.map_or(world.first, |tenure| tenure.session);
+    if live.is_some_and(|tenure| tenure.volume.session() != reader) {
+        return Err("session of the live tenure".into());
+    }
     for (unit, held) in (1..).zip(state.per.media) {
         let named = (held != Record { l: 0, g: 0 }).then_some(held);
         if world.header(format, reader, unit) != named.map(Some) {
@@ -1222,6 +1250,7 @@ fn replay(json: &str, recipe: &[&str], driver: Driver) -> Result<(), String> {
     let mut world = World {
         driver,
         medium: media(MEDIA),
+        first: 0,
         records: BTreeMap::new(),
         units: BTreeMap::new(),
         named: None,
@@ -1242,7 +1271,9 @@ fn replay(json: &str, recipe: &[&str], driver: Driver) -> Result<(), String> {
             let format = storage.record;
             let mut tenure = None;
             if !second {
-                tenure = Some(Tenure::attach(&world, &storage, &arena, second)?);
+                let attached = Tenure::attach(&world, &storage, &arena, second)?;
+                world.first = attached.session;
+                tenure = Some(attached);
                 agree(&world, &format, tenure.as_ref(), &first)
                     .map_err(|error| format!("state 0: {error}"))?;
             }
@@ -1301,14 +1332,15 @@ fn committed_recovery_behaviors_replay() {
 /// invalidation that was not delivered again. Either of these two serves the record that it held ahead of the death: the
 /// behavior agrees whole where its last state binds the label to that record.
 ///
-/// Six wrong forms are put into what the replay reads or into how it checks a header, each of them one that none of its
-/// other comparisons shows: a command of the dead tenure that runs one unit past its fill's extent, at the death that
-/// leaves it to the device; a landed header with true checksums that names the body's payload offset, which the format's
-/// scan claims and its check refuses, at its landing; the same header on the fill's unit ahead of the landing, where the
-/// model holds the unit empty, at the fill; a check that takes no header of another tenure than the reader's, at the
-/// recovery, behind which the second tenure reads the first one's record; a request that names the version in the place
-/// of the session, at the first lease; and a restored locator without its tail, whose read asks for the whole unit, at
-/// the first lease behind the recovery.
+/// Seven wrong forms are put into what the replay reads or into how it checks a header, each of them one that none of
+/// its other comparisons shows: a command of the dead tenure that runs one unit past its fill's extent, at the death
+/// that leaves it to the device; a landed header with true checksums that names the body's payload offset, which the
+/// format's scan claims and its check refuses, at its landing; the same header on the fill's unit ahead of the landing,
+/// where the model holds the unit empty, at the fill; a check that takes no header of another tenure than the reader's,
+/// at the recovery, behind which the second tenure reads the first one's record; a header with true checksums and the
+/// version one below its fill's, under a check that overlooks the version, at the landing behind the recovery; a request
+/// that names the version in the place of the session, at the first lease; and a restored locator without its tail,
+/// whose read asks for the whole unit, at the first lease behind the recovery.
 #[test]
 fn a_driver_that_departs_from_the_model_fails_at_its_state() {
     for ((name, json, recipe), driver, error) in [
@@ -1350,6 +1382,11 @@ fn a_driver_that_departs_from_the_model_fails_at_its_state() {
             RECOVER_REUSE,
             Driver::ReadsOwnAlone,
             "state 6: header of unit 1",
+        ),
+        (
+            OLD_DROP_REFILL,
+            Driver::OverlooksVersion,
+            "state 10: header of unit 2",
         ),
         (
             RECOVER_REUSE,
