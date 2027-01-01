@@ -3166,6 +3166,12 @@ fn shard_prints_the_record_s_version_and_owner_at_one_read_beside_a_held_lock_an
         let named = format!("{unread}it names another {other}");
         assert_eq!(nominate(&words), failed(&named), "{other}");
     }
+    // The three turn-downs read as the two runs did: one open and one read a run, and no write of
+    // the word's, where a word that read again over a record it turned down sends more.
+    assert_eq!(
+        (table.opens(), table.calls()),
+        (opens + 5, (sent.0 + 3, sent.1 + 3))
+    );
     table.set_away(true, false);
     assert_eq!(
         nominate(&words),

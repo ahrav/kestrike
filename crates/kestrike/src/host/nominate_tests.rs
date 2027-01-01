@@ -1051,10 +1051,12 @@ fn a_write_ahead_of_the_mark_that_ends_unknown_ends_the_nomination_with_its_step
     );
 }
 
-/// A store over `inner` whose next read gives no value where `fails` is set, which that read clears.
+/// A store over `inner` whose next read gives `gives`, no value or no record, where `fails` is set,
+/// which that read clears.
 struct FailsRead<'f, S> {
     inner: S,
     fails: &'f Cell<bool>,
+    gives: Result<Option<Item>, Unavailable>,
 }
 
 impl<S: Store> Store for FailsRead<'_, S> {
@@ -1068,7 +1070,7 @@ impl<S: Store> Store for FailsRead<'_, S> {
 
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         match self.fails.replace(false) {
-            true => Err(Unavailable),
+            true => self.gives.clone(),
             false => self.inner.read(key),
         }
     }
@@ -1160,6 +1162,7 @@ fn a_callback_or_a_read_that_fails_ends_the_nomination_with_its_end_and_no_furth
         let over = FailsRead {
             inner: traced.clone(),
             fails: &unread,
+            gives: Err(Unavailable),
         };
         let at = |point: &'static str| unread.set(fails.is_none() && point == "enrolled");
         let (ended, beheld) = nominated_failing(&store, over, Some(&traced), at, (0, 0), fails);
@@ -1713,18 +1716,21 @@ fn a_nomination_keeps_the_shard_s_version_behind_its_end_and_the_one_that_names_
     let again = again.expect("the second nomination ran");
     assert_eq!((again.ended, again.owned), (None, None));
     // The read at the service holds the record to this host's volume, as each read of the target
-    // does: a record that names this host owner over another active volume ends the nomination by
-    // name, where a read that held the owner alone gives it an `owned=`.
-    let moved = served();
-    let elsewhere = |record: &ShardRecord| ShardRecord {
-        active: crate::failover::records::VolumeId::new("vol-0c").expect("a volume"),
-        ..taken(record, d_host())
-    };
-    let ended = served_with(&moved, moved.clone(), &elsewhere);
-    assert!(
-        matches!(&ended, Err(Unnominated::Volume(active)) if active.as_str() == "vol-0c"),
-        "{ended:?}"
-    );
+    // does, whoever the record names owner: a record of another active volume ends the nomination
+    // by name under this host and under the former owner, where a read that held the volume only
+    // beside this host's name gives the second no `owned=` and returns.
+    for named in [Some(d_host()), None] {
+        let moved = served();
+        let elsewhere = |record: &ShardRecord| ShardRecord {
+            active: crate::failover::records::VolumeId::new("vol-0c").expect("a volume"),
+            ..named.map_or(*record, |host| taken(record, host))
+        };
+        let ended = served_with(&moved, moved.clone(), &elsewhere);
+        assert!(
+            matches!(&ended, Err(Unnominated::Volume(active)) if active.as_str() == "vol-0c"),
+            "{named:?} {ended:?}"
+        );
+    }
 }
 
 /// A nomination over `over` with `write` made of the shard's record in the wait between the two looks
@@ -1744,10 +1750,11 @@ fn served_with<S: Store>(
     nominated_whole(store, over, None, take, (0, 0), None).0
 }
 
-/// STORE-ORDERS beside a store that does not answer a read for the report. Neither read ends a
-/// nomination that did its work: where the store gives no value to the read behind the end, and in a
+/// STORE-ORDERS beside a read for the report that gives no value. Neither read ends a
+/// nomination: where the store gives no value to the read behind the end, and in a
 /// second run to the read at the service, the nomination returns with no version for that read, which
 /// the report prints as `none`. A nomination that ended on such a read ends short behind its fence.
+/// A read at the service that gives no record is another failure, and ends the nomination.
 #[test]
 fn a_read_for_the_report_that_the_store_does_not_answer_gives_no_version_and_ends_no_nomination() {
     use crate::failover::takeover::tests::taken;
@@ -1759,6 +1766,7 @@ fn a_read_for_the_report_that_the_store_does_not_answer_gives_no_version_and_end
         inner: FailsRead {
             inner: lost.clone(),
             fails: &unread,
+            gives: Err(Unavailable),
         },
         wrote: &ended,
     };
@@ -1767,16 +1775,24 @@ fn a_read_for_the_report_that_the_store_does_not_answer_gives_no_version_and_end
     assert_eq!((first.ended, first.owned), (None, Version::new(6)));
     // The first read behind the takeover's write is the read at the service.
     let late = served();
-    let over = FailsRead {
-        inner: late.clone(),
-        fails: &unread,
-    };
     let takes = |record: &ShardRecord| {
         unread.set(true);
         taken(record, d_host())
     };
-    let second = served_with(&late, over, &takes).expect("the nomination ran");
+    let over = |store: &Shared, gives| FailsRead {
+        inner: store.clone(),
+        fails: &unread,
+        gives,
+    };
+    let second = served_with(&late, over(&late, Err(Unavailable)), &takes);
+    let second = second.expect("the nomination ran");
     assert_eq!((second.ended, second.owned), (Version::new(5), None));
+    // Every other failure of such a read ends the nomination: a store that holds no record at the
+    // read at the service ends it by `Records`, where a seam that gave no version for each error
+    // returns a nomination.
+    let gone = served();
+    let third = served_with(&gone, over(&gone, Ok(None)), &takes);
+    assert!(matches!(third, Err(Unnominated::Records(_))), "{third:?}");
 }
 
 /// The poll of the owner A over the records as they stand, as an owner that serves makes it: its Report

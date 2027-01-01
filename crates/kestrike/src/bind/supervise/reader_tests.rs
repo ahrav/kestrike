@@ -856,12 +856,18 @@ fn the_reader_gives_each_child_its_own_status_lines_and_its_end_in_the_record_s_
 }
 
 /// A child holds the withdrawal label of its own last `Withdrawn` status and no other child's. Behind a
-/// first child that withdrew under a label and ended, a child that served with no such status reads no
-/// label, where [`read`] gives the first child's beside the record's newest end. A reader that carried
-/// the label across a `start` line gives the second child the first's.
+/// child that withdrew under a label and ended, a child that served with no such status reads no
+/// label, where [`read`] gives the earlier one's beside the record's newest end. A reader that carried
+/// the label across a `start` line gives the later child the earlier one's. The record's first child
+/// withdrew twice, and its last `Withdrawn` status carries no label: it reads none, where a reader
+/// that kept the label of an earlier such line gives it that one.
 #[test]
 fn a_child_holds_the_withdrawal_label_of_its_own_status_and_no_earlier_child_s() {
     let record = concat!(
+        "start volume=vol-0a incarnation=6 at_us=60 pid=40 started=9 command=run\n",
+        "status volume=vol-0a incarnation=6 at_us=70 phase=Withdrawn withdrawal=Conflict\n",
+        "status volume=vol-0a incarnation=6 at_us=80 phase=Withdrawn\n",
+        "end volume=vol-0a incarnation=6 at_us=90 exit=5 label=deposed\n",
         "start volume=vol-0a incarnation=7 at_us=100 pid=41 started=9 command=run\n",
         "status volume=vol-0a incarnation=7 at_us=110 phase=Withdrawn withdrawal=Conflict\n",
         "end volume=vol-0a incarnation=7 at_us=120 exit=5 label=deposed\n",
@@ -872,7 +878,7 @@ fn a_child_holds_the_withdrawal_label_of_its_own_status_and_no_earlier_child_s()
     let labels: Vec<_> = (runs(record.as_bytes()).iter())
         .map(|run| run.withdrawal)
         .collect();
-    assert_eq!(labels, [Some(Withdrawal::Conflict), None]);
+    assert_eq!(labels, [None, Some(Withdrawal::Conflict), None]);
     let newest = read(record.as_bytes()).withdrawal;
     assert_eq!(newest, Some(Withdrawal::Conflict));
 }
