@@ -2,13 +2,15 @@
 //!
 //! - NEW-KEYS-ALONE: the load fills each key of the population once, and each span fills the next new keys in their order, the second span's above the first's. No row fills a filled key, so no fill waits for a replaced slot's record.
 //! - FILLS-ARE-RECORDED: a fill that is refused or not acknowledged cuts its stretch. Each acknowledged fill appended its record to the open log by its publication, so the log's count of records rises over a stretch by the fills that stretch acknowledged; the run reads the log at each stretch's two ends.
-//! - CAPTURE-HELD: the capture span's lines stand only where the pass held the span by the io2 case's rule ([`Spanned::held`]: in flight for 95 percent of the span or more and released for none of it), ran to its end intact, and the log recorded every fill of the span.
+//! - ROWS-BY-THEIR-STRETCH: the lines of a stretch stand on that stretch's own conditions ([`Measured::withheld`]), whatever a later stretch met. The rate line stands where the load ran whole with the log open and no fill refused. The lines of the span "journal" stand where no poll of the span read a pass in flight or released and the log recorded every fill of the span. The lines of the span "journal-capture" stand where the pass held the span by the io2 case's rule ([`Spanned::held`]: in flight for 95 percent of the span or more and released for none of it), ran to its end intact, and the log recorded every fill of the span. A cut of the tenure outside its stretches, at its open, at the check behind the run or at its shut, stands every line down.
 //!
-//! The run writes a samples file a span, each with the tape's header and the five phases the judge reads: the first holds the load's fills under `load` and the span "journal" under `steady`, the second the span "journal-capture" under `steady`, and every other phase is opened and closed with no row.
+//! The run writes a samples file a span, each with the tape's header and the five phases the judge reads: the first holds the load's fills under `load` and the span "journal" under `steady`, the second the span "journal-capture" under `steady`, and every other phase is opened and closed with no row. A span "journal" that is cut closes its phase at the last reading and the phases behind it with no row, so the first file is whole wherever the load closed and the rate line can be judged from it.
 //!
 //! The zeroing is the tenure's own ([`zero`]): the cell's zeroing of the shape, with its guards, and behind it the rest of the prefix of the plan that the tenure opens with, so that a run finds no journal block of an earlier run on its medium: neither the roots, the checkpoint slots and the journal blocks inside the cell's prefix, nor a block that an earlier tenure of this plan sealed past it.
 //!
-//! Both spans run over the paced rig of one pass, whose step counts itself in the tenure's clock ahead of each poll, which moves that clock by one nanosecond for each `POLLS_A_NS` polls of the tenure's one count, so that a stage of the volume's writer that took no block is tried again at a later poll; a block seals in a span as it does in the load, when it is full or at the pass's start, and a journal write covers as many fills as the volume's writer gathers. The pass is made ahead of the span "journal", through which it stands unstarted and its step makes no transition, and starts at the opening reading of the span "journal-capture". The load runs on the clock the tenure's storage is built with, which stands still. The frame's check behind the run goes on by the same count ([`Tenure::whole`]): the run keeps the count as it stands at the end of its own steps, ahead of that check, and keeps it at every end behind the pass's making, a cut of either span among them.
+//! Both spans run over the paced rig of one pass, whose step counts itself in the tenure's clock ahead of each poll, which moves that clock by one nanosecond for each `POLLS_A_NS` polls of the tenure's one count, so that a stage of the volume's writer that took no block is tried again at a later poll; a block seals in a span as it does in the load, when it is full or at the pass's start, and a journal write covers as many fills as the volume's writer gathers. The pass is made ahead of the span "journal", through which it stands unstarted and its step makes no transition, and starts at the opening reading of the span "journal-capture". Each step of either span reads the storage's word once: through the span "journal-capture" its word for the run's pass, and through the span "journal", where that pass has not started, its word for whatever pass the storage holds. So the span "journal" states the microseconds in which a poll read a pass in flight or released as the capture span does, and both spans take one step of the harness. The load runs on the clock the tenure's storage is built with, which stands still. The frame's check behind the run goes on by the same count ([`Tenure::whole`]): the run keeps the count as it stands at the end of its own steps, ahead of that check, and keeps it at every end behind the pass's making, a cut of either span among them.
+//!
+//! The run reads the log's unwritten blocks, those sealed and not yet written, at each stretch's two ends and at each settle that ended published fills, in that settle's own take of the capture mutex, and at no poll beside them: a reading at each poll would take the capture mutex inside the timed loop and be measured with it. What stood between two of those readings is not read.
 
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroUsize;
@@ -53,6 +55,32 @@ pub(crate) struct Closed {
     /// The log as it read at the stretch's opening reading and at its close. The capture span's opening reading lies behind its pass's start, which seals the log's open block.
     pub(crate) opened: Logged,
     pub(crate) closed: Logged,
+    /// The polls of the paced rig inside the stretch, each counted in the tenure's clock: none in the load, which runs over the rig itself.
+    pub(crate) polls: u64,
+    /// The most blocks the log read sealed and not yet written at the stretch's two ends and at each settle of the stretch that ended published fills.
+    pub(crate) unwritten: u64,
+}
+
+/// The lines of a run, by the stretch that carries them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Rows {
+    /// The fills' rate, from the load.
+    Rate,
+    /// A fill's and a hit's time in the span "journal".
+    Journal,
+    /// A fill's and a hit's time in the span "journal-capture".
+    Capture,
+}
+
+impl Rows {
+    /// The name of the stretch that carries the lines.
+    pub(crate) fn stretch(self) -> &'static str {
+        match self {
+            Self::Rate => "load",
+            Self::Journal => "journal",
+            Self::Capture => "journal-capture",
+        }
+    }
 }
 
 impl Closed {
@@ -82,6 +110,8 @@ pub(crate) struct Measured {
     pub(crate) polls: u64,
     /// What the wait of the tenure's opening took, from the attach to the volume's reading live: `None` for a run whose tenure did not open with its log.
     pub(crate) opening: Option<Opening>,
+    /// The stretch whose own step cut the run: the load, a span, or the capture span with its pass's start and unpaced end. `None` for a run that no step cut and for one cut outside its stretches.
+    pub(crate) cut_in: Option<&'static str>,
     /// The step that ended the run early.
     pub(crate) cut: Option<Cut>,
 }
@@ -91,19 +121,41 @@ impl Measured {
         self.closed.iter().find(|closed| closed.span.phase == name)
     }
 
-    /// Whether the lines of the load and of the span "journal" stand: the run went uncut to its shut, the first samples file is whole, and the log recorded the fills of both stretches.
-    pub(crate) fn stands(&self) -> bool {
-        let recorded = |name| self.span(name).is_some_and(Closed::recorded);
-        self.cut.is_none() && self.journal.whole() && recorded("load") && recorded("journal")
-    }
-
-    /// Whether the capture span's lines stand beside the others: the pass held the span, ran intact to its end, and the log recorded the span's fills.
-    pub(crate) fn capture_stands(&self) -> bool {
-        let span = self.span("journal-capture");
-        self.stands()
-            && self.intact
-            && self.capture.whole()
-            && span.is_some_and(|closed| closed.span.held() && closed.recorded())
+    /// What withholds the lines of `rows`, as one word, or `None` where the run's own conditions let them stand; the case that prints them holds the run's end and its judge beside this.
+    ///
+    /// - `cut`: the tenure was cut outside its stretches, or the stretch of `rows` was the one a step cut.
+    /// - `unrun`: the stretch did not close, behind a cut of an earlier one.
+    /// - `samples`: the samples file that holds the stretch has a phase open.
+    /// - `flight`, of the span "journal": a poll of the span read a pass in flight or released.
+    /// - `released` and `share`, of the span "journal-capture": a poll read the pass released, and the pass stood in flight for less than 95 percent of the span, which a span of no length does.
+    /// - `records`, of either span: the log's count of records rose by another number than the span's acknowledged fills.
+    /// - `pass`, of the span "journal-capture": the pass did not run intact to its end.
+    pub(crate) fn withheld(&self, rows: Rows) -> Option<&'static str> {
+        let name = rows.stretch();
+        if self.cut_in == Some(name) || (self.cut.is_some() && self.cut_in.is_none()) {
+            return Some("cut");
+        }
+        let Some(closed) = self.span(name) else {
+            return Some("unrun");
+        };
+        let file = match rows {
+            Rows::Capture => &self.capture,
+            Rows::Rate | Rows::Journal => &self.journal,
+        };
+        let Flight {
+            in_flight_us,
+            released_us,
+        } = closed.span.flight;
+        match rows {
+            _ if !file.whole() => Some("samples"),
+            Rows::Rate => None,
+            Rows::Journal if in_flight_us > 0 || released_us > 0 => Some("flight"),
+            Rows::Capture if released_us > 0 => Some("released"),
+            Rows::Capture if !closed.span.held() => Some("share"),
+            _ if !closed.recorded() => Some("records"),
+            Rows::Capture if !self.intact => Some("pass"),
+            _ => None,
+        }
     }
 }
 
@@ -317,7 +369,9 @@ impl Arm<'_> {
                 "{name}: {hits} of its hits reported from the draining state"
             ))),
         });
+        let settled = ops.unwritten();
         drop(ops);
+        let behind = |log: Logged| log.sealed.saturating_sub(log.written);
         let ended = ended.and_then(|end_us| Ok((end_us, logged(storage).ok_or_else(unopened)?)));
         let sampled = (counted, fills);
         let ended =
@@ -335,8 +389,18 @@ impl Arm<'_> {
             fills,
             opened,
             closed,
+            polls: 0,
+            unwritten: settled.max(behind(opened)).max(behind(closed)),
         };
         Ok((closed, end_us))
+    }
+
+    /// `ended` as it was returned, with `name` kept as the stretch whose own step cut the run where it holds a cut.
+    fn within<T>(&mut self, name: &'static str, ended: Result<T, Cut>) -> Result<T, Cut> {
+        if ended.is_err() {
+            self.left.cut_in = Some(name);
+        }
+        ended
     }
 
     /// Writes the rows that the loop of `closed` left staged into the stretch's samples file, closes the stretch's phase at `end_us`, the loop's end, and keeps the stretch. The rows' formatting takes time that no span measures: it stands behind each stretch's end and, for the capture span, behind the pass's unpaced end.
@@ -350,7 +414,7 @@ impl Arm<'_> {
         Ok(end_us)
     }
 
-    /// The stretches over the open tenure: the load over the rig itself, and then the two spans over the paced rig of one pass ([`paced`](Self::paced)). What the pass left and the tenure's count of polls are kept whatever ended the spans.
+    /// The stretches over the open tenure: the load over the rig itself, and then the two spans over the paced rig of one pass ([`paced`](Self::paced)). What the pass left and the tenure's count of polls are kept whatever ended the spans, and a stretch whose own step cut the run is kept by its name.
     fn spans<'s, 'a, R: CellRig<'a>>(
         &mut self,
         rig: &mut R,
@@ -365,7 +429,8 @@ impl Arm<'_> {
         let begin_us = self.now()?;
         self.left.journal.begin("load", begin_us, None)?;
         let load = ("load", begin_us);
-        let (load, end_us) = self.timed(rig, volume, (tape.load(), Mode::Closed), load)?;
+        let looped = self.timed(rig, volume, (tape.load(), Mode::Closed), load);
+        let (load, end_us) = self.within("load", looped)?;
         self.filed(load, end_us)?;
 
         // Both spans run over the paced rig of the one pass, which starts at the second span's opening reading.
@@ -386,7 +451,7 @@ impl Arm<'_> {
         ended
     }
 
-    /// The span "journal" and the span "journal-capture" with the pass's start and end, over `paced`, the paced rig of `pass`.
+    /// The span "journal" and the span "journal-capture" with the pass's start and end, over `paced`, the paced rig of `pass`. The pass stands unstarted through the first span, and each poll of that span reads the storage's word for whatever pass it holds; a first span that is cut closes the first samples file behind it. Each span keeps the polls that the paced rig took inside it.
     fn paced<'s, 'a, G: Rig<'a>>(
         &mut self,
         paced: &mut G,
@@ -397,15 +462,33 @@ impl Arm<'_> {
         let plan = self.plan;
         let begin_us = self.now()?;
         self.left.journal.begin("steady", begin_us, None)?;
+        let polled = pass.borrow().polls();
+        pass.borrow_mut().open(begin_us);
         let replay = Mode::Open {
             begin_us,
             until_us: None,
         };
         let journal = ("journal", begin_us);
-        let (journal, end_us) = self.timed(paced, volume, (steady, replay), journal)?;
+        let looped = self.timed(paced, volume, (steady, replay), journal);
+        let closed_us = looped.as_ref().map_or(begin_us, |(_, end_us)| *end_us);
+        let flight = pass.borrow_mut().close(closed_us);
+        let (mut journal, end_us) = match self.within("journal", looped) {
+            Ok(looped) => looped,
+            Err(cut) => {
+                // The phase of the cut span closes at the last reading, so the first file is whole for the load's rate.
+                let at_us = self.read_us.get();
+                let file = &mut self.left.journal;
+                let whole = file.end(at_us).and_then(|()| Self::rest(file, at_us));
+                return Err(unwritten(cut, whole));
+            }
+        };
+        journal.span.flight = flight;
+        journal.polls = pass.borrow().polls() - polled;
         self.filed(journal, end_us)?;
         Self::rest(&mut self.left.journal, end_us)?;
 
+        // Every step from here to the close of the second file is the capture stretch's own.
+        self.left.cut_in = Some("journal-capture");
         let mut raised: Vec<Row> = Vec::new();
         raised
             .try_reserve_exact(steady.len())
@@ -421,6 +504,7 @@ impl Arm<'_> {
         self.left.capture.begin("load", begin_us, None)?;
         self.left.capture.end(begin_us)?;
         self.left.capture.begin("steady", begin_us, None)?;
+        let polled = pass.borrow().polls();
         pass.borrow_mut().start(begin_us)?;
         pass.borrow_mut().open(begin_us);
         let replay = Mode::Open {
@@ -431,11 +515,14 @@ impl Arm<'_> {
         let (mut closed, end_us) = self.timed(paced, volume, (&raised, replay), name)?;
         // The log, the flight and the end of the span are taken ahead of the pass's end, and the span's rows are written behind it: their formatting takes time, which would count against the bound of the pass's end.
         closed.span.flight = pass.borrow_mut().close(end_us);
+        closed.polls = pass.borrow().polls() - polled;
         let ended = self.finished(paced, volume, pass, end_us);
         let filed = self.filed(closed, end_us);
         ended.and(filed.map(drop))?;
         let at_us = self.now()?;
-        Self::rest(&mut self.left.capture, at_us)
+        Self::rest(&mut self.left.capture, at_us)?;
+        self.left.cut_in = None;
+        Ok(())
     }
 
     /// Runs the pass to its end with no pace, behind the capture span's close at `closed_us`: each turn reads the clock inside the run's limit and steps the owner's loop once. The pace leaves the stage's last units behind that close, and unpaced they are staged back to back, so a pass that has not ended at the first reading [`GAP_S`] or more behind `closed_us` is cut with its turn, ahead of the run's limit. The step that ends the pass is taken behind a reading inside the bound and can itself end past it, so the first reading behind the pass's end is held to the bound as well: a pass that ended at or past it is cut with the microseconds its end stands behind the span.
@@ -499,6 +586,7 @@ pub(crate) fn measured<'a, S: Stand<'a>>(
         pass_cut: None,
         polls: 0,
         opening: None,
+        cut_in: None,
         cut: None,
     };
     let headed = |left: &mut Measured| -> Result<_, Cut> {

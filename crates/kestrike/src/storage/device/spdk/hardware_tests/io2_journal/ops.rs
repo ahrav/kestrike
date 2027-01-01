@@ -10,7 +10,7 @@ use super::super::cell::ops::{
     Class, Drained, Op, Ops, Outcome, Pattern, Request, STAGED_LIMIT, TRIES, Verified, budget,
     content, key_bytes,
 };
-use super::tenure::{Journal, Logged, Tenure, journal, logged};
+use super::tenure::{Journal, Logged, Tenure, journal_read, logged};
 use super::tenure_form;
 use crate::index::ShardIndex;
 use crate::storage::owner_fixture::TestPlatform;
@@ -112,6 +112,8 @@ pub(crate) struct Journaled<'t, 's, 'a, R: Rig<'a>> {
     prepared: Option<Prepared>,
     /// With `keep_hits`, each read retains its bytes for `verified` while the bytes seen stay within the requested class's record length; exceeding that length discards the entire retained buffer. With `keep_hits`, `get` panics if another get is reading or draining. [`keeping`](Self::keeping) sets it, between gets alone.
     keep_hits: bool,
+    /// The most blocks that a settle read sealed and not yet written: each settle that ends published fills reads the log in its one take of the capture mutex.
+    unwritten: u64,
     /// With `keep_hits`, a read's `Done` sets `verified` to `Some` for a complete read under the requested key, with an empty buffer where its metadata or body length differs from the requested class's, and to `None` for every other end. The caller takes `verified` after the `settle` that reports that get.
     pub(crate) verified: Option<Verified>,
 }
@@ -158,6 +160,7 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
             staged: 0,
             prepared: None,
             keep_hits: false,
+            unwritten: 0,
             verified: None,
         })
     }
@@ -177,6 +180,11 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
     /// The reading of the tenure's suffix log, as [`logged`] reads it: `None` where the log is not open, the storage is no longer live or one try of the capture mutex does not take it.
     pub(crate) fn logged(&self) -> Option<Logged> {
         logged(self.storage)
+    }
+
+    /// The most blocks of the log that a settle of this value read sealed and not yet written. A settle reads them only where it has published fills to end and its one try takes the capture mutex, in that same take, so the count holds what stood at those settles and not what stood between two of them.
+    pub(crate) fn unwritten(&self) -> u64 {
+        self.unwritten
     }
 
     /// Sets `keep_hits` to `hits` and returns whether the setting was taken. It is refused, with `keep_hits` as it stood, while a get is reading or draining: one setting holds for a get from its start to the `settle` that reports it, so a get keeps every byte its read delivers or none. The call itself never panics. With the retention on, one get runs at a time: a get of a class the tenure holds that starts while another get is reading or draining panics at its start, whatever its key, so a caller waits for a get's outcome, which is behind its read's `Done` where the read still drains, and takes `verified` ahead of the next get. With the retention off, gets run beside each other.
@@ -414,9 +422,12 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
         if self.settling.is_empty() {
             return;
         }
-        let Some(journal) = journal(self.storage) else {
+        let Some((journal, log)) = journal_read(self.storage) else {
             return;
         };
+        if let Some(log) = log {
+            self.unwritten = (self.unwritten).max(log.sealed.saturating_sub(log.written));
+        }
         let live = !self.volume.is_lost() && self.volume.readiness() == Readiness::Live;
         let cell = self.volume.journal_settled();
         let outcome = settled(live, journal, cell, self.volume.metadata_outcome());

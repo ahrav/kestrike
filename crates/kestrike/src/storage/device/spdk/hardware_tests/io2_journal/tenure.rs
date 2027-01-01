@@ -65,8 +65,13 @@ pub(super) enum Journal {
 
 /// The state of `storage`'s suffix log, or `None` where the storage is no longer live or one try of the capture mutex does not take it. The try is the one a membership change makes: on a poisoned mutex it closes the log, as that change would.
 pub(super) fn journal(storage: &Storage<TestPlatform>) -> Option<Journal> {
+    journal_read(storage).map(|(state, _)| state)
+}
+
+/// [`journal`] with the reading of the log where it is open, both from the one take of the capture mutex: a settle that takes the mutex for the log's state reads the log's blocks by no second take.
+pub(super) fn journal_read(storage: &Storage<TestPlatform>) -> Option<(Journal, Option<Logged>)> {
     let capture = tenure_form::membership(storage.live_pool()?).ok()?;
-    Some(read(&capture.suffix).0)
+    Some(read(&capture.suffix))
 }
 
 /// What ends a span whose tenure's clock has moved as far as it may: one reading short of [`AGED_NS`]. The poll that sets that last reading latches it in the tenure's [`Clock`], and a rig that counts its polls there reports it from that poll on as a read failure of its own, whoever reads the clock behind it.

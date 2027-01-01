@@ -20,7 +20,7 @@ use super::super::cell::tape::Tape;
 use super::super::io2::pass::{Flight, GAP_S, pace_us};
 use super::super::io2::tenure::{Counted, SHARE_PERCENT, Spanned, Stretch};
 use super::layout::FIRST_NS;
-use super::run::{Arm, Closed, Measured, Stand, measured};
+use super::run::{Arm, Closed, Measured, Rows, Stand, measured};
 use super::tenure::Logged;
 use super::tenure_tests::Dir;
 use crate::storage::device::sim::{Fault, SimControl, Stage};
@@ -28,12 +28,13 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured as Checkpointed, Patience, Rig, RigVolume};
 use crate::storage::{BufferArena, DeviceStatus, ReadEvent, ServingAuthority, Storage};
 
-const TAPE: &str = include_str!("../../../../../../../kestrike-tools/tests/measure/tape.jsonl");
-const FIRST_US: u64 = 5_000_000;
+pub(super) const TAPE: &str =
+    include_str!("../../../../../../../kestrike-tools/tests/measure/tape.jsonl");
+pub(super) const FIRST_US: u64 = 5_000_000;
 const STEP_US: u64 = 250;
 
 /// The plan of the golden tape: eight objects of the large class, three gets a second for two seconds, whose six steady rows miss the keys 8 and 9.
-fn plan() -> Plan {
+pub(super) fn plan() -> Plan {
     let sized = |metadata, body| Class { metadata, body };
     let shape = Shape {
         bytes: 64 << 20,
@@ -63,12 +64,12 @@ impl<'a> Stand<'a> for Sim<'a> {
 }
 
 /// A simulated rig that runs `hook` on the open volume's storage and on its device ahead of each of its steps from `at_us` on the case's clock through `window_us` behind it; a window of 0 runs it once. It is its own stand.
-struct Hooked<'a, 'h> {
-    sim: Sim<'a>,
-    now: &'h Cell<u64>,
-    at_us: u64,
-    window_us: u64,
-    hook: Option<fn(&Storage<TestPlatform>, &SimControl)>,
+pub(super) struct Hooked<'a, 'h> {
+    pub(super) sim: Sim<'a>,
+    pub(super) now: &'h Cell<u64>,
+    pub(super) at_us: u64,
+    pub(super) window_us: u64,
+    pub(super) hook: Option<fn(&Storage<TestPlatform>, &SimControl)>,
 }
 
 impl<'a> Rig<'a> for Hooked<'a, '_> {
@@ -227,12 +228,17 @@ fn clocked_in<'a, S: Stand<'a>>(
 }
 
 /// [`clocked_in`] a state directory of the call's own.
-fn clocked<'a, S: Stand<'a>>(stand: &mut S, plan: &Plan, tape: &str, now: &Cell<u64>) -> Measured {
+pub(super) fn clocked<'a, S: Stand<'a>>(
+    stand: &mut S,
+    plan: &Plan,
+    tape: &str,
+    now: &Cell<u64>,
+) -> Measured {
     clocked_in(stand, Dir::new().path(), (plan, tape), now)
 }
 
 /// Runs the journal tenure of `plan` and `tape` over a simulated rig, and returns what it left with the rig's count of stopped drivers.
-fn played(plan: &Plan, tape: &str) -> (Measured, u32) {
+pub(super) fn played(plan: &Plan, tape: &str) -> (Measured, u32) {
     let arena = plan.shape.arena(TestPlatform::heap(4096));
     let mut sim = Sim::shaped(&arena, &plan.shape);
     let ran = clocked(&mut sim, plan, tape, &Cell::new(FIRST_US));
@@ -272,6 +278,11 @@ fn opened(samples: &str) -> (Value, Vec<(String, bool)>) {
 /// The samples file of the span `under` the pass, or of the span with none.
 fn filed(ran: &Measured, under: bool) -> &Samples {
     if under { &ran.capture } else { &ran.journal }
+}
+
+/// The word that withholds each group of a run's lines, the load's rate, the span "journal" and the span "journal-capture" in that order, or `None` where the run's own conditions let the group stand.
+pub(super) fn held(ran: &Measured) -> [Option<&'static str>; 3] {
+    [Rows::Rate, Rows::Journal, Rows::Capture].map(|rows| ran.withheld(rows))
 }
 
 /// The keys of the rows of `rows` with the operation `op` and the outcome `outcome`, in order.
@@ -341,6 +352,17 @@ fn the_run_fills_new_keys_alone_and_records_each_fill_of_the_load_and_both_spans
         assert!(closed.recorded() && written <= sealed && sealed <= written + 1);
     }
     assert_eq!(ran.closed[1].span.flight, Flight::default(), "no pass");
+    let polls: Vec<u64> = ran.closed.iter().map(|closed| closed.polls).collect();
+    assert!(polls[0] == 0 && polls[1] > 8 && polls[2] > 8, "{polls:?}");
+    assert!(
+        polls[1] + polls[2] < ran.polls,
+        "{polls:?} of {}",
+        ran.polls
+    );
+    for closed in &ran.closed {
+        let behind = closed.closed.sealed - closed.closed.written;
+        assert!(behind <= closed.unwritten && closed.unwritten <= 2);
+    }
     let sealed = |at: usize| (ran.closed[at].opened.sealed, ran.closed[at].closed.sealed);
     let starts = (sealed(1).0, sealed(2).0);
     assert_eq!(starts, (sealed(0).1, sealed(1).1 + 1), "the pass's start");
@@ -364,7 +386,7 @@ fn the_run_fills_new_keys_alone_and_records_each_fill_of_the_load_and_both_spans
     );
     let opened = ran.opening.expect("the opening's wait");
     assert!(opened.polls > 0, "the polls of the opening: {opened:?}");
-    assert!(ran.stands() && ran.capture_stands());
+    assert_eq!(held(&ran), [None, None, None]);
 }
 
 thread_local! {
@@ -447,10 +469,10 @@ fn a_pass_released_inside_the_capture_span_stands_that_span_s_lines_down_alone()
     let early = ran.pass_cut.as_ref().map(|cut| cut.what.as_str());
     let unit = |why: &str| why.starts_with("capture-unit ") && why.ends_with(": Released");
     assert!(early.is_some_and(unit), "{early:?}");
-    assert!(ran.stands() && !ran.capture_stands());
+    assert_eq!(held(&ran), [None, None, Some("released")]);
 }
 
-/// A fill that is not acknowledged cuts its span, and no line of the run stands: the device fails each write of the span's first fill, the fill ends with an error, and the run is cut with the span, the key and the outcome, behind the stretches ahead of that span alone, and shut. The cut span's samples file keeps the rows staged ahead of the cut, the failed fill's among them. A span "journal-capture" cut so leaves what its pass read at the cut: its units and no end. A run cut in either span states the polls that its paced rig took up to the cut: more than none, and fewer than the whole run's.
+/// A fill that is not acknowledged cuts its span, and the lines of that span and of the span behind it do not stand: the device fails each write of the span's first fill, the fill ends with an error, and the run is cut with the span, the key and the outcome, behind the stretches ahead of that span alone, and shut. The lines of the stretches ahead of the cut span stand, and the run keeps the span's name as the one its own step cut. The cut span's samples file keeps the rows staged ahead of the cut, the failed fill's among them, and the first file is whole behind a cut of either span; the second file holds an open phase behind a cut of its span, and its header alone behind a cut of the first. A span "journal-capture" cut so leaves what its pass read at the cut: its units and no end. A run cut in either span states the polls that its paced rig took up to the cut: more than none, and fewer than the whole run's.
 #[test]
 fn a_fill_that_is_not_acknowledged_cuts_its_span_and_the_run() {
     let plan = plan();
@@ -490,16 +512,15 @@ fn a_fill_that_is_not_acknowledged_cuts_its_span_and_the_run() {
             row("fill", key, "error"),
         ];
         assert_eq!(staged, cut_at, "{name}");
-        assert!(
-            ran.logged && !filed(&ran, under).whole() && !ran.stands() && !ran.capture_stands()
-        );
-        let pass = (
-            ran.units >= 2,
-            ran.encode_us.is_some(),
-            ran.intact,
-            ran.journal.whole(),
-        );
-        assert_eq!(pass, (under, under, false, under), "{name}");
+        let stood = match under {
+            true => [None, None, Some("cut")],
+            false => [None, Some("cut"), Some("unrun")],
+        };
+        assert_eq!((held(&ran), ran.cut_in), (stood, Some(name)));
+        let files = [ran.journal.whole(), ran.capture.whole()];
+        assert_eq!((ran.logged, files), (true, [true, !under]), "{name}");
+        let pass = (ran.units >= 2, ran.encode_us.is_some(), ran.intact);
+        assert_eq!(pass, (under, under, false), "{name}");
         assert!(
             0 < ran.polls && ran.polls < whole.polls,
             "{name}: {}",
@@ -508,7 +529,45 @@ fn a_fill_that_is_not_acknowledged_cuts_its_span_and_the_run() {
     }
 }
 
-/// A pass that stays at one turn behind the capture span cuts the run with that turn, at a reading the gap's length behind the span's close and less than a second more, and the tenure is shut: the capture mutex is held from the first step behind the span, so the pass's proof finds it busy at every step. All three stretches closed, and no line of the run stands.
+/// A pass that is in flight inside the span "journal" withholds that span's lines. The run's own pass stands unstarted through the span, and each of the span's polls reads the storage's word for whatever pass the storage holds. Half the span in, a pass is started by the storage's own call, which no step of the run makes there: the span closes with the microseconds in which a poll read that pass in flight, its lines are withheld as `flight`, and the load's line stands. The run's own pass then finds a pass in flight and is refused its start, which cuts the run in the capture stretch. A span that read the word of its own unstarted pass would read no pass in flight and let the span's lines stand.
+#[test]
+fn a_pass_in_flight_inside_the_span_journal_withholds_that_span_s_lines() {
+    let plan = plan();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let (whole, _) = played(&plan, TAPE);
+    let span = whole.journal.spanned("steady").expect("the span closed");
+    let now = Cell::new(FIRST_US);
+    let mut rig = Hooked {
+        sim: Sim::shaped(&arena, &plan.shape),
+        now: &now,
+        at_us: span.begin_us + (span.end_us - span.begin_us) / 2,
+        window_us: 0,
+        hook: Some(|storage, _| {
+            let slots = storage.pool().records().len();
+            let started = storage.start_capture(slots, true, slots);
+            started.expect("a pass by the storage's own call");
+        }),
+    };
+    let ran = clocked(&mut rig, &plan, TAPE, &now);
+    assert!(rig.hook.is_none(), "premise: the hook ran");
+    let journal = ran.closed[1];
+    let flight = journal.span.flight;
+    assert_eq!((journal.span.phase, flight.released_us), ("journal", 0));
+    assert!(
+        0 < flight.in_flight_us && flight.in_flight_us < journal.span.length_us,
+        "{flight:?} of {}",
+        journal.span.length_us
+    );
+    let cut = ran.cut.as_ref().map(|cut| cut.what.as_str());
+    assert!(
+        cut.is_some_and(|cut| cut.starts_with("capture-start")),
+        "{cut:?}"
+    );
+    assert_eq!(ran.cut_in, Some("journal-capture"));
+    assert_eq!(held(&ran), [None, Some("flight"), Some("cut")]);
+}
+
+/// A pass that stays at one turn behind the capture span cuts the run with that turn, at a reading the gap's length behind the span's close and less than a second more, and the tenure is shut: the capture mutex is held from the first step behind the span, so the pass's proof finds it busy at every step. All three stretches closed; the cut is the capture stretch's own, so that span's lines do not stand and the others do.
 #[test]
 fn a_pass_that_stays_behind_the_capture_span_cuts_the_run_a_gap_behind_its_close() {
     let plan = plan();
@@ -541,10 +600,14 @@ fn a_pass_that_stays_behind_the_capture_span_cuts_the_run_a_gap_behind_its_close
         "{behind_us}"
     );
     assert_eq!((ran.closed.len(), rig.sim.stops), (3, 2));
-    assert!(!ran.intact && !ran.stands() && !ran.capture_stands());
+    assert!(!ran.intact, "the pass did not end");
+    assert_eq!(
+        (held(&ran), ran.cut_in),
+        ([None, None, Some("cut")], Some("journal-capture"))
+    );
 }
 
-/// The pass's end is held to its bound at the first reading behind it. A whole run counts its clock's readings: the last is the reading at which the second samples file closes, and the one ahead of it the first reading behind the pass's end. In a second run that reading alone lies the gap's length behind the reading before it, so the step that ended the pass was taken inside the bound and ended past it: the run is cut with the microseconds the pass's end stands behind the span, all three stretches closed, and no line of the run stands. A pass's end that is held to the bound ahead of each step alone lets that run stand.
+/// The pass's end is held to its bound at the first reading behind it. A whole run counts its clock's readings: the last is the reading at which the second samples file closes, and the one ahead of it the first reading behind the pass's end. In a second run that reading alone lies the gap's length behind the reading before it, so the step that ended the pass was taken inside the bound and ended past it: the run is cut with the microseconds the pass's end stands behind the span, all three stretches closed, and the capture span's lines do not stand while the others do. A pass's end that is held to the bound ahead of each step alone lets that run stand.
 #[test]
 fn a_pass_whose_last_step_ends_past_the_gap_cuts_the_run() {
     let plan = plan();
@@ -565,7 +628,7 @@ fn a_pass_whose_last_step_ends_past_the_gap_cuts_the_run() {
         (ran, readings.get())
     };
     let (whole, readings) = run(0);
-    assert!(whole.stands() && whole.capture_stands(), "{:?}", whole.cut);
+    assert_eq!(held(&whole), [None, None, None], "{:?}", whole.cut);
     let (ran, _) = run(readings - 1);
     let cut = ran.cut.as_ref().map_or("", |cut| cut.what.as_str());
     let ended = cut.strip_prefix("capture-end: the pass ended ");
@@ -573,10 +636,10 @@ fn a_pass_whose_last_step_ends_past_the_gap_cuts_the_run() {
     let behind_us = behind.and_then(|us| us.parse::<u64>().ok());
     assert!(behind_us.is_some_and(|us| us >= GAP_S * 1_000_000), "{cut}");
     assert_eq!(ran.closed.len(), 3);
-    assert!(ran.intact && !ran.stands() && !ran.capture_stands());
+    assert_eq!((ran.intact, held(&ran)), (true, [None, None, Some("cut")]));
 }
 
-/// A span whose rows end as another mix than its tape states is cut at its close. The device fails the read of the span's first get, of a loaded key, and the get ends with no hit. The span plays its other rows to their ends, and the run is then cut with the span's name, the counts it sampled, one get failed and three hits, and the counts its rows state, four hits and none failed. Behind the load alone a stretch closed, and no line of the run stands. A span whose rows are counted and held to no mix closes with a hit short, and its lines stand.
+/// A span whose rows end as another mix than its tape states is cut at its close. The device fails the read of the span's first get, of a loaded key, and the get ends with no hit. The span plays its other rows to their ends, and the run is then cut with the span's name, the counts it sampled, one get failed and three hits, and the counts its rows state, four hits and none failed. Behind the load alone a stretch closed, and the lines of the cut span and of the span behind it do not stand. A span whose rows are counted and held to no mix closes with a hit short, and its lines stand.
 #[test]
 fn a_span_whose_rows_end_as_another_mix_than_its_tape_states_is_cut() {
     let plan = plan();
@@ -617,12 +680,16 @@ fn a_span_whose_rows_end_as_another_mix_than_its_tape_states_is_cut() {
     assert_eq!(cut, mixed);
     let names: Vec<&str> = ran.closed.iter().map(|closed| closed.span.phase).collect();
     assert_eq!((names.as_slice(), rig.sim.stops), (&["load"][..], 2));
-    assert!(!ran.stands() && !ran.capture_stands());
+    assert_eq!(held(&ran), [None, Some("cut"), Some("unrun")]);
+    assert!(
+        ran.journal.whole(),
+        "the first file closes behind the cut span"
+    );
 }
 
-/// The 95 percent rule's two sides, by the io2 case's rule for a span: a pass in flight for exactly 95 percent of the capture span holds it and its lines stand, a pass a microsecond of the span below that does not, and a microsecond of released time stands the span's lines down whatever its share. A span whose record count rose by another number than its acknowledged fills is not recorded, and its lines do not stand; for the load or the span "journal" that stands every line of the run down. A pass that did not run intact to its end stands the capture span's lines down alone, and a cut run every line. A stretch that did not close, or a samples file with a phase left open, stands down the lines it carries: the capture span's alone for the capture span and the second file, every line for the load and the first file.
+/// Each condition of a run's lines withholds the lines of its own stretch and no other, with a word of its own. The span "journal-capture": a pass in flight for exactly 95 percent of the span holds it, a pass a microsecond of the span below that is withheld as `share`, a microsecond of released time as `released` whatever the share, another rise of the log's records than the span's acknowledged fills as `records`, and a pass that did not run intact as `pass`. The span "journal": a microsecond in which a poll read a pass in flight, or released, is withheld as `flight`, and another rise of the records than its fills as `records`. The load's line stands on its stretch alone: another count of records than its fills withholds nothing. A cut outside the stretches withholds every group as `cut`, and a cut in a stretch that group alone. A stretch that did not close is `unrun`, and a samples file with a phase left open withholds the lines it carries as `samples`: the capture span's for the second file, the load's and the first span's for the first.
 #[test]
-fn a_span_is_held_at_95_percent_in_flight_and_not_a_microsecond_below() {
+fn each_condition_withholds_the_lines_of_its_own_stretch_and_no_other() {
     assert_eq!(SHARE_PERCENT, 95);
     let (plan, logged) = (plan(), |records| Logged {
         records,
@@ -643,40 +710,61 @@ fn a_span_is_held_at_95_percent_in_flight_and_not_a_microsecond_below() {
         fills,
         opened: logged(opened),
         closed: logged(closed),
+        polls: 0,
+        unwritten: 0,
     };
+    let flown = |in_flight_us, released_us| Flight {
+        in_flight_us,
+        released_us,
+    };
+    let (none, all) = (flown(0, 0), flown(2_000_000, 0));
     let (mut whole, _) = played(&plan, TAPE);
-    let mut left = |(load, journal): (u64, u64), in_flight_us, released_us, records: u64| {
-        let flight = Flight {
-            in_flight_us,
-            released_us,
-        };
+    let mut left = |journal: (u64, Flight), capture: (u64, Flight)| {
         whole.closed = vec![
-            stretch("load", 0, 8, load, Flight::default()),
-            stretch("journal", 8, 2, journal, Flight::default()),
-            stretch("journal-capture", 10, 2, 10 + records, flight),
+            stretch("load", 0, 8, 8, none),
+            stretch("journal", 8, 2, 8 + journal.0, journal.1),
+            stretch("journal-capture", 10, 2, 10 + capture.0, capture.1),
         ];
-        (whole.stands(), whole.capture_stands())
+        held(&whole)
     };
-    let recorded = (8, 10);
-    assert_eq!(left(recorded, 1_900_000, 0, 2), (true, true));
-    assert_eq!(left(recorded, 1_899_999, 0, 2), (true, false));
-    assert_eq!(left(recorded, 1_999_999, 1, 2), (true, false));
-    assert_eq!(left(recorded, 2_000_000, 0, 1), (true, false));
-    assert_eq!(left(recorded, 2_000_000, 0, 3), (true, false));
-    assert_eq!(left((7, 10), 2_000_000, 0, 2), (false, false), "the load");
-    assert_eq!(left((8, 11), 2_000_000, 0, 2), (false, false), "journal");
-    assert_eq!(left(recorded, 2_000_000, 0, 2), (true, true));
+    let capture = |word| [None, None, Some(word)];
+    assert_eq!(left((2, none), (2, flown(1_900_000, 0))), [None; 3]);
+    assert_eq!(left((2, none), (2, flown(1_899_999, 0))), capture("share"));
+    assert_eq!(
+        left((2, none), (2, flown(1_999_999, 1))),
+        capture("released")
+    );
+    assert_eq!(left((2, none), (1, all)), capture("records"));
+    assert_eq!(left((2, none), (3, all)), capture("records"));
+    let journal = |word| [None, Some(word), None];
+    assert_eq!(left((2, flown(1, 0)), (2, all)), journal("flight"));
+    assert_eq!(left((2, flown(0, 1)), (2, all)), journal("flight"));
+    assert_eq!(left((3, none), (2, all)), journal("records"));
+    assert_eq!(left((2, none), (2, all)), [None; 3]);
+    whole.closed[0].closed.records = 7;
+    assert_eq!(
+        held(&whole),
+        [None; 3],
+        "the load's line stands on its stretch"
+    );
+    whole.closed[0].closed.records = 8;
     whole.intact = false;
-    assert_eq!((whole.stands(), whole.capture_stands()), (true, false));
+    assert_eq!(held(&whole), capture("pass"));
     (whole.intact, whole.cut) = (true, Some(Cut::new("a made cut")));
-    assert_eq!((whole.stands(), whole.capture_stands()), (false, false));
-    whole.cut = None;
+    assert_eq!(
+        held(&whole),
+        [Some("cut"); 3],
+        "a cut outside the stretches"
+    );
+    whole.cut_in = Some("journal-capture");
+    assert_eq!(held(&whole), capture("cut"));
+    (whole.cut, whole.cut_in) = (None, None);
 
     let three = whole.closed.clone();
     whole.closed = three[..2].to_vec();
-    assert_eq!((whole.stands(), whole.capture_stands()), (true, false));
-    whole.closed = three[1..].to_vec();
-    assert_eq!((whole.stands(), whole.capture_stands()), (false, false));
+    assert_eq!(held(&whole), capture("unrun"));
+    whole.closed = three[..1].to_vec();
+    assert_eq!(held(&whole), [None, Some("unrun"), Some("unrun")]);
     whole.closed = three;
     let unclosed = || {
         let mut samples = Samples::bounded(FILE_LIMIT);
@@ -684,10 +772,10 @@ fn a_span_is_held_at_95_percent_in_flight_and_not_a_microsecond_below() {
         samples
     };
     let kept = std::mem::replace(&mut whole.capture, unclosed());
-    assert_eq!((whole.stands(), whole.capture_stands()), (true, false));
+    assert_eq!(held(&whole), capture("samples"));
     whole.capture = kept;
     whole.journal = unclosed();
-    assert_eq!((whole.stands(), whole.capture_stands()), (false, false));
+    assert_eq!(held(&whole), [Some("samples"), Some("samples"), None]);
 }
 
 /// A tape the run cannot play cuts it ahead of the zeroing, with no driver attached and the tape's header alone in each samples file: a tape of another rate, a plan of another population than the tape's load, a plan whose steady rows the open section does not hold, a steady row that reads a key an earlier steady row filled, a shape that lacks a row's class, a steady row that reads a loaded key under another class of the shape than the key's fill, a volume whose payload does not hold the load and both spans' new keys, and a volume past its first 64 GiB. A volume of exactly 64 GiB is planned, and the zeroing refuses it for the rig's capacity. An open row behind the steady rows is not played and counts as no miss. A limit that passed ahead of the zeroing cuts the run there, with no log open.
@@ -807,7 +895,7 @@ fn the_run_acts_in_the_directory_its_stand_admits_and_draws_behind_its_zeroing()
     let (ran, calls, owners, undrawn) = stood(false, &plan);
     assert_eq!(calls, ["admits", "zero", "draw", "serve"]);
     assert_eq!((&ran.cut, undrawn), (&None, Some(0)), "the session drawn");
-    assert!(ran.stands() && ran.capture_stands());
+    assert_eq!(held(&ran), [None, None, None]);
     assert_eq!(owners, [true, false], "given and admitted");
 
     let (ran, calls, owners, _) = stood(true, &plan);

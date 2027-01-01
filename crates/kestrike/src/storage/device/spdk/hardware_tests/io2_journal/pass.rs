@@ -201,9 +201,26 @@ impl<'s, 'p> Pass<'s, 'p> {
         self.paced = false;
     }
 
-    /// One read of the storage's word for the pass: a probe unit that submits nothing passes only while the pass is in flight, and a released pass refuses it as released. Every other refusal reads [`Word::Out`], a busy capture mutex among them.
+    /// One read of the storage's word for the pass: a probe unit that submits nothing passes only while the pass is in flight, and a released pass refuses it as released. Every other refusal reads [`Word::Out`], a busy capture mutex among them. A pass that has not started has no word of its own and reads the storage's word for whatever pass the storage holds ([`standing`](Self::standing)), so a span that is open ahead of the pass's start sums the time in which any pass stood in flight or released.
     pub(crate) fn word(&self) -> Word {
+        if matches!(self.reached, Stage::Idle) {
+            return self.standing();
+        }
         match self.storage.submit_capture_unit(self.counter, || ()) {
+            Ok(()) => Word::InFlight,
+            Err(CaptureError::Released) => Word::Released,
+            Err(_) => Word::Out,
+        }
+    }
+
+    /// The storage's word for the pass it started last, by one try of the capture mutex, as the probe unit of a started pass takes one: in flight where that pass is running and no unrecorded membership change released it, released where one did, and out where no pass is running, where the storage is no longer live and where the try does not take the mutex. The tenure's own flow leaves no pass running between its log's opening and this pass's start; this reading is what holds that.
+    fn standing(&self) -> Word {
+        let pool = self.storage.live_pool();
+        let Some(capture) = pool.and_then(|pool| pool.capture_lock().ok()) else {
+            return Word::Out;
+        };
+        let running = capture.check_counter(capture.counter());
+        match running.and_then(|()| capture.submission_allowed()) {
             Ok(()) => Word::InFlight,
             Err(CaptureError::Released) => Word::Released,
             Err(_) => Word::Out,
