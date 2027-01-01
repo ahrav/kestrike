@@ -1403,8 +1403,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(asked_beside)
     ));
     page.states(&format!(
-        "A pass that leaves such pages and ends with no page fenced for {} s is the last one, and the start then ends \
-         without serving.",
+        "An incomplete pass that the store held, by a throttled write or a read with no value, gets no further retry where \
+         its check finds {} s with no page fenced, and the start then ends without serving.",
         FENCE_SPAN_US / 1_000_000
     ));
 
@@ -1620,7 +1620,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let mapped = AttachShape::rest_over(DeviceKind::Ebs, kept_ms, u64::MAX, usize::MAX);
     page.states(&format!(
         "A stated rate raises what an owner keeps free with none stated and never lowers it, units and slots each. A \
-         mapped `ebs` volume therefore keeps its {} units under every rate below {} bytes a second. Where its file \
+         mapped `ebs` volume therefore keeps {} units, or one part in 16 of its payload where that is less, under every rate \
+         below {} bytes a second. Where its file \
          states none, the volume can be of any speed, and its owner keeps what 4,000,000,000 bytes a second retire in 172 ms: {} \
          units and {} objects, at most one part in 16.",
         grouped(mapped.units),
@@ -2934,6 +2935,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         let least = largest(short, 1 << 28, 1 << 40) + 1;
         let plan = owner_of(owners, keys, Some(least)).expect("the least engine budget plans");
         assert_eq!(rests(&plan), objects, "{owners} owners, {share} in 100");
+        let stated = owner_of(owners, keys, Some(least + room_bytes)).expect("the file's budget");
+        assert!(stated.budgets() >= plan.budgets() + room_bytes);
         (keys, least, plan.budgets())
     };
     for share in [10, 50] {
@@ -2947,7 +2950,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
             grouped(2 * filled_to(2, share).2)
         ));
     }
+    page.states(&format!(
+        "The shares are of the 8 ranges, or of the 2, and not of the drive as it is sold: a range is a whole count of GiB, \
+         so the ranges leave a part of the drive. The budgets are those at the least engine budget. The file below states \
+         {} bytes more for each owner, and each owner's three budgets are larger by that at the least:",
+        grouped(room_bytes)
+    ));
     let (_, eighth) = Split::new(8, 0).unwrap().span(drive.capacity).unwrap();
+    assert!(8 * eighth < drive.capacity && eighth % GIB == 0);
     page.states(&format!(
         "A file for the 8 owners states `owners` as 8, `volume_bytes` as {}, `object_bytes` as 1,000, the row's \
          `keys_max`, the least at which the owner's start rests one object on each {} bytes of the share, and an \
@@ -3894,7 +3904,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "A plan on a rotating disk whose delta region holds 8,192 blocks or more lets {} sealed blocks await their \
          write, and {} where it holds {} or more, where a plan on an EBS volume lets {queue}, and {sent} where both \
-         of its rates are stated",
+         of its rates are stated and its region holds 8,192 blocks or more",
         grouped(bounds_at(Some(Hdd), 4_096).limits.queue_blocks as u64),
         hdd.limits.queue_blocks,
         grouped(threshold),
@@ -3994,7 +4004,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     ));
     page.states(&format!(
         "at most {} on an NVMe device, {} fills where a block holds {short}, {} on a rotating disk, {} fills where a block \
-         holds {long}, and {queue} blocks on an EBS volume, {} fills, or {sent} and {} where both of its rates are stated",
+         holds {long}, and {queue} blocks on an EBS volume, {} fills, or {sent} and {} where both of its rates are stated \
+         and its region holds 8,192 blocks or more",
         row.limits.queue_blocks,
         grouped(fills),
         grouped(turning.limits.queue_blocks as u64),
@@ -4009,8 +4020,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
          fills behind the write of 5 ms, and a row of {above} blocks beside the store of 20 ms."
     ));
     page.states(
-        "Changes 20 microseconds apart share a block by 14 on `nvme` and by 2 on `hdd`, and on `ebs` they fill each \
-         block.",
+        "Removals alone, 20 microseconds apart, share a block by 14 on `nvme` and by 2 on `hdd`, and on `ebs` each full \
+         block holds 54 of them.",
     );
     page.states(&format!(
         "On an EBS volume the row of {} bounds the store's time too",
@@ -5379,7 +5390,6 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "| `ebs`, 16,000 operations and 1,000,000,000 bytes | 52,800 | 97,909 keys | 391,686 keys |",
         "| `ebs`, 3,000 operations and 125,000,000 bytes | 27,465 | 188,238 keys | none |",
         "| `ebs`, no rate stated | 3,300 | 1,566,915 keys | none |",
-        "| `ebs`, 3,000 operations alone | 2,700 | 1,915,122 keys | none |",
         "| `nvme` | 4,800 | 16,384 keys | 335,832 keys |",
         "| `hdd` | 5,818 | 16,384 keys | none |",
         "| `hdd`, 12,800 GiB | 5,818 | 16,384 keys | 335,832 keys |",
@@ -5917,29 +5927,30 @@ fn the_sizing_page_states_the_plan_s_figures() {
         tenths(bytes, million),
         grouped(writes)
     ));
-    let worked_s = (example.delta_blocks - margin) / 6;
-    let rent = |start: u64| (owners * start + worked_s / 2) / worked_s;
+    let taken = example.delta_blocks - margin;
+    let rent = |start: u64| (owners * start * 6 + taken / 2) / taken;
     let quota = 40_000_u64;
     page.states(&format!(
         "so `N` owners whose tenures last `T` seconds ask the table `N x U / T` write units a second for their \
          starts, where `U` is the write units of one start: {} on 430 full pages and {} at three quarters. For the \
-         {owners} owners at 6 blocks a second over their {} delta blocks, tenures of {} s, that is {} write units a \
+         {owners} owners at 6 blocks a second over their {} delta blocks, tenures of {}.{} s, that is {} write units a \
          second on full pages and {} at three quarters, beside the writes of their changes. The provider's default quota for one table is {} \
          write units a second, by its quotas page of 28 December 2026, and it is adjustable: it carries \
          the starts of {} such owners on full pages and of {} at three quarters.",
         grouped(whole),
         grouped(quarters),
         grouped(example.delta_blocks),
-        grouped(worked_s),
+        grouped(taken / 6),
+        taken % 6 * 10 / 6,
         grouped(rent(whole)),
         grouped(rent(quarters)),
         grouped(quota),
-        grouped(quota * worked_s / whole),
-        grouped(quota * worked_s / quarters)
+        grouped(quota * taken / (6 * whole)),
+        grouped(quota * taken / (6 * quarters))
     ));
     page.states(&format!(
         "at 54 blocks a second they ask nine times as much, {} write units a second on full pages",
-        grouped(owners * whole * 54 / (example.delta_blocks - margin))
+        grouped(owners * whole * 54 / taken)
     ));
     let sparse = (3 * (coverage_ceiling() / 2_400) / 4) as usize;
     let prices = [6_401, 2_688, sparse].map(|entries| units(1, entries, 1024));

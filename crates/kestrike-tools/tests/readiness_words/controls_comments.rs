@@ -139,6 +139,7 @@ fn a_figure_mark_alone_on_its_line_passes_and_no_row_finds_a_word_of_it() {
         ("parted", "<!-- figures:\ninput -->"),
         ("indented", "    <!-- figures: input -->"),
         ("tabbed", "\t<!-- figures: input -->"),
+        ("first", "    <!-- figures: input -->\n\n<!-- a note -->"),
     ] {
         let name = format!("{name}.md");
         let text = format!("It ran.\n\n{line}\nThe gate holds.\n");

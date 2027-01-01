@@ -262,7 +262,12 @@ pub(super) fn shown(text: &str) -> Result<Vec<Range<usize>>, String> {
         )
     };
     if let Some(at) = text.split('\n').position(hides) {
-        return Err(commented(at));
+        // A mark in a code block above this line is the first opener that the document shows.
+        let above = text.split('\n').take(at).collect::<Vec<_>>().join("\n");
+        let first = shown(&above)
+            .err()
+            .filter(|error| error.contains(" holds `<!--`"));
+        return Err(first.unwrap_or_else(|| commented(at)));
     }
     if text.starts_with('\u{feff}') {
         return Err(format!("line 1 holds {BOM}"));
