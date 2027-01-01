@@ -159,7 +159,7 @@ struct Stood {
     asked: u32,
     /// The scripted controller's native calls from its attach on.
     calls: Vec<Call>,
-    /// How often the runner asked its stages to show the network function's bus mastering off, and the function's command register.
+    /// How often the runner asked its stages to show the network function stopped, its bus mastering off and no request of its own pending, and the function's command register.
     function: (usize, Option<u16>),
 }
 
