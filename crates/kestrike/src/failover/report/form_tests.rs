@@ -1594,7 +1594,8 @@ fn a_writer_seals_a_second_owner_that_its_reader_takes_and_refuses_each_other_on
 /// The declared gauge of schema 17 stands in the last 17 bytes of the host part: each frame below is a schema-16
 /// frame with those bytes written by hand behind its 283 bytes of host part. A reader gives the two numbers, reads
 /// 17 zero bytes as unavailable and 0 of 3 as a known count of none, and leaves every other field as schema 16
-/// gives it, the second owner behind the entries included.
+/// gives it. The two entries and the second owner behind them are stated here field by field, since a reader that
+/// dropped one of them from both schemas would pass the comparison of the two.
 #[test]
 fn a_schema_17_report_states_the_declared_gauge_in_the_last_17_bytes_of_its_host_part() {
     let entries = [on_volume(0, 1), on_volume(1, 2)];
@@ -1613,6 +1614,14 @@ fn a_schema_17_report_states_the_declared_gauge_in_the_last_17_bytes_of_its_host
     };
     let before = Reader::default().accept(&sixteen, key).unwrap();
     assert_eq!(before.host.detector.declared, Gauge::Unavailable);
+    assert_eq!(before.entries, entries);
+    let second = SecondOwner {
+        entry: 1,
+        ranges: 2,
+        index: 1,
+        reading: on_volume(1, 3),
+    };
+    assert_eq!(before.second_owners, [second]);
     for (stated, read) in [
         (gauge(0, 0, 0), Gauge::Unavailable),
         (gauge(1, 0, 3), known(0, 3)),

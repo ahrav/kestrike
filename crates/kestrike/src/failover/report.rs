@@ -3651,8 +3651,9 @@ impl Writer {
         let unplaced = SealError::Field(ReportError::SecondOwner(SecondOwnerRefusal::Entry));
         placed.then_some(()).ok_or(unplaced)?;
         let bytes = self.encode(host, entries, second_owners, slot);
-        // A label its table lacks encodes to code 255, which the decoder refuses, and every other field encodes
-        // without loss, so a body the decoder accepts decodes to the report it encodes.
+        // A label its table lacks encodes to code 255, which the decoder refuses, and every other field that the
+        // written schema holds encodes without loss, so a body the decoder accepts decodes to the report it
+        // encodes, except that a stated declared gauge has no place in schema 16 and decodes as unavailable.
         decode(&bytes, &mut Discard).map_err(SealError::Field)?;
         let readings = || {
             entries

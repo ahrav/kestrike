@@ -2520,7 +2520,9 @@ fn edited(bytes: &[u8], edit: impl FnOnce(&mut [u8])) -> Vec<u8> {
 type Edit = Box<dyn FnOnce(&mut [u8])>;
 
 /// A decoder that checks the body field by field and returns at the first failing check, the form the entry check
-/// mask must agree with on every value and first error.
+/// mask must agree with on every value and first error. It is an oracle for bodies of schemas 16 and 17 alone: it
+/// reads the host part and the entry of schema 16 in every body, and the declared gauge behind that host part in
+/// each body of another schema, so its answer to an earlier schema's body is no expectation.
 mod field_by_field {
     use super::*;
 
