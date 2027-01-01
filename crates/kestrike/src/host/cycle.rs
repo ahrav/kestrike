@@ -15,7 +15,11 @@
 //! This module names the end and starts no cycle. The start is the act of whoever starts the owner's next
 //! cycle, and nothing of this module holds a start to it: the exit an end gives ([`CycleEnd::exit`]) carries
 //! the end as a fault's text alone, under the label that every fault has, and a client opened behind a
-//! restart counts from zero. The caller keeps the [`CycleEnd`] it read for that act.
+//! restart counts from zero. The caller keeps the [`CycleEnd`] it read for that act. What holds a start
+//! to the reset stands with the owner's starters, outside this module: the lab owner ends such a run with
+//! the status of a cycle's end, its supervisor writes that exit into the record of the state directory,
+//! and a supervisor that finds it as its record's newest end starts no child until a reset has emptied
+//! the record (RESET-AHEAD of `bind::supervise`'s shell).
 //!
 //! Invariant owned by this module:
 //!

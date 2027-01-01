@@ -30,7 +30,14 @@
 //!   behind the policy's backoff, or with no wait behind a planned end of a run of 50 s or longer, but two: a
 //!   refusal of the child's command line, configuration, key file, host or a value of its start, and the end of
 //!   its store cycle. Behind either the supervision ends with the child's status, and the next start is an
-//!   operator's. A child runs the executable that stands at this executable's path at that start. The shell
+//!   operator's. The end of a store cycle holds that start as well: a `supervise` whose record's last end
+//!   is a child's exit with the cycle's status, which a `reset` of the state directory empties, starts no
+//!   child, says `kestrike-owner: supervise: refused: the record's last end is a child's exit with status
+//!   9, the end of its store cycle, and no reset has emptied the record since: no child is started, and
+//!   the next start follows a reset of the state directory`, ends with that status and writes nothing
+//!   into the record (RESET-AHEAD of the shell). It reads the record under the supervisor's lock, ahead
+//!   of the owner lock and of the agent. A child runs the executable that stands at this executable's
+//!   path at that start. The shell
 //!   opens the state directory by its path once, behind the admission: a directory that the same user or
 //!   root exchanges between the two is not seen, as for the owner lock of the lab's other words.
 //! - `status --config FILE`: it loads the configuration as `supervise` does and prints, from the
@@ -140,7 +147,8 @@
 //! left; [`FAILED`] for a supervision that ended short, a second supervisor of one state directory among
 //! them; [`REFUSED`] for a command line or a configuration that is refused, ahead of the supervisor's lock,
 //! and behind a child that ended with the status of a refusal; and [`CYCLE`] behind a child whose store
-//! cycle ended. The unit restarts the supervisor behind every status but [`REFUSED`] and [`CYCLE`]. `status`
+//! cycle ended, and for a start that stands behind such an end in the record with no reset since. The unit
+//! restarts the supervisor behind every status but [`REFUSED`] and [`CYCLE`]. `status`
 //! ends with [`STOPPED`] where it read the record, whether or not its standard output took the lines,
 //! with [`FAILED`] where the record cannot be read, and with [`REFUSED`] as `supervise` does. `launch` ends
 //! with [`STOPPED`] only where it read all three digests and its standard output took the lines, with
@@ -243,6 +251,8 @@ pub(crate) const FAILED: u8 = 1;
 /// the status of a refusal, and the supervisor started no next child.
 pub(crate) const REFUSED: u8 = 2;
 /// A child's store cycle ended: the supervisor started no next child, and the next start follows a reset.
+/// A start that stands behind such an end, which the record shows until a reset empties it, ends so as
+/// well, with no child started.
 pub(crate) const CYCLE: u8 = 9;
 
 /// The four command lines this module answers.
@@ -449,7 +459,9 @@ impl Supervise<'_> {
 
 /// The status of a supervision that ended `ended`, and the line that says why where it is no carried-out
 /// stop. A child's end behind which the shell started no child is a refusal or the end of a store cycle, by
-/// the table of the statuses of `run`, and the word ends with the child's status.
+/// the table of the statuses of `run`, and the word ends with the child's status. A start that the shell
+/// refused behind a cycle's end that its record shows, with no reset since, ends with the cycle's status
+/// as well: the cycle has ended, and the next start follows a reset.
 pub(crate) fn ended_as(ended: &Result<Stopped, Failed>) -> (u8, Option<String>) {
     match ended {
         Ok(Stopped::Requested) => (STOPPED, None),
@@ -465,6 +477,14 @@ pub(crate) fn ended_as(ended: &Result<Stopped, Failed>) -> (u8, Option<String>) 
             let line = format!(
                 "the child ended with status {code}, the end of its store cycle: no next child is started, \
                  and the next start follows a reset"
+            );
+            (CYCLE, Some(line))
+        }
+        Ok(Stopped::Unreset(code)) => {
+            let line = format!(
+                "refused: the record's last end is a child's exit with status {code}, the end of its store \
+                 cycle, and no reset has emptied the record since: no child is started, and the next \
+                 start follows a reset of the state directory"
             );
             (CYCLE, Some(line))
         }

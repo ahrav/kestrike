@@ -129,7 +129,11 @@
 //!   The park is one of two records behind which the supervisor starts no child. The other is a child's
 //!   end at a last status: a `run` that ends with status 2 or 9 is the volume's last end under its
 //!   supervisor, which starts no child behind it and ends, and the unit starts no supervisor behind
-//!   those two statuses. Over a newest child that parks the word ends short, as stated above. Behind a
+//!   those two statuses. A supervisor that is started behind a status 9 all the same, by a boot or by a
+//!   request of the unit as `start` makes one, finds that end as the last end of its record, starts no
+//!   child and ends with status 9 again, until a `reset` has emptied the record: `start` then ends short
+//!   at its unit's `failed`, with its line that names the unit and its state. Over a newest child that
+//!   parks the word ends short, as stated above. Behind a
 //!   successor's end at a last status, ahead of a `Serving` status of it, the word waits on to its
 //!   caller's deadline, with no bound of its own, as a limit: it reads no unit, and an ended child is no
 //!   child that parks. With no kill file that names a child of the record it waits the same way behind

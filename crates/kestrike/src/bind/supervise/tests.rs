@@ -39,7 +39,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use super::super::authority_tests::{private, states};
 use super::super::descriptor;
 use super::super::fixture::{make_fifo, temp_base};
-use super::super::held_directory::PINNED;
+use super::super::held_directory::{HeldDirectory, PINNED};
 use super::super::mappings::STAGING_SUFFIX;
 use super::super::mappings_tests;
 use super::super::tool_tests::{forbid, refuse};
@@ -365,7 +365,8 @@ fn policy() -> Policy {
 }
 
 /// The cases' table of exit codes: 0 a stop, 3 a rerun, 4 a hold, 5 a deposed end, 6 a fault, 9 the volume's
-/// last end, as a fault, 11 a planned rerun, 1 the label the start carried, and no label for any other code.
+/// last end, as a fault, behind which the next start follows a reset, 11 a planned rerun, 1 the label the
+/// start carried, and no label for any other code.
 fn exited(code: i32, carried: Option<Ended>) -> Exited {
     let label = match code {
         0 => Some(Ended::Stopped),
@@ -381,6 +382,7 @@ fn exited(code: i32, carried: Option<Ended>) -> Exited {
         label,
         planned: code == 11,
         last: code == 9,
+        reset: code == 9,
     }
 }
 
@@ -1135,6 +1137,184 @@ fn an_exit_code_names_its_label_and_the_volume_s_last_end_starts_no_child() {
     );
 }
 
+/// One supervision over `stage` that ends at its first start, under the table `exited`. Returns how it
+/// ended, what the shell said and the count of the starts whose words the shell asked for. A start's
+/// words are those of a child that ends at once, and they come with the supervision's stop request,
+/// which the shell reads ahead of that child's end: a supervision that starts a child ends on the stop
+/// request behind one start, whose line stands in the record, and one that starts none ends by itself.
+/// The stop can reach the child ahead of its first line, so a case reads the start from the record and
+/// the count, and nothing from the stub's files.
+fn first_start(
+    stage: &Stage,
+    exited: &dyn Fn(i32, Option<Ended>) -> Exited,
+) -> (Result<Stopped, Failed>, String, usize) {
+    let stop = AtomicBool::new(false);
+    let asked = Cell::new(0);
+    let words = |incarnation: Incarnation, ended: Option<Ended>, _: bool, status: RawFd| {
+        asked.set(asked.get() + 1);
+        stop.store(true, Ordering::Release);
+        let (incarnation, status) = (incarnation.get().to_string(), status.to_string());
+        let dir = stage.dir.as_os_str().to_owned();
+        let words = ["-c", STUB, "stub"].map(OsString::from).into_iter();
+        let own = [incarnation.as_str(), word(ended), "exit-0", status.as_str()];
+        words.chain([dir]).chain(own.map(OsString::from)).collect()
+    };
+    let mut err = Vec::new();
+    let ended = supervise(Supervision {
+        state: &stage.state,
+        volume: stage.volume(),
+        instance: instance(),
+        host: host(),
+        program: Program {
+            path: Path::new("/bin/sh"),
+            words: &words,
+            exited,
+        },
+        policy: policy(),
+        time: &Source::INITIAL,
+        cell: &StatusCell::default(),
+        ranges: &[],
+        stop: &stop,
+        err: &mut err,
+    });
+    (ended, String::from_utf8(err).unwrap(), asked.get())
+}
+
+/// The bytes of the record of `stage` behind one supervision whose one child ended with status 9, the
+/// end the cases' table reads as one behind which the next start follows a reset.
+fn cycle_ended(stage: &Stage) -> Vec<u8> {
+    let volume = stage.volume();
+    let (ended, said) = supervised(stage, &["exit-9"], |stage| {
+        until("the first start", || stage.starts().first().cloned());
+        until("the supervision's own return", || {
+            let free = Record::open(&stage.state, volume);
+            free.ok().flatten().map(drop)
+        });
+    });
+    assert!(matches!(ended, Ok(Stopped::Last(9))), "{ended:?}");
+    assert_eq!(said, "");
+    let lines = stage.record();
+    let (Some(start), Some(end)) = (lines.first(), lines.last()) else {
+        panic!("a start and its end: {lines:#?}");
+    };
+    assert!(start.starts_with("start volume=vol-0a "), "{start}");
+    assert!(end.ends_with(" exit=9 label=fault"), "{end}");
+    fs::read(stage.state.join(RECORD_NAME)).unwrap()
+}
+
+/// RESET-AHEAD: a supervision whose record's newest end is the exit the table reads as one behind which
+/// the next start follows a reset starts no child. It ends as unreset with that code, ahead of its one
+/// read of the host key, which would say a line, and it leaves the record's bytes as they stood: a
+/// second such start reads the same end and ends the same. A shell that began with no last end, as one
+/// that reads nothing of its record does, would ask for its first child's words and end on the stop
+/// request, and one that wrote a line of its refusal would change the record's bytes.
+#[test]
+fn a_start_behind_a_cycle_s_end_starts_no_child_and_leaves_the_record_as_it_stood() {
+    exact_child::run(
+        "bind::supervise::tests::a_start_behind_a_cycle_s_end_starts_no_child_and_leaves_the_record_as_it_stood",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-unreset");
+            let cycle = cycle_ended(&stage);
+            for refusal in 1..=2 {
+                let (ended, said, asked) = first_start(&stage, &exited);
+                assert!(
+                    matches!(ended, Ok(Stopped::Unreset(9))),
+                    "{refusal}: {ended:?}"
+                );
+                assert_eq!(asked, 0, "a refused start asks for no child's words");
+                assert_eq!(said, "", "the refusal stands ahead of the one read");
+                let record = fs::read(stage.state.join(RECORD_NAME)).unwrap();
+                assert_eq!(record, cycle, "refusal {refusal} leaves the record's bytes");
+            }
+            assert_eq!(stage.starts().len(), 1, "the cycle's one child");
+            assert_eq!(no_child_stands(&stage), Ok(()));
+        },
+    );
+}
+
+/// RESET-AHEAD: behind a reset, which empties the record in place, the start that a cycle's end held
+/// goes on: the supervision makes its one read, starts its first child under no label and ends on its
+/// stop request. A shell that kept the end by a mark of its own, which a reset does not empty, would
+/// refuse this start too.
+#[test]
+fn a_start_behind_a_reset_of_a_cycle_s_end_goes_on() {
+    exact_child::run(
+        "bind::supervise::tests::a_start_behind_a_reset_of_a_cycle_s_end_goes_on",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-reset-start");
+            cycle_ended(&stage);
+            let (ended, ..) = first_start(&stage, &exited);
+            assert!(matches!(ended, Ok(Stopped::Unreset(9))), "{ended:?}");
+            let held = HeldDirectory::open(&stage.state).unwrap();
+            let records = reset_files(&held, &[]).expect("the record's file");
+            emptied_in_place(records).expect("the emptying");
+            assert_eq!(stage.record(), Vec::<String>::new());
+            let (ended, said, asked) = first_start(&stage, &exited);
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!((said.as_str(), asked), (NO_AGENT, 1));
+            let record = stage.record();
+            assert!(record[0].starts_with("start volume=vol-0a "), "{record:#?}");
+            assert_eq!(no_child_stands(&stage), Ok(()));
+        },
+    );
+}
+
+/// RESET-AHEAD holds the exit the table reads so and nothing else: behind each other record a start
+/// goes on as it does over an empty one, with the shell's one read and one child. The table of these
+/// rows reads status 2 as a last end behind which no reset comes, as the owner's does for a refusal.
+/// The rows are an exit the table starts a child behind, that last end, an end by the signal whose
+/// number is the cycle's code, a cycle's end behind which a later child's end stands, a record with no
+/// end, and a cycle's end that a write left in part, as its last bytes and on a line that a later write
+/// closed. A shell that refused behind every last end, that read a wait's number whatever its kind,
+/// that took the first such end of the record or that read a part of a line as a line fails its row.
+#[test]
+fn a_start_behind_any_other_end_a_part_of_a_line_or_no_end_goes_on() {
+    exact_child::run(
+        "bind::supervise::tests::a_start_behind_any_other_end_a_part_of_a_line_or_no_end_goes_on",
+        CHILD_DEADLINE,
+        || {
+            let refusing = |code: i32, carried: Option<Ended>| Exited {
+                last: code == 2 || code == 9,
+                ..exited(code, carried)
+            };
+            let head = "volume=vol-0a incarnation=4 at_us=7";
+            let cycle = format!("end {head} exit=9 label=fault");
+            let rows = [
+                ("a hold", format!("end {head} exit=4 label=held\n")),
+                ("a refusal", format!("end {head} exit=2 label=none\n")),
+                ("a kill", format!("end {head} signal=9 label=none\n")),
+                (
+                    "a later end",
+                    format!(
+                        "{cycle}\nend volume=vol-0a incarnation=5 at_us=9 exit=3 label=rerun\n"
+                    ),
+                ),
+                (
+                    "no end",
+                    format!("status {head} phase=Serving\nline {head} text=exit=9\n"),
+                ),
+                ("a part at the record's end", cycle.clone()),
+                ("a part on a closed line", format!("{cycle}\r\n")),
+            ];
+            for (row, record) in rows {
+                let stage = Stage::new("supervise-other-ends");
+                fs::write(stage.state.join(RECORD_NAME), &record).unwrap();
+                let (ended, said, asked) = first_start(&stage, &refusing);
+                assert!(matches!(ended, Ok(Stopped::Requested)), "{row}: {ended:?}");
+                assert_eq!((said.as_str(), asked), (NO_AGENT, 1), "{row}");
+                let written = fs::read_to_string(stage.state.join(RECORD_NAME)).unwrap();
+                let started = written
+                    .split('\n')
+                    .filter(|line| line.starts_with("start "));
+                assert_eq!(started.count(), 1, "{row}: {written:?}");
+                assert_eq!(no_child_stands(&stage), Ok(()), "{row}");
+            }
+        },
+    );
+}
+
 #[test]
 fn a_child_that_ends_as_planned_starts_again_behind_the_first_backoff() {
     exact_child::run(
@@ -1493,6 +1673,7 @@ fn each_start_s_words_take_the_core_s_label_and_its_unsettled_state() {
                     label,
                     last: false,
                     planned: false,
+                    reset: false,
                 }
             };
             let acts = ["exit-11", "exit-12", "exit-4", "exit-4"];

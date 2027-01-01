@@ -20,7 +20,9 @@
     "pub(crate) const STOPPED: u8 = 0;",
     "pub(crate) const FAILED: u8 = 1;",
     "pub(crate) const REFUSED: u8 = 2;",
-    "pub(crate) const CYCLE: u8 = 9;"
+    "pub(crate) const CYCLE: u8 = 9;",
+    "Ok(Stopped::Unreset(code)) => {",
+    "\"refused: the record's last end is a child's exit with status {code}, the end of its store \\"
    ]
   },
   {
@@ -31,7 +33,10 @@
     "The unit starts the supervisor directly (`Type=exec`) and restarts an ended one a second later with no limit on its starts (`Restart=always`, `RestartSec=1`, `StartLimitIntervalSec=0`), except behind its statuses 2 and 9 (`RestartPreventExitStatus=2 9`).",
     "behind a `run` that ends with status 2 the supervisor starts no child and ends with status 2 itself",
     "Status 9 is the end of the owner's store cycle, behind which the supervisor starts no child either, and the next start follows a `reset`.",
-    "Where that end left a device in reach of memory, the run's line says the same in the same order: no start follows until an operator has made the `reset`, and the start behind it takes the proofs where it finds the mark of the boot."
+    "Where that end left a device in reach of memory, the run's line says the same in the same order: no start follows until an operator has made the `reset`, and the start behind it takes the proofs where it finds the mark of the boot.",
+    "Behind a status 9 the supervisor keeps that wait across activations: a later start of the unit, by a boot or by `systemctl start`, starts no child while the last end in the supervisor's record of the state directory is a child's exit with status 9.",
+    "It prints `kestrike-owner: supervise: refused: the record's last end is a child's exit with status 9, the end of its store cycle, and no reset has emptied the record since: no child is started, and the next start follows a reset of the state directory`, writes nothing into the record and ends with status 9 again, until a `reset` has emptied the record.",
+    "Behind a status 2 no such wait is kept: the start behind the operator's correction runs."
    ]
   },
   {

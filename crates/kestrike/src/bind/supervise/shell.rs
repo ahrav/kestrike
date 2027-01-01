@@ -149,6 +149,20 @@
 //!   keeps its start's label. The core reads the label of the caller's table, so its backoff, its kept
 //!   takeover and the record's `end` line follow that table, and a label `takeover` that the core keeps
 //!   stands in the words.
+//! - RESET-AHEAD: no child starts behind an end that the caller's table reads as one behind which the next
+//!   start follows a reset ([`Exited::reset`]), until a reset has emptied the record. Behind the
+//!   supervisor's lock, ahead of the one read of `keyed` and of the first start, the shell reads its
+//!   record's newest end through the record's own descriptor (`Record::newest_end`). Where that end is
+//!   an exit whose code the table reads so, the shell starts nothing, writes nothing into the record
+//!   and returns [`Stopped::Unreset`] with the code: the record is the list of what children did, and a
+//!   start that starts none adds nothing to it. A reset empties the record in place (`record`), so the
+//!   start behind it reads no end and goes on. An exit of any other code, an end by a signal of any
+//!   number, a record with no end and an `end` line that a write left in part start as every start
+//!   does. A row of the table that reads `reset` reads `last` as well, so within one supervision
+//!   LAST-END holds the same end. The rule holds an end that the record states: it does not hold one
+//!   whose line no supervisor wrote, as where the supervisor was killed between its child's exit and
+//!   the append, nor one whose line a loss of power took ahead of the record's write-back, since the
+//!   record is written with no sync (`record`).
 
 use std::ffi::OsString;
 use std::fmt;
@@ -255,6 +269,11 @@ pub struct Exited {
     pub planned: bool,
     /// Whether the shell starts no child behind this end (LAST-END).
     pub last: bool,
+    /// Whether the start behind this end follows a reset of the state directory: a supervision that
+    /// finds the code as its record's newest end starts no child (RESET-AHEAD). A row that reads so
+    /// reads `last` as well. The shell asks it of an exit code that a record states, under no carried
+    /// label, so the answer rests on the code alone.
+    pub reset: bool,
 }
 
 /// The child the shell starts for each incarnation.
@@ -317,6 +336,10 @@ pub enum Stopped {
     /// supervisor, ended it (LAST-END). A supervision whose stop was asked, and whose child then exited
     /// with such a code, ends so as well: the last end is what its caller must not lose.
     Last(i32),
+    /// The record's newest end is a child's exit with this code, which the caller's table reads as one
+    /// behind which the next start follows a reset, and no reset has emptied the record since: the
+    /// supervision started no child and left the record as it stood (RESET-AHEAD).
+    Unreset(i32),
 }
 
 /// Why a supervision ended short (FAILURE-ENDS-THE-SHELL).
@@ -326,7 +349,7 @@ pub enum Failed {
     TimeNamespace(Refused),
     /// Another process holds the lock of the state directory: a supervisor of the same state directory.
     Supervised,
-    /// The supervisor's record did not open.
+    /// The supervisor's record did not open, or its newest end did not read (RESET-AHEAD).
     Record(io::Error),
     /// A launch made the child `pid` and no descriptor of it, so the shell cannot read its end.
     Partial { pid: u32, error: io::Error },
@@ -389,7 +412,8 @@ thread_local! {
 }
 
 /// Runs the supervision of one volume to its end: a stop request carried out, or the volume's last end
-/// under this supervisor, each with every child reaped.
+/// under this supervisor, each with every child reaped; or a start that stood behind an end whose next
+/// start follows a reset, with no child started (RESET-AHEAD).
 ///
 /// Behind the supervisor's lock and ahead of its first start, the shell makes its one read of the state
 /// directory's host key and assignment under the owner lock (`keyed`) and builds its host agent from them
@@ -447,6 +471,14 @@ pub fn supervise(supervision: Supervision<'_>) -> Result<Stopped, Failed> {
         Ok(None) => return Err(Failed::Supervised),
         Err(error) => return Err(Failed::Record(error)),
     };
+    // RESET-AHEAD: the record's newest end is read under the supervisor's lock, ahead of the one read of
+    // `keyed` and of every start.
+    let ended = record.newest_end().map_err(Failed::Record)?;
+    if let Some(Waited::Exit(code)) = ended.map(|end| end.waited)
+        && (program.exited)(code, None).reset
+    {
+        return Ok(Stopped::Unreset(code));
+    }
     let mut shell = Shell {
         core,
         keeper: Unpublished::new(),

@@ -37,8 +37,11 @@
 //! of the function of the binder's module file that calls the agent's constructor (ONE-AGENT of `agent`;
 //! the closed-gates rule of `gates_closed_tests` holds each gate's constructors); it numbers
 //! no incarnation and decides no backoff, which are the core's (CORE-DECIDES of `shell`); it persists
-//! nothing but the record files and the report file, beside what that acquisition does, and reads none
-//! of them back into a start (`record`, `report`): of its record it reads the last byte at its
+//! nothing but the record files and the report file, beside what that acquisition does, and reads the
+//! report file back into no start (`report`) and one fact of its record into each (`record`): the
+//! record's newest end,
+//! behind which it starts no child where the caller's table says that a reset comes first (RESET-AHEAD of
+//! `shell`). Beside that it reads of its record the last byte at its
 //! open and the length, the length also for its agent (EMPTYING-TOLD of `record`); it signals through a
 //! child's process descriptor alone and sends no `SIGKILL` (DESCRIPTOR-ONLY of `shell`).
 //!

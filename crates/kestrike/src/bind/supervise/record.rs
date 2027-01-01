@@ -89,7 +89,9 @@
 //!   turns (ERASED-ON-RESET of `agent`); nothing of the answer reaches a start.
 //!
 //! The record is written with no sync: it is what an operator and a starter read of a running supervisor,
-//! and nothing of it is read back into a start: of its record the supervisor reads the last byte, once,
+//! and one fact of it is read back into a start, its newest end ([`Record::newest_end`]), behind which a
+//! supervisor starts no child where a reset comes first (RESET-AHEAD of `shell`). Beside that fact the
+//! supervisor reads of its record the last byte, once,
 //! at its open, to tell a line that was cut (`unterminated`), and the file's length, there and ahead of
 //! its agent's turns (EMPTYING-TOLD). Each `at_us` is a reading of the boot clock of the boot that
 //! wrote its line, and the core numbers a volume's incarnations within a boot. The file outlives a boot and
@@ -110,6 +112,7 @@ use std::path::Path;
 use super::super::held_directory::HeldDirectory;
 use super::super::mappings::{Mappings, STAGING_SUFFIX};
 use super::super::tool::{Word, raw};
+use super::reader::{Finished, ended};
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase, Withdrawal};
 use crate::host::link::Incarnation;
@@ -384,6 +387,16 @@ impl Record {
     ) -> io::Result<()> {
         let fields = format!("{waited} label={}", word(label));
         self.append("end", incarnation, at_us, fields.as_bytes())
+    }
+
+    /// The record's newest end, read through the record's own descriptor (`reader::ended`): the file that
+    /// the supervisor's lock holds one writer of (ONE-SUPERVISOR) and that a reset empties in place.
+    ///
+    /// # Errors
+    ///
+    /// As `reader::ended`.
+    pub(super) fn newest_end(&self) -> io::Result<Option<Finished>> {
+        ended(&self.file)
     }
 
     /// The `line` line of `text`, a line of the standard output of the child of `incarnation` that is no open

@@ -194,6 +194,10 @@ impl End {
 /// - Behind a refusal and behind the end of a store cycle the supervisor starts no child, and each waits for
 ///   an operator: no restart changes a refused configuration, key file or value of the start, and the start
 ///   behind a cycle's end follows a reset. Every other end is followed by the next start.
+/// - The end of a store cycle alone holds a later start as well: a supervisor that finds it as its
+///   record's newest end starts no child until a reset has emptied the record
+///   (RESET-AHEAD of the supervisor's shell). A refusal holds none: its operator's correction changes
+///   the file, the key or the host, and nothing in the state directory.
 pub(crate) fn exited(status: i32, carried: Option<Label>) -> Exited {
     let listed = ENDS
         .iter()
@@ -212,6 +216,7 @@ pub(crate) fn exited(status: i32, carried: Option<Label>) -> Exited {
         label,
         last: matches!(end, Some(End::Refused | End::Cycle)),
         planned: end == Some(End::Planned),
+        reset: end == Some(End::Cycle),
     }
 }
 

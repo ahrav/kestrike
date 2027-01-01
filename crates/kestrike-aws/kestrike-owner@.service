@@ -14,7 +14,9 @@ Restart=always
 RestartSec=1
 # 2: a refused command line or configuration, of the supervisor's own or of the owner it started, or a build that
 # holds no supervisor. 9: the owner's store cycle ended, and the next start follows a reset. Both wait for an
-# operator.
+# operator. Behind a 9 a new activation of the unit, by a boot or by a start request, starts no owner either: the
+# supervisor finds the cycle's end as the last end of its record in the state directory, says so on standard error,
+# writes nothing and ends with status 9 again, until a reset of the state directory has emptied the record.
 RestartPreventExitStatus=2 9
 # A stop reaches the supervisor and the owner it started; the supervisor forwards it, reaps the owner and exits 0.
 # The supervisor sends no SIGKILL: an owner that outlasts the stop timeout is ended by it. The timeout stands above

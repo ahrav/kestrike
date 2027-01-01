@@ -64,7 +64,9 @@ const UNIT: &str = include_str!("../../../kestrike-owner@.service");
 /// read refuses for the host key, and the supervision builds no agent.
 const NO_AGENT: &str = "kestrike-owner: supervise: agent none: host key\n";
 
-/// Only a refusal and the cycle's end suppress the next child start.
+/// Only a refusal and the cycle's end suppress the next child start, and the cycle's end alone holds a
+/// later supervisor's start to a reset: a table that read a refusal so would refuse every start behind a
+/// corrected configuration until a reset erased the store.
 #[test]
 fn each_status_of_run_names_its_label_and_a_refusal_and_a_cycle_s_end_alone_start_no_child() {
     let statuses: Vec<i32> = ENDS
@@ -103,6 +105,7 @@ fn each_status_of_run_names_its_label_and_a_refusal_and_a_cycle_s_end_alone_star
                 label,
                 last,
                 planned,
+                reset: status == 9,
             };
             assert_eq!(read, expected, "{status} behind {carried:?}");
             let rows = LABELS.iter().filter(|(_, listed)| *listed == read.label);
@@ -206,6 +209,13 @@ fn a_supervision_s_end_names_the_word_s_status() {
     let cycle = "the child ended with status 9, the end of its store cycle: no next child is started, and \
                  the next start follows a reset";
     assert_eq!(ended_as(&Ok(Stopped::Last(9))), (9, Some(cycle.to_owned())));
+    let unreset = "refused: the record's last end is a child's exit with status 9, the end of its store \
+                   cycle, and no reset has emptied the record since: no child is started, and the next \
+                   start follows a reset of the state directory";
+    assert_eq!(
+        ended_as(&Ok(Stopped::Unreset(9))),
+        (9, Some(unreset.to_owned()))
+    );
     let second = "refused: another supervisor holds this state directory";
     assert_eq!(
         ended_as(&Err(Failed::Supervised)),
@@ -484,7 +494,10 @@ fn stub(files: &Path, name: &str, statuses: &str) -> PathBuf {
 /// with status 4, a hold, and its next with status 2, a refusal: the word starts the second child with the
 /// first one's label, starts none behind the refusal and ends with status 2 and the line that says so. A
 /// second supervision's child ends with status 9, the end of a store cycle: the word starts none behind it
-/// and ends with status 9. Each child's words are `run`, the configuration's path, the incarnation of its
+/// and ends with status 9. A third supervision stands behind that end with no reset between: the word
+/// starts no child, so its stub writes no words, says the one line that names the reset and the record
+/// and no line of the shell's one read, ends with status 9 and leaves the record's bytes as they stood.
+/// Each child's words are `run`, the configuration's path, the incarnation of its
 /// `start` line in the record, the label of the end ahead of it, `none` for a supervision's first, and the
 /// number of its status descriptor, which the shell chose. Each `start` line names the volume of the
 /// mappings.
@@ -517,6 +530,25 @@ fn tabled() {
     let held_then_refused = supervised("held-then-refused", "4 2");
     let cycle = supervised("cycle", "9");
     let record = std::fs::read_to_string(state.join(RECORD_NAME)).expect("the record");
+    let unreset = {
+        let program = stub(&files, "unreset", "0");
+        let (stop, mut err) = (AtomicBool::new(false), Vec::new());
+        let word = Supervise {
+            program: &program,
+            stop: &stop,
+            err: &mut err,
+        };
+        let ended = word.run(&config, &loaded);
+        let started = std::fs::exists(format!("{}.words", program.display()));
+        let said = String::from_utf8(err).expect("a line of text");
+        (ended, said, started.expect("the look for the stub's words"))
+    };
+    let held = "kestrike-owner: supervise: refused: the record's last end is a child's exit with status 9, \
+                the end of its store cycle, and no reset has emptied the record since: no child is \
+                started, and the next start follows a reset of the state directory\n";
+    assert_eq!(unreset, (9, held.to_owned(), false));
+    let behind = std::fs::read_to_string(state.join(RECORD_NAME)).expect("the record");
+    assert_eq!(behind, record, "a refused start leaves the record's bytes");
     let opens = format!("start volume={VOLUME} incarnation=");
     let starts = record.lines().filter(|line| line.starts_with("start "));
     let started: Vec<&str> = starts
@@ -562,10 +594,12 @@ fn tabled() {
 }
 
 /// The word starts each child with the label of the end ahead of it and ends behind a refusal or the end of
-/// a store cycle ([`tabled`]): it hands the shell the table of the statuses of `run` and the words of a
+/// a store cycle, and it starts no child behind a cycle's end that its record shows ([`tabled`]): it hands
+/// the shell the table of the statuses of `run` and the words of a
 /// start. A word that handed the shell a table that names no label and no last end would start a third
 /// child behind the refusal and run into the child's deadline, which runs from its start; one whose words
-/// left the label out would start the second child with `none`.
+/// left the label out would start the second child with `none`; and one whose table held no start to a
+/// reset would start the stub of its third supervision, whose words then stand.
 #[test]
 fn the_word_starts_each_child_with_the_last_end_s_label_and_ends_behind_a_refusal_or_a_cycle_s_end()
 {

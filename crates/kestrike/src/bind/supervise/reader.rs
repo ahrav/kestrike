@@ -574,6 +574,19 @@ pub(super) fn within(state: &Path, bound: u64) -> io::Result<Reading> {
     tail(state, bound).map(|tail| read(&tail))
 }
 
+/// The newest end of `record`, the descriptor a supervisor appends to its record through
+/// (NEWEST-BY-ORDER, WHOLE-LINES-ONLY), read as [`newest`] reads a record: its last [`TAIL_BYTES`] at the
+/// most, from behind the first line of a tail that begins behind the record's first byte. `None` for a
+/// record with no whole `end` line in those bytes, as a reset leaves one. The descriptor appends, so the
+/// place this read leaves it at moves no write.
+///
+/// # Errors
+///
+/// The error of the read of the file's length, of the seek and of the read.
+pub(super) fn ended(record: &File) -> io::Result<Option<Finished>> {
+    last(record, TAIL_BYTES).map(|tail| read(&tail).end)
+}
+
 /// The newest child of the record in `state`, a hold of the state directory that `named` names. `None` for
 /// a record with no
 /// child ([`runs`]), and for one whose last whole `start` line reads as no child: the children ahead of
@@ -604,7 +617,7 @@ pub(super) fn newest_run(state: &HeldDirectory, named: &Path) -> io::Result<Opti
         let exposed = Exposed { path, owner, mode };
         return Err(io::Error::new(io::ErrorKind::InvalidData, exposed));
     }
-    let (mut runs, newest) = children(&last(record, TAIL_BYTES)?);
+    let (mut runs, newest) = children(&last(&record, TAIL_BYTES)?);
     Ok(runs.pop().filter(|_| newest))
 }
 
@@ -639,14 +652,14 @@ impl std::error::Error for Exposed {}
 /// begins at a line's first byte, and a tail that holds no line feed gives nothing.
 fn tail(state: &Path, bound: u64) -> io::Result<Vec<u8>> {
     last(
-        HeldDirectory::regular_at(&state.join(RECORD_NAME), false)?,
+        &HeldDirectory::regular_at(&state.join(RECORD_NAME), false)?,
         bound,
     )
 }
 
 /// [`tail`] over the opened `record`: one read of its last `bound` bytes and of no byte ahead of them, so
 /// the read does not tell a first line that is whole from one that is cut.
-fn last(mut record: File, bound: u64) -> io::Result<Vec<u8>> {
+fn last(mut record: &File, bound: u64) -> io::Result<Vec<u8>> {
     let from = record.metadata()?.len().saturating_sub(bound);
     record.seek(SeekFrom::Start(from))?;
     let mut tail = Vec::new();

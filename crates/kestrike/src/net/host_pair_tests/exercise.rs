@@ -268,7 +268,17 @@
 //! child can reach `Serving`, and the second case its kill. Over a table with no record of the volume the
 //! first child of the unit ends ahead of its plan, refused at status 2, the supervisor starts no child
 //! behind a refusal, and `start`, which waits for a serving child only while its unit stays active, ends
-//! short where the unit reads `inactive` or `failed`, as it reads behind that end. The cases give `start` and
+//! short where the unit reads `inactive` or `failed`, as it reads behind that end. A case that runs behind
+//! a cycle that met a status 9, over a state directory that no `reset` emptied since, ends at its `start`
+//! the same way: the unit's supervisor finds that end as the last end of its record, starts no child,
+//! prints `kestrike-owner: supervise: refused: the record's last end is a child's exit with status 9, the
+//! end of its store cycle, and no reset has emptied the record since: no child is started, and the next
+//! start follows a reset of the state directory` into the unit's journal, writes nothing into the record
+//! and ends with status 9, which the unit does not restart on. `start` then reads the unit as `failed`
+//! and ends with status 1 and the line `kestrike-owner: start: unit=kestrike-owner@<i>.service
+//! state=failed: the unit does not run, and the supervisor's record shows no child that serves` on
+//! standard error, behind its `bind status=0` line, and the case fails at its `start` with that status:
+//! the cycle's `reset` is a step of the cell ahead of the case, as the seed is. The cases give `start` and
 //! `supervised-restart` no bound of their own: the lane's deadline bounds a case, and a run by hand has
 //! none.
 //!
