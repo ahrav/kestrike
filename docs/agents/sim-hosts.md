@@ -2215,8 +2215,9 @@ The state directory and its `roots`, `logs`, `builds`, `assignments` and
 other user, and every existing directory above the state directory must
 be a real directory owned by root or `sim` and writable by no group or
 other user unless it is sticky. Directly below a sticky directory that its
-group or others can write, the next directory on the path, the state
-directory included, must stand on that directory's mount, by the mount IDs
+group or others can write, the next directory that the path looks up by a name
+other than `..`, the state directory included, must stand on that
+directory's mount, by the mount IDs
 that `statx` reports; where it reports none, as before Linux 5.8, the start
 is refused. These checks run at start; they constrain
 other users, not root or `sim`.

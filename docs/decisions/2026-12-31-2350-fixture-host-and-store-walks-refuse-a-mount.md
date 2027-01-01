@@ -14,7 +14,10 @@ where an ID of one of them is unread. They stand in three files:
   `crates/campaign-supervisor/src/store/view.rs`, the store of the
   `campaign` binary. `ancestors` holds the path itself to the rule as
   well, since its callers open the entry there later; where that path is
-  absent, there is no level to judge.
+  absent, there is no level to judge. A view, and a store under its lock,
+  have their directory open, and `ancestors_of` holds them to the same rule
+  by that handle and the `..` of each handle above it, so the directory
+  judged is the one used, whatever its name leads to by then.
 
 A `..` step is no such name, and below a directory with no group or other
 write bit nothing changes.
@@ -46,7 +49,8 @@ path with `Refusal::Ancestor`, whose text is then a sentence that names
 the level and the sticky directory. On a kernel before Linux 5.8, which
 reports no mount ID, both refuse every level directly below such a
 directory. The hosts' walk and the store's read a mount ID at such a level
-alone, so a path with no such directory costs them no further call.
+alone. A path with no such directory costs the hosts' walk no further call,
+and the store's walk by handles one open for each level.
 
 The cases plant the mount IDs, or script the error of a read, and mount
 nothing.

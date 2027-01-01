@@ -31,9 +31,13 @@ sticky one on a kernel before Linux 5.8, under a filter that answers
 `statx` with `ENOSYS`, and off Linux, where neither walk reads an ID.
 
 What a caller sees: a `TMPDIR` that is a mount of its own directly below
-`/tmp`, or that lies below one, is refused with a sentence that names the
-sticky directory and the entry, at the exit status of the walk's other
-refusals. A `TMPDIR` outside the sticky directory passes as before.
+`/tmp`, or that lies below one, is refused at the exit status of the walk's
+other refusals. Where the walk comes to this rule, its sentence names the
+sticky directory and the entry. A refusal ahead of it keeps its own sentence:
+that of the walk for an entry's owner or its mount's record, and that of a
+check which a tool makes ahead of the walk, as `start-form-overlays` refuses
+each scratch directory below one that others can write. A `TMPDIR` outside the
+sticky directory passes as before.
 
 The test premise `takes_a_worktree` of `tests/pre_push_checks/exits.rs`
 follows the first walk. The two walks and the premise each keep a
