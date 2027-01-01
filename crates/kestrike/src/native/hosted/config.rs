@@ -710,7 +710,7 @@ impl Config {
         borrowed.collect()
     }
 
-    /// Checks the value: the whole of what a start refuses ahead of any native step, but for the mappings' lock and file, which the start reads, and for the room of what grows with the entries, which the start reserves behind this call and refuses as [`ConfigError::EntryStorage`]. THE WHOLE IS HELD AT LOAD is the last check: the sum of the start's parts is compared with the stated limit, `dataplane.engine_bytes`, and nothing is debited for it; the entries' one debit follows on the budget built from that limit.
+    /// Makes the load-time checks of the value, and not every check a start makes ahead of a native step: behind this call the start reads the mappings' lock and file, and reserves the room of what grows with the entries, which it refuses as [`ConfigError::EntryStorage`]. THE WHOLE IS HELD AT LOAD is the last check: the sum of the start's parts is compared with the stated limit, `dataplane.engine_bytes`, and nothing is debited for it; the entries' one debit follows on the budget built from that limit.
     ///
     /// # Errors
     ///

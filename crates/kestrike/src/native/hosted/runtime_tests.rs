@@ -1427,9 +1427,9 @@ fn a_held_start_frees_its_room_ahead_of_giving_its_reservation_back() {
     );
 }
 
-/// Each block of the room a start reserves has the room its count of entries asks, at 1, 6, 64 and 65 entries, in the order the blocks are reserved: the polling side's driven records and its list of the driven entries, `N` each; a turn's work, `2N`, and its reports, `3N`; the request driver's operation records and free IDs, `N` each; the occupied words and the stepped words, one for each 64 entries begun in each; the waiting queue, `N`; the buckets of the index of sent pending invalidates, the next power of two at or above `N`; and its links, `N`. The counts are written out by hand. Each block holds nothing ahead of the hand-over: its length reads zero at each of the four counts.
+/// Each block of the room a start reserves has the room its count of entries asks, at 1, 6, 64 and 65 entries, in the order the blocks are reserved: the polling side's driven records and its list of the driven entries, `N` each; a turn's work, `2N`, and its reports, `3N`; the request driver's operation records and free IDs, `N` each; the occupied words and the stepped words, one for each 64 entries begun in each; the waiting queue, `N`; the buckets of the index of sent pending invalidates, the next power of two at or above `N`; and its links, `N`. The counts are written out by hand. No element is left in a block ahead of the hand-over: its length reads zero at each of the four counts. A length shows no first touch: the case does not hold which thread first writes a block's memory.
 ///
-/// The case rejects a block reserved for another count than the one its fill needs, which the body or the driver's build would then grow behind the port's start, and a block the calling thread writes: a set whose words are written where they are reserved holds two of them at 65 entries.
+/// The case rejects a block reserved for another count than the one its fill needs, which the body or the driver's build would then grow behind the port's start, and a block handed over with an element left in it: a set whose words are written where they are reserved, and left there, holds two of them at 65 entries.
 #[test]
 fn each_block_of_a_start_s_room_has_the_room_its_count_of_entries_asks() {
     let rooms = |entries: u32| {

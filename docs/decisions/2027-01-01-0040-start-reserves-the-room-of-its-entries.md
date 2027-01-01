@@ -18,20 +18,22 @@ once, each by a reservation that the allocator can refuse: the
 operation records and their free IDs, the occupied set, the set of the
 entries a turn's step reads, the waiting queue, and the buckets and the
 links of the index of sent pending invalidates. The memory holds no
-value. `Driver::new` fills each block into its room and allocates none
-of them. It refuses memory reserved for another count of entries than
-its configuration's as `DriverError::Entries`, the kind of a table of
-no operation.
+value. `Driver::new` allocates none of the blocks. It fills the
+records, their free IDs, the two sets and the index into their room,
+and the waiting queue stays empty until a submit. It refuses memory
+reserved for another count of entries than its configuration's as
+`DriverError::Entries`, the kind of a table of no operation.
 
 The start's four further blocks are its polling side's: the records of
 the requests it drives, its list of them, a turn's work and a turn's
 reports. `Reserved::of` of
 `crates/kestrike/src/native/hosted/runtime.rs` is the one place a start
 allocates the eleven. The start's first half, `reserved`, calls it, and
-the launch hands the room to the polling thread, which fills each block
-where it builds the runtime's body and the driver, behind the
-bring-up's stages. Each block is still first written by the polling
-thread, the thread that uses it.
+the launch hands the room to the polling thread, which builds the
+runtime's body and the driver in it, behind the bring-up's stages. That
+build fills the records of the driven requests; the list of them, a
+turn's work and a turn's reports stay empty until a turn uses them. The
+calling thread hands each block over with no element in it.
 
 A start between its two halves holds the room and the reservation
 together, and gives the reservation back last: the room is freed while
@@ -51,8 +53,9 @@ allocator refuses:
   at or above each client's `caps.slots`. Neither is promised to start:
   every other check of the configuration judges the new value, and a
   start that another thread of the process made meanwhile stands.
-- `Config::engine_bytes_needed` runs the load's checks alone and
-  reserves nothing, so it does not answer this kind.
+- `Config::engine_bytes_needed` runs the load's checks alone: it takes
+  no latch and reserves no room for the entries, so it does not answer
+  this kind. It does allocate.
 - The client program `kestrike-client` ends such a start ahead of every
   stage: its end record's `failed` reads `unstarted`.
 - The C start returns `KESTRIKE_START_CONFIG_ENTRIES` (122), the number
