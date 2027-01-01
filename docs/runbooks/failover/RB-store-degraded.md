@@ -345,7 +345,12 @@
       `{escalation_store}` with that record. This read stops no unit, and a unit that starts again by
       itself still does so. The stop of a held unit is an act of
       [step R1](#step-r1-stop-the-reconciler-before-the-restore): one that is not stopped may run on until a run of
-      that step or the restore's contacts act. The branches below apply to a unit that no hold holds.
+      that step or the restore's contacts act. Where a unit of this case runs and its journal line names
+      `AccessDeniedException`, the case above for a unit that runs and whose line names a code does not take it: also
+      escalate to `{escalation_owner}`, the contact that the case above names for a denial, with the line and what was
+      read of the holds and, where another run holds the lock, with the listing of its holder that step R1's Action
+      gives. This changes nothing on the unit.
+      The branches below apply to a unit that no hold holds.
     - Exit 1 with `store table ...: DescribeTable call failed` and `stage: Connect` or `stage: Exchange` in the
       line: the start asked for the table twice, one call right behind the other, and the second call, which the
       line names, ended on the wire, before its first request byte or before a complete reply, which the outage itself gives. The unit starts again by itself; read
@@ -449,7 +454,9 @@
   a branch made them; for each hold reported under the Deviation's four-state rule, the hold's lines, the unit's
   `is-enabled` and `is-active` words, the time of that read and the escalation; for a file that stands as a hold, what was read,
   the words that step R1's disposition of the unit is unknown and the escalation; and,
-  where the unit runs, a tick's line for the store's failed reads or the record that none was found.
+  where the unit runs, a tick's line for the store's failed reads or the record that none was found. For a denial that
+  the journal line of a running held unit names, what was read of the holds, the listing of the lock's holder where
+  another run holds it, and the escalation to `{escalation_owner}`.
 
 ### Step 2: Wait and observe
 
