@@ -1069,9 +1069,9 @@ fn a_fill_between_a_move_and_the_put_that_shows_it_and_a_failed_fill_leave_the_f
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
-/// WHAT A STEP PASSES ON: behind an owner change a `fill` is proof for the fill set of its own seed alone, and the last one that passed whole is the one that counts. For each of two seeds, filled behind the change with the other one never put, a `get` of the other passes though that whole set is `Missing`, and a `get` of the filled one fails once its first object is taken away. The other seed's `fill` then takes the first one's place, and the same `get` passes that miss.
+/// WHAT A STEP PASSES ON: behind an owner change a `fill` is proof for the fill set of its own seed alone, and the last one that passed whole is the one that counts. For each of two seeds, filled behind the change with the other one never put, a `get` of the other passes though that whole set is `Missing`, and a `get` of the filled one fails once its first object is taken away. The other seed's `fill` then takes the first one's place: the same `get` passes that miss, and a `get` of the other seed fails once the first object of its set is taken away.
 ///
-/// The case rejects a service that keeps that a `fill` passed and not its seed, and one that keeps its first seed behind a change and no later one.
+/// The case rejects a service that keeps that a `fill` passed and not its seed, one that keeps its first seed behind a change and no later one, and one that forgets its first seed at the later `fill` and keeps none.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1103,6 +1103,10 @@ fn a_fill_behind_a_move_is_no_proof_for_the_fill_set_of_another_seed() {
         let replaced = ran("get", filled);
         let passes = format!("ok {missed}");
         assert!(replaced.starts_with(&passes), "of {filled}: {replaced}");
+        lost(&handle, other);
+        let second = ran("get", other);
+        let fails = format!("failed code=check:get get=1.{other}:Missing:-,2.{other}:Complete:");
+        assert!(second.starts_with(&fails), "of {other}: {second}");
         assert_eq!(runtime.stop().outcome, Outcome::Stopped);
     }
 }

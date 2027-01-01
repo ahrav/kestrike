@@ -2565,8 +2565,15 @@ fn negative_control_a_showing_at_each_withheld_session_opens_a_standby_of_an_idl
 ///
 /// In the turn of the question that finds the two up, `asked_us` behind the purge's admission, both read down with their next opening one opening time of 25 ms behind it; each is then opened once, and endpoint 2 keeps its one session. Listed first, endpoint 2 takes the purge ahead of both, and that is the first question, at 9 ms. Listed last, it takes the purge past both, whose own refusals open them at 25 ms, and the question at 33 ms is the first to find them up again. A showing that reaches one endpoint leaves the other up.
 ///
+/// Endpoint 1's READY names the shard `named`. Where that is not the slot's, endpoint 1 reads up under its slot's fault ahead of the question and has served nothing. The question takes it down at the same time as endpoint 0, and it is opened once behind that. A showing that walks the admitted endpoints alone leaves it up.
+///
 /// Where `refused`, endpoint 2's link refuses every send from the turn behind the purge's admission on, so no question leaves, and both go down at the same time all the same: the showing stands behind the attempt to send. Endpoint 3 is the one endpoint of a second slot. Its READY activated its session, so its record reads up. That READY named a shard that no slot declares, and its client hands the route table nothing of such a shard, so the endpoint holds no route at all. The first slot's showing leaves it up.
-fn the_standbys_of_a_slot_of_three(listed: &'static [u32], asked_us: u64, refused: bool) {
+fn the_standbys_of_a_slot_of_three(
+    listed: &'static [u32],
+    named: u32,
+    asked_us: u64,
+    refused: bool,
+) {
     let beside = Slot {
         shard: shard(SHARDS[1]),
         endpoints: &[3],
@@ -2576,12 +2583,21 @@ fn the_standbys_of_a_slot_of_three(listed: &'static [u32], asked_us: u64, refuse
         scene.until(400, "the READY of another shard", |scene| {
             scene.rows()[3].fault == Some(shard(11))
         });
-        for (at, tenure) in [(0, 1), (1, 2), (2, 3)] {
-            scene.launch(at, (SHARDS[0], tenure, 0));
-            scene.until(2_000, "the next owner's READY", |scene| scene.serves(at));
+        for (at, number, tenure) in [(0, SHARDS[0], 1), (1, named, 2), (2, SHARDS[0], 3)] {
+            scene.launch(at, (number, tenure, 0));
+            scene.until(2_000, "the next owner's READY", |scene| {
+                scene.serves(at) || scene.rows()[at].fault == Some(shard(number))
+            });
         }
         scene.round();
         assert_eq!(bound(&scene), Some(3), "premise: the third endpoint serves");
+        let fault = (named != SHARDS[0]).then(|| shard(named));
+        let up = Standing::Up { silence_us: None };
+        assert_eq!(
+            [0, 1].map(|at| (scene.rows()[at].fault, scene.driver.record_of(at).standing)),
+            [(None, up), (fault, up)],
+            "premise: both standbys read up ahead of the purge"
+        );
         scene.cells[2].coverage = None;
         let began_us = scene.now();
         let purge = scene.submit(key(100), purge_of(1), &[], 400_000);
@@ -2626,9 +2642,10 @@ fn the_standbys_of_a_slot_of_three(listed: &'static [u32], asked_us: u64, refuse
 
 #[test]
 fn a_purge_s_question_at_the_third_of_three_endpoints_shows_both_others_alike() {
-    the_standbys_of_a_slot_of_three(&[2, 0, 1], 9_000, false);
-    the_standbys_of_a_slot_of_three(&[2, 0, 1], 9_000, true);
-    the_standbys_of_a_slot_of_three(&[0, 1, 2], 33_000, false);
+    the_standbys_of_a_slot_of_three(&[2, 0, 1], SHARDS[0], 9_000, false);
+    the_standbys_of_a_slot_of_three(&[2, 0, 1], SHARDS[0], 9_000, true);
+    the_standbys_of_a_slot_of_three(&[0, 1, 2], SHARDS[0], 33_000, false);
+    the_standbys_of_a_slot_of_three(&[2, 0, 1], 11, 9_000, false);
 }
 
 /// The control: a showing that reaches one standby leaves the other's record up.
@@ -2636,27 +2653,42 @@ fn a_purge_s_question_at_the_third_of_three_endpoints_shows_both_others_alike() 
 #[should_panic(expected = "the slot's records in the turn of the question")]
 fn negative_control_a_showing_of_one_standby_leaves_the_other_up() {
     let _planted = plant(Plant::FirstStandbyAlone);
-    the_standbys_of_a_slot_of_three(&[2, 0, 1], 9_000, false);
+    the_standbys_of_a_slot_of_three(&[2, 0, 1], SHARDS[0], 9_000, false);
 }
 
 /// A get's question shows a standby nothing, and a purge beside it does at the question it makes due itself. Behind [`the_slot_moves`] endpoint 0's owner stops taking turns. A get is admitted there, and a purge 5 ms behind it. The question at 9 ms is the get's, since the purge has waited 4 ms, and endpoint 1's record stays up. At the next one, 24 ms later, the purge has waited 28 ms, and the record goes down for one opening time. A showing at every question, whatever request made it due, takes the record down at 9 ms.
-#[test]
-fn a_gets_question_shows_the_standby_nothing_and_a_purges_own_question_beside_it_does() {
+///
+/// Where `cancelled`, the caller cancels the purge behind the first question, and the next turn ends it `Cancelled` while the get waits on. The question at 33 ms is then the get's as well, and the record stays up. A schedule that clears the waiting requests at each turn and keeps the purge's time takes the record down there.
+fn a_gets_question_beside_a_purge(cancelled: bool) {
     owners(0x6E1F, &one_slot(&[0, 1]), 2, 2, |mut scene| {
         the_slot_moves(&mut scene);
         scene.cells[0].silent = true;
         let began_us = scene.now();
-        let _get = scene.submit(key(100), Request::Get, &[], 400_000);
+        let get = scene.submit(key(100), Request::Get, &[], 400_000);
         while scene.now() < began_us + 5_000 {
             scene.round();
         }
-        let _purge = scene.submit(key(102), purge_of(1), &[], 400_000);
+        let purge = scene.submit(key(102), purge_of(1), &[], 400_000);
         let mut read = Vec::new();
         for asked_us in [9_000, 33_000] {
             while scene.now() <= began_us + asked_us {
                 scene.round();
             }
             read.push((scene.driver.questions(), scene.driver.record_of(1).standing));
+            if cancelled && asked_us == 9_000 {
+                assert!(scene.driver.cancel(purge), "the purge is pending");
+                assert_eq!(scene.end(purge, 1).outcome, Outcome::Cancelled);
+            }
+        }
+        if cancelled {
+            let up = Standing::Up { silence_us: None };
+            assert_eq!(
+                read,
+                [(1, up), (2, up)],
+                "the questions sent and the standby's record, behind the get's two questions and a cancelled purge"
+            );
+            assert!(matches!(scene.driver.take(get), Taken::Pending));
+            return;
         }
         let due = Standing::Down {
             next_open_us: began_us + 33_000 + OPEN_US,
@@ -2667,6 +2699,12 @@ fn a_gets_question_shows_the_standby_nothing_and_a_purges_own_question_beside_it
             "the questions sent and the standby's record, behind the get's question and behind the purge's"
         );
     });
+}
+
+#[test]
+fn a_gets_question_shows_the_standby_nothing_and_a_purges_own_question_beside_it_does() {
+    a_gets_question_beside_a_purge(false);
+    a_gets_question_beside_a_purge(true);
 }
 
 /// A move of the slot beside a purge that is admitted at the owner that loses it at `admitted_us`, if the move has not come by then. Slot 0 lists endpoints 0, 1 and 2. Endpoint 2's owner serves under the first tenure, and endpoint 0's owner takes the slot under the second and stops taking turns, so endpoint 2's record reads up over a session the route has left. Behind endpoint 1's first failed opening an owner of the third tenure starts there. Returns the time of the turn whose poll takes that owner's READY, the questions of that turn, and the standing of endpoint 0's record one turn later; and beside them the standing of endpoint 2's record in that turn.

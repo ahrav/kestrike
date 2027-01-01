@@ -18,8 +18,10 @@ lost read `Missing`, and the step still answered `ok`.
 Limits:
 
 - A start sees an owner change by a `put` alone. A `fill` that ran behind the
-  move and ahead of the first `put` there counts as ahead of the change, so
-  the `get` behind that `put` passes a miss of the fill set.
+  move and ahead of the `put` that shows the change counts as ahead of the
+  change, so the `get` behind that `put` passes a miss of the fill set. That
+  `put` need not be the first one behind the move: a fresh start's first
+  `put` has no earlier one to compare with and shows no change.
 - `check requests` keeps its rule and passes a miss of the fill set under
   each event arm. It reads a status, which does not say whether the `fill`
   ran behind the change, and no pair joins the status for it.

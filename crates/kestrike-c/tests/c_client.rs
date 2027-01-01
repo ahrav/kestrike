@@ -16,8 +16,8 @@
 //! contained. The two peers' case reads from the stand-in what the start of
 //! a line with a second `--peer` was given, and the peers' fact's case asks
 //! a `serve` over the stand-in its `status` and reads the rows the
-//! stand-in's script gives. The exercise's case, the sessions' case and the
-//! put's case run
+//! stand-in's script gives. The exercise's case, the sessions' case, the
+//! fill set's case and the put's case run
 //! the request steps over the stand-in's scripted owner, which keeps what a
 //! put published and takes an owner change between two lines, and the
 //! exercise's case has the hosted program's `check requests` read the

@@ -30,7 +30,9 @@ For a caller:
   the successor's endpoint, where its record reads up, falls due within one
   question interval, one question's wait and one opening time of the first
   of them: 24, 9 and 25 ms under the program's values. The handshake comes
-  on top.
+  on top. The bound holds where no get and no put makes a question due
+  beside the purges: such a question shows nothing while the purge that
+  waits is younger than the first wait, and it starts the 24 ms anew.
 - The successor's READY settles no earlier purge by itself. A purge that was
   sent and still waits ends `Failed` once its own endpoint's poll withholds
   the session, which can be one turn behind the READY, where its deadline, a
