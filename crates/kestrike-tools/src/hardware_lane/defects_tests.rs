@@ -106,12 +106,22 @@ fn edited(base: &str, edits: &[Value]) -> Value {
 
 /// The lane records behind each case the digest its mappings file then has, as `mappings_after`.
 /// The recording's script read no such member, so its bases hold none: `ended` gives each recorded
-/// case of a base that holds `mappings` that `sha256` as the member, ahead of a row's edits.
+/// case of a base that holds `mappings` that `sha256` as the member, ahead of a row's edits. The
+/// lane's kill names the case it killed, and the recording's script read no such name either:
+/// `ended` gives each recorded case's object `killed` the case's `id` as its `case`.
 fn ended(arguments: &mut Value) {
     let section = object(object(arguments).get("section").expect("a base's section"));
     let Some(Value::Array(cases)) = section.get("cases") else {
         panic!("a base's section holds its cases");
     };
+    let kills: Vec<(usize, Value)> = cases
+        .iter()
+        .enumerate()
+        .filter_map(|(at, case)| match object(case).get("killed") {
+            Some(Value::Object(_)) => Some((at, object(case).get("id")?.clone())),
+            _ => None,
+        })
+        .collect();
     let digests: Vec<(usize, Value)> = cases
         .iter()
         .enumerate()
@@ -123,6 +133,10 @@ fn ended(arguments: &mut Value) {
     for (at, digest) in digests {
         let path = value(&format!(r#"["section", "cases", {at}, "mappings_after"]"#));
         apply(arguments, &[path, digest]);
+    }
+    for (at, id) in kills {
+        let path = value(&format!(r#"["section", "cases", {at}, "killed", "case"]"#));
+        apply(arguments, &[path, id]);
     }
 }
 

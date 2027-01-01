@@ -5443,6 +5443,130 @@ fn a_case_that_records_a_mappings_digest_needs_the_outcome_of_the_lane_s_read_in
     assert_eq!(judged_over(&head, [&owner, &client]), refused);
 }
 
+/// The lane's kill is an event of the log like any other: the lane appends it between the
+/// killed case's start event and its exit event and writes it whole into the case's entry as
+/// `killed`. The killed set credits beside its run's files. With the `case` of the first
+/// owner's `killed` changed in the receipt alone, the pass refuses the owner: the kill it
+/// records is of another case than the declared one. With the receipt as the run left it and
+/// the kill's line gone from the log, and then with that line moved behind the owner's exit
+/// event, the owner is refused by its run's files: the log does not hold the recorded kill
+/// within the case's run. A judge that reads a kill from the receipt alone credits all three.
+#[test]
+fn a_recorded_kill_names_its_case_and_stands_in_the_log_within_the_case_s_run() {
+    let mut written = Written::new();
+    let tokens = [
+        "--profile",
+        "host-pair-two-owners-sigkill",
+        "--manifest",
+        "@manifest:killed",
+        "--revision",
+        revision_of("killed-owner-a"),
+        "@run:killed-client-a",
+        "@run:killed-owner-a",
+        "@run:killed-owner-b",
+    ];
+    let args: Vec<OsString> = tokens
+        .into_iter()
+        .map(|token| written.token(token))
+        .collect();
+    let judged = || {
+        let judged = run_judge(&args, |_: &Value| Ok(()), "", &Cell::new(0));
+        (judged.code, judged.out, judged.err)
+    };
+    let profile = "host-pair-two-owners-sigkill";
+    let credited = format!("{profile}: credited on platform row x86_64-nitro-ebs\n");
+    assert_eq!(judged(), (0, credited, String::new()), "the killed set");
+    let holder = resolved(&written.holder.0);
+    let place = holder.join("killed-owner-a").join("receipt.json");
+    let mut renamed = receipt("killed-owner-a").clone();
+    let Value::Object(case) = &mut cases_mut(&mut renamed)[0] else {
+        panic!("a recorded case is an object")
+    };
+    let Some(Value::Object(killed)) = case.get_mut("killed") else {
+        panic!("the first owner records its kill")
+    };
+    killed.insert("case", Value::String(Text::from(CLIENT_CASE)));
+    fs::write(&place, json::text(&renamed)).expect("the receipt is written");
+    let refused = |reason: &str| {
+        let line = format!("{profile}: not credited: role owner-a uncredited by {reason}\n");
+        (1, line, String::new())
+    };
+    assert_eq!(
+        judged(),
+        refused(&format!(
+            "its evidence: {OWNER_CASE} was not killed at its declared point; exit -9"
+        )),
+        "the kill names another case in the receipt alone"
+    );
+    let whole = json::text(receipt("killed-owner-a"));
+    fs::write(&place, whole).expect("the receipt is written");
+    let log = holder.join("killed-owner-a").join("../observer/k1.jsonl");
+    let events = planted_log(&log);
+    let kill = |line: &&str| line.contains(r#""kind": "killed""#);
+    let kill = events.lines().find(kill).expect("the kill's line");
+    let unheld = refused(&format!(
+        "its run's files: {OWNER_CASE} records a killed event that the observer's log {} does \
+         not hold between the case's start event and its exit event",
+        shown(&log)
+    ));
+    let without = events.replacen(&format!("{kill}\n"), "", 1);
+    fs::write(&log, &without).expect("the log is written");
+    assert_eq!(judged(), unheld, "the kill's line is gone from the log");
+    let exit =
+        |line: &&str| line.contains(r#""role": "owner-a""#) && line.contains(r#""kind": "exit""#);
+    let exit = without
+        .lines()
+        .find(exit)
+        .expect("the first owner's exit event");
+    let moved = without.replacen(exit, &format!("{exit}\n{kill}"), 1);
+    fs::write(&log, moved).expect("the log is written");
+    assert_eq!(judged(), unheld, "the kill's line behind the exit event");
+}
+
+/// The observer numbers each event it appends, so a log holds no two exit events of a role
+/// under one ordinal that differ, and a role's `end` event names its last exit event by that
+/// ordinal. The stopped owner's receipt credits beside the log of its run, and still with its
+/// last exit line written twice: a line that equals the recorded event is the same event. With
+/// an exit event of the last case behind the recorded one that differs from it in its clock
+/// reading alone, as another attempt that left no start event would leave it under the same
+/// ordinal, the receipt is refused: the `end` event behind the two names the ordinal of both,
+/// so it names neither. A judge that takes the `end` event's link by the ordinal alone credits
+/// the receipt by the other attempt's end.
+#[test]
+fn two_exit_events_of_a_role_under_one_ordinal_leave_its_end_event_naming_neither() {
+    let run = stamped(0);
+    let runs = two_runs(&run, &stamped(100));
+    let [[first, last, end], _] = &runs.lines;
+    let own = &runs.receipts[0];
+    let [begun, next] = &start_lines(&run)[..] else {
+        panic!("the stopped owner records two cases")
+    };
+    let judged = |log: String| {
+        fs::write(&runs.log, log).expect("the log is written");
+        judged_over(&runs.head, [own.as_path()])
+    };
+    let cases = format!("{begun}\n{first}\n{next}\n{last}\n");
+    let credited = (0, STOPPED_CREDITED.to_owned(), String::new());
+    assert_eq!(judged(format!("{cases}{end}\n")), credited, "the run's log");
+    assert_eq!(
+        judged(format!("{cases}{last}\n{end}\n")),
+        credited,
+        "the last exit line once more"
+    );
+    let other = last.replacen(r#""monotonic_ns": 4"#, r#""monotonic_ns": 9"#, 1);
+    assert_ne!(&other, last, "the last exit event reads the clock at 4");
+    let twice = stopped_refused(&format!(
+        "the observer's log {} holds, under the ordinal of the role's last exit event, another \
+         exit event of the role that does not equal it",
+        runs.log_of(own)
+    ));
+    assert_eq!(
+        judged(format!("{cases}{other}\n{end}\n")),
+        twice,
+        "another exit event under the ordinal of the recorded one"
+    );
+}
+
 /// The exit event of a case whose two reads of its mappings file gave one digest holds that
 /// digest as `mappings_unchanged`, and the judge holds the entry's two digests to it. The
 /// stopped owner's file stood at its recorded digest through the first case and at another

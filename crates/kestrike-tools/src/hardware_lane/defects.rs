@@ -186,7 +186,8 @@ fn released<'e>(
 ///   a present `device_stop`, the lane's word that the stop of the case's device functions is
 ///   unproven, whatever its value;
 ///   the duration; a truthy `closed`; in a role that holds `kill`, a `killed` other than an object of
-///   kind `killed` with an ordinal and no member `ended`, or an `exit` other than -9, and in
+///   kind `killed` with an ordinal, with the declared case's `id` as its `case` and with no
+///   member `ended`, or an `exit` other than -9, and in
 ///   another role an `exit` other
 ///   than 0, an `executed` other than the case's `expected`, or no [`passing_summary`], read in that
 ///   order; a present `descendants`; a present `containment` or `custody`; those present of
@@ -274,7 +275,10 @@ fn released<'e>(
 /// leader ended ahead of its send: that leader did not end by the kill at the declared point,
 /// and a `killed` that holds the member is the defect of a case that was not killed there. What
 /// a lane that wrote no such member stored of a kill holds none, so the member's absence does
-/// not show that the kill ended the leader.
+/// not show that the kill ended the leader. The lane's kill names the case it killed, so a
+/// `killed` whose `case` is not the declared case's `id` is the kill of another case, and the
+/// same defect; the pass reads that name from the entry's copy, and the lane's command `judge`
+/// then holds the copy to the observer's log, within the case's run.
 ///
 /// # Errors
 ///
@@ -671,6 +675,7 @@ impl Context<'_> {
             let killed = matches!(read("killed"), Value::Object(killed)
                 if matches!(killed.get("kind"), Some(Value::String(kind)) if *kind == "killed")
                     && ordinal(keyed(Some(killed), "ordinal"))
+                    && equal(keyed(Some(killed), "case"), declared_id)
                     && killed.get("ended").is_none());
             if !(killed && equal(exit, &Value::Integer(sigkill))) {
                 say(text!(

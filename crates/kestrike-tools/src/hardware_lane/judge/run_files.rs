@@ -154,8 +154,10 @@
 //! `last_exit` is the integer ordinal of that exit event and its status is 0. The observer
 //! numbers an
 //! event one past the log's nonblank lines under the log's lock unless the caller's fields
-//! name an `ordinal`, the lane's appends name none, and the reads do not check that a
-//! log's ordinals are unique. A receipt that is
+//! name an `ordinal`, the lane's appends name none, and the reads check a log's ordinals for
+//! one thing: under the ordinal of the role's last recorded exit event the log may hold no
+//! other exit event of the role that does not equal it, since the link of the `end` event
+//! behind the two would name both. A receipt that is
 //! given every event of another run as its own is not told from that run's, but for a release
 //! among its cases, whose events must carry the word of the run in the receipt's own directory.
 //!
@@ -246,7 +248,11 @@
 //!
 //! The other events a receipt copies from the log, the start of a case that is no release, its
 //! readiness, an acknowledgement, a kill and every other observation, are judged from the
-//! receipt's own values by the pass and are not held to the log. Of these the reads take one, the
+//! receipt's own values by the pass and are not held to the log. Of these the reads take two.
+//! The kill a case records under `killed`, where it is truthy, must stand in the log, equal in
+//! every member, ahead of the case's exit event and, where the log holds the case's start
+//! event, behind it: the lane appends its kill within the case's run, and the pass holds a
+//! recorded kill to the `id` of the declared case. And the
 //! start event a case records: it must be one of the log's start events of the case where the
 //! log holds any, it then bounds the case's run, as the paragraph
 //! on the role's end states, and among two receipts or more whose own files leave no defect
@@ -415,18 +421,12 @@ pub(super) struct Judgment {
 
 /// A receipt whose own files left no defect: its role as a reason writes it, each case it records,
 /// the `end` event of its role that it was held to, the first behind its last recorded exit
-/// event,
-/// and the log it was held to, by its path as a reason writes it and by every event of kind `exit`,
-/// every event of kind `start` and every event of kind `end` it holds under the receipt's episode
-/// and profile, of any role.
+/// event, and the events of the log it was held to.
 struct Whole {
     role: Text,
     cases: Vec<Recorded>,
     end: Value,
-    log: String,
-    exits: Vec<Value>,
-    starts: Vec<Value>,
-    ends: Vec<Value>,
+    events: Events,
 }
 
 /// A case as a receipt records it: its `id` as a reason writes it, the start event it holds under
@@ -438,24 +438,37 @@ struct Recorded {
     end: Value,
 }
 
-/// The events of the observer's log of a receipt's episode that the receipt is held to. Those of
-/// its own role are the events of kind `exit`, of kind `start`, of kind `observed` and of kind
-/// `end`: each is the
-/// object its line holds, beside the place of that line among the log's nonblank lines. `others`
-/// holds every event of kind `exit`, `begun` every event of kind `start` and `ended` every event
-/// of kind `end`, that another role
-/// wrote under the receipt's episode and profile; an event of another episode or profile is of no
-/// case that a receipt of the judgment records, and is not kept. `log` is the log's path as a
+/// The events of the observer's log of a receipt's episode that the receipt is held to: every
+/// event the log holds under the receipt's episode and profile, of any role and of any kind,
+/// each the object its line holds, beside the place of that line among the log's nonblank lines
+/// and whether a line feed ends the line. An event of another episode or profile is of no
+/// case that a receipt of the judgment records, and is not kept. `role` is the section's `role`,
+/// by which an event is the receipt's own role's, and `log` is the log's path as a
 /// reason writes it.
 struct Events {
     log: String,
-    exits: Vec<(usize, Value)>,
-    starts: Vec<(usize, Value)>,
-    observed: Vec<(usize, Value)>,
-    ends: Vec<(usize, Value)>,
-    others: Vec<Value>,
-    begun: Vec<Value>,
-    ended: Vec<Value>,
+    role: Value,
+    held: Vec<(usize, bool, Value)>,
+}
+
+impl Events {
+    /// The events of kind `kind`, each with its place: those of the receipt's own role where
+    /// `own` holds, and those of every other role where it does not. An event of kind `end`
+    /// counts only on a line that a line feed ends.
+    fn of<'e>(&'e self, kind: &'e str, own: bool) -> impl Iterator<Item = (usize, &'e Value)> + 'e {
+        self.held.iter().filter_map(move |(at, fed, event)| {
+            let named = matches!(member(event, "kind"), Value::String(held) if *held == kind);
+            let counts = named && (*fed || kind != "end");
+            let role = equal(member(event, "role"), &self.role) == own;
+            (counts && role).then_some((*at, event))
+        })
+    }
+
+    /// The events of kind `kind` of every role, the receipt's own role's first.
+    fn every<'e>(&'e self, kind: &'e str) -> impl Iterator<Item = &'e Value> + 'e {
+        let (own, others) = (self.of(kind, true), self.of(kind, false));
+        own.chain(others).map(|(_, event)| event)
+    }
 }
 
 /// `defect` returns the first reason the files beside `receipt` leave a role uncredited, and none
@@ -519,7 +532,10 @@ struct Events {
 ///    equal an event's member of that name, and the defect names the event's digest. An entry
 ///    that records a text as its `mappings.sha256` beside an event that holds none of the
 ///    three members has a defect: the lane writes one of them behind each case whose file it
-///    read ahead of the case.
+///    read ahead of the case. A truthy `killed` of the entry must equal, in every member, one of
+///    the log's events of kind `killed` of the section's episode, profile and role that stands
+///    ahead of that exit event and, where the log holds the case's `start`, behind it, and the
+///    defect names the case and the log.
 /// 7. For a case that is a release by its declaration, by [`releases`], whatever `mappings_after`
 ///    its entry records: the case's `start`, the start event the
 ///    lane's observer appended ahead of the case, and the log's events of kind `observed` that
@@ -564,6 +580,8 @@ struct Events {
 ///    those lines and the first such `end` event behind it; that `end` event must name the exit
 ///    event of the last of those lines, its `last_exit` and that event's `ordinal` in the log
 ///    both integers of one value, where a null, a float, a boolean and a text name nothing;
+///    under that ordinal the log may hold no other exit event of that episode, profile and role
+///    that does not equal that exit event;
 ///    and the `status` of that event, the
 ///    role's code when the lane appends the event, must be the integer 0. Python's `==` does not
 ///    decide here: `false` and `0.0` are other statuses.
@@ -654,17 +672,11 @@ impl Whole {
                 end: member(case, "end").clone(),
             }
         });
-        let own = events.exits.into_iter().map(|(_, event)| event);
-        let began = events.starts.into_iter().map(|(_, event)| event);
-        let ended = events.ends.into_iter().map(|(_, event)| event);
         Self {
             role,
             cases: cases.collect(),
             end,
-            log: events.log,
-            exits: own.chain(events.others).collect(),
-            starts: began.chain(events.begun).collect(),
-            ends: ended.chain(events.ended).collect(),
+            events,
         }
     }
 }
@@ -776,7 +788,10 @@ impl Judgment {
                 ));
             }
             let reversed = |case: &&Recorded| {
-                let mut logged = held.exits.iter().filter(|event| equal(event, &case.end));
+                let mut logged = held
+                    .events
+                    .every("exit")
+                    .filter(|event| equal(event, &case.end));
                 case.reversed(&case.end) || logged.any(|event| case.reversed(event))
             };
             if let Some(case) = held.cases.iter().find(reversed) {
@@ -788,8 +803,8 @@ impl Judgment {
             if lone {
                 return None;
             }
-            let log = &held.log;
-            let holds = |end: &Value| held.exits.iter().any(|event| equal(event, end));
+            let log = &held.events.log;
+            let holds = |end: &Value| held.events.every("exit").any(|event| equal(event, end));
             if let Some((role, case)) = recorded().find(|(_, case)| !holds(&case.end)) {
                 return Some(text!(
                     "the observer's log ",
@@ -801,7 +816,7 @@ impl Judgment {
                 ));
             }
             let twice = |end: &Value| {
-                let exits = held.exits.iter();
+                let exits = held.events.every("exit");
                 exits
                     .filter(|event| attempt(event, end))
                     .any(|event| !equal(event, end))
@@ -818,7 +833,7 @@ impl Judgment {
                 ));
             }
             let restarted = |case: &Recorded| {
-                let starts = held.starts.iter();
+                let starts = held.events.every("start");
                 let mut starts = starts.filter(|event| attempt(event, &case.end));
                 match &case.start {
                     Some(start) => starts.any(|event| !equal(event, start)),
@@ -838,7 +853,7 @@ impl Judgment {
                         let same = |key: &&str| equal(member(event, key), member(&other.end, key));
                         named.iter().all(same)
                     };
-                    let mut ends = held.ends.iter().filter(own);
+                    let mut ends = held.events.every("end").filter(own);
                     ends.any(|event| !equal(event, &other.end))
                 };
                 let role = &whole.iter().find(again)?.role;
@@ -1058,8 +1073,8 @@ fn case_defect<'a>(
         Err(cause) => return Some(text!(name, " has no exit event: ", cause)),
     };
     let log = &events.log;
-    let own = events.exits.iter();
-    let own: Vec<&(usize, Value)> = own
+    let own = events.of("exit", true);
+    let own: Vec<(usize, &Value)> = own
         .filter(|(_, event)| equal(member(event, "case"), id))
         .collect();
     if own.is_empty() {
@@ -1091,7 +1106,7 @@ fn case_defect<'a>(
             end
         ));
     }
-    let Some((ended, _)) = own.iter().find(|(_, event)| equal(event, end)) else {
+    let Some(&(ended, _)) = own.iter().find(|(_, event)| equal(event, end)) else {
         return Some(text!(
             name,
             " records an exit event that is not in the observer's log ",
@@ -1099,17 +1114,17 @@ fn case_defect<'a>(
         ));
     };
     let start = keyed(entry, "start");
-    let starts = events.starts.iter();
+    let starts = events.of("start", true);
     let starts = starts.filter(|(_, event)| equal(member(event, "case"), id));
     let mut starts = starts.peekable();
     let begun = starts.peek().is_some();
     let started = starts.find(|(_, event)| equal(event, start));
-    let started = started.map(|(at, _)| *at);
+    let started = started.map(|(at, _)| at);
     at.push(Placed {
         case: id,
         start: started.map(|at| (at, start)),
         begun,
-        exit: *ended,
+        exit: ended,
         own: None,
     });
     // The log holds `end` in every member, so the word of `end` is the word the lane appended.
@@ -1167,6 +1182,19 @@ fn case_defect<'a>(
         }
         None => {}
     }
+    // The lane appends its kill of a case between the case's start event and its exit event and
+    // writes it whole into the entry, so the log holds a recorded kill within the case's run.
+    let killed = keyed(entry, "killed");
+    let within = |at: usize| started.is_none_or(|started| started < at) && at < ended;
+    let mut kills = events.of("killed", true);
+    if truthy(killed) && !kills.any(|(at, event)| within(at) && equal(event, killed)) {
+        return Some(text!(
+            name,
+            " records a killed event that the observer's log ",
+            log,
+            " does not hold between the case's start event and its exit event"
+        ));
+    }
     let mut declared = held.declared.iter();
     let declared = declared.find(|case| equal(member(case, "id"), id));
     let declared = declared.and_then(|case| shape::object(case).ok());
@@ -1193,15 +1221,15 @@ fn case_defect<'a>(
             " does not hold the start event the case records"
         ));
     };
-    let observed = events.observed.iter();
-    let observed: Vec<&(usize, Value)> = observed
+    let observed = events.of("observed", true);
+    let observed: Vec<(usize, &Value)> = observed
         .filter(|(_, event)| equal(member(event, "case"), id))
         .collect();
     let mut behind = started;
     let mut observations = Vec::new();
     for record in RELEASED_RECORDS {
         let at = placed(&observed, record, digest);
-        let Some((at, event)) = at.filter(|(at, _)| behind < *at && at < ended) else {
+        let Some((at, event)) = at.filter(|(at, _)| behind < *at && *at < ended) else {
             let record = Text::from(record).repr();
             return Some(text!(
                 name,
@@ -1215,7 +1243,7 @@ fn case_defect<'a>(
                  and ahead of the release, and both ahead of the case's exit"
             ));
         };
-        behind = *at;
+        behind = at;
         observations.push(event);
     }
     for record in RELEASED_RECORDS {
@@ -1256,9 +1284,9 @@ fn unread_word(holder: &Value) -> Option<&Value> {
 /// The `end` event that a role's receipt is held to, with its place: the first of `events` behind
 /// the exit event of the last of `places`, and none where the receipt records no such place or
 /// the log holds no such event.
-fn role_end<'e>(events: &'e Events, places: &[Placed]) -> Option<&'e (usize, Value)> {
+fn role_end<'e>(events: &'e Events, places: &[Placed]) -> Option<(usize, &'e Value)> {
     let exit = places.last()?.exit;
-    events.ends.iter().find(|(at, _)| exit < *at)
+    events.of("end", true).find(|(at, _)| exit < *at)
 }
 
 /// The defect of the role's own end among `events`, behind the recorded cases whose events stand
@@ -1274,7 +1302,7 @@ fn end_defect(events: &Events, places: &[Placed]) -> Option<Text> {
             " holds no end event of the role behind its last case's exit event"
         ));
     };
-    let ended = |from, to| events.ends.iter().any(|(at, _)| from < *at && *at < to);
+    let ended = |from, to| events.of("end", true).any(|(at, _)| from < at && at < to);
     // A run of the role starts with its first case, so a start event between two recorded exit
     // events that names another case than the second, and repeats no recorded start, is a rerun.
     let rerun = |pair: &[Placed]| {
@@ -1282,8 +1310,8 @@ fn end_defect(events: &Events, places: &[Placed]) -> Option<Text> {
             let mut starts = places.iter().filter_map(|place| place.start);
             starts.any(|(_, start)| equal(event, start))
         };
-        events.starts.iter().any(|(at, event)| {
-            let between = pair[0].exit < *at && *at < pair[1].exit;
+        events.of("start", true).any(|(at, event)| {
+            let between = pair[0].exit < at && at < pair[1].exit;
             between && !equal(member(event, "case"), pair[1].case) && !recorded(event)
         })
     };
@@ -1337,13 +1365,13 @@ fn end_defect(events: &Events, places: &[Placed]) -> Option<Text> {
                 " holds ahead of the exit event of the case recorded before it"
             ));
         }
-        let again = |(at, event): &(usize, Value)| {
-            let within = started < *at && *at < place.exit;
+        let again = |(at, event): (usize, &Value)| {
+            let within = started < at && at < place.exit;
             within && equal(member(event, "case"), place.case) && !equal(event, start)
         };
         let between = if ended(started, place.exit) {
             "an end event of the role"
-        } else if events.starts.iter().any(again) {
+        } else if events.of("start", true).any(again) {
             "another start event of the case"
         } else {
             continue;
@@ -1364,16 +1392,16 @@ fn end_defect(events: &Events, places: &[Placed]) -> Option<Text> {
         let Some((_, start)) = pair[1].start else {
             return false;
         };
-        events.starts.iter().any(|(at, event)| {
-            let between = pair[0].exit < *at && *at < pair[1].exit;
+        events.of("start", true).any(|(at, event)| {
+            let between = pair[0].exit < at && at < pair[1].exit;
             between && equal(member(event, "case"), pair[1].case) && !equal(event, start)
         })
     };
     if places.windows(2).any(restarted) {
         return Some(disordered());
     }
-    let mut starts = events.starts.iter();
-    if starts.any(|(started, _)| exit < *started && started < at) {
+    let mut starts = events.of("start", true);
+    if starts.any(|(started, _)| exit < started && started < at) {
         return Some(text!(
             "the observer's log ",
             log,
@@ -1383,8 +1411,9 @@ fn end_defect(events: &Events, places: &[Placed]) -> Option<Text> {
     // The lane writes the ordinal of the role's last exit event into its `end` event, so an
     // `end` event whose `last_exit` is another ordinal than that exit event's, or none, is not
     // credited as this run's.
-    let last = events.exits.iter().find(|(place, _)| *place == exit);
-    let ordinal = last.map(|(_, event)| member(event, "ordinal"));
+    let last = events.of("exit", true).find(|(place, _)| *place == exit);
+    let last = last.map(|(_, event)| event);
+    let ordinal = last.map(|event| member(event, "ordinal"));
     let named = matches!(
         (member(end, LAST_EXIT), ordinal),
         (Value::Integer(link), Some(Value::Integer(ordinal))) if link == ordinal
@@ -1395,6 +1424,20 @@ fn end_defect(events: &Events, places: &[Placed]) -> Option<Text> {
             log,
             " holds an end event of the role behind its last case's exit event that does not name \
              that exit event"
+        ));
+    }
+    // The observer numbers each event it appends, so another exit event of the role under that
+    // ordinal is of another log or of another attempt, and the link names neither of the two.
+    let shared = |(_, event): (usize, &Value)| {
+        let numbered = ordinal.is_some_and(|ordinal| equal(member(event, "ordinal"), ordinal));
+        numbered && last.is_some_and(|last| !equal(event, last))
+    };
+    if events.of("exit", true).any(shared) {
+        return Some(text!(
+            "the observer's log ",
+            log,
+            " holds, under the ordinal of the role's last exit event, another exit event of the \
+             role that does not equal it"
         ));
     }
     let status = member(end, "status");
@@ -1412,15 +1455,15 @@ fn end_defect(events: &Events, places: &[Placed]) -> Option<Text> {
 /// The one event of `observed` that carries the name `record`, with its place, where exactly one
 /// does and its `detail` equals `digest`, and none otherwise.
 fn placed<'e>(
-    observed: &[&'e (usize, Value)],
+    observed: &[(usize, &'e Value)],
     record: &str,
     digest: &Value,
-) -> Option<&'e (usize, Value)> {
+) -> Option<(usize, &'e Value)> {
     let mut named = observed.iter().filter(
         |(_, event)| matches!(member(event, "name"), Value::String(held) if *held == record),
     );
     match (named.next(), named.next()) {
-        (Some(only), None) if equal(member(&only.1, "detail"), digest) => Some(*only),
+        (Some(only), None) if equal(member(only.1, "detail"), digest) => Some(*only),
         _ => None,
     }
 }
@@ -1705,15 +1748,14 @@ fn member<'a>(event: &'a Value, key: &str) -> &'a Value {
 }
 
 /// `events` reads the observer's log of the episode `section` names, from the run directory `run`,
-/// and keeps its events of kind `exit`, of kind `start`, of kind `observed` and of kind `end` for
-/// the section's `episode`, `profile` and `role`, each with the place of its line among the log's
-/// nonblank lines,
-/// and every event of kind `exit`, of kind `start` and of kind `end` of another role under that
-/// episode and
-/// profile. Every nonblank line is parsed, whatever it holds. A line that is a JSON document other
+/// and keeps every event it holds under the section's `episode` and `profile`, of any role and
+/// of any kind, each with the place of its line among the log's
+/// nonblank lines and whether a line feed ends that line.
+/// Every nonblank line is parsed, whatever it holds. A line that is a JSON document other
 /// than an object is no event. A line ends at a line feed, at a carriage return with a line feed
 /// behind it or at a lone carriage return, and a line that no line feed ends, one that a lone
-/// carriage return ends among them, holds no event of kind `end`: the lane's observer ends each
+/// carriage return ends among them, holds no event of kind `end`, by [`Events::of`]: the lane's
+/// observer ends each
 /// line with a line feed, so an append that failed within its line leaves a line with none.
 ///
 /// # Errors
@@ -1748,13 +1790,8 @@ fn events(run: &Path, section: Option<&Object>, most: usize) -> Result<Events, T
         return Err(text!("the observer's log ", log, long));
     }
     let lines = String::from_utf8(bytes).map_err(|error| unread(error.to_string()))?;
-    let [exit, start, observation, end] =
-        ["exit", "start", "observed", "end"].map(|kind| Value::String(Text::from(kind)));
     let scope = [("episode", episode), ("profile", named("profile"))];
-    let role = named("role");
-    let (mut exits, mut starts, mut observed) = (Vec::new(), Vec::new(), Vec::new());
-    let (mut others, mut begun, mut ends, mut ended) =
-        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut held = Vec::new();
     // A line ends at a line feed, alone or behind a carriage return, or at a lone carriage
     // return. `fed` is the line that a line feed ends, which alone can hold an `end` event.
     let lines = lines.replace("\r\n", "\n");
@@ -1765,43 +1802,18 @@ fn events(run: &Path, section: Option<&Object>, most: usize) -> Result<Events, T
         let whole = fed.or(line.strip_suffix('\r'));
         let parsed = json::parse_unique(whole.unwrap_or(line));
         let event = parsed.map_err(|error| unread(error.to_string()))?;
-        let Ok(members) = shape::object(&event) else {
-            continue;
+        let scoped = |members: &Object| {
+            let same = |(key, value): &(&str, &Value)| equal(keyed(Some(members), key), value);
+            scope.iter().all(same)
         };
-        let held = |key: &str| keyed(Some(members), key);
-        if !scope.iter().all(|(key, value)| equal(held(key), value)) {
-            continue;
-        }
-        let kind = held("kind");
-        let own = equal(held("role"), role);
-        if equal(kind, &exit) {
-            match own {
-                true => exits.push((at, event)),
-                false => others.push(event),
-            }
-        } else if equal(kind, &start) {
-            match own {
-                true => starts.push((at, event)),
-                false => begun.push(event),
-            }
-        } else if own && equal(kind, &observation) {
-            observed.push((at, event));
-        } else if fed.is_some() && equal(kind, &end) {
-            match own {
-                true => ends.push((at, event)),
-                false => ended.push(event),
-            }
+        if shape::object(&event).is_ok_and(scoped) {
+            held.push((at, fed.is_some(), event));
         }
     }
     Ok(Events {
         log,
-        exits,
-        starts,
-        observed,
-        ends,
-        others,
-        begun,
-        ended,
+        role: named("role").clone(),
+        held,
     })
 }
 

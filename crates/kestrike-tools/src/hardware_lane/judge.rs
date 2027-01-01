@@ -271,7 +271,9 @@ const OPTIONS: [Opt; 5] = [
 /// ahead of the case; a case whose entry records, ahead of the case or behind it, another
 /// digest than its exit event's `mappings_unchanged`, the one digest that both of the lane's
 /// reads gave; a case whose entry records a digest ahead of the case and whose exit event
-/// holds none of the lane's three members for its read behind the case; and, for a case that is a
+/// holds none of the lane's three members for its read behind the case; a case whose entry
+/// records a kill that the log does not hold, equal in every member, within the case's run;
+/// and, for a case that is a
 /// release by its declaration, whatever `mappings_after` it records, a log that does not hold the
 /// start event the case
 /// records under `start`, or the case's two observations of the released record, one of each name
@@ -295,6 +297,8 @@ const OPTIONS: [Opt; 5] = [
 /// one that holds a start event of the role between the last exit event and that `end` event,
 /// one whose first such `end` event does not name that last exit event, by a `last_exit` that
 /// is an integer equal to the integer `ordinal` of that exit event in the log,
+/// one that holds under that ordinal another exit event of the role that does not equal that
+/// exit event,
 /// or one whose first such `end` event holds another `status` than the integer 0, the role's
 /// code when the lane appends the event. Another run of the role that appends to that log at the
 /// same time can take this credit from a whole run, and a
