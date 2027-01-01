@@ -6703,8 +6703,8 @@ writes them.
 `crates/kestrike/src/storage/closed_replay_tests.rs` drives one heap `Storage`
 through them over the world of
 [the replay of capture with suffix](#the-replay-of-capture-with-suffix). The
-table in the head of that file names the calls of each step. Two steps are
-several calls. A `service` is one certification of the readers' grace and then
+table in the head of that file names the calls of each step. Beside the `fill`, two
+steps are several calls. A `service` is one certification of the readers' grace and then
 `Storage::service` until the slot returns. A `drain` is `Storage::close_service`
 under an allowance that grows by one step a call, until a call removes the
 mapping. The same call under a larger allowance goes on to the slot service and
