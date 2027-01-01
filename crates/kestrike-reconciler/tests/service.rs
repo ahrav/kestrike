@@ -1062,8 +1062,9 @@ mod init {
     /// `stderr` takes out the line [`CORE_AT_ZERO`], which a `run` writes ahead of its load where it inherits
     /// a hard core limit of zero that it may not raise. NO-FILE-VALUE at the process: the
     /// line of a marked string in `pages` and of a file that is the bare marked string is the fault's kind
-    /// and its place, the closing quote of the mark on the file's one line, and the line of a planted
-    /// `format`, of a window too short and of a window that reaches its settle time is the name of the check
+    /// and its place, the closing quote of the mark on the file's one line, the line of a planted `format`
+    /// is the fixed sentence `configuration file: a format other than 2`, which holds no check's name, and
+    /// the line of a window too short and of a window that reaches its settle time is the name of the check
     /// with its requirement. No line holds the mark or the planted number.
     #[test]
     fn a_refused_configuration_exits_2_naming_its_first_failed_check() {
