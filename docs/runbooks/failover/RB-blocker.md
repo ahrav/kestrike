@@ -1309,8 +1309,10 @@ three. The command that starts a host's agent again reads `TBD - BLOCKS EXECUTIO
   host's detector, and one more where the host itself reads unhealthy, up to its limit and no further.
   `declared-brake` pages on a report in which the count is full. A full count says that the brake held when the
   report was sampled, and not that it declined a nomination. A report without the count, or an old one, is no zero.
-  A peer's declaration ends at a healthy heartbeat of its host; `D` windows in a row with no heartbeat leave it out
-  until the next one. The count names no host, and no reading of it allows an act.
+  A healthy heartbeat that the detector admits ends the peer's declaration. Behind `D` observed closes in a row
+  without one the declaration leaves the count until another heartbeat is admitted. A close that is not observed adds
+  no miss and clears none, and a late tick can still close a window as observed at its own deadline. The count names
+  no host, and no reading of it allows an act.
   Escalate to
   `{escalation_owner}`, and name in the escalation each declaring host whose held shard the record shows moved:
   the section's second paragraph gives the two acts that end such a host's count. The record names no standby: no takeover ends the hold. The shard's need reads standby, not
