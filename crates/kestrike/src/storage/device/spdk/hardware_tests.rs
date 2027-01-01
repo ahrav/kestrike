@@ -97,15 +97,94 @@ mod warm_cycle;
 #[cfg(test)]
 pub(crate) use cell::owner::cpus_of;
 
+/// What the arguments of `kestrike-measure` enter.
+#[derive(Debug, PartialEq, Eq)]
+enum Entered {
+    /// The reader of saved sample pairs, whose one word they are.
+    Siblings,
+    /// The reader of the record of one exercise of several owners, whose one word they are.
+    Acts,
+    /// The subcommand of the cell whose one word they are, which the cell's `main` reads from them again.
+    Cell,
+    /// Nothing: the line for standard error and the exit status.
+    Listed(String, i32),
+}
+
+/// The line `measure` prints where the program's arguments are no one word it enters: `cell`, the cell's line
+/// of its own subcommands.
+fn line(cell: &str) -> String {
+    cell.to_owned()
+}
+
+/// What the program's arguments enter, with `arguments` giving them anew at each call: a reader where its
+/// own entry function takes them, else the cell's subcommand where the cell's entry does, else nothing, with
+/// [`line`] of the cell's list and the cell's status of a list.
+fn entered<A: Iterator<Item = std::ffi::OsString>>(arguments: impl Fn() -> A) -> Entered {
+    if siblings::entered(arguments()) {
+        return Entered::Siblings;
+    }
+    if siblings::acts_entered(arguments()) {
+        return Entered::Acts;
+    }
+    match cell::subcommands::entered(arguments()) {
+        Ok(_) => Entered::Cell,
+        Err((list, status)) => Entered::Listed(line(&list), status),
+    }
+}
+
 #[cfg(all(feature = "measure", not(test)))]
 pub fn measure() -> ! {
-    if siblings::entered(std::env::args_os()) {
-        siblings::main()
+    match entered(std::env::args_os) {
+        Entered::Siblings => siblings::main(),
+        Entered::Acts => siblings::acts_main(),
+        Entered::Cell => cell::subcommands::main(),
+        Entered::Listed(list, status) => cell::subcommands::listed(&list, status),
     }
-    if siblings::acts_entered(std::env::args_os()) {
-        siblings::acts_main()
+}
+
+/// `kestrike-measure` with no subcommand, and with `--help`, enters nothing: [`entered`], which `measure`
+/// asks, gives the line this case states and the status 2. That line names every word the program enters, the
+/// two readers' among them: typed as the one word behind the program's name, each word of the line enters a
+/// reader or the cell, one word of the line enters each reader, and the line holds the word of each
+/// subcommand of the cell.
+///
+/// The case rejects a line that leaves out a word the dispatch enters, as the cell's own list leaves out the
+/// readers' words, and a line one of whose words enters nothing. A further entry of [`Entered`] fails this
+/// case's build until the case counts the words that enter it.
+#[test]
+fn the_program_s_line_names_each_word_its_dispatch_enters_and_no_other() {
+    const LINE: &str = "kestrike-measure: give one subcommand of measure, merge, owner, start, stop, fill, \
+                        check, kinds-measure, kinds-owner, kinds-start, kinds-stop, kinds-prepare, siblings, \
+                        siblings-acts";
+    let given = |words: &[&str]| {
+        let words: Vec<_> = words.iter().map(std::ffi::OsString::from).collect();
+        words.into_iter()
+    };
+    let listed = Entered::Listed(LINE.to_owned(), 2);
+    assert_eq!(entered(|| given(&["/x/kestrike-measure"])), listed);
+    let helped = entered(|| given(&["/x/kestrike-measure", "--help"]));
+    assert_eq!(helped, listed, "--help");
+    let words = LINE.strip_prefix("kestrike-measure: give one subcommand of ");
+    let words: Vec<&str> = words.expect("the line's opening").split(", ").collect();
+    let (mut pairs, mut acts) = (Vec::new(), Vec::new());
+    for word in &words {
+        match entered(|| given(&["/x/kestrike-measure", word])) {
+            Entered::Siblings => pairs.push(*word),
+            Entered::Acts => acts.push(*word),
+            Entered::Cell => {}
+            Entered::Listed(..) => panic!("{word}, a word of the line, enters nothing"),
+        }
     }
-    cell::subcommands::main()
+    let readers = (pairs.len(), acts.len());
+    assert_eq!(
+        readers,
+        (1, 1),
+        "{pairs:?} enter the reader of pairs and {acts:?} the reader of acts"
+    );
+    for sub in cell::subcommands::Subcommand::ALL {
+        let word = sub.word();
+        assert!(words.contains(&word), "the line leaves out {word}");
+    }
 }
 
 #[cfg(test)]
