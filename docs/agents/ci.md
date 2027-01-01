@@ -1634,13 +1634,16 @@ A later pass alone cannot clear an earlier failure or a gap.
 
 Each batch is built on the proposed tip of the batch ahead. A failure
 ahead spoils the runs behind it only when a change in the failed batch
-caused it. When a full gate fails before publication, publish nothing
-from that batch or behind it. Let the runs behind it go on, and take the
-step that fits the cause:
+caused it. When a gate, full or short, fails before publication, publish
+nothing from that batch or behind it. Let the runs behind it go on, and
+take the step that fits the cause:
 
 - **A known intermittent test** is the only failure. Repeat it as above.
   New batches may start behind it meanwhile. If it passes, publish the
   batches in order as their own gates pass.
+- **A proven host fault** caused the failure. Repeat the gate on a healthy
+  worker as above. New batches may start behind it meanwhile. After it
+  passes, publish the batches in order as their own gates pass.
 - **A change in the batch** caused the failure. Stop the runs behind it
   and discard their results. Rebuild those batches without the change and
   its dependents.
@@ -9059,8 +9062,14 @@ pull request that cites a mutation report, follow
   features, filters and lane settings. For other cases run
   `bash scripts/tool.sh reproduce-test`. Use a separate Cargo target
   directory. Finish the run before the next merge that touches the same
-  Cargo package, with one exception for an unpublished batch.
+  Cargo package, with two exceptions.
 
+  A known intermittent test that passed its recorded repeat under
+  [Publishing and catching up](#publishing-and-catching-up) holds no merge.
+  Its open issue holds the diagnosis, and the landing needs no
+  `reproduce-test` run for that failure.
+
+  The other exception is for an unpublished batch.
   The driver may publish an independent batch during a `reproduce-test`
   run only when the original harness reported the named case as failed.
   A lab case, doc test, crash or timeout cannot use this exception.
@@ -9084,10 +9093,10 @@ pull request that cites a mutation report, follow
     exception. No short gate or isolated retry qualifies.
 
   Keep every other publication hold. Uncertain causes, intermittent failures
-  and incomplete records still require the result before the next merge
-  that touches the package. If the case fails on a batch that excludes
-  the change, or if the diagnosis proves wrong, stop publication and
-  investigate. The driver collects the result even if the pull request
+  without that recorded pass and incomplete records still require the result
+  before the next merge that touches the package. If the case fails on a
+  batch that excludes the change, or if the diagnosis proves wrong, stop
+  publication and investigate. The driver collects the result even if the pull request
   closes. A lab case needs its own result line as described below. Cite
   the command, exit status and named case result for a doc test in the
   same place as the evidence below. Neither run uses `artifact.json`.
