@@ -11,20 +11,25 @@
 //! the bundle and transport the refusal before it returned. After the last refusal the returned bundle and
 //! transport start an owner under a budget with room for exactly one owner: the owner carries the supplied
 //! nonce, and the budget ends full with its limit unchanged. The second scenario runs a first start twice, each
-//! over a fresh stack with the same inputs and no refusal before it, and compares the bytes the two charge.
+//! over a fresh stack with the same inputs and no refusal before it, and compares the bytes the two charge. The
+//! third runs a first start with joins on and one with joins off, each at a batch of two over a fresh stack whose
+//! index admits batches of eight keys, and compares their window charges and their whole charges.
 //!
 //! Each scenario decides its verdict into a value, returns its fixtures and then asserts, so a failure ends in a
 //! result line.
 
 use std::cell::Cell;
 
-use crate::storage::owner_fixture::{Device, SimDisk, TestPlatform, arena, storage};
+use crate::storage::owner_fixture::{
+    Device, SimDisk, TestPlatform, arena, storage, storage_windowed,
+};
 use crate::storage::{BufferArena, EngineBudget, Storage};
 
 use super::auth::{EntropyError, KeyEntry, KeyError};
 use super::link::{Faults, network};
-use super::owner::{Bundle, Keys, Owner, OwnerError};
+use super::owner::{Bundle, Keys, Owner, OwnerConfig, OwnerError};
 use super::owner_tests::{Mux, OWNER, PRINCIPALS, entries, pool};
+use super::parked::{FollowConfig, Parked};
 
 const NONCE: [u8; 16] = *b"supplied nonce 1";
 const KEY: [u8; 16] = *b"supplied key 001";
@@ -102,16 +107,19 @@ fn drawn(
     }
 }
 
-/// The bytes an owner's start charges over a fresh stack, with nothing refused before it.
-fn first_charge() -> Result<usize, String> {
+/// The bytes an owner's start under `config` charges over `storage`, a fresh one, with nothing refused before it,
+/// and the bytes of that charge the owner states for its receive window.
+fn first_charge(
+    config: OwnerConfig,
+    storage: Storage<TestPlatform>,
+) -> Result<(usize, usize), String> {
     let receive = pool();
     let entries = entries();
-    let storage = storage(8);
     let buffers = arena(8);
     let mut budget = charged(1 << 26)?;
     let calls = Cell::new(0u32);
     let started = Owner::start_with_nonce(
-        OWNER,
+        config,
         bundle(&storage, &buffers)?,
         Keys {
             principals: &PRINCIPALS,
@@ -124,8 +132,8 @@ fn first_charge() -> Result<usize, String> {
         &mut budget,
         drawn(Ok(NONCE), &calls),
     );
-    let started = match started {
-        Ok(owner) => (owner.boot_nonce(), calls.get()),
+    let (started, window) = match started {
+        Ok(owner) => ((owner.boot_nonce(), calls.get()), owner.window_charge()),
         Err(refused) => {
             return Err(format!(
                 "premise: a first start over a fresh stack is refused: {:?}",
@@ -142,6 +150,7 @@ fn first_charge() -> Result<usize, String> {
         .used()
         .checked_sub(PRIOR)
         .filter(|&charge| charge > 0)
+        .map(|charge| (charge, window))
         .ok_or_else(|| format!("premise: a first start charges the budget: {budget:?}"))
 }
 
@@ -317,7 +326,8 @@ fn refusals_then_a_start(charge: usize) -> Verdict {
 /// budget that already carried a charge exactly as it was.
 #[test]
 fn a_start_refused_at_or_after_the_nonce_draw_returns_its_parts_and_leaves_the_budget() {
-    let verdict = first_charge().and_then(refusals_then_a_start);
+    let verdict =
+        first_charge(OWNER, storage(8)).and_then(|(charge, _)| refusals_then_a_start(charge));
     let departures = verdict.unwrap_or_else(|premise| panic!("{premise}"));
     assert!(
         departures.is_empty(),
@@ -329,10 +339,36 @@ fn a_start_refused_at_or_after_the_nonce_draw_returns_its_parts_and_leaves_the_b
 /// time.
 #[test]
 fn a_start_with_nothing_refused_charges_the_same_bytes_each_time() {
-    let verdict = first_charge().and_then(|first| Ok((first, first_charge()?)));
+    let fresh = || first_charge(OWNER, storage(8));
+    let verdict = fresh().and_then(|first| Ok((first, fresh()?)));
     let (first, second) = verdict.unwrap_or_else(|premise: String| panic!("{premise}"));
     assert_eq!(
         first, second,
         "two first starts over fresh stacks charge different bytes"
+    );
+}
+
+/// At a batch of two under an index that admits batches of eight keys, an owner with joins on and one with joins
+/// off charge the same receive window, and their whole charges differ by the parked table alone. The window
+/// holds as many key and tag pairs as the smaller of the batch and the index's limit, so a width taken from the
+/// limit where joins are on would charge eight pairs in place of two.
+#[test]
+fn joins_add_the_parked_table_alone_to_the_charge_of_a_batch_below_the_index_limit() {
+    let narrow = OwnerConfig { batch: 2, ..OWNER };
+    let charge = |follow| first_charge(OwnerConfig { follow, ..narrow }, storage_windowed(8, 4));
+    let verdict = charge(OWNER.follow).and_then(|on| Ok((on, charge(FollowConfig::OFF)?)));
+    let ((on, on_window), (off, off_window)) =
+        verdict.unwrap_or_else(|premise: String| panic!("{premise}"));
+    let peers = u16::try_from(PRINCIPALS.len()).unwrap();
+    let table = Parked::<TestPlatform>::bytes(OWNER.follow, OWNER.request_slots, peers);
+    assert!(table > 0, "premise: joins on charge a parked table");
+    assert_eq!(
+        on_window, off_window,
+        "the receive window of a batch of two under a limit of eight costs the same with joins on and off"
+    );
+    assert_eq!(
+        on,
+        off + table,
+        "joins on add the parked table alone to the charge"
     );
 }
