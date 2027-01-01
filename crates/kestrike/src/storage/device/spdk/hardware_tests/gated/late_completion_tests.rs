@@ -4403,8 +4403,9 @@ fn under_a_delayed_terminal_a_get_and_a_fill_are_answered_inside_the_wire_s_boun
                     });
                     (reply.map(|reply| reply.replied), begun.elapsed())
                 });
-                // The wire counts an act where it ends it, ahead of its reply, so this record holds the fill's
-                // count, and a count that comes later shows against it.
+                // This record answers an ask that the case makes behind the fill's reply, so it holds a count that
+                // stands by then, which may be a turn behind the one that ended the fill. The turn itself is held by
+                // `a_hold_on_the_turn_that_ends_a_fill_counts_that_fill_as_acknowledged` of `instants_tests`.
                 let settled = asked_of(dir, base, 1);
                 delay.raise(false);
                 let record = quiesced(dir, base);
@@ -4442,7 +4443,8 @@ fn under_a_delayed_terminal_a_get_and_a_fill_are_answered_inside_the_wire_s_boun
             [settled.acked, record.acked],
             [rows + u64::from(published); 2],
             "the owner's count of acknowledged acts stands one above the pattern's exactly where the fill is \
-             acknowledged, at the fill's end and behind its last command: {put:?} {ended:?}"
+             acknowledged, in its answer to an ask behind the fill's reply and in one behind its last command: \
+             {put:?} {ended:?}"
         );
         let [got_us, put_us] = held_us.get();
         let backstop_us = wait_us.unwrap_or(5_000_000) + BACKSTOP_US;
