@@ -4262,7 +4262,8 @@ fn a_retry_refuses_a_file_a_link_or_a_directory_at_the_marker_s_staging_name_and
         let link = std::fs::symlink_metadata(&name).unwrap();
         for draw in 0..2 {
             let (drawn, reached) = scripted(Vec::new(), Box::new(|_| {}), || sessions.draw(1));
-            let refused = "the retirement marker's staging name holds an entry";
+            let refused =
+                "soak-store.retiring.tmp, the retirement marker's staging name, holds an entry";
             let steps: &[RecordStep] = &[];
             assert_eq!(drawn, Err(Cut::new(refused)), "{staging:?} {draw}");
             assert_eq!(steps_of(reached), steps, "{staging:?} {draw}");
@@ -4368,7 +4369,8 @@ fn a_retry_whose_republish_meets_another_writer_s_file_leaves_the_store_at_its_l
             let staged = std::fs::read(&staging).unwrap();
             assert_eq!(staged, foreign, "the other writer's file: {case}");
             let (kept, _) = scripted(Vec::new(), Box::new(|_| {}), || sessions.draw(1));
-            let standing = "the retirement marker's staging name holds an entry";
+            let standing =
+                "soak-store.retiring.tmp, the retirement marker's staging name, holds an entry";
             assert_eq!(kept, Err(Cut::new(standing)), "{case}");
             assert_eq!(std::fs::read(&staging).unwrap(), foreign, "{case}");
             std::fs::remove_file(&staging).unwrap();

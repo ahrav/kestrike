@@ -6760,7 +6760,7 @@ fn a_zeroing_refuses_a_mounted_record_a_mounted_marker_and_an_entry_at_the_stagi
         (
             "an entry at the staging name",
             "soak-store.retiring.tmp",
-            "the retirement marker's staging name holds an entry",
+            "soak-store.retiring.tmp, the retirement marker's staging name, holds an entry",
         ),
     ];
     for (what, entry, refusal) in rows {
@@ -6892,7 +6892,7 @@ fn a_zeroing_reads_each_record_once_and_the_marker_in_each_store_admission_ahead
 #[test]
 fn a_zeroing_refuses_a_regular_file_at_the_retirement_marker_s_staging_name_ahead_of_every_change()
 {
-    let refused = "the retirement marker's staging name holds an entry";
+    let refused = "soak-store.retiring.tmp, the retirement marker's staging name, holds an entry";
     for (held, owned) in [(false, true), (true, true), (false, false), (true, false)] {
         let scratch = Scratch::new();
         let dir = scratch.path();
@@ -6909,7 +6909,7 @@ fn a_zeroing_refuses_a_regular_file_at_the_retirement_marker_s_staging_name_ahea
 /// The record writer removes an empty file of its user at a marker's staging name and publishes, by its own judgment of the file's type, user, links, length and lock. The admission holds no copy of that judgment and refuses an empty file as it refuses every other entry there: beside a live store, a zeroing by path and one through a held directory return the refusal with no gate reading and no driver, and every entry and the device's prefix stand.
 #[test]
 fn a_zeroing_refuses_an_empty_file_at_the_retirement_marker_s_staging_name_ahead_of_every_change() {
-    let refused = "the retirement marker's staging name holds an entry";
+    let refused = "soak-store.retiring.tmp, the retirement marker's staging name, holds an entry";
     for held in [false, true] {
         let scratch = Scratch::new();
         let dir = scratch.path();
@@ -6922,7 +6922,7 @@ fn a_zeroing_refuses_an_empty_file_at_the_retirement_marker_s_staging_name_ahead
 /// The admission reads the entry at the staging name itself, with no link followed, so a link there is an entry whatever it names. A link to an absent name, at which a reading through the link finds no entry, refuses a zeroing by path and one through a held directory with no gate reading and no driver, and every entry and the device's prefix stand.
 #[test]
 fn a_zeroing_refuses_a_link_to_an_absent_name_at_the_retirement_marker_s_staging_name() {
-    let refused = "the retirement marker's staging name holds an entry";
+    let refused = "soak-store.retiring.tmp, the retirement marker's staging name, holds an entry";
     for held in [false, true] {
         let scratch = Scratch::new();
         let dir = scratch.path();
@@ -6977,7 +6977,9 @@ fn a_recovery_and_a_keep_refuse_a_mounted_keep_marker_and_change_no_entry() {
 #[test]
 fn a_keep_and_a_recovery_refuse_a_regular_file_at_the_keep_marker_s_staging_name() {
     let staging = format!("{}.tmp", owner::KEEPING);
-    let refused = format!("{KEPT_REFUSED}: the keep marker's staging name holds an entry");
+    let refused = format!(
+        "{KEPT_REFUSED}: soak-store.keeping.tmp, the keep marker's staging name, holds an entry"
+    );
     let scratch = Scratch::new();
     let dir = scratch.path();
     store_at(&dir.join(crate::soak::STORE_DIR), b"the live store");
@@ -7008,7 +7010,7 @@ fn a_whole_marker_file_a_killed_writer_left_at_a_staging_name_refuses_a_zeroing_
     kept_at(dir, b"the kept store");
     let staging = dir.join(format!("{RETIRING}.tmp"));
     put(&staging, identity_of(&dir.join(kept)).as_bytes()).unwrap();
-    let refused = "the retirement marker's staging name holds an entry";
+    let refused = "soak-store.retiring.tmp, the retirement marker's staging name, holds an entry";
     let before = standing(dir);
     let recovered = owner::recover_store(dir);
     assert_eq!(recovered, Err(Cut::new(refused)), "row 1: a recovery");
@@ -7041,7 +7043,9 @@ fn a_whole_marker_file_a_killed_writer_left_at_a_staging_name_refuses_a_zeroing_
     let staging = dir.join(format!("{}.tmp", owner::KEEPING));
     let lines = [live, kept].map(|name| identity_of(&dir.join(name)));
     put(&staging, lines.concat().as_bytes()).unwrap();
-    let refused = format!("{KEPT_REFUSED}: the keep marker's staging name holds an entry");
+    let refused = format!(
+        "{KEPT_REFUSED}: soak-store.keeping.tmp, the keep marker's staging name, holds an entry"
+    );
     let before = standing(dir);
     let recovered = owner::recover_store(dir);
     assert_eq!(recovered, Err(Cut::new(&refused)), "row 2: a recovery");
@@ -7271,7 +7275,7 @@ fn a_zeroing_refuses_a_marker_or_a_mode_the_cleanup_would_fail_on_ahead_of_every
             }
             2 => {
                 private(&dir.join(format!("{RETIRING}.tmp")));
-                "the retirement marker's staging name holds an entry"
+                "soak-store.retiring.tmp, the retirement marker's staging name, holds an entry"
             }
             3 => {
                 mode(&store, 0o500);
@@ -8610,6 +8614,37 @@ fn a_live_store_that_is_a_mount_point_refuses_a_draw_s_read_of_the_marker() {
         let read = owner::condemned_at_draw_with(dir, &unmounted);
         assert_eq!(read, Ok(named));
         assert_eq!(state::read(dir, RETIRING).unwrap(), Some(marker), "{named}");
+    }
+}
+
+/// A file bound over the retirement marker covers the line that a removal published, so a draw's read hands the opened marker to the mount reader ahead of the marker's line. Under a reader that reads the marker as a mount point the read returns `the retirement marker is a mount point`, and under one that fails for the marker it returns `soak-store Unsupported`. Both hold beside a live store of another identity than the line's, which the line alone reads as unnamed, and with no store, where the line alone has the read remove the marker. Each refusal leaves every entry as it stood, with no store at the live name where none stood. Under a reader that reads no entry as a mount point, the same read of the same directory returns `Ok(false)`.
+#[test]
+fn a_draw_s_read_refuses_a_retirement_marker_that_is_a_mount_point_and_changes_no_entry() {
+    use std::os::unix::fs::MetadataExt;
+    for stored in [true, false] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        if stored {
+            store_at(&dir.join(crate::soak::STORE_DIR), b"the live store");
+        }
+        state::publish(&scratch.anchored(), RETIRING, b"7 11\n").unwrap();
+        let marker = dir.join(RETIRING);
+        let inode = std::fs::metadata(&marker).unwrap().ino();
+        let unread = |entry: &std::fs::File| match entry.metadata()?.ino() == inode {
+            true => Err(std::io::ErrorKind::Unsupported.into()),
+            false => Ok(false),
+        };
+        let before = standing(dir);
+        let read = owner::condemned_at_draw_with(dir, &mount_at(&marker, true));
+        let refused = Cut::new("the retirement marker is a mount point");
+        assert_eq!(read, Err(refused), "mounted, a store {stored}");
+        assert_eq!(standing(dir), before, "mounted, a store {stored}");
+        let read = owner::condemned_at_draw_with(dir, &unread);
+        let refused = Cut::new("soak-store Unsupported");
+        assert_eq!(read, Err(refused), "unread, a store {stored}");
+        assert_eq!(standing(dir), before, "unread, a store {stored}");
+        let read = owner::condemned_at_draw_with(dir, &mount_at(&marker, false));
+        assert_eq!(read, Ok(false), "no mount, a store {stored}");
     }
 }
 
