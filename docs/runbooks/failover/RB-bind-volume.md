@@ -1853,8 +1853,8 @@ What the read does not see:
     3. First meet the two prerequisites of this release, and run no release without both: the checks of the
        unit `kestrike-bind.service`, where `/etc/kestrike/bind.env` names `{bind_state_dir}`, which the
        sentences behind this list state, and
-       the vouch for the directory that the Rollback sets ahead of every release, which runs here from item
-       2's read.
+       the vouch for the directory that the Rollback sets ahead of every release, over the interval that the
+       Rollback states for what item 2's read printed.
        Only under the conditions the Rollback sets ahead of every release, with the hold of item 2 kept, and
        as the next command of this shell:
        `kestrike-bind --release --state-dir {bind_state_dir}`, with `--other-state-dir {other_state_dir}` for
@@ -1961,7 +1961,8 @@ What the read does not see:
     command would return to their kernel drivers. For every other directory the unit's state sets no
     condition: a run of the unit binds in the directory of its file alone, so on a host whose unit bound the
     first owner and reads `active`, a second owner's bind over its record and its release go on. Ask first for the vouch for the directory that the Rollback
-    sets ahead of every release: it runs here from the read of the record, and the Rollback states its reason
+    sets ahead of every release: the Rollback states its interval by what the read of the record printed,
+    its reason
     and what follows where it is not given.
     Keep every other bind, release and client start off `{bind_state_dir}` from the read until that command
     has returned, and run it under the conditions the Rollback sets ahead of every release, as the next command of
@@ -2566,12 +2567,31 @@ What the read does not see:
   containment with the reads. From those reads until the release returns, no hosted client is
   started on `{bind_host}`, as this step's Precondition states for a bind; where that cannot be
   kept, run no release and escalate the same way. A vouch for the directory is a condition ahead of
-  every release as well: whoever can restore or maintain the state directory the release names vouches
-  that the directory, its record and the device's assignment stand unreplaced from the read of the record
-  that the release rests on through the release's return, with no restore and no maintenance of the
-  directory or of its mappings file, no other write of them, and no change of the device attached at the
-  recorded address. The release names the directory and acts on the record it then finds,
-  which a restore can have put there with no bind and no release. Where that vouch is not given, leave the
+  every release as well, and it runs over one interval, from the `bound` line of the bind that wrote the
+  record through the release's return, with one exception: where the read of the record that the release rests
+  on shows that the release writes nothing from the record to a device, the interval begins at that read. The
+  exception holds for a read that printed one of these and for no other read: a last line
+  `record: of another boot: no read of a device`; or, for each address of the record, a `function:` line that
+  reads `another one than the bind moved`, or a `driver:` and an `override:` line that both hold `unread:` and
+  end in `No such file or directory`. The clear of an earlier boot's record restores no device, and the
+  release writes nothing at an address whose function left or was taken; at every other address it writes
+  what the record saved. Where the bind that wrote the record ended by its own rollback and printed no
+  `bound` line, and the record is of this boot, the interval begins at that bind's line that opens
+  `kestrike-bind: mappings failed:`. Where such a line is a release's, the record is the one of the binding
+  that the release was undoing, and the interval begins at that binding's `bound` line. The command kept
+  beside the line in this step's Evidence tells a bind's line from a release's, and so does the journal of the
+  unit `kestrike-bind.service`, which holds runs of the bind alone; kept output that lacks its command tells
+  nothing, and the vouch is then not given. Whoever can restore or maintain
+  the state directory the release names vouches that, the release's own acts apart, four things stand
+  unchanged over the interval: the directory's identity, its lock file, its mappings file and the assignment
+  of the device at the recorded address, with no restore and no maintenance of the directory or of its
+  mappings file. An entry that an owner or a soak run makes in the directory is excepted where the vouch
+  accounts for that owner or run, as for the `soak-store` that a first bound soak makes there ahead of its
+  attach. The release names the directory and acts on the record it then finds,
+  which a restore can have put there with no bind and no release, ahead of the read of the record as well as
+  behind it. Where the line that the interval begins at is not among the operator's evidence, the vouch is
+  not given. Where that
+  vouch is not given, leave the
   record as it stands, run no release and escalate to `{escalation_owner}` with the read's output. A
   release that prints
   `kestrike-bind: RecordChanged { state_dir: "<directory>" }` refused before any restore, for the cause the
@@ -2816,14 +2836,17 @@ What the read does not see:
   stands open on the binding, and no bind and no release of `{bind_state_dir}` ran since that read. A line of that
   read that holds `no answer inside the read's bound` or `unread:` in a value's place is a read that was not
   made, under its `driver:` or `override:` label and at the inspector's exit 0 as well. It needs as well
-  the vouch for the directory that step 3's Rollback sets ahead of every release, which runs here from that
-  read. Whoever can restore or maintain
+  the vouch for the directory that step 3's Rollback sets ahead of every release, over that field's one
+  interval, from the `bound` line of the bind that wrote the record through the release's return: the
+  exception of that field holds for no release of this step, whose read of the record shows each device on
+  `vfio-pci`. Whoever can restore or maintain
   the directory is asked for that vouch at entry, gives it inside the clock's bound, and holds the directory
   so from the request until this operator reports the release
   returned or the step ended with none. Where it is not given inside that bound, the Deviation's clause on
   step 3's verified result holds; a volume that was detached inside the boot is such a case, and step 3's
   Rollback names the runbook that holds its release. A second read of the
-  record is no cure, since nothing holds the interval behind it. `bound` and exit 0
+  record is no cure, since nothing holds the interval behind it, and the first read is none for the span
+  ahead of it, from `bound` on, which no read holds either. `bound` and exit 0
   do not show it: where the inspector could not read the record or show each of its devices, step 3 released
   nothing, and neither does this step. The release names a directory and no volume, and it acts on the record
   it finds there; the release with `--volume {volume_id}` behind `--release`, which step 3's Rollback states,
