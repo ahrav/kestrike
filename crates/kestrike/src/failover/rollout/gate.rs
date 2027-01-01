@@ -981,8 +981,8 @@ pub struct HostFact<'a> {
 /// `completable` indicates whether the shard's record fits its active volume: the volume's layout holds the
 /// checkpoint the record names, and the record's page cap holds an empty coverage page.
 /// `fencing` holds when the owner's attach of the active volume has ended or the standby's report nominates the owner
-/// for the takeover fence. `unlisted` holds when the survey's listing of the active volume lacks the instance of the
-/// record's standby.
+/// for the takeover fence. `unlisted` holds unless the survey's listing of the active volume shows the instance of
+/// the record's standby, so it holds on a tick without that listing.
 #[derive(Debug, Clone, Copy)]
 pub struct ShardFact<'a> {
     pub shard: Shard,

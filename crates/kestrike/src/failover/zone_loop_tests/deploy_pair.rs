@@ -23,6 +23,9 @@ enum Shape {
     /// The listing of shard 2's volume omits the canary's host from the canary's landing on, and each attach request
     /// of it ends with no attachment. The host still reports its wait.
     CanaryStandbyUnlisted,
+    /// The same, and each listing of the volumes fails from the landing to the second tick behind the canary's
+    /// checkpoint.
+    CanaryListingUnread,
 }
 
 impl Shape {
@@ -115,7 +118,12 @@ fn tick(cell: &mut Actuated, shape: Shape, seen: &mut Seen) {
         shape.edits(owned);
         true
     };
-    if shape == Shape::CanaryStandbyUnlisted {
+    cell.fixture.world.faults.volumes =
+        shape == Shape::CanaryListingUnread && seen.ticks < LISTED_FROM;
+    if matches!(
+        shape,
+        Shape::CanaryStandbyUnlisted | Shape::CanaryListingUnread
+    ) {
         let active = cell.shard(PAIRED).active;
         cell.fixture.world.detach(active, instance(2));
         let attach = &mut cell.fixture.world.faults.attach;
@@ -156,6 +164,9 @@ fn rolled(shape: Shape) -> Seen {
 }
 
 const LANDING: usize = 3;
+/// The ticks ahead of the first listing under [`Shape::CanaryListingUnread`]: two at the admission, three at the
+/// landing and two behind the checkpoint.
+const LISTED_FROM: usize = 7;
 
 fn rolled_from(shape: Shape, behind: usize) -> Seen {
     rolled_in(&mut zone(), shape, behind)
@@ -288,6 +299,19 @@ fn the_loop_s_wave_holds_beside_a_canary_whose_standby_stops_waiting_until_anoth
 #[test]
 fn a_canary_whose_host_is_gone_from_its_pair_s_volume_listing_is_not_released() {
     let read = rolled(Shape::CanaryStandbyUnlisted);
+    assert!(
+        matches!(read.paired, Some(ShardState::Enrolling { .. })),
+        "premise: the survey asks the attachment again: {read:?}"
+    );
+    assert_eq!(read.admitted, [(2, CANARY)], "{read:?}");
+    assert!(read.unreleased, "{read:?}");
+}
+
+/// Rejects a release on a tick without a listing: the reports are whole, the next listing shows that the restarted
+/// host is not attached, and the release would stand.
+#[test]
+fn a_canary_is_not_released_on_a_tick_that_could_not_list_the_volumes() {
+    let read = rolled(Shape::CanaryListingUnread);
     assert!(
         matches!(read.paired, Some(ShardState::Enrolling { .. })),
         "premise: the survey asks the attachment again: {read:?}"

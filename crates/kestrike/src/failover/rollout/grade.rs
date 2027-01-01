@@ -365,10 +365,10 @@ pub(crate) enum Pairs {
 /// Releasing a restart requires [`Pairs::Whole`] for its host. A pair of `host` is whole when two
 /// conditions hold. The record's owner has a fresh report whose owner entry at the record's tenure is [`usable`].
 /// The fresh report of `host` holds the wait entry of the shard's active volume ([`waiting`]), and the survey's
-/// listing of that volume, where it has one, holds the host's instance ([`ShardFact::unlisted`]). On a tick with no
-/// such listing the two reports decide alone, and the gate holds on its control-plane input. A shard whose
-/// survey state is `RetirementRequested` counts as whole. A tick whose store reads left a listed shard with no record
-/// reads no host `Whole`: that record can name the host standby. A shard that reads `Initial` has none.
+/// listing of that volume shows the host's instance ([`ShardFact::unlisted`]). A tick with no such listing leaves the
+/// pair short. A shard whose survey state is `RetirementRequested` counts as whole. A tick whose store reads left a
+/// listed shard with no record reads no host `Whole`: that record can name the host standby. A shard that reads
+/// `Initial` has none.
 ///
 /// The reading is the survey's. A detachment that neither the listing nor a report shows yet, and a standby that this
 /// tick designates, change no pair here. The owner of such a shard is admitted to an exit only behind a tick of its

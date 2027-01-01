@@ -765,8 +765,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
                     standby.is_some_and(|standby| takes_over(&self.bounds, standby, records, true))
                 });
                 let unlisted = records.is_some_and(|records| {
-                    let omits = |standby| omits(view, &records.record, standby) == Some(true);
-                    records.record.standby.is_some_and(omits)
+                    let shown = |standby| omits(view, &records.record, standby) == Some(false);
+                    !records.record.standby.is_none_or(shown)
                 });
                 Some(ShardFact {
                     shard: seen.shard,
