@@ -722,32 +722,6 @@ fn aws(case: &Path, args: &[String]) -> u64 {
                 "prefix": flag(args, "--prefix"), "if_match": flag(args, "--if-match"),
                 "token": flag(args, "--starting-token")}),
     );
-    // While the control `aws.stints` stands, a read of `assignment.json`
-    // logs a `stint` event with four fields of the local record of the
-    // case's runner as it stands then: the root, the stint, the phase and
-    // the reason. A runner begins such a read as a stint begins unless a
-    // read is still under way, and a read that outlasts the runner's wait
-    // for its documents goes on beside the sweep, so the line is a sample
-    // of the record at the moment of the read and no mark of a stint. The
-    // record is read within the bound the host holds it to; one that is
-    // longer, or that does not parse, logs no fields.
-    if op == "get-object" && key == "assignment.json" && case.join("aws.stints").exists() {
-        let record = sim_host::file::read_plain(
-            &sim_host::health::path(&case.join("state")),
-            sim_host::health::BOUND,
-        )
-        .ok()
-        .flatten()
-        .and_then(|record| serde_json::from_slice::<Value>(&record).ok())
-        .map(|record| {
-            json!({"root": record["root"], "stint": record["stint"],
-                   "phase": record["phase"], "reason": record["reason"]})
-        });
-        log(
-            case,
-            &json!({"event": "stint", "command": "aws", "t": now_ms(), "record": record}),
-        );
-    }
     // `aws.hang.prefix` and `aws.fail.prefix` hold a key prefix whose
     // calls hang or fail while every other key answers, and
     // `aws.hang.list-prefix` and `aws.fail.list-prefix` do the same for the

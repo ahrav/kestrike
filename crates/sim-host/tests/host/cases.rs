@@ -2598,47 +2598,6 @@ fn decided(log: &[Value], index: usize) -> &Value {
         })
 }
 
-/// Holds each sample of the runner's local record that the log holds
-/// between the exit of sweep `index` and the start of the next sweep to
-/// the sweep's own phase: the root and the stint of that sweep, `sweeping`
-/// and no reason. The samples are the `stint` lines the fake `aws` logged
-/// between those two lines while the control `aws.stints` stood, one at
-/// each read of `assignment.json`. The runner writes a pause's phase and
-/// reason into its record before it waits and keeps both until the next
-/// sweep starts, and it begins a read of the assignment as its next stint
-/// begins unless a read is still under way. So a pause behind the exit
-/// shows in the sample of the read that follows it. A log may hold no
-/// sample between the two lines, where an earlier read went on beside the
-/// sweep; such a gap is held to nothing, and a pause in it passes. The
-/// time between the exit and the next start is not held either: the
-/// runner saves, observes and reads the store in it.
-fn assert_no_sampled_pause_behind(log: &[Value], index: usize) {
-    let (exit, next) = (
-        sweep_line(log, "exit", index),
-        sweep_line(log, "start", index + 1),
-    );
-    assert!(
-        exit < next,
-        "the start of sweep {} stands ahead of the exit of sweep {index} in the log",
-        index + 1
-    );
-    let root = arg(&log[sweep_line(log, "start", index)], "--campaign");
-    let stint = (0..=index)
-        .filter(|earlier| arg(&log[sweep_line(log, "start", *earlier)], "--campaign") == root)
-        .count() as u64;
-    for line in log[exit..next]
-        .iter()
-        .filter(|entry| entry["command"] == "aws" && entry["event"] == "stint")
-    {
-        assert_eq!(
-            line["record"],
-            json!({"root": root, "stint": stint, "phase": "sweeping", "reason": null}),
-            "the runner's record at a read of the assignment behind the exit of sweep {index}: \
-             it paused or left the sweep's root and stint where it goes on at once: {line}"
-        );
-    }
-}
-
 fn each_sweep_exit_sets_the_next_step_and_failures_wait() {
     // Behind an exit of 0 or 1 the runner goes on at once. The stint is
     // ten minutes, and the case ends the first two sweeps itself by their
@@ -2973,12 +2932,53 @@ fn a_replaced_root_keeps_its_alarm_and_the_record_follows_the_new_root() {
 }
 
 fn a_backlog_hold_lets_the_sweep_continue_and_confirm_waits() {
+    // A backlog puts no pause between two sweeps. The stint is ten
+    // minutes and the confirm leaves its backlog while the first sweep
+    // runs; the case then ends that sweep by its release file. A runner
+    // that waits behind the sweep for the stint, as it does under a hold,
+    // starts no second sweep within the harness's wait. The retry of the
+    // confirm stands a stint away, so the backlog stands at the second
+    // sweep's start.
+    let held = Case::new("backlog-sweeps");
+    let build = held.build("one");
+    held.assign(&build, &["a"], 600);
+    held.script("sweep.suspects", "1 1");
+    held.script("sweep.releases", "1");
+    held.script("confirm.codes", "4");
+    held.script("confirm.backlog", "1");
+    held.script("confirm.findings_bytes", "200000");
+    let runner = held.start();
+    held.wait_for("a backlog beside the first sweep", |case| {
+        let health = case.health_now();
+        health["confirmation"] == "backlog" && health["phase"] == "sweeping"
+    });
+    assert!(
+        held.events("sweep", "exit").is_empty(),
+        "the first sweep ended ahead of its release"
+    );
+    held.script("sweep.release.0", "");
+    held.wait_for(
+        "a sweep behind the one that ended under the backlog",
+        |case| case.events("sweep", "start").len() >= 2,
+    );
+    let at_second = held.health_now();
+    stop(runner);
+    assert_eq!(codes(&held.events("sweep", "exit"))[0], 0);
+    assert_eq!(
+        held.events("confirm", "start").len(),
+        1,
+        "the confirm's retry stands a stint away"
+    );
+    assert_eq!(
+        at_second["confirmation"], "backlog",
+        "the backlog stands as the second sweep starts: {at_second:#}"
+    );
+
     let case = Case::new("backlog");
     let build = case.build("one");
     case.assign(&build, &["a"], 3);
     case.script("sweep.suspects", "1 1 1 1 1");
     case.script("confirm.codes", "4 0");
-    case.script("aws.stints", "");
     case.script("confirm.backlog", "1 0");
     case.script("confirm.findings_bytes", "200000");
     let runner = case.start();
@@ -3018,15 +3018,6 @@ fn a_backlog_hold_lets_the_sweep_continue_and_confirm_waits() {
         time(&starts[1]) <= time(&retry[1]),
         "the next sweep starts before the confirm retry"
     );
-    // The backlog puts no pause between two sweeps: each sample of the
-    // runner's record that the log holds behind one of the first two exits
-    // reads the sweep's own phase. The samples show a pause where a read
-    // of the assignment follows it and hold no time; a gap with no sample
-    // shows nothing.
-    let log = case.log();
-    for index in 0..2 {
-        assert_no_sampled_pause_behind(&log, index);
-    }
 }
 
 fn a_backlog_report_without_its_error_log_holds_the_root() {
