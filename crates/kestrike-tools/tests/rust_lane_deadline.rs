@@ -1032,8 +1032,8 @@ fn a_limit_in_another_form_than_the_tool_s_starts_no_command() {
     assert!(!mark.exists(), "the command ran");
 }
 
-/// The line that the grace case's command writes to the standard error it inherits, ahead of its
-/// own silence.
+/// The line that the grace case's command writes, from its `TERM` action, to the standard error
+/// it inherits.
 const SPOKEN: &str = "the command wrote to the standard error it was given";
 
 /// Each row's command marks the tool's `TERM` in `termed`, which shows that `TERM` reached the
@@ -1068,16 +1068,23 @@ const SPOKEN: &str = "the command wrote to the standard error it was given";
 /// fixture's own warm-up, ahead of the row and outside its bound, still starts the checkout's
 /// launcher once.
 ///
-/// The call of `deadline` writes to the file `said`. The command writes [`SPOKEN`] to the
-/// standard error it inherits, which is that file, and then sends its own two streams to
-/// `/dev/null`. Neither holds a pipe of the shell, so [`watched`] returns at the shell's exit.
-/// The case compares the bytes that `said` holds at the end: [`SPOKEN`], which shows that the
-/// tool handed its command the lane's standard error, and behind it the limit line or nothing,
-/// whichever of the tool and the stop handler wrote them and when. The tool gives the write of
-/// its limit line one second and goes on to its stop, so that line may be missing. One reading
-/// of the clock ahead of the shell's start bounds, by [`HANG`], the wait for `termed` and the
-/// wait for the shell's end, and a wait that fails shows what `said` holds by then, as
-/// [`logged`] reads it.
+/// The call of `deadline` gives its two streams two regular files: its standard output to `out`
+/// and its standard error to `said`. The command keeps the standard error it inherits on a
+/// third descriptor and sends its own two streams to `/dev/null` at its start, so a line of
+/// the shell's own, as the `Terminated` it writes for a `sleep` that `TERM` ended, reaches no
+/// file of the case. Its `TERM` action writes [`SPOKEN`] to the kept descriptor, closes it and
+/// then publishes `termed`, so the command writes the line once, and the write stands ahead of
+/// the lane's stop and outside the trap's setup. No process of a row holds a pipe of the shell,
+/// so [`watched`] returns at the shell's exit. The case requires `out` empty and compares the
+/// bytes of `said` at the end with three texts: [`SPOKEN`] alone, the limit line and then
+/// [`SPOKEN`], and [`SPOKEN`] and then the limit line. [`SPOKEN`] in `said` shows that the tool
+/// handed its command the lane's standard error: a launch that hands the command its own
+/// standard output in that place puts the line in `out`. The tool reports its limit ahead of
+/// its `TERM`, through a write that it gives one second and then leaves behind, so the limit
+/// line stands ahead of the command's line, behind it or nowhere, and the case holds no order
+/// of the two. One reading of the clock ahead of the shell's start bounds, by [`HANG`], the
+/// wait for `termed` and the wait for the shell's end, and a wait that fails shows what `said`
+/// holds by then, as [`logged`] reads it.
 #[test]
 fn a_stop_inside_the_grace_of_a_command_past_its_limit_leaves_no_process_behind_the_lane() {
     let bodies = cut(&lane_script(), &["on_signal", "deadline"]);
@@ -1109,8 +1116,9 @@ fn a_stop_inside_the_grace_of_a_command_past_its_limit_leaves_no_process_behind_
         fs::write(&launcher, supervising("exit 97\n")).expect("the launcher is written");
         let termed = evidence.join("termed");
         let command = format!(
-            "echo {SPOKEN} >&2; exec > /dev/null 2>&1; \
-             trap ': > \"$EVIDENCE/termed\"{then}' TERM; while :; do sleep 0.1; done"
+            "exec 3>&2 > /dev/null 2>&1; \
+             trap 'echo {SPOKEN} >&3; exec 3>&-; : > \"$EVIDENCE/termed\"{then}' TERM; \
+             while :; do sleep 0.1; done"
         );
         let text = format!(
             "{}EVIDENCE={}\nLAUNCHER={}\n\
@@ -1119,7 +1127,7 @@ fn a_stop_inside_the_grace_of_a_command_past_its_limit_leaves_no_process_behind_
              true 2>/dev/null > \"$EVIDENCE/forwarded\" || :; fi; return \"$status\"; }}\n\
              leaving() {{ if builtin kill -0 '%?lane-supervise' 2>/dev/null; then echo running; \
              else echo ended; fi > \"$EVIDENCE/leaving\"; }}\ntrap leaving EXIT\n\
-             {deadline} bash -c {} > \"$EVIDENCE/said\" 2>&1\n",
+             {deadline} bash -c {} > \"$EVIDENCE/out\" 2> \"$EVIDENCE/said\"\n",
             prelude(&lane, &bodies),
             quoted_path(&evidence),
             quoted_path(&launcher),
@@ -1166,13 +1174,17 @@ fn a_stop_inside_the_grace_of_a_command_past_its_limit_leaves_no_process_behind_
                 "{name}: a bare `deadline` asks for no end record"
             ),
         }
-        let written = lane.read("with space/said");
-        let limit = written.strip_prefix(&format!("{SPOKEN}\n"));
+        let spoken = format!("{SPOKEN}\n");
+        let limit = "deadline: bash passed 1; stopping it\n";
+        let accepted = [
+            spoken.clone(),
+            format!("{limit}{spoken}"),
+            format!("{spoken}{limit}"),
+        ];
+        let (said, out) = (lane.read("with space/said"), lane.read("with space/out"));
         assert!(
-            limit.is_some_and(
-                |limit| ["", "deadline: bash passed 1; stopping it\n"].contains(&limit)
-            ),
-            "{name}: {written:?}"
+            accepted.contains(&said) && out.is_empty(),
+            "{name}: the standard error holds {said:?} and the standard output {out:?}"
         );
         assert_eq!(lane.read("with space/exit.txt"), "143\n", "{name}");
         assert_eq!(
