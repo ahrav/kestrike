@@ -2037,7 +2037,11 @@ fn the_client_is_stopped_ahead_of_every_byte_of_the_run_s_lines_and_of_its_sente
 /// call the client's start once, and with one they refuse at status 2 with the setting's
 /// name and the reason, call no start and make no child. The command's file stands in
 /// `room`, where the plain arm wrote it: this arm waits for no child, since a wait answers
-/// here that no child stands.
+/// here that no child stands. A second refusal names a path longer than one word of a
+/// command line holds, which no start of a child takes: it gives the same reason, so the
+/// read of the disposition stands ahead of the first child. Starts that made their children
+/// ahead of that read, and dropped them at the refusal, give the system's word for a list
+/// of words that is too long there.
 fn reaping(room: &Path) {
     let mut order = ordered(false, &room.join("samples"));
     let mut starts = 0;
@@ -2046,20 +2050,24 @@ fn reaping(room: &Path) {
         Ok(())
     });
     assert!(matches!(unasked, Ok(((), None))) && starts == 1);
-    order.settings.page_command = Some(room.join("command"));
-    let mut starts = 0;
-    let refused = started(&order, |_| -> Result<(), StartError> {
-        starts += 1;
-        Ok(())
-    });
-    let said = match refused {
-        Err(Unstarted::Children((2, said))) => said,
-        _ => None,
-    };
-    let reaped = "page_command did not start: SIGCHLD is ignored or set with SA_NOCLDWAIT, so \
-                  a child's end cannot be read";
-    assert_eq!((starts, said.as_deref()), (0, Some(reaped)));
-    assert!(living(room).is_empty());
+    // One word of a command line holds at most 32 pages, and a page at most 64 KiB.
+    let long = format!("{}/{}", room.display(), "k".repeat(4 << 20));
+    for command in [room.join("command"), PathBuf::from(long)] {
+        order.settings.page_command = Some(command);
+        let mut starts = 0;
+        let refused = started(&order, |_| -> Result<(), StartError> {
+            starts += 1;
+            Ok(())
+        });
+        let said = match refused {
+            Err(Unstarted::Children((2, said))) => said,
+            _ => None,
+        };
+        let reaped = "page_command did not start: SIGCHLD is ignored or set with \
+                      SA_NOCLDWAIT, so a child's end cannot be read";
+        assert_eq!((starts, said.as_deref()), (0, Some(reaped)));
+        assert!(living(room).is_empty());
+    }
 }
 
 /// A CHILD'S END IS READ, OR NO CHILD IS MADE: with `page_command` set, the program's starts
