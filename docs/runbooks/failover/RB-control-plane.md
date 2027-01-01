@@ -5,7 +5,7 @@
 | Owner | `{runbook_owner}` |
 | Revision | 115 |
 | Status | DRAFT |
-| Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published; and except where a hold stands, or the unit's lock is not taken, behind a repair that step 3 made: that path ends at its escalation with the repair as made, no start of this step behind it and the unit as found. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
+| Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published; and except where a hold stands, or the unit's lock is not taken, behind a repair that step 3 made: that path ends at its escalation with the repair as made, no start of that step behind it and the unit as found. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
 | Entry conditions | One of the entry points below. |
 | Global abort | A step would run `init` on a state directory that ran before, edit the configuration or the directory file outside step 3's approved repair and step F2's approved key correction, change the owner or mode of the status key file or of `{state_dir}` outside step 3's approved repair, print, copy or edit that file's content, remove, replace or edit the entry `{state_dir}/watermark`, or send a mutating provider call by hand. |
@@ -951,7 +951,8 @@
   marked `left` with R1's evidence of what was not returned. Count a return left under another run's hold, a
   documented return skipped for an unknown disposition once the records identify the acting run and resolve that
   disposition, and a refused return, including a boot setting recorded as withheld. Each stays outstanding until a
-  later checked start of this unit on this host is recorded for that run. A refusal does not establish a written
+  later checked start of this unit on this host is recorded for that run, and an owed boot setting until the evidence
+  of such a start also shows that setting read back. A refusal does not establish a written
   `end`; a standing hold still blocks the start. A run shown to have written no `hold` made no act on the unit. An
   unread file stands as a hold. If the records cannot resolve a skipped return, including the prior state needed for
   it, leave the unit stopped, record what is unknown and escalate to `{escalation_owner}`; do not treat it as a
@@ -1098,7 +1099,12 @@
     is escalated to `{escalation_owner}` with both replies, and every other reply goes by the table.
 
     The start rule, for every start of this step. While a return of R1 that an exit refused is outstanding, a later
-    exit does not clear that exit: start only where the branches of both permit it. Where the unit's journal, or a
+    exit does not clear that exit: start only where the branches of both permit it. Read the unit's retained withdrawals, each
+    behind the `Started` line of its run, by the command with which the branch for exit 3 reads every run that the
+    journal holds, with `Started|ClientWithdrawn` as its pattern, under `pipefail`. Where the read fails, issue no
+    start and send `{escalation_owner}` its result with any kept label and its source. Where a read that succeeded
+    prints no `Started` line, or a `Log` line or a kept `log` label cannot be tied to a run and its start, issue no
+    start and escalate to `{escalation_owner}` with the line or the label and its source. Where the unit's journal, or a
     label that [RB-route-store](RB-route-store.md) kept, shows an earlier run that withdrew under `Log`, and either
     this start follows that kept label or no start since then is shown to have met the `Log` branch's three
     conditions, those conditions hold for this start too, over the whole time from the start of that run to this

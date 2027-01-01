@@ -69,7 +69,9 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   each label; for `store-regression-reconciler` a `status.json` that the journal line outranks is recorded with
   its `tick` and `observed_at_us`, adds no label and opens no procedure. Where the labels recorded for a
   `store-regression-reconciler` alarm hold `regression` or `checkpoint` beside `log`, first make the exit-3
-  readings that the table names for those two. Where they exclude the store restore, open neither it nor the `log`
+  readings that the table names for those two. They exclude the store restore only for a label of the run that they
+  are of: a kept `regression` or `checkpoint` of another run, or of a run that is not shown, keeps its procedure.
+  Where they exclude it for each of those two labels that stands, open neither it nor the `log`
   procedure and start no wait: record the exclusion, make the escalation that the reading names and escalate the
   `log` label by itself to `{escalation_store}`. Otherwise open the store restore,
   and open the `log` procedure only once the store restore's step R1 has recorded the stopped
@@ -215,7 +217,8 @@ An alarm confers no authority. A page never licenses a takeover, a replacement, 
   words that a later read shows no repair of what that label names, where the Deviation asks for them; for an
   alarm of this guide whose condition ended, that end with the read that showed it; where a `log` label stands and the
   store restore was followed, the log failure with the read that gave it and its own escalation to
-  `{escalation_store}`; where two labels stand, the procedure opened for each, or, while the `log` procedure waits for
+  `{escalation_store}`; where two labels stand, the procedure opened for each, or "neither opened" with the exclusion, or, while
+  the `log` procedure waits for
   step R1's record of the unit, the procedure
   that was opened with the time of its opening and the words that the `log` procedure waits for that record;
   where the store restore ended with no record of step R1 for the unit, the words that step R1 recorded no

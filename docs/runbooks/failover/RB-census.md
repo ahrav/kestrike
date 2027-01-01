@@ -292,7 +292,8 @@
   ([RB-retirement](RB-retirement.md)), and this step waits for it. Read the count once more directly ahead of the
   restart: where it stands above 0 there, make no restart. Where this pass renamed no file, release what this step
   took and return to this line. Behind a rename, restore the previous file under the locks as the Rollback does
-  beside a standing hold, release what this step took and escalate to `{escalation_owner}` with the count: that
+  beside a standing hold, release what this step took behind the shown restore and escalate to
+  `{escalation_owner}` with the count: that
   rename fails the Target proof of every new pass until the unit runs under another `InvocationID`.
   No deploy work is in flight in the zone. `status.json` prints `gate` as null while the loop holds no deploy
   phase, which this service never opens, and otherwise as `gate.state` and `gate.reason` under their variant names
@@ -394,8 +395,11 @@
   was made. After the rename, identify this pass's install, put the kept copy back under the unit's lock and show
   `{config}` equal to it. If that cannot be shown, escalate to `{escalation_owner}` and do not call the raise
   withdrawn. After the releases that the Deviation names, go to
-  [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service) where an entry point of
-  that runbook fired, and otherwise escalate the stopped publication to `{escalation_owner}`. The rename itself
+  [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service) with the cap record
+  where an entry point of that runbook fired, and otherwise escalate the stopped publication to
+  `{escalation_owner}`. For a referral under that entry condition, if the next start would change the cap or its
+  effective cap is unknown, refer for diagnosis only, keep a stopped unit stopped and escalate to
+  `{escalation_owner}`. The rename itself
   waits for the comparison of the proposed file with the copy and with the approved cap.
   Only behind that comparison, and under the unit's lock taken ahead of the rename as stated below, give the
   proposed file the owner and the mode of `{config}` and rename it over `{config}`. The unit's next start, whoever
@@ -571,8 +575,13 @@
   previous `{config}` from the kept copy and show equality. If the install differs or is unreadable, overwrite
   nothing; escalate any restore not shown. Send the state or failed read to `{escalation_owner}`, not to the
   stopped-unit referral on an assumed exit. The directory proof fails: stop. Every stop of this step ahead of the
-  restart releases the unit's lock and `{directory_lock}`, where held, behind its restore or at once where none is
-  owed, and resumes the deploy dispatch from the stop that this step set. The proof's baseline is the first document
+  restart releases the unit's lock and `{directory_lock}`, where held, behind its shown restore or at once where
+  none is owed, and resumes the deploy dispatch from the stop that this step set. At such a stop, where a
+  restore is owed and not shown, keep each of the two locks that is held and that dispatch stop, and hand them to
+  `{escalation_owner}` with the record. Where, at such a stop, a run under another `InvocationID` is `active` behind
+  this pass's rename, that alone owes no restore: release each lock that is held, unless a restore owed for another
+  cause is not shown, record which file stands at `{config}`, where that is shown, and that the run may have loaded
+  it, and leave the dispatch stop to `{escalation_owner}`. The proof's baseline is the first document
   read under `{directory_lock}` whose
   `run.invocation` equals the `InvocationID` of the `active` reply. One deadline holds for each later reading of
   this proof: three tick periods behind the read of that baseline. At it, and where the unit has started again under
@@ -701,7 +710,7 @@
   before the exit-2 restore or its following start, or when a lock or hold read stops the undo, record a standing hold
   or readable blocking condition as read; an unreadable `{hold_file}` blocks as a hold but leaves its lines unknown,
   and a lock not taken gives no hold verdict. State whether the restore was made and shown, withheld or not owed,
-  which file was left (unknown if unshown), and that start was withheld. For `{directory_lock}` and this step's
+  which file was left (unknown if unshown), and that start was withheld. For the unit's lock, `{directory_lock}` and this step's
   dispatch stop record release and resumption times as applicable, or their unresolved disposition and handoff to
   `{escalation_owner}`. Record the time and outcome of every hold read: the first read even when clear, the reads
   before the exit-2 restore and before its start, and the undo's read. Distinguish clear holds, standing lines or a

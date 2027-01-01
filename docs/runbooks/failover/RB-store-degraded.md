@@ -1000,7 +1000,8 @@ them.
   `describe-table` still shows the `TableId` this step recorded, the rollback ends this run's hold on each unit, under the unit's lock, taken and kept as the
   Action's rule states. Cut a torn tail and read the holds. One of four cases holds for the unit, and the
   rollback changes the unit in the last alone. This run's `end` line stands: the rollback is complete,
-  and an outstanding return of the boot setting alone stays on record until that start. No
+  and an outstanding return of the boot setting alone stays on record until a start discharges it by RB-control-plane
+  step 3. No
   `hold` line of this run stands: the run made no act on the unit, and there is nothing to return. In both,
   enable nothing, start nothing and write no line. This run's own hold stands and a hold of another run stands beside it: the rollback enables nothing and
   starts nothing, and writes this run's `end` line with `left` and both values read: the rollback that ends
@@ -1013,10 +1014,13 @@ them.
   R1's evidence and step 3's evidence, including the records of checked starts. Require each outstanding run's reply
   to show its recorded `TableId` before the enable and the start. Omit the check for earlier runs only when those
   records account for them and show no outstanding return. This rollback still requires `describe-table` to show the
-  `TableId` it recorded. Decide the return from the table, jobs, state and exit records before either act. If the
-  table check refuses, or if a start owed by the saved state is refused for an exit, an unread outcome or a unit not
+  `TableId` it recorded. Decide the return from the table, jobs, state and exit records before either act, and
+  hold a start to the [start rule](RB-control-plane.md#step-3-restart-a-stopped-service) of RB-control-plane step 3 on
+  an earlier withdrawal under `Log`. If the
+  table check refuses, or if a start owed by the saved state is refused by that rule, or for an exit, an unread outcome
+  or a unit not
   shown stopped, enable nothing and start nothing. Under this run's written hold, confirm `disabled`, using the
-  Action's disable, sync and read-back if needed. Refer a table refusal as step 3 states and a refused stop outcome to
+  Action's disable, sync and read-back if needed. Refer a table refusal and a refusal by that rule as RB-control-plane step 3 states and a refused stop outcome to
   `{escalation_store}`. Record the prior setting, the reason, the escalation and both actual words with `left` when
   neither return act was made. If disablement or the end is not established, keep the hold and escalate; do not claim
   an unread state. A deliberately inactive unit's return to its known boot setting is not a refused start. Where
