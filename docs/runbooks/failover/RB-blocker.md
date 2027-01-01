@@ -5364,8 +5364,10 @@ boot. That count is for nominations across the host's shards, not for stopped ta
 saturation, the rise between reports of one writer boot in sequence order counts published nominations, at most one
 per target per probe cycle that reached quorum, not cycles or witnesses taken. Even behind quorum the arbiter
 declines a target where its suspicion or any counted vote asks for a second observer class and all counted votes
-share one class (`Decline::GrayNeedsSecondClass` in `failover/arbiter.rs`): such a cycle publishes no nomination,
-and more host probes of that class supply no second one.
+share one class (`Decline::GrayNeedsSecondClass` in `failover/arbiter.rs`). That judgment publishes no nomination, and
+more host probes of that class supply no second one. It speaks for the target and the evidence of that minute alone:
+the probe cycle goes on, and a later judgment of the same cycle can publish once neither the suspicion nor a vote asks
+for a second class.
 
 ## A host that serves below the record's tenure
 
