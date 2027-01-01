@@ -9,17 +9,13 @@ use crate::failover::restart::tests as restart_tests;
 use crate::failover::takeover::tests::{c_host, with_c};
 use crate::storage::checkpoint::PossiblyNamed;
 use crate::storage::device::BufferArena;
-use crate::storage::device::sim::Stage;
 use crate::storage::owner_fixture::{Commit, TestPlatform};
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Key, Read};
 use crate::storage::store_tests::{client, shard};
-use crate::storage::volume_fixture::{Device, step};
+use crate::storage::volume_fixture::Device;
 use crate::storage::warm_sim::{cold, layout};
 use crate::storage::{Storage, WorkBudget};
-
-/// The rounds a volume command or a removal record's block may take.
-const ROUNDS: usize = 256;
 
 pub(super) fn budget() -> WorkBudget {
     WorkBudget::new(1 << 16)
@@ -64,41 +60,6 @@ impl<'s, 'a> Tenure<'s, 'a> {
             possible,
             read,
         }
-    }
-
-    /// Ticks the volume until `done` answers, at most [`ROUNDS`] times.
-    pub(super) fn ticked<T>(
-        &mut self,
-        mut done: impl FnMut(&mut Device<'s, 'a>) -> Option<T>,
-    ) -> Option<T> {
-        let mut out = Vec::with_capacity(16);
-        (0..ROUNDS).find_map(|_| {
-            step(&mut self.dev.volume, &self.dev.control, &mut out);
-            out.clear();
-            done(&mut self.dev)
-        })
-    }
-
-    /// Polls the volume until its device holds one write to execute, and moves that write's bytes. Its completion is
-    /// never posted, so the tenure dies with the write outstanding. That the write is the removal record's shows in the
-    /// block's bytes alone.
-    pub(super) fn land_waiting(&mut self) -> Result<(), String> {
-        let (mut out, control) = (Vec::with_capacity(16), &self.dev.control);
-        for _ in 0..ROUNDS {
-            let _ = self.dev.volume.poll_storage(0, &mut out);
-            match control.ready(Stage::Execute)[..] {
-                [] => {}
-                [write] => {
-                    control.hold(write);
-                    control.execute(write);
-                    let held = control.held().into_iter().find(|held| held.token == write);
-                    let waits = held.is_some_and(|held| !held.posted).then_some(());
-                    return waits.ok_or_else(|| "land: no write waits for its completion".into());
-                }
-                ref waiting => return Err(format!("land: {} commands wait", waiting.len())),
-            }
-        }
-        Err("land: no write waits".into())
     }
 
     /// One eviction step: the commit of the entry the hand takes, if it takes one.

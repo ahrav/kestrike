@@ -548,7 +548,9 @@ fn last_receipt(mut log: impl BufRead, line: &mut Vec<u8>) -> io::Result<Option<
 /// `exit`, and one whose exit event `end` holds a `status` that is not the entry's `exit`. An
 /// `end` that is no object, or that holds no `status`, is held to nothing more. The entries of
 /// a case the lane ended early read: one with no `exit` and no `end`, one with an `exit` and no
-/// `end`, as a failed append of the exit event leaves it, one with a null `end`, as a role with
+/// `end`, as an append of the exit event that ended with an error leaves it, but for the
+/// unlock or the close that failed behind the event's whole line, for which the lane stores
+/// the event, one with a null `end`, as a role with
 /// no observer log writes it, and one with a null `exit` beside a null `status`. A summary of
 /// no line is an array and reads, apart from an entry with no `summary`. The scan for a failed
 /// test still ends at the first failed summary line, so a
@@ -673,9 +675,11 @@ fn unread(entry: &Object) -> bool {
 /// signal, and only behind it: the `killed` event its observer appended for the entry's case,
 /// under the `episode`, the `profile` and the `role` of `hardware`, the receipt's section,
 /// each a text in both;
-/// an object with the member `unrecorded`, where the send succeeded and that append reported
-/// an error; and null, where the lane runs with no observer log and its kill found the leader
-/// running. That exit
+/// an object with the member `unrecorded`, where the send succeeded and that append ended
+/// with an error that `failure` of `crates/kestrike-tools/src/hardware_run/lane.rs` takes,
+/// which leaves no whole line of the event; and null, where the lane runs with no observer
+/// log and its kill found the leader running. An append whose unlock or close failed behind
+/// the event's whole line stores the event, the first of the three. That exit
 /// is read as the lane's own act and as no death the test caused, whether or not the lane read
 /// the case's result: a leader that another SIGKILL ended between the lane's last read of its
 /// status and the lane's send is not told from one that the lane's kill ended. An entry with no
