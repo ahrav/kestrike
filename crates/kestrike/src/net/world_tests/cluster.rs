@@ -48,14 +48,28 @@
 //! publishes a fresh version
 //! of a key the owner holds and the other client must read exactly that
 //! version. An owner whose storage stopped its fills behind a failed write
-//! refuses that upload with `StoragePressure`, and the other client's read
-//! must then end complete or with `Missing`. A
+//! refuses that upload with `StoragePressure`. The refusal counts as the
+//! probed owner's where the endpoint whose reply decided the upload is
+//! that owner, and the other client's read then credits the probe by one
+//! of two answers alone: a complete read that passed every check at the
+//! probed owner, or a miss that the reply of the probed owner decided, as
+//! the read's terminal names the deciding endpoint. A probe's miss that
+//! another endpoint decided is the routing rule's violation, and one
+//! whose terminal names no endpoint is no owner's answer and fails
+//! nothing; neither credits the probe. A
 //! client keeps an upload's source slot while a link holds a device
 //! reference to it, and its driver retires an ended request in a turn of
 //! its own. The judgment of a probed owner asks each driver whether every
-//! collected GET and upload left its table, and asks the engines themselves:
+//! collected GET, upload and invalidate left its table, an invalidate's
+//! entry that stands counting as an unretired request does, and asks the
+//! engines themselves:
 //! each client's engine at that owner for a live request and a receive
-//! reservation, and client 0's for an upload and a source slot. An entry
+//! reservation, and client 0's for an upload and a source slot. The
+//! healthy drain collects each tracked invalidate ahead of the phase's
+//! first probe, each collected handle is held for its owner's judgment of
+//! that phase, and a handle that a partition collects behind its owner's
+//! judgment waits for the next phase's judgment, with none behind the
+//! last. An entry
 //! that left a driver's table says nothing of a slot its engine holds. So
 //! once the owner's links hold no reference, an engine's request or
 //! reservation, a source slot or an upload that stands with every request
@@ -1283,8 +1297,11 @@ struct Checker {
     /// The owner, key and version the last decided GET read exactly, `None`
     /// when it missed, was refused or failed a check.
     last: Option<(u8, u8, u32)>,
-    /// Whether the last decided GET ended complete or with `Missing`.
-    answered: bool,
+    /// The owner and key of the last decided GET where it was a probe's
+    /// read that ended with `Missing` by the reply of the owner the key's
+    /// contract names, as its terminal names the deciding endpoint; `None`
+    /// behind every other GET.
+    missed: Option<(u8, u8)>,
     first: FirstFailure,
     /// The most uploads the checker carried at once.
     carried: usize,
@@ -1741,14 +1758,13 @@ impl Checker {
         Some(content(key, older, owner, upload.len))
     }
 
-    /// Judges a decided GET, and keeps what it read exactly as `last`.
+    /// Judges a decided GET, and keeps what it read exactly as `last` and,
+    /// for a probe's read, the miss its own owner gave as `missed`.
     fn decided(&mut self, get: Judged, ended: impl Into<Ended>, bytes: &[u8]) {
-        let ended = ended.into();
-        let answered = matches!(ended, Ended::Engine(Fetched::Complete | Fetched::Missing));
+        self.missed = None;
         self.last = self
-            .judged(get, ended, bytes)
+            .judged(get, ended.into(), bytes)
             .map(|version| (get.owner, get.key, version));
-        self.answered = answered;
     }
 
     /// Whether `bytes` are a prefix of one upload of `key` its owner did
@@ -1802,7 +1818,12 @@ impl Checker {
     /// outcome: `Incomplete` exposed bytes, and `Missing`, `Pressure` and
     /// `Failed` exposed none. A GET its driver ended alone has no outcome
     /// of an engine, and the bytes an engine handed it, if any, are held
-    /// to what an incomplete GET's are.
+    /// to what an incomplete GET's are. A probe's read that ended with
+    /// `Missing` is held to the contract's owner by the endpoint its
+    /// terminal names: the contract's owner's miss is kept as `missed`,
+    /// another endpoint's is the routing rule's violation, and a miss
+    /// whose terminal names no endpoint is neither. A generated GET's miss
+    /// is counted under whatever endpoint decided it.
     fn judged(&mut self, get: Judged, ended: Ended, bytes: &[u8]) -> Option<u32> {
         let Judged {
             client,
@@ -1810,6 +1831,7 @@ impl Checker {
             key,
             floor,
             probe,
+            endpoint,
         } = get;
         use Ended::{Driver, Engine};
         match ended {
@@ -1879,6 +1901,9 @@ impl Checker {
             }
             Engine(Fetched::Missing) => {
                 self.reached.misses += u64::from(!probe);
+                if probe && endpoint.is_some() && self.routed(key, endpoint) {
+                    self.missed = Some((owner, key));
+                }
                 return None;
             }
             Engine(Fetched::Pressure(_) | Fetched::Failed(_)) => {
@@ -1955,8 +1980,11 @@ impl From<Fetched> for Ended {
 
 /// A decided GET as the checker judges it: the logical client that issued
 /// it, the owner it went to, its key, the key's floor when it was issued,
-/// and whether it was a healthy phase's probe, which reaches no coverage
-/// count.
+/// whether it was a healthy phase's probe, which reaches no coverage
+/// count, and the endpoint whose reply decided it, as its terminal names
+/// it: `None` where the terminal names none, and `owner` is then the
+/// endpoint whose engine handed the GET bytes or, with neither, the
+/// partition that tracks it.
 #[derive(Clone, Copy, Debug)]
 struct Judged {
     client: usize,
@@ -1964,6 +1992,7 @@ struct Judged {
     key: u8,
     floor: u32,
     probe: bool,
+    endpoint: Option<u32>,
 }
 
 /// One GET a logical client holds at a cell.
@@ -1989,6 +2018,9 @@ struct Put {
     key: u8,
     version: u32,
     outcome: Option<UploadOutcome>,
+    /// The endpoint whose reply decided the upload, as its collected
+    /// terminal names it.
+    endpoint: Option<u32>,
     /// Whether this upload is a healthy phase's probe, whose upload stays
     /// until the cluster takes its outcome.
     probe: bool,
@@ -2101,7 +2133,8 @@ struct Part<'s, 'm> {
     slots: Vec<usize>,
     /// Collected operations whose engine requests their drivers have yet
     /// to retire: a request keeps its receive promise or source slots
-    /// until its driver retires it.
+    /// until its driver retires it. A collected invalidate stands here
+    /// too, whatever its outcome, until its entry left its driver's table.
     retiring: [Vec<Handle>; CLIENTS],
     /// The device's outcomes, absorbed after every event this partition
     /// applies, so its bounded event log drops none unread.
@@ -2221,15 +2254,17 @@ trait Cell {
     /// active or draining request: a healthy phase probes a quiesced owner.
     fn idle(&self) -> bool;
     /// Drops each collected operation whose engine request its driver has
-    /// retired; whether none remains.
+    /// retired, and each collected invalidate whose entry left its
+    /// driver's table; whether none remains.
     fn retired(&mut self) -> bool;
     /// No collected operation waits for its driver to retire its engine
     /// request, no engine of a client at this owner holds a live request
     /// or a receive reservation, no source slot holds a piece and no
     /// upload is live.
     fn reclaimed(&self) -> bool;
-    /// Takes a decided probe upload's outcome.
-    fn take_probe(&mut self) -> Option<UploadOutcome>;
+    /// Takes a decided probe upload's outcome, with the endpoint whose
+    /// reply decided it, as its terminal names it.
+    fn take_probe(&mut self) -> Option<(UploadOutcome, Option<u32>)>;
     fn fills_stopped(&self) -> bool;
     /// Takes what the partition collected since the last call.
     fn take_collected(&mut self) -> Collected;
@@ -2461,7 +2496,9 @@ impl<'s, 'm> Part<'s, 'm> {
     /// ended or whose endpoint's session a withdrawn route withheld. It
     /// raises no floor and covers nothing. The key
     /// and version reported are the ones the invalidate was submitted
-    /// with. Invalidates that one event ended reach the checker in the
+    /// with. Each collected invalidate's handle is kept for its owner's
+    /// judgment of retired work, ahead of the branch on its outcome.
+    /// Invalidates that one event ended reach the checker in the
     /// order of their submits to this partition, and the cluster calls its
     /// partitions in cell order, whatever order the INVALIDATED frames
     /// arrived in.
@@ -2474,6 +2511,7 @@ impl<'s, 'm> Part<'s, 'm> {
                 continue;
             };
             let sent = self.invalidating.remove(at);
+            self.retiring[0].push(id);
             if terminal.outcome != Outcome::Acknowledged {
                 continue;
             }
@@ -2670,6 +2708,7 @@ impl<'s, 'm> Part<'s, 'm> {
             key: get.key,
             floor: get.floor,
             probe: get.probe,
+            endpoint: terminal.endpoint,
         };
         let older = match plant {
             _ if !complete => None,
@@ -2712,6 +2751,9 @@ impl<'s, 'm> Part<'s, 'm> {
         }
         if lost {
             checker.foreign(rule!("an incomplete GET exposed no bytes"));
+            // The GET read nothing the checker can judge, and what the GET
+            // before it read stands for no later one.
+            (checker.last, checker.missed) = (None, None);
             return APPLIED;
         }
         checker.decided(judged, ended, &bytes);
@@ -2741,6 +2783,7 @@ impl<'s, 'm> Part<'s, 'm> {
             .map_or(self.cell, |endpoint| endpoint as u8);
         self.collected.add(Collected::Put(0, owner.into(), outcome));
         put.outcome = Some(outcome);
+        put.endpoint = terminal.endpoint;
         self.retiring[0].push(put.id);
         let (key, version, probe) = (put.key, put.version, put.probe);
         if self.leak && self.clients.borrow_mut().leak(key_bytes(key), now) {
@@ -3036,6 +3079,7 @@ impl Cell for Part<'_, '_> {
             key,
             version,
             outcome: None,
+            endpoint: None,
             probe,
         });
         APPLIED
@@ -3147,10 +3191,11 @@ impl Cell for Part<'_, '_> {
         self.retiring.iter().all(Vec::is_empty) && self.clients.borrow().reclaimed(self.cell)
     }
 
-    fn take_probe(&mut self) -> Option<UploadOutcome> {
-        let outcome = self.put.as_ref().filter(|put| put.probe)?.outcome?;
+    fn take_probe(&mut self) -> Option<(UploadOutcome, Option<u32>)> {
+        let put = self.put.as_ref().filter(|put| put.probe)?;
+        let decided = (put.outcome?, put.endpoint);
         self.put = None;
-        Some(outcome)
+        Some(decided)
     }
 
     fn fills_stopped(&self) -> bool {
@@ -3295,8 +3340,10 @@ enum Probe {
     Start,
     /// The fresh upload of this version runs.
     Uploading(u32),
-    /// The upload of this version published, or a stopped owner refused it
-    /// (`None`); the read is not yet issued.
+    /// The upload of this version published, or (`None`) the probed
+    /// owner's reply refused it under storage pressure while the storage
+    /// of the partition that holds the upload has stopped its fills; the
+    /// read is not yet issued.
     Decided(Option<u32>),
     /// The read behind that upload runs.
     Reading(Option<u32>),
@@ -3826,9 +3873,11 @@ impl Cluster<'_> {
     /// uploads all decided, whose tracked invalidates all have their
     /// terminals collected, whose owners hold no request
     /// and whose links hold no device reference probes its first owner, a
-    /// decided probe upload is read or retried, a decided probe read passes
+    /// decided probe upload is read or retried, a decided probe read that
+    /// credits its owner passes
     /// to the next owner once its owner's requests are retired and its
-    /// work reclaimed, and the last owner's passes the world to rest, to
+    /// work reclaimed, one that credits nothing starts the probe over,
+    /// and the last owner's passes the world to rest, to
     /// the next fault phase or to its end; a rest whose time came begins
     /// the next fault phase. A probe read whose owner kept work waits while
     /// the owner's links hold
@@ -3877,8 +3926,16 @@ impl Cluster<'_> {
                     let cell = &mut self.cells[home];
                     let refused = UploadOutcome::Failed(Status::StoragePressure);
                     let decided = match cell.take_probe() {
-                        Some(UploadOutcome::Published) => Some(version),
-                        Some(outcome) if outcome == refused && cell.fills_stopped() => None,
+                        Some((UploadOutcome::Published, _)) => Some(version),
+                        // A refusal is the probed owner's answer where
+                        // that owner's reply decided the upload.
+                        Some((outcome, endpoint))
+                            if outcome == refused
+                                && endpoint == Some(u32::from(owner))
+                                && cell.fills_stopped() =>
+                        {
+                            None
+                        }
                         Some(_) => {
                             self.retry(owner, attempt, now);
                             continue;
@@ -3898,7 +3955,14 @@ impl Cluster<'_> {
                 } if self.cells[usize::from(self.destination(owner))].pending(READER) == 0 => {
                     let passed = match version {
                         Some(version) => self.checker.last == Some((owner, owner, version)),
-                        None => self.checker.answered,
+                        // No fresh version stands: the probed owner's own
+                        // miss, or a complete read of its key that passed
+                        // every check at that owner.
+                        None => {
+                            let read = self.checker.last.map(|(by, key, _)| (by, key));
+                            let answered = self.checker.missed.or(read);
+                            answered == Some((owner, owner))
+                        }
                     };
                     if !passed {
                         self.retry(owner, attempt, now);
@@ -4554,7 +4618,7 @@ pub(crate) fn run(
                     served: [0; CLIENTS].map(|_| vec![false; usize::from(topology.owners)]),
                     reached: Reached::default(),
                     last: None,
-                    answered: false,
+                    missed: None,
                     first: first.clone(),
                     carried: 0,
                     windows: 0,

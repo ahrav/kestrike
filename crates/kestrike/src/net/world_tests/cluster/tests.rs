@@ -40,7 +40,7 @@ pub(super) fn checker(owners: u8, keys: usize) -> Checker {
         served: [0; CLIENTS].map(|_| vec![false; usize::from(owners)]),
         reached: Reached::default(),
         last: None,
-        answered: false,
+        missed: None,
         first: FirstFailure::default(),
         carried: 0,
         windows: 0,
@@ -94,7 +94,7 @@ fn world<'c>(
 }
 
 /// Generated GET `client`'s read of `key` at its contract owner, issued at
-/// `floor`.
+/// `floor`, as that owner's reply decided it.
 fn get(client: usize, key: u8, floor: u32) -> Judged {
     Judged {
         client,
@@ -102,6 +102,7 @@ fn get(client: usize, key: u8, floor: u32) -> Judged {
         key,
         floor,
         probe: false,
+        endpoint: Some(u32::from(key % 2)),
     }
 }
 
@@ -1770,7 +1771,7 @@ impl super::Cell for Audited {
     fn reclaimed(&self) -> bool {
         true
     }
-    fn take_probe(&mut self) -> Option<crate::net::upload::UploadOutcome> {
+    fn take_probe(&mut self) -> Option<(crate::net::upload::UploadOutcome, Option<u32>)> {
         None
     }
     fn fills_stopped(&self) -> bool {
@@ -2658,7 +2659,7 @@ impl super::Cell for Held {
     fn reclaimed(&self) -> bool {
         self.reclaimed
     }
-    fn take_probe(&mut self) -> Option<UploadOutcome> {
+    fn take_probe(&mut self) -> Option<(UploadOutcome, Option<u32>)> {
         None
     }
     fn fills_stopped(&self) -> bool {
@@ -5730,6 +5731,7 @@ fn a_probes_miss_counts_for_the_probed_owner_only_where_that_owner_gave_it() {
         key: 0,
         floor: 0,
         probe: true,
+        endpoint: Some(u32::from(owner)),
     };
     let settled = |mut world: super::Cluster<'static>| {
         world.settle(0);
@@ -5783,6 +5785,7 @@ fn a_complete_read_that_the_judge_refused_answers_no_probe() {
         key: 0,
         floor: 0,
         probe: true,
+        endpoint: Some(0),
     };
     let object = content(0, version, 0, 2000);
     world.checker.decided(read, Fetched::Complete, &object);
@@ -5794,6 +5797,33 @@ fn a_complete_read_that_the_judge_refused_answers_no_probe() {
     assert_eq!(
         (world.phase, world.checker.first.get()),
         (STARTED_OVER, Some(refused))
+    );
+}
+
+/// A probe's miss whose terminal names no endpoint is no owner's answer.
+/// The wrong form is a judgment that credits the partition that tracks
+/// the read where no endpoint decided it. The probe's read of key 0 ends
+/// with `Missing` under a terminal that names no endpoint, so the
+/// partition judges it under its own owner, owner 0, which the contract
+/// names for the key: the probe starts over at owner 0 and nothing fails.
+/// A judgment that took the tracking partition for the deciding owner
+/// would pass the probe on to owner 1.
+#[test]
+fn a_probes_miss_that_no_endpoint_decided_credits_nothing() {
+    let mut world = refused_probe_world();
+    let read = Judged {
+        client: 1,
+        owner: 0,
+        key: 0,
+        floor: 0,
+        probe: true,
+        endpoint: None,
+    };
+    world.checker.decided(read, Fetched::Missing, &[]);
+    world.settle(0);
+    assert_eq!(
+        (world.phase, world.checker.first.get()),
+        (STARTED_OVER, None)
     );
 }
 
