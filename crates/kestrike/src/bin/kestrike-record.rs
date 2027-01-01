@@ -25,6 +25,7 @@ use kestrike::failover::records::{
     Layout, Lineage, Modification, NamedCheckpoint, Record, RecordedPair, ShardRecord,
     StatedLimits, Suffix, TenureBinding, VolumeId, VolumeRecord, VolumeState,
 };
+use kestrike::failover::report::FellBack;
 use kestrike::failover::retire::Target;
 use kestrike::failover::rollout::Family;
 use kestrike::failover::standbys::{Census, Entry, Zone};
@@ -32,6 +33,7 @@ use kestrike::net::ownership::Shard;
 use kestrike::storage::device::BlockWrite;
 use kestrike::storage::store::dynamo::text;
 use kestrike::storage::store::{ITEM_LIMIT, Key};
+use kestrike::storage::{LoadCause, LoadRefusal};
 use kestrike::version::{self, Access, Format};
 
 const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
@@ -257,6 +259,33 @@ fn reservation(key: ReservationKey) -> String {
     )
 }
 
+/// The refusal and the cause of a dropped load, in the words of the host report's `entries.load_refusal` and
+/// `entries.load_cause`. No record accounts for a load of the last two causes, which drop no checkpoint.
+fn account(account: FellBack) -> String {
+    let FellBack { refusal, cause } = account;
+    let refusal = match refusal {
+        LoadRefusal::Limits => "limits",
+        LoadRefusal::Memory => "memory",
+        LoadRefusal::Bounds => "bounds",
+        LoadRefusal::Key => "key",
+        LoadRefusal::Slot => "slot",
+        LoadRefusal::Overlap => "overlap",
+        LoadRefusal::Units => "units",
+        LoadRefusal::Entries => "entries",
+        LoadRefusal::StaleWrite => "stale-write",
+        LoadRefusal::Unreadable => "unreadable",
+        LoadRefusal::Unrestorable => "unrestorable",
+        LoadRefusal::OtherEncoding => "other-encoding",
+    };
+    let cause = match cause {
+        LoadCause::Saved => "saved",
+        LoadCause::Limit => "limit",
+        LoadCause::Clock => "clock",
+        LoadCause::Later => "later",
+    };
+    format!("refusal {refusal} cause {cause}")
+}
+
 fn shard_lines(out: &mut String, record: &ShardRecord) {
     let ShardRecord {
         shard,
@@ -313,6 +342,7 @@ fn shard_lines(out: &mut String, record: &ShardRecord) {
         let shown = format!("session {session} start {start} certified {certified} end {end}");
         line(out, "suffix", shown);
     }
+    line(out, "account", or_none(ancestry.account(), account));
     line(
         out,
         "standby",

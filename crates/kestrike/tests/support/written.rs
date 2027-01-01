@@ -12,10 +12,12 @@ use kestrike::failover::records::{
     Lineage, NamedCheckpoint, Namespace, Reach, Record, RecordedPair, ShardRecord, StatedLimits,
     Suffix, TenureBinding, VolumeId, VolumeRecord, VolumeState,
 };
+use kestrike::failover::report::FellBack;
 use kestrike::failover::rollout::Family;
 use kestrike::failover::standbys::{Census, Zone};
 use kestrike::net::ownership::{Shard, ShardGeneration};
 use kestrike::storage::device::BlockWrite;
+use kestrike::storage::{LoadCause, LoadRefusal};
 
 pub struct Written {
     pub version: u32,
@@ -66,10 +68,19 @@ pub fn written(family: Family) -> Option<Vec<Written>> {
                 ..shard_record()
             };
             let narrow = [shard_record(), standby_record(), single];
+            let accounted = ShardRecord {
+                ancestry: Ancestry::accounting(FellBack {
+                    refusal: LoadRefusal::StaleWrite,
+                    cause: LoadCause::Saved,
+                })
+                .unwrap(),
+                ..shard_record()
+            };
             let records = narrow
                 .iter()
                 .cloned()
-                .chain(narrow.iter().cloned().map(wide));
+                .chain(narrow.iter().cloned().map(wide))
+                .chain([accounted]);
             records
                 .map(|record| stored("shard#7", record.encode()))
                 .collect()

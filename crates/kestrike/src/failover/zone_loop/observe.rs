@@ -66,7 +66,7 @@ use crate::failover::attachments::{InstanceId, Unlisted};
 use crate::failover::loss::{Cause, Decision, Health, Phase, RECEIPT_CAUSE_LEN, Receipt, unserved};
 use crate::failover::reconcile::{PageZero, Reconciler, replaced, unused};
 use crate::failover::records::{
-    CodecError, CoveragePage, Host, Reach, SINGLE_REACH_LEN, ShardRecord, VOLUME_MAX, VolumeId,
+    ACCOUNT_LEN, CodecError, CoveragePage, Host, Reach, ShardRecord, VOLUME_MAX, VolumeId,
     VolumeRecord, VolumeState,
 };
 use crate::failover::report::{HostReport, ReportError, TAG_LEN, VolumeEntry};
@@ -1251,7 +1251,7 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         sources: &mut impl VolumeSource,
     ) -> Vec<ShardView> {
         let keys: Vec<Key> = group.iter().map(|&shard| Key::Shard(shard)).collect();
-        let records = self.read_all::<ShardRecord>(&keys, SINGLE_REACH_LEN, sources);
+        let records = self.read_all::<ShardRecord>(&keys, ACCOUNT_LEN, sources);
         let records: Vec<Result<Option<ShardRecord>, Source>> =
             records.into_iter().map(present).collect();
         let owner =

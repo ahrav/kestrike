@@ -410,6 +410,71 @@ fn a_shard_record_successor_moves_its_checkpoint_only_strictly_later() {
     assert!(found.is_empty(), "SUCCESSOR-RULES, checkpoint: {found:#?}");
 }
 
+/// While the shard names no checkpoint, a successor holds the account the prior record holds, and the one that names
+/// the next checkpoint holds none. Every other change of the account is refused `Ancestry`.
+#[test]
+fn a_shard_record_successor_keeps_the_account_until_it_names_a_checkpoint() {
+    use crate::failover::report::FellBack;
+    use crate::storage::{LoadCause, LoadRefusal};
+    let account = |refusal, cause| {
+        Ancestry::accounting(FellBack { refusal, cause }).expect("premise: a dropping cause")
+    };
+    let unnamed = ShardRecord {
+        checkpoint: None,
+        cut: 0,
+        ancestry: Ancestry::default(),
+        ..shard()
+    };
+    let prior = ShardRecord {
+        ancestry: account(LoadRefusal::StaleWrite, LoadCause::Saved),
+        ..unnamed
+    };
+    let with = |ancestry| ShardRecord { ancestry, ..prior };
+    let refused = Err(SuccessorRule::Ancestry);
+    let table: [Row<ShardRecord>; 7] = [
+        ("the same record", prior, Ok(())),
+        (
+            "the spare dropped beside the kept account",
+            ShardRecord {
+                spare: None,
+                ..prior
+            },
+            Ok(()),
+        ),
+        ("the account dropped", unnamed, refused),
+        (
+            "another refusal",
+            with(account(LoadRefusal::Bounds, LoadCause::Saved)),
+            refused,
+        ),
+        (
+            "another cause",
+            with(account(LoadRefusal::StaleWrite, LoadCause::Limit)),
+            refused,
+        ),
+        (
+            "the next checkpoint with no account",
+            ShardRecord {
+                checkpoint: Some(named(10, 1)),
+                ..unnamed
+            },
+            Ok(()),
+        ),
+        (
+            "the next checkpoint beside the kept account",
+            ShardRecord {
+                checkpoint: Some(named(10, 1)),
+                ..prior
+            },
+            refused,
+        ),
+    ];
+    let mut found = disagreements(&prior, &table);
+    let added: [Row<ShardRecord>; 1] = [("an account added", prior, refused)];
+    found.extend(disagreements(&unnamed, &added));
+    assert!(found.is_empty(), "SUCCESSOR-RULES, account: {found:#?}");
+}
+
 /// The ancestry drops only the leading suffixes that end at or below the new cut; a kept suffix keeps its session
 /// and end and only raises its certified end; only the last kept suffix of the current session extends; an
 /// appended suffix is of the current session and lies after every prior suffix, continues a dropped suffix of that

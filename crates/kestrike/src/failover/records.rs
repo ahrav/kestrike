@@ -3,12 +3,13 @@
 //!
 //! Every value is big-endian at a fixed offset behind a 4-byte magic and a 2-byte format version. A decoder accepts
 //! exactly the encodings its encoder produces: the length, the magic, the version, every flag byte and every typed
-//! field are checked, and the bytes of an absent part are zero. The shard decoder accepts formats 2 to 7 and the
+//! field are checked, and the bytes of an absent part are zero. The shard decoder accepts formats 2 to 8 and the
 //! volume decoder formats 2 to 5. Each later format's decoder accepts every earlier format a retained record may
 //! hold. Deploy all readers of a new format before its first writer so every retained record stays readable. A
 //! version-1 reader rejects format-2 and format-3 records at its length check. Shard format 3 is format 2 followed
-//! by the standby host, and the encoder writes it only for a record that names a standby, so a format-2 reader reads
-//! every record without one.
+//! by the standby host. Among shared records with no account whose cut and suffix ends lie at or below `2^32 - 1`, the
+//! encoder writes it for one that names a standby and format 2 for one that names none, so a format-2 reader reads
+//! each of the latter.
 //!
 //! The coverage page has formats 1 and 2, of one layout: the fence, the saturation flag, the length of the entry
 //! bytes and the entry bytes. The formats differ in the page a key lies on, which no byte of a page holds: format 1
@@ -17,9 +18,18 @@
 //! store client refuses to write a page that names format 1, so this build reads both formats and writes format 2.
 //!
 //! Shard format 4 is the format-3 layout followed by a reach byte, the label's state byte and format ID, and the
-//! binding's instance field and execution bytes: [`SINGLE_REACH_LEN`] bytes. The encoder writes format 4 for a record whose
+//! binding's instance field and execution bytes: [`SINGLE_REACH_LEN`] bytes. The encoder writes format 4 for a record with
+//! no account whose cut and suffix ends lie at or below `2^32 - 1` and whose
 //! reach is [`Reach::Instance`] or [`Reach::Attached`], and the decoder reads formats 2 and 3 as [`Reach::Shared`]
 //! with both label and binding unset. The format-4 decoder returns `Field` for a spare or a nonzero standby.
+//!
+//! Shard format 8 is the format-4 layout followed by the account of a dropped load, one byte for its refusal and one
+//! for its cause: [`ACCOUNT_LEN`] bytes. The encoder writes it for a record whose ancestry holds an account
+//! ([`Ancestry::account`]) and for no other, whatever the record's reach and standby. Where the codec's other checks
+//! pass, its decoder admits a cause that drops a checkpoint, `E > 0`, no named checkpoint, a cut of zero and no suffix,
+//! with neither label nor binding for Shared reach, neither spare nor standby for single reach, and a standby distinct
+//! from the owner if present. A disallowed combination of valid fields returns `Field`; an out-of-table refusal or cause
+//! returns `Flag` when the decoder reaches that byte. A record of formats 2 to 7 decodes with no account.
 //!
 //! The volume record tracks the next unused attachment-event sequence number across the volume's lifetime. Format 2
 //! stores the first retained number, numbers the rest consecutively, and holds attach, detach and force-detach
@@ -54,7 +64,9 @@
 //!   record's current session `g·2^32 + 2E` extends its end, and an appended suffix is of the current session and
 //!   lies after every prior suffix, or continues a dropped suffix of that session from its end, and starts at or
 //!   after the prior cut when the prior record holds no suffix. A deposed tenure
-//!   therefore adds no journal range to the replay its successor runs. A volume record keeps its volume, creation
+//!   therefore adds no journal range to the replay its successor runs. A successor that names no checkpoint keeps the
+//!   account of the prior record, one that names a checkpoint holds none, and none adds or changes one. A volume
+//!   record keeps its volume, creation
 //!   source, lineage and layout `(M, K, S, N_max)` and keeps or raises its next sequence number. A record that names
 //!   no shard may name one, and a record that names a shard keeps it, so a volume stays with the shard its record
 //!   first names. Its events stay in
@@ -104,7 +116,9 @@
 //!   [`Reach::Shared`] record, and at generation 1 alone for a record of [`Reach::Instance`] or
 //!   [`Reach::Attached`]. The shard write range
 //!   that `FormatSet::current` declares ends at `SHARD_CREATE_MAX.max(SHARD_SUCCESSOR_MAX)`.
-//!   A successor write preserves format 4 on a stored single-reach record. The store client's
+//!   A successor write preserves format 4 on a stored single-reach record, and format 8 on a stored record with an
+//!   account until the write that ends it. That range holds the formats this build introduces, so format 8 stands
+//!   outside it, inside [`SHARD_STORED_MAX`]. The store client's
 //!   create refuses every other record before any request: [`CodecError::Version`] for one that has an encoding,
 //!   and its encoding's error otherwise.
 //! - A label's ID is the nonzero format ID of a volume, [`FormatId`]: the format-4 decoder returns `Flag` for a zero
@@ -119,8 +133,9 @@
 //!   pairs, each naming a retained attach or ended entry of its host, at most [`MAX_EVENTS`] events, each of era
 //!   [`MIN_ERA`] or later, numbered in increasing order below the next sequence number, with an instance only on an
 //!   attach, ended or gone entry, and a fence that is zero or an activated session. The encoded shard record
-//!   occupies at most [`SINGLE_REACH_LEN`] bytes, a [`Reach::Shared`] record at most [`SHARD_MAX`], and the encoded volume
-//!   record at most [`VOLUME_MAX`] bytes.
+//!   occupies [`ACCOUNT_LEN`] bytes with an account and at most [`SINGLE_REACH_LEN`] without one, where a
+//!   [`Reach::Shared`] record occupies at most [`SHARD_MAX`], and the encoded volume record at most [`VOLUME_MAX`]
+//!   bytes.
 //! - PREFIX-FLOOR: a layout [`Layout::check_floor`] admits records at least [`MIN_SLOTS`] slots of exactly
 //!   `1 + ⌈N_max / q⌉` units and a prefix of at least `9 + K·S` units: [`ROOT_UNITS`] for the root blocks, one for
 //!   the activation record, and the slots.
@@ -141,6 +156,7 @@ use crate::failover::evidence::Pair;
 use crate::failover::identity::{
     Exhid, Incarnation, Key, MAX_VOLUME_LEN, is_volume, is_volume_field,
 };
+use crate::failover::report::{FellBack, LOAD_CAUSES, LOAD_REFUSALS};
 use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration, session_of};
 use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::device::BlockWrite;
@@ -244,7 +260,8 @@ pub enum SuccessorRule {
     /// the current one. At most one suffix is appended: it is of the current session, ends above the new cut and
     /// starts at or after the end of every prior suffix, or at or after the prior cut when the prior record holds no
     /// suffix, with a session above every prior suffix or, after a cut that drops every prior suffix, the last one's
-    /// session. A successor that names no checkpoint keeps the ancestry it found or holds no suffix.
+    /// session. A successor that names no checkpoint keeps the ancestry it found or holds no suffix. It keeps the
+    /// account it found as it is and adds none, and a successor that names a checkpoint holds none.
     Ancestry,
     /// With the fence unchanged, `Pairs` rejects a write that drops or changes a recorded pair whose entry the prior
     /// record marks live. It permits a change when the write sets or replaces only `limits` on one pair that pins its
@@ -370,14 +387,30 @@ pub struct Suffix {
 }
 
 /// The suffixes a recovery replays after the named checkpoint's cut, oldest first, at most [`MAX_CHAIN`]. The
-/// entries past the length are zero.
+/// entries past the length are zero. The ancestry of a record that names no checkpoint can hold, in their place, the
+/// account of the load whose refusal dropped the last one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Ancestry {
     len: u8,
     suffixes: [Suffix; MAX_CHAIN],
+    account: Option<FellBack>,
 }
 
 impl Ancestry {
+    /// The empty ancestry of a record whose checkpoint was dropped behind the load `account` names, or `None` for a
+    /// cause that drops none ([`LoadCause::droppable`](crate::storage::LoadCause::droppable)).
+    pub fn accounting(account: FellBack) -> Option<Self> {
+        account.cause.droppable().then_some(Self {
+            account: Some(account),
+            ..Self::default()
+        })
+    }
+
+    /// The refusal and the cause of the load whose checkpoint was dropped, until the shard names its next one.
+    pub fn account(&self) -> Option<FellBack> {
+        self.account
+    }
+
     /// The ancestry of `suffixes`, or `None` for more than [`MAX_CHAIN`].
     pub fn new(suffixes: &[Suffix]) -> Option<Self> {
         let mut chain = Self::default();
@@ -387,6 +420,14 @@ impl Ancestry {
             .copy_from_slice(suffixes);
         chain.len = suffixes.len() as u8;
         Some(chain)
+    }
+
+    /// `suffixes` in the place of this ancestry's, with its account kept; `None` for more than [`MAX_CHAIN`].
+    pub(crate) fn with_suffixes(&self, suffixes: &[Suffix]) -> Option<Self> {
+        Some(Self {
+            account: self.account,
+            ..Self::new(suffixes)?
+        })
     }
 
     pub fn as_slice(&self) -> &[Suffix] {
@@ -936,6 +977,11 @@ pub(crate) const WIDE_SHARD_VERSION: u16 = 5;
 pub(crate) const WIDE_STANDBY_VERSION: u16 = 6;
 /// The version of a [`SINGLE_REACH_LEN`]-byte record whose cut or a suffix end lies past [`NARROW_END`].
 pub(crate) const WIDE_SINGLE_REACH_VERSION: u16 = 7;
+/// The version of an [`ACCOUNT_LEN`]-byte record, which holds the account of a dropped load.
+pub(crate) const ACCOUNT_VERSION: u16 = 8;
+/// The highest shard version a successor write stores. Past [`SHARD_SUCCESSOR_MAX`], the highest that one
+/// introduces, it stores what the replaced record holds.
+pub(crate) const SHARD_STORED_MAX: u16 = ACCOUNT_VERSION;
 /// The highest cut and suffix end that shard formats 2, 3 and 4 hold, `2^32 - 1`.
 pub(crate) const NARROW_END: u64 = 0xFFFF_FFFF;
 pub(crate) const VOLUME_VERSION: u16 = 2;
@@ -965,8 +1011,14 @@ pub const EXECUTION: usize = 8;
 const BINDING: usize = INSTANCE_FIELD + EXECUTION;
 /// A format-4 shard record's encoded length, 313 bytes: format 3, the reach byte, the label and the binding.
 pub const SINGLE_REACH_LEN: usize = SHARD_MAX + 1 + 1 + LABEL_ID + BINDING;
+/// A format-8 shard record's encoded length, 315 bytes: format 4, the dropped load's refusal and its cause. No shard
+/// record is longer.
+pub const ACCOUNT_LEN: usize = SINGLE_REACH_LEN + 1 + 1;
 
 const _: () = assert!(SHARD_LEN == 259 && SHARD_MAX == 267 && SINGLE_REACH_LEN == 313);
+const _: () = assert!(ACCOUNT_LEN == 315);
+// Format 8 holds the refusals and the causes that a build without a later one decodes: a longer table is a new format.
+const _: () = assert!(LOAD_REFUSALS.len() == 12 && LOAD_CAUSES.len() == 3);
 const VOLUME_FIXED: usize = HEAD + VOLUME + 4 + 20 + 15;
 const PAIR: usize = 36;
 const EVENT: usize = 13;
@@ -1360,11 +1412,11 @@ const ENCODINGS: [Option<BlockWrite>; 3] =
 const LABEL_STATES: [Option<LabelState>; 3] =
     [None, Some(LabelState::Pending), Some(LabelState::Committed)];
 
-/// `narrow` identifies layout 2, 3, or 4. `stored_version` returns `narrow`, or the layout's wide version when
-/// `wide` is set.
+/// `narrow` identifies layout 2, 3, 4 or 8. `stored_version` returns `narrow`, or the layout's wide version when
+/// `wide` is set. Layout 8 has no wide version, since its record holds no cut and no suffix.
 const fn stored_version(narrow: u16, wide: bool) -> u16 {
     match (wide, narrow) {
-        (false, _) => narrow,
+        (false, _) | (true, ACCOUNT_VERSION) => narrow,
         (true, SHARD_VERSION) => WIDE_SHARD_VERSION,
         (true, STANDBY_VERSION) => WIDE_STANDBY_VERSION,
         (true, _) => WIDE_SINGLE_REACH_VERSION,
@@ -1405,7 +1457,7 @@ fn written() -> (u64, u16) {
     if NARROW_WRITER.with(std::cell::Cell::get) {
         return (NARROW_END - 1, SINGLE_REACH_VERSION);
     }
-    (LSN_LIMIT, SHARD_SUCCESSOR_MAX)
+    (LSN_LIMIT, SHARD_STORED_MAX)
 }
 
 /// A shard record whose cut or a suffix end lies past `limit + 1`, one past the last LSN this build's journal
@@ -1447,10 +1499,13 @@ impl ShardRecord {
 
     #[inline]
     fn format(&self) -> (u16, usize) {
-        let (narrow, len) = match (self.reach, self.standby) {
-            (Reach::Shared, None) => (SHARD_VERSION, SHARD_LEN),
-            (Reach::Shared, Some(_)) => (STANDBY_VERSION, SHARD_MAX),
-            (Reach::Instance | Reach::Attached, _) => (SINGLE_REACH_VERSION, SINGLE_REACH_LEN),
+        let (narrow, len) = match (self.ancestry.account, self.reach, self.standby) {
+            (Some(_), ..) => (ACCOUNT_VERSION, ACCOUNT_LEN),
+            (None, Reach::Shared, None) => (SHARD_VERSION, SHARD_LEN),
+            (None, Reach::Shared, Some(_)) => (STANDBY_VERSION, SHARD_MAX),
+            (None, Reach::Instance | Reach::Attached, _) => {
+                (SINGLE_REACH_VERSION, SINGLE_REACH_LEN)
+            }
         };
         let version = stored_version(narrow, wide(self.cut, &self.ancestry));
         (version, len)
@@ -1522,7 +1577,7 @@ impl ShardRecord {
 
 impl Record for ShardRecord {
     fn encode(&self) -> Vec<u8> {
-        let mut out = [0; SINGLE_REACH_LEN];
+        let mut out = [0; ACCOUNT_LEN];
         let mut w = Writer(&mut out);
         w.put(*b"SHRD");
         let (version, len) = self.format();
@@ -1546,6 +1601,12 @@ impl Record for ShardRecord {
         w.put([index(&REACHES, &self.reach)]);
         put_label(&mut w, self.label);
         put_binding(&mut w, self.binding);
+        w.put(self.ancestry.account.map_or([0; 2], |account| {
+            [
+                index(LOAD_REFUSALS, &account.refusal),
+                index(LOAD_CAUSES, &account.cause),
+            ]
+        }));
         debug_assert!(w.0.is_empty());
         out[..len].to_vec()
     }
@@ -1553,11 +1614,14 @@ impl Record for ShardRecord {
     /// The length selects the format: [`SHARD_LEN`] bytes decode as format 2 and [`SHARD_MAX`] as format 3, whose
     /// standby host is nonzero and other than the owner, both as [`Reach::Shared`] with no label and no binding, and
     /// [`SINGLE_REACH_LEN`] as format 4, whose spare is absent, whose standby is zero and whose reach byte is 1 or 2.
+    /// [`ACCOUNT_LEN`] bytes decode as format 8 of any reach, whose record names no checkpoint and no suffix at
+    /// `E > 0` and accounts for a load of a cause that drops a checkpoint.
     fn decode(bytes: &[u8]) -> Result<Self, CodecError> {
         let version = match bytes.len() {
             SHARD_LEN => SHARD_VERSION,
             SHARD_MAX => STANDBY_VERSION,
             SINGLE_REACH_LEN => SINGLE_REACH_VERSION,
+            ACCOUNT_LEN => ACCOUNT_VERSION,
             _ => return Err(CodecError::Length),
         };
         let (mut r, stored) = Reader::versioned(bytes, b"SHRD")?;
@@ -1583,10 +1647,28 @@ impl Record for ShardRecord {
         let pages = NonZeroU16::new(r.u16()?).ok_or(CodecError::Field)?;
         let page_cap = NonZeroU32::new(r.u32()?).ok_or(CodecError::Field)?;
         let namespace = Namespace::new(r.take()?).ok_or(CodecError::Field)?;
-        let ancestry = r.ancestry(raw_generation, attempts, (cut, end_max))?;
+        let mut ancestry = r.ancestry(raw_generation, attempts, (cut, end_max))?;
         let (standby, reach, label, binding) = match version {
             SHARD_VERSION => (None, Reach::Shared, None, None),
             STANDBY_VERSION => (Some(r.host()?), Reach::Shared, None, None),
+            ACCOUNT_VERSION => {
+                let standby = Host::new(r.u64()?);
+                let (reach, label, binding) = (r.pick(&REACHES)?, r.label()?, r.binding()?);
+                let reaches = match reach {
+                    Reach::Shared => label.is_none() && binding.is_none(),
+                    Reach::Instance | Reach::Attached => spare.is_none() && standby.is_none(),
+                };
+                let account = FellBack {
+                    refusal: r.pick(LOAD_REFUSALS)?,
+                    cause: r.pick(LOAD_CAUSES)?,
+                };
+                let dropped =
+                    checkpoint.is_none() && ancestry.as_slice().is_empty() && attempts > 0;
+                ancestry = Ancestry::accounting(account)
+                    .filter(|_| reaches && dropped)
+                    .ok_or(CodecError::Field)?;
+                (standby, reach, label, binding)
+            }
             _ => {
                 if r.u64()? != 0 {
                     return Err(CodecError::Field);
@@ -1653,6 +1735,9 @@ impl Record for ShardRecord {
         let unnamed = self.checkpoint.is_none()
             && self.ancestry != prior.ancestry
             && !self.ancestry.as_slice().is_empty();
+        // The account stays while the shard names no checkpoint, and the write that names one ends it.
+        let kept = (prior.ancestry.account).filter(|_| self.checkpoint.is_none());
+        let accounted = self.ancestry.account != kept;
         first_change(&[
             (self.shard != prior.shard, SuccessorRule::Identity),
             (self.pages != prior.pages, SuccessorRule::Pages),
@@ -1665,6 +1750,7 @@ impl Record for ShardRecord {
             ),
             (
                 unnamed
+                    || accounted
                     || !self
                         .ancestry
                         .extends(&prior.ancestry, self.cut, prior.cut, current),
@@ -7764,6 +7850,10 @@ mod reach_tests;
 #[cfg(test)]
 #[path = "records_width_tests.rs"]
 mod width_tests;
+
+#[cfg(test)]
+#[path = "records_account_tests.rs"]
+mod account_tests;
 
 #[cfg(kani)]
 mod verification {

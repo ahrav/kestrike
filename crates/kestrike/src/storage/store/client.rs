@@ -679,7 +679,8 @@ pub trait Tracked: Record + sealed::Sealed {
         self.encoded(key)
     }
 
-    /// Record kinds can return `Err` to reject `self` as a successor to `prior`.
+    /// Record kinds can return `Err` to reject `self` as a successor to `prior`, also over a prior that
+    /// [`Record::succeeds`] admits. Every exact-version write of the client asks it.
     fn admits(&self, _prior: &Self) -> Result<(), SuccessorRule> {
         Ok(())
     }
@@ -759,6 +760,16 @@ impl Tracked for ShardRecord {
         match self.creatable() {
             true => Ok(bytes),
             false => Err(CodecError::Version),
+        }
+    }
+
+    /// NO-NEW-ACCOUNT: this build stores an account only over a read that holds the same one, so the store takes its
+    /// first record of format 8 from a build whose declared write range holds that format.
+    fn admits(&self, prior: &Self) -> Result<(), SuccessorRule> {
+        let account = self.ancestry.account();
+        match account.is_none() || account == prior.ancestry.account() {
+            true => Ok(()),
+            false => Err(SuccessorRule::Ancestry),
         }
     }
 
@@ -1721,6 +1732,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         {
             let lent = self
                 .permits(read, &next, rule)
+                .and_then(|()| next.admits(&read.value).map_err(StoreError::Successor))
                 .and_then(|()| self.same_store(read, &next))
                 .and_then(|()| {
                     next.lend(&read.key, sealed::Loan(()))
@@ -1791,12 +1803,12 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         rule: Rule<R>,
     ) -> Result<(), StoreError> {
         self.admit()?;
-        rule(next, &read.value).map_err(StoreError::Successor)?;
-        next.admits(&read.value).map_err(StoreError::Successor)
+        rule(next, &read.value).map_err(StoreError::Successor)
     }
 
-    /// Writes `next` over `read` by an exact-version compare-and-swap on `read`'s version, after the checks of
-    /// `next`'s namespace and of `read`'s store instance (NAMESPACE) and [`Tracked::lend`], and leaves raised marks
+    /// Writes `next` over `read` by an exact-version compare-and-swap on `read`'s version, after
+    /// [`Tracked::admits`], the checks of `next`'s namespace and of `read`'s store instance (NAMESPACE) and
+    /// [`Tracked::lend`], and leaves raised marks
     /// in memory for the settle step to persist. Every exact-version write goes through it or through
     /// [`Client::exact_all`], which makes the same checks, so no writer conditions
     /// a write to this client's store on a read of another store instance. The read's check refuses what the
@@ -1807,6 +1819,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         read: &Read<R>,
         mut next: R,
     ) -> Result<(Read<R>, bool), StoreError> {
+        next.admits(&read.value).map_err(StoreError::Successor)?;
         self.same_store(read, &next)?;
         let value = next
             .lend(&read.key, sealed::Loan(()))

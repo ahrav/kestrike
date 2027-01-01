@@ -11,7 +11,9 @@
 //!   target owner, raises `E` by one and clears the standby; the designation names the standby;
 //!   the single-reach bump keeps `g`, the owner and the standby, raises `E` by one and sets the binding;
 //!   the flip raises `g` by one, names the spare and its host active and owner, sets `E = 0` and clears the spare,
-//!   the checkpoint, the cut, the ancestry and the standby. Every field a writer does not name is the read record's.
+//!   the checkpoint, the cut, the ancestry and the standby. Every field a writer does not name is the read record's, the
+//!   account of a dropped load that its ancestry holds included, and the flip, the successor write and the drop leave
+//!   no account.
 //! - Each refusal arm on exactly its condition: the bump and the takeover refuse `AttemptsExhausted` at
 //!   `E >= ATTEMPTS_MAX`, the takeover first refuses `Target` for another target, no standby or another standby than
 //!   the successor, or `E = 0`, the transfer refuses `Target` for another shard or tenure, `E = 0`, a standby other
@@ -41,7 +43,7 @@ mod verification {
     };
     use super::super::retire::Target;
     use super::super::symbolic_kani::values::{
-        binding_of_either_instance, host, shard, shard_record, target, volume,
+        accounted, binding_of_either_instance, host, shard, shard_record, target, volume,
     };
     use crate::net::ownership::{ActivatedEpoch, Shard, ShardGeneration};
     use crate::storage::FormatId;
@@ -380,11 +382,13 @@ mod verification {
     /// and exhausted `E` overlap, a flip with no spare at the last generation, and for the transfer its stale refusal,
     /// its refusal at `E = ATTEMPTS_MAX - 1`, where a bump still writes, its stale refusal above
     /// `E = ATTEMPTS_MAX - 2`, which comes before its budget, and its stale refusal of an otherwise eligible record of
-    /// another shard, of a record that names no checkpoint, and of a target that is the record's owner. Bounds: one
+    /// another shard, of a record that names no checkpoint, and of a target that is the record's owner, and for a
+    /// record with the account of a dropped load the takeover's write, which keeps it, and the flip's, which leaves
+    /// none. Bounds: one
     /// call of one loop-free writer at the default unwinding.
     #[kani::proof]
     fn every_tenure_writer_keeps_the_tenure_and_names_a_standby_or_raises_g_and_e() {
-        let read = shard_record();
+        let read = accounted(shard_record());
         let writer = writer(&read);
         let next = written(writer, &read);
         assert_eq!(next.err(), refusal(writer, &read));
@@ -460,6 +464,9 @@ mod verification {
         kani::cover!(next.is_ok() && writer == Writer::Flip && populated);
         kani::cover!(next.is_ok() && writer == Writer::Bump && populated);
         kani::cover!(next.is_ok() && takeover);
+        let account = read.ancestry.account().is_some();
+        kani::cover!(next.is_ok() && takeover && account);
+        kani::cover!(next.is_ok() && writer == Writer::Flip && account);
         kani::cover!(next.is_ok() && designation);
         kani::cover!(next == Err(Refused::Flip(FlipRefusal::NoSpare)));
         kani::cover!(

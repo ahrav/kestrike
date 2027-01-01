@@ -9689,3 +9689,71 @@ fn replayed_bytes(blocks: u64, levels: usize, limits: &LoadLimits) -> usize {
     };
     bound.bytes(READ_LEN).expect("the replay's charge fits")
 }
+
+/// The record of the tenure [`own`] names behind a dropped load: no checkpoint, and the load's account.
+fn accounted() -> ShardRecord {
+    let account = crate::failover::report::FellBack {
+        refusal: LoadRefusal::StaleWrite,
+        cause: crate::storage::LoadCause::Saved,
+    };
+    ShardRecord {
+        attempts: own().attempts,
+        ancestry: Ancestry::accounting(account).unwrap(),
+        ..record()
+    }
+}
+
+#[test]
+fn the_tenure_s_confirm_carries_the_account_of_a_dropped_load() {
+    let store = crate::storage::store_tests::planted(&accounted());
+    let mut host = client(&store);
+    let current = read(&mut host);
+    let confirmed = confirm(&mut host, &mut set(None), &current, own()).unwrap();
+    assert_eq!(*confirmed.value(), accounted());
+    let (version, record) = stored(&store);
+    assert_eq!(
+        (Some(version), record),
+        (current.version().next(), accounted())
+    );
+}
+
+/// The rewrite of a chain keeps the account of a record that names no checkpoint, and refuses a suffix there before any
+/// request, as over any record that names none.
+#[test]
+fn a_chain_s_rewrite_carries_the_account_of_a_dropped_load() {
+    use crate::failover::records::SuccessorRule;
+    let store = crate::storage::store_tests::planted(&accounted());
+    let mut host = client(&store);
+    let mut possible = set(None);
+    let current = read(&mut host);
+    let rewritten =
+        rewrite_chain(&mut host, &mut possible, (&current, own()), |_| Some(())).unwrap();
+    assert_eq!(*rewritten.value(), accounted());
+    assert_eq!(stored(&store).1, accounted());
+    let requests = store.0.borrow().requests(&Key::Shard(shard()));
+    let suffixed = rewrite_chain(&mut host, &mut possible, (&rewritten, own()), |chain| {
+        chain.push(suffix(SESSION, 4, 4, 8));
+        Some(())
+    });
+    assert_eq!(
+        suffixed.map(drop),
+        Err(WriteRefused::Store(StoreError::Successor(
+            SuccessorRule::Ancestry
+        )))
+    );
+    assert_eq!(store.0.borrow().requests(&Key::Shard(shard())), requests);
+}
+
+#[test]
+fn the_first_checkpoint_a_tenure_publishes_ends_the_account_of_a_dropped_load() {
+    let store = crate::storage::store_tests::planted(&accounted());
+    let mut host = client(&store);
+    let mut possible = set(None);
+    let current = read(&mut host);
+    let first = named(1, 1);
+    publish_named(&mut host, &mut possible, &current, own(), None, first).unwrap();
+    let published = stored(&store).1;
+    assert_eq!(published.checkpoint, Some(first));
+    assert_eq!(published.ancestry, Ancestry::default());
+    assert_eq!(published.ancestry.account(), None);
+}

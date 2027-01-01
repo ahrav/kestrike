@@ -1693,7 +1693,8 @@ fn step_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
     (client.asking(step), signals)
 }
 
-/// Writes `read`'s value, which must be of `possible`'s tenure and show `own`, with the ancestry `edit` produces, settling
+/// Writes `read`'s value, which must be of `possible`'s tenure and show `own`, with the suffixes `edit` produces and the
+/// account its ancestry holds, settling
 /// `possible` as a Confirm does; refuses `Chain` when `edit` refuses or the chain exceeds its cap, and returns `Store`
 /// with the client's error.
 fn rewrite_chain<S: Store, L: WatermarkLog>(
@@ -1713,7 +1714,9 @@ fn rewrite_chain<S: Store, L: WatermarkLog>(
         chain.remove(0);
     }
     let next = ShardRecord {
-        ancestry: Ancestry::new(&chain).ok_or(WriteRefused::Chain)?,
+        ancestry: (record.ancestry)
+            .with_suffixes(&chain)
+            .ok_or(WriteRefused::Chain)?,
         ..*record
     };
     write(client, possible, read, next)

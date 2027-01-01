@@ -123,7 +123,8 @@ fn assert_refused(key: &str, output: &Output, expected: &str) {
 #[test]
 fn each_record_kind_prints_under_its_key_with_its_format_line() {
     let spare = "spare: vol-0b host 12\ncheckpoint: none\ncut: 0\n";
-    let shared = "ancestry: 0\nstandby: none\nreach: shared\nlabel: none\nbinding: none\n";
+    let shared =
+        "ancestry: 0\naccount: none\nstandby: none\nreach: shared\nlabel: none\nbinding: none\n";
     let shard = shard_lines(2, spare, shared);
     assert_prints("shard#7", &shard_record().encode(), &shard);
     let (exhid, other) = ("ab".repeat(16), "cd".repeat(16));
@@ -180,7 +181,8 @@ fn a_page_value_prints_under_the_key_of_another_page() {
 #[test]
 fn shard_formats_2_3_and_4_print_their_format_label_and_binding() {
     let spare = "spare: vol-0b host 12\ncheckpoint: none\ncut: 0\n";
-    let shared = "ancestry: 0\nstandby: none\nreach: shared\nlabel: none\nbinding: none\n";
+    let shared =
+        "ancestry: 0\naccount: none\nstandby: none\nreach: shared\nlabel: none\nbinding: none\n";
     assert_prints(
         "shard#7",
         &shard_record().encode(),
@@ -190,18 +192,52 @@ fn shard_formats_2_3_and_4_print_their_format_label_and_binding() {
         3,
         "spare: vol-0b host 12\ncheckpoint: slot 1 session 12884901894 generation 3 epoch 6 capture 2 units 5\ncut: 100\n",
         "ancestry: 2\nsuffix: session 12884901894 generation 3 epoch 6 start 100 certified 150 end 200\n\
-         suffix: session 12884901896 generation 3 epoch 8 start 200 certified 250 end 300\nstandby: 13\n\
+         suffix: session 12884901896 generation 3 epoch 8 start 200 certified 250 end 300\naccount: none\nstandby: 13\n\
          reach: shared\nlabel: none\nbinding: none\n",
     );
     assert_prints("shard#7", &standby_record().encode(), &three);
     let four = shard_lines(
         4,
         "spare: none\ncheckpoint: none\ncut: 0\n",
-        "ancestry: 0\nstandby: none\nreach: instance\n\
+        "ancestry: 0\naccount: none\nstandby: none\nreach: instance\n\
          label: pending format 112233445566778899aabbccddeef001\n\
          binding: i-0123456789abcdef0 execution 0102030405060708\n",
     );
     assert_prints("shard#7", &single_reach_value(), &four);
+}
+
+#[test]
+fn a_shard_record_of_format_8_prints_the_refusal_and_the_cause_of_its_dropped_load() {
+    use kestrike::failover::report::FellBack;
+    use kestrike::storage::{LoadCause, LoadRefusal};
+    let rows = [
+        (
+            LoadRefusal::StaleWrite,
+            LoadCause::Saved,
+            "refusal stale-write cause saved",
+        ),
+        (
+            LoadRefusal::OtherEncoding,
+            LoadCause::Limit,
+            "refusal other-encoding cause limit",
+        ),
+    ];
+    for (refusal, cause, account) in rows {
+        let record = ShardRecord {
+            ancestry: Ancestry::accounting(FellBack { refusal, cause }).unwrap(),
+            ..shard_record()
+        };
+        let value = record.encode();
+        assert_eq!(value.len(), 315);
+        let printed = shard_lines(
+            8,
+            "spare: vol-0b host 12\ncheckpoint: none\ncut: 0\n",
+            &format!(
+                "ancestry: 0\naccount: {account}\nstandby: none\nreach: shared\nlabel: none\nbinding: none\n"
+            ),
+        );
+        assert_prints("shard#7", &value, &printed);
+    }
 }
 
 #[test]
@@ -222,7 +258,7 @@ fn a_shard_record_whose_suffix_ends_at_two_to_the_32_prints_format_6_and_the_who
         shard_lines(
             format,
             "spare: vol-0b host 12\ncheckpoint: slot 1 session 12884901894 generation 3 epoch 6 capture 2 units 5\ncut: 100\n",
-            "ancestry: 1\nsuffix: session 12884901894 generation 3 epoch 6 start 100 certified 150 end 4294967296\nstandby: 13\n\
+            "ancestry: 1\nsuffix: session 12884901894 generation 3 epoch 6 start 100 certified 150 end 4294967296\naccount: none\nstandby: 13\n\
              reach: shared\nlabel: none\nbinding: none\n",
         )
     };
@@ -751,7 +787,7 @@ fn the_decoder_takes_the_written_versions_that_lie_inside_the_read_range_version
     assert_eq!(
         written,
         [
-            (Family::ShardRecord, vec![2, 3, 4, 5, 6, 7]),
+            (Family::ShardRecord, vec![2, 3, 4, 5, 6, 7, 8]),
             (Family::VolumeRecord, vec![2, 3, 4, 5]),
             (Family::CoveragePage, vec![2]),
             (Family::Census, vec![1]),

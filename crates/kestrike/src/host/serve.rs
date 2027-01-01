@@ -1182,6 +1182,8 @@ where
             Custody::Owner(Box::new(owner)),
         ));
     }
+    let account = (named.as_ref()).and_then(|read| read.value().ancestry.account());
+    owner.account_dropped_load(account);
     if let Some(records) = records {
         records.enroll(enrolled);
     }

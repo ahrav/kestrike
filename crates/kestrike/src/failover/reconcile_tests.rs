@@ -228,6 +228,47 @@ fn world() -> Shared {
     store
 }
 
+/// [`world`] behind one attempt of its owner, with the account of a dropped load in its shard record.
+fn accounted_world() -> (Shared, ShardRecord) {
+    let account = crate::failover::report::FellBack {
+        refusal: crate::storage::LoadRefusal::StaleWrite,
+        cause: crate::storage::LoadCause::Saved,
+    };
+    let store = world();
+    bump(&store);
+    crate::failover::takeover::tests::rewrite(&store, |record| ShardRecord {
+        ancestry: crate::failover::records::Ancestry::accounting(account).unwrap(),
+        ..record
+    });
+    let held = stored(&store).1;
+    assert_eq!(held.ancestry.account(), Some(account), "premise");
+    (store, held)
+}
+
+#[test]
+fn the_spare_s_naming_carries_the_account_of_a_dropped_load() {
+    let (store, held) = accounted_world();
+    let mut reconciler = reconciler(&store);
+    let spare = attach(&mut reconciler, vol("vol-0b"), SPARE);
+    let named = reconciler.add_spare(sid(), Target::of(&held), &spare);
+    let expected = ShardRecord {
+        spare: Some((vol("vol-0b"), host(SPARE))),
+        ..held
+    };
+    assert_eq!(*named.unwrap().value(), expected);
+    assert_eq!(stored(&store).1, expected);
+}
+
+#[test]
+fn the_spare_s_retirement_carries_the_account_of_a_dropped_load() {
+    let (store, held) = accounted_world();
+    attach(&mut reconciler(&store), vol("vol-0b"), SPARE);
+    name_spare(&store, sid(), vol("vol-0b"), SPARE);
+    let request = drop_request(sid(), vol("vol-0b"), Target::of(&held));
+    reconciler(&store).retire_spare(sid(), &request).unwrap();
+    assert_eq!(stored(&store).1, held);
+}
+
 fn create_first(store: &Shared, record: ShardRecord) -> Result<Read<ShardRecord>, ReconcileError> {
     provisioner(store).create_first(record, layout(), ERA, None)
 }

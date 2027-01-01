@@ -36,8 +36,8 @@ const LANDED: &[Row] = &[
     ("Frame", (5, 5), (5, 5)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 5), (5, 5)),
-    ("Link", (10, 17), (16, 16)),
-    ("Report", (9, 16), (15, 15)),
+    ("Link", (10, 17), (17, 17)),
+    ("Report", (9, 16), (16, 16)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -45,7 +45,7 @@ const LANDED: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (3, u32::MAX), (3, 3)),
     ("GenerationWait", (1, 1), (1, 1)),
-    ("SuffixRun", (0, 6), (2, 3)),
+    ("SuffixRun", (0, 7), (2, 3)),
     ("SuffixBound", (1, 2), (2, 2)),
 ];
 
@@ -54,7 +54,7 @@ const ENTERED: &[Row] = &[];
 
 /// `TABLE` is this build's `FormatSet::current()` written as rows, one for each family.
 const TABLE: &[Row] = &[
-    ("ShardRecord", (2, 7), (2, 7)),
+    ("ShardRecord", (2, 8), (2, 7)),
     ("VolumeRecord", (2, 5), (2, 5)),
     ("CoveragePage", (1, 2), (2, 2)),
     ("Census", (1, 1), (1, 1)),
@@ -831,6 +831,34 @@ fn a_build_at_link_version_6_is_refused_beside_this_build_in_both_orders() {
         compatible(&current, &before, false).is_err(),
         "this build's agent beside a version 6 owner"
     );
+}
+
+/// Link version 8 is the highest that any tree of `main`'s history without `VolumeEntry::held_unrefused_load`
+/// wrote. The figure is read from git and from no constant under test, and a change that admits it owes a decision
+/// of its own. Each set differs from this build's in its link row alone, so the link refuses it and no other family.
+#[test]
+fn a_build_at_link_version_8_is_refused_beside_this_build() {
+    let current = FormatSet::current();
+    let reads_from_7 = Versions {
+        reads: (7, 8),
+        writes: (8, 8),
+    };
+    let refused = Err(FormatRefusal::PresentReads(Family::Link));
+    for link in [Versions::one(8), reads_from_7] {
+        let before = super::gate::with_row(current, Family::Link, link);
+        for rollback in [false, true] {
+            assert_eq!(
+                compatible(&before, &current, rollback),
+                refused,
+                "{link:?} as the present build, rollback {rollback}"
+            );
+            assert_eq!(
+                compatible(&current, &before, rollback),
+                refused,
+                "{link:?} as the target, rollback {rollback}"
+            );
+        }
+    }
 }
 
 #[test]

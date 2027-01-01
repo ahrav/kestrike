@@ -12,9 +12,10 @@ pub(super) mod values {
         Ancestry, Execution, Host, Label, LabelState, MAX_CHAIN, NamedCheckpoint, Namespace, Reach,
         ShardRecord, Suffix, TenureBinding, VolumeId,
     };
+    use super::super::report::{FellBack, LOAD_REFUSALS};
     use super::super::retire::Target;
     use crate::net::ownership::{Shard, ShardGeneration};
-    use crate::storage::FormatId;
+    use crate::storage::{FormatId, LoadCause};
 
     pub(crate) fn host() -> Host {
         let host = Host::new(kani::any());
@@ -102,6 +103,29 @@ pub(super) mod values {
             reach: reach(),
             label: kani::any::<bool>().then(label),
             binding: kani::any::<bool>().then(binding),
+        }
+    }
+
+    /// `record`, or `record` with the account of a load of any refusal and of either cause that drops a checkpoint,
+    /// beside whatever suffixes its ancestry holds.
+    pub(crate) fn accounted(record: ShardRecord) -> ShardRecord {
+        if kani::any() {
+            return record;
+        }
+        let at: usize = kani::any();
+        kani::assume(at < LOAD_REFUSALS.len());
+        let account = FellBack {
+            refusal: LOAD_REFUSALS[at],
+            cause: if kani::any() {
+                LoadCause::Saved
+            } else {
+                LoadCause::Limit
+            },
+        };
+        let empty = Ancestry::accounting(account).unwrap();
+        ShardRecord {
+            ancestry: empty.with_suffixes(record.ancestry.as_slice()).unwrap(),
+            ..record
         }
     }
 

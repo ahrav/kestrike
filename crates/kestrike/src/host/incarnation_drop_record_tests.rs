@@ -478,3 +478,80 @@ fn a_cold_incarnation_given_no_attempt_reports_no_refusal_and_halts_the_gate_as_
     assert!(run.reads.iter().any(|read| read.entry));
     assert_eq!(run.last, (Wave::Halted, Some(Reason::LoadDamage)));
 }
+
+/// The entries, each decoded from its own encoding, that the named standby of `world` hands to the status cell over an
+/// open volume, once it took the shard over with a store client and a recovery status of its own and opened cold.
+fn cold_successor_entries(world: &mut World) -> Vec<VolumeEntry> {
+    world.standby = true;
+    crate::failover::takeover::tests::fence_owner(&world.store);
+    let before = shard_now(&world.store);
+    let link = Link::default();
+    let witness = standby::witness_of(&world.store);
+    let mut deliver = || {
+        let _ = link.inbox.deliver(crate::host::Inbound::Nominate(witness));
+    };
+    let taken = RefCell::new(Vec::new());
+    let mut turns = 0;
+    let drive = Drive {
+        entered: true,
+        hooked: Some(Box::new(move |_| {
+            turns += 1;
+            (turns > TURNS).then_some(Exit::Stopped)
+        })),
+        reading: Box::new(|_, _, _| {
+            let status = link.status.take();
+            taken
+                .borrow_mut()
+                .extend(status.and_then(|status| status.entry));
+        }),
+        ..standby::nominated(&mut deliver)
+    };
+    let successor = super::incarnation(world, &link, drive);
+    assert!(
+        matches!(successor.opened, Some(Opening::Cold(..))),
+        "premise: the takeover's tenure opens cold: {:?}",
+        successor.opened
+    );
+    let record = shard_now(&world.store);
+    assert_eq!(
+        (record.owner, record.attempts, record.checkpoint),
+        (c_host(), before.attempts + 1, None),
+        "premise: the tenure is the takeover's own"
+    );
+    let epoch = 2 * record.attempts;
+    let entries: Vec<_> = (taken.into_inner().into_iter())
+        .filter(|entry| entry.metadata == Some(Metadata::Open))
+        .inspect(|entry| assert_eq!(entry.tenure.map(|(_, at)| at.get()), Some(epoch)))
+        .map(|entry| {
+            let encoded = entry.encode().expect("the entry encodes");
+            VolumeEntry::decode(&encoded).expect("the entry decodes")
+        })
+        .collect();
+    assert!(!entries.is_empty(), "premise: the cold tenure reports");
+    entries
+}
+
+/// A standby takes over a shard whose record holds the account of a dropped load, opens cold and reports the refusal
+/// and the cause on each entry, and `load-refused` fires once on it. Its takeover leaves the account in the store.
+#[test]
+fn a_standby_that_takes_over_a_record_with_an_account_reports_the_dropped_load() {
+    use crate::failover::records::Ancestry;
+    let mut world = World::warm(true);
+    let account = crate::failover::report::FellBack {
+        refusal: LoadRefusal::StaleWrite,
+        cause: LoadCause::Saved,
+    };
+    rewrite(&world.store, |record| ShardRecord {
+        standby: Some(c_host()),
+        checkpoint: None,
+        cut: 0,
+        ancestry: Ancestry::accounting(account).expect("a dropping cause"),
+        ..record
+    });
+    for entry in cold_successor_entries(&mut world) {
+        assert_eq!((entry.load_refusal, entry.load_cause), DROPPED);
+        assert_eq!(fired_on_entries("load-refused", &[entry]), 1);
+    }
+    let held = shard_now(&world.store).ancestry.account();
+    assert_eq!(held, Some(account));
+}
