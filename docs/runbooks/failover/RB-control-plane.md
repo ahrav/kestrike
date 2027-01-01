@@ -1151,48 +1151,44 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
     the intended act. If the cause is unclear, a required record is missing, a check fails or a match is
     doubtful, remove nothing, start nothing and escalate with the reply to `{escalation_owner}`.
 
-    The live restart, for a unit left active over a known write. The disable below does not bar it: 75 s after
-    the process ends by a signal or by any status but 2, 3, 4 and 126, the service manager starts a run that can
-    load the changed file. Under the disable's lock, with no R1 hold, bar it first and record each reply. The
-    unit's lock does not reserve the drop-in. Have the party that deploys keep every other write, replacement
-    and removal of its name or directory out, from before the first file read through the removal, the reload
-    and the read-back, and record in `{evidence_store}` how it does so. To use the file of an earlier try
-    again, require evidence of this step's install and reload on this boot under that exclusion without a
-    break: a new promise covers no earlier gap. Without that evidence lay, take over and remove nothing, and
-    take the bar as failed, as below. Ahead of the bar read
-    `stat -- /run/systemd/system/kestrike-reconciler.service.d/zz-watermark-hold.conf`: it has
-    to exit 1 with `No such file or directory`. Where `{evidence_store}` records the file as this step's own bar
-    over this write, laid at an earlier try, and
-    `cat -- /run/systemd/system/kestrike-reconciler.service.d/zz-watermark-hold.conf` prints the two lines
-    `[Service]` and `Restart=no` alone, lay nothing again: make the bar's read, which then has to print
-    `Restart=no`, and keep the `Restart` word recorded ahead of that install for the bar's removal. Any other
-    file there is another's: lay nothing over it, remove it at no point of this step, and take the bar as
-    failed, as below. The bar's read is
-    `systemctl show kestrike-reconciler -p Restart -p ActiveState -p MainPID -p InvocationID -p Job -p RestartForceExitStatus`:
-    it has to print `active`, the recorded `InvocationID`, an empty `Job` and `RestartForceExitStatus=` with
-    nothing behind it: a status or a signal on that list can restart the unit under `Restart=no` as well. Run
-    `printf '%s\n' '[Service]' 'Restart=no' | sudo install -D -m 0644 /dev/stdin /run/systemd/system/kestrike-reconciler.service.d/zz-watermark-hold.conf`,
-    then `sudo systemctl daemon-reload`. Each has to exit 0; neither restarts the unit. The bar's read must
-    then print `Restart=no`, an empty `Job`, `RestartForceExitStatus=` with nothing behind it, and either
-    `active` with a `MainPID` above 0 or `inactive` or `failed` with `MainPID=0`. The bar then stands,
-    whichever run the read shows. The bar ends at the next boot. It holds from the reload on and no
-    earlier: where the recorded run ended behind the bar's first read, the service manager can have started the
-    next run ahead of the reload, that run can have loaded the changed file, and no act of this step undoes its
-    start. Where one of these fails, or the lock is not taken, tell the party that settles the file and the
-    party that deploys, with the replies, that
-    the restart is unbarred and the unit unprotected; under the lock, still go on to the disable. Whatever the
+    The live restart, for a unit left active over a known write. Under the unit's lock, with no R1 hold,
+    account for a bar left by an earlier try, or bar the restart where the name is absent. The unit's lock
+    does not reserve the drop-in. Read
+    `stat -- /run/systemd/system/kestrike-reconciler.service.d/zz-watermark-hold.conf`. To identify a file
+    there as this step's own bar, require its recorded install and reload over this write on this boot and the
+    deploying party's record in `{evidence_store}` of exclusion of every other write, replacement and removal
+    of the name or its directory from before the first file read. Require that exclusion without a break
+    through eventual removal, reload and read-back. A new promise covers no earlier gap. Require
+    `cat -- /run/systemd/system/kestrike-reconciler.service.d/zz-watermark-hold.conf` to print the two lines
+    `[Service]` and `Restart=no` alone. For this verified bar keep the `Restart` word recorded before its
+    install and go directly to the effective-policy read: skip the absence test, the pre-install check of the
+    original invocation, the install and the reload. Where the name is absent and that exclusion stands, make
+    the bar's read, which has to print `active`, the recorded `InvocationID`, an empty `Job` and an empty
+    `RestartForceExitStatus=`. Record its `Restart` word, then run
+    `printf '%s\n' '[Service]' 'Restart=no' | sudo install -D -m 0644 /dev/stdin /run/systemd/system/kestrike-reconciler.service.d/zz-watermark-hold.conf`
+    and `sudo systemctl daemon-reload`, each to exit 0; neither restarts the unit. Over a foreign file, an
+    unread name or a break in the reservation lay, take over and remove nothing. In each case make the bar's
+    read, which is the effective-policy read:
+    `systemctl show kestrike-reconciler -p Restart -p ActiveState -p MainPID -p InvocationID -p Job -p RestartForceExitStatus`.
+    Report the effective policy at the sample only. Require `Restart=no`, an empty `RestartForceExitStatus=`
+    and an empty `Job`, with `active` and a `MainPID` above 0 or `inactive` or `failed` and `MainPID=0`, to
+    report a policy against automatic restart at that reading. It neither cancels a scheduled start nor proves
+    protection between readings or until boot. Another policy source can change without changing the reserved
+    name, and the runtime file does not survive boot. For any other reply report the values actually read and
+    protection unproved. Give both parties the reply and its time. Whatever the
     bar's read gave, make the service manager's journal read from the recorded `Started` line through the
     unit's reply. Tell both parties of each later run that can have loaded the changed file, also of one that
     has ended. Record each later `Started` line with the ending that fits it. Where that stretch is covered and
     holds no later start, keep the recorded `Started` line; otherwise take the last matched one with the
     present reply for the disable and for the bar's removal. Report a later run that the unit's reply shows
     also where its journal line is missing, name each gap as unknown, and use no unmatched run for either act.
-    Leave an active run running and a stopped unit stopped, and send no stop, start or restart. Where either
-    read prints `activating`, report the live restart as unbarred, since a reload cancels no
-    restart that is already scheduled. Send no stop. Make the unit read, with its wait and the rule on a known
-    write above. Go on to the disable under its lock and its own checks, and where they fail report the boot
-    protection as unproved. Once the settling
-    party's word in `{evidence_store}` says that the file is settled, ahead of any enable, start or restart,
+    Leave an active run running and a stopped unit stopped, and send no stop, start or restart. If the policy
+    read prints `activating`, make the unit read with its `SubState` and `Job` and use its wait. Report an
+    automatic retry pending only at a reply that shows `auto-restart` for the matched run. Otherwise report
+    the cause of activation as unproved. Do not backdate the later sample. A reload does not cancel a restart
+    already scheduled. Send no stop. Only when [the watermark rules](#watermark-rules) permit removal and the
+    settling party's record in `{evidence_store}` settles this file for this run and removal, ahead of any
+    enable, start or restart,
     take the lock and make the bar's read and the service manager's journal read. Require `Restart=no`,
     `RestartForceExitStatus=` with nothing behind it and an empty `Job`, and either the last matched run active
     with its `MainPID`, or `inactive` or `failed` with `MainPID=0` and that run's `Started` line with its
@@ -1209,22 +1205,17 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
     unit, and all else unchanged. Where one of these fails,
     start nothing and tell both parties that the bar may stand.
 
-    For a unit that this step keeps from a start over its watermark, or leaves active over a known write: under
-    lock with no R1 hold require the
-    expected run and state with empty `Job`. Save reply, `Started` and
-    `systemctl is-enabled --full kestrike-reconciler`. Accept `disabled` as is; for `enabled` require just the
-    shipped wants link and no `Also=` in `systemctl cat kestrike-reconciler`; then require
-    `sudo systemctl disable kestrike-reconciler` to exit 0 naming just that link `Removed`. For either word
-    require that `sync -f /etc/systemd/system` exits 0 and, where the directory `multi-user.target.wants` still
-    stands in it, that `sync -f` of that directory exits 0 too, that `is-enabled` prints
-    `disabled` (nonzero), that
-    [R1's start-path reads](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) show no other
-    unit that starts it, and that the unit read and the `Started` line are the recorded ones still. Where all of
-    this holds, the escalation names the unit as disabled, with the word read first. Where one of it fails, the
-    escalation names its boot protection as unproved, with the readings. The disable stops no running unit, bars
-    no start by hand and writes no R1 hold. So the escalation says as well, to the party that deploys: enable,
-    start or restart this unit only on the word of the party that settles the file. This step gives it no start
-    until that word stands in `{evidence_store}`.
+    For boot protection, save the unit reply, the matched `Started` and the word from
+    `systemctl is-enabled --full kestrike-reconciler`, or say which was unread. Use
+    [R1's start-path reads](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) to report
+    other paths at that sample. For `enabled`, under the unit's lock with no R1 hold and the recorded run and
+    state read again, require just the shipped wants link and no `Also=` in
+    `systemctl cat kestrike-reconciler`, then `sudo systemctl disable kestrike-reconciler` to exit 0 naming
+    just that link `Removed`, then `sync -f /etc/systemd/system` and, where `multi-user.target.wants` still
+    stands in it, `sync -f` of that directory, each to exit 0. This stops no running unit. Report `disabled`
+    only as the word read; it does not exclude a manual start. Name unproved boot protection as such. Give the
+    readings and any earlier disable record to the party that settles the file and the party that deploys.
+    Neither a disable nor this report clears an enable, start or restart.
 
     The restart of a running unit, which the branch of the `moved-unserved` row alone gives, goes by a read of
     its own. Make the read again directly ahead of it, under the same lock and behind the reads that stand ahead
@@ -2254,11 +2245,9 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
   or a failed credential read, the line and the escalation; for
   a named fault of the name service or the network path, the line, the two readings and the escalation.
   For a stop by this step's Deviation, its time, both runs' replies and the escalation, and for a start
-  that `{escalation_owner}` gave behind it, its time and who gave it. For the disable check, the record made
-  ahead of it, the word read behind it or the readings that left boot protection unproved, and what the party
-  that deploys and the party that settles the file were each told. For the live restart, each reply of the bar's
-  read with its time, each command's exit, what both parties were told, and the bar's removal with the word that
-  allowed it.
+  that `{escalation_owner}` gave behind it, its time and who gave it. For boot protection and the live
+  restart, each reply with its time, each command's exit, each unknown, the runs that could have loaded the
+  file, what both parties were told and, for any later removal of a bar, its recorded authority and read-back.
 
 ### Step 4: Reconcile provider operations left unknown
 
