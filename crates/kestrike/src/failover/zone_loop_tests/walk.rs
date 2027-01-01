@@ -989,9 +989,17 @@ fn new_loop(unread: bool) -> NewLoop {
     assert_eq!(named, (Some(third), Some(third)));
     assert!(end - named_us >= NAMED, "named at {named_us}");
 
-    while walk.now < end - TICK {
+    // The survey of the designating tick was read ahead of that write, so the next one is the first that can read it. The
+    // checks run on every survey from there to the last, which stands one tick ahead of the hour's end.
+    let mut latched = false;
+    while walk.now < end {
         let at = walk.now;
-        let (survey, _) = walk.tick();
+        let tick = |walk: &mut Walk| (walk.tick().0, fired());
+        let survey;
+        (survey, latched) = match unread && at == end - TICK {
+            true => planted("unmarked", || tick(walk)),
+            false => tick(walk),
+        };
         let read = walk.reads.last().unwrap();
         let named = (read.row, read.owner, read.standby);
         let protected = (ShardState::Protected, None);
@@ -1000,19 +1008,11 @@ fn new_loop(unread: bool) -> NewLoop {
         assert_eq!(shows, (WAITS, false), "at {at}");
         assert_eq!(pinned(walk), [pair], "at {at}");
     }
-    let last = |walk: &mut Walk| {
-        walk.tick();
-        fired()
-    };
-    let fired = match unread {
-        true => planted("unmarked", || last(walk)),
-        false => last(walk),
-    };
     assert!(walk.served.iter().all(|&(at, _)| at < end - HOUR));
     NewLoop {
         back,
         named_us,
-        fired,
+        fired: latched,
     }
 }
 
