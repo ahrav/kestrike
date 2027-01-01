@@ -4,6 +4,7 @@ use crate::failover::report::{
     ENTRY_12, ENTRY_LEN, Gauge, Holdings, Phase, Reader, SCHEMA, VolumeEntry, command_errors,
 };
 use crate::host::link::{Message, STATUS_LEN, Status, decode, encode_status};
+use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
 
 const NEVER: [usize; 0] = [];
 
@@ -122,6 +123,203 @@ fn one_failed_read_and_one_failed_write_ticket_once_each_behind_an_owner_of_link
             .collect();
         assert_eq!(on, [(shard, 1)], "{id}");
     }
+}
+
+/// One step of a history of one shard of host 1, as its agent tells it.
+#[derive(Clone, Copy)]
+enum Told {
+    /// Later reports come from a new boot of the agent.
+    Boot(u8),
+    /// A report sealed at the first number, a schema, whose entry of the tenure of the second number states the
+    /// byte count of failed reads and of failed writes, and their wide count where the entry's form holds one.
+    Entry(u16, u32, u8, Option<u32>),
+    /// A report sealed at this schema that omits the shard's entry.
+    Omitted(u16),
+}
+
+/// The accepted reports of `history`.
+fn told(history: &[Told]) -> Vec<Input> {
+    let sealed_at = |schema: u16, entries: Vec<VolumeEntry>| {
+        let (host, state) = (1, Box::new(controls::host_state()));
+        match schema {
+            12 => Step::Former {
+                host,
+                state,
+                entries,
+            },
+            SCHEMA => Step::Report {
+                host,
+                state,
+                entries,
+            },
+            _ => Step::Wide {
+                schema,
+                host,
+                state,
+                entries,
+            },
+        }
+    };
+    let steps: Vec<Step> = (history.iter())
+        .map(|told| match *told {
+            Told::Boot(boot) => Step::Boot { host: 1, boot },
+            Told::Omitted(schema) => sealed_at(schema, Vec::new()),
+            Told::Entry(schema, tenure, byte, wide) => {
+                let entry = VolumeEntry {
+                    tenure: Some((
+                        ShardGeneration::new(tenure.into()).unwrap(),
+                        ActivatedEpoch::new(tenure + 1).unwrap(),
+                    )),
+                    read_errors: Some(byte),
+                    write_errors: Some(byte),
+                    read_failed: wide,
+                    write_failed: wide,
+                    ..controls::owner()
+                };
+                sealed_at(schema, vec![entry])
+            }
+        })
+        .collect();
+    accepted("a told history", &steps)
+}
+
+/// What a byte row keeps of a shard while its guard sets the shard's entries aside. The latch is the series' and
+/// ends at the first report that shows the row no rise, which a guarded entry and an omitted one both are; the
+/// high-water is the tenure's, and a guarded entry moves it. Each history names the reports, counted from 0, on
+/// which the byte rows and the wide rows fire, worked by hand from the failed commands that it tells: one ticket
+/// for each failure whose rise two reports of one row show, and none twice.
+///
+/// The first two are histories of one tenure under three boots of the agent and of three tenures under one boot.
+/// In the first the wide row tickets the second failure, a report then omits the entry, and the byte count that
+/// an agent of schema 12 reads behind it shows no new failure: an evaluator whose guarded entries leave the
+/// high-water at 1 tickets that failure twice, on report 5. In the second a healthy tenure whose entries are all
+/// guarded stands between two owners of link version 13: an evaluator whose guarded entries leave the latch set
+/// gives the third owner's first failure no ticket.
+///
+/// The six behind them change the agent's build under one tenure. A failure between the last report of one agent
+/// and the first of the next is lost where the row that reads the next form holds no reading of the tenure (the
+/// third), and is ticketed where the byte row does, through a guarded entry (the fifth and the last). One failure
+/// tickets twice where the wide row still holds an older reading (the seventh).
+#[test]
+fn a_guarded_entry_ends_a_byte_row_s_latch_and_moves_its_high_water_with_no_rise() {
+    use Told::{Boot, Entry, Omitted};
+    let histories: [(&str, &[Told], &[usize], &[usize]); 8] = [
+        (
+            "an omitted entry behind the wide row's ticket",
+            &[
+                Entry(12, 1, 0, None),
+                Entry(12, 1, 1, None),
+                Boot(2),
+                Entry(13, 1, 1, Some(1)),
+                Entry(13, 1, 2, Some(2)),
+                Omitted(13),
+                Boot(3),
+                Entry(12, 1, 2, None),
+            ],
+            &[1],
+            &[3],
+        ),
+        (
+            "a healthy tenure of this build between two of link version 13",
+            &[
+                Entry(SCHEMA, 1, 0, None),
+                Entry(SCHEMA, 1, 1, None),
+                Entry(SCHEMA, 3, 0, Some(0)),
+                Entry(SCHEMA, 3, 0, Some(0)),
+                Entry(SCHEMA, 3, 0, Some(0)),
+                Entry(SCHEMA, 5, 1, None),
+            ],
+            &[1, 5],
+            &[],
+        ),
+        (
+            "a later agent",
+            &[
+                Entry(12, 1, 0, None),
+                Entry(12, 1, 1, None),
+                Boot(2),
+                Entry(15, 1, 1, Some(1)),
+                Entry(15, 1, 2, Some(2)),
+            ],
+            &[1],
+            &[3],
+        ),
+        (
+            "a later agent, the failure between the two",
+            &[
+                Entry(12, 1, 0, None),
+                Boot(2),
+                Entry(15, 1, 1, Some(1)),
+                Entry(15, 1, 1, Some(1)),
+            ],
+            &[],
+            &[],
+        ),
+        (
+            "an earlier agent",
+            &[
+                Entry(15, 1, 0, Some(0)),
+                Boot(2),
+                Entry(12, 1, 0, None),
+                Entry(12, 1, 1, None),
+            ],
+            &[2],
+            &[],
+        ),
+        (
+            "an earlier agent, the failure between the two",
+            &[
+                Entry(15, 1, 0, Some(0)),
+                Boot(2),
+                Entry(12, 1, 1, None),
+                Entry(12, 1, 1, None),
+            ],
+            &[1],
+            &[],
+        ),
+        (
+            "an earlier agent and a later one again",
+            &[
+                Entry(15, 1, 0, Some(0)),
+                Boot(2),
+                Entry(12, 1, 0, None),
+                Entry(12, 1, 1, None),
+                Boot(3),
+                Entry(15, 1, 1, Some(1)),
+            ],
+            &[2],
+            &[3],
+        ),
+        (
+            "a later agent and an earlier one again",
+            &[
+                Entry(12, 1, 0, None),
+                Entry(12, 1, 1, None),
+                Boot(2),
+                Entry(15, 1, 1, Some(1)),
+                Boot(3),
+                Entry(12, 1, 2, None),
+            ],
+            &[1, 3],
+            &[],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, history, byte_on, wide_on) in histories {
+        let inputs = told(history);
+        for (byte, wide) in [
+            ("read-failed-byte", "read-failed"),
+            ("write-failed-byte", "write-failed"),
+        ] {
+            for (id, on) in [(byte, byte_on), (wide, wide_on)] {
+                let fired = places(id, "ticket", &inputs);
+                if fired != on {
+                    wrong.push(format!("{name}: {id} fires on {fired:?}, not on {on:?}"));
+                }
+            }
+        }
+    }
+    assert_eq!(wrong, [""; 0], "each history tickets each failure once");
 }
 
 /// A byte row looks at the wide count of its own command alone: an entry that states one wide count and not the

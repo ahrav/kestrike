@@ -21,8 +21,11 @@
 //! boot and sequence. Every other firing names none. For run conditions, the evaluator also applies
 //! `missing` when a writer's record omits an entry or zone part. A `guard` filter on a hold flag
 //! (`zones.flags.warm-up`, `zones.flags.zone-host`, `zones.flags.operator`) holds every record it matches. A `guard`
-//! filter that states `known` in the place of `in` holds every record whose count it finds known, 0 among them, so a
-//! row can stand aside for the row that reads that count. Among the
+//! filter that states `known` in the place of `in` sets aside every record
+//! whose count it finds known, 0 among them, so a row can stand aside for the row that reads that count. A record
+//! set aside is no held one to a `delta` row: the row reads its own count there as on any record, so the count's
+//! reset identity keeps its highest reading, and takes the record as a report with no rise, which ends a latch as
+//! an omitted entry does and fires nothing (`Rule::aside`). Among the
 //! records a guard filter on a source-completeness flag (`zones.flags.reports`, `zones.flags.instances`,
 //! `zones.flags.volumes`, `zones.flags.store`) matches, the evaluator holds those that fail the row's condition,
 //! holds under `again` 0 those whose count is at most the run's last one (`Rule::above_last`), and evaluates the
@@ -1048,8 +1051,8 @@ impl Series {
     }
 
     /// Ends the run and clears the latch, as a record outside the row's `where` filter or a record the condition
-    /// does not hold on does. A record the row's guard holds on leaves the series as it stands. A `flat` run loses
-    /// its identity and its baseline with it, and each identity keeps its highest reading.
+    /// does not hold on does. A record that a guard on a hold flag holds leaves the series as it stands. A `flat`
+    /// run loses its identity and its baseline with it, and each identity keeps its highest reading.
     fn end_run(&mut self) {
         self.run = 0;
         self.fired = false;
@@ -1216,6 +1219,15 @@ fn rise(
     rise
 }
 
+/// What [`Rule::guarded`] finds of a record that no guard on a hold flag holds.
+#[derive(Default)]
+struct Guarded {
+    /// A filter on a source-completeness flag holds.
+    partial: bool,
+    /// A filter that states `known` holds: the record is the other row's to raise.
+    aside: bool,
+}
+
 /// What one row reads: its source, signal, condition, window and missing policy.
 struct Rule<'r> {
     row: &'r Value,
@@ -1306,16 +1318,22 @@ impl<'r> Rule<'r> {
         }
     }
 
-    fn guarded(&self, record: &Value, scope: &Value) -> Option<bool> {
-        let mut partial = false;
+    /// What the row's guard makes of one record for one series: `None` where a filter on a hold flag holds, which
+    /// holds the record, and otherwise whether a filter on a source-completeness flag holds (`partial`) and whether
+    /// one that states `known` does (`aside`).
+    fn guarded(&self, record: &Value, scope: &Value) -> Option<Guarded> {
+        let mut guarded = Guarded::default();
         let matched = filters(&self.row["guard"]).iter();
         for filter in matched.filter(|filter| filter_holds(record, scope, filter)) {
-            if !COMPLETENESS.contains(&filter["field"].as_str().unwrap()) {
+            if filter.get("known").is_some() {
+                guarded.aside = true;
+            } else if COMPLETENESS.contains(&filter["field"].as_str().unwrap()) {
+                guarded.partial = true;
+            } else {
                 return None;
             }
-            partial = true;
         }
-        Some(partial)
+        Some(guarded)
     }
 
     fn wanted(&self, record: &Value, scope: &Value, reads: impl Fn(&str) -> bool) -> bool {
@@ -1441,6 +1459,45 @@ impl<'r> Rule<'r> {
         deltas: Deltas,
         ahead: Option<&Tenures>,
     ) -> bool {
+        let (reading, rise) = self.read(state, record, scope, deltas, ahead);
+        let level = self.condition["saturated"].as_u64();
+        let saturated = reading
+            .zip(level)
+            .is_some_and(|(reading, level)| reading >= level);
+        self.slot(state, at_us, rise) || saturated
+    }
+
+    /// Takes a record that a `known` guard of a `delta` row sets aside, whose rise is the other row's to raise.
+    /// The row reads its count there all the same, so the count's reset identity keeps its highest reading and a
+    /// failure that the other row read is no rise on a later record that the guard lets through. The record then
+    /// counts as a report with no rise, as one that omits the entry does: it adds nothing to the window, so it
+    /// ends a latch, and it fires nothing, at the saturated value too. What the row keeps of a series therefore
+    /// ends one way: the latch at the first accepted report that shows the row no rise, which a record set aside,
+    /// an omitted entry and a first reading that is a baseline each are, and the highest reading of an identity
+    /// never.
+    fn aside(
+        &self,
+        state: &mut Series,
+        record: &Value,
+        scope: &Value,
+        at_us: u64,
+        deltas: Deltas,
+        ahead: Option<&Tenures>,
+    ) {
+        self.read(state, record, scope, deltas, ahead);
+        self.slot(state, at_us, 0);
+    }
+
+    /// The reading a `delta` row takes of one record and the rise that it adds to its series ([`rise`]), 0 for a
+    /// reading or a reset identity that is unavailable.
+    fn read(
+        &self,
+        state: &mut Series,
+        record: &Value,
+        scope: &Value,
+        deltas: Deltas,
+        ahead: Option<&Tenures>,
+    ) -> (Option<u64>, i128) {
         let reading = field(record, scope, self.signal).and_then(Value::as_u64);
         let counter = match self.source {
             "status" => Counter::Status {
@@ -1454,11 +1511,7 @@ impl<'r> Rule<'r> {
             (Some(reading), Some(identity)) => rise(state, identity, reading, counter, deltas),
             _ => 0,
         };
-        let level = self.condition["saturated"].as_u64();
-        let saturated = reading
-            .zip(level)
-            .is_some_and(|(reading, level)| reading >= level);
-        self.slot(state, at_us, rise) || saturated
+        (reading, rise)
     }
 
     /// Whether the entry `scope` names a tenure the monitor saw no entry of in the report ahead: the row reads a
@@ -1623,9 +1676,12 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
         let present = series_of(rule.signal, record);
         let keys: BTreeSet<String> = present.iter().map(|(key, _)| key.clone()).collect();
         for (key, scope) in present {
-            let Some(partial) = rule.guarded(record, scope) else {
+            let Some(Guarded { partial, aside }) = rule.guarded(record, scope) else {
                 continue;
             };
+            if aside && rule.op != "delta" {
+                continue;
+            }
             if !rule.wanted(record, scope, |_| true) {
                 if let Some(state) = series.get_mut(&key).filter(|_| !partial) {
                     state.end_run();
@@ -1636,6 +1692,10 @@ pub(crate) fn evaluate(row: &Value, inputs: &[Input], deltas: Deltas) -> Vec<Fir
             let mut read = None;
             let starts = match rule.op {
                 "delta" if partial => continue,
+                "delta" if aside => {
+                    rule.aside(state, record, scope, at_us, deltas, ahead.as_ref());
+                    continue;
+                }
                 "delta" => rule.delta(state, record, scope, at_us, deltas, ahead.as_ref()),
                 "flat" => rule.flat(state, record, scope, deltas),
                 "above" if rule.source == "report" => {
