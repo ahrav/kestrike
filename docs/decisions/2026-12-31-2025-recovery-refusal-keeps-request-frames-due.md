@@ -12,8 +12,13 @@ turn took count as sent, and no datagram of the refused call counts as
 lost. The poll reports `blocked` and no failure. Each frame from the
 refused call's first on stays due: a GET, an ACK and a CANCEL are put back,
 the fragment of a PUT DATA frame is due again, and a PUT control frame that
-the call carried is handed and due again, each as behind `Ok(0)`. The next
-poll that sends offers those frames again, each under a new send sequence.
+the call carried is handed and due again, each as behind `Ok(0)`. One frame
+is not put back: the final ACK that the client kept for a completed GET,
+where the same poll staged the first GET of a later request on that GET's
+wire slot or one of its calls carried such a request's BEGIN. That request
+drops the kept receipt, and its arrival ends the earlier GET at the owner.
+The next poll that sends offers those frames again, each under a new send
+sequence.
 Of the prefix that the transport took it offers no frame but the BEGIN of
 an upload whose PREPARE stood behind that prefix: until an AUTHORITY or a
 READY answers that upload, its BEGIN goes again ahead of its PREPARE, since
