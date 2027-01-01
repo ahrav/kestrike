@@ -498,8 +498,9 @@ struct Sealed {
     /// The seconds of the sealed reports.
     at: Vec<u64>,
     /// One mark a report, by the shard's entry in it: `s` in phase `Standby`, `h` in phase `Held`, `b` in another
-    /// phase with no tenure, of a process that began again and has not served, `o` in one with a tenure, and `.`
-    /// where the report holds no entry.
+    /// phase with no tenure, of a process that began again and has not served, `o` in phase `Serving` with the
+    /// owner's role at the tenure that the synced record gives C, `?` in any other with a tenure, and `.` where the
+    /// report holds no entry.
     marks: String,
     /// One figure a report: the count of the gauge producer-missing, and `-` where it reads unavailable.
     missing: String,
@@ -576,12 +577,15 @@ fn seals(records: &[(u64, ShardRecord)], feed: &Feed, seconds: u64) -> Sealed {
         };
         let report = reader.accept(&bytes, reader_key).expect("a sealed report");
         let entry = report.entries.iter().find(|entry| entry.shard == shard());
-        let mark = match entry.map(|entry| (entry.phase, entry.tenure)) {
+        let tenure = (record.generation, epoch(record.attempts));
+        let owner = (record.owner == own).then_some(tenure);
+        let mark = match entry.map(|entry| (entry.phase, entry.role, entry.tenure)) {
             None => '.',
-            Some((Some(Phase::Standby), _)) => 's',
-            Some((Some(Phase::Held), _)) => 'h',
-            Some((_, None)) => 'b',
-            Some((_, Some(_))) => 'o',
+            Some((Some(Phase::Standby), ..)) => 's',
+            Some((Some(Phase::Held), ..)) => 'h',
+            Some((_, _, None)) => 'b',
+            Some((Some(Phase::Serving), Some(RecordedRole::Owner), held)) if held == owner => 'o',
+            Some(_) => '?',
         };
         if mark == 'o' {
             sealed.owned.get_or_insert(second);
