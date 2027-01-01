@@ -190,7 +190,7 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 4_559,
+        histories: 4_586,
         wrong_passes: 1_264,
         wrong_failures: 304,
         other_rule: 310,
@@ -485,6 +485,10 @@ const NAMED: &[Named] = &[
     ("A1 0<A uA 0<A T<0", LOST, 4, SAME),
     ("A1 0<A 0<A uA T<0", PASS, 0, SAME),
     ("A1 0<A 0<A+ uA T<0", LOST, 3, SAME),
+    // A reply that refuses the lookup closes the time for damage, and no reply
+    // leaves it open.
+    ("A1 0<A T<0 m! qA", LOST, 2, SAME),
+    ("A1 0<A T<0 m? qA", PASS, 0, SAME),
     ("A3 (1eA fB 0<A )1 pB5! T<0", LOST, 4, PARTS),
     ("A3 (1eA fB 0<A pB5! )1 T<0", PASS, 0, SAME),
     ("A1 eA (1neA 0<A )1 T<0", LOST, 4, PARTS),

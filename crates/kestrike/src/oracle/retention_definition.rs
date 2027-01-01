@@ -46,7 +46,9 @@
 //! - Each capture row of a cut is an obligation of its own, through an end and
 //!   through damage: what takes the entry out or excuses it behind one capture says
 //!   nothing of a later one. Of two that are lost the earlier names the failure.
-//! - Damage excuses an entry that is owed.
+//! - Damage excuses an entry that is owed, up to the activated tenure's first
+//!   lookup that got a reply, whatever the reply says. A lookup that timed out, was
+//!   cancelled or was dropped got none.
 //!
 //! A history passes where one order breaks no rule and where, for each landing
 //! without the witness under which an order loses an entry and breaks nothing
@@ -422,7 +424,7 @@ impl<'r> Judge<'r> {
         let answered = |row: &&Row| {
             row.kind == ActionKind::Lookup
                 && self.tag(row) == by
-                && (row.outcome).is_some_and(Outcome::carries_information)
+                && (row.outcome).is_some_and(Outcome::is_answer)
         };
         let first = rows.iter().filter(answered).map(instant).min();
         let retired = |unit: u32, damaged: u32| {
