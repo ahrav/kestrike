@@ -7077,6 +7077,21 @@ fn processes_of_the_release(binder: &Binder<FakeKernel>) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// The route commands of each of `processes` that read one, a `route replace`
+/// or a `route append`, processes and commands in order.
+fn route_commands(processes: &[Vec<String>]) -> Vec<Vec<&String>> {
+    processes
+        .iter()
+        .map(|commands| {
+            let routes = commands.iter().filter(|command| {
+                command.starts_with("ip route replace ") || command.starts_with("ip route append ")
+            });
+            routes.collect::<Vec<_>>()
+        })
+        .filter(|routes| !routes.is_empty())
+        .collect()
+}
+
 /// The bind of [`released_processes`]: the fixture's ENI bound over `routes` as its IPv4 route listing and
 /// the second address, with the fixture that holds its record.
 fn bound_beside_a_second_address(routes: &str) -> (Fixture, Binder<FakeKernel>) {
@@ -7226,18 +7241,8 @@ fn a_named_protocol_replayed_after_a_numbered_route_that_is_appended_keeps_its_o
         "10.0.2.0/24 dev ens7 proto static scope link \n\
          local 10.0.1.5 dev ens6 table local proto kernel scope host src 10.0.1.5 \n",
     );
-    let written: Vec<Vec<&String>> = processes
-        .iter()
-        .map(|commands| {
-            let routes = commands.iter().filter(|command| {
-                command.starts_with("ip route replace ") || command.starts_with("ip route append ")
-            });
-            routes.collect::<Vec<_>>()
-        })
-        .filter(|routes| !routes.is_empty())
-        .collect();
     assert_eq!(
-        written,
+        route_commands(&processes),
         [
             vec![
                 "ip route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev if6",
@@ -7329,9 +7334,11 @@ fn a_type_of_service_named_with_a_slash_replayed_after_a_number_keeps_its_own_nu
 /// its digits, and the release refuses the record, which stays for the
 /// release that follows. Beside the entry the three routes are a name, a
 /// number and the name read again, and one `ip` process would write the
-/// third at 12. So the third route's command opens a process, which the
-/// case reads from the first command of each process, ahead of what the
-/// name judge says of them.
+/// third at 12. So the release replays the recorded routes through two
+/// processes, and the second opens with the command of the second
+/// `tos 1a`. The case holds the route commands of each process whole and
+/// in order, so a replay that loses a route, or hands one to the other
+/// process, fails it, beside what the name judge says of the processes.
 #[test]
 fn a_type_of_service_named_in_hexadecimal_digits_replayed_after_a_number_opens_a_process() {
     let [first, second] = TWO_PREFIX_ROUTES;
@@ -7343,13 +7350,20 @@ fn a_type_of_service_named_in_hexadecimal_digits_replayed_after_a_number_opens_a
     assert_eq!(unnamed, Err("Mappings(Format(\"eni.routes\"))".to_owned()));
     fixture.file("etc/iproute2/rt_dsfield", "16\t1a\n");
     let processes = processes_of_the_release(&binder);
-    let opened: Vec<&str> = (processes.iter())
-        .filter_map(|commands| commands.first())
-        .map(String::as_str)
-        .collect();
-    assert!(
-        opened.contains(&"ip route replace 10.0.5.0/24 tos 1a scope link dev if6"),
-        "the second `tos 1a` opens a process: {processes:#?}"
+    assert_eq!(
+        route_commands(&processes),
+        [
+            vec![
+                "ip route replace 10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003 dev if6",
+                "ip route replace 10.0.2.0/24 tos 1a scope link dev if6",
+                "ip route replace 10.0.4.0/24 tos 0x0c scope link dev if6",
+            ],
+            vec![
+                "ip route replace 10.0.5.0/24 tos 1a scope link dev if6",
+                "ip route replace 10.0.3.0/24 proto kernel scope link src 10.0.3.5 dev if6",
+            ],
+        ],
+        "the route commands of each process that ran one"
     );
     let misread = first_misread_name(&processes);
     assert!(
