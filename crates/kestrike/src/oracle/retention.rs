@@ -47,18 +47,21 @@
 //! excusing the entry once a read behind the row must have read that unit
 //! whole. Where the row unit and the payload unit bear one number, a read of
 //! either does. A restore of the entry reads the row unit. It counts where it
-//! names the judged cut and began behind the row, before the judged activation
-//! or in its tenure, and where every capture of the entry by that cut ahead of
-//! the restoring tenure's activation names the damaged row unit. A complete
+//! names the judged cut and began behind the row, where it answered before the
+//! judged activation or belongs to its tenure, and where the captures of the
+//! entry by that cut ahead of
+//! the restoring tenure's activation name the damaged row unit. A complete
 //! delivery before the judged activation reads the payload unit. It counts
-//! where its lookup was invoked behind the row and each copy that can have
+//! where its lookup comes behind the row and each copy that can have
 //! supplied the answer stands on the damaged payload unit ([`damages`]). A row
 //! naming the whole volume is never retired.
 //! No restore row and no delivery row names a unit, so the captures alone
-//! tell which unit either read, and a doubt retires nothing. A row unit is a
-//! unit of its cut's checkpoint: a restore from another cut read another
-//! unit, whatever its number, and a cut that captured the entry on two
-//! units leaves open which of them was read.
+//! tell which unit either read. A row unit is a unit of its cut's checkpoint:
+//! a restore from another cut read another unit, whatever its number. A cut
+//! that captured the entry on two units leaves open which of them was read.
+//! Of two row units the restore read one, so the captures are judged
+//! together: it retires nothing where it may have read one whose captures
+//! all stay excused. Of two payload units a delivery retires nothing.
 //!
 //! A captured entry is live-only at an activation when one publication or
 //! more of its key and label may take hold below the activated tenure and
@@ -660,23 +663,25 @@ fn first_lookup(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> 
 /// at or below `activation`'s tenure, and before `serving`; a `serving` of
 /// `None` sets no upper bound. Retention passes its tenure's first lookup as
 /// `serving`, and preservation the first answered lookup of the member's
-/// own key.
+/// own key. `names` reads each such row beside every one within the upper
+/// bounds, also those ahead of `captured`.
 pub(super) fn damaged_before(
     rows: &[&Row],
     log: &ActivationLog,
     activation: &Activation,
     captured: Option<Ordinal>,
     serving: Option<Ordinal>,
-    names: impl Fn(&Row) -> bool,
+    names: impl Fn(&Row, &[&Row]) -> bool,
 ) -> bool {
-    rows.iter().any(|row| {
+    let bounded = rows.iter().copied().filter(|row| {
         row.kind == ActionKind::Damaged
             && row.records_event()
-            && row.responded > captured
             && serving.is_none_or(|serving| row.responded < Some(serving))
             && log.tag(row) <= activation.tenure
-            && names(row)
-    })
+    });
+    let bounded: Vec<&Row> = bounded.collect();
+    let mut behind = bounded.iter().filter(|row| row.responded > captured);
+    behind.any(|row| names(row, &bounded))
 }
 
 /// [`damaged_before`] bounded by the first lookup `activation`'s tenure
@@ -686,7 +691,7 @@ fn damaged_before_serving(
     log: &ActivationLog,
     activation: &Activation,
     captured: Option<Ordinal>,
-    names: impl Fn(&Row) -> bool,
+    names: impl Fn(&Row, &[&Row]) -> bool,
 ) -> bool {
     let serving = first_lookup(rows, log, activation);
     damaged_before(rows, log, activation, captured, serving, names)
@@ -702,31 +707,58 @@ fn damaged_before_serving(
 /// units bear one number a read of either does:
 ///
 /// - for the row unit, a restore of the entry from the activation's cut
-///   that began after the row, before the activation or in its tenure, and
-///   whose captures name the unit alone;
+///   that began after the row and answered before the activation, or that
+///   began after the row in its tenure, and whose captures name the unit,
+///   alone or beside others judged with it;
 /// - for the payload unit, a complete delivery of the entry's label that
-///   responded before the activation and whose lookup was invoked after the
-///   row, where each copy that can have supplied the answer stands on the
-///   unit.
+///   responded before the activation and whose lookup comes after the row,
+///   where each copy that can have supplied the answer stands on the unit.
 ///
-/// Two copies can have supplied an answer. The restored copy can have where a
-/// restore of the entry in the lookup's tenure began ahead of the answer; the
+/// Captures on two row units leave open which of them the restore read, so
+/// they are judged together, against `bounded`, the damage rows that can
+/// excuse a loss at the activation. Were a row unit the one that it read, a
+/// capture on that unit would stay excused only by a row behind the capture
+/// that names the row unit behind the restore's start, or the payload unit
+/// with no delivery to retire it. Where every capture on one of the row units
+/// stays excused so, the restore may have read that unit, and it retires
+/// nothing. Where each of the row units has a capture that loses its excuse,
+/// the entry is lost whichever the restore read.
+///
+/// Two copies can have supplied an answer. The restored copy can have unless
+/// the lookup comes before each restore of the entry in its tenure; the
 /// restore's captures say where it stands. The tenure's own copy can have
-/// where no such restore answered ahead of the lookup's invocation; the
-/// tenure's captures of the entry ahead of its first restore's start say where
-/// it stands, and all of them do where the tenure restored nothing.
+/// unless the lookup comes after such a restore; the tenure's captures of the
+/// entry ahead of its first restore's start say where it stands, and all of
+/// them do where the tenure restored nothing. Captures on two payload units,
+/// and no capture, leave a doubt, and a doubt retires nothing.
+///
+/// [`precedes`] tells what comes before the lookup: by the intervals or the
+/// clock samples of the two, or around one more operation of the lookup's
+/// tenure. A damage row carries no clock sample, so it comes before a lookup
+/// that it overlaps only where such an operation began behind the damage and
+/// comes before the lookup itself.
 ///
 /// A restore that was open at the damage may have read the unit ahead of it,
 /// so it counts from its start, which is its response where the row records no
 /// invocation. A restore's captures are those of the entry by the restore's
 /// cut ahead of the restoring tenure's activation, which is the judged one or
-/// an earlier one: the load read none recorded later. Captures on two units,
-/// and no capture, leave a doubt, and a doubt retires nothing. A capture
-/// behind the answer counts as one ahead of it: an entry stands on two units
-/// of one tenure only if it moved, no recorder writes a move, and the later
-/// capture is then the one sign that the answer may have come from the other
-/// unit. A capture behind the start of the tenure's first restore is read for
-/// neither copy, also where it would settle a doubt.
+/// an earlier one: the load read none recorded later. A capture of the
+/// tenure's own copy behind the answer counts as one ahead of it: between
+/// restores an entry stands on two payload units only if it moved, no product
+/// code writes a move, and the later capture is then the one sign that the
+/// answer may have come from the other unit. What a capture behind the start
+/// of the tenure's first restore says of the restored copy is not read: it
+/// could tell which capture the restore read, or settle a doubt inside a
+/// restore that a script leaves open, and it could raise a doubt where a move
+/// follows the restore.
+///
+/// Three limits keep an excuse that a read behind the damage makes false. A
+/// restore of another entry that the same row unit holds retires nothing. A
+/// read that began again behind the damage on a lease that a refused read
+/// returned retires nothing. Where one cut captured the entry on two payload
+/// units, its captures are not judged together against a delivery, though it
+/// read one of the two whole: one cut names two only if the entry moved.
+///
 /// Evidence from after the activation, in a later tenure, judges only later
 /// activations.
 pub(super) fn damages(
@@ -735,6 +767,7 @@ pub(super) fn damages(
     activation: &Activation,
     refused: &[&Row],
     damage: &Row,
+    bounded: &[&Row],
     entry: &Row,
 ) -> bool {
     let Some(((row_unit, payload), unit)) = entry.captured_units.zip(damage.damaged_unit) else {
@@ -747,55 +780,62 @@ pub(super) fn damages(
     {
         return true;
     }
+    if unit != row_unit && unit != payload {
+        return false;
+    }
     let of_entry = |row: &Row| row.key() == entry.key() && row.label == entry.label;
     let restored =
         |row: &Row| row.kind == ActionKind::Restore && row.records_event() && of_entry(row);
     let began = |row: &Row| Some(Ordinal(row.interval().0));
-    // The captures that `restore` read: those of its cut ahead of the activation of its tenure.
+    // The captures of the entry by the cut that `opened` activated, ahead of that activation.
+    let captures_at = |opened: &Activation| -> Vec<&Row> {
+        let captured = opened.cut.map(|cut| captured_in(rows, opened, cut));
+        let captured = captured.into_iter().flatten();
+        captured.filter(|row| of_entry(row)).collect()
+    };
+    // The captures that `restore` can have read.
     let read_by = |restore: &Row| {
         let opened = |opened: &&Activation| opened.tenure == log.tag(restore);
-        (log.activations().iter().find(opened).zip(restore.cut))
-            .map_or_else(Vec::new, |(opened, cut)| captured_in(rows, opened, cut))
+        let opened = log.activations().iter().find(opened);
+        opened.map_or_else(Vec::new, captures_at)
     };
-    // Whether `captured` holds a capture of the entry and each one that it holds names `unit`, where `side` picks a
-    // capture's row unit or its payload unit.
-    let name_unit = |captured: Vec<&Row>, side: fn((u32, u32)) -> u32| {
-        let captured = captured.into_iter().filter(|row| of_entry(row));
-        let mut units = captured.map(|row| row.captured_units.map(side));
-        units.next() == Some(Some(unit)) && units.all(|of| of == Some(unit))
+    // Whether `first` comes before `lookup` in its tenure's order.
+    let before = |first: &Row, lookup: &Row| precedes(rows, first, lookup, log.tag(lookup), log);
+    // The payload unit that `captured` name, where each of them names it.
+    let named = |captured: Vec<&Row>| {
+        let payload_of = |row: &Row| row.captured_units.map(|(_, payload)| payload);
+        let named = payload_of(captured.first()?)?;
+        let mut captured = captured.iter();
+        captured
+            .all(|row| payload_of(row) == Some(named))
+            .then_some(named)
     };
-    let row_read = || {
-        rows.iter().any(|row| {
-            restored(row)
-                && row.cut == activation.cut
-                && began(row) > damage.responded
-                && (row.responded < Some(activation.at) || log.tag(row) == activation.tenure)
-                && name_unit(read_by(row), |(row_unit, _)| row_unit)
-        })
-    };
-    // Whether each copy that can have supplied `lookup`'s answer stands on `unit`: the tenure's own copy where no
-    // restore had replaced it by the lookup's invocation, and the restored copy where a restore began ahead of the
-    // answer. The restores of one tenure name one cut, so any of them says where the restored copy stands.
-    let answered_from_unit = |lookup: &Row| {
+    // The unit that `lookup`'s answer was read from, where each copy that can have supplied it stands on one: the
+    // tenure's own copy unless a restore comes before the lookup, and the restored copy unless the lookup comes before
+    // each restore. The restores of one tenure name one cut, so any of them says where the restored copy stands.
+    let answered_from = |lookup: &Row| {
         let in_tenure = |row: &Row| log.tag(row) == log.tag(lookup);
         let mut restores = rows.iter().filter(|row| restored(row) && in_tenure(row));
         let first = restores.clone().map(|row| began(row)).min();
         let own = || {
-            let ahead = |row: &Row| first.is_none_or(|first| row.responded < first);
             let own = rows.iter().copied().filter(|row| {
                 row.kind == ActionKind::Captured
                     && row.records_event()
+                    && of_entry(row)
                     && in_tenure(row)
-                    && ahead(row)
+                    && first.is_none_or(|first| row.responded < first)
             });
-            name_unit(own.collect(), |(_, payload)| payload)
+            named(own.collect())
         };
-        let replaced = restores.clone().any(|row| row.responded < lookup.invoked);
-        let restore = restores.find(|row| began(row) < lookup.responded);
-        (replaced || own())
-            && restore.is_none_or(|row| name_unit(read_by(row), |(_, payload)| payload))
+        let replaced = restores.clone().any(|restore| before(restore, lookup));
+        match restores.find(|restore| !before(lookup, restore)) {
+            None => own(),
+            Some(restore) => {
+                named(read_by(restore)).filter(|&unit| replaced || own() == Some(unit))
+            }
+        }
     };
-    let payload_read = || {
+    let payload_read = |damage: &Row| {
         rows.iter().any(|row| {
             row.kind == ActionKind::Deliver
                 && row.outcome == Some(Outcome::Complete)
@@ -804,13 +844,40 @@ pub(super) fn damages(
                 && rows.iter().any(|lookup| {
                     lookup.kind == ActionKind::Lookup
                         && lookup.op == row.op
-                        && lookup.invoked > damage.responded
-                        && answered_from_unit(lookup)
+                        && before(damage, lookup)
+                        && answered_from(lookup) == damage.damaged_unit
                 })
         })
     };
-    let retired = (unit == row_unit && row_read()) || (unit == payload && payload_read());
-    (unit == row_unit || unit == payload) && !retired
+    // Whether a damage row still excuses `capture` if `restore` read the capture's row unit.
+    let stays = |capture: &Row, restore: &Row| {
+        let (row_unit, payload) = capture.captured_units.unzip();
+        bounded.iter().any(|row| {
+            let (on_row, on_payload) = (row.damaged_unit == row_unit, row.damaged_unit == payload);
+            (on_row || on_payload)
+                && row.responded > capture.responded
+                && !(on_row && began(restore) > row.responded)
+                && !(on_payload && payload_read(row))
+        })
+    };
+    let row_unit_of = |capture: &Row| capture.captured_units.map(|(row_unit, _)| row_unit);
+    let row_read = || {
+        let judged = captures_at(activation);
+        rows.iter().any(|row| {
+            let read = || read_by(row).into_iter().map(row_unit_of);
+            let unexcused = |of: Option<u32>| {
+                let mut on_it = judged.iter().filter(|capture| row_unit_of(capture) == of);
+                on_it.any(|capture| !stays(capture, row))
+            };
+            restored(row)
+                && row.cut == activation.cut
+                && began(row) > damage.responded
+                && (row.responded < Some(activation.at) || log.tag(row) == activation.tenure)
+                && read().any(|of| of == Some(unit))
+                && read().all(unexcused)
+        })
+    };
+    !((unit == row_unit && row_read()) || (unit == payload && payload_read(damage)))
 }
 
 /// The capture rows of `cut` before `activation`: one row for each recorded capture, so an entry the cut captured twice stands twice.
@@ -2217,7 +2284,7 @@ fn judge_cold_start(
         None => behind_drop(rows, log, activation, drops),
         Some(_) => None,
     };
-    let whole_volume = |row: &Row| row.damaged_unit.is_none();
+    let whole_volume = |row: &Row, _: &[&Row]| row.damaged_unit.is_none();
     if dropped.is_some()
         || damaged_before_serving(rows, log, activation, Some(captured), whole_volume)
     {
@@ -2264,8 +2331,8 @@ fn judge_cut(
     let refused = refusals(rows, log, activation);
     for entry in retained {
         let named = |row: &&Row| row.key() == entry.key() && row.label == entry.label;
-        let damaged = damaged_before_serving(rows, log, activation, entry.responded, |row| {
-            row.damaged_unit.is_none() || damages(rows, log, activation, &refused, row, entry)
+        let damaged = damaged_before_serving(rows, log, activation, entry.responded, |row, all| {
+            row.damaged_unit.is_none() || damages(rows, log, activation, &refused, row, all, entry)
         });
         if !restores.iter().any(named) && !damaged {
             let stale = in_tenure(ActionKind::Evict)

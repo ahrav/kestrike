@@ -80,9 +80,9 @@
 //! the member's own unit once a read behind the row must have read that unit
 //! whole: a restore from the judged cut read the row unit, or a complete
 //! delivery read the payload unit, and each copy that can have supplied the
-//! delivery's answer stands there. That is the copy its tenure restored, where
-//! the restore began ahead of the answer, and the tenure's own copy, where no
-//! restore had answered by the lookup's invocation. The retention module states
+//! delivery's answer stands there. That is the copy its tenure restored, unless
+//! the lookup comes before the restore, and the tenure's own copy, unless the
+//! lookup comes after it. The retention module states
 //! the rule. A damage row that names
 //! no unit states the loss of the whole volume, which a cut-naming
 //! activation contradicts, so it excuses nothing. The caller records damage
@@ -428,7 +428,12 @@ fn excused_by_damage(
             .min()
     };
     let serving = first(true).or_else(|| first(false));
-    damaged_before(rows, log, activation, entry.responded, serving, |row| {
-        damages(rows, log, activation, refused, row, entry)
-    })
+    damaged_before(
+        rows,
+        log,
+        activation,
+        entry.responded,
+        serving,
+        |row, all| damages(rows, log, activation, refused, row, all, entry),
+    )
 }
