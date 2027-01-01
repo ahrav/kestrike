@@ -29,6 +29,7 @@
 use super::*;
 use crate::storage::page_coverage::{Interval, page_of};
 use crate::storage::{CacheVersion, WorkBudget};
+mod client_receipts;
 
 /// The object the first successor publishes: no object of tenure A's cut.
 const MEMBER: u8 = 9;
