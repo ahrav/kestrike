@@ -9,8 +9,8 @@
 //!   judged: every fact of the reading passes, the unit the cycle's hold left reads as that hold
 //!   requires, and no completed write under a landed hold stayed unjudged. A cycle that held no unit
 //!   reads `check:held-unit`.
-//! - ONE-DIRECTORY: Under an instant the case opens the state directory once, ahead of the cell's check, as
-//!   the cell's check admits its own, and keeps that descriptor to the end of its judgment. It reads the last
+//! - ONE-DIRECTORY: The case opens the state directory once, ahead of the cell's check, as the cell's check
+//!   admits its own, and under an instant it keeps that descriptor to the end of its judgment. It reads the last
 //!   start, the cell's check report, the reading's report, the writes record, the trip record and the start
 //!   and tenure records through that descriptor alone, whatever the configured path names later. It judges
 //!   a reading only where
@@ -20,6 +20,16 @@
 //! - ONE-ARM: The case observes the arm's word once ([`check_under`]) and hands that one value to the cell's
 //!   check and to its own reader of the two words, so the verdict it prints was given under the arm it
 //!   judged the reading by.
+//! - NO-CRASH-CYCLE: The case gives no verdict over a cycle whose state directory holds a record of a crash
+//!   exercise at a start's ordinal ([`crashless`]). Under either arm and with each word of an instant, or
+//!   none, it lists those records through the descriptor of ONE-DIRECTORY ahead of the cell's check, so ahead
+//!   of the ledger's open, of a refill, of a report and of a line, and exits 2 where one stands and where a
+//!   listing does not read. The cell's check opens its state directory itself, so the seams the command hands
+//!   it list the records once more, through the directory that the cell's own invocation holds and ahead of
+//!   that check's first request ([`Witness::unarmed`]): a directory that the first look could not open or did
+//!   not admit, and that the cell's check then holds, ends the case with 2 as well, behind the ledger's open
+//!   and ahead of a refill, of a report and of a line.
+//!   A directory with no such record passes this rule, which then states nothing of the cycle.
 
 use std::fs::File;
 use std::io::{self, Write};
@@ -42,6 +52,7 @@ use super::super::cell::tools::Printed;
 use super::commands::{judging, usage, written};
 use super::hold::Armed;
 use super::instant::{self, Instant};
+use super::instants::crashless;
 use super::reading::{self, Start, UNREAD};
 use super::takeover;
 
@@ -50,7 +61,10 @@ use super::takeover;
 /// the cell's invocation it notes the state directory that invocation holds ([`Witness::note`]), so the gated
 /// check ties its judgment to the directory and the start the cell's check itself judged, and to no report
 /// that another writer left. A cycle that a takeover's word arms is [`super::crash`]'s to judge: this command exits
-/// 2 where the word is set, and where a start of the cycle was given a form ([`Witness::unarmed`]).
+/// 2 where the word is set, and where a start of the cycle was given a form ([`Witness::unarmed`]). A cycle
+/// that holds a record of a crash exercise is that module's as well, and the command exits 2 ahead of the
+/// cell's check where its state directory holds one ([`crashless`]), and from inside that check, ahead of its
+/// first request, where the directory that the cell's check holds does ([`Witness::unarmed`]).
 pub(crate) fn check_command(var: Var<'_>) -> i32 {
     checked_for(var, (0, (own_euid(), &Host::system())), &mut Printed)
 }
@@ -73,7 +87,8 @@ pub(crate) fn checked_for(var: Var<'_>, caller: (u32, (u32, &Host)), out: &mut i
 
 /// `listened` puts two acts ahead of `listening`, the cell's seam behind a refused open. The cell's check runs that seam
 /// or the one of [`connected`] behind its choice of the open and ahead of its first request and its report. The seam
-/// notes the directory ([`Witness::note`]) and ends the check over a cycle of a takeover ([`Witness::unarmed`]).
+/// notes the directory ([`Witness::note`]) and ends the check over a cycle of a takeover and over a cycle that holds a
+/// record of a crash exercise ([`Witness::unarmed`]).
 pub(crate) fn listened(
     seen: &Witness,
     base: Result<Base, String>,
@@ -128,7 +143,7 @@ struct Seen {
 
 /// The witness of one cell's check, which the seams the gated command hands that check fill from inside it.
 /// `noted` holds nothing where no seam ran, and nothing an invocation can be tied by where two notes differ. `armed` is
-/// the refusal of a cycle that a takeover arms.
+/// the refusal of a cycle that a takeover arms or that holds a record of a crash exercise.
 #[derive(Default)]
 pub(crate) struct Witness {
     noted: std::cell::RefCell<Option<Result<Seen, ()>>>,
@@ -136,18 +151,22 @@ pub(crate) struct Witness {
 }
 
 impl Witness {
-    /// `unarmed` holds the cycle in the directory of `base` to no form, up to its last start ([`takeover::judges`]). An
+    /// `unarmed` holds the cycle in the directory of `base` to no form, up to its last start ([`takeover::judges`]), and
+    /// to no record of a crash exercise ([`crashless`]). An
     /// owner states the form of its start ahead of its open record, so behind the check's choice of an open the form of
-    /// that open's start stands. A refusal stays here, and [`check_by`] ends with 2 for it.
+    /// that open's start stands. The directory is the one that the cell's own invocation holds, so the listing of the
+    /// crash exercise's records reads there what the cell's check judges, also where the first look of
+    /// [`Held::admitted`] opened no directory. A refusal stays here, and [`check_by`] ends with 2 for it.
     ///
     /// # Errors
     ///
-    /// The refusal of `base`, of the listing of the starts and of [`takeover::judges`].
+    /// The refusal of `base`, of the listing of the starts, of [`takeover::judges`] and of [`crashless`].
     fn unarmed(&self, base: Result<Base, String>) -> Result<(), String> {
         let judged = base.and_then(|base| {
             let start = last_start(&base.state);
             let start = start.map_err(|error| format!("the starts: {:?}", error.kind()))?;
-            takeover::judges(&base, start, None)
+            takeover::judges(&base, start, None)?;
+            crashless(&base.state)
         });
         judged.inspect_err(|why| *self.armed.borrow_mut() = Some(why.clone()))
     }
@@ -192,8 +211,15 @@ impl Witness {
 /// an arm's word that is neither of the two and, under the event arm, an instant's word that neither reader
 /// takes, one that names no point of the kind, and a word of a crash's instant, which names no state for an
 /// event check to judge by. Under the control arm that reader reads no instant's word, so a
-/// word that ends a gated start there, by the crash's reader, ends no check. It returns 2 as well, with nothing printed,
-/// where the witness found a cycle that a takeover arms, whatever `cell` returned. Elsewhere it returns the status of
+/// word that ends a gated start there, by the crash's reader, ends no check. Behind that reader it opens the
+/// state directory of `owner` under either arm, with an instant or none, and returns 2, with `cell` not run,
+/// where that directory holds a record of a crash exercise or a listing of those records does not read
+/// ([`crashless`]). A directory that it cannot open is left to `cell`, whose own admission refuses it; where
+/// `cell` opens and holds one all the same, its seams hold that directory to the same rule ahead of its first
+/// request, and the witness keeps the refusal.
+/// It returns 2 as well, with nothing printed,
+/// where the witness found a cycle that a takeover arms or that holds a record of a crash exercise, whatever `cell`
+/// returned. Elsewhere it returns the status of
 /// `cell` where that is not 0, with nothing printed; and behind a status of 0 what [`judged`] returns. Under an
 /// instant it holds the state directory of `owner` from ahead of `cell` to the end of its judgment
 /// ([`Held::admitted`]). It hands `cell` a [`Witness`], which the cell's check fills from inside its own
@@ -210,7 +236,11 @@ pub(crate) fn check_by(
         Ok(instant) => instant,
         Err(why) => return usage(&why),
     };
-    let held = instant.map(|instant| (instant, Held::admitted(var, owner)));
+    let held = match Held::admitted(var, owner) {
+        Ok(held) => held,
+        Err(why) => return usage(&why),
+    };
+    let held = instant.map(|instant| (instant, held));
     let mut printed = Vec::new();
     let seen = Witness::default();
     let exit = cell(&mut printed, &seen);
@@ -241,29 +271,67 @@ pub(crate) struct Held {
 
 impl Held {
     /// `admitted` opens the state directory the words of `var` name, once, as the cell's check admits its own
-    /// ([`state_held`]: a directory that is no link, of mode 0700, that `owner` owns), and reads through that
-    /// descriptor the last start, the digest of its record and the file at its check report's name. `None`
+    /// ([`state_held`]: a directory that is no link, of mode 0700, that `owner` owns), holds the cycle in it
+    /// to no record of a crash exercise ([`crashless`]), and reads through that
+    /// descriptor the last start and the digest of its record ([`sampled`]) and the file at its check report's name. `None`
     /// where the words that name the directory, the run and the cycle do not read, where the directory is not
     /// admitted, where its starts do not read, and where the lookup of the check report's name fails: a
     /// lookup that failed shows no absence.
-    pub(crate) fn admitted(var: Var<'_>, owner: u32) -> Option<Self> {
+    ///
+    /// # Errors
+    ///
+    /// The refusal of [`crashless`] for a directory that is admitted, whatever the other words read.
+    pub(crate) fn admitted(var: Var<'_>, owner: u32) -> Result<Option<Self>, String> {
         let reader = Reader(var);
-        let dir = state_held(&reader.path("STATE").ok()?, owner).ok()?;
-        let within = pinned(&dir);
-        let by = Start {
-            run: reader.run().ok()?,
-            cycle: reader.number("CYCLE").ok()?,
-            ordinal: last_start(&within).ok()?,
+        let dir = (reader.path("STATE").ok()).and_then(|path| state_held(&path, owner).ok());
+        let Some(dir) = dir else {
+            return Ok(None);
         };
-        let launch = reading::launched(&within, by.ordinal);
-        let report = filed(&within, by.ordinal).ok()?;
-        Some(Self {
-            dir,
-            by,
-            launch,
-            report,
-        })
+        let within = pinned(&dir);
+        crashless(&within)?;
+        let held = || {
+            let (run, cycle) = (reader.run().ok()?, reader.number("CYCLE").ok()?);
+            let sampled = sampled(dir).ok()?;
+            let (dir, ordinal, launch) = (sampled.dir, sampled.start, sampled.launch);
+            let report = filed(&within, ordinal).ok()?;
+            let by = Start {
+                run,
+                cycle,
+                ordinal,
+            };
+            Some(Self {
+                dir,
+                by,
+                launch,
+                report,
+            })
+        };
+        Ok(held())
     }
+}
+
+/// What a check of a cycle holds of its state directory across the cell's check: the directory's descriptor
+/// with what stood last in that directory ahead of the cell's check, the last start's number and the digest
+/// of that start's record, or none where no record reads there.
+pub(crate) struct Sampled {
+    pub(crate) dir: File,
+    pub(crate) start: u64,
+    pub(crate) launch: Option<String>,
+}
+
+/// `sampled` takes the hold `dir` of a state directory and samples the last start through that descriptor.
+/// The gated check and the crash exercise's check both take their hold and their sample by it, ahead of the
+/// cell's check. Each then holds the start that the cell's check judged to the sample by its own rule: the
+/// gated check asks a digest that stands, and the crash exercise's check takes two absent digests as equal.
+///
+/// # Errors
+///
+/// The listing's error, where the starts of the directory do not read.
+pub(crate) fn sampled(dir: File) -> io::Result<Sampled> {
+    let within = pinned(&dir);
+    let start = last_start(&within)?;
+    let launch = reading::launched(&within, start);
+    Ok(Sampled { dir, start, launch })
 }
 
 /// `filed` is the device and the inode of the regular file at the name of the check report of the start
