@@ -1807,6 +1807,7 @@ impl<P: Platform> Storage<P> {
                 self.maintain.window().ahead.made(tail);
             }
             Some(Commit::Poisoned | Commit::Corrupt) => self.maintain.window().refuse(),
+            Some(Commit::Replacing) => self.maintain.window().set_aside(),
             _ => {}
         }
         report.headroom.done = match stepped {

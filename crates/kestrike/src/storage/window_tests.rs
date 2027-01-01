@@ -8,7 +8,7 @@ use super::IO_UNIT;
 use super::attempt_tests::{begin, invalidate};
 use super::budget::WorkBudget;
 use super::config::StorageConfig;
-use super::evict::{Admit, Commit, HAND_PASS};
+use super::evict::{Admit, Commit, HAND_PASS, OBSERVE_COMMIT};
 use super::extent::HeldPhase;
 use super::layout::record_len;
 use super::lookup::LookupError;
@@ -55,7 +55,28 @@ fn free(storage: &Storage<TestPlatform>, keys: &[u8]) {
 }
 
 fn filled(freed: &[u8]) -> Storage<TestPlatform> {
-    let storage = volume();
+    fill(volume(), freed)
+}
+
+/// As [`filled`] under a low-unit mark of `low`, with a fill record for an upload of each of the 31 keys.
+fn filled_under_uploads(low: u64, freed: &[u8]) -> Storage<TestPlatform> {
+    let mut volume = super::test_volume(UNITS * IO_UNIT, SLOTS);
+    volume.maintenance = Some(watermarks(low, 1));
+    let config = StorageConfig {
+        lease_limit: 64,
+        body_cap: KEPT as usize * IO_UNIT - 2048,
+        volume,
+        ..storage_config(SLOTS)
+    };
+    let limits = [crate::index::shard_room(SLOTS, 1)];
+    let index = IndexConfig {
+        fills: &[31],
+        ..index_config(&limits, (1, 1), 1)
+    };
+    fill(storage_from_configs(&config, &index), freed)
+}
+
+fn fill(storage: Storage<TestPlatform>, freed: &[u8]) -> Storage<TestPlatform> {
     for n in 1..=31u8 {
         let id = publish(&storage, key(n), u64::MAX, &[n; 100]);
         assert_eq!(held_units(&storage, id), (u64::from(n) - 1, 1));
@@ -768,27 +789,106 @@ fn a_window_s_victim_whose_key_a_live_put_replaces_leaves_the_call_with_no_more_
     let storage = filled(&[11, 12, 21, 26]);
     refuse_four(&storage);
     let attempt = begin(&storage, &key(10)).unwrap();
-    for call in 0..3 {
-        let report = maintain(&storage);
-        assert_eq!(
-            (report.replacing, report.evicted),
-            (1, 0),
-            "call {call}: the window's first victim, the resident of unit 9, is named again and its commit refused: {report:?}"
-        );
-        assert!(
-            report.headroom.done && !report.more_work,
-            "call {call}: a victim under a live PUT is no work a turn's next call can do: {report:?}"
-        );
-    }
-    assert_eq!(missing(&storage, 1..=31), [11, 12, 21, 26]);
-    attempt.abort();
+    let first = maintain(&storage);
     assert_eq!(
-        evicted_by(&storage, 60),
-        2,
-        "the same window goes on once the PUT ends"
+        (first.replacing, first.evicted),
+        (1, 0),
+        "the window's first victim, the resident of unit 9, stays: {first:?}"
     );
-    assert_eq!(missing(&storage, 1..=31), [9, 10, 11, 12, 21, 26]);
-    assert_eq!(runs(&storage), (7, 4, 0), "units 8 to 11 are one run");
+    assert!(
+        first.headroom.done && !first.more_work,
+        "the owner rests behind a refused victim: {first:?}"
+    );
+    let second = maintain(&storage);
+    assert_eq!(
+        (second.replacing, second.evicted),
+        (0, 2),
+        "the position at unit 10 is the one clear of unit 9, and its residents, of units 12 and 13, go: {second:?}"
+    );
+    assert_eq!(evicted_by(&storage, 60), 0, "the run stands");
+    assert_eq!(
+        missing(&storage, 1..=31),
+        [11, 12, 13, 14, 21, 26],
+        "key 10 keeps its object while its upload is open"
+    );
+    assert_eq!(runs(&storage), (7, 4, 0), "units 10 to 13 are one run");
+    attempt.abort();
+}
+
+thread_local! {
+    /// The victim whose commit ended `Replacing` last.
+    static REPLACING: std::cell::Cell<Option<AllocationId>> = const { std::cell::Cell::new(None) };
+}
+
+fn keep_refused(victim: AllocationId, commit: Option<Commit>) {
+    if commit == Some(Commit::Replacing) {
+        REPLACING.set(Some(victim));
+    }
+}
+
+/// An upload of each resident's key is open. The span around the free units 10 and 11 loses its positions to the
+/// residents of units 9 and 12, and the round's three later spans, units 0 to 3, 4 to 7 and 8 to 11, to the first
+/// resident of each. A window that starts its round again at each named victim goes on to a fifth span, and one that
+/// names the refused victim again never rests.
+#[test]
+fn a_round_whose_every_position_holds_an_open_upload_s_old_object_rests_for_twelve_calls() {
+    let freed = [11, 12, 21, 26];
+    let storage = filled_under_uploads(5, &freed);
+    let uploads: Vec<_> = (1..=31u8)
+        .filter(|n| !freed.contains(n))
+        .map(|n| begin(&storage, &key(n)).unwrap())
+        .collect();
+    refuse_four(&storage);
+    OBSERVE_COMMIT.with(|cell| cell.set(Some(keep_refused)));
+    let refused = || {
+        let report = maintain(&storage);
+        assert!(!report.more_work, "{report:?}");
+        let unit = REPLACING
+            .take()
+            .map(|victim| held_units(&storage, victim).0);
+        (report.replacing, unit, report.window_resting)
+    };
+    for unit in [9, 12, 0, 4, 8] {
+        assert_eq!(refused(), (1, Some(unit), false), "unit {unit}");
+    }
+    for call in 1..=REST_CALLS {
+        assert_eq!(refused(), (0, None, true), "call {call} of the rest");
+    }
+    assert_eq!(
+        refused(),
+        (1, Some(9), false),
+        "a new round reads the span's holders again"
+    );
+    OBSERVE_COMMIT.with(|cell| cell.set(None));
+    assert_eq!(storage.maintain_totals().evicted, 0);
+    uploads.into_iter().for_each(|upload| upload.abort());
+}
+
+/// The window that makes runs ahead of two waiting uploads goes over the volume span behind span, and an upload of each
+/// resident's key is open. Each unit lies in two spans at the most, so one turn of the volume names each of the 27
+/// residents twice at the most. A window that takes a refused position for a position found never counts a whole turn.
+#[test]
+fn a_window_ahead_of_its_uploads_rests_behind_a_turn_of_refused_victims() {
+    let freed = [11, 12, 21, 26];
+    let storage = filled_under_uploads(8, &freed);
+    let uploads: Vec<_> = (1..=31u8)
+        .filter(|n| !freed.contains(n))
+        .map(|n| begin(&storage, &key(n)).unwrap())
+        .collect();
+    refuse_four(&storage);
+    let pool = storage.live_pool().unwrap();
+    pool.suffix_tail
+        .store((1 << LSN_SHIFT) + 1, Ordering::Release);
+    storage.await_runs(2, 0, 0);
+    let domain = storage.domain_report().unwrap();
+    assert_eq!(domain.runs_wanted, 2, "premise: {domain:?}");
+    let rests = (1..=2 * 27 + 1).find(|_| {
+        maintain(&storage);
+        storage.maintain.window().resting()
+    });
+    assert!(rests.is_some(), "{:?}", storage.domain_report());
+    assert_eq!(storage.maintain_totals().evicted, 0);
+    uploads.into_iter().for_each(|upload| upload.abort());
 }
 
 #[test]
@@ -2487,4 +2587,94 @@ fn runs_named_for_four_uploads_stay_out_until_the_give_back_has_returned_their_s
          lands a run on the certified end alone finds no run free for those calls and evicts 24 more \
          residents: {back:?}"
     );
+}
+
+/// Another upload of key 10 is open, as a client that stopped behind its PREPARE leaves it. The positions at units 8
+/// and 9 hold that key's old object, and the one at unit 10 holds keys 13 and 14 alone.
+#[test]
+fn a_fill_gets_its_run_beside_a_live_put_of_the_window_s_first_victim() {
+    let storage = filled(&[11, 12, 21, 26]);
+    let put = begin(&storage, &key(10)).unwrap();
+    let body = KEPT as usize * IO_UNIT - 2048;
+    let mut asked = Err(ReserveError::PayloadFull);
+    for _ in 0..HOLD {
+        asked = storage
+            .reserve(Some(0), Some(body), &mut generous())
+            .map(drop);
+        if asked.is_ok() {
+            break;
+        }
+        maintain(&storage);
+    }
+    let evicted = storage.maintain_totals().evicted;
+    assert_eq!(asked, Ok(()), "behind {HOLD} calls, {evicted} victims");
+    put.abort();
+}
+
+/// The upload that waits is the one whose key's old object the window names first.
+#[test]
+fn a_put_that_waits_for_a_run_gets_it_beside_its_own_old_object() {
+    let storage = filled(&[11, 12, 21, 26]);
+    let body = KEPT as usize * IO_UNIT - 2048;
+    let super::Decision::Admit(admitted) = storage.decide_admission(Some(0), Some(body)) else {
+        panic!("premise: the storage admits four units");
+    };
+    let mut put = begin(&storage, &key(10)).unwrap();
+    for _ in 0..HOLD {
+        match put.reserve_or_keep(admitted, Some(0), Some(body), TRIES, &mut generous()) {
+            Ok(_) => return,
+            Err((super::FillReserveError::PayloadFull, Some(kept))) => put = kept,
+            Err((other, _)) => panic!("the claim ended {other:?}"),
+        }
+        maintain(&storage);
+    }
+    panic!("no run behind {HOLD} calls: {:?}", storage.domain_report());
+}
+
+/// A pool of one-unit objects with twice the slots that its units need, so the free-slot floor never gives a call to
+/// the hand. A twin of the pool names the window's first victim, and an upload of that key is open beside the fills.
+#[test]
+fn small_fills_go_on_beside_a_live_put_of_the_window_s_first_victim() {
+    let keys = 8_192;
+    let work = || WorkBudget::new(1 << 16);
+    let pool = || {
+        let mut storage = full_volume(keys + 1, 2 * keys);
+        storage.install_hasher(KeyHasher::with_key_pair(14, 28));
+        drawn_apart(&storage, keys, 1, 800);
+        refuse_the_largest(&storage);
+        storage
+    };
+    let twin = pool();
+    let first = (0..HOLD)
+        .find_map(|_| removed_by(&twin, 1).first().copied())
+        .expect("premise: the twin's window names a victim");
+    let storage = pool();
+    let victim = (0..keys)
+        .find(|n| storage.route(&numbered(*n)).unwrap().fingerprint() == first)
+        .expect("premise: the victim is a key of the pool");
+    let version = super::CacheVersion(0);
+    let put = storage.begin_fill(&numbered(victim), version, TRIES, &mut work());
+    let put = put.expect("premise: the upload begins");
+    assert!(
+        (0..HOLD).any(|_| maintain(&storage).replacing == 1),
+        "premise: the window names the key of the open upload"
+    );
+    for n in 0..2_000 {
+        let mut claimed = storage.reserve(Some(0), Some(1_024), &mut work());
+        let mut held = 0;
+        while claimed.is_err() && held < HOLD {
+            maintain(&storage);
+            held += 1;
+            claimed = storage.reserve(Some(0), Some(1_024), &mut work());
+        }
+        let domain = storage.domain_report().unwrap();
+        let mut claim = claimed.unwrap_or_else(|error| {
+            panic!("small fill {n}: {error:?} behind {held} calls: {domain:?}")
+        });
+        claim.mark_written();
+        let completed = claim.complete(numbered(2 * keys + n), u64::MAX, &mut work());
+        completed.ok().unwrap().publish(TRIES, &mut work()).unwrap();
+        maintain(&storage);
+    }
+    put.abort();
 }
