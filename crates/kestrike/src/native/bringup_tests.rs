@@ -1983,15 +1983,13 @@ pub(super) fn run_in_scratch(id: &str, deadline: Duration, body: impl FnOnce()) 
     let root = crate::scratch::own_dir(&base, "child-scratch", 0o700);
     let kept = || format!("its scratch directory is kept at {}", root.display());
     // The child's two bases: its scratch base and its home, under which the client program's cases make their private directories.
-    let [scratch, home] = ["tmp", "home"].map(|name| {
-        let dir = root.join(name);
-        let mut private = std::fs::DirBuilder::new();
-        std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
-        private
-            .create(&dir)
-            .expect("a directory of the child's own");
-        dir
-    });
+    let scratch = private_dir(&root.join("tmp"));
+    let first = std::env::var_os("HOME").map(PathBuf::from);
+    let (home, apart) = child_home(&root, first.as_deref());
+    let kept = || match &apart {
+        Some(apart) => format!("{}, and its home at {}", kept(), apart.display()),
+        None => kept(),
+    };
     let bases = [("TMPDIR", scratch.as_os_str()), ("HOME", home.as_os_str())];
     let started = ExactChild::spawn(id, &bases);
     let child = started.unwrap_or_else(|error| panic!("spawn {id}: {error}; {}", kept()));
@@ -1999,9 +1997,81 @@ pub(super) fn run_in_scratch(id: &str, deadline: Duration, body: impl FnOnce()) 
     if let Outcome::Unreaped { .. } = outcome {
         panic!("{id} in a fresh child: {outcome:?}; {}", kept());
     }
-    let removed = std::fs::remove_dir_all(&root);
+    let removed = [Some(&root), apart.as_ref()].map(|dir| match dir {
+        Some(dir) => std::fs::remove_dir_all(dir).map_err(|error| (dir, error)),
+        None => Ok(()),
+    });
     assert!(credited(id, &outcome), "{id} in a fresh child: {outcome:?}");
-    removed.unwrap_or_else(|error| panic!("remove {}: {error}", root.display()));
+    for removed in removed {
+        removed.unwrap_or_else(|(dir, error)| panic!("remove {}: {error}", dir.display()));
+    }
+}
+
+/// Makes `dir` as a directory of this user's own, mode 0700, and returns it.
+fn private_dir(dir: &Path) -> PathBuf {
+    let mut private = std::fs::DirBuilder::new();
+    std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+    private.create(dir).expect("a directory of the child's own");
+    dir.to_owned()
+}
+
+/// The home of a scratch child whose scratch directory is `root`, and the directory to remove beside `root` where that home stands apart from it. THE CHILD'S HOME STANDS WHERE A CLIENT'S DIRECTORIES ARE ADMITTED: a start admits a state directory only where no other user can write a directory above it, sticky or not, and a scratch base is admitted under root's sticky directory as well, as a temporary directory on disk is. So the home is `root`'s own `home` only where that stricter walk admits it. Where it does not, the home is a fresh directory of this user's own in `first`, the home this process was given, which is the first private one. With no absolute `first` the home stays under `root`, as the walk left it.
+fn child_home(root: &Path, first: Option<&Path>) -> (PathBuf, Option<PathBuf>) {
+    let under = private_dir(&root.join("home"));
+    let user = crate::bind::fixture::euid();
+    let admitted =
+        crate::bind::Trusted::read(user).is_ok_and(|trusted| trusted.canonical(&under).is_ok());
+    match first.filter(|first| first.is_absolute() && !admitted) {
+        Some(first) => {
+            let apart = crate::scratch::own_dir(first, "kestrike-child-home", 0o700);
+            (apart.clone(), Some(apart))
+        }
+        None => (under, None),
+    }
+}
+
+/// A scratch child's home stands under its scratch directory where a client's directories are admitted there, and apart from it, in the first home, where they are not. The rows stand in a private directory of this user's home, which the walk of a state directory admits. Under a scratch directory whose parent no other user can write, the home is that directory's own `home` and nothing stands apart. Under one whose parent is sticky and open to every user's write, as a temporary directory on disk is, the walk refuses a state directory under that `home`, which is the row's premise, and the home is a fresh directory in the first home, named for removal, under which the walk admits a state directory. With no first home the second row's home stays under its scratch directory.
+///
+/// The case rejects a home that stands under the scratch directory whatever stands above it: on a host whose temporary directory is root's, sticky and on disk, each case of the client program then fails in its set-up, at its private directory. The row's sticky parent is this user's own, since a worker makes none of root's; the walk refuses both for the same bits.
+#[test]
+fn a_scratch_child_s_home_stands_where_a_client_s_directories_are_admitted() {
+    use std::os::unix::fs::PermissionsExt;
+    let rows = super::hosted_tests::private_scratch("child-home-rows");
+    let user = crate::bind::fixture::euid();
+    // The walk a client's case makes for its private directory under a home.
+    let walk = |home: &Path| crate::bind::prepare_state_dir(&home.join(".tmp/private"), user);
+    let first = private_dir(&rows.join("first"));
+    let private = private_dir(&rows.join("private"));
+    let (home, apart) = child_home(&private, Some(&first));
+    assert_eq!(
+        (&home, &apart),
+        (&private.join("home"), &None),
+        "under a private parent"
+    );
+    walk(&home).expect("a private parent: a state directory under the home is admitted");
+    let shared = private_dir(&rows.join("shared"));
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o1777)).unwrap();
+    let root = private_dir(&shared.join("child-scratch"));
+    let (home, apart) = child_home(&root, Some(&first));
+    let refused = walk(&root.join("home"));
+    assert!(
+        refused.is_err(),
+        "the premise: a state directory under a sticky parent that others can write is refused"
+    );
+    assert_eq!(
+        (home.parent(), apart.as_ref()),
+        (Some(&*first), Some(&home)),
+        "under a sticky parent: the home stands in the first home, named for removal"
+    );
+    walk(&home).expect("a sticky parent: a state directory under the home is admitted");
+    let lone = private_dir(&shared.join("lone"));
+    let (home, apart) = child_home(&lone, None);
+    assert_eq!(
+        (&home, &apart),
+        (&lone.join("home"), &None),
+        "with no first home"
+    );
+    std::fs::remove_dir_all(&rows).unwrap();
 }
 
 /// A body of [`run_in_scratch`] runs in a process of one case alone. The case starts its own test executable twice on this case, each time with the case's marker and a probe's word, under which the case calls [`run_in_scratch`] with a body that reports a word: once as the one case of its process, and once beside a second case, which a shell appends to the command line and which returns at once under another case's marker. The process of one case reports its entry and the body's word and passes. The process of two reports neither, fails this case and says on its error stream that the start belongs in a one-case child.

@@ -58,12 +58,12 @@ Place by place:
     return: `probed` answers no for it, so the place is called and the
     record holds `noview=<count>`, as before;
   - an environment that came back live and not ready, whose function
-    was shown stopped and whose finish then returned: the release ran
-    the port's stop and the environment's finish, so the place is
+    was shown stopped and whose finish then returned `Ok`: the release
+    ran the port's stop and the environment's finish, so the place is
     called, behind the asking's answer, and the record holds
     `noview=<count>`, as before. Where the finish did not run, as
-    behind a teardown watchdog that could not be armed, the release is
-    held and the place gets no call.
+    behind a teardown watchdog that could not be armed, or returned an
+    error, the release is held and the place gets no call.
 
   `stop` and `check` parse the field with the rest of the record: a
   record that holds both keys, or a count the writer does not write, is
@@ -231,8 +231,9 @@ limits of the mark; that the service manager can end a parked client
 with no act of anybody, so a process that is gone shows nothing
 contained; that nothing is started on the host, over these directories
 or any others, whatever the state directory holds, and that a start the
-program admits is no leave to start; that the journal's lines of the
-park go to the evidence store ahead of any reboot; and that a reboot is
+program admits is no leave to start; that the evidence store keeps, of
+each line of a park in the journal, its time, the unit and its kind, and
+no other word of the journal, ahead of any reboot; and that a reboot is
 asked of the escalation's owner, by a platform reset and no kexec, and
 the host takes a hosted client again on that owner's word alone.
 `docs/client-host.md` and `docs/agents/hosted-client.md` state the same

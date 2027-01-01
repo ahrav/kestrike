@@ -551,7 +551,7 @@ fn the_arena_refuses_its_release_behind_a_contained_undo() {
     let _ = supervisor.handle.set(shell.handle());
     let (env, arena) = (Environment::detached(), new_arena());
     let registration = ready(&env, &arena);
-    let (watchdog, clock) = scripted(contained::over(&shell, supervisor.clone(), false));
+    let (watchdog, clock) = scripted(contained::over(&shell, supervisor.clone()));
     let held = LetGo(supervisor);
     assert!(clock.pass(), "the teardown's deadline passed");
     assert_eq!(held.0.asked(), [Some(Refusal::Contained)]);

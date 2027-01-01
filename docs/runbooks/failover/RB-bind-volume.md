@@ -1427,7 +1427,8 @@ What the read does not see:
     6. Read: `ps -o unit= -p <pid>`. It prints the unit a client runs under.
     7. Read: `journalctl -b --no-pager -u {client_unit}`. Whatever it prints, the client's stop is unresolved:
        leave the process as it is, stop no unit, run no bind and no release, and escalate for the host's
-       containment with the journal's line and the reads above.
+       containment with the reads above and, of each line of a park in that output, its time, the unit and
+       its kind, a park, and no other word of the line.
     8. For a client whose `--mappings` names this directory's mappings file, and for a client whose `--state`
        is this directory and whose mappings stand in another one:
        Read: `ls -ln {bind_state_dir}`. Its output goes with the escalation.

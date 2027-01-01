@@ -1107,7 +1107,7 @@ pub(crate) fn woken(
 ) {
     let shell = Shell::new(table, 1);
     completed.iter().for_each(|stage| shell.acquired(*stage));
-    let supervisor = contained::over(&shell, given, false);
+    let supervisor = contained::over(&shell, given);
     let word = Arc::clone(&shell);
     let polling = thread::spawn(|| -> Release<Infallible> {
         loop {
@@ -1196,7 +1196,11 @@ where
         owed: false,
     };
     // WAKE FIRST, THEN HOLD: the bring-up, its port and its watchdogs ask the shell's supervisor, which tells the containment ahead of the rig's own.
-    let supervisor = contained::over(shell, rig.supervisor, rig.hold.is_some());
+    let supervisor = contained::over(shell, rig.supervisor);
+    // THE PROGRAM'S SIGNALS FIRST: a rig that holds the starter's half of a hold is the client program's, and the shell is told so here, ahead of the bring-up and of every containment of this start.
+    if rig.hold.is_some() {
+        shell.program();
+    }
     // The one budget of the one build of the runtime's life: it holds the table's entries, and the stages, the client's memory and the driver charge it behind them.
     let mut budget = charged.budget;
     #[cfg(test)]
@@ -1304,11 +1308,8 @@ where
         // THE HOLD OUTLIVES AN UNWIND: owed from here on, directly behind the reading and ahead of every call of the observer's, which can unwind. A starter that pays the hold itself finds it armed wherever it drops its half behind a stop or a drop that joined this thread; one that returned on a containment's notice ahead of this arming pays that containment's hold instead. That starter pays for a start that came up and for one whose bring-up unwound. A START THAT DID NOT COME UP IS CONTAINED WITH NOTHING ASKED OF THE ALLOCATOR: the bring-up's call returned and the thread had told its starter nothing, so the thread would go on to box its refusal, to copy the release's list and to tell them, and the starter to copy both and to publish an end record, each of which asks the allocator with the function in reach. Such a start is held here instead, as a start with no such starter is, for good, with the lock of the mappings' directory in this frame, and publishes no end record. WAKE FIRST, THEN HOLD: the thread tells the containment ahead of its park, so the start or the stop that waits on it returns contained, and no refusal, no release and no panic leaves the runtime.
         match &rig.hold {
             Some(owed) if timed.came_up || ended.is_err() => owed.arm(),
-            hold => {
-                // THE TERMINAL'S SIGNALS ARE IGNORED AHEAD OF THE NOTICE: a starter that pays the hold had them ignored where this thread armed its half, at once behind the reading. The containment's walk of the table and its notice stand between here and the park, which ignores them itself, and the quit key's default action inside that stretch would end the process ahead of either park. A start nobody watches keeps the embedding program's dispositions until its park, as it did.
-                if hold.is_some() {
-                    crate::net::serving::ignore_terminal_signals();
-                }
+            _ => {
+                // THE PROGRAM'S SIGNALS FIRST: for the client program the shell sets the terminal's signals ignored ahead of its publication, so the quit key's default action ends no process between here and the park, which ignores them itself. A start nobody watches keeps the embedding program's dispositions until its park.
                 shell.contain();
                 hold_once(HELD_IN_REACH)
             }
@@ -1914,7 +1915,7 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
         if !unwound.get() {
             std::panic::resume_unwind(payload);
         }
-        // A turn unwound: the runtime is contained here, with no supervisor asked, and no further turn runs. WAKE FIRST: the containment stands ahead of the payload's drop, whose destructor is not the runtime's code; the storage tree's catch holds a destructor that panics. The body then returns, so the ordered release makes the port's stop and releases a stage only behind its proof.
+        // A turn unwound: the runtime is contained here, with no supervisor asked, and no further turn runs. THE PROGRAM'S SIGNALS FIRST: the shell sets the terminal's signals ignored ahead of this publication for the client program, whose starter can read the containment while the release below still owes the port's stop. WAKE FIRST: the containment stands ahead of the payload's drop, whose destructor is not the runtime's code; the storage tree's catch holds a destructor that panics. The body then returns, so the ordered release makes the port's stop and releases a stage only behind its proof.
         shell.contain();
         let _ = crate::storage::contain(move || drop(payload));
         // No closing call behind a turn's unwind: the close would run the engine over a driver whose turn may have stopped between two of its writes. The driver is dropped as the turn left it.
@@ -2032,7 +2033,7 @@ thread_local! {
 
 #[cfg(test)]
 thread_local! {
-    /// A case's act on this thread at its entry into the shell's containment ([`Shell::contain`]), ahead of the table's containment and of the notice: the place where a case reads what stands where a containment begins.
+    /// A case's act on this thread at its entry into the shell's containment ([`Shell::contain`]), behind the ignore of the terminal's signals that the shell makes there for the client program and ahead of the table's containment and of the notice: the place where a case reads what stands where a containment is published.
     pub(crate) static AT_CONTAINMENT: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
 }
 

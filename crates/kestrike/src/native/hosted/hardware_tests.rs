@@ -186,7 +186,7 @@ fn contained_behind_a_stalled_stop<B, W, R>(
     let shell = Shell::new(table, charged.config.clients.len());
     let handle = shell.handle();
     // The port, the `RecoveryWatch` and the `Watchdog` share the supervisor that `contained::over` returns.
-    let supervisor = contained::over(&shell, Arc::clone(controller) as Arc<dyn Supervisor>, false);
+    let supervisor = contained::over(&shell, Arc::clone(controller) as Arc<dyn Supervisor>);
     // The worker starts idle, so a refused thread fails the case before the bring-up touches a device.
     let reserved = Watchdog::reserve(STALL, Arc::clone(&supervisor))
         .expect("the watchdog's worker starts ahead of the bring-up");

@@ -4023,6 +4023,7 @@
           "Read: `ps -o pid,user,lstart,comm -p <pid>` and Read: `readlink /proc/<pid>/exe`. A program other than `kestrike-bind`, `kestrike-client` or `kestrike-soak`: the holder is not shown to be a bind, a release or a soak run; stop nothing, and escalate with the lock's line and their output.",
           "For one of those three programs alone, Read: `ps -ww -o pid,user,lstart,args -p <pid>`.",
           "Any other line: stop nothing, and escalate with the lock's line and the output of 4.",
+          "Whatever it prints, the client's stop is unresolved: leave the process as it is, stop no unit, run no bind and no release, and escalate for the host's containment with the reads above and, of each line of a park in that output, its time, the unit and its kind, a park, and no other word of the line.",
           "For a client whose `--mappings` names this directory's mappings file, and for a client whose `--state` is this directory and whose mappings stand in another one: Read: `ls -ln {bind_state_dir}`. Its output goes with the escalation."],
    "order": ["A program other than `kestrike-bind`, `kestrike-client` or `kestrike-soak`: the holder is not shown to be a bind, a release or a soak run",
           "For one of those three programs alone, Read: `ps -ww -o pid,user,lstart,args -p <pid>`",

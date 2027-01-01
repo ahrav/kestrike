@@ -104,6 +104,7 @@ const UNWOUND_READY: &str = "native::hosted_tests::a_served_start_in_reach_whose
 const UNWOUND_CONTAINED: &str = "native::hosted_tests::a_served_start_whose_ready_step_unwinds_behind_a_contained_stop_still_parks";
 const ARMED: &str = "native::hosted_tests::a_start_in_reach_ignores_sigint_sighup_and_sigquit_from_its_end_record_s_attempt_on";
 const CONTAINED: &str = "native::hosted_tests::a_start_whose_port_s_driver_stop_fails_returns_contained_and_leaves_its_polling_thread_held";
+const TURN_UNWOUND: &str = "native::hosted_tests::a_served_start_whose_turn_unwinds_ignores_the_terminal_s_signals_ahead_of_its_containment_and_releases";
 const CONTAINED_GUARD: &str =
     "native::hosted_tests::a_guarded_start_that_is_contained_parks_its_starter";
 const DEADLINE: Duration = Duration::from_secs(60);
@@ -1923,6 +1924,99 @@ fn a_start_whose_port_s_driver_stop_fails_returns_contained_and_leaves_its_polli
         let unended = check(Ok((&held(&state), trusted())), &mut || free(6)).0;
         let unread = "RESULT {\"ok\": false, \"open\": null, \"reason_code\": \"check:record\", \"format_version\": null, \"first_hit_ms\": null, \"refill_s\": null}\n";
         assert_eq!(unended, unread, "a check behind a contained start");
+    });
+}
+
+/// A served start of the client program whose turn unwinds ignores the terminal's three signals ahead of the containment that turn's catch publishes, and its release then runs to its end. The start comes up over the scripted stages; behind its ready step the polling thread plants a panic in its next turn, whose catch contains the runtime through the shell with no supervisor asked, ahead of the body's return and so of the port's stop. The three signals stand at their default actions where the start begins and read ignored on the polling thread where the shell publishes that containment, the first of the start. The starter's stop returns on that notice, with no release, and its caller is told to park, and the polling thread goes on: the ordered release makes the port's own stop and runs every stage, and the thread ends with its stages dropped.
+///
+/// The case rejects a containment of a turn's unwind that publishes with the three signals as the program's start found them: the starter can then read the containment, with no release, while the quit key still ends the process ahead of the port's stop. It rejects as well a catch that asks a parking supervisor there, whose polling thread would keep its stages, and one that releases nothing.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_served_start_whose_turn_unwinds_ignores_the_terminal_s_signals_ahead_of_its_containment_and_releases()
+ {
+    run_in_scratch(TURN_UNWOUND, DEADLINE, || {
+        let signals = signals_at_the_containment_s_entry();
+        let state = scratch("turn-unwound");
+        let (kind, words) = start_of("serve", &state, ROUTED);
+        let scene = Arc::new(Scene::default());
+        let armed = Arc::new(AtomicBool::new(false));
+        let (returns, returned) = mpsc::channel();
+        let prepare = {
+            let scene = Arc::clone(&scene);
+            let (read, armed) = (Arc::clone(&signals), Arc::clone(&armed));
+            move |process: &Process| {
+                read_at_entry(read);
+                scene.keep(process);
+                // Between two turns behind the ready step, on the polling thread: the next turn panics.
+                let between = move |_: u64| {
+                    if armed.load(Ordering::SeqCst) {
+                        let turn = super::hosted::runtime::Plant::TurnPanics;
+                        super::hosted::runtime::PLANT.set(Some(turn));
+                    }
+                };
+                Hooks {
+                    between: Box::new(between),
+                    ..Hooks::default()
+                }
+            }
+        };
+        // The counts of a serve that comes up; a stop on the containment's notice reads no third.
+        let counts = Mutex::new(VecDeque::from(no_share(free(10), free(6), free(10))));
+        let read = reader(move || counts.lock().unwrap().pop_front().expect("a count"));
+        let (served, entered) = (state.clone(), Arc::clone(&signals));
+        let start = std::thread::spawn(move || {
+            let (directory, inventory) = (held(&served), mappings(false));
+            let given = Given {
+                kind,
+                words: &words,
+                credential: &credential(),
+                run: RUN,
+                state: &directory,
+                mappings: &inventory,
+            };
+            let (_bound, lock) = Bound::locked();
+            // The ready step arms the turn's panic and returns once the shell has begun to publish the containment, so the stop behind it waits on that notice or finds it.
+            let ran = hosted_started(given, lock, prepare, &read, |_, _| {
+                armed.store(true, Ordering::SeqCst);
+                let began = Instant::now();
+                while entered.load(Ordering::SeqCst) == 0 && began.elapsed() < DEADLINE {
+                    std::thread::yield_now();
+                }
+                Ok(())
+            });
+            let _ = returns.send(ran.is_none());
+        });
+        let told_to_park = returned.recv_timeout(DEADLINE);
+        assert_eq!(
+            told_to_park,
+            Ok(true),
+            "the stop returns on the containment's notice, and the caller is told to park"
+        );
+        start.join().expect("the start's thread ends");
+        assert_eq!(
+            signals.load(Ordering::SeqCst),
+            1,
+            "the three signals where the turn's containment is published"
+        );
+        // The polling thread ends behind its release, which drops its stages.
+        let began = Instant::now();
+        while scene.kept() {
+            assert!(
+                began.elapsed() < DEADLINE,
+                "the polling thread ends behind its release"
+            );
+            std::thread::yield_now();
+        }
+        let released = (scene.clears(), scene.left(), scene.contained());
+        assert_eq!(
+            released,
+            (0, Some(QUIET), 0),
+            "the port's own stop was proven, and no supervisor was asked"
+        );
+        assert_eq!(scene.steps(), (UPS, DOWNS), "every scripted stage ran");
     });
 }
 
