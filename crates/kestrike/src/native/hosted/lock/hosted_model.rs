@@ -15,11 +15,11 @@
 //! - Reuse: the first request is submitted ahead of the threads, a polling actor publishes each turn's retirements in a section behind its terminals, the model's thread waits for the first request and returns it, and a second caller submits up to twice, under `Signalled`. A submit is taken only behind both the return and the retirement, with the first ticket's entry at the next generation, and is refused `Busy` only ahead of one of them. The second request stays unread, and at the end the entry is in use exactly where that request was taken.
 //! - Polled: one request submitted ahead of the threads, a polling actor, a second reader that takes the first ticket once and then reads the mark for the ticket the entry's next request will bear, which no call handed it, and the model's thread, which polls `take` for the first request, yielding at each `Pending`, moves the clock, ahead of the first deadline still, submits a second request, whose deadline is another, and polls it, under `Signalled`. Each `Pending` names its own request's deadline, also where the second reader's take stands across the first request's end and the second's submit, and so does the mark read for the ticket to come; exactly one reader takes the first terminal, each request is read `Complete` once, and the first ticket reads `Gone` behind its terminal's return.
 //! - Word: no table. The model's thread is a starter that waits on the production [`Tell`] for the one word of a thread. The thread's closure tells its word and its end is never marked, as a polling thread's that runs on is not while its starter waits; or it signals the word's condition with nothing written, as a condition may wake its waiter with no signal, and then tells the same way; or it tells its word through the production ending and returns; or it returns with no word; or it unwinds with no word, caught where a spawned thread's own start catches it. The production ending's drop marks the end of each closure that ends. The starter returns in each: with the word where the closure told, whether or not its end is marked since, and with none where it ended without one.
-//! - Turn: one section beside one turn, and a timer of the kernel's own, whose clock is Loom's atomic, read and written relaxed: a schedule switches at each read of it, and a read of it brings its thread nothing of the thread that wrote it. A polling-side thread turns the table once beside the model's thread, which runs one section that gives the table work and then moves the clock. The section is the close of admission, whose store of the word is made whatever the word was, or the submit of a get, whose store is the conditional one of each section that writes the word only where it changed the table's answer. A turn that took nothing of the section, an open answer beside the close and no start beside the submit, answers with the clock's reading from ahead of that move: a turn whose time's read answered the moved clock takes its section, at its second read of the word. A turn takes its section at its first read of the word as well. The kernel holds that pairing of a turn's answer with the reading it carries, in every schedule. It is no evidence of where a processor's sample of its counter stands against that processor's later loads.
+//! - Turn: one section beside one turn, and a timer of the kernel's own, whose clock is Loom's atomic, read and written relaxed: a schedule switches at each read of it, and a read of it brings its thread nothing of the thread that wrote it. A polling-side thread turns the table once beside the model's thread, which runs one section that gives the table work and then moves the clock. The section is the close of admission, whose store of the word is made whatever the word was, or the submit of a get, whose store is the conditional one of each section that writes the word only where it changed the table's answer. A turn that took nothing of the section, an open answer beside the close and no start beside the submit, answers with the clock's reading from ahead of that move. The kernel judges the turn's one observation, its time, its answer and its work, by the section: beside the close the turn holds no work, and it took the close where it answered closed; beside the submit admission reads open, and the turn took the get where its work is the one start of that get. A turn runs one of two roads. One whose first read of the word is false reads its time with no lock and then the word a second time: where that time's read answered the moved clock, the second read finds the section's store, and the turn takes its section and reads its time again inside it. One whose first read of the word is true takes its section at once and reads its time once, inside the table's mutex, and the word no second time. The kernel holds that pairing of a turn's answer with the reading it carries, in every schedule. It is no evidence of where a processor's sample of its counter stands against that processor's later loads.
 //!
 //! Negative controls, each one faulty step written over the wrapper's fields, or the word's, in place of the production call. Seven end in Loom's deadlock report: a publish that signals no waiter (callers), a stop that wakes the waiters of one entry (stop), a containment that signals the polling thread alone (containment), a wait that gives its timer no deadline (callers with no polling actor), a wait that parks without counting itself a sleeper of its entry, which a publish then signals no more (callers), an idle that parks without marking the polling thread parked, which a submit and the close then signal no more (callers), and an ending that marks the closure's end and signals no one, which leaves a starter that parked ahead of the end parked (word, the closure that returns with no word). Two end in the turn kernel's own assertion, a turn that took nothing and carries the moved clock's reading: a turn that reads the word once, ahead of its time (turn, beside the close), and a submit that stores the word relaxed (turn, beside the submit).
 //!
-//! Bounds: Loom 0.7.2, at most three threads beside the model's own. The callers kernel with a polling actor, the stop kernel, the containment kernel and the polled kernel check every schedule of at most three preemptions, and every other kernel checks every schedule. The model leaves out `lend`, `put`, `unlend`, `cancel`, `unstarted`, `discharge`, `rekey` and `decide_rekey`, the `Admitted` report, the production timer, a wake without a signal, which Loom's conditions never make and for which the word kernel's thread stands in by a signal with nothing written, and a lock poisoned by a panic. An expiring wait holds the lock from its first look to its deadline, so no schedule runs another thread's section between the two, and it never parks. The clock moves in such a wait and by the readers kernel's own stores, so a polling turn can expire a queued request whose caller a schedule held ahead of its wait; the polled kernel moves it once as well, ahead of every deadline. What no schedule holds is a waiter parked while a polling turn, a stop or a containment runs at or after its deadline, so the wake such a turn, stop or containment owes a parked waiter is left out. The word kernel runs one thread beside the starter and no spawn or join of the standard library: its unwind is raised and caught inside that thread, with no panic hook run, and the runtime's frame that closes admission is no part of it. That thread makes its ending inside its closure's body, so the closure's ownership of the ending, a closure that is dropped uncalled and the place of the ending's drop behind the body's frames are outside the model. The thread waits on no condition, and the closure whose end is never marked makes no ending in place of keeping one across a wait of its own: so a history that Loom ends in its deadlock report ends with the thread's closure gone, and the unwind of that report drops no ending. The turn kernel checks every schedule of its two threads. Its clock moves in a step behind the section's return, and Loom gives a sequentially consistent read the last sequentially consistent store that its schedule ran, so a turn whose time's read answered the moved clock reads the section's store at its second read of the word: a turn that reads the word once, ahead of its time, answers open with the moved clock's reading in one schedule, and so does a turn whose second read, or a section whose store, is relaxed, which the kernel's two controls show for the one read and for the submit's store. Each run of the kernel requires a schedule in which the turn's first sample answered the moved clock and the turn then took its section, so the search is known to hold the order that the second read stands for. Loom keeps the word's first value as a store of another ordering, which such a read may take past a later store, so the kernel's first step writes that value again as a section does. The kernel's clock is an atomic of the schedule, and a relaxed read of it may answer the reading from ahead of the move also where the schedule ran the read behind the move: a turn that carries the earlier reading says nothing of when it sampled. The kernel runs each thread's steps in the order of its lines. So it is no evidence for the order of a processor's sample of its counter against that processor's later loads, nor for the order of a machine's reads and stores against its clock: both are the platform's and no part of the model, and the kernel passes with the lock's serialization behind the time's read and without it. No kernel runs one turn that takes no lock behind another, as a polling thread whose idle sleep is zero does: the polling actor parks between its turns. So how many such turns pass ahead of the one that reads a store is outside the model as well.
+//! Bounds: Loom 0.7.2, at most three threads beside the model's own. The callers kernel with a polling actor, the stop kernel, the containment kernel and the polled kernel check every schedule of at most three preemptions, and every other kernel checks every schedule. The model leaves out `lend`, `put`, `unlend`, `cancel`, `unstarted`, `discharge`, `rekey` and `decide_rekey`, the `Admitted` report, the production timer, a wake without a signal, which Loom's conditions never make and for which the word kernel's thread stands in by a signal with nothing written, and a lock poisoned by a panic. An expiring wait holds the lock from its first look to its deadline, so no schedule runs another thread's section between the two, and it never parks. The clock moves in such a wait and by the readers kernel's own stores, so a polling turn can expire a queued request whose caller a schedule held ahead of its wait; the polled kernel moves it once as well, ahead of every deadline. What no schedule holds is a waiter parked while a polling turn, a stop or a containment runs at or after its deadline, so the wake such a turn, stop or containment owes a parked waiter is left out. The word kernel runs one thread beside the starter and no spawn or join of the standard library: its unwind is raised and caught inside that thread, with no panic hook run, and the runtime's frame that closes admission is no part of it. That thread makes its ending inside its closure's body, so the closure's ownership of the ending, a closure that is dropped uncalled and the place of the ending's drop behind the body's frames are outside the model. The thread waits on no condition, and the closure whose end is never marked makes no ending in place of keeping one across a wait of its own: so a history that Loom ends in its deadlock report ends with the thread's closure gone, and the unwind of that report drops no ending. The turn kernel checks every schedule of its two threads. Its clock moves in a step behind the section's return, and Loom gives a sequentially consistent read the last sequentially consistent store that its schedule ran, so a turn whose first read of the word was false and whose time's read answered the moved clock reads the section's store at its second read of the word; a turn whose first read was true has no second read, and its one reading is its section's. A turn that reads the word once, ahead of its time, answers open with the moved clock's reading in one schedule, which `negative_control_a_turn_that_reads_the_word_once_answers_open_at_the_moved_clock` shows beside the close. Beside a submit that stores the word relaxed, the turn's second read returns the word's first value, which the kernel's first step wrote, past that store, and the turn starts nothing with the moved clock's reading, which `negative_control_a_submit_that_stores_the_word_relaxed_is_missed_at_the_moved_clock` shows. A turn whose second read is relaxed misses a store in the same way, and no control stands for it. Each production exploration of the kernel requires a schedule in which the turn's first sample answered the moved clock and the turn then took its section, so the search is known to hold the order that the second read stands for. Loom keeps the word's first value as a store of another ordering, which such a read may take past a later store, so the kernel's first step writes that value again as a section does. The kernel's clock is an atomic of the schedule, and a relaxed read of it may answer the reading from ahead of the move also where the schedule ran the read behind the move: a turn that carries the earlier reading says nothing of when it sampled. The kernel runs each thread's steps in the order of its lines. So it is no evidence for the order of a processor's sample of its counter against that processor's later loads, nor for the order of a machine's reads and stores against its clock: both are the platform's and no part of the model, and the kernel passes with the lock's serialization behind the time's read and without it. No kernel runs one turn directly behind another, as a polling thread whose idle sleep is zero does: between its turns the polling actor calls `idle`, which reads the table under its mutex, returns where the table holds work and parks where it holds none. So how many turns that take no lock pass ahead of the one that reads a store is outside the model as well.
 //!
 //! Run with `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_LTO=false cargo test -p kestrike --lib --release hosted_model`.
 
@@ -847,7 +847,7 @@ enum Turn {
     ReadingOnce,
 }
 
-/// The [`Shared::drain`] control reads the word once, ahead of its time's read, and answers open from that one read.
+/// The [`Shared::drain`] control reads the word once, ahead of its time's read. Where that read is false it answers open from it, with a time read behind it and no second read of the word; where it is true it turns as the production call does.
 fn drain_reading_once(shared: &Shared<Ticking>, work: &mut Vec<Work>) -> (u64, bool) {
     if !shared.waiting.load(SeqCst) {
         return (shared.timer.now_us(), false);
@@ -855,14 +855,15 @@ fn drain_reading_once(shared: &Shared<Ticking>, work: &mut Vec<Work>) -> (u64, b
     shared.drain(work)
 }
 
-/// The [`Shared::submit`] control stores the word relaxed.
-fn submit_storing_relaxed(shared: &Shared<Ticking>) {
+/// The [`Shared::submit`] control stores the word relaxed. Returns the ticket of the get it queued.
+fn submit_storing_relaxed(shared: &Shared<Ticking>) -> Ticket {
     let attempted_us = shared.timer.now_us();
     let mut table = shared.lock();
     let queued = table.submit(KEY, Request::Get, 1, WAIT_US, attempted_us);
     let ticket = queued.expect("a free entry takes a get");
     shared.waiting.store(true, Relaxed);
     shared.mark(&table, ticket.entry);
+    ticket
 }
 
 fn turning(section: Section, turn: Turn, witnesses: &Witnesses) {
@@ -882,26 +883,54 @@ fn turning(section: Section, turn: Turn, witnesses: &Witnesses) {
                 Turn::Production => shared.drain(&mut work),
                 Turn::ReadingOnce => drain_reading_once(&shared, &mut work),
             };
-            // What the turn took of the section: the close's answer, or the start of the submitted get.
-            (now_us, closed || !work.is_empty())
+            // The turn's one observation, which the model's thread judges by the section it ran.
+            (now_us, closed, work)
         })
     };
-    match section {
-        Section::Close => shared.close(),
+    let submitted = match section {
+        Section::Close => {
+            shared.close();
+            None
+        }
         Section::Submit => {
             let queued = shared.submit(KEY, Request::Get, 1, WAIT_US);
-            assert!(queued.is_ok(), "a free entry takes a get");
+            Some(queued.expect("a free entry takes a get").ticket)
         }
-        Section::SubmitStoringRelaxed => submit_storing_relaxed(&shared),
-    }
+        Section::SubmitStoringRelaxed => Some(submit_storing_relaxed(&shared)),
+    };
     shared.timer.now_us.store(1, Relaxed);
-    let (now_us, took) = turning.join().unwrap();
+    let (now_us, closed, work) = turning.join().unwrap();
+    // What the turn took of the section, by the section. Beside the close the turn holds no work, and it took the close where it answered closed. Beside the submit admission reads open, and the turn took the get where its work is the one start of that get, and nothing where it holds no work. A closed answer beside a submit, and work beside a close, are no turn of this table.
+    let took = match submitted {
+        None => {
+            assert!(
+                work.is_empty(),
+                "a turn beside the close takes no work: {work:?}"
+            );
+            closed
+        }
+        Some(ticket) => {
+            assert!(!closed, "a turn beside a submit finds admission open");
+            match &work[..] {
+                [] => false,
+                [Work::Start { started, submit }] => {
+                    assert_eq!(
+                        (started.entry, started.generation, submit.request),
+                        (ticket.entry, ticket.generation, Request::Get),
+                        "a turn beside a submit starts the submitted get"
+                    );
+                    true
+                }
+                other => panic!("a turn beside a submit takes one start at most: {other:?}"),
+            }
+        }
+    };
     assert!(
         took || now_us == 0,
         "a turn that took nothing of the section carries the moved clock's reading"
     );
     let mut samples = shared.timer.samples.lock().unwrap().clone();
-    if section != Section::Close {
+    if submitted.is_some() {
         // A submit reads the clock once, at its entry and so ahead of the clock's move: one reading of zero is the model's thread's own and none of the turn's.
         let own = samples.iter().position(|sample| *sample == 0);
         samples.remove(own.expect("the submit read the clock ahead of its move"));
@@ -1048,7 +1077,7 @@ fn an_entry_is_used_again_only_once_returned_and_retired() {
     ]);
 }
 
-/// The witnesses each production run of the turn kernel requires: a turn that took nothing, a turn that read the section's store at each of its two reads of the word, and, among the second, one whose first sample had answered the moved clock.
+/// The witnesses each production exploration of the turn kernel requires: a turn that took nothing; a turn whose first read of the word found the section's store, which reads its time once, inside its section, and the word no second time; a turn whose second read of the word found that store, behind its time's read with no lock; and, among the last, one whose first sample had answered the moved clock.
 const TURNS: [&str; 4] = [
     "a turn that took nothing",
     "the section's store read at the turn's first read",
