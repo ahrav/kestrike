@@ -4144,11 +4144,15 @@ so a model or a client that closes a difference fails it.
   of `invalidateOverARejectionReread`. Once
   the page is idle the model admits a re-read or a saturated rewrite there that
   the client does not start by itself, and the searches checked each invariant
-  with it, within their bounds; the code's path behind a timeout, a retried
-  write that fails its condition and then re-reads, is the schedule of
+  with it, within their bounds. The host has two retry paths behind a timeout
+  (`page_done` in `crates/kestrike/src/host/duties.rs`). Where no reply of the
+  page job answered, the page's next write keeps its basis. Such a write that
+  fails its condition and then re-reads is the schedule of
   `rereadAfterCondition`, and the record
   `coverage-step-ends-done-only-on-its-own-acknowledged-commit` holds it for
-  the client.
+  the client. Where another reply of the job answered, the page's next request
+  is the re-read of `Fencing::cover_reread`, and no committed trace holds that
+  path.
 - The model's `cov` keeps a page's entries beside its saturation and
   `Coverage::saturate` removes them, so at states 10 to 12 of
   `saturateAfterReject` and state 10 of `saturationCoveredInFlight` a
@@ -6678,11 +6682,12 @@ load, since block 2 stands behind a hole of its own command. In
 stored end is the one from the load.
 
 Two of the traces fill a key whose former entry's removal record is not yet
-durable. The code is right to admit that fill: its record stands behind the
-removal's in the one journal. In `refillTombLanded` the removal's block landed
-alone: the load installs nothing and the key misses. In `refillNeitherLanded`
-neither block landed: the load installs the first entry again on its unit, and
-the second entry is not there. The replay compares the resident entries and
+durable. The code is right to admit that fill: where the fill appends a record,
+it stands behind the removal's in the one journal. In `refillTombLanded` the
+removal's block landed alone: the load installs nothing and the key misses. In
+`refillNeitherLanded` neither block landed: the load installs the first entry
+again on its unit, and the second entry is not there. The replay compares the
+resident entries and
 whether a look-up finds the key, and no payload byte. By the durability
 guarantees a client in that second end that read the newer version before the
 crash can read the older one behind it, with its own exact bytes. That is the stated loss of the unflushed tail, and it brings back no

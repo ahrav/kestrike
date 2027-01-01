@@ -1644,9 +1644,9 @@ fn replay(name: &str, json: &str, driver: Driver) -> Result<(usize, Vec<String>)
 }
 
 /// Each committed trace agrees with the client and the store at its initial state and after each of its steps, as
-/// [`RUNS`] counts them, but for the differences of [`RULED`], which show at each of their states. The traces take the
-/// actions of the model as [`TAKEN`] counts them, and the model's text
-/// holds each definition of [`TRANSCRIBED`].
+/// [`RUNS`] counts them, but for the differences of [`RULED`] and [`KEPT`], which show at each of their states. The
+/// traces take the actions of the model as [`TAKEN`] counts them, and the model's text holds each definition of
+/// [`TRANSCRIBED`].
 #[test]
 fn committed_coverage_traces_replay() {
     let mut taken = BTreeMap::new();
