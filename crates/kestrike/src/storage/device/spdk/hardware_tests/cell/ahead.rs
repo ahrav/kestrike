@@ -1152,6 +1152,10 @@ impl<'e> Ahead<'e> {
             if owes {
                 self.owes(slot);
             }
+            #[cfg(test)]
+            if (self.flights[usize::from(slot)].as_ref()).is_some_and(|flight| flight.ended != 0) {
+                loads::turns::stand();
+            }
         }
         Ok(taken > 0)
     }

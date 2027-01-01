@@ -29,7 +29,7 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::volume_fixture::{RateOf, facts_for};
 use crate::storage::{
-    AttachFacts, AttachShape, BootClock, BufferArena, CommandToken, Operation, QueueGrant,
+    AttachFacts, AttachShape, BufferArena, CommandToken, Operation, QueueGrant,
     SpdkAttachError,
 };
 
@@ -257,7 +257,7 @@ fn lived(
     let arena = plan.arena(TestPlatform::heap(4096), &mut budget);
     let arena = arena.expect("arena");
     let view = plan.view(&arena).expect("the receive view");
-    let fencing = BootClock::default();
+    let fencing = super::loads::boot_clock();
     let mut sim = Sim::new(&arena, ground.sizes.volume_bytes);
     sim.facts = Some(facts);
     sim.depth = plan.product().depth();
@@ -293,7 +293,7 @@ fn lived(
             storage: &storage,
             arena: &arena,
             view: &view,
-            fencing: &fencing,
+            fencing: &*fencing,
             budget: &mut budget,
             device: &device,
             transport: card.open(plan.wire(&storage)?)?,

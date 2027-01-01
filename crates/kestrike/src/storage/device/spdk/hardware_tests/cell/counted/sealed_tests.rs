@@ -807,6 +807,22 @@ fn a_thread_outside_a_scene_reads_the_host_s_monotonic_clock() {
     assert!(stamped() < beside[0], "the thread of the scene reads the scene's clock");
 }
 
+/// A peer's thread that gets no processor between a get's whole answer and its receipt leaves the owner with no receipt
+/// for longer than the owner sends that answer again. The owner of a scene keeps the scene's clock, which stands with that
+/// thread, so it ends no get that its client counts as a hit, and the order runs whole.
+#[test]
+fn the_owner_of_a_scene_ends_no_get_whose_client_stands_still_ahead_of_its_receipt() {
+    for kind in [DeviceKind::Nvme, DeviceKind::Ebs] {
+        let _turns = turns::begin(STEP_NS);
+        turns::plant(std::time::Duration::from_secs(2));
+        let _supplied = crate::storage::device::assume_supplies(kind);
+        let (_, _, read) = ordered(kind, false);
+        assert!(!turns::planted(), "premise: {kind:?}: a peer's thread stood");
+        let lives = &read.records;
+        assert_eq!(lives.last().unwrap()["failed"], Value::Null, "{kind:?}: {lives:?}");
+    }
+}
+
 #[test]
 fn the_sealed_order_runs_whole_on_a_simulated_nvme_drive() {
     plays_whole(DeviceKind::Nvme);

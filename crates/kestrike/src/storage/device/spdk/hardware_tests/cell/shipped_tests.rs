@@ -41,7 +41,7 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::volume_fixture::facts_for;
 use crate::storage::{
-    AttachFacts, AttachShape, BootClock, BufferArena, CpuSet, QueueGrant, SpdkAttachError,
+    AttachFacts, AttachShape, BufferArena, CpuSet, QueueGrant, SpdkAttachError,
     SpdkConfig,
 };
 
@@ -151,15 +151,16 @@ impl<'a, 'x> Device<'a, TestPlatform> for Simulated<'x> {
     }
 
     fn turn(&mut self, ticks_ns: u64) {
+        let clock = || super::loads::clock().expect("a reading");
+        let now = clock();
         if let Some((control, slows_ns)) = self.life
+            && slows_ns > 0
             && control.live.load(Ordering::Acquire)
+            && control.phase.load(Ordering::Acquire) > 0
         {
-            let clock = || super::loads::clock().expect("a reading");
-            let until = clock() + slows_ns;
-            if slows_ns > 0 && control.phase.load(Ordering::Acquire) > 0 {
-                super::loads::turns::idle_until(until);
-                while clock() < until {}
-            }
+            let until = now + slows_ns;
+            super::loads::turns::idle_until(until);
+            while clock() < until {}
         }
         self.turns.extend(monotonic_ns());
         self.sim.service();
@@ -244,7 +245,7 @@ pub(super) fn lived_keeping(
     let mut budget = ground.plan.budget();
     let arena = (ground.plan.arena(TestPlatform::heap(4096), &mut budget)).expect("arena");
     let view = ground.plan.view(&arena).expect("the receive view");
-    let fencing = BootClock::default();
+    let fencing = super::loads::boot_clock();
     let mut sim = Sim::new(&arena, SIZES.volume_bytes);
     sim.facts = Some(facts(ground.mapped.kind));
     sim.depth = ground.plan.product().depth();
@@ -280,7 +281,7 @@ pub(super) fn lived_keeping(
                 storage: &storage,
                 arena: &arena,
                 view: &view,
-                fencing: &fencing,
+                fencing: &*fencing,
                 budget: &mut budget,
                 device: &device,
                 transport: card.open(wire)?,

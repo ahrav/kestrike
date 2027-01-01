@@ -46,6 +46,17 @@ pub(super) fn clock() -> Option<u64> {
     crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC)
 }
 
+/// The clock that an owner of the cell keeps its requests' deadlines and waits and its volume's renewals by: the host's
+/// boot clock. The owner of a seated test thread keeps the scene's clock instead, so a thread of the scene that gets no
+/// processor holds the owner's waits as it holds the load's.
+pub(super) fn boot_clock() -> Box<dyn crate::storage::ServingClock> {
+    #[cfg(test)]
+    if let Some(scene) = turns::boot() {
+        return Box::new(scene);
+    }
+    Box::new(crate::storage::BootClock::default())
+}
+
 #[cfg(test)]
 pub(super) mod turns {
     use std::cell::RefCell;
@@ -63,6 +74,8 @@ pub(super) mod turns {
         step_ns: u64,
         idle_until: u64,
         reads: Vec<Option<u32>>,
+        /// How long a peer's thread stands still at its next whole answer, on the host's clock.
+        stands: Option<Duration>,
     }
 
     #[derive(Clone)]
@@ -139,6 +152,7 @@ pub(super) mod turns {
             step_ns,
             idle_until: 0,
             reads: Vec::new(),
+            stands: None,
         };
         hold(Some(
             Turns(Arc::new((Mutex::new(clock), Condvar::new()))).seat(),
@@ -163,8 +177,49 @@ pub(super) mod turns {
         SEAT.with_borrow(|seat| seat.as_ref().map(Seat::read))
     }
 
+    /// Plants one stand for the scene of the calling thread: the next of its peers' threads that holds a get's whole
+    /// answer, and has yet to send its receipt, sleeps for `stands`.
+    pub(in super::super) fn plant(stands: Duration) {
+        SEAT.with_borrow(|seat| {
+            let seat = seat.as_ref().expect("a scene");
+            seat.turns.clock().stands = Some(stands);
+        });
+    }
+
+    /// Whether the planted stand of the calling thread's scene is left.
+    pub(in super::super) fn planted() -> bool {
+        SEAT.with_borrow(|seat| {
+            let seat = seat.as_ref().expect("a scene");
+            seat.turns.clock().stands.is_some()
+        })
+    }
+
+    /// Takes the planted stand of the calling thread's scene, if one is left.
+    pub(in super::super) fn stand() {
+        let stands = SEAT.with_borrow(|seat| {
+            let seat = seat.as_ref()?;
+            seat.turns.clock().stands.take()
+        });
+        if let Some(stands) = stands {
+            std::thread::sleep(stands);
+        }
+    }
+
     pub(in super::super) fn seated() -> bool {
         SEAT.with_borrow(Option::is_some)
+    }
+
+    /// The scene's clock in microseconds, by readings that do not move it.
+    pub(in super::super) struct Boot(Turns);
+
+    impl crate::storage::ServingClock for Boot {
+        fn now_us(&self) -> Option<u64> {
+            Some(self.0.clock().now / 1_000)
+        }
+    }
+
+    pub(in super::super) fn boot() -> Option<Boot> {
+        SEAT.with_borrow(|seat| seat.as_ref().map(|seat| Boot(seat.turns.clone())))
     }
 
     pub(in super::super) fn now() -> Option<u64> {
