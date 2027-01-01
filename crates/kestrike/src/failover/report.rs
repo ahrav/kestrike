@@ -103,10 +103,10 @@
 //!   its position, so a new status compiles only with a position, and a compile-time check holds each status the
 //!   exit table lists at its position. The volume-state and readiness tables come from the record and readiness
 //!   modules. The encoder maps a value outside its table to code 255, which the decoder refuses. Every other field
-//!   encodes without loss where each count is at most the largest that its field states, and a count above that
-//!   encodes as that largest value, so an encoding the decoder accepts decodes to the value encoded with each
-//!   such count at its field's largest, and [`Writer::seal`] refuses with [`SealError::Field`] exactly the
-//!   encodings the decoder refuses, which keeps their bytes off the wire.
+//!   encodes without loss where each count is at most the largest that its field states, so an encoding the decoder
+//!   accepts then decodes to the value encoded. A count above that reads back as that largest value, or as unknown
+//!   where it is the installed, the omitted or the expired count of a retention account. [`Writer::seal`] refuses
+//!   with [`SealError::Field`] exactly the encodings the decoder refuses, which keeps their bytes off the wire.
 //! - NO-KEY-MATERIAL: report producers withhold keys, reservation keys, host attachment identifiers and request identifiers from report consumers.
 //!   [`HostState::instance`] is the one instance identifier a report carries.
 //!   The writer keeps its key private in `Debug` output.
@@ -3655,7 +3655,8 @@ impl Writer {
         // A label its table lacks encodes to code 255, which the decoder refuses. Every other field that the
         // written schema holds encodes without loss where each count is at most its field's largest value, so a
         // body the decoder accepts decodes to the report it encodes, except that a count above that largest
-        // decodes as it and a stated declared gauge has no place in schema 16 and decodes as unavailable.
+        // decodes as it, or as unknown for three counts of a retention account, and that a stated declared gauge
+        // has no place in schema 16 and decodes as unavailable.
         decode(&bytes, &mut Discard).map_err(SealError::Field)?;
         let readings = || {
             entries
