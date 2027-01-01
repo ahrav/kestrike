@@ -1973,7 +1973,7 @@ pub(super) fn deliver<'p>(
     deliver_at(client, pool, crc, session, hit, index, 0);
 }
 
-/// [`deliver`] at `now_us`.
+/// [`deliver`] at `now_us`. The frame is encoded under the epoch of `session`, the epoch of every frame that the session table admits under that session, and the client takes the header decoded from those bytes, so the header and the lease are one frame's. A case that delivers a frame of a replaced or a foreign session passes that session.
 pub(super) fn deliver_at<'p>(
     client: &mut impl StaleFrames<'p>,
     pool: &'p PacketPool,
@@ -1985,13 +1985,16 @@ pub(super) fn deliver_at<'p>(
 ) {
     let offset = u64::from(index) * 8192;
     let body = vec![index as u8; hit.total.saturating_sub(offset).min(8192) as usize];
-    let header = Header {
+    let frame = Header {
         kind: Kind::Data,
         index,
         offset,
         ..*hit
     };
-    let bytes = datagram(crc, header, 3, 1, [&body, &[]]);
+    let bytes = datagram(crc, frame, session.epoch, 1, [&body, &[]]);
+    let header = parse(crc, &bytes, false)
+        .expect("the helper encodes a canonical DATA frame")
+        .header();
     let lease = lease_of(pool, &bytes);
     client.data(session, &header, lease, now_us);
 }

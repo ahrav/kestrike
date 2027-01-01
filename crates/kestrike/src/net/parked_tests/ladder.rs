@@ -73,15 +73,17 @@ fn cancel(at: u64) -> Vec<(u64, Kind)> {
 
 /// The frames the owner sends in a run, each with its time and the session
 /// it is admitted under, given the wire IDs of the watched GET and of the
-/// second GET. A run hands the core each frame [`under`] that session.
+/// second GET. A run hands the core each PARKED frame [`under`] that
+/// session, and each DATA frame through [`deliver_at`], which encodes it
+/// under that session's epoch and hands the core the header of those bytes.
 type Frames = fn(u64, u64) -> Vec<(u64, Admitted, Header)>;
 
-/// `frame` with the epoch of `session` in its header, the epoch a frame
-/// carries that the session table admitted under that session, which is
-/// never zero. The helper sets that one field. The nonces, the sequence and
-/// the datagram's length stay as the builders leave them, zero, since the
-/// fetch core reads none of them: the header is one for the core alone, and
-/// neither the codec nor the session table would take it.
+/// The PARKED `frame` with the epoch of `session` in its header, the epoch a
+/// frame carries that the session table admitted under that session, which
+/// is never zero. The helper sets that one field. The nonces, the sequence
+/// and the datagram's length stay as the builder leaves them, zero, since
+/// the fetch core reads none of them: the header is one for the core alone,
+/// and neither the codec nor the session table would take it.
 fn under(session: Admitted, frame: &Header) -> Header {
     Header {
         epoch: session.epoch,
@@ -161,10 +163,9 @@ fn run_refusing(
     while now <= until_us {
         client.core.expire(&mut client.requests, now);
         for (_, session, header) in frames.iter().filter(|(at, _, _)| *at == now) {
-            let header = &under(*session, header);
             match header.kind {
                 Kind::Data => deliver_at(&mut client, &pool, crc, *session, header, 0, now),
-                Kind::Parked => client.parked(*session, header),
+                Kind::Parked => client.parked(*session, &under(*session, header)),
                 kind => panic!("a run hands DATA and PARKED frames alone: {kind:?}"),
             }
         }
