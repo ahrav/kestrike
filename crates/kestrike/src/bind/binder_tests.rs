@@ -7107,30 +7107,29 @@ fn bound_beside_a_second_address(routes: &str) -> (Fixture, Binder<FakeKernel>) 
 /// while the kept name stays. So after a name, then a number, the same name
 /// again returns the number, until another name of that attribute is
 /// resolved. The state lasts for the process: every command of one
-/// `ip -batch` shares it. `ip` reads a word as a number when it is decimal,
-/// or hexadecimal after `0x`, and a type of service that no name matches
-/// in base 16 whatever opens it, so `c` and `a0` are numbers there. It
-/// reads a realm's word as a pair at its first `/` and resolves each side
-/// in turn, and resolves the word of every other attribute whole.
+/// `ip -batch` shares it. `ip` reads a realm's word as a pair at its first
+/// `/` and resolves each side in turn, and resolves the word of every other
+/// attribute whole.
+///
+/// The judge takes a word for a number where it is decimal digits, or `0x`
+/// and hexadecimal digits, the two forms the names check lets no names file
+/// name, and takes every other word for a name, in each of the four
+/// attributes and whatever name the process keeps. `ip` reads a type of
+/// service that no name matches in base 16 whatever opens it, so `c`, `1a`
+/// and `EF` are numbers on a host whose files name none of them. The judge
+/// takes them for names all the same, on one premise: a release hands `ip`
+/// no such number, since it refuses, ahead of its first command, the record
+/// whose word behind `tos` is hexadecimal digits that none of the host's
+/// `rt_dsfield` files names (`respells_tos`). So each such word a release
+/// hands over is a name, which the process keeps like any other.
 fn first_misread_name(processes: &[Vec<String>]) -> Option<&String> {
-    /// The slots of the realm and of the type of service among the four
-    /// attributes.
+    /// The slot of the realm among the four attributes.
     const REALM: usize = 2;
-    const TOS: usize = 3;
-    let numbered = |slot: usize, word: &str| {
-        let hexadecimal = |digits: &str| u32::from_str_radix(digits, 16).is_ok();
+    let numbered = |word: &str| {
         word.strip_prefix("0x").map_or_else(
-            || word.parse::<u32>().is_ok() || (slot == TOS && hexadecimal(word)),
-            hexadecimal,
+            || word.parse::<u32>().is_ok(),
+            |digits| u32::from_str_radix(digits, 16).is_ok(),
         )
-    };
-    // In the slot of the type of service a word is a name unless it is decimal digits, or `0x` and
-    // hexadecimal digits, the two forms the names check lets no table name. Other hexadecimal
-    // digits, whatever opens them, are a number where the host's table holds no such name and a
-    // name where it holds one: `AF11` and `EF` in the stock table, `1a` beside the entry `16 1a`.
-    let named = |slot: usize, word: &str| {
-        !numbered(slot, word)
-            || (slot == TOS && !word.starts_with("0x") && word.parse::<u32>().is_err())
     };
     processes.iter().find_map(|commands| {
         // Per attribute: the kept name, and whether a number was read since it was resolved.
@@ -7162,9 +7161,10 @@ fn first_misread_name(processes: &[Vec<String>]) -> Option<&String> {
                 for word in text.splitn(if slot == REALM { 2 } else { 1 }, '/') {
                     match &mut kept[slot] {
                         Some((name, stale)) if *name == word => misread |= *stale,
-                        Some((_, stale)) if numbered(slot, word) => *stale = true,
-                        _ if !named(slot, word) => {}
-                        entry => *entry = Some((word, false)),
+                        entry if !numbered(word) => *entry = Some((word, false)),
+                        Some((_, stale)) => *stale = true,
+                        // A number read while the process keeps no name makes no name stale.
+                        None => {}
                     }
                 }
             }
@@ -7491,6 +7491,32 @@ fn the_name_judge_flags_a_name_read_again_after_a_number_in_one_process() {
             "{first} after {between}"
         );
     }
+    // A type of service of hexadecimal digits is a name like any other, whatever name the process kept
+    // when it read the word. The process keeps it in that name's place: a number behind it makes it
+    // stale, and the name kept before it is looked up anew when it is read again. Each command has a
+    // destination of its own, and `flagged` gives the place of the flagged command among them.
+    let flagged = |services: &[&str]| {
+        let process = [(services.iter().zip(1..))
+            .map(|(service, net)| {
+                format!("ip route replace 10.0.{net}.0/24 tos {service} scope link dev if6")
+            })
+            .collect::<Vec<_>>()];
+        let misread = first_misread_name(&process)?;
+        (process[0].iter().zip(1..))
+            .find(|(command, _)| *command == misread)
+            .map(|(_, place)| place)
+    };
+    assert_eq!(
+        [
+            flagged(&["blue", "1a", "0x0c", "1a"]),
+            flagged(&["CS1", "EF", "0x10", "EF"]),
+            flagged(&["blue", "1a", "blue"]),
+            flagged(&["1a", "EF", "1a"]),
+        ],
+        [Some(4), Some(4), None, None],
+        "the command flagged in `blue, 1a, 0x0c, 1a`, in `CS1, EF, 0x10, EF`, in `blue, 1a, blue` and \
+         in `1a, EF, 1a`"
+    );
     // A realm pair resolves its source realm, then its destination realm, through the one slot.
     let pairs = [vec![
         run("ip route replace 10.0.1.0/24 scope link realms red/blue dev if6"),
