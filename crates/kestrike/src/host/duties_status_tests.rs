@@ -369,7 +369,10 @@ fn unanswered_tenure(held: bool) -> UnansweredTenure {
 ///
 /// The tenure's restart counts from zero: its first entry names a later tenure and carries a known zero, and that
 /// report adds no firing behind the ended tenure's reports, nor alone behind the ended tenure's last. Duties that
-/// carried the ended tenure's count into the restart would fire the row on the restart's first report.
+/// carried the ended tenure's count into the restart fail the known zero, and in the history of two reports,
+/// the ended tenure's last and the restart's first, they would fire the row on the restart's report. Over the
+/// tenure's whole stream that report stands next to the report that rose, where a successor's first count
+/// raises nothing more, so the stream's one firing does not tell such duties from these.
 #[test]
 fn a_read_and_a_write_the_device_never_answers_count_in_the_first_status_thirty_seconds_on() {
     use crate::failover::report::alarm_tests::fired_on_entries;
@@ -580,13 +583,15 @@ fn the_status_that_ends_a_tenure_counts_a_command_that_qualifies_on_it() {
 }
 
 /// A command is dated by the sample of a status turn behind the one that first saw it, and not by that turn's
-/// own sample. The turn whose poll submits GET 1's read stood 30 s between its sample and that submit: its step
-/// reads the turn clock 30 s above its sample, and the next turn's sample stands above that reading. The device
-/// drops that read and answers every other command, and the duties publish a status each round. Each entry of
-/// the [`SOON`] rounds behind the submit carries a known zero, since the device has held the read for those
-/// rounds alone; the clock then steps 30 s, and an entry behind that step carries 1. Duties that date a command
-/// by the sample of the turn that first saw it count the read in the first of those rounds whose pick proves the
-/// queue empty.
+/// own sample. The turn whose poll submits GET 1's read lasts 30 s: the fixture hands that turn's duties, which
+/// run behind the poll and so behind the submit, a step reading of the turn clock 30 s above the turn's sample,
+/// and each later turn's sample stands above that reading. The fixture sets no time between that turn's sample
+/// and the submit itself, so the case holds the date to the samples and shows nothing of where in the turn the
+/// 30 s passed. The device drops that read and answers every other command, and the duties publish a status each
+/// round. Each entry of the [`SOON`] rounds behind the submit carries a known zero, since the device has held the
+/// read for those rounds alone; the clock then steps 30 s, and an entry behind that step carries 1. Duties that
+/// date a command by the sample of the turn that first saw it count the read in the first of those rounds whose
+/// pick proves the queue empty.
 #[test]
 fn a_command_submitted_thirty_seconds_behind_its_turn_s_sample_is_dated_by_a_later_turn_s() {
     const SOON: u64 = 6;

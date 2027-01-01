@@ -61,7 +61,14 @@
 //!   final status of that kind or a tenure's kept last status of the volume replaces it, until a later
 //!   status of the volume names a tenure, or until it is older than the restart grace from its receipt,
 //!   whichever comes first: its entry can stand in no report, and in more than one while the row also
-//!   holds the status fresh.
+//!   holds the status fresh. A tenure's kept last status stands apart from its volume's row too, and in
+//!   the next sealed report its entry takes the row's place, where the row by then holds the successor's
+//!   status. The agent keeps it from the turn on which a status of another tenure or incarnation took the
+//!   row, and not from its receipt: until a sealed report carried an entry of its tenure, until a later
+//!   kept last status of the volume replaces it, until the agent is told that the volume's record was
+//!   erased (`Agent::erased`), or until it is older than the restart grace from that turn, whichever comes
+//!   first. A later status of the volume that names a tenure leaves it in place, and so does a later
+//!   final status, whose own entry waits for the report behind the one that carries the kept last status.
 //!   This agent is given no sync, so its latch keeps every final
 //!   held status (HELD-RESTART-LATCH of `host::agent`), and each seal carries that status's entry outside
 //!   the freshness rule: for as long as the agent has no evidence of a later child and its record does not

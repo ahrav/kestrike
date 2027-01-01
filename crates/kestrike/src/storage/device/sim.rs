@@ -2551,6 +2551,7 @@ unsafe impl Disk for SimDisk {
     }
 
     /// Returns `true` if the last pick delivered every open posted completion, even where closed completions remain posted.
+    /// A posted completion behind a closed delivery gate is the simulated device's own hold: the device has not handed it to a pick, so it stands for an answer that the device still owes and for none that a driver took and kept.
     fn drained(&self) -> bool {
         let mut core = self.0.borrow_mut();
         core.unwind_at(Unwind::Drained);
