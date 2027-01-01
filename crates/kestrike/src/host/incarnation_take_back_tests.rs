@@ -826,8 +826,10 @@ fn restarts_beside_a_designation(named: impl Fn() -> Named, attempts: u32) {
 /// behind that hold, and the rerun under the label `held` takes the arm again and serves.
 ///
 /// The rerun loads for thirty seconds, so three reports in a row count the owned role missing and the alarm row
-/// fires. The host reads healthy throughout while the synced record names no standby, and unhealthy from the second
-/// of the sync that names one to the first serving status.
+/// fires. The health is that rerun's: its `Starting` status under the label `held` reaches the agent at second 8, ahead
+/// of each sync that names a standby. The host reads healthy throughout while the synced record names none, and
+/// unhealthy from the second of the sync that names one to the first serving status. No sync falls inside the first
+/// hold, whose host this says nothing of.
 fn a_designation_behind_a_held_restart(named: &Named, attempts: u32) {
     let (world, standby) = (&named.world, named.standby);
     world.registry.borrow_mut().mutation_status = Some(conflict());
@@ -883,8 +885,9 @@ fn a_designation_between_a_handoff_target_s_record_read_and_its_bump_holds_the_r
     restarts_beside_a_designation(|| handed().1, 6);
 }
 
-/// A handoff's target that holds in its lineage arm reads healthy for as long as the record names no standby, and
-/// unhealthy once its agent syncs the designation of the former owner.
+/// A handoff's target whose lineage arm held loads again under the label `held`. While it loads, its host reads
+/// healthy for as long as the record names no standby, and unhealthy once its agent syncs the designation of the
+/// former owner.
 ///
 /// The readings are those of [`a_designation_behind_a_held_restart`]: an incarnation's [`Ends`], the road that the
 /// designation answered, and a timeline's [`Sealed`].
@@ -897,7 +900,7 @@ fn a_handoff_target_held_on_its_lineage_arm_reads_unhealthy_once_the_outgoing_ow
 /// C's takeover that stops behind its acknowledged write, at a connect that refuses, leaves the record naming C over
 /// A's holding, and C's restarts from there go the roads of a handoff's target: each serves through the lineage arm,
 /// a designation in the connect holds one restart at its bump, and a designation behind a held restart turns the
-/// host unhealthy. The takeover fenced A, so each designation names B.
+/// host unhealthy while the rerun loads. The takeover fenced A, so each designation names B.
 ///
 /// The agent of these timelines sent no nomination for C's tenure, as one that started again behind the takeover. A
 /// host whose own agent sent it reads healthy there until C serves, where that agent's first sync that names C owner
