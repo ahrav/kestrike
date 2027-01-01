@@ -248,7 +248,7 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   read the receipt ahead of the hold can commit until then. Where it does, the hold is lost: the shard stands on
   the replacement, the receipt still reads held at the shard record's own generation, and the reconciler whose
   write-back finds the flip reports the loss by name (`ReconcileError::HoldLost`). A reconciler that stops between
-  the two writes reports nothing, and a later one reads the receipt as an earlier replacement's.
+  the two writes, or whose first write commits behind an unknown reply, reports no lost hold, and a later survey reads the receipt as an earlier replacement's.
   At most one of the takeover's fence and the loss flip's fence runs on a shard. While the shard record names
   the spare that the replacement receipt of the next generation records as created, held or not, and the displaced
   volume's record holds no mark of the owner, the takeover's fence neither ends nor marks the attach of any

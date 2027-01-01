@@ -471,9 +471,10 @@ rollback artifact among them, carries it.
 
 An owner build whose table of audited clock daemons holds the entry stores a deadline with each fill of an AArch64
 volume whose portable conversion succeeds: the conversion needs a trusted reading behind the audited daemon and can
-still fail, and a fill whose conversion fails is published with no deadline. From the first fill that stored a
-deadline a start of that volume with no trusted reading holds
-it, where a volume that only builds without the entry filled holds no deadline and opened empty.
+still fail, and a fill whose conversion fails is published with no deadline. A start of such a volume with no trusted
+reading holds it where the state that it loads holds an entry with a deadline, or a part that it cannot read. A cut of power
+behind a fill's reply can take that fill, and its deadline with it. A volume that only builds without the entry filled
+holds no deadline and opened empty.
 A rollback to an owner build whose table holds no entry therefore holds each AArch64 volume whose
 entries carry a deadline at its next start. The reader of that build trusts no reading on AArch64, so a warm load
 that holds a present expiry pair is refused with the clock named as its cause
