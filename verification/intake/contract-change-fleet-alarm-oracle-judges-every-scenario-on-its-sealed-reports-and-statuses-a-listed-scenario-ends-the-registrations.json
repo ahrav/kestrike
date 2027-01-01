@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-fleet-alarm-oracle-judges-every-scenario-on-its-sealed-reports-and-statuses-a-listed-scenario-ends-the-registrations",
+  "kind": "contract-change",
+  "changed": "fleet-alarm-oracle-judges-every-scenario-on-its-sealed-reports-and-statuses changes in three clauses of its invariant. The first says which run fires hold-no-holder. It read: \"but no listed scenario ends a registration, so no judged scenario's run parks on that refusal, and hold-no-holder fires in cases of fleet::ended_tests alone, which no stated set judges\" It reads: \"and unheld-loss judges hold-no-holder on that status where the lost host's registrations have ended, and no stated set judges the cases of fleet::ended_tests\". The second and the third say whose cases the two counts of scenarios are of, since the workspace job runs a case of unheld-loss that this record does not list. The second read: \"this record holds the sets of the 35 scenarios the workspace job runs\" It reads: \"this record holds the sets of the 35 scenarios that its own cases run in the workspace job\". The third read: \"the workspace job also runs eight scenarios whose sets each hold a paging row\" It reads: \"this record's cases also run, in the workspace job, eight scenarios whose sets each hold a paging row\".",
+  "property_action": {
+    "action": "none",
+    "reason": "The oracle judges the new scenario by the rule it had: fleet::alarms::judged, the rows of fleet::alarms::IDLE and the verdicts on a run with no record or no stated set are unchanged, and so are this record's tests and controls. Both counts stay at their figures and now name the cases they count."
+  }
+}

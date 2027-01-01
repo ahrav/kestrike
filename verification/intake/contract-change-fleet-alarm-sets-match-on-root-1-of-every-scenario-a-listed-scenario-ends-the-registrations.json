@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-fleet-alarm-sets-match-on-root-1-of-every-scenario-a-listed-scenario-ends-the-registrations",
+  "kind": "contract-change",
+  "changed": "fleet-alarm-sets-match-on-root-1-of-every-scenario changes for one new scenario of the scheduled list, unheld-loss (fleet::hosts::Scenario::UnheldLoss): the host loss of the reenroll case whose crash ends each registration of the lost host as well, so that each of its three shards is taken over by a host that finds nobody holding and parks. Three clauses of the invariant change. The count of judged scenarios read \"124 scenarios\" and reads \"125 scenarios\". The list of credits that are no pass read \"whose credit fails by the flip request with no volume lost, and the regressed coverage read\" and reads \"whose credit fails by the flip request with no volume lost, unheld-loss, whose credit fails by F5's rule text alone, a shard reached neither a serving owner with an enrolled standby nor a named blocker within the settle bound, and the regressed coverage read\". The fleet verdict read \"the fleet verdict over all 149 reads incomplete and over the 124 passes\" and reads \"unheld-loss fires hold-no-holder, host-silent, owner-attach-ended and shard-silent; the fleet verdict over all 150 reads incomplete and over the 125 passes\". The transition counts the repair scenarios as fifteen and names the held ring and unheld-loss among them, where it counted thirteen and left the held ring out.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-alarm-sets-match-on-root-1-of-every-scenario",
+    "reason": "The record now states the set of a run that fires hold-no-holder, a row that no stated set held, and the credit of that run. The credit is a stated failure because no takeover serves a volume that nobody holds and the zone loop names no blocker for its shard, so a pass would be false. The case requires F5's rule text to be the one failed rule, and holds the three refused takeovers and the three parks beside it. The sets and credits of the other scenarios are unchanged."
+  }
+}
