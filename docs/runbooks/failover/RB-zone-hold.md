@@ -395,7 +395,9 @@ escalate to `{escalation_owner}` with the rows.
   `version`, which the next takes only where the search from that `version` returns a checkpoint that reads the same
   three. The last one is the one among those returned that no other names as the one before it, whatever their
   times. Where the operator file names neither way, no checkpoint counts in the zone and none is written, and each
-  clear searches every `version`, as where the operator file states nothing for a checkpoint. They make this Action's
+  clear searches every `version`, as where the operator file states nothing for a checkpoint. Where a reference is to
+  be handed on and none was, or where more than one of those returned is named by no other, no checkpoint counts in
+  that holding, and its search for these claims covers every `version`. They make this Action's
   search by `zone`, under every property that this Action asks for the search ahead of a clear, from the `version` of
   an earlier checkpoint that stands and serves in this holding (inclusive) or, without one, from the lowest `version`
   possible for the zone, with no lower start left out; where that search cannot be completed, they write no
@@ -434,7 +436,9 @@ escalate to `{escalation_owner}` with the rows.
   holding of its own. A first checkpoint, and the next one behind a doubt, asks one search for the zone's whole
   history: where that search takes longer than `{evidence_store_wait}`, no checkpoint can be written, and a history
   so long clears no hold. Each checkpoint has to be written and read back whole inside that wait as well: where its
-  second list is too long for that, it cannot be written either. In each of these cases, and where a further
+  second list is too long for that, it cannot be written either. A search from a checkpoint's own `version`, with the
+  searches by name beside it, can pass that wait at every holding as well, as where the directory stays at that
+  `version` and each claim recorded at it is returned again. In each of these cases, and where a further
   checkpoint leaves no fewer claims unread than the one before it, as where claims are recorded as fast as they are
   read, the hold stays set and the question goes to this runbook's escalation owner, who decides nothing new. A
   checkpoint is no claim, no record of going on and no end of a run, also where a search by an execution's name
