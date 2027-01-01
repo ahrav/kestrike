@@ -297,8 +297,29 @@ fn a_run_publishes_only_in_the_directory_it_entered_which_no_second_run_enters_m
     let aside = state.path().with_extension("aside");
     std::fs::rename(state.path(), &aside).unwrap();
     let gone = retaken(state.path(), &run.guard).is_none();
+    // Another directory at the name, which states the same run: a lock of it is none of the directory that the run
+    // entered, and nothing in it is touched.
+    std::fs::create_dir(state.path()).unwrap();
+    let sentinels = [
+        ("cell-identity", run.line.as_str()),
+        ("sentinel", "another's"),
+    ];
+    for (name, text) in sentinels {
+        std::fs::write(state.path().join(name), text).unwrap();
+    }
+    let replaced = retaken(state.path(), &run.guard).is_none();
+    let mut kept = names(state.path());
+    kept.sort();
+    for (name, text) in sentinels {
+        let held = std::fs::read_to_string(state.path().join(name)).unwrap();
+        assert_eq!(held, text, "{name}");
+        std::fs::remove_file(state.path().join(name)).unwrap();
+    }
+    std::fs::remove_dir(state.path()).unwrap();
     std::fs::rename(&aside, state.path()).unwrap();
     assert!(gone, "a lock of a directory that its name does not lead to");
+    assert!(replaced, "a lock of another directory at the name");
+    assert_eq!(kept, ["cell-identity", "sentinel"]);
 }
 
 /// The release runs behind each end of a tenure whose driver's stop is proven, a refused one and one whose teardown left
