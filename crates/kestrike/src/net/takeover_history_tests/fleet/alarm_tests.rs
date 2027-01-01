@@ -889,7 +889,9 @@ fn fires_its_set_with(config: Config, row: &str) {
 /// failure, and [`credited`] refuses the report. It also refuses one with a second verdict failed beside the settle.
 /// A failed credit reads no witness, so [`member`] holds them: for each of the lost host's three shards its named
 /// standby's one refused takeover, that host's one park behind it, and an end with no blocker. Control: with the
-/// parks' publication taken out (`Case::silent`) the same configuration reads `hold-no-holder` missing.
+/// parks' publication taken out (`Case::silent`) the same configuration reads `hold-no-holder` missing. Such a fleet
+/// reaches no stop of its own, since the loop blocks the three shards while the lost host's reclaim stays due, so its
+/// case ends it, behind more rounds than the scenario's run takes: a row that fires late in the run counts as extra.
 #[test]
 fn the_unheld_loss_scenario_fires_hold_no_holder_and_a_silent_park_reads_it_missing() {
     use super::ended_tests::{armed, case_of};
@@ -903,6 +905,7 @@ fn the_unheld_loss_scenario_fires_hold_no_holder_and_a_silent_park_reads_it_miss
     let failed: Vec<_> = report.failures().map(Verdict::rule).collect();
     assert_eq!(failed, [Some(oracles::UNSETTLED)], "{}", report.summary());
     assert!(credited(&report), "{}", report.summary());
+    let rounds = report.rounds;
     let mut settled = report.clone();
     settled.verdicts.settles = Verdict::Pass;
     assert_eq!(settled.credit(), Verdict::Pass, "{}", settled.summary());
@@ -912,10 +915,12 @@ fn the_unheld_loss_scenario_fires_hold_no_holder_and_a_silent_park_reads_it_miss
     assert!(!credited(&settled) && !credited(&shared));
     let silent = super::ended::Case {
         silent: true,
+        observe: rounds,
         ..case_of(None, None)
     };
     let silent = armed(&config, silent).report;
-    let at = "missing [\"hold-no-holder\"] extra [\"moved-unserved\", \"producer-missing\"]";
+    assert!(silent.rounds > rounds, "{} of {rounds}", silent.rounds);
+    let at = "missing [\"hold-no-holder\"] extra [\"moved-unserved\", \"no-standby-past-target\", \"producer-missing\"]";
     let missing = Verdict::Fail(alarms::ALARM_SET, at.to_owned());
     assert_eq!(silent.alarms(), missing, "{}", silent.summary());
 }
