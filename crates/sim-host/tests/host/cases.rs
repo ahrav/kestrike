@@ -7934,25 +7934,52 @@ fn the_harness_waits_for_a_child_it_started() {
     assert!(status.success(), "{status}");
 }
 
+/// Set for the run of this executable that
+/// [`a_builds_campaign_is_a_launcher_under_one_block_that_becomes_the_fake`]
+/// starts under an exported `SHELLOPTS`.
+const UNDER_SHELLOPTS: &str = "SIM_HOST_UNDER_SHELLOPTS";
+
 /// A build's `campaign` is [`fake::launcher`]'s program, which is shorter
 /// than one block of 4,096 bytes, where this executable's megabytes would
 /// go to each store, fetch and install. Started at a build's path it
 /// becomes the fake `campaign`: the fake runs in the process that was
 /// started, with the words that start gave, and names that path as its
 /// program. The file that [`fake::write_launcher`] leaves holds those
-/// bytes and no more. The case adds no `campaign` to the host's `PATH`:
-/// its `bin` holds none, and the host's environment holds no `SHELLOPTS`
-/// for the launcher's shell to read.
+/// bytes and no more. The case's directory holds a space, so the path the
+/// launcher hands on and the path of the link it starts both hold one.
+///
+/// No directory that the case puts on the host's `PATH` ahead of the
+/// caller's own holds a `campaign`, and the host's environment holds no
+/// `SHELLOPTS` for the launcher's shell to read. The shell that writes the
+/// launcher starts without it as well: the case passes once more in a run
+/// of this executable that inherits an exported `noexec`, under which a
+/// Bash as `sh` runs no command it reads.
 fn a_builds_campaign_is_a_launcher_under_one_block_that_becomes_the_fake() {
-    let case = Case::new("launcher");
+    const NAME: &str = "a_builds_campaign_is_a_launcher_under_one_block_that_becomes_the_fake";
+    let case = Case::new("a launcher");
     assert!(fake::launcher().len() < 4096, "{}", fake::launcher().len());
+    let host = case.command(&[]);
+    let path = host
+        .get_envs()
+        .find_map(|(name, value)| (name == "PATH").then_some(value))
+        .flatten()
+        .and_then(std::ffi::OsStr::to_str)
+        .expect("the host's `PATH`");
+    let added: Vec<&str> = path
+        .strip_suffix(&std::env::var("PATH").unwrap_or_default())
+        .expect("the host's `PATH` ends with the caller's")
+        .split(':')
+        .filter(|entry| !entry.is_empty())
+        .collect();
+    assert!(!added.is_empty(), "the case puts no directory on `PATH`");
+    for entry in added {
+        assert!(
+            fs::symlink_metadata(Path::new(entry).join("campaign")).is_err(),
+            "a `campaign` stands in {entry}, which the case puts on the host's `PATH`"
+        );
+    }
     assert!(
-        fs::symlink_metadata(case.dir.join("bin/campaign")).is_err(),
-        "a `campaign` stands in the directory the case puts on `PATH`"
-    );
-    assert!(
-        case.command(&[])
-            .get_envs()
+        host.get_envs()
             .any(|(name, value)| name == "SHELLOPTS" && value.is_none()),
         "the host inherits the harness's `SHELLOPTS`"
     );
@@ -7969,17 +7996,21 @@ fn a_builds_campaign_is_a_launcher_under_one_block_that_becomes_the_fake() {
         "the bytes of the launcher's file"
     );
     let words = ["sweep", "two words", "$HOME *"];
-    let mut started = Command::new(&program)
-        .args(words)
-        .env(fake::CASE, &case.dir)
-        .env_remove("SHELLOPTS")
-        .stdin(Stdio::null())
-        .spawn()
-        .expect("the launcher starts");
+    // A launcher that neither becomes the fake nor ends is killed and
+    // reaped once it has run for `WAIT`, and fails the case there.
+    let started = Running(Some(
+        Command::new(&program)
+            .args(words)
+            .env(fake::CASE, &case.dir)
+            .env_remove("SHELLOPTS")
+            .stdin(Stdio::null())
+            .spawn()
+            .expect("the launcher starts"),
+    ));
     let pid = started.id();
-    let status = started.wait().expect("the launcher's status");
+    let (output, _) = exited(started);
     assert_eq!(
-        status.code(),
+        output.status.code(),
         Some(2),
         "the fake's status of a sweep with no root"
     );
@@ -7989,6 +8020,21 @@ fn a_builds_campaign_is_a_launcher_under_one_block_that_becomes_the_fake() {
         (&starts[0]["pid"], &starts[0]["args"], &starts[0]["program"]),
         (&json!(pid), &json!(words), &json!(program))
     );
+    if std::env::var_os(UNDER_SHELLOPTS).is_none() {
+        let second = Command::new(std::env::current_exe().expect("this executable"))
+            .args(["--exact", NAME, "--test-threads=1"])
+            .env_remove(fake::CASE)
+            .env(UNDER_SHELLOPTS, "")
+            .env("SHELLOPTS", "noexec")
+            .stdin(Stdio::null())
+            .output()
+            .expect("the run under `SHELLOPTS`");
+        assert!(
+            second.status.success()
+                && String::from_utf8_lossy(&second.stdout).contains(&format!("test {NAME} ... ok")),
+            "the case under an exported `SHELLOPTS` of `noexec`: {second:?}"
+        );
+    }
 }
 
 /// The runner holds as many cases side by side as a `--test-threads` word

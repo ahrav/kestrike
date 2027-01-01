@@ -51,11 +51,14 @@ pub fn launcher() -> &'static [u8] {
 /// writing, so no thread of this process holds a writable descriptor of
 /// it: a child that another thread forked would inherit one and keep it
 /// until its `exec`, and a start of `program` in that span would fail
-/// with `ETXTBSY`.
+/// with `ETXTBSY`. The shell starts without the harness's `SHELLOPTS`: a
+/// Bash that reads `noexec` from an exported one runs neither the
+/// redirection nor `chmod`.
 pub fn write_launcher(program: &Path) {
     let mut shell = std::process::Command::new("sh")
         .args(["-c", "cat > \"$0\" && chmod 755 \"$0\""])
         .arg(program)
+        .env_remove("SHELLOPTS")
         .stdin(std::process::Stdio::piped())
         .spawn()
         .expect("a shell starts");
