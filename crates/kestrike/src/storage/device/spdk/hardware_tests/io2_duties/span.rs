@@ -76,8 +76,12 @@ pub(super) struct Spanned {
     pub(super) flight: Result<Flight, String>,
     /// What the reads show of the span, for the record of one that has no bound. None where no span opened.
     pub(super) part: Option<Flight>,
-    /// The span's requests by their ends.
+    /// The span's requests by their ends, as the front counted them when each ended. They are ends of requests and no
+    /// count of the samples: the front counts an end ahead of its row.
     pub(super) counts: Counted,
+    /// The rows that the span's samples file took. A miss is written nowhere and a full file refuses a row, so a span that
+    /// was cut there holds fewer rows than ends.
+    pub(super) rows: u64,
     /// What ended the span ahead of its last request's end.
     pub(super) cut: Option<Cut>,
     /// The figures of the owner's report that this tree's form names, ahead of the span's opening and in the call that
@@ -298,8 +302,9 @@ impl Spanned {
                 "asked": flight.shown.map(|shown| shown.asked),
                 "asked_held": flight.shown.map(|shown| shown.held),
             })),
-            "completed": self.counts.completed,
-            "hits": self.counts.hits,
+            "requests_ended": self.counts.completed,
+            "hits_ended": self.counts.hits,
+            "rows_written": self.rows,
             "refused": self.counts.refused,
             "failed": self.counts.failed,
             "fills_refused": self.counts.fills_refused,

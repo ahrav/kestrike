@@ -78,6 +78,7 @@ pub(super) fn spanned() -> Spanned {
             hits: 9,
             ..Counted::default()
         },
+        rows: 9,
         cut: None,
         reported: [reported(), reported()],
         load: Some(Load {
@@ -335,8 +336,9 @@ fn a_span_that_a_condition_fails_prints_no_line_and_its_record_keeps_the_counts(
         assert_eq!(json!(withheld), json!([false, word, why, null]), "{span:?}");
         let counts = &span.counts;
         for (member, count) in [
-            ("completed", counts.completed),
-            ("hits", counts.hits),
+            ("requests_ended", counts.completed),
+            ("hits_ended", counts.hits),
+            ("rows_written", span.rows),
             ("refused", counts.refused),
             ("failed", counts.failed),
             ("fills_refused", counts.fills_refused),
@@ -398,8 +400,9 @@ fn the_record_states_a_span_s_bound_and_the_values_that_it_ran_under() {
                 "asked": 4_000,
                 "asked_held": 2,
             },
-            "completed": 9,
-            "hits": 9,
+            "requests_ended": 9,
+            "hits_ended": 9,
+            "rows_written": 9,
             "refused": 0,
             "failed": 0,
             "fills_refused": 0,

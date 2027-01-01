@@ -231,3 +231,29 @@ fn the_load_states_the_end_of_its_last_fill_apart_from_the_close_of_its_phase() 
     let fills_us = load.fills_ended_us;
     assert!(0 < fills_us && fills_us < load.phase_us, "{load:?}");
 }
+
+/// `RECORD` states a span's requests by their ends at the front, and beside them the rows that the samples file took.
+/// A samples file that is full refuses the row of a hit that the front had counted: the span is cut there, the requests
+/// that ended are one more than the rows written, and the rows written are the rows of the published text. A record
+/// that states the ends as the count of its samples fails here.
+#[test]
+fn a_span_cut_at_a_full_samples_file_states_its_request_ends_apart_from_its_rows() {
+    let (cell, tape) = small();
+    let mut asked = Asked::of(&cell, &tape).unwrap();
+    asked.plan.paced_unit_ns = PACE_NS;
+    asked.samples = 4096;
+    let left = over_the_rig(&asked);
+    assert_eq!(left.span.withheld(), Some("cut"), "{:?}", left.span);
+    let text = left.samples.text();
+    let steady = text.split("\"phase\":\"steady\"").nth(1).expect(text);
+    let rows = steady.lines().filter(|line| line.starts_with('[')).count();
+    assert!(rows > 0, "{text}");
+    let stated = left.span.json("io2", None, None);
+    let counted = ["rows_written", "requests_ended", "hits_ended"].map(|member| &stated[member]);
+    assert_eq!(
+        json!(counted),
+        json!([rows, rows + 1, rows + 1]),
+        "{stated}"
+    );
+    assert_eq!((stated.get("completed"), stated.get("hits")), (None, None));
+}

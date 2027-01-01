@@ -67,6 +67,9 @@ pub(super) struct HitSpan<'r> {
     samples: Samples,
     /// The span's requests that ended, by their ends.
     counts: Counted,
+    /// The rows that the samples file took. The front counts a request's end ahead of its row, so a miss, which is
+    /// written nowhere, and a row that a full file refuses leave fewer rows than ends.
+    written: u64,
     /// Whether a call of the watch, up to the span's opening, read that a poll of a helpers' pool waits for a running job.
     waits: Option<bool>,
     /// The serving turns so far, and the first of them that read a capture policy of the duties.
@@ -115,6 +118,7 @@ impl<'r> HitSpan<'r> {
             passes: Passes::default(),
             samples,
             counts: Counted::default(),
+            written: 0,
             waits: None,
             turns: 0,
             policed: None,
@@ -163,13 +167,13 @@ impl<'r> HitSpan<'r> {
             self.samples.begin("load", at_us, None)?;
             self.load_from = at_us;
         }
-        let samples = &mut self.samples;
+        let (samples, written) = (&mut self.samples, &mut self.written);
         let mut take = |sample: Sample| match sample.outcome {
             Outcome::Miss => Err(Cut::new(format!(
                 "steady: the get of key {} missed, and the hit span sends no fill",
                 sample.key
             ))),
-            _ => samples.take(sample),
+            _ => samples.take(sample).map(|()| *written += 1),
         };
         // A front whose rows have ended turns the client alone, which keeps its session.
         let ended = (self.front).step(&mut turn.client.borrow_mut(), clock, &mut take);
@@ -266,6 +270,7 @@ impl<'r> HitSpan<'r> {
                 row: HIT,
                 flight: self.passes.flight(),
                 counts: self.counts,
+                rows: self.written,
                 cut,
                 reported: self.reported,
                 part: self.passes.part(),
