@@ -1077,15 +1077,15 @@ fn a_fill_write_in_a_lent_read_slot_lands_new_old_or_its_damage_row() {
     }
 }
 
-/// Completes the first write of a fill four times and its final write, which is as long, never. The three repeats leave the
-/// completed units as they were. Where `counted`, the volume counts one of them as a write of the fill, which makes the
-/// fill ready.
-fn a_fill_whose_final_write_never_completes(counted: bool) {
+/// The table gets the first write's terminal four times and no terminal for the last write. `last_bytes` is the payload of
+/// the final extent. Where `counted`, its write is as long as the first, and applying the first terminal again after the
+/// three stale picks makes the fill ready.
+fn a_fill_whose_final_write_never_completes(last_bytes: usize, counted: bool) {
     let storage = storage();
     let buffers = arena_with(4, 4);
     let mut dev = Device::new(&storage, &buffers);
-    // The second extent's record takes one whole buffer.
-    let payload = bytes(EXTENT_PAYLOAD as usize + 15_000, 3);
+    // The final record takes one unit at 3,000 payload bytes and a whole buffer at 15,000.
+    let payload = bytes(EXTENT_PAYLOAD as usize + last_bytes, 3);
     let total: usize = extent_writes(&storage, payload.len()).iter().sum();
     let (mut first, mut last) = (None, None);
     let mut fill = reserve(&storage, &key(1), &payload);
@@ -1163,19 +1163,19 @@ fn a_fill_whose_final_write_never_completes(counted: bool) {
     );
 }
 
-/// Duplicate completions of the first write stand in for a final write
-/// whose completion never comes: the volume counts them stale, the fill
-/// stays unready, and publication refuses `Incomplete`.
+/// Duplicate terminals of the first write cannot replace a missing final terminal. The final write is a full buffer or
+/// one unit; in both cases the volume counts the repeats stale and publication refuses `Incomplete`.
 #[test]
 fn duplicate_first_completions_never_stand_in_for_a_missing_final_write() {
-    a_fill_whose_final_write_never_completes(false);
+    a_fill_whose_final_write_never_completes(15_000, false);
+    a_fill_whose_final_write_never_completes(3_000, false);
 }
 
-/// The planted volume counts the first write again at its second terminal, as one that ends no token at the first would.
+/// After the three stale picks, the planted volume credits the first write once more while the final terminal is missing.
 #[test]
 #[should_panic(expected = "a duplicate stands in for no missing write")]
 fn negative_control_a_first_write_counted_twice_completes_the_fill() {
-    a_fill_whose_final_write_never_completes(true);
+    a_fill_whose_final_write_never_completes(15_000, true);
 }
 
 /// Offers `fill` the buffer of `payload` from byte `at`.
