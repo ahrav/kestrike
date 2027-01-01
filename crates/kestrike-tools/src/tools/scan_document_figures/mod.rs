@@ -22,6 +22,7 @@ use crate::tools::record_places::top::Launch;
 use crate::tools::tracker_references::{commit, shown};
 
 use pages::Kind;
+pub(crate) use pages::marks;
 use scan::{Compared, Free, PLACEHOLDERS, Verdict, compared};
 
 const USAGE: &str = "usage: scan-document-figures [-h] [--base BASE] [--head HEAD] [--at COMMIT]";

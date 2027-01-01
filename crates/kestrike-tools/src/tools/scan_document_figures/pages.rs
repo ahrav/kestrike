@@ -74,6 +74,8 @@ pub struct Part {
 pub struct Page {
     pub parts: Vec<Part>,
     pub untaken: Vec<(usize, String)>,
+    /// The number of each line whose mark the page takes.
+    pub taken: Vec<usize>,
 }
 
 static CASE: LazyLock<Regex> = LazyLock::new(|| compiled(r"^[a-z]\w*(?:::[a-z]\w*)+$"));
@@ -247,6 +249,19 @@ fn placed(line: &str) -> (usize, usize, &str) {
     (ahead.matches('>').count(), indent, text.trim_end())
 }
 
+/// `marks` returns the index of each line of `text` that is a mark: one that [`page`] takes, with a blank line
+/// or the start of `text` above it.
+pub fn marks(text: &str) -> Vec<usize> {
+    if !text.contains("<!-- figures: ") {
+        return Vec::new();
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let taken = page(text).taken.into_iter().map(|number| number - 1);
+    taken
+        .filter(|&at| at == 0 || lines[at - 1].trim().is_empty())
+        .collect()
+}
+
 pub fn page(text: &str) -> Page {
     let lines: Vec<(usize, usize, &str)> = text.lines().map(placed).collect();
     let mut reader = Reader::default();
@@ -283,7 +298,10 @@ pub fn page(text: &str) -> Page {
             let ahead = reader.prose.is_empty() && reader.mark.is_none() && !next.is_empty();
             reader.sentences();
             match Kind::read(line) {
-                Some(kind) if ahead => reader.mark = Some(kind),
+                Some(kind) if ahead => {
+                    reader.mark = Some(kind);
+                    reader.page.taken.push(number);
+                }
                 _ => reader.page.untaken.push((number, words(line))),
             }
         } else if let Some(opened) = fence(line) {
