@@ -76,15 +76,18 @@
  * passes its own. The first line of a containment's notice speaks of a stop
  * in each of the three, and the notice can come while the runtime serves: it
  * shows no start and no stop under way. Ahead of each of the two notices, and
- * where its attempt is skipped, the parking thread sets the action of SIGINT,
- * SIGHUP and SIGQUIT to ignore for the whole process, over an action the
- * program set. The containment's notice is the parking supervisor's: the
- * controller supervisor writes none, and each thread that asks it sets the
- * three the same way as its first act, ahead of its exchange with the
- * controller. From then on none of the three ends the process and no
- * handler of the program runs for them, behind the controller's
- * acknowledgement as well: the library sets none of them back. SIGTERM keeps
- * the action the program gave it. The polling thread writes
+ * where its attempt is skipped, the parking thread asks for the action of
+ * SIGINT, SIGHUP and SIGQUIT to be set to ignore for the whole process, over
+ * an action the program set. The containment's notice is the parking
+ * supervisor's: the controller supervisor writes none, and each thread that
+ * asks it asks for the same three changes as its first act, ahead of its
+ * exchange with the controller. The library reads no answer to a change:
+ * one that the host turns down leaves that signal's action as it stood, and
+ * the thread goes on. From a change that was made on, that signal does not
+ * end the process and no handler of the program runs for it, behind the
+ * controller's acknowledgement as well, until the program changes the
+ * action: the library sets none of the three back. SIGTERM keeps the action
+ * the program gave it. The polling thread writes
  * none of the native libraries' lines: the queue takes a line without a
  * wait or drops and counts it, and a stop waits for that thread and, for at
  * most two seconds, for the queue's; a start that returns
@@ -1068,8 +1071,8 @@ uint32_t kestrike_version(void);
  * passed the teardown watchdog's deadline. That binds the process the same
  * way, also where the controller supervisor read its acknowledgement and
  * the release then ran on. Each thread the supervisor holds there first
- * sets the action of SIGINT, SIGHUP and SIGQUIT to ignore, as kestrike_stop
- * states for its first case.
+ * asks for the action of SIGINT, SIGHUP and SIGQUIT to be set to ignore, as
+ * kestrike_stop states for its first case.
  *
  * Returns KESTRIKE_REFUSED for a record that holds, beside a count or a
  * length above zero, a null list or path or a list off its element's
@@ -1132,19 +1135,21 @@ int32_t kestrike_start(const kestrike_config *config,
  * Behind each the process stays alive until the host or the device is
  * confirmed contained from outside.
  *
- * In the first two cases the held thread first sets the action of SIGINT,
- * SIGHUP and SIGQUIT to ignore for the whole process, as the head of this
- * file states: a thread that parks ahead of its notice, and a thread that
- * asks the controller supervisor ahead of its exchange, where it then
- * waits for the acknowledgement with no bound. Nothing sets the three
- * back, behind the controller's acknowledgement either. The third case
- * changes no action by itself. The call can return ahead of the held
- * thread's act, and its report reads the same in all three cases, so a
- * program does not read the three actions off a stop's report: it sets the
- * actions it needs ahead of kestrike_start. A program that wants a handler
- * for one of the three behind a contained return installs it again itself,
- * and a thread held later sets the three to ignore again; SIGTERM keeps
- * the action the program gave it in every case.
+ * In the first two cases the held thread first asks for the action of
+ * SIGINT, SIGHUP and SIGQUIT to be set to ignore for the whole process, as
+ * the head of this file states: a thread that parks ahead of its notice,
+ * and a thread that asks the controller supervisor ahead of its exchange,
+ * where it then waits for the acknowledgement with no bound. A change the
+ * host turns down leaves that signal's action as it stood. The library
+ * sets none of the three back, behind the controller's acknowledgement
+ * either. The third case changes no action by itself. The call can return
+ * ahead of the held thread's act, and its report reads the same in all
+ * three cases, so a program does not read the three actions off a stop's
+ * report: it sets the actions it needs ahead of kestrike_start. A program
+ * that wants a handler for one of the three behind a contained return
+ * installs it again itself, and a thread held later asks for the three to
+ * be ignored again; SIGTERM keeps the action the program gave it in every
+ * case.
  *
  * A program ends through this call: the library stops no runtime at the
  * process's exit.
