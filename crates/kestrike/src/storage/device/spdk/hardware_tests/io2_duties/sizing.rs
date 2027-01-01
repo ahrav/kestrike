@@ -184,7 +184,8 @@ pub(super) struct Stated {
     pub(super) poll: TickConfig,
     /// The commands of the command table that its read, metadata and reservation commands leave to writes.
     pub(super) write_share: u32,
-    /// The writes that stand open at the device at once at most.
+    /// The payload writes that stand open at the device at once at most. A write of the journal or of a checkpoint is none of
+    /// them and can stand beside as many.
     pub(super) open_writes: Option<u32>,
     /// The commands that the command table holds.
     pub(super) depth: u16,
@@ -257,8 +258,8 @@ pub(super) struct Host {
     /// The rates that this side of the plan was made from, and the join of its attach.
     pub(super) rates: Option<(u64, u64)>,
     pub(super) write_join: Option<u32>,
-    /// The storage poll of the attach, the share of its command table that is left to writes, and its bound on the writes that
-    /// stand open.
+    /// The storage poll of the attach, the share of its command table that is left to writes, and its bound on the payload
+    /// writes that stand open.
     pub(super) poll: TickConfig,
     pub(super) write_share: u32,
     pub(super) open_writes: Option<u32>,

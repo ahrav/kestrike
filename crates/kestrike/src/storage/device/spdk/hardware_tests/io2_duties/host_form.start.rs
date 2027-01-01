@@ -247,7 +247,7 @@ pub(super) fn attachment(
     }
 }
 
-/// Sets no bound: the start commit's serving start sets none behind its attach, and its volume has none.
+/// Sets no bound on payload writes: the start commit's serving start sets none behind its attach, and its volume has none.
 pub(super) fn bound_writes<'a, D: Disk, T: Datagrams<'a>>(
     owner: &mut Owner<'_, 'a, '_, TestPlatform, D, T>,
     open_writes: Option<u32>,
@@ -255,7 +255,7 @@ pub(super) fn bound_writes<'a, D: Disk, T: Datagrams<'a>>(
     let _ = (owner, open_writes);
 }
 
-/// Reads nothing: this owner gives no reading of its volume's room for writes.
+/// Reads nothing: this owner gives no reading of its volume's room for payload writes.
 pub(super) fn write_room<'a, D: Disk, T: Datagrams<'a>>(
     owner: &Owner<'_, 'a, '_, TestPlatform, D, T>,
 ) -> Option<usize> {

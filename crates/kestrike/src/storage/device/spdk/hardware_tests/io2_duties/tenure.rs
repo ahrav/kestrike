@@ -196,8 +196,9 @@ impl Turn<'_, '_> {
         (self.named)()
     }
 
-    /// The writes that the owner's volume has room for at this reading: over an idle volume the bound on open writes that
-    /// the tenure set, and none on a tree whose owner gives no such reading.
+    /// The payload writes that the owner's volume has room for at this reading: over an idle volume the bound on them that
+    /// the tenure set, and none on a tree whose owner gives no such reading. A write of the journal or of a checkpoint is
+    /// none of them.
     pub(super) fn write_room(&self) -> Option<usize> {
         (self.room)()
     }
@@ -666,7 +667,7 @@ where
     let mut budget = EngineBudget::new(planner.budget);
     let hand_over = host_form::handover((holder, shard, run), (&handed, &mut unwritten), status);
     let bring_up = || {
-        crate::host::bring_up(
+        let brought = crate::host::bring_up(
             host_form::gated(&gate),
             *tenure,
             host_form::attachment(
@@ -700,11 +701,19 @@ where
                 now
             },
             hand_over,
-        )
+        );
+        // A serving start sets this bound between its attach and its owner's start. Here it follows both, inside the boundary
+        // that holds them, so an unwind of it ends as one of the bring-up does. No fill comes ahead of it: the client sends
+        // nothing until a serving turn shows it to the watch. It holds the payload writes, and a write of the journal or of a
+        // checkpoint stands beside them.
+        brought.map(|mut owner| {
+            host_form::bound_writes(&mut owner, plan.host.open_writes);
+            owner
+        })
     };
     // The attach takes the driver, and an unwind of it leaves by this call with the driver dropped.
     let brought = contain(bring_up).map_err(|_| kept(&rig, (), "the bring-up unwound"))?;
-    let mut owner = match brought {
+    let owner = match brought {
         Ok(owner) => owner,
         Err(unbrought) => {
             // The exit of a refused setup step or attach is a fault that holds the refusal's text.
@@ -721,9 +730,6 @@ where
         }
     };
 
-    // A serving start sets this bound between its attach and its owner's start. Here it follows both, and no fill comes
-    // ahead of it: the client sends nothing until a serving turn shows it to the watch.
-    host_form::bound_writes(&mut owner, plan.host.open_writes);
     let session = owner.tenure().get();
     std::thread::scope(|threads| {
         // An unwind of the setup is a refused setup: the owner ends through `serve`, and its driver stops.

@@ -383,8 +383,9 @@ pub(super) fn attachment(
     }
 }
 
-/// Holds the owner's volume to `open_writes` writes that stand open at the device at once, as a serving start of this tree
-/// does behind its attach. The start commit's start sets no such bound and its volume has none.
+/// Holds the payload writes that stand open at the device at once to `open_writes`, as a serving start of this tree
+/// does between its attach and its owner's start. The writes of the journal and of a checkpoint are not among them: one can
+/// stand beside as many. The start commit's start sets no such bound and its volume has none.
 pub(super) fn bound_writes<'a, D: Disk, T: Datagrams<'a>>(
     owner: &mut Owner<'_, 'a, '_, TestPlatform, D, T>,
     open_writes: Option<u32>,
@@ -394,7 +395,7 @@ pub(super) fn bound_writes<'a, D: Disk, T: Datagrams<'a>>(
     }
 }
 
-/// The writes that the owner's volume has room for at this reading, which its bound on open writes holds down.
+/// The payload writes that the owner's volume has room for at this reading, which its bound on them holds down.
 pub(super) fn write_room<'a, D: Disk, T: Datagrams<'a>>(
     owner: &Owner<'_, 'a, '_, TestPlatform, D, T>,
 ) -> Option<usize> {
