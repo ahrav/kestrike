@@ -880,6 +880,22 @@ fn rescued() -> impl Fn() -> Option<i32> {
     move || (begun.elapsed() >= RESCUE).then_some(libc::SIGTERM)
 }
 
+/// `in_role` holds in the role of the case `name`, whose start the variable `start` names. In
+/// every other process it starts that role through `rerun` and returns false behind it, and the
+/// calling case returns. A case that waits on the pool itself runs its body in such a role:
+/// `rerun` times the role's process from outside and ends it at its budget, so a wait that never
+/// comes back to the case, as a read of the leader that blocks, fails the case that started the
+/// role and leaves no test program waiting. [`rescued`] bounds a wait that keeps reading its
+/// record; the role's budget bounds one that does not. The role's setup waits [`setup`].
+#[cfg(target_os = "linux")]
+fn in_role(name: &str, start: &str) -> bool {
+    if crate::restart::started_again(start).is_some() {
+        return true;
+    }
+    crate::restart::rerun(timed(), module_path!(), name, start);
+    false
+}
+
 /// The variable in which a case hands its role a reading of the host's monotonic clock, in
 /// nanoseconds, that the case took ahead of the role's start.
 #[cfg(target_os = "linux")]
@@ -1091,26 +1107,32 @@ fn the_close_of_a_gate_s_last_writer_releases_a_member_that_opens_the_gate_behin
 ///
 /// A job's limit counts from the return of its start, and the member publishes its marker behind
 /// that return, through a start of its own, which beside other cases can outlast the limit. So
-/// the case starts the leader as a job of the pool starts, pins the member within [`STARTED`] and
+/// the case starts the leader as a job of the pool starts, pins the member within [`setup`] and
 /// only then waits for the leader under the limit through `led`, as `limited_with` does behind a
 /// start: the limit spans no start.
 /// [`a_job_that_runs_past_its_limit_is_stopped_whatever_its_start_took`] holds that the pool
 /// hands a job's limit to that wait.
 ///
 /// The wait's signal record is [`rescued`], so a wait that lost its limit ends at the case's
-/// own bound with a signal as its cause, and the case fails on the stop's sentence.
+/// own bound with a signal as its cause, and the case fails on the stop's sentence. The case
+/// runs in a role of its own, as [`in_role`] states, so a wait that reads no record ends with
+/// the role.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_limit_stops_the_process_group_of_a_pooled_job() {
     use super::super::quint::led;
 
+    const NAME: &str = "the_limit_stops_the_process_group_of_a_pooled_job";
+    if !in_role(NAME, "KESTRIKE_POOL_LIMIT_GROUP") {
+        return;
+    }
     let scratch = Scratch::new("pool-limit-group");
     let quint = scratch.0.join("quint");
     let token = format!("limit-{}", std::process::id());
     let _gate = gated(&quint, &token, "wait");
     let limit = Duration::from_secs(2);
     let mut child = leader(&quint, &scratch.0);
-    let pinned = member(&scratch.0.join("member"), &token);
+    let pinned = member_within(&scratch.0.join("member"), &token, setup());
     let at = std::time::Instant::now();
     let outcome = if pinned.is_ok() {
         led(&mut child, limit, &rescued(), &mut crate::process::pidfd)
@@ -1414,13 +1436,18 @@ fn a_signal_recorded_as_the_leader_ends_stops_the_group_the_leader_left() {
 /// signal. For a job at its limit and for one behind a recorded signal, `led` then holds the
 /// leader unreaped, ends it and its group by its id, reaps it and keeps the stop's error. The
 /// member ignores SIGTERM and ends by that SIGKILL. The row of the limit records no signal
-/// until [`rescued`] holds one, so a wait that lost its limit fails that row on its cause.
+/// until [`rescued`] holds one, so a wait that lost its limit fails that row on its cause. The
+/// case runs in a role of its own, as [`in_role`] states.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_refused_stop_ends_the_leader_and_its_group_by_the_leaders_id() {
     use super::super::quint::{Cause, Failure, led};
     use std::os::unix::process::ExitStatusExt;
 
+    const NAME: &str = "a_refused_stop_ends_the_leader_and_its_group_by_the_leaders_id";
+    if !in_role(NAME, "KESTRIKE_POOL_REFUSED_STOP") {
+        return;
+    }
     let short = Duration::from_millis(300);
     let long = Duration::from_secs(60);
     for (row, limit, signal) in [("limit", short, None), ("signal", long, Some(libc::SIGHUP))] {
@@ -1430,7 +1457,7 @@ fn a_refused_stop_ends_the_leader_and_its_group_by_the_leaders_id() {
         let _gate = gated(&quint, &token, "wait");
         let mut child = leader(&quint, &scratch.0);
         let held = crate::process_support::Pinned::child(&child);
-        let pinned = member(&scratch.0.join("member"), &token);
+        let pinned = member_within(&scratch.0.join("member"), &token, setup());
         let mut opens = 0;
         let mut refuse = |_: u32| {
             opens += 1;
@@ -1709,19 +1736,25 @@ fn a_failed_read_of_a_running_leader_stops_its_group() {
 
 /// `led_by` treats `EINTR` as `Held::Running`, so retries share the original job deadline. The
 /// wait's signal record is [`rescued`], so a wait that lost that deadline fails the case on its
-/// cause.
+/// cause. The case runs in a role of its own, as [`in_role`] states, so a read that is taken
+/// again with no look at the deadline or the record ends with the role.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_read_of_the_leader_that_a_signal_interrupts_is_taken_again_under_the_job_s_limit() {
     use super::super::quint::{Cause, Failure, led_by};
     use std::os::unix::process::ExitStatusExt;
 
+    const NAME: &str =
+        "a_read_of_the_leader_that_a_signal_interrupts_is_taken_again_under_the_job_s_limit";
+    if !in_role(NAME, "KESTRIKE_POOL_INTERRUPTED_READ") {
+        return;
+    }
     let scratch = Scratch::new("pool-interrupted-read");
     let quint = scratch.0.join("quint");
     let token = format!("interrupted-read-{}", std::process::id());
     let _gate = gated(&quint, &token, "wait");
     let mut child = leader(&quint, &scratch.0);
-    let pinned = member(&scratch.0.join("member"), &token);
+    let pinned = member_within(&scratch.0.join("member"), &token, setup());
     let mut reads = 0;
     let mut interrupted = |_: u32| {
         reads += 1;
