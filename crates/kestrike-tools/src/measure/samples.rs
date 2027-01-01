@@ -582,6 +582,12 @@ pub enum Departure {
     Unheld {
         line: usize,
     },
+    Sized {
+        line: usize,
+    },
+    Shifted {
+        key: u64,
+    },
 }
 
 impl fmt::Display for Departure {
@@ -624,6 +630,15 @@ impl fmt::Display for Departure {
                 f,
                 "line {line}: is a row of a phase that the file's roles do not name, and such a \
                  phase holds no row"
+            ),
+            Departure::Sized { line } => write!(
+                f,
+                "line {line}: states another body size than the class of its tape's key holds, \
+                 and a file of roles holds each row to that size"
+            ),
+            Departure::Shifted { key } => write!(
+                f,
+                "the shift raises key {key} of the tape's steady misses past the largest key"
             ),
         }
     }
@@ -680,7 +695,13 @@ impl Samples {
 
     /// `taped_as` holds a file of `roles` to the tape: each phase that `roles` names by the rule
     /// [`taped`](Self::taped) holds it to, with the key of each steady miss read `roles.shift`
-    /// above the tape's, and each other phase to no row ([`Departure::Unheld`]).
+    /// above the tape's, and each other phase to no row ([`Departure::Unheld`]). It holds two
+    /// things more than `taped` does. The body size of each row of a named phase is the size of
+    /// the class of its tape's key, which for a steady miss and its fill is the row's key with
+    /// the shift taken off ([`Departure::Sized`]): `taped` holds a row's key and not its size, so
+    /// a file whose fills state other sizes passes it and gives another rate. And a shift that
+    /// raises a steady miss key of the tape past the largest key is refused
+    /// ([`Departure::Shifted`]), where a sum that stopped at that key would read two shifts as one.
     pub fn taped_as(&self, workload: &Workload, roles: Roles) -> Result<(), Departure> {
         self.taped_held(workload, &|_| Vec::new(), &|_, _| "get", Some(roles))
     }
@@ -696,6 +717,17 @@ impl Samples {
         let rate = workload.requests_per_second();
         let population = workload.population_objects();
         let shift = roles.map_or(0, |roles| roles.shift);
+        let steady_rows = rate.saturating_mul(workload.steady_s());
+        if roles.is_some_and(|roles| roles.steady) {
+            let taken = (0u64..).zip(tape.open());
+            let taken = taken.take_while(|(row, _)| *row < steady_rows);
+            let misses = taken.map(|(_, (_, key))| key);
+            let highest = misses.filter(|key| *key >= population).max();
+            if let Some(key) = highest.filter(|key| key.checked_add(shift).is_none()) {
+                return Err(Departure::Shifted { key });
+            }
+        }
+        let sized = tape.bytes();
         let raised = |key: u64| match key >= population {
             true => key.saturating_add(shift),
             false => key,
@@ -729,7 +761,7 @@ impl Samples {
                 PhaseName::Load => filled(name, rows(Op::Fill), tape.load(), false)?,
                 PhaseName::Refill => filled(name, rows(Op::Fill), tape.load(), true)?,
                 PhaseName::Steady => {
-                    let count = rate.saturating_mul(workload.steady_s());
+                    let count = steady_rows;
                     let taken = open.take_while(|(row, _)| *row < count);
                     let taken = taken.map(|(row, (offset, key))| (row, (offset, raised(key))));
                     replayed(name, rows(Op::Get), taken, phase.begin_us, None, word)?;
@@ -741,6 +773,20 @@ impl Samples {
                     let origin = phase.command_us.unwrap_or(phase.begin_us);
                     let taken = open.take_while(|(_, (offset, _))| *offset < span_us);
                     replayed(name, rows(Op::Get), taken, origin, Some(span_us), word)?;
+                }
+            }
+            if roles.is_some() {
+                // A steady miss and its fill stand `shift` above the tape's key, and the class is
+                // the tape key's.
+                let taped = |key: u64| match name == PhaseName::Steady && key >= population {
+                    true => key.checked_sub(shift),
+                    false => Some(key),
+                };
+                let other = |row: &Row| taped(row.key).map(&sized) != Some(row.bytes);
+                if let Some(at) = phase.rows.iter().position(other) {
+                    return Err(Departure::Sized {
+                        line: opening + 1 + at,
+                    });
                 }
             }
             opening += phase.rows.len() + 2;

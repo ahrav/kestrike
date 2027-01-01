@@ -1896,3 +1896,84 @@ fn a_file_of_one_span_is_held_to_the_rows_of_its_roles_and_to_no_row_elsewhere()
         "line 3: is a row of a phase that the file's roles do not name, and such a phase holds no row"
     );
 }
+
+/// A file of roles is held to the body size of each row, and to a shift that raises no key past
+/// the largest. Every key of the golden workload is of the class of 1,048,576 bytes. A row of a
+/// named phase that states the other class's size, 4,096 bytes, is refused at its line: a fill
+/// of the load, and in the second span's file a hit, a miss and the fill of that miss, whose key
+/// stands two above the tape's. `taped`, the form without roles, holds a row's key and not its
+/// size, and passes the whole golden file with its first fill resized, as it did. A shift that
+/// raises the tape's highest steady miss, key 9, past the largest key is refused with that key,
+/// whatever keys the file holds: under such a shift and under the one below it a file whose two
+/// misses both state the largest key is refused, where a sum that stopped at the largest key
+/// would take the file under both. The largest shift that raises no key past it is held to the
+/// tape as every other. A check that held a row's key alone would pass each resized row, and the
+/// judge would print the rate of other bytes than the tape's.
+#[test]
+fn a_file_of_roles_is_held_to_each_row_s_size_and_to_a_shift_that_raises_no_key_past_the_largest() {
+    let workload = Workload::read(WORKLOAD).expect("the golden workload reads");
+    let read = |text: &str| Samples::read(text.as_bytes()).expect("the file reads");
+    let roles = |load: bool, steady: bool, shift: u64| Roles {
+        load,
+        steady,
+        shift,
+    };
+    let resized = |text: &str, line: usize| {
+        let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+        let row = &mut lines[line - 1];
+        assert!(
+            row.contains(",1048576,"),
+            "premise: a row of the class: {row}"
+        );
+        *row = row.replacen(",1048576,", ",4096,", 1);
+        joined(&lines)
+    };
+    let first = of_roles(&[2, 3, 4], 0);
+    let second = of_roles(&[0, 2, 3, 4], 2);
+    let held = roles(true, true, 0);
+    assert_eq!(read(&first).taped_as(&workload, held), Ok(()), "premise");
+    let sized = |line: usize| Err(Departure::Sized { line });
+    assert_eq!(
+        read(&resized(&first, 3)).taped_as(&workload, held),
+        sized(3)
+    );
+    // The second file: the header, the load's two lines and the steady's opening line stand
+    // ahead of its first get, a hit, on line 5; its first miss and that miss's fill follow.
+    for line in [5, 6, 7] {
+        let other = read(&resized(&second, line));
+        assert_eq!(
+            other.taped_as(&workload, roles(false, true, 2)),
+            sized(line)
+        );
+    }
+    assert_eq!(
+        read(&resized(GOLDEN, 3)).taped(&workload),
+        Ok(()),
+        "no roles"
+    );
+    let text = Departure::Sized { line: 3 }.to_string();
+    assert_eq!(
+        text,
+        "line 3: states another body size than the class of its tape's key holds, and a file of roles holds each row to that size"
+    );
+
+    let largest = u64::MAX.to_string();
+    let at_largest = second
+        .replace(",10,", &format!(",{largest},"))
+        .replace(",11,", &format!(",{largest},"));
+    assert_ne!(
+        at_largest, second,
+        "premise: the misses state the largest key"
+    );
+    let shifted = Err(Departure::Shifted { key: 9 });
+    for shift in [u64::MAX, u64::MAX - 1, u64::MAX - 8] {
+        let over = read(&at_largest).taped_as(&workload, roles(false, true, shift));
+        assert_eq!(over, shifted, "a shift of {shift}");
+    }
+    let highest = read(&at_largest).taped_as(&workload, roles(false, true, u64::MAX - 9));
+    assert_eq!(highest, Err(Departure::Untaped { line: 6 }), "no overflow");
+    assert_eq!(
+        Departure::Shifted { key: 9 }.to_string(),
+        "the shift raises key 9 of the tape's steady misses past the largest key"
+    );
+}

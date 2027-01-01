@@ -38,7 +38,7 @@ const LATER: [(&str, &str); 19] = [
     ),
     (
         "crates/kestrike-tools/src/measure/samples.rs",
-        "305dd5e4021a7438a2b5668e1c03dc4ad7c02dd9beb5e29415b76a75c3e31114",
+        "0a7dd91ca552153786953a8c933c33be8fe9883ced1ad7ce647ebf2dd4f1c3ca",
     ),
     (
         "crates/kestrike-tools/src/measure/tape.rs",
@@ -66,7 +66,7 @@ const LATER: [(&str, &str); 19] = [
     ),
     (
         "crates/kestrike-tools/src/tools/measure_judge.rs",
-        "d3651afcbc3df9e57b3c95c32741f1992c3b9dc380115b091360bef6133cf70f",
+        "d27a7c31c3af0f1c5389fffcdd434367f0484c839b12ff1f582fdaac0c4d872f",
     ),
     (
         "crates/kestrike-tools/src/tools/measure_tape.rs",

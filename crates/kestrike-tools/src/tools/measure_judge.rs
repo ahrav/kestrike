@@ -550,7 +550,11 @@ the rows of the tape that the file holds, load, steady or load,steady, and N the
 of each steady miss stands above the tape's, digits alone, 0 for a span that plays the tape's own
 keys and above 0 beside the role steady alone. Each phase that ROLES names is held to the tape by
 the rule of the form without --roles, with N added to the key of each steady miss, and each other
-phase to no row; the file still holds the header and all five phases. The lines are those of the
+phase to no row; the file still holds the header and all five phases. This form holds two things
+more: the body size of each row of a named phase is the size of the class of its tape's key, which
+for a steady miss and its fill is the row's key less N, and an N that raises a steady miss key of
+the tape past 18446744073709551615 is refused. The form without --roles holds a row's key and not
+its size, as it did. The MEASURE lines are those of the
 named phases alone, by the same reduction: fill-throughput of load, and the four hit-latency lines
 and fill-latency-p99 of steady. --roles stands with --shift and with no --targets; the form
 without it refuses every file that it refused before.

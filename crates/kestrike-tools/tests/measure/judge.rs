@@ -332,8 +332,12 @@ fn golden_of_roles(emptied: &[&str], shift: u64) -> String {
 /// role that it does not hold, and for the whole golden file, whose saturation holds rows. A
 /// usage fault exits 2: either flag without the other, `--roles` beside `--targets`, a value of
 /// `--roles` that is no list of its two words in their order, a shift that is no whole number in
-/// digits alone, and a shift above 0 with no role `steady`. A judge that read the flags and held
-/// the file to no tape would exit 0 for each refused file.
+/// digits alone, and a shift above 0 with no role `steady`. Under the roles the judge also
+/// refuses, with exit 1 and no line, a file whose first fill states the other class's size, and
+/// the second file under a shift that raises the tape's highest miss key past the largest key.
+/// The form without `--roles` holds a row's key and not its size, as it did: it judges the whole
+/// golden file with that fill resized and prints another rate than the golden one. A judge that
+/// read the flags and held the file to no tape would exit 0 for each refused file.
 #[test]
 fn the_roles_form_takes_one_file_of_a_span_and_the_plain_form_refuses_it_as_before() {
     let scratch = Bench::new();
@@ -358,7 +362,7 @@ fn the_roles_form_takes_one_file_of_a_span_and_the_plain_form_refuses_it_as_befo
         .find(|line| line.contains("fill-throughput"));
     let rate = format!("{}\n", rate.expect("the golden rate line"));
     let (code, printed, said) = over(&first, &["--roles", "load,steady", "--shift", "0"]);
-    assert_eq!((code, printed), (Some(0), rate), "{said}");
+    assert_eq!((code, printed), (Some(0), rate.clone()), "{said}");
     for unheld in [
         "restart",
         "refill",
@@ -378,7 +382,20 @@ fn the_roles_form_takes_one_file_of_a_span_and_the_plain_form_refuses_it_as_befo
     assert_eq!(code, Some(0));
     assert!(printed.contains(r#"GETS {"phase": "steady", "gets": 6, "refused": 0, "error": 0}"#));
 
-    let refused: [(&str, &[&str], &str); 7] = [
+    let smaller = |text: String| text.replacen(",1048576,", ",4096,", 1);
+    let resized = smaller(golden_of_roles(&["saturation", "restart", "refill"], 0));
+    let resized = scratch.file("resized", resized.as_bytes());
+    let refused: [(&str, &[&str], &str); 9] = [
+        (
+            &resized,
+            &["--roles", "load,steady", "--shift", "0"],
+            "line 3: states another body size than the class of its tape's key holds",
+        ),
+        (
+            &second,
+            &["--roles", "steady", "--shift", "18446744073709551615"],
+            "the shift raises key 9 of the tape's steady misses past the largest key",
+        ),
         (
             &first,
             &[],
@@ -424,6 +441,16 @@ fn the_roles_form_takes_one_file_of_a_span_and_the_plain_form_refuses_it_as_befo
         );
         assert!(said.contains(reason), "{extra:?}: {said}");
     }
+    // The form without roles holds a row's key and not its size, as it did: the whole golden file
+    // with its first fill resized is judged, and its rate is another than the golden one.
+    let golden_text = String::from_utf8(read(&golden("samples.jsonl"))).expect("UTF-8");
+    let unheld = scratch.file("unheld", smaller(golden_text).as_bytes());
+    let (code, printed, said) = over(&unheld, &[]);
+    assert_eq!(code, Some(0), "{said}");
+    assert!(
+        printed.contains("fill-throughput") && !printed.contains(rate.trim_end()),
+        "{printed}"
+    );
     let targets = whole.clone();
     let faults: [(&[&str], &str); 8] = [
         (&["--shift", "0"], "--shift stands beside --roles alone"),
