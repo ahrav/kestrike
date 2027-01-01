@@ -4966,6 +4966,49 @@ fn a_held_invalidate_settles_by_a_removal_record_exactly_where_its_suffix_reads_
     assert!(!settled(own, &[(0, 0, &[2])], 9), "for no captured object");
 }
 
+/// A Publish at an open whose load left out two of the entries that its checkpoint captured, one by a committed coverage
+/// page and one by a whole removal record in the lost tenure's suffix, counts both as omitted ([`Opened`]).
+#[test]
+fn a_publish_at_an_open_counts_an_entry_left_out_by_its_page_and_one_by_its_removal_record() {
+    use super::super::{Event, Left};
+    const LOST: Tenure = Tenure { g: 3, a: 10 };
+    const NEXT: Tenure = Tenure { g: 3, a: 12 };
+    let config = Config::host_loss(1);
+    let mut draws = Draws::record(config.root);
+    let fleet = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS).expect("a seeded fleet");
+    let mut cell = fleet.cells.into_iter().next().expect("a cell");
+    let (restored, cut) = cell.world.cuts[0];
+    for (n, left) in [(1, Left::Covered), (2, Left::Removed { frozen: 2 })] {
+        cell.invalidated.insert(n);
+        cell.world.events.push(Event::Unanswered {
+            n,
+            label: first(n),
+            tenure: LOST,
+            left: Some(left),
+        });
+    }
+    let activated = Event::Activate {
+        tenure: NEXT,
+        cut: Some(cut),
+    };
+    cell.world.events.push(activated);
+    let named = crate::failover::records::NamedCheckpoint {
+        slot: 1,
+        session: super::degraded::fence_of(NEXT),
+        capture: 1,
+        ..restored
+    };
+    let own = crate::oracle::CutId(cut.0 + 1);
+    cell.world.record_cut(named, own);
+    let opened = Opened {
+        shard: cell.placement.shard,
+        restored,
+        named,
+        omitted: 2,
+    };
+    assert_eq!(cell.opened(), [opened]);
+}
+
 #[test]
 fn a_saturated_page_excludes_a_captured_object_at_every_version() {
     use crate::failover::records::CoveragePage;

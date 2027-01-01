@@ -3917,18 +3917,19 @@ impl Cell {
                 let row = |event: &Event| matches!(event, Event::Captured { n: of, cut: under, .. } if (*of, *under) == (n, source));
                 events.iter().any(row)
             };
-            let covered = |n: u8| {
+            let left_out = |n: u8| {
                 let removal = |event: &Event| match event {
                     Event::Invalidate { n: of, .. } => *of == n,
                     Event::Unanswered { n: of, left, .. } => {
-                        *of == n && *left == Some(super::Left::Covered)
+                        use super::Left::{Covered, Removed};
+                        *of == n && matches!(left, Some(Covered | Removed { .. }))
                     }
                     _ => false,
                 };
                 events[..activated].iter().any(removal)
             };
             let omitted = (self.world.objects.iter().map(|object| object.n))
-                .filter(|&n| held(n) && covered(n) && self.excludes(publisher, n))
+                .filter(|&n| held(n) && left_out(n) && self.excludes(publisher, n))
                 .count();
             rows.push(Opened {
                 shard: self.placement.shard,
