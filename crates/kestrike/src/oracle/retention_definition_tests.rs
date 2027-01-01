@@ -145,6 +145,33 @@ fn a_label_acknowledged_behind_its_own_capture_fails_at_the_capture() {
 }
 
 #[test]
+fn a_mark_of_another_operation_makes_no_history() {
+    let marks = [
+        ("0<A", "! w @5 @- <9 ~"),
+        ("T<0", "? ! w @5 @- <9 ~ +"),
+        ("x1", "w @5 <9 +"),
+        ("m", "w @- <9 ~ +"),
+        ("hA", "? ! w @- <9 ~ +"),
+        ("dA", "? ! w @- <9 ~ +"),
+        ("eA", "? ! w @5 @- <9 ~ +"),
+        ("rA", "? ! w @5 @- <9 ~ +"),
+        ("uA", "? ! w @5 @- <9 ~"),
+        ("B2", "+"),
+    ];
+    for (op, marks) in marks {
+        let history = format!("A1 0<A T<0 {op}");
+        assert!(rows(&steps(&history)).is_some(), "{history}");
+        for mark in marks.split(' ') {
+            assert!(
+                rows(&steps(&format!("{history}{mark}"))).is_none(),
+                "{history}{mark}"
+            );
+        }
+    }
+    assert!(rows(&steps("A1 0<A 0'T<0")).is_none());
+}
+
+#[test]
 fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
     let mut counts = Counts::default();
     let mut met = HashSet::new();
@@ -163,10 +190,10 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 4_430,
-        wrong_passes: 1_220,
-        wrong_failures: 305,
-        other_rule: 299,
+        histories: 4_458,
+        wrong_passes: 1_229,
+        wrong_failures: 308,
+        other_rule: 300,
         other_row: 87,
         other_key_rule: 143,
         orders_part: 0,
@@ -303,6 +330,8 @@ const NAMED: &[Named] = &[
     ("A1w? (1A3?@5 0<A m@3 )1 1<A T<1 rA", LIVE_ONLY, 8, PARTS),
     ("A1w? (1B3?@5 0<A m@3 )1 1<B T<1 rB", PASS, 0, SAME),
     ("A1 B2w? 0<B T<0 B3? 1<B T<1", PASS, 0, PARTS),
+    // A capture that timed out recorded no event: it is none and bars nothing.
+    ("A1w? 0<A? A2? 1<A T<1 rA", PASS, 0, SAME),
     // The capture bars the attempt that would explain the expiry.
     ("A1w?<5 0<A T<0 A2?<5 dA@9 uA", LIVE_ONLY, 5, PARTS),
     // One landing for a label in a whole history, also behind its removal. The
