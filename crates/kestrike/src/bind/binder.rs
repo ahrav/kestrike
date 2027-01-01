@@ -587,9 +587,11 @@ enum VfioUnbind<'g> {
     /// Any: a failed bind restores the devices it moved itself, under the
     /// device locks it still holds. Given a `HeldDirectory` for a device,
     /// each write of the restore requires that the device's address still
-    /// names that directory, and the restore returns `Changed` otherwise.
+    /// names that directory, and the restore returns `Changed` otherwise. The
+    /// write of the override goes through that directory.
     Moved(&'g HeldDirectory),
-    /// The devices whose VFIO group guard release holds.
+    /// The devices whose VFIO group guard release holds. The restore uses the
+    /// `HeldDirectory` as it does for `Moved`.
     Guarded(&'g [&'g String], &'g HeldDirectory),
 }
 
@@ -2982,6 +2984,8 @@ impl<K: Kernel> Binder<K> {
     /// The unbind goes to that driver's own
     /// [unbind file](Host::unbind_file), which the kernel refuses when
     /// another actor has moved the device off it before the write arrives.
+    /// The closing read goes by the address, so the restore compares the
+    /// address with the held directory once more behind it.
     fn restore(
         &self,
         bdf: &str,
@@ -2989,10 +2993,8 @@ impl<K: Kernel> Binder<K> {
         original_override: Option<&str>,
         unbind: VfioUnbind<'_>,
     ) -> Result<(), BindError> {
-        let (held, override_file) = match unbind {
-            VfioUnbind::Moved(held) => (held, held.anchored().join("driver_override")),
-            VfioUnbind::Guarded(_, held) => (held, self.host.pci(bdf).join("driver_override")),
-        };
+        let (VfioUnbind::Moved(held) | VfioUnbind::Guarded(_, held)) = unbind;
+        let override_file = held.anchored().join("driver_override");
         let written = |step, path, value: &str| {
             if !self.names(bdf, held) {
                 return Err(BindError::Changed);
@@ -3032,7 +3034,11 @@ impl<K: Kernel> Binder<K> {
         }
         let recorded = original_override.unwrap_or("\n");
         written("override", override_file, recorded)?;
-        self.expect("restore", bdf, original_driver, original_override)
+        let closed = self.expect("restore", bdf, original_driver, original_override);
+        if !self.names(bdf, held) {
+            return Err(BindError::Changed);
+        }
+        closed
     }
 
     /// Restores every recorded device once the application stopped, the

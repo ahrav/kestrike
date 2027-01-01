@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 use super::super::cell::binding::{
     Host as CellHost, Manifest, OwnerLock, Recorded, Resolved, Unbound,
 };
-use super::super::cell::commands::{Owner, Var, once_each, own_euid, pinned, ruled, told};
+use super::super::cell::commands::{
+    Owner, Var, exit_told, once_each, own_euid, pinned, ruled, told,
+};
 use super::super::cell::exercise::last_start;
 use super::super::cell::inputs::{Base, Placed, Reader, placed};
 use super::super::cell::measure::{Ahead, Left, Reads, Steps, Unlocated, Untenured};
@@ -1666,7 +1668,8 @@ pub(super) fn start_over<U: Units>(
                     return usage(&format!("the start history: {:?}", error.kind()));
                 }
             };
-            match launch(exercise, held, manifest, units, &binder, workload_sha256) {
+            let ended = launch(exercise, held, manifest, units, &binder, workload_sha256);
+            match exit_told(ended) {
                 0 => recorded_as(&pinned(held), (takes, form), before),
                 exit => exit,
             }

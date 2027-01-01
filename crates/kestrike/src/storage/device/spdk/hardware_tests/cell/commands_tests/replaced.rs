@@ -128,7 +128,7 @@ fn start(stood: &RefCell<Stood>, var: Var<'_>, kinded: bool) -> i32 {
         let held = state_held(&exercise.base.state, euid()).unwrap();
         let clocks = ((Some(1), None, None), true);
         let caller = (euid(), &stood.host);
-        let exit = launched(var, &held, &binder, inputs, &mut units, clocks, caller);
+        let exit = exit_told(launched(var, &held, &binder, inputs, &mut units, clocks, caller));
         assert!(units.ran.is_empty(), "a refused bind runs no unit: {:?}", units.ran);
         exit
     };

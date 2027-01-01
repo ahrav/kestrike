@@ -663,19 +663,6 @@ pub(crate) fn successor_command(var: Var<'_>) -> i32 {
     })
 }
 
-/// `first_host` admits the form of a check under the event arm: the check judges the first host's own successor and, beside
-/// the peer's records, the second host's.
-///
-/// # Errors
-///
-/// None for a form of today. A form that no check judges belongs here.
-pub(crate) fn first_host(form: Option<Form>) -> Result<(), String> {
-    match form {
-        None => Ok(()),
-        Some(Form::Own | Form::Foreign | Form::Refused) => Ok(()),
-    }
-}
-
 fn elsewhere(form: Form) -> String {
     let rule = "its successor runs on the second host, whose cycle this directory does not hold";
     Reader::refused(TAKEOVER, form.word(), rule)

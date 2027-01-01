@@ -9458,7 +9458,9 @@ fn a_start_refused_for_its_reserve_frees_the_lifecycle_lock_ahead_of_a_stalled_d
         let caller = (euid(), &host);
         let held = state_held(&exercise.base.state, euid()).unwrap();
         let launched = super::commands::launched;
-        let exit = launched(&var, &held, &binder, inputs, &mut units, clocks, caller);
+        let exit = exit_told(launched(
+            &var, &held, &binder, inputs, &mut units, clocks, caller,
+        ));
         super::owner_tests::put(&root.join("ended"), exit.to_string().as_bytes()).unwrap();
         return;
     }
@@ -12102,7 +12104,7 @@ fn a_failed_read_of_the_final_ready_line_ends_the_owner_while_start_accepts_the_
     let open = open_record(base, 1, &opened(Opened::Warm));
     let printed = String::from_utf8(out).unwrap();
     assert_eq!(printed, format!("\nOPEN {}\n", open.trim_end()));
-    assert_eq!(exit_told(unopened), 0, "start's exit");
+    assert_eq!(exit_told(unopened.map(|()| 0)), 0, "start's exit");
     assert_eq!(units.ran.len(), 1, "one unit launched");
 }
 
@@ -14386,11 +14388,11 @@ fn a_refused_open_has_no_failure_reason_and_start_exits_1() {
     assert_eq!(released, 1);
     assert_eq!(failure, Err(Vec::new()));
     assert_eq!(
-        exit_told(failure),
+        exit_told(failure.map(|()| 0)),
         1,
         "a refusal with no reasons is still a failure"
     );
-    assert_eq!(exit_told(Ok(())), 0);
+    assert_eq!(exit_told(Ok(0)), 0);
 }
 
 fn submit_open_for_case(
@@ -14576,7 +14578,7 @@ fn failed_open_write_child(root: &Path) {
     assert_eq!(failure, Err(vec!["standard output: WriteZero".to_owned()]));
     assert_eq!(released, 1);
     super::owner_tests::put(&root.join("unwound"), b"").unwrap();
-    let exit = exit_told(failure);
+    let exit = exit_told(failure.map(|()| 0));
     super::owner_tests::put(&root.join("ended"), exit.to_string().as_bytes()).unwrap();
 }
 
@@ -15983,8 +15985,8 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
         assert_eq!(launched.matches(text).count(), 1, "{text}");
         launched.find(text).unwrap()
     };
-    let submit = "letunopened=submit_bound(var,binder,(base,ordinal,&executable,workload_sha256),&admitted,units,&clock_us,);";
-    let report = "exit_told(unopened)";
+    let submit = "letended=submit_bound(var,binder,(base,ordinal,&executable,workload_sha256),&admitted,units,&clock_us,);";
+    let report = "ended.map(|()|0)";
     let release = launched.rfind("drop(cycle);").unwrap();
     assert!(
         at(submit) + submit.len() <= release && release < at(report),
@@ -15997,7 +15999,7 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
         "lethanded=|serial:&str,whole:Option<&Recorded>|{window(&mutclock_us,base.limit_s).is_some_and(|limit|{released(binder,serial,whole,(&mutclock_us,limit),base.limit_s).0})};",
         "letwrote=held_to(device.step,device.bound.as_ref(),bound.as_ref().ok()).cloned();",
         "letrelease=|made:Option<&Recorded>|{lethand=|whole:Option<&Recorded>|handed(handed_serial(&device.serial,made),whole);held_or_kept(made.or(wrote.as_ref()),hand)};",
-        "letadmitted=matchprelaunch(bound,custody,release){Ok(admitted)=>admitted,Err(reason)=>{drop(cycle);returnfailed(&reason);}};",
+        "letadmitted=matchprelaunch(bound,custody,release){Ok(admitted)=>admitted,Err(reason)=>{drop(cycle);returnOk(failed(&reason));}};",
         submit,
     ];
     let places: Vec<usize> = order.iter().map(|text| at(text)).collect();
@@ -16015,7 +16017,7 @@ fn start_makes_its_binder_ahead_of_any_write_and_hands_its_admitted_record_to_th
     assert_eq!(submitted.matches(waited).count(), 1, "{submitted}");
     assert_eq!(launched.matches("handed(").count(), 1, "{launched}");
     let started = body("\npub(crate) fn start_of(");
-    let handed = "|exercise,held,manifest,units,binder,workload_sha256|{launched(var,held,binder,(exercise,manifest,workload_sha256),units,(clocks,host_time),(0,&host),)}";
+    let handed = "|exercise,held,manifest,units,binder,workload_sha256|{exit_told(launched(var,held,binder,(exercise,manifest,workload_sha256),units,(clocks,host_time),(0,&host),))}";
     assert_eq!(started.matches(handed).count(), 1, "{started}");
     assert_eq!(started.matches("workload_sha256").count(), 2, "{started}");
     assert_eq!(launched.matches("workload_sha256").count(), 2, "{launched}");
@@ -16547,7 +16549,7 @@ fn a_failed_start_releases_through_unwound_alone_with_ceasing_s_result() {
     let told = &source[source.find("\npub(crate) fn exit_told(").unwrap()..];
     let told = tokens(&told[..told.find("\n}\n").unwrap()]);
     let printing = concat!(
-        "letErr(reasons)=unopenedelse{return0;};",
+        "letreasons=matchended{Ok(exit)=>returnexit,Err(reasons)=>reasons,};",
         "forwhyinreasons{told(format_args!(\"\"));}1",
     );
     assert!(told.ends_with(printing), "{told}");
@@ -16684,7 +16686,7 @@ fn launched_on<'h>(
     clock: &dyn Fn() -> Option<u64>,
 ) -> (i32, Recording<'h>) {
     let (unopened, units) = launched_under(bound, steps, launch, clock, |base| base);
-    (exit_told(unopened), units)
+    (exit_told(unopened.map(|()| 0)), units)
 }
 
 /// `launched_under` submits the bound's unit under the base that `rebased` makes of the bound's own, and returns what `submit_bound` returned.
@@ -17653,7 +17655,9 @@ fn a_start_whose_hand_back_ahead_of_its_launch_finds_standard_output_full_frees_
         let held = state_held(&exercise.base.state, euid()).unwrap();
         let launched = super::commands::launched;
         let full = FullOut::begin(case);
-        let exit = launched(&var, &held, &binder, inputs, &mut units, clocks, caller);
+        let exit = exit_told(launched(
+            &var, &held, &binder, inputs, &mut units, clocks, caller,
+        ));
         drop(full);
         let free = lifecycle(&root.join("state")).is_ok();
         let ended = format!("{exit} {free}");
@@ -18165,14 +18169,18 @@ fn a_start_beside_a_held_lifecycle_lock_exits_2_ahead_of_its_listing_its_bind_an
             drop(holder);
             ended.is_ok()
         });
-        let exit = launched(&var, &held, &binder, inputs, &mut units, clocks, caller);
+        let exit = exit_told(launched(
+            &var, &held, &binder, inputs, &mut units, clocks, caller,
+        ));
         let told = returned.send(()).is_ok();
         (exit, told && kept.join().unwrap())
     });
     let refused = (beside, binds.get(), root.join("held").exists());
     assert_eq!(refused, ((2, true), 0, false), "beside a held lock");
     assert_eq!(written(&state), before, "beside a held lock: no record");
-    let exit = launched(&var, &held, &binder, inputs, &mut units, clocks, caller);
+    let exit = exit_told(launched(
+        &var, &held, &binder, inputs, &mut units, clocks, caller,
+    ));
     let reached = (exit, binds.get(), root.join("held").exists());
     assert_eq!(reached, (1, 1, true), "the same start with the lock free");
 }
@@ -18354,15 +18362,10 @@ fn prelaunch_bind_refusal_child(root: &Path) {
     let caller = (euid(), &host);
     let held = state_held(&exercise.base.state, euid()).unwrap();
     let launched = super::commands::launched;
-    let exit = launched(
-        &var,
-        &held,
-        &binder,
-        inputs,
-        &mut Marking(root, Vec::new()),
-        clocks,
-        caller,
-    );
+    let mut units = Marking(root, Vec::new());
+    let exit = exit_told(launched(
+        &var, &held, &binder, inputs, &mut units, clocks, caller,
+    ));
     super::owner_tests::put(&root.join("ended"), exit.to_string().as_bytes()).unwrap();
 }
 
@@ -18399,7 +18402,15 @@ fn a_start_s_launch_opens_the_directory_start_holds_and_writes_its_start_record_
             let clocks = ((Some(1), None, None), true);
             let inputs = (exercise, manifest, workload_sha256);
             let launched = super::commands::launched;
-            launched(&var, held, binder, inputs, units, clocks, (euid(), &host))
+            exit_told(launched(
+                &var,
+                held,
+                binder,
+                inputs,
+                units,
+                clocks,
+                (euid(), &host),
+            ))
         },
     );
     let handed = handed.expect("start reaches its launch");
@@ -19236,7 +19247,7 @@ fn a_kind_whose_owner_names_its_own_case_launches_its_unit_on_that_case() {
                 let clock = || stepped(&now);
                 let unopened = submit_bound(&var, owner, given, &binding, &mut units, &clock);
                 ran = units.ran;
-                exit_told(unopened)
+                exit_told(unopened.map(|()| 0))
             },
         );
         assert_eq!(exit, 1, "{case}: the wait ends with an absent open record");
@@ -19258,7 +19269,7 @@ fn start_of_forwards_its_kind_to_start_by_and_its_binder_to_the_launch() {
     let forwards = [
         "letvar:Var<'_>=&passed_once(var);letmicros=",
         "start_by(var,(0,(own_euid(),&host)),kind,",
-        "|exercise,held,manifest,units,binder,workload_sha256|{launched(var,held,binder,(exercise,manifest,workload_sha256),units,",
+        "|exercise,held,manifest,units,binder,workload_sha256|{exit_told(launched(var,held,binder,(exercise,manifest,workload_sha256),units,",
     ];
     for forward in forwards {
         assert_eq!(start_of.matches(forward).count(), 1, "{start_of}");
@@ -19406,7 +19417,7 @@ impl super::units::Runner for Spanned<'_> {
 fn a_launch_over_a_reusable_binding_submits_its_unit_under_the_lifecycle_lock() {
     use std::os::unix::fs::MetadataExt;
     let _quiet = super::binding::spawn_quiet();
-    for (opens, exit) in [(true, 0), (false, 1)] {
+    for opens in [true, false] {
         let bound = Bound::under(state_scratch(), "vfio-pci");
         let state = bound.state.as_path();
         std::fs::set_permissions(state, Permissions::from_mode(0o700)).unwrap();
@@ -19445,8 +19456,13 @@ fn a_launch_over_a_reusable_binding_submits_its_unit_under_the_lifecycle_lock() 
         let launched = super::commands::launched;
         let caller = (euid(), &host);
         let ended = launched(&var, &held, &binder, inputs, &mut units, clocks, caller);
-        assert_eq!(ended, exit, "opens {opens}: {:?}", units.held);
         let unit = super::units::unit_name(&exercise.base, 1);
+        let unopened = vec![
+            "the unit ended with no open record".to_owned(),
+            format!("the release failed: start did not hand the device of the unit {unit} back"),
+        ];
+        let end = if opens { Ok(0) } else { Err(unopened) };
+        assert_eq!(ended, end, "opens {opens}: {:?}", units.held);
         let [words] = &units.ran[..] else {
             panic!("opens {opens}: one submission: {:?}", units.ran)
         };
@@ -19524,7 +19540,9 @@ fn a_start_whose_custody_mark_stands_behind_its_bind_s_read_submits_its_unit_wit
         let held = state_held(state, euid()).unwrap();
         let launched = super::commands::launched;
         let caller = (euid(), &host);
-        let ended = launched(&var, &held, &binder, inputs, &mut units, clocks, caller);
+        let ended = exit_told(launched(
+            &var, &held, &binder, inputs, &mut units, clocks, caller,
+        ));
         assert!(marks.get() >= 2, "the bind read the mappings record again");
         assert_eq!(ended, exit, "{malformed:?}: {:?}", units.held);
         assert_eq!(units.ran.len(), submitted, "{malformed:?}: {:?}", units.ran);
@@ -19615,7 +19633,9 @@ fn a_start_under_a_mark_of_the_running_boot_reuses_the_standing_binding_and_subm
     let held = state_held(state, euid()).unwrap();
     let launched = super::commands::launched;
     let caller = (euid(), &host);
-    let ended = launched(&var, &held, &binder, inputs, &mut units, clocks, caller);
+    let ended = exit_told(launched(
+        &var, &held, &binder, inputs, &mut units, clocks, caller,
+    ));
     assert_eq!(ended, 0, "the start under the mark: {:?}", units.held);
     assert_eq!(units.ran.len(), 1, "one unit: {:?}", units.ran);
     assert!(units.stopped.is_empty(), "{:?}", units.stopped);
@@ -19661,7 +19681,9 @@ fn locked_refusal_child(root: &Path) {
     let caller = (euid(), &host);
     let held = state_held(&exercise.base.state, euid()).unwrap();
     let launched = super::commands::launched;
-    let exit = launched(&var, &held, &binder, inputs, &mut units, clocks, caller);
+    let exit = exit_told(launched(
+        &var, &held, &binder, inputs, &mut units, clocks, caller,
+    ));
     super::owner_tests::put(&root.join("ended"), exit.to_string().as_bytes()).unwrap();
 }
 
@@ -20816,9 +20838,9 @@ fn ebs_stop_rows(base: &super::inputs::Base) -> Vec<(&'static str, Plant, bool)>
         ),
     ]);
     // An ENI record whose own address is unspecified, multicast, a loopback address, the limited broadcast
-    // address, outside its recorded subnet or none of the addresses it saves, or whose own
-    // MAC names no single station, reads whole in the stop's read, which takes both fields by their structure
-    // alone. So the stop refuses such a record for its ENI in either format, as it refuses the record of an
+    // address, outside its recorded subnet or none of the addresses it saves, whose own MAC names no single
+    // station, or whose PCI address is the recorded controller's, reads whole in the stop's read, which takes
+    // the three fields by their structure alone. So the stop refuses such a record for its ENI in either format, as it refuses the record of an
     // address inside its subnet and of a MAC that names one station beside them. Each plant replaces the lines
     // it names in a record the writer admits and holds the stop's own read to the ENI's refusal, which is
     // neither a refusal for the field nor the answer of a record that does not read. An address or a MAC that
@@ -20846,7 +20868,7 @@ fn ebs_stop_rows(base: &super::inputs::Base) -> Vec<(&'static str, Plant, bool)>
             );
         })
     };
-    let fields: [(&str, &str, Lines); 12] = [
+    let fields: [(&str, &str, Lines); 13] = [
         (
             "an ENI record at 0.0.0.0 in 0.0.0.0/24",
             "a format 3 record with an ENI at 0.0.0.0 in 0.0.0.0/24",
@@ -20912,6 +20934,11 @@ fn ebs_stop_rows(base: &super::inputs::Base) -> Vec<(&'static str, Plant, bool)>
             "an ENI record that saves no address",
             "a format 3 record with an ENI that saves no address",
             &[("eni.addresses=", "")],
+        ),
+        (
+            "an ENI record at its controller's PCI address",
+            "a format 3 record with an ENI at its controller's PCI address",
+            &[("nvme.bdf=", "0000:00:1e.0"), ("eni.bdf=", "0000:00:1e.0")],
         ),
     ];
     for (four, three, lines) in fields {

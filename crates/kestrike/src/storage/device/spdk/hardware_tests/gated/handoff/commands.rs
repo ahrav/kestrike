@@ -344,7 +344,14 @@ fn start_of(var: Var<'_>, case: &'static str) -> i32 {
                     passed: Vec::new(),
                 };
                 let found = files(&base.state);
-                let exit = launch(exercise, held, manifest, units, &binder, workload_sha256);
+                let exit = commands::exit_told(launch(
+                    exercise,
+                    held,
+                    manifest,
+                    units,
+                    &binder,
+                    workload_sha256,
+                ));
                 let returned = || {
                     let boot = resolve::booted();
                     resolve::returned(&locked(&base.state)?.0, boot.as_deref())

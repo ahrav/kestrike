@@ -2479,7 +2479,7 @@ pub(crate) fn start_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
         kind,
         |base| Systemd::new(base.limit_s),
         |exercise, held, manifest, units, binder, workload_sha256| {
-            launched(
+            exit_told(launched(
                 var,
                 held,
                 binder,
@@ -2487,7 +2487,7 @@ pub(crate) fn start_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
                 units,
                 (clocks, host_time),
                 (0, &host),
-            )
+            ))
         },
     )
 }
@@ -2571,6 +2571,11 @@ pub(crate) fn start_by<U: Units>(
 
 type Clocks = (Option<u64>, Option<u64>, Option<u64>);
 
+/// How a start's launch ended. `Ok` holds the exit of an end that the launch has told itself, and 0 behind an accepted
+/// open. `Err` holds the reasons of a start whose unit was submitted and that hands its device back: none where the
+/// open was refused, its `OPEN` line was printed inside the limit and the unwind met no fault. [`exit_told`] tells them.
+pub(crate) type LaunchEnd = Result<i32, Vec<String>>;
+
 /// `start` requires a record from its bind to hand the volume back. When `whole` is `None`, `held_or_kept` returns
 /// `false` and leaves the binding for `stop`.
 pub(crate) fn held_or_kept(
@@ -2591,7 +2596,7 @@ pub(crate) fn spelled(path: std::io::Result<std::path::PathBuf>) -> Option<Strin
 }
 
 /// `held` is the state directory the caller opened through [`state_held`]. `launched` takes the lifecycle lock in
-/// that directory and writes the start's records there.
+/// that directory and writes the start's records there. The lock is free when it returns.
 pub(crate) fn launched(
     var: Var<'_>,
     held: &std::fs::File,
@@ -2600,21 +2605,23 @@ pub(crate) fn launched(
     units: &mut impl Runner,
     ((first, booted, wall), host_time): (Clocks, bool),
     (owner, host): (u32, &Host),
-) -> i32 {
+) -> LaunchEnd {
     let Some(first) = first else {
-        return usage("the clock");
+        return Ok(usage("the clock"));
     };
     let _said = super::said::Deferred::begin();
     let base = &exercise.base;
     let Some((_, boot)) = host.instance_and_boot() else {
-        return usage("the host's boot id is unreadable");
+        return Ok(usage("the host's boot id is unreadable"));
     };
     let Some(executable) = spelled(std::env::current_exe()) else {
-        return failed("the test executable's path is unreadable or not UTF-8");
+        return Ok(failed(
+            "the test executable's path is unreadable or not UTF-8",
+        ));
     };
     let launch = match launch_of(held) {
         Ok(launch) => launch,
-        Err(reason) => return failed(&reason),
+        Err(reason) => return Ok(failed(&reason)),
     };
     let launched = Base {
         state: pinned(held),
@@ -2625,13 +2632,13 @@ pub(crate) fn launched(
     let cycle = match lifecycle(&within(held)) {
         Ok(cycle) => cycle,
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-            return usage(BUSY);
+            return Ok(usage(BUSY));
         }
-        Err(error) => return failed(&format!("{LIFECYCLE}: {:?}", error.kind())),
+        Err(error) => return Ok(failed(&format!("{LIFECYCLE}: {:?}", error.kind()))),
     };
     let cycle = match idle_with_room(cycle, units, base) {
         Ok(cycle) => cycle,
-        Err(exit) => return exit,
+        Err(exit) => return Ok(exit),
     };
     #[cfg(test)]
     let replaced = std::cell::Cell::new(None);
@@ -2655,19 +2662,19 @@ pub(crate) fn launched(
     });
     #[cfg(test)]
     if let Some((exit, reason)) = replaced.take() {
-        return exited(exit, &reason);
+        return Ok(exited(exit, &reason));
     }
     let (device, lock, ordinal) = match admission {
         Ok(admitted) => admitted,
-        Err((1, reason)) => return failed(&reason),
-        Err((_, reason)) => return usage(&reason),
+        Err((1, reason)) => return Ok(failed(&reason)),
+        Err((_, reason)) => return Ok(usage(&reason)),
     };
     let record = start_record(base, ordinal, &boot, (first, booted, wall), host_time);
     if let Err(error) = state::publish(dir, &record_name("start", ordinal), record.as_bytes()) {
-        return failed(&format!("the start record: {:?}", error.kind()));
+        return Ok(failed(&format!("the start record: {:?}", error.kind())));
     }
     let Some(limit) = window(&mut clock_us, base.limit_s) else {
-        return failed("the clock");
+        return Ok(failed("the clock"));
     };
     let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut clock_us, limit);
     let bound = bind_by(&device, manifest, binder, lock, clock, base, probe);
@@ -2686,10 +2693,10 @@ pub(crate) fn launched(
         Ok(admitted) => admitted,
         Err(reason) => {
             drop(cycle);
-            return failed(&reason);
+            return Ok(failed(&reason));
         }
     };
-    let unopened = submit_bound(
+    let ended = submit_bound(
         var,
         binder,
         (base, ordinal, &executable, workload_sha256),
@@ -2698,12 +2705,13 @@ pub(crate) fn launched(
         &clock_us,
     );
     drop(cycle);
-    exit_told(unopened)
+    ended.map(|()| 0)
 }
 
-pub(crate) fn exit_told(unopened: Result<(), Vec<String>>) -> i32 {
-    let Err(reasons) = unopened else {
-        return 0;
+pub(crate) fn exit_told(ended: LaunchEnd) -> i32 {
+    let reasons = match ended {
+        Ok(exit) => return exit,
+        Err(reasons) => reasons,
     };
     for why in reasons {
         told(format_args!("{why}"));

@@ -1617,8 +1617,10 @@ fn the_usage_text_says_the_owner_runs_from_the_test_build() {
     assert!(words.contains(chosen), "{chosen}");
     let digest = "The owner records the SHA-256 of the file it loaded in its ready record, which stays pending until the owner confirms it. start's wait fails on a confirmed record of another digest than the file start read, and fill and check refuse a file of another digest than the last start's owner recorded";
     assert!(words.contains(digest), "{digest}");
-    let unspelled = "failed(\"the test executable's path is unreadable or not UTF-8\")";
-    assert_eq!(include_str!("commands.rs").matches(unspelled).count(), 1);
+    let unspelled = "failed( \"the test executable's path is unreadable or not UTF-8\"";
+    let source = include_str!("commands.rs").split_whitespace();
+    let source = source.collect::<Vec<_>>().join(" ");
+    assert_eq!(source.matches(unspelled).count(), 1);
     for name in [
         "RUN",
         "CYCLE",

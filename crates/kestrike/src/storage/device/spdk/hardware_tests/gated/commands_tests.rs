@@ -4258,6 +4258,7 @@ fn a_gated_start_whose_owner_leaves_no_open_record_by_its_limit_stops_the_unit_a
             .any(|why| why.contains("did not stand inside the limit")),
         "{reasons:?}"
     );
+    let unopened = unopened.map(|()| 0);
     assert_eq!(super::super::cell::commands::exit_told(unopened), 1);
     assert_eq!((released.get(), &units.stopped[..]), (1, &[unit][..]));
     let words = &units.ran[0];
@@ -4462,11 +4463,12 @@ fn each_gated_start_reads_its_common_variables_and_its_takeover_s_words_once_on_
         &changing,
         |var, _, launch| {
             assert_eq!(unit_env(var, 1, "digest"), unit_env(&given, 1, "digest"));
-            launch(&exercise, &held, &manifest, &mut (), &owner, "digest")
+            let ended = launch(&exercise, &held, &manifest, &mut (), &owner, "digest");
+            super::super::cell::commands::exit_told(ended)
         },
         &|var, _, _, _, (), _, _| {
             assert_eq!(unit_env(var, 1, "digest"), unit_env(&given, 1, "digest"));
-            7
+            Ok(7)
         },
     );
     assert_eq!(exit, 7, "the launch ran");
@@ -4567,7 +4569,7 @@ fn an_admitted_network_disk_start_and_both_successor_starts_launch_on_the_one_re
             let unit = unit.into_iter().filter(|(name, _)| counted(name)).collect();
             let own = (owner.passed(), owner.case(), owner.read_names());
             handed.borrow_mut().push((unit, own.0, own.1, own.2));
-            7
+            Ok(7)
         };
     let caller = (own_euid(), (0, &host));
     let units = |_: &super::super::cell::inputs::Base| Lingering {
@@ -4579,7 +4581,9 @@ fn an_admitted_network_disk_start_and_both_successor_starts_launch_on_the_one_re
         super::commands::hosted_over(
             &changing,
             |var, _, launch| match succeeds {
-                None => super::commands::start_under(var, caller, units, launch),
+                None => super::commands::start_under(var, caller, units, |a, b, c, d, e, f| {
+                    super::super::cell::commands::exit_told(launch(a, b, c, d, e, f))
+                }),
                 Some(takes) => super::successor::start_over(var, takes, caller, units, launch),
             },
             recording,

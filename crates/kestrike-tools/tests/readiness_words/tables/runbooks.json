@@ -4946,7 +4946,7 @@
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "crates/kestrike/src/bind/binder.rs",
    "region": [{"flat": true}, {"after": "fn restore("}, {"before": "pub fn release(&self, others: &[PathBuf])"}],
-   "order": ["VfioUnbind::Moved(held) =>", "written(\"override\", override_file, recorded)?;", "self.expect(\"restore\", bdf, original_driver, original_override)"]},
+   "order": ["let (VfioUnbind::Moved(held) | VfioUnbind::Guarded(_, held)) = unbind;", "let override_file = held.anchored().join(\"driver_override\");", "written(\"override\", override_file, recorded)?;", "self.expect(\"restore\", bdf, original_driver, original_override)", "if !self.names(bdf, held) { return Err(BindError::Changed); } closed"]},
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "crates/kestrike/src/bind/binder.rs",
    "region": [{"flat": true}, {"after": "fn restore_moved("}, {"before": "fn restore_net("}],

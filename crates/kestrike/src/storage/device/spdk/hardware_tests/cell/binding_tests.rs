@@ -17393,6 +17393,37 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
     let found = Restoring::of(&bound.host, &bound.recorded, AMPLE);
     found.written(&bound.restored, RESTORED).unwrap();
     assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+
+    std::fs::write(&bound.restored, UNRESTORED).unwrap();
+    let recorded_at = bound.restored.parent().unwrap();
+    let (own, other) = (
+        std::fs::File::open(recorded_at),
+        std::fs::File::open(bound.untouched.parent().unwrap()),
+    );
+    let through = |held: &std::fs::File| super::commands::within(held).join("driver_override");
+    let (own, other) = (own.unwrap(), other.unwrap());
+    let refused = |held, row: &str| {
+        let refused = found.written(&through(held), RESTORED).expect_err(row);
+        assert_eq!(
+            (refused.kind(), refused.to_string().as_str()),
+            (io::ErrorKind::InvalidInput, address),
+            "{row}"
+        );
+        assert_eq!(
+            bound.overrides(),
+            overrides(UNRESTORED, UNRESTORED),
+            "{row}"
+        );
+    };
+    refused(&other, "the other address's directory, held");
+    found.written(&through(&own), RESTORED).unwrap();
+    assert_eq!(bound.overrides(), overrides(RESTORED, UNRESTORED));
+    std::fs::rename(recorded_at, bound.scratch.path().join("left")).unwrap();
+    on_driver(&bound.host, bdf, "nvme");
+    refused(
+        &own,
+        "the held directory of a function that left the recorded address",
+    );
 }
 
 /// `UNREAD` supplies a zero-microsecond read offset for `Settled`.

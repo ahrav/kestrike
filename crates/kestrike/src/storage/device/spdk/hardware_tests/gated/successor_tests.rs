@@ -2421,7 +2421,7 @@ fn an_armed_start_takes_the_record_of_a_made_mark_behind_its_launch_and_hands_it
                     let name = format!("cell-{kind}.1");
                     std::fs::copy(from.state.join(&name), to.join(&name)).unwrap();
                 }
-                0
+                Ok(0)
             };
             let units = |_: &super::super::cell::inputs::Base| Lingering {
                 ran: Vec::new(),

@@ -12,8 +12,8 @@ use super::super::AbortOnUnwind;
 use super::super::cell::binding::{Binder, Host, Manifest, OwnerLock, Recorded, Resolved, Unbound};
 pub(crate) use super::super::cell::commands::usage;
 use super::super::cell::commands::{
-    self, Hand, Kind, Owner, Put, Var, held_last, open_published, own_euid, refusal, relinquished,
-    taken, told,
+    self, Hand, Kind, LaunchEnd, Owner, Put, Var, held_last, open_published, own_euid, refusal,
+    relinquished, taken, told,
 };
 use super::super::cell::device::{
     Spdk, Teardown, arena, finish, halted_event, no_iommu_allowed, reported, unbound,
@@ -1843,13 +1843,22 @@ pub(crate) fn start_with(var: Var<'_>, kinded: Crashed<'_>) -> i32 {
             caller,
             kinded,
             |base| Systemd::new(base.limit_s),
-            launch,
+            |exercise, held, manifest, units, binder, workload_sha256| {
+                commands::exit_told(launch(
+                    exercise,
+                    held,
+                    manifest,
+                    units,
+                    binder,
+                    workload_sha256,
+                ))
+            },
         )
     })
 }
 
 pub(super) type Launch<'l, U = Systemd> =
-    &'l dyn Fn(&Exercise, &std::fs::File, &Manifest, &mut U, &dyn Owner, &str) -> i32;
+    &'l dyn Fn(&Exercise, &std::fs::File, &Manifest, &mut U, &dyn Owner, &str) -> LaunchEnd;
 
 /// `Launched` is the launch callback of a gated start. [`hosted`] passes [`commands::launched`].
 pub(super) type Launched<'l, U> = &'l dyn Fn(
@@ -1860,7 +1869,7 @@ pub(super) type Launched<'l, U> = &'l dyn Fn(
     &mut U,
     ((Option<u64>, Option<u64>, Option<u64>), bool),
     (u32, &Host),
-) -> i32;
+) -> LaunchEnd;
 
 pub(super) fn hosted(
     var: Var<'_>,

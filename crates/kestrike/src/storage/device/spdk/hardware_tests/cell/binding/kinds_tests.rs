@@ -2294,6 +2294,38 @@ fn an_override_write_follows_the_live_driver_of_the_recorded_address_and_the_adm
     std::os::unix::fs::symlink(&driver, &link).unwrap();
     assert_eq!(refused(&handed.attribute, "\n"), Ok(()));
     assert_eq!(read(&handed.attribute), "\n");
+
+    std::fs::write(&handed.attribute, "(null)\n").unwrap();
+    let recorded_at = handed.attribute.parent().unwrap();
+    let other = on_driver(&handed.cell.host, OTHER_BDF, "nvme");
+    let held = |function: &Path| std::fs::File::open(function).unwrap();
+    let (own, elsewhere) = (held(recorded_at), held(other.parent().unwrap()));
+    let through =
+        |held: &std::fs::File| super::super::super::commands::within(held).join("driver_override");
+    let unnamed = Err(std::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        refused(&through(&elsewhere), "\n"),
+        unnamed,
+        "the other address, held"
+    );
+    assert_eq!(
+        (read(&handed.attribute), read(&other)),
+        ("(null)\n".to_owned(), "(null)\n".to_owned())
+    );
+    assert_eq!(
+        refused(&through(&own), "\n"),
+        Ok(()),
+        "the recorded address, held"
+    );
+    assert_eq!(read(&handed.attribute), "\n");
+    std::fs::rename(recorded_at, sys.join("left")).unwrap();
+    on_driver(&handed.cell.host, BDF, "nvme");
+    assert_eq!(
+        refused(&through(&own), "\n"),
+        unnamed,
+        "a function that left the address, held"
+    );
+    assert_eq!(read(&handed.attribute), "(null)\n");
 }
 
 /// `Moved` stands in for the kernel behind the sysfs writer, with the PCI core's two rules for a driver's control files. A write of an address to a driver's `unbind` file is refused unless that driver holds the function, and removes the function's driver link. A write to a driver's `bind` file is refused where a driver holds the function or its `driver_override` names another driver, and links the function to that driver when `binds` is set. A refused write changes no file. `log` holds every admitted write in order, as the file's last two path components and the value. A settle sleeps no time: it advances the clock by its interval plus `overshoot` and then runs `settled` with the number of settles so far. `now` adds the microseconds of `read_us`, which a case's thread raises while a read of the identity waits on it. `now` panics once one instance has given `READINGS` readings.
@@ -2318,7 +2350,10 @@ static NO_READ_TIME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 impl crate::bind::Kernel for Moved<'_> {
     fn write(&self, path: &Path, value: &str) -> std::io::Result<()> {
         let named = |path: &Path| Some(path.file_name()?.to_str()?.to_owned());
-        let (file, driver) = (named(path), path.parent().and_then(named));
+        let parent = path
+            .parent()
+            .and_then(|parent| std::fs::canonicalize(parent).ok());
+        let (file, driver) = (named(path), parent.as_deref().and_then(named));
         let function = self.devices.join(value);
         let link = function.join("driver");
         let held = std::fs::read_link(&link).ok().and_then(|at| named(&at));
@@ -5310,7 +5345,7 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
                 "letbdf=self.record.bdf();",
                 "let(host,bdf)=(self.local.host(),self.record.bdf());",
             ),
-            ("self.host.0.pci(bdf)", "host.0.pci(bdf)"),
+            ("self.host.names_override(", "host.names_override("),
             (
                 "self.host.0.unbind_file(bind::VFIO),self.host.0.bind_file(KERNEL_DRIVER),",
                 "host.0.unbind_file(bind::VFIO),host.0.bind_file(KERNEL_DRIVER),",
