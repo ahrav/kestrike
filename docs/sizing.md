@@ -621,9 +621,18 @@ stated, the engine charge is 3,110,305,136 bytes, the start's allowance about
 19,443 MB. With no rate stated the allowance is about 8,608 MB and the sum
 about 16,785 MB.
 
-The layout follows `keys_max` and no budget, so a start under a changed
-`engine_bytes` opens warm over a volume that the same `keys_max` laid out. On a
-simulated device, owners of 8,000,000 and of 20,000,000 keys started cold,
+**A volume that stands keeps its layout under a changed `engine_bytes`:** its
+owner's start plans by the layout in the volume's record, opens warm where the
+new value holds that layout's charge and is refused where it does not. A new
+volume can take another layout under that value: one too small for the slots of
+removed objects above `keys_max` lays none of them out. So plan the changed file over
+the recorded layout ahead of the restart. `kestrike-record 'volume#<volume id>'`
+prints that layout behind `layout:`
+([reading a store record](runbooks/failover/README.md#reading-a-store-record)),
+and with its words `kestrike-inspect plan --config <file> --layout '<words>'`
+exits 1 with the refusal where the changed file does not hold it.
+
+On a simulated device, owners of 8,000,000 and of 20,000,000 keys started cold,
 loaded a checkpoint of every key, wrote a checkpoint of their own and started
 warm from it. No device has run an owner above the first table's keys. The
 plan's times stand as they were: the delta region's blocks, the roll cap and the
@@ -1550,12 +1559,17 @@ plan of 32 puts may hold 12,092, and its low-unit mark is 16,435 units,
 67,317,760 bytes.
 
 With neither key the plan is the one this page states above: a table of 16
-commands, 8 gets and 4 puts. A volume's layout is the same under every rate
-and every queue. So a volume laid out before a rate was stated opens under
-one, and the other way, wherever the plan with the rate admits the volume's
-sizing: the two keys change no layout, and a volume under the least size
-above is refused under the example's rates and plans with no rate where it
-holds that plan's layout and mark.
+commands, 8 gets and 4 puts. **A volume that stands keeps its layout under every
+rate and every queue:** its owner's start plans by the volume's record. So a
+volume laid out before a rate was stated opens under one, and the other way,
+wherever the plan with the rate holds that layout and its marks, and a volume
+under the least size above is refused under the example's rates. A new volume's
+delta region follows the two rates
+([The delta region of a volume](#the-delta-region-of-a-volume)), so a replacement
+under a changed rate can take another layout. Plan the changed file over the
+recorded layout ahead of the restart here as well, with
+`kestrike-inspect plan --config <file> --layout '<words>'`
+([A larger owner](#a-larger-owner) says where the words stand).
 
 ## What ends a full EBS volume first
 

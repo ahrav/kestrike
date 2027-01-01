@@ -146,6 +146,58 @@ fn a_plan_over_a_recorded_ebs_layout_rests_what_a_start_on_its_mapped_device_res
     }
 }
 
+/// An operator who changes `engine_bytes` or a rate restarts over the layout that the volume's record holds, and a new
+/// volume follows the new values. By hand: 1,700,000 keys have 64 slots and 7,016 for removals above them, and a budget
+/// too small for the 7,016 lays a new volume out without them. 600,000 keys take four delta blocks a key up to 16,384
+/// with no rate stated, and 262,144 at 256,000 operations and 4,000,000,000 bytes a second. A start that planned the
+/// new values alone would meet another layout than the volume's in both.
+#[test]
+fn a_changed_budget_or_rate_opens_a_volume_that_stands_in_its_own_layout_or_not_at_all() {
+    let ebs = crate::host::recover_reach_tests::mapped(DeviceKind::Ebs);
+    let over = |keys, engine, rates, recorded: Option<&Layout>| {
+        let kind = (Some(&ebs), recorded);
+        Sizing::over(64 * GIB, keys, 1_024, engine, rates, kind)
+    };
+    let new = |keys, engine, rates| over(keys, engine, rates, None).expect("a new volume plans");
+
+    let stands = new(1_700_000, ENGINE_BYTES, None).layout;
+    assert_eq!(stands.entries, 1_700_000 + 64 + 7_016);
+    let refused = |engine| over(1_700_000, engine, None, Some(&stands)).is_err();
+    let short = largest(refused, ENGINE_BYTES / 2, ENGINE_BYTES);
+    let opens = over(1_700_000, short + 1, None, Some(&stands));
+    assert_eq!(
+        opens.expect("the least budget that holds it").layout,
+        stands
+    );
+    let refusal = over(1_700_000, short, None, Some(&stands)).unwrap_err();
+    assert_eq!(refusal.keys, ENGINE, "{refusal}");
+    assert_eq!(new(1_700_000, short, None).layout.entries, 1_700_000 + 64);
+
+    let fast = Some((256_000, 4_000_000_000));
+    for (laid, stated, regions) in [
+        (None, fast, (16_387, 262_147)),
+        (fast, None, (262_147, 16_387)),
+    ] {
+        let stands = new(600_000, ENGINE_BYTES, laid);
+        let opens = over(600_000, ENGINE_BYTES, stated, Some(&stands.layout));
+        assert_eq!(
+            opens.expect("the start plans by the record").layout,
+            stands.layout
+        );
+        let replaced = new(600_000, ENGINE_BYTES, stated).delta_blocks;
+        assert_eq!((stands.delta_blocks, replaced), regions);
+    }
+    let mut page = Page::read();
+    page.states(
+        "its owner's start plans by the layout in the volume's record, opens warm where the new value holds that \
+         layout's charge and is refused where it does not. A new volume can take another layout under that value",
+    );
+    page.states(
+        "A new volume's delta region follows the two rates ([The delta region of a \
+         volume](#the-delta-region-of-a-volume)), so a replacement under a changed rate can take another layout.",
+    );
+}
+
 #[test]
 fn the_figures_follow_the_three_sizing_keys_under_another_configuration_of_an_owner() {
     let other = Config {
