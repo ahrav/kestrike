@@ -39,6 +39,11 @@ tests, which
   statement nor its mutant names;
 - `texts`: the traces, models, contracts and sources that a test reads as text.
 
+Four files that belong to no one row came later: `lib.rs`, `net_unit.rs`,
+`failover_unit.rs` and `storage_unit.rs` of `crates/kestrike/src/`, the roots of
+the targets that hold the rows' tests. Their macros choose the tests that a
+target keeps, so a change there can take a row's test away.
+
 A change that adds a row, or changes what a row's tests are built from, updates
 that table and computes the list again. The list changes only where the set
 does, since a change of the project file sets each credited row to `open`. This
@@ -76,11 +81,13 @@ five readings and a program found, and it is not proven complete. The program
 follows names from each test through the test modules of the crate. It reads no
 types, so it can name a file that a test does not run and miss one that it does.
 It does not follow a test helper that stands inside a product file. Those were
-found by a run: in a scratch copy each function of a product file that a test
-build alone holds was marked as deprecated, so that the compiler names each line
-that uses it, and the tests and controls of the rows of the lane `workspace`
-ran with their lines counted. A product file is a helper of a row where a line
-of test code that ran for that row uses such a function of it. Left out are the
+found in two steps. In a scratch copy each function of a product file that a
+test build alone holds and that can take the mark was marked as deprecated, and
+the compiler gave the lines that use one. Then the tests and controls of the
+rows ran with their lines counted, and the count gave the lines that ran for
+each row. A product file is a helper of a row where a line of test code is in
+both. A method of a trait's impl takes no mark: of those that ran, the one that
+a test calls, in `failover/rollout/gate.rs`, was added by hand. Left out are the
 hooks that product code alone calls, test-only constants, types and statics,
 and the lane `loom`, whose one row was read by hand. Nor does the program follow
 product code: a product file beyond a row's statement, mutant and `code` is not

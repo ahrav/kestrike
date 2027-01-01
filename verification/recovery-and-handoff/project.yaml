@@ -94,6 +94,7 @@ frozen_paths:
   - crates/kestrike/src/failover/zone_loop_tests/directory.rs
   - crates/kestrike/src/failover/zone_loop_tests/observe.rs
   - crates/kestrike/src/failover/zone_loop_tests/world.rs
+  - crates/kestrike/src/failover_unit.rs
   - crates/kestrike/src/host/agent.rs
   - crates/kestrike/src/host/agent_composed_tests.rs
   - crates/kestrike/src/host/agent_tests.rs
@@ -132,6 +133,7 @@ frozen_paths:
   - crates/kestrike/src/index/bucket.rs
   - crates/kestrike/src/index/hash.rs
   - crates/kestrike/src/instrument.rs
+  - crates/kestrike/src/lib.rs
   - crates/kestrike/src/native/burst_tests.rs
   - crates/kestrike/src/native/ena_tests.rs
   - crates/kestrike/src/native/mock.rs
@@ -182,6 +184,7 @@ frozen_paths:
   - crates/kestrike/src/net/world_tests/
   - crates/kestrike/src/net/world_tests/histories/warm_loads.rs
   - crates/kestrike/src/net/world_tests/histories/warm_loads/tests/planted.rs
+  - crates/kestrike/src/net_unit.rs
   - crates/kestrike/src/oracle/
   - crates/kestrike/src/oracle/drop_tests.rs
   - crates/kestrike/src/oracle/recovery_tests.rs
@@ -331,6 +334,7 @@ frozen_paths:
   - crates/kestrike/src/storage/volume/write_guard.rs
   - crates/kestrike/src/storage/volume_fixture.rs
   - crates/kestrike/src/storage/writable_tests.rs
+  - crates/kestrike/src/storage_unit.rs
   - quint/capture.qnt
   - quint/coverage.qnt
   - quint/joins.qnt

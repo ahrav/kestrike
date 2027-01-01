@@ -811,7 +811,11 @@ fn a_wrong_figure_of_a_loads_report_over_a_right_set_fails_by_the_leg_that_names
         (9, kept),
         "the load loses the rows of the damaged unit alone"
     );
-    assert_eq!(broken(&world), [""; 0], "the true report");
+    let rules = broken(&world);
+    assert_eq!(
+        rules, [""; 0],
+        "the true report of the lost arm breaks {rules:?}"
+    );
     let warm = world.loads[0].report.warm;
     assert_eq!(
         (warm.installed, warm.failed_units),
