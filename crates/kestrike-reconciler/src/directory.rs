@@ -316,8 +316,9 @@ impl Keys {
 ///
 /// The first failed check, in order: the file read ([`DirectoryError::File`]), the `format` field, read alone
 /// ([`DirectoryError::Format`], or [`DirectoryError::Syntax`] without one), the JSON shape
-/// ([`DirectoryError::Syntax`]), then in file order each host's number, instance and state,
-/// each shard's number, each key's digits and host and each disk's host, volume and reach
+/// ([`DirectoryError::Syntax`]), then each disk's reach, then `disks` in a file of a format below [`DISKS`]
+/// ([`DirectoryError::Disks`]), then in file order each host's number, instance and state,
+/// each shard's number, each key's digits and host and each disk's host and volume
 /// ([`DirectoryError::Value`]), then `Directory::new`
 /// ([`DirectoryError::Refused`]).
 pub fn read(path: &Path) -> Result<Directory<ReconcilerProjection>, DirectoryError> {
@@ -429,6 +430,20 @@ fn values(bytes: &[u8], disks_by_format: bool) -> Result<Values, DirectoryError>
         return Err(DirectoryError::Format(format));
     }
     let parsed: DirectoryFile = serde_json::from_slice(bytes).map_err(|error| syntax(&error))?;
+    // A reach outside its words is refused ahead of every other check behind the parse, where the parse itself
+    // once refused it: no other fault of the file then names a line under which a reader lists `disks` with
+    // the refused word in it. `shared` is a reach the listing's own check refuses, by the disk's host
+    // (`SharedDisk`).
+    let mut reaches = Vec::new();
+    for Object(entry) in parsed.disks.iter().flatten() {
+        let word = StrDeserializer::<Unread>::new(&entry.reach);
+        reaches.push(ReachName::deserialize(word).map_err(|_| {
+            DirectoryError::Value(format!(
+                "the reach of a disk of host {}: expected `instance` or `attached`",
+                entry.host
+            ))
+        })?);
+    }
     if disks_by_format && parsed.disks.is_some() && format < DISKS {
         return Err(DirectoryError::Disks(format));
     }
@@ -489,19 +504,11 @@ fn values(bytes: &[u8], disks_by_format: bool) -> Result<Values, DirectoryError>
         keys.push((host, DerivedKey::Request(key)));
     }
     let mut disks = Vec::new();
-    for Object(entry) in parsed.disks.unwrap_or_default() {
+    for (Object(entry), reach) in parsed.disks.unwrap_or_default().into_iter().zip(reaches) {
         let host = host(entry.host)?;
         let volume = VolumeId::new(&entry.volume).ok_or_else(|| {
             DirectoryError::Value(format!(
                 "the volume of a disk of host {}: expected `vol-` and 1 to 17 lowercase hexadecimal digits",
-                entry.host
-            ))
-        })?;
-        // `shared` is a reach the listing's own check refuses, by the disk's host (`SharedDisk`).
-        let word = StrDeserializer::<Unread>::new(&entry.reach);
-        let reach = ReachName::deserialize(word).map_err(|_| {
-            DirectoryError::Value(format!(
-                "the reach of a disk of host {}: expected `instance` or `attached`",
                 entry.host
             ))
         })?;

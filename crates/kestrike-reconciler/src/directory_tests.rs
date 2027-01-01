@@ -396,3 +396,52 @@ fn a_disk_s_reach_is_read_from_its_exact_word_alone() {
         assert_eq!(refused(&scratch, listing(disks)), words, "{other:?}");
     }
 }
+
+/// A file with a reach outside its words and a second fault reads the reach's line, whichever of the two
+/// stands first in the file: a malformed volume of an earlier disk, a disk of host 0, a host numbered 0, a
+/// misspelled state, a malformed key, a disk the listing's own check refuses, and `disks` in a file of format
+/// 2. Each of those other lines sends a reader to a listing of `disks`, or to an edit of the file, that would
+/// hold the refused word.
+#[test]
+fn a_reach_outside_its_words_is_refused_ahead_of_every_other_fault_of_the_file() {
+    let scratch = Scratch::new("reach-first");
+    let words = "the reach of a disk of host 12: expected `instance` or `attached`";
+    fn unread() -> Value {
+        disk(12, "vol-0b", "marker-of-a-key", 1)
+    }
+    type Edit = Box<dyn Fn(&mut Value)>;
+    let edits: [(&str, Edit); 7] = [
+        (
+            "an earlier disk's volume",
+            Box::new(|d| d["disks"] = json!([disk(11, "volume-0a", "instance", 1), unread()])),
+        ),
+        (
+            "an earlier disk of host 0",
+            Box::new(|d| d["disks"] = json!([disk(0, "vol-0a", "instance", 1), unread()])),
+        ),
+        (
+            "a host numbered 0",
+            Box::new(|d| d["hosts"][0]["host"] = json!(0)),
+        ),
+        (
+            "a misspelled state",
+            Box::new(|d| d["hosts"][0]["state"] = json!("idle")),
+        ),
+        (
+            "a malformed key",
+            Box::new(|d| d["report_keys"][0]["key"] = json!("0a")),
+        ),
+        (
+            "an earlier disk of 0 units",
+            Box::new(|d| d["disks"] = json!([disk(11, "vol-0a", "instance", 0), unread()])),
+        ),
+        ("format 2", Box::new(|d| d["format"] = json!(2))),
+    ];
+    for (name, edit) in edits {
+        let both = |directory: &mut Value| {
+            listing(json!([unread()]))(directory);
+            edit(directory);
+        };
+        assert_eq!(refused(&scratch, both), words, "{name}");
+    }
+}
