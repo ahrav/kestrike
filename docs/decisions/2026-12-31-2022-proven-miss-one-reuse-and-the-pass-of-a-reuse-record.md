@@ -169,6 +169,13 @@ do not read are a record that stands.
   rule 2 with a listing of the reuse records that does not read, an
   acknowledged invalidation that left no row.
 - The reservation is read by its name alone, and not by its text.
+- A `reuse` looks at both names, then opens the ledger, which repairs
+  a torn tail, then reserves under that lock. Where a rival `reuse`
+  reserves and ends inside the append of a row between another
+  `reuse`'s first look and that command's opening of the ledger, the
+  second command cuts the torn bytes and exits 2 at the rival's
+  reservation. No whole row goes, and each later opening of the ledger
+  cuts the same bytes.
 - The span of `pass` is held to its own order and to nothing else of
   the ledger. A record that states a wider span than its pass counts
   the rows of its session inside that span.

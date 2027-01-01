@@ -2135,7 +2135,9 @@ What a verdict of `check` rests on, beside the rules above:
   nothing, publishes no record and exits as a pass that read no key did. A pass whose
   connection says that it wrote no request whole takes its reservation away under the ledger's lock,
   publishes no record and exits 1. An ending behind a written request, and one that the connection does
-  not tell from it, keeps the reservation and publishes the record. Each order of commands in this guide calls `reuse` once behind a start. A pass that
+  not tell from it, keeps the reservation and publishes the record. The order of a `reuse` is its first
+  look at both names, then its opening of the ledger, which repairs a torn tail, then its reservation
+  under that lock, which refuses where an entry holds the name. Each order of commands in this guide calls `reuse` once behind a start. A pass that
   ended between its reservation and its record, as one that a signal cut does, leaves its reservation and no reuse record. `check` then gives no result (`start N holds the
   reservation of a reuse and no reuse record`), where the pass ran at the judged start and where it ran at
   a start below it, unless a failure stands, which reads with those words under `refused`. Only an absent

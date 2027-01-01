@@ -4291,6 +4291,54 @@ fn a_reuse_whose_dial_fails_leaves_neither_record_and_a_second_reuse_behind_the_
     );
 }
 
+/// A `reuse` whose first look came ahead of a rival's reservation repairs the ledger's tail ahead of its
+/// refusal. The first look of the `reuse` behind start 2 finds neither a reservation nor a reuse record.
+/// Ahead of its opening of the ledger a rival reserves and leaves bytes with no line feed behind the
+/// ledger's last row, as a pass that ended inside the append of a row does. The `reuse` opens the ledger,
+/// which cuts that tail, and only then meets the reservation, which refuses it: it exits 2, the rival's
+/// reservation stands as it was left, each whole row stands as it was, the torn tail is gone, and no other
+/// entry changes.
+#[test]
+fn a_reuse_that_meets_a_rival_s_reservation_behind_its_first_look_cuts_the_torn_tail_and_exits_2() {
+    use super::instants::LISTED;
+    use std::io::Write as _;
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let tail = b"{\"seq\"";
+    let (exit, rival, behind) = behind_a_kill(&cycle, || {
+        let left = Rc::new(RefCell::new(None));
+        let (noted, state) = (Rc::clone(&left), dir.to_path_buf());
+        // The rival acts at the command's lookup of the start that the last start stands behind, which
+        // follows the command's first look at the two names and stands ahead of its opening of the ledger.
+        let hook = move |reader: &str| {
+            if reader != "earlier" || noted.borrow().is_some() {
+                return;
+            }
+            cut_pass(&state, 2);
+            let ledger = std::fs::OpenOptions::new()
+                .append(true)
+                .open(state.join(LEDGER));
+            ledger.unwrap().write_all(tail).unwrap();
+            *noted.borrow_mut() = Some(entries(&state));
+        };
+        LISTED.with(|listed| *listed.borrow_mut() = Some(Box::new(hook)));
+        let exit = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
+        LISTED.with(|listed| listed.borrow_mut().take());
+        let rival = left.borrow_mut().take();
+        (exit, rival, entries(dir))
+    });
+    let mut rival = rival.expect("the rival acted behind the command's first look");
+    let rows = rival.get_mut(LEDGER).expect("the ledger");
+    assert!(rows.ends_with(tail), "premise: the torn tail stood");
+    rows.truncate(rows.len() - tail.len());
+    assert_eq!(
+        (exit, behind == rival),
+        (2, true),
+        "the reuse exits 2 at the rival's reservation, behind the repair of its opening: the torn tail is \
+         gone, and the reservation, each whole row and every other entry stand as the rival left them"
+    );
+}
+
 /// A pass whose connection wrote no request spends no attempt. The `reuse` behind start 2 dials, reserves its
 /// attempt and sends its first read over a channel that ended behind the dial: the connection says that it
 /// wrote no byte of that request. The pass takes its reservation away and publishes no reuse record, and it
