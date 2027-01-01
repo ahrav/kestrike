@@ -1719,21 +1719,47 @@ fn a_call_returns_its_leader_s_status_and_a_late_writer_s_bytes() {
 /// its own across that read. [`ended_behind_a_look`] looks through that pin, reads the signals,
 /// ends the child and takes its status: the child then stood unreaped at the read, and the record
 /// was its own.
+///
+/// Both pins are by the handle that the child opened on itself. A pin by the child's number, behind a
+/// wait of another case, can name the process that has the number since, and its drop kills that
+/// process. So the case runs on a thread of its own under a filter, which reports each `pidfd_open`
+/// call of the thread and of the child, and the one call that it meets is the child's.
 #[test]
 fn a_leader_is_read_by_the_thread_that_started_it_alone() {
-    let child = Command::new(bash())
+    let (tell, told) = std::sync::mpsc::channel();
+    let case = thread::spawn(move || {
+        drop(hearing(libc::SYS_pidfd_open, move |_, named, thread| {
+            let _ = tell.send((named, thread));
+            continued()
+        }));
+        read_by_its_own_thread()
+    });
+    let id = case.join().unwrap_or_else(|payload| resume_unwind(payload));
+    assert_eq!(
+        told.try_iter().collect::<Vec<_>>(),
+        [(u64::from(id), id)],
+        "the `pidfd_open` calls of the case, each with the id that it names and its thread: the child's own alone"
+    );
+}
+
+/// The case above on the calling thread. Returns the child's id.
+fn read_by_its_own_thread() -> u32 {
+    let mut command = Command::new(bash());
+    command
         .args(["-c", "exec sleep 60"])
         .env_clear()
         .env("PATH", PATH_TAIL)
-        .stdin(Stdio::null())
-        .spawn()
-        .expect("the sleeper starts");
+        .stdin(Stdio::null());
+    let (child, handle) = started(command).expect("the sleeper starts");
     let id = child.id();
-    let own = leader(id);
-    let other = thread::scope(|scope| scope.spawn(|| leader(id)).join());
-    let (handle, kept) = (Pinned::child(&child), Pinned::child(&child));
     // The standard child kills and waits by its number, so the case keeps its two pins alone.
     drop(child);
+    let second = handle.as_fd().try_clone_to_owned();
+    let kept = second
+        .and_then(|second| Pinned::handed(id, second))
+        .expect("the case keeps a pin of its own");
+    let own = leader(id);
+    let other = thread::scope(|scope| scope.spawn(|| leader(id)).join());
     let refused = thread::scope(|scope| scope.spawn(|| held(handle, "").released()).join());
     let (sent, taken) = match ended_behind_a_look(kept) {
         Ok((sent, taken)) => (Ok(sent), Ok(taken)),
@@ -1757,6 +1783,7 @@ fn a_leader_is_read_by_the_thread_that_started_it_alone() {
         (Some(tail.as_str()), Ok(0)),
         "the panic of the other thread's look, and the signals that stand sent to the child {id}"
     );
+    id
 }
 
 /// [`pending`] reads a `SIGKILL` that was sent to a child from its send on: the set of a child that
