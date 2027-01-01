@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use super::super::device::ReservationLimits;
 #[cfg(test)]
-use super::super::device::sim::{SimDisk, WeakControl};
+use super::super::device::sim::{SimControl, SimDisk, WeakControl};
 #[cfg(test)]
 use super::super::device::{
     AttachFacts, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange,
@@ -453,7 +453,8 @@ pub(crate) struct Registry {
     pub(crate) abort: bool,
     /// The medium commands that `abort` ended, a split one counted by its parts.
     pub(crate) aborted: usize,
-    /// The device of each host double built over this table whose device lives, with the pair the double issues as.
+    /// The device of each host double that issued a medium command over this table and whose device lives, with the
+    /// pair that issues on it now.
     pub(crate) devices: Vec<(Pair, WeakControl)>,
     /// While set, the identity check returns this error. For a successful Report, `reservation_report` then withholds
     /// the bytes and the crate's `refused_report` exposes them.
@@ -688,6 +689,12 @@ impl Default for Registry {
 
 /// A host double over `inner` that shares `registry`, the one reservation table of a volume, and issues its
 /// commands as `own` from controller `cntlid`.
+///
+/// # Panics
+///
+/// When `inner` holds a command or an undelivered completion. An abort of the table ([`Registry::abort`]) takes
+/// each command on a double's device for one of the double's own pair, so a double that takes over the device of
+/// another one takes it idle.
 #[cfg(test)]
 pub(crate) fn reserving_as(
     inner: SimDisk,
@@ -695,10 +702,8 @@ pub(crate) fn reserving_as(
     own: Pair,
     cntlid: u16,
 ) -> Reserving {
-    let device = inner.control().downgrade();
-    let devices = &mut registry.borrow_mut().devices;
-    devices.retain(|(_, device)| device.upgrade().is_some());
-    devices.push((own, device));
+    let held = inner.control().outstanding();
+    assert_eq!(held, 0, "a host double takes its device idle");
     Reserving {
         registered: inner.outer(),
         inner,
@@ -754,6 +759,19 @@ impl Registry {
     fn excludes(&self, pair: Pair) -> bool {
         let holder = self.entries.iter().find(|entry| entry.holder);
         self.rtype == 2 && holder.is_some_and(|holder| holder.pair != pair)
+    }
+
+    /// Notes that the double of `own` issued a medium command on `device`, in the place of a pair whose double gave
+    /// that device up.
+    fn issues(&mut self, own: Pair, device: &SimControl) {
+        let noted = (self.devices.iter_mut()).find(|(_, noted)| noted.names(device));
+        match noted {
+            Some((pair, _)) => *pair = own,
+            None => crate::instrument::unmeasured(|| {
+                self.devices.retain(|(_, noted)| noted.upgrade().is_some());
+                self.devices.push((own, device.downgrade()));
+            }),
+        }
     }
 
     /// Ends the medium commands of the host doubles of `removed` that their devices have not executed
@@ -868,13 +886,14 @@ impl Registry {
                 return self.preempt(own, preempt.pair(), preempt.pair().key);
             }
             ReservationCommand::PreemptLineage(preempt) => {
+                let preempted = preempt.preempted();
                 let named = self.entries.iter().map(|entry| entry.pair);
-                let named: Vec<Pair> = named
-                    .filter(|pair| pair.key == preempt.preempted())
+                let removed: Vec<Pair> = named
+                    .filter(|pair| self.abort && pair.key == preempted)
                     .collect();
-                let status = self.preempt(own, preempt.pair(), preempt.preempted());
+                let status = self.preempt(own, preempt.pair(), preempted);
                 if self.abort && status == DeviceStatus::Nvme(0) {
-                    self.abort_commands(&named);
+                    self.abort_commands(&removed);
                 }
                 return status;
             }
@@ -937,9 +956,10 @@ impl Reserving {
         if registry.unrung {
             self.inner.leave_unrung(token);
         }
+        let device = self.inner.control();
+        registry.issues(self.own, &device);
         if registry.exclusion && registry.excludes(self.own) {
             let conflict = DeviceStatus::Nvme(RESERVATION_CONFLICT << 1);
-            let device = self.inner.control();
             let parts = device.parts(token);
             let whole = parts.is_empty().then_some(token);
             for command in parts.into_iter().chain(whole) {
@@ -2203,33 +2223,9 @@ impl Ruling {
         let held = ruling.control.held().len();
         assert_eq!(held, parts as usize, "premise: the parts at the device");
         if !foreign_holds {
-            ruling.preempts(memory);
+            foreign_preempts(&ruling.registry, memory);
         }
         ruling
-    }
-
-    /// [`foreign`]'s lineage preempt of [`own`], the holder, which completes with success. A preempt leaves `memory`
-    /// untouched.
-    fn preempts(&self, memory: DmaRange) {
-        let mut table = self.registry.borrow_mut();
-        let report = crate::failover::evidence::Report {
-            submitted_at: 0,
-            rtype: crate::failover::evidence::ReservationType::ExclusiveAccess,
-            regctl: 2,
-            entries: &table.entries.clone(),
-        };
-        let bounds = bounds_of(limits());
-        let preempt = crate::storage::LineagePreempt::resolve(
-            &report,
-            &[own()],
-            &[own()],
-            foreign(),
-            &bounds,
-        )
-        .expect("premise: the Report shows the recorded holder");
-        let preempt = ReservationCommand::PreemptLineage(preempt);
-        let status = table.execute(preempt, memory, foreign(), 1);
-        assert_eq!(status, DeviceStatus::Nvme(0), "premise: the preempt");
     }
 
     /// The completions of the command behind a tick of the device, its memory and its range of the medium where each
@@ -2308,4 +2304,92 @@ fn a_write_that_a_rule_ended_lands_nothing_at_a_power_cut_ahead_of_its_completio
             assert_eq!(landed(Some(rule)), 0, "{rule:?}, {parts} parts");
         }
     }
+}
+
+/// [`foreign`]'s lineage preempt of [`own`], the holder of the table of `registry`, which completes with success. It
+/// leaves `memory` untouched.
+#[cfg(test)]
+fn foreign_preempts(registry: &Control, memory: DmaRange) {
+    use crate::failover::evidence::{Report, ReservationType};
+    let mut table = registry.borrow_mut();
+    let entries = table.entries.clone();
+    let report = Report {
+        submitted_at: 0,
+        rtype: ReservationType::ExclusiveAccess,
+        regctl: entries.len() as u32,
+        entries: &entries,
+    };
+    let recorded = entries.iter().map(|entry| &entry.pair);
+    let bounds = bounds_of(limits());
+    let preempt =
+        crate::storage::LineagePreempt::resolve(&report, recorded, &[own()], foreign(), &bounds)
+            .expect("premise: the Report shows the recorded holder");
+    let preempt = ReservationCommand::PreemptLineage(preempt);
+    let status = table.execute(preempt, memory, foreign(), 1);
+    assert_eq!(status, DeviceStatus::Nvme(0), "premise: the preempt");
+}
+
+/// A double that takes the device of another one issues on it for its own pair alone: an abort at the preempt of the
+/// earlier pair's registration ends no command of the later one. The later double reads its pair from the shared
+/// table in the call that builds it, as a caller does that holds the table borrowed. A table that keeps the earlier
+/// pair on the device ends the later pair's read there.
+#[test]
+fn a_preempt_of_the_pair_that_gave_a_device_up_ends_no_command_of_the_pair_that_took_it() {
+    use super::super::volume_fixture::{BUFFER, device_with};
+    let taker = Pair {
+        exhid: Exhid::new([3; 16]).unwrap(),
+        ..foreign()
+    };
+    let mut pages = [[0u8; 4096]; 2];
+    let memory = pages.each_mut().map(|page| page_range(page, 4096));
+    let device = DeviceRange::new(0, 4096).unwrap();
+    let (disk, control) = device_with(7, BUFFER);
+    let (earlier, registry) = reserving(disk);
+    let mut earlier = earlier.with_medium_open();
+    registry.borrow_mut().abort = true;
+    registry.borrow_mut().rtype = 2;
+    registry.borrow_mut().entries = [(own(), true), (foreign(), false), (taker, false)]
+        .map(|(pair, holder)| Registrant {
+            cntlid: 1,
+            holder,
+            pair,
+        })
+        .to_vec();
+    // SAFETY: page 0 backs this read alone, no reference to `pages` is live, and the pages outlive the device, whose
+    // next pick delivers the read's completion.
+    unsafe { earlier.submit_read(CommandToken::from_raw(1), device, memory[0]) }
+        .expect("premise: the device accepts the earlier pair's read");
+    control.tick(1);
+    assert_eq!(picked(&mut earlier, 4), (vec![1], true), "premise");
+
+    let disk = earlier.into_disk();
+    let later = reserving_as(disk, &registry, registry.borrow().entries[2].pair, 2);
+    let mut later = later.with_medium_open();
+    // SAFETY: page 1 backs this read alone, no reference to `pages` is live, and the pages outlive the device, whose
+    // next pick delivers the read's completion.
+    unsafe { later.submit_read(CommandToken::from_raw(2), device, memory[1]) }
+        .expect("premise: the device accepts the later pair's read");
+    foreign_preempts(&registry, memory[1]);
+    control.tick(1);
+    let mut out = Vec::with_capacity(4);
+    later.pick_completions(&mut CompletionSink::new(&mut out, 4));
+    let read = Completion {
+        token: CommandToken::from_raw(2),
+        status: DeviceStatus::Kernel(4096),
+    };
+    assert_eq!((out, registry.borrow().aborted), (vec![read], 0));
+}
+
+/// A double refuses a device that still holds a command of another double, since an abort would take that command
+/// for one of the later double's pair.
+#[test]
+#[should_panic(expected = "a host double takes its device idle")]
+fn a_double_over_a_device_that_holds_a_command_of_another_one_panics() {
+    let Ruling {
+        driver,
+        registry,
+        bytes: _bytes,
+        ..
+    } = Ruling::over(None, false, 1);
+    let _ = reserving_as(driver.into_disk(), &registry, foreign(), 1);
 }

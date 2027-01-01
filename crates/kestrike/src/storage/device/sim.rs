@@ -825,6 +825,11 @@ impl WeakControl {
     pub(crate) fn upgrade(&self) -> Option<SimControl> {
         self.0.upgrade().map(SimControl)
     }
+
+    /// Whether the handle names `device`.
+    pub(crate) fn names(&self, device: &SimControl) -> bool {
+        std::ptr::eq(self.0.as_ptr(), Rc::as_ptr(&device.0))
+    }
 }
 
 /// Media bytes one or more simulated devices share: each incarnation's device

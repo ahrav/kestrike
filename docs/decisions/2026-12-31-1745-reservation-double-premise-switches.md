@@ -30,6 +30,10 @@ The double models both inputs and refuses neither. The device names the
 parts of a command already, and one mark on a command keeps it from the cut,
 so a model is as small as a refusal and leaves no case with a bound to know.
 
+A host double takes its device idle, by an assertion that stands under both
+settings of each switch: an abort takes every command on a double's device for
+one of the pair that issues there now.
+
 Reason: NEW-EXCLUSION and END-foreign are rows of
 `docs/storage-assumptions.md` with the word `external assumption`. The
 standing cases judge what the product does over a double that gives it no
