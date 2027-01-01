@@ -68,3 +68,30 @@ otherwise is refused with every declaration of its lane, so its editor
 changes the check in the same change. The check sees no function and no
 compound command around a declaration, and no value that `unset`,
 `declare`, `local` or `read` changes.
+
+**A list counts only where Bash keeps it at its close.** The check looks
+ahead for the parenthesis that closes a list, on the list's line or a
+later one, and judges what stands behind it on that line. Nothing,
+assignments of text alone, a redirection by `<`, `>` or `>>` of a file
+that is text alone, a `;`, and `&&` or `||` with a command behind it keep
+the list. A single `&` or `|`, a command's word and text glued to the
+parenthesis give it away, and so does a single `&` that ends a list of
+commands behind `&&` or `||`. Each path of a list given away is one that no
+command explains, on each of its lines, and a list that the script leaves
+open is refused by its variable's name. An expansion in the list changes
+nothing of this judgment; an element that holds one and every element
+behind it earn no credit, as before.
+
+This replaces two sentences of that entry. One says that a list "runs to
+the first word whose one mark is a closing parenthesis at its end, on that
+line or a later one, with assignments alone behind it on its line". The
+other opens "A list with text alone glued behind its closing parenthesis".
+Reason: each line of a list was credited as it was read, ahead of the
+close, and a close with one more mark than its parenthesis ended the list
+ahead of itself with the credit given. Bash 5.2 keeps nothing of
+`TSAN_FILTERS+=(NAME index::)&`, and nothing of a list whose last line is
+`) true`. Forms that Bash keeps and that the check refuses stand in the
+comment of `keeps`: their author sees the refusal, and nobody sees a
+credit given wrongly. A list with a line ahead of its close that leaves a
+quote or a backslash open, or that holds a `#` of which the check cannot
+tell a comment from text, declares nothing.

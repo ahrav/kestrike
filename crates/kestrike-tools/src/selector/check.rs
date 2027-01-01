@@ -6110,6 +6110,9 @@ struct Word {
     /// The reader follows no expansion, so it marks each such character, also in a word that
     /// Bash would leave as it stands.
     shell: String,
+    /// The offset in the code of each character of `shell`, and the word's end for a quote or a
+    /// backslash that the line leaves open.
+    marks: Vec<usize>,
 }
 
 /// `shell_words` splits `code`, the code of one line of a shell script, at each blank that stands
@@ -6128,6 +6131,7 @@ fn shell_words(code: &str) -> Vec<Word> {
             range: at..at,
             text: String::new(),
             shell: String::new(),
+            marks: Vec::new(),
         });
         word.range.end = at + character.len_utf8();
         match (quote, character) {
@@ -6146,6 +6150,7 @@ fn shell_words(code: &str) -> Vec<Word> {
                 let unquoted = quote.is_none() && ";&|<>(){}*?[~".contains(character);
                 if unquoted || "$`".contains(character) {
                     word.shell.push(character);
+                    word.marks.push(at);
                 }
                 word.text.push(character);
             }
@@ -6155,6 +6160,7 @@ fn shell_words(code: &str) -> Vec<Word> {
         && (quote.is_some() || escaped)
     {
         word.shell.push(quote.unwrap_or('\\'));
+        word.marks.push(word.range.end);
     }
     words.extend(open);
     words
@@ -6294,9 +6300,76 @@ fn first_field(row: &Declared, word: &Word, path: &regex::Match<'_>) -> bool {
 /// one name under `--exact`.
 const REPLAY: &str = "REPLAY_TEST";
 
-/// `declared` returns the row of [`DECLARED`] whose declaration holds words of `code`, one line's
-/// code, with the offset at which those words end. A declaration is an assignment that Bash
-/// keeps, in the form of its row, with the row's name as the line's first word. [`script_names`]
+/// `assigns` is true where `word`, a word of `code`, is an assignment that is text alone: a name,
+/// `=` or `+=`, and a value with no mark of [`Word::shell`].
+fn assigns(code: &str, word: &Word) -> bool {
+    let (name, _) = code[word.range.clone()].split_once('=').unwrap_or_default();
+    let name = name.strip_suffix('+').unwrap_or(name);
+    let plain = |character: char| character.is_ascii_alphanumeric() || character == '_';
+    let named = name.chars().all(plain) && name.starts_with(|first: char| !first.is_ascii_digit());
+    named && word.shell.is_empty()
+}
+
+/// `keeps` is true where Bash keeps a list's assignment by `behind`, the code of its line behind the
+/// closing `)`. Nothing is glued to the `)` but a blank or an operator. Behind it stand, in any
+/// order, assignments of text alone and redirections by `<`, `>` or `>>` of a file that is text
+/// alone, and then the line's end, a `;`, or `&&` or `||` with a command on the line and with no
+/// single `&` and no open quote or backslash behind it.
+///
+/// Every other form gives the assignment away: a single `&` or `|` puts it into a subshell, also
+/// where the `&` ends a list of commands that `&&` and `||` join, a command's word takes it for
+/// that command alone, and text glued to the `)` makes the whole word no list. The function also
+/// answers no for forms that Bash keeps and that it does not tell apart, as a redirection by `&>` or
+/// `2>&1` and one with an operator glued behind its file.
+fn keeps(behind: &str) -> bool {
+    if !behind.is_empty() && !behind.starts_with([' ', '\t', ';', '&', '|', '<', '>']) {
+        return false;
+    }
+    let words = shell_words(behind);
+    let mut rest = words.iter();
+    while let Some(word) = rest.next() {
+        let written = &behind[word.range.clone()];
+        let redirection = written.trim_start_matches(|digit: char| digit.is_ascii_digit());
+        let file = redirection.trim_start_matches(['<', '>']);
+        let operator = &redirection[..redirection.len() - file.len()];
+        if ["<", ">", ">>"].contains(&operator) && word.shell == operator {
+            if file.is_empty() && rest.next().is_none_or(|file| !file.shell.is_empty()) {
+                return false;
+            }
+        } else if written.starts_with("&&") || written.starts_with("||") {
+            let alone = |word: &Word| {
+                word.shell
+                    .replace("&&", "")
+                    .contains(['&', '\\', '\'', '"'])
+            };
+            let command = written.len() > 2 || rest.len() > 0;
+            return command && !alone(word) && !rest.any(alone);
+        } else if !assigns(behind, word) {
+            return written.starts_with(';');
+        }
+    }
+    true
+}
+
+/// `Listing` is a declaration of a row of [`DECLARED`] in the lane script, as [`declared`] reads it.
+struct Listing {
+    row: Declared,
+    /// The place, a line's index and an offset in its code, at which the words end that can be
+    /// elements of the declaration.
+    end: (usize, usize),
+    /// The index of the declaration's last line, and `None` for a list that the script leaves open.
+    close: Option<usize>,
+    /// True where Bash keeps the assignment, which for a list is judged at its close.
+    kept: bool,
+}
+
+/// `LaneLine` is one line of the lane script: its code and the offset in it of the first `#` kept, as
+/// [`shell_code`] gives them, and the code's words.
+type LaneLine<'a> = (&'a str, usize, Vec<Word>);
+
+/// `declared` returns the declaration that the line at `place` of `lines`, the lines of the lane
+/// script, opens. A declaration is an assignment in the form of its row, with the row's name as the
+/// line's first word. [`script_names`]
 /// asks whether the lane reads it where it stands.
 /// - A row of one plain word takes `=` and a word that is text alone, with no expansion, no
 ///   operator, no parenthesis and no quote left open, and every later word of the line is an
@@ -6304,65 +6377,67 @@ const REPLAY: &str = "REPLAY_TEST";
 ///   command alone; a later assignment that holds an operator or an expansion leaves the line
 ///   unread as well, also where Bash would keep the values, since the reader does not tell
 ///   those forms apart.
-/// - A row of a list takes `=` or `+=` and a value that opens with `(`. The list runs to the
-///   first word whose one mark is a closing `)`, on that line or a later one: with the `)` at
-///   the word's end and such assignments alone behind it on the line the list is a declaration,
-///   and with text glued behind the `)` the line declares nothing; `open` carries a list that
-///   its line leaves
-///   open to the next line. The reader cuts no word and follows no expansion and no quote into
-///   the next line: a word that holds another mark, an operator, a `$`, a backquote, a brace or
-///   glob character or a quote or backslash left open, ends the list
-///   ahead of itself, so each path of that word and behind it stands in no declaration.
+/// - A row of a list takes `=` or `+=` and a value that opens with `(`. The list runs to the `)` that
+///   closes this parenthesis, on that line or a later one, and [`keeps`] judges what stands behind
+///   it: where Bash keeps no such assignment, no element of any of its lines counts. The reader cuts
+///   no word and follows no expansion: a word that holds another mark than that `)`, an operator, a
+///   `$`, a backquote, a parenthesis or a brace or glob character, ends the elements ahead of itself,
+///   so each path of that word and behind it stands in no declaration. A list that the script's end
+///   leaves open holds no element.
 ///
-/// Any other form of a row's name declares nothing.
-fn declared(code: &str, words: &[Word], open: &mut Option<Declared>) -> Option<(Declared, usize)> {
-    let assigns = |word: &Word| {
-        let (name, _) = code[word.range.clone()].split_once('=').unwrap_or_default();
-        let name = name.strip_suffix('+').unwrap_or(name);
-        let plain = |character: char| character.is_ascii_alphanumeric() || character == '_';
-        let named =
-            name.chars().all(plain) && name.starts_with(|first: char| !first.is_ascii_digit());
-        named && word.shell.is_empty()
-    };
-    let (row, opened) = match open.take() {
-        Some(row) => (row, false),
-        None => {
-            let first = words.first()?;
-            let assigned = &code[first.range.clone()];
-            let (row, value) = DECLARED.iter().find_map(|row| {
-                let rest = assigned.strip_prefix(row.0)?;
-                let added = rest.strip_prefix("+=").filter(|_| row.3);
-                let value = added.or_else(|| rest.strip_prefix('='))?;
-                Some((*row, value))
-            })?;
-            if value.starts_with('(') != row.3 {
-                return None;
-            }
-            if !row.3 {
-                let alone = first.shell.is_empty() && words[1..].iter().all(assigns);
-                return alone.then_some((row, first.range.end));
-            }
-            (row, true)
-        }
-    };
-    for (at, word) in words.iter().enumerate() {
-        let marks = match word.shell.strip_prefix('(') {
-            Some(marks) if opened && at == 0 => marks,
-            _ => word.shell.as_str(),
-        };
-        if marks.is_empty() {
-            continue;
-        }
-        if marks != ")" {
-            return Some((row, word.range.start));
-        }
-        let written = &code[word.range.clone()];
-        let closed = written.ends_with(')') && !written.ends_with("\\)");
-        let alone = closed && words[at + 1..].iter().all(assigns);
-        return alone.then_some((row, word.range.end));
+/// The reader follows no quote and no backslash into the next line, and no `#` that can be text or a
+/// comment's start: a list with such a line ahead of its close declares nothing. Any other form of a
+/// row's name declares nothing.
+fn declared(lines: &[LaneLine<'_>], place: usize) -> Option<Listing> {
+    let (code, _, words) = &lines[place];
+    let first = words.first()?;
+    let assigned = &code[first.range.clone()];
+    let (row, value) = DECLARED.iter().find_map(|row| {
+        let rest = assigned.strip_prefix(row.0)?;
+        let added = rest.strip_prefix("+=").filter(|_| row.3);
+        let value = added.or_else(|| rest.strip_prefix('='))?;
+        Some((*row, value))
+    })?;
+    if value.starts_with('(') != row.3 {
+        return None;
     }
-    *open = Some(row);
-    Some((row, code.len()))
+    let listing = |end, close, kept| Listing {
+        row,
+        end,
+        close,
+        kept,
+    };
+    if !row.3 {
+        let alone = first.shell.is_empty() && words[1..].iter().all(|word| assigns(code, word));
+        return alone.then(|| listing((place, first.range.end), Some(place), true));
+    }
+    let (mut depth, mut end) = (0_usize, None);
+    for (line, (code, kept, words)) in lines.iter().enumerate().skip(place) {
+        if *kept < code.len() {
+            return None;
+        }
+        for word in words {
+            let opening = word.shell.strip_prefix('(').filter(|_| depth == 0);
+            let marks = opening.unwrap_or(&word.shell);
+            if marks == ")" {
+                end.get_or_insert((line, word.range.end));
+            } else if !marks.is_empty() {
+                end.get_or_insert((line, word.range.start));
+            }
+            for (mark, at) in word.shell.chars().zip(&word.marks) {
+                match mark {
+                    '(' => depth += 1,
+                    ')' if depth == 1 => {
+                        return end.map(|end| listing(end, Some(line), keeps(&code[at + 1..])));
+                    }
+                    ')' => depth -= 1,
+                    '\\' | '\'' | '"' => return None,
+                    _ => {}
+                }
+            }
+        }
+    }
+    Some(listing((place, 0), None, false))
 }
 
 /// `CargoTest` is a Cargo test command that [`cargo_test`] read. `names` is the index of the
@@ -6613,11 +6688,13 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
 /// its name. The replay's command passes `--ignored`, so the name is held to the ignored tests.
 /// Every other path is [`Reach::Unread`].
 ///
-/// A declaration counts only where its lane reads it. The script dispatches a lane by the first line
-/// whose first two words are the lane's name closed with `)` and that name, as `tsan) tsan ;;`. A
+/// A declaration counts only where Bash keeps it and its lane reads it. Each path of a list that
+/// [`declared`] finds given away at its close is [`Reach::Unread`], and a list that the script leaves
+/// open is one of the problems returned beside the names. The script dispatches a lane by the first
+/// line whose first two words are the lane's name closed with `)` and that name, as `tsan) tsan ;;`. A
 /// declaration behind that line, one in a script with no such line, and an assignment with `=` behind
-/// an earlier declaration of the same name are refused: each gives one of the problems returned
-/// beside the names, and each path of it, on every line of a list, is [`Reach::Unread`]. The reader
+/// an earlier declaration of the same name are refused: each gives one problem,
+/// and each path of it, on every line of a list, is [`Reach::Unread`]. The reader
 /// sees no function and no compound command around a declaration, and no value that `unset`,
 /// `declare`, `local` or `read` changes.
 ///
@@ -6626,14 +6703,14 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
 /// judged as a name of its own.
 fn script_names(top: &Path) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
     let (mut names, mut problems) = (Vec::new(), Vec::new());
-    let (mut open, mut refused) = (None, false);
+    let mut listing: Option<Listing> = None;
     let mut assigned = BTreeSet::new();
     let script = read(&top.join(LANE_SCRIPT))?;
     let crlf = script
         .match_indices('\n')
         .all(|(at, _)| script[..at].ends_with('\r'));
     let lines = script.split(if crlf { "\r\n" } else { "\n" });
-    let lines: Vec<_> = lines
+    let lines: Vec<LaneLine<'_>> = lines
         .map(|line| {
             let (code, kept) = shell_code(line);
             (code, kept, shell_words(code))
@@ -6646,19 +6723,27 @@ fn script_names(top: &Path) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
         })
     };
     for (place, (code, kept, words)) in lines.iter().enumerate() {
-        let opens = open.is_none();
-        let row = declared(code, words, &mut open);
-        if let Some((row, _)) = row.filter(|_| opens) {
-            let earlier = !assigned.insert(row.0);
-            let again = earlier && code[words[0].range.start + row.0.len()..].starts_with('=');
-            let why = match dispatch(row.4) {
-                None => Some(" and holds no line that dispatches its lane"),
-                Some(line) if line < place => Some(" behind the line that dispatches its lane"),
-                _ if again => Some(" a second time with ="),
-                _ => None,
-            };
-            refused = why.is_some();
-            problems.extend(why.map(|why| text!(LANE_SCRIPT, " declares ", row.0, why)));
+        let close = listing.as_ref().and_then(|found| found.close);
+        if close.is_none_or(|close| close < place) {
+            listing = declared(&lines, place);
+            // A list that Bash gives away is no declaration, so no lane is asked for it.
+            let opened = |found: &&mut Listing| found.kept || found.close.is_none();
+            if let Some(found) = listing.as_mut().filter(opened) {
+                let name = found.row.0;
+                let earlier = !assigned.insert(name);
+                let again = earlier && code[words[0].range.start + name.len()..].starts_with('=');
+                let why = match dispatch(found.row.4) {
+                    None => Some(" and holds no line that dispatches its lane"),
+                    Some(line) if line < place => Some(" behind the line that dispatches its lane"),
+                    _ if again => Some(" a second time with ="),
+                    _ => None,
+                };
+                found.kept &= why.is_none();
+                problems.extend(why.map(|why| text!(LANE_SCRIPT, " declares ", name, why)));
+                if found.close.is_none() {
+                    problems.push(text!(LANE_SCRIPT, " leaves the list ", name, " open"));
+                }
+            }
         }
         // Bash can take a `#` that [`shell_code`] keeps for a comment's start, so a command and its
         // names are taken ahead of it alone, and the words behind it are no reason to take one.
@@ -6666,7 +6751,8 @@ fn script_names(top: &Path) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
         let command = cargo_test(words).and_then(|_| cargo_test(&words[..ahead]));
         let written: Vec<_> = placed_tests(code).collect();
         for (at, word) in words.iter().enumerate() {
-            let listed = row.filter(|(_, end)| word.range.end <= *end);
+            let spot = (place, word.range.end);
+            let listed = listing.as_ref().filter(|found| spot <= found.end);
             let own = || {
                 let inside = |path: &&regex::Match<'_>| word.range.contains(&path.start());
                 written.iter().filter(inside)
@@ -6687,8 +6773,8 @@ fn script_names(top: &Path) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
                 });
                 let (reach, exact, ignored) = match (listed, named) {
                     (None, _) if case => continue,
-                    (Some((row, _)), _) if !refused && first_field(&row, word, &path) => {
-                        (Reach::library(row.1), row.2, None)
+                    (Some(found), _) if found.kept && first_field(&found.row, word, &path) => {
+                        (Reach::library(found.row.1), found.row.2, None)
                     }
                     (_, Some(_)) if words[at - 1].text == "--skip" => continue,
                     (_, Some(command)) => (command.reach.clone(), command.exact, command.ignored),

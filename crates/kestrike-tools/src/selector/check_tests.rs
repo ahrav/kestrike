@@ -11303,6 +11303,71 @@ fn a_declaration_in_a_script_that_dispatches_its_lane_in_another_form_is_a_probl
     );
 }
 
+/// Bash keeps or gives away a list by what stands behind its closing parenthesis, so no line of a
+/// list answers for a keeper ahead of that judgment. With the registry's rows of the keeper of
+/// [`CHURN_CASE`] gone, that name is the first element of an addition to the filters, and each
+/// result is what Bash 5.2 leaves in the array.
+/// - Kept, with no problem: a close with nothing, a `;`, a command behind `&&` or `||` or a
+///   redirection behind it, the close of a list of several lines, and the close behind an element
+///   that holds an expansion, whose own parentheses close nothing of the list.
+/// - Given away, so that the keeper keeps its problem and the name is refused as one that no command
+///   explains: a command's word behind the close, also on a later line, behind a redirection or behind
+///   an element with an expansion; text glued to the close, with and without a further mark; a single
+///   `&` or `|` behind it, and a single `&` that ends a list of commands behind `&&`.
+/// - A `)` behind a `#` that can open a comment closes nothing: the list whose next line closes it
+///   ahead of a command is given away.
+/// - A line inside a list opens no declaration, though it reads as an assignment of the control: the
+///   name joined to it is no element of its own, and the control takes no refusal.
+/// - A list that the script's last line leaves open is refused by its variable's name, beside the
+///   refusal of its place behind the dispatch.
+#[test]
+fn a_list_answers_only_where_bash_keeps_it_at_its_close() {
+    let refused = vec![
+        format!("the module storage::churn_tests:: of storage{NO_LANE}"),
+        format!(
+            "scripts/rust-lane.sh names {CHURN_CASE} outside a Cargo test command and a declaration that this check reads"
+        ),
+    ];
+    let open = [
+        "scripts/rust-lane.sh declares TSAN_FILTERS behind the line that dispatches its lane",
+        "scripts/rust-lane.sh leaves the list TSAN_FILTERS open",
+    ]
+    .map(str::to_owned);
+    let given_away = [
+        "(NAME\n) true\n",
+        "(NAME\n)EXTRA=x\n",
+        "(NAME index::)TSAN_EXTRA=x;\n",
+        "(NAME index::)&\n",
+        "(NAME index::)|\ncat\n",
+        "(NAME $X) true\n",
+        "(NAME index::) && true &\n",
+        "(NAME index::) > /dev/null true\n",
+        "(NAME $'x' # )\n) true\n",
+        "(index::\nTSAN_CONTROL=NAME\n)\n",
+    ];
+    let kept = [
+        "(NAME index::);\n",
+        "(NAME\n)\n",
+        "(NAME $X)\n",
+        "(NAME $(echo index::) net::)\n",
+        "(NAME index::) && true\n",
+        "(NAME index::) || true\n",
+        "(NAME index::) > /dev/null\n",
+    ];
+    let rows = (given_away.iter().map(|list| (*list, refused.clone())))
+        .chain(kept.iter().map(|list| (*list, vec![])))
+        .chain([("(NAME", [&refused[..], &open].concat())]);
+    let rows: Vec<_> = rows.collect();
+    let found: Vec<_> = rows
+        .iter()
+        .map(|(list, _)| {
+            let line = format!("TSAN_FILTERS+={}", list.replace("NAME", CHURN_CASE));
+            (*list, sole_line(&line))
+        })
+        .collect();
+    assert_eq!(found, rows);
+}
+
 /// The lane script's declaration of the ThreadSanitizer step's control, as the script holds it.
 const CONTROL: &str =
     "TSAN_CONTROL=storage::gate::tests::negative_control_a_relaxed_take_races_the_guarded_counter";
