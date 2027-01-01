@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 91 |
+| Revision | 92 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost, its served reads fail checks or a warm load read it twice with two answers, or a serving owner's Report has aged past its bound, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device`, `hold-recorded-holder`, `connect-slow` and `command-unanswered` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -28,18 +28,29 @@ One heartbeat holds 128 entries, so on a host that serves more tenures the ones 
 shard, and every shard of the host moves once its heartbeats stop.
 
 An owner whose recovery line reads `fills-held` or `fills-waiting` above zero holds or delays its fills and serves
-its hits. The state ends by itself: `until-first-publish-failed-unit` and `until-first-publish-left-out` with the
-tenure's first Publish, and `until-log-opens` and an upload that waits behind a removal with the store's next
-acknowledged write of the shard record.
+its hits. The state ends by itself, in up to two steps. The hold on every fill that reads `until-log-opens` ends
+with the log's open, which follows the store's next acknowledged write of the shard record, as an upload that
+waits behind a removal ends with that write. The holds that read `until-first-publish-failed-unit` and
+`until-first-publish-left-out` end with the tenure's first Publish. The line names one cause, and the hold on
+every fill comes first: behind a line that reads `until-log-opens`, a load that left units out takes fills from
+the log's open on and keeps those units held until that Publish.
 
 An owner that starts to serve under a hold writes one line to the same standard error,
-`fills-open g <g> a <a> at <tick>`, in the turn in which that hold ends. The line needs no GET and no recovery line:
-where the clients only upload, it is the one line of the two. It names the tenure and a tick on the clock of the
-recovery line's spans, and from that turn on no upload waits for the hold. It stands behind a recovery line that names
-the hold and ahead of one that reads `fills-held 0 none`. A tenure that ends under its hold writes none.
+`fills-open g <g> a <a> at <tick>`, in the turn in which its last hold ends: the log's open where no other hold
+stands, and the tenure's first Publish where the load holds fills past the open or left units out. The line needs
+no GET and no recovery line: where the clients only upload, it is the one line of the two. It names the tenure and
+a tick on the clock of the recovery line's spans, and from that turn on no upload waits for a hold and no unit
+stays held. It stands behind a recovery line that names the hold and ahead of one that reads `fills-held 0 none`.
+A tenure that ends under its hold writes none. The owner offers each of the two lines to its sink once: a line
+that is absent or cut short is unread, and shows neither that a hold stands nor that one ended.
 
-Where a hold `until-log-opens` stands for longer than a view period with no `fills-open` line behind it, one of two
-things keeps the log closed. The store does not answer the owner's writes, which the recovery line's `silent-asks`,
+Where a hold `until-log-opens` stands for longer than a view period with no `fills-open` line behind it, the
+missing line does not show a closed log. Read `entries.suffix.blocks` of the owner's entry first
+([reading a host report](README.md#reading-a-host-report)): a count there is the backlog of an open log. The hold
+on every fill has then ended and the tenure takes fills; what stands is the hold of the units that the load left
+out, which ends with the tenure's first Publish, and the row `publication-stuck` of
+[RB-route-recovery](RB-route-recovery.md) reads what holds that Publish. Where the field reads unavailable on each
+report, one of two things can keep the log closed. The store does not answer the owner's writes, which the recovery line's `silent-asks`,
 `slow-store-calls` and `longest-store-call-us` and the entry's `store` counts show: go by
 [RB-store-degraded](RB-store-degraded.md). Or the open loses the log's local lock to the owner's other work at each
 try, which sends the store no request and raises none of these counts: the length of the hold alone shows no fault of
@@ -68,7 +79,7 @@ refused writes none: its counts stand in `entries.retention` and in the owner's 
 | Span `retained-readiness` | The moment a restored entry could first be read; `rows` counts the restored entries. It reads `-..-` where the start restored none. | As `initialization`. |
 | Span `fill-readiness` | The first payload write at `live`. It reads `-..-` where the first hit came ahead of it. | None for `-..-`: the line is not written again when a fill follows. |
 | Count `installed` | The entries that the warm load restored, those among them that read expired included. | Where it reads 0 and the shard record named a checkpoint at the start, read `omitted` and `expired`, and take the shard as started cold. |
-| Count `omitted` | The entries that the load left out because they carry no expiry pair, because the shard's coverage of its INVALIDATEs names them, or because the load has no usable tail unit for a member of a shared tail page. | None for a few. The total names no cause. Where it reads most of the load, go by the row `absent-pair` of [RB-route-recovery](RB-route-recovery.md) only where `entries.absent_pairs` rose in the tenure that saved the entries. |
+| Count `omitted` | The entries that the load left out because they carry no expiry pair, because the shard's coverage of its INVALIDATEs names them, or because the load has no usable tail unit for a member of a shared tail page. | None for a few. The total names no cause, and one part of it has a count of its own: `omitted-places`, further along the line, counts the members of shared tail pages that the load left out for want of a readable tail place, each of which the total holds as well. Take that count from the total first. Where what remains reads most of the load, go by the row `absent-pair` of [RB-route-recovery](RB-route-recovery.md) only where `entries.absent_pairs` rose in the tenure that saved the entries. |
 | Count `expired` | The entries that the load left out because their deadline had passed. | None. |
 | Count `failed-units` | The units of the checkpoint slot that failed their check. The entries with a row on a failed data unit are lost, and fills wait for the tenure's first Publish. | Go by the row `retention-damage` of [RB-route-recovery](RB-route-recovery.md), which fires once for the tenure. |
 | Count `unread-units` | The data units of the slot that the device could not read and that the load gave up, with the entries on them. | As `failed-units`. Where two tenures in a row read above 0, that row names the escalation to `{escalation_provider}`. |
