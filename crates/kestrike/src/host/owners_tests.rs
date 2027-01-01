@@ -1402,6 +1402,7 @@ fn park_steps_once_every_owner_read_the_clock_s_value_whatever_parks_stood_betwe
 /// The loop drops the seat of a start whose thread it could not spawn, and no body reads the clock for that seat:
 /// its drop takes the owner out of the clock's count, so the loop's backoff comes due. A seat whose body logged
 /// its `Line::Began` is dropped ahead of the body's clean-up, and its owner stays in the count until it leaves.
+/// Each lend sets that mark back, so a later seat of the same owner that gets no body leaves the count as well.
 #[test]
 fn a_seat_dropped_with_no_body_leaves_the_clock_s_count_and_one_whose_body_began_stays_in_it() {
     let stage = Stage::default();
@@ -1432,6 +1433,13 @@ fn a_seat_dropped_with_no_body_leaves_the_clock_s_count_and_one_whose_body_began
     stage.leave(1);
     stage.park();
     assert_eq!(stage.now(), 2 * STEP_US, "the body left");
+    drop(holder.lend(1));
+    stage.park();
+    assert_eq!(
+        stage.now(),
+        3 * STEP_US,
+        "the owner's next seat got no body, whatever began with the seat before it"
+    );
 }
 
 /// The moment `ago` before now, which a case stores in the stage to cross a bound of the wall clock with no sleep

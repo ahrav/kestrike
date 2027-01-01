@@ -1616,7 +1616,8 @@ fn the_clock_steps_once_every_lent_range_read_its_value_whatever_parks_stood_bet
 
 /// The loop drops the seat of a start whose thread it could not spawn, and no body reads the clock for that seat:
 /// its drop takes the range out of the clock's count. A body drops its seat ahead of its end, and its range stays
-/// in the count until `Rig::ended`.
+/// in the count until `Rig::ended`. Each lend sets the mark of a body's entry back, so a later seat of the same
+/// range that gets no body leaves the count as well.
 #[test]
 fn a_seat_dropped_with_no_body_leaves_the_clock_s_count_and_one_whose_body_entered_stays_in_it() {
     let sim = Sim::new(0);
@@ -1644,6 +1645,13 @@ fn a_seat_dropped_with_no_body_leaves_the_clock_s_count_and_one_whose_body_enter
         now(),
         2 * STEP_US,
         "the body ended with no relay to wait on"
+    );
+    drop(holder.lend(1));
+    sim.park();
+    assert_eq!(
+        now(),
+        3 * STEP_US,
+        "the range's next seat got no body, whatever entered with the seat before it"
     );
 }
 
