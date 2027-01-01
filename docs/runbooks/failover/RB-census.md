@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 68 |
+| Revision | 69 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a cap below the zone's shard count, configured or left there by a shard that an edit added behind the unit's start; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -639,7 +639,9 @@
   and start nothing. The second stop is after the put-back and the wait, at the locked hold read immediately ahead of
   the start. If a hold stands, the lock is not taken, or a return of step R1 for this unit on this host is outstanding
   by the whole rule of [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)'s Action, an
-  `end` line marked `left`, an owed boot setting and an unread record among them, this step leaves the returned file
+  `end` line marked `left`, an owed boot setting and an unread record among them, or that Action's start rule does
+  not permit this start, also where its read of the unit's journal fails or prints no `Started` line, this step leaves
+  the returned file
   untouched and gives no
   start. After either stop, once every hold has ended and no restore is owed, if the unit is still stopped, go to
   [RB-control-plane](RB-control-plane.md) step 3 by exit status. Before a start it calls for, that step must obtain
