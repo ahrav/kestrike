@@ -388,37 +388,37 @@ fn played(flights: u32, (keys, population): (u64, u64), tape: &[Vec<Row>]) -> Pl
 /// A load fills its population through the client and hands out no sample, and each loaded key then hits with the exact
 /// bytes of its object. Each hit's sample holds the row's intended time on the tape and the body of its class. A get that
 /// names another object than the one loaded counts as failed and as no hit: another version of a key, whose bytes differ,
-/// and the loaded bytes under another split into metadata and body. The two gets can stand together, and they name two keys,
-/// so each one's sample is held to its own frames.
+/// and the loaded bytes under another split into metadata and body. Each of the two stands in a stretch of its own, so no
+/// other request stands beside it or beside an earlier get of its key, and its end is no other one's.
 #[test]
 fn each_key_that_a_load_filled_hits_with_its_exact_bytes_at_the_row_s_intended_time() {
-    let mut rows: Vec<Row> = (0..26).map(|nth| get(nth * 2_000, nth % 24)).collect();
-    rows[24].request.version = 2;
-    rows[25].request = Request {
-        class: OTHER.0,
-        ..rows[4].request
-    };
-    let left = played(LOAD, (24, 24), std::slice::from_ref(&rows));
-    let Stretch {
-        begin_us,
-        samples,
-        counts,
-    } = &left.stretches[0];
-    assert_eq!((samples.len(), counts.hits, counts.failed), (26, 24, 2));
+    let loaded: Vec<Row> = (0..24).map(|nth| get(nth * 2_000, nth)).collect();
+    let [mut version, mut split] = [get(0, 0), get(0, 4)];
+    version.request.version = 2;
+    split.request.class = OTHER.0;
+    let tape = [loaded, vec![version], vec![split]];
+    let left = played(LOAD, (24, 24), &tape);
     let (sized, _) = mixed(24);
-    for (nth, (row, sample)) in rows.iter().zip(samples).enumerate() {
-        let outcome = match nth {
-            0..24 => Outcome::Hit,
-            _ => host_form::mismatched(),
-        };
-        let bytes = match row.request.class {
-            4 => OTHER.1.body,
-            class => sized.classes[class].body,
-        };
-        let asked = (row.request.key, Op::Get, outcome, bytes as u64);
-        assert_eq!((sample.key, sample.op, sample.outcome, sample.bytes), asked);
-        assert_eq!(sample.intended_us, begin_us + row.offset_us.unwrap());
-        assert!(sample.start_us >= sample.intended_us && sample.end_us > sample.start_us);
+    let ended = [
+        (Outcome::Hit, 24, 0),
+        (host_form::mismatched(), 0, 1),
+        (host_form::mismatched(), 0, 1),
+    ];
+    assert_eq!(left.stretches.len(), ended.len());
+    for ((rows, played), (outcome, hits, failed)) in tape.iter().zip(&left.stretches).zip(ended) {
+        let (samples, counts) = (&played.samples, played.counts);
+        let counted = (samples.len(), counts.hits, counts.failed);
+        assert_eq!(counted, (rows.len(), hits, failed));
+        for (row, sample) in rows.iter().zip(samples) {
+            let bytes = match row.request.class {
+                4 => OTHER.1.body,
+                class => sized.classes[class].body,
+            };
+            let asked = (row.request.key, Op::Get, outcome, bytes as u64);
+            assert_eq!((sample.key, sample.op, sample.outcome, sample.bytes), asked);
+            assert_eq!(sample.intended_us, played.begin_us + row.offset_us.unwrap());
+            assert!(sample.start_us >= sample.intended_us && sample.end_us > sample.start_us);
+        }
     }
 }
 
