@@ -1805,6 +1805,38 @@ fn the_header_summary_keeps_counts_and_age_and_adds_the_error_when_it_fits() {
     );
 }
 
+/// An observation is 90 s old when the monitor is paused. Its source gives
+/// the same one again, and the poll behind that fails. Rejects `newer held`
+/// for a repeat, which a resume would not make newer, and its absence for an
+/// observation that is another one.
+#[test]
+fn an_unchanged_file_while_paused_is_not_advertised_as_a_newer_snapshot() {
+    let mut app = Monitor::new();
+    let snapshot = parsed(json!({}));
+    let mut first = Fetch::now(Ok(app.derive(snapshot.clone())), Duration::ZERO);
+    first.completed -= Duration::from_secs(90);
+    first.completed_wall -= Duration::from_secs(90);
+    app.apply(first);
+    let top = |app: &App| screen(app, 180, 24).lines().next().unwrap().to_owned();
+    let p = |app: &mut App| key(app, KeyCode::Char('p').into());
+    p(&mut app);
+    app.feed(snapshot.clone(), Duration::ZERO);
+    app.fail("last poll failed", Duration::ZERO);
+    let paused = top(&app);
+    p(&mut app);
+    let resumed = top(&app);
+    for (bar, part) in [(&paused, "PAUSED"), (&paused, "STALE"), (&resumed, "STALE")] {
+        assert!(bar.contains(part), "lacks {part}: {bar}");
+        assert!(bar.contains("last poll failed"), "{bar}");
+    }
+    assert!(!paused.contains("newer held"), "{paused}");
+    p(&mut app);
+    let mut next = snapshot;
+    next.observed_ms += 1;
+    app.feed(next, Duration::ZERO);
+    assert!(top(&app).contains("PAUSED newer held"), "{}", top(&app));
+}
+
 const SIZES: [(u16, u16); 4] = [(60, 16), (80, 24), (120, 40), (200, 55)];
 
 /// Every tab draws at the minimum, a default and two wide sizes with both

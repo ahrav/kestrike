@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::fetched::same_observation;
 use super::{App, Tab};
 use crate::source::shell_quote;
 use crate::state::derived::Derived;
@@ -269,8 +270,18 @@ impl App {
         self.resumed.take()
     }
 
+    /// Whether the snapshot held while paused is another observation than the
+    /// one shown. A source that gives the shown one again is held as well, and
+    /// a resume then shows nothing newer.
     pub fn holding(&self) -> bool {
-        self.held.is_some()
+        let held = self
+            .held
+            .as_ref()
+            .and_then(|held| held.result.as_ref().ok());
+        held.is_some_and(|held| {
+            self.derived()
+                .is_none_or(|shown| !same_observation(shown, held))
+        })
     }
 
     pub(super) fn yank(&mut self) -> Effect {

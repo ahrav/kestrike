@@ -143,7 +143,7 @@ impl App {
 
 /// Whether `a` and `b` are one observation, read twice. Its age counts from
 /// the first read.
-fn same_observation(a: &Derived, b: &Derived) -> bool {
+pub(super) fn same_observation(a: &Derived, b: &Derived) -> bool {
     a.snapshot.observed_ms == b.snapshot.observed_ms
 }
 

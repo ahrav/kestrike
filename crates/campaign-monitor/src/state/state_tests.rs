@@ -477,6 +477,11 @@ fn snapshot(jobs: Vec<serde_json::Value>) -> Snapshot {
     parsed(json!({"jobs": jobs}))
 }
 
+/// The observation after the one that [`loaded`] shows.
+fn next_snapshot(jobs: Vec<serde_json::Value>) -> Snapshot {
+    parsed(json!({"observed_ms": 10_015_000, "jobs": jobs}))
+}
+
 /// Four finished attempts seen at `observed_ms`. At 7,200,000 one finish is
 /// too old for the last hour, two bound it and one is later than the
 /// observation; at 10,800,001 all but the last are too old.
@@ -1627,7 +1632,10 @@ fn pause_holds_snapshots_until_resume_applies_the_newest() {
     assert!(app.paused);
     let jobs = (0..5).map(|n| settled(n, "p", "violation")).collect();
     app.feed(snapshot(jobs), Duration::ZERO);
-    app.feed(snapshot(vec![settled(7, "q", "violation")]), Duration::ZERO);
+    app.feed(
+        next_snapshot(vec![settled(7, "q", "violation")]),
+        Duration::ZERO,
+    );
     assert!(app.holding());
     assert_eq!(app.derived().unwrap().snapshot.jobs.len(), 3);
     press(&mut app, KeyCode::Char('p'));
@@ -1696,14 +1704,17 @@ fn a_snapshot_held_while_paused_still_clears_the_shown_fetch_error() {
     press(&mut app, KeyCode::Char('p'));
     app.fail("ssh: connection refused", Duration::ZERO);
     assert_eq!(app.error.as_deref(), Some("ssh: connection refused"));
-    app.feed(snapshot(vec![settled(7, "q", "violation")]), Duration::ZERO);
+    app.feed(
+        next_snapshot(vec![settled(7, "q", "violation")]),
+        Duration::ZERO,
+    );
     assert!(
         app.paused && app.holding(),
         "the snapshot is held, not shown"
     );
     assert_eq!(app.derived().unwrap().snapshot.jobs.len(), 3);
     assert_eq!(app.error, None, "the latest fetch succeeded");
-    let mut derived = app.derive(snapshot(vec![settled(8, "q", "violation")]));
+    let mut derived = app.derive(next_snapshot(vec![settled(8, "q", "violation")]));
     Arc::get_mut(&mut derived).unwrap().history_error = Some("history not recorded: x".into());
     app.apply(Fetch::now(Ok(derived), Duration::ZERO));
     assert!(app.paused && app.holding());
