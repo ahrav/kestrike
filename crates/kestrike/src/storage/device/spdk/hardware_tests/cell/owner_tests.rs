@@ -6994,7 +6994,7 @@ fn a_keep_and_a_recovery_refuse_a_regular_file_at_the_keep_marker_s_staging_name
     assert_eq!(standing(dir), before, "a recovery");
 }
 
-/// A writer killed between link and rename leaves a complete marker file at its staging name. Either marker's staging file blocks `recover_store` until an operator removes the file. The retirement marker's staging file also blocks `zero` before its first gate read. Each refusal preserves all directory entries.
+/// A writer killed between link and rename leaves a complete marker file at its staging name. Either marker's staging file blocks `recover_store` where the recovery reaches that marker's admission, until an operator removes the file: a recovery beside neither a kept store nor a keep marker returns ahead of that admission and reads no staging name. The retirement marker's staging file also blocks `zero` before its first gate read. Each refusal preserves all directory entries.
 #[test]
 fn a_whole_marker_file_a_killed_writer_left_at_a_staging_name_refuses_a_zeroing_and_a_recovery_until_it_is_removed()
  {
