@@ -120,5 +120,11 @@ the kernel crate's artifact line and the place of its record by one build
 of that unit in the tree of that commit itself. The fifteen files of the
 row `cell` were read from the record that the compiler left behind the
 first pass that failed, and from the `mod` lines of `binding.rs` and of
-its start form. No case holds the second direction of the list, a file on
-it that the record names.
+its start form. One case holds the second direction of the list: over a
+row that states a file which the record names, it requires `no verdict`,
+and it fails with `compiles over` on a tool that takes the list as given.
+The twins of the running Cargo that compile hold the edge just outside the
+rule, a file on the list that the record does not name and that passes.
+Three ends have no case: more than one artifact line of the unit, an
+artifact line that states no debug assertions, and one that names no
+`.rmeta` file.

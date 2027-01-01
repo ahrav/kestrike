@@ -39,8 +39,7 @@ const LIMIT: &str = "30m";
 
 /// What the line of a fixture's row that compiles says behind its start commit: the build read
 /// the four source files the row lays, and the row states none as unread.
-const READ: &str =
-    ": the build read 4 of the row's laid source files, and the row states 0 as unread";
+const READ: &str = ": the build read 4 laid source files, and the row states 0 as unread";
 
 /// A commit id that no scratch checkout holds.
 const ABSENT: &str = "1234567890123456789012345678901234567890";
@@ -822,6 +821,31 @@ fn a_build_that_ends_well_gets_no_verdict_without_what_shows_that_it_compiled() 
     assert_eq!(fixture.left(), (Vec::new(), 1));
 }
 
+/// A row's list of unread files is held to the record in both directions. A laid source file
+/// that the row states as read by no build of its start form, and that the record of the row's
+/// unit names all the same, gives the row `no verdict` with the record and the file named, at
+/// exit 3: the list no longer fits the sources. A check that takes the list as given counts the
+/// file as unread and prints `compiles over`. The stand-in's good answer names each laid source
+/// file, the listed one among them, and the expected record is below the working directory the
+/// stand-in recorded.
+#[test]
+fn a_file_the_row_states_as_unread_that_the_record_names_gets_no_verdict() {
+    let Some(fixture) = Fixture::admitted() else {
+        return;
+    };
+    let mut row = fixture.row("one");
+    row.unread = &["src/kind/measure.rs"];
+    let found = fixture.run(&[row]);
+    let cwd = fixture.recorded("cargo.cwd");
+    let tree = cwd.lines().last().expect("the build started");
+    let named = format!(
+        "one: no verdict: the record {tree}/target/debug/deps/one-0123456789abcdef.d names \
+         src/kind/measure.rs, which the row states as read by no build of its start form\n"
+    );
+    assert_eq!(found, (NO_VERDICT, named, String::new()));
+    assert_eq!(fixture.left(), (Vec::new(), 1));
+}
+
 /// The library root of the package that Cargo builds in a case, at its start commit: an item
 /// compiled under debug assertions alone, and the line the module's line is laid ahead of.
 const ASSERTED: &str = "#[cfg(debug_assertions)]\npub fn asserted() {}\nmod last;\n";
@@ -878,8 +902,8 @@ fn a_build_that_did_not_read_the_exchanged_file_gets_no_verdict() {
         return;
     };
     let passed = format!(
-        "one: compiles over {}: the build read 2 of the row's laid source files, and the row \
-         states 1 as unread\n",
+        "one: compiles over {}: the build read 2 laid source files, and the row states 1 as \
+         unread\n",
         fixture.start
     );
     assert_eq!(

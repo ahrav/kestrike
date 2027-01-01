@@ -4994,7 +4994,7 @@ One line a row goes to standard output, in the table's order, and each notice to
 
 | End | Line | Exit |
 | --- | --- | --- |
-| Each row compiles, in both passes | `ROW: compiles over START: the build read N of the row's laid source files, and the row states M as unread`, with the counts of the row's second pass | 0 |
+| Each row compiles, in both passes | `ROW: compiles over START: the build read N laid source files, and the row states M as unread`, with the counts of the row's second pass | 0 |
 | An error in a laid file, one line for each | `ROW: FILE:LINE: ERROR`, with `FILE` as `HEAD` names it: an error in the start tree's `binding.rs` reads `binding_start.rs`, and one in its `cell_form.rs` reads `cell_form.start.rs` | 1 |
 | The start commit is absent, as in a clone of depth 1 | `ROW: no verdict: the start commit START is not in this checkout` | 3 |
 | No record of the start tree holds the install's header digest by `HEAD`'s rule, that digest reads differently at its second take, or the install's metadata does not read | `ROW: no verdict: no native install that HEAD's rule takes at DIR: REASON` | 3 |
@@ -5196,7 +5196,7 @@ limit behind an error, an error of the second pass alone, of the first alone and
 both, a build that ends well without each thing that shows its compile, by nothing printed, by
 lines that do not parse, by the artifact line of another package alone, by the library's line
 outside the test profile, by no closing line and by a record that is absent, that is no
-dependency file or that does not name the exchanged file, messages that were not read behind a failed build, behind a good one and at the
+dependency file or that does not name the exchanged file, a file on the row's list of unread files that the record names, messages that were not read behind a failed build, behind a good one and at the
 limit, a
 change that is not committed, an index mark and a status that Git warned beside, the exchanged file's
 name at `HEAD`, a macro's call site and two primary spans beside a row
@@ -5241,9 +5241,10 @@ it asked for gets no verdict, under a Cargo home that sets them for the package,
 that calls an item compiled under debug assertions alone, and that the same line is an error of
 the second pass without that setting. One holds that a module whose line stands behind a condition
 false on the host gets no verdict by its record, and compiles with the condition true, where its
-line counts the start form under its own name as the one laid file the row states as unread. A Cargo that
-fails there fails the case. No case holds a file on a row's list of unread files that the record
-names. No
+line counts the start form under its own name as the one laid file the row states as unread: a
+file on the list that the record does not name passes. A Cargo that
+fails there fails the case. Three ends have no case: more than one artifact line of the unit, an
+artifact line that states no debug assertions, and one that names no `.rmeta` file. No
 case builds a start form or reads a real install's metadata: the two rows' real builds are runs on a checkout of
 the repository.
 

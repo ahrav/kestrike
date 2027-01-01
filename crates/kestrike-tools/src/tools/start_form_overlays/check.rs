@@ -1029,8 +1029,8 @@ pub(super) fn checked(run: &Run<'_>, out: &mut dyn Write, said: &mut dyn Write) 
                 match outcome {
                     Outcome::Compiles(laid) => {
                         line(format!(
-                            "{}: compiles over {}: the build read {} of the row's laid source \
-                             files, and the row states {} as unread",
+                            "{}: compiles over {}: the build read {} laid source files, and the \
+                             row states {} as unread",
                             row.name, row.overlay.start, laid.read, laid.unread
                         ));
                     }

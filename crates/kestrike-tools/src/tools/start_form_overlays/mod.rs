@@ -12,8 +12,8 @@
 //! `.rmeta` file names the exchanged file and each other laid source file of the row. A build
 //! that ends well without one of them gives the row no verdict.
 //!
-//! One line a row goes to standard output, `ROW: compiles over START: the build read N of the
-//! row's laid source files, and the row states M as unread`, or one line for each error:
+//! One line a row goes to standard output, `ROW: compiles over START: the build read N laid
+//! source files, and the row states M as unread`, or one line for each error:
 //! `ROW: FILE:LINE: ERROR` for an error in a laid file, with the file as `HEAD` names it, and
 //! `ROW: no verdict: CAUSE` for a row the tool could not judge. The tool exits 0 where every row
 //! compiles, 1 where a row has an error in a laid file, 3 where a row got no verdict and none has
