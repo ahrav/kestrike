@@ -84,7 +84,9 @@ fn a_signal_recorded_during_the_start_event_s_append_starts_no_case() {
 
 /// The leader starts a member that ignores SIGTERM and prints its readiness line once the member
 /// has written to the FIFO `armed`. A second thread records a lane signal behind the `ready` event,
-/// so the close sends SIGTERM: the leader ends by it and the member holds the group.
+/// so the close sends SIGTERM: the leader ends by it and the member holds the group. The leader
+/// ended inside its grace with no clean close and no controller contains the case, so the device
+/// marker and its row under group 0 stand beside the held group's.
 #[test]
 fn a_leader_that_ended_under_the_close_in_a_held_group_records_its_wait_status() {
     let closing = profile(
@@ -116,12 +118,16 @@ fn a_leader_that_ended_under_the_close_in_a_held_group_records_its_wait_status()
     ran.failed("the::case stopped by lane signal 15; its output is cut off");
     assert_eq!(ran.get("grace"), text("exited within grace"));
     assert_eq!(ran.get("reaped"), negative(libc::SIGTERM));
-    let [(group, custody)] = ran.held.as_slice() else {
-        panic!("the lane holds the group: {:?}", ran.held);
+    let [(0, device), (group, custody)] = ran.held.as_slice() else {
+        panic!("the lane holds the host and the group: {:?}", ran.held);
     };
+    assert_eq!(device.to_string(), unproven_custody(UNCLEAN));
     let stands = format!("held: process group {group} stopped until an operator contains it");
     assert_eq!(custody.to_string(), stands);
-    assert_eq!(ran.markers, [format!("{group}.json")]);
+    assert_eq!(
+        ran.markers,
+        [format!("{group}.json"), format!("device-e1-{group}.json")]
+    );
 }
 
 /// A helper thread writes the boot identity to the FIFO for the start sentinel and again for the

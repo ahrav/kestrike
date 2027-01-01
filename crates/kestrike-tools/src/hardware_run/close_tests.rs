@@ -8,8 +8,9 @@
 //! removal, and set `Family.rows` to the remaining row count; or they keep a row, name the
 //! difference under `in_source`, and have the case state each member that differs and compare
 //! every other member with the row. The cases also state the device marker of a case that
-//! outlives its grace and the row the lane holds for that marker: neither is a member of a
-//! recorded row, so `in_source` names neither.
+//! outlives its grace, or ends inside it with no clean close and no acknowledged containment,
+//! and the row the lane holds for that marker: neither is a member of a recorded row, so
+//! `in_source` names neither.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
@@ -42,6 +43,10 @@ const CLOSE_NS: u64 = 1_570_000_000;
 /// The sentence a ready case that outlived its grace behind SIGTERM leaves in its entry as
 /// `device_stop` and behind its custody text, up to what it names of the port.
 const UNPROVEN: &str = "the stop of the case's device functions is unproven: the ready case outlived its grace behind SIGTERM; ";
+
+/// The sentence of the device marker of a ready case that ended inside its grace with no clean
+/// close, for an entry that names no mappings file.
+const UNCLEAN: &str = "the stop of the case's device functions is unproven: the ready case ended inside its grace behind SIGTERM with no clean close; no mappings file names its port";
 
 /// What a row of a case that outlives its grace plants as its entry's `mappings`, where it plants
 /// one, and the end of its sentence: the port by the mappings' `address` and the PCI functions by
@@ -1186,11 +1191,18 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
         .map(|(_, custody)| (0, custody.clone()))
         .collect();
     // A row whose case outlives its grace holds the host by the device marker, whose row stands
-    // under group 0 and whose file holds these members and no other. Every other row leaves no
-    // such file: the rows whose case exits inside its grace are the control.
-    let device = name
-        .starts_with("slow")
-        .then(|| device_custody(&format!("{UNPROVEN}{}", outlives(name).1)));
+    // under group 0 and whose file holds these members and no other. So does a row whose ready
+    // case ends inside its grace with no clean close and whose containment no controller
+    // acknowledges: the rows of a member left behind an exit 0. Every other row leaves no such
+    // file: a clean close, a close the case does not declare, and an end inside the grace
+    // whose containment the controller acknowledged.
+    let device = if name.starts_with("slow") {
+        Some(device_custody(&format!("{UNPROVEN}{}", outlives(name).1)))
+    } else if matches!(name, "survivor" | "brief-member") {
+        Some(device_custody(UNCLEAN))
+    } else {
+        None
+    };
     if let Some(custody) = &device {
         left.push((0, Text::from(custody.as_str())));
     }
@@ -1665,10 +1677,7 @@ fn a_ready_case_that_ends_abnormally_at_the_last_reading_of_its_grace_leaves_the
         stated("exit 0: contained other")
     );
     assert_eq!(entry.get("device_stop"), None);
-    let custody = device_custody(
-        "the stop of the case's device functions is unproven: the ready case ended inside its \
-         grace behind SIGTERM with no clean close; no mappings file names its port",
-    );
+    let custody = device_custody(UNCLEAN);
     let record = format!(
         "{{\"boot\": \"{BOOT}\", \"case\": \"the::case\", \"custody\": \"{custody}\", \
          \"episode\": \"e1\", \"pgid\": null, \"profile\": \"host-pair\", \"release\": \"the \

@@ -50,6 +50,11 @@ const REAP: Duration = Duration::from_secs(10);
 /// check holds that rule: it is the manifest editor's to keep.
 pub(super) const NOTICE_END: &str = "custody stays held until the host is contained";
 
+/// The words that open the stop of a kill the watch withheld at a role's kill point for what it
+/// read of the case's output. Each sentence [`withheld`] gives opens with them, and no other stop
+/// of the watch does.
+const WITHHELD: &str = "kill withheld: ";
+
 /// The shared start truncates `stdout` before `stderr`.
 #[derive(Clone, Copy, Debug)]
 pub struct Start<'c> {
@@ -146,6 +151,18 @@ impl Supervised {
 
     pub(super) fn keep_in_custody(&self) {
         self.left_killed.store(true, Ordering::Relaxed);
+    }
+
+    /// What the watch read of the case's output where it withheld the kill at the role's kill
+    /// point: the words of its stop behind `kill withheld: `, a custody notice in the output or
+    /// an output that cannot be read. None for every other end of a supervision, among them a
+    /// case that ended as [`Ended::Kill`] and whose kill [`Lane::kill`] then withheld for its
+    /// marker's write or a lane signal, which is no reading of the case's output.
+    pub(super) fn kill_withheld(&self) -> Option<&str> {
+        match &self.ended {
+            Ok(Ended::Stopped(stop)) => stop.to_str()?.strip_prefix(WITHHELD),
+            _ => None,
+        }
     }
 
     /// Why the case ended, or the error that left it to the ending step.
