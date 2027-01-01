@@ -61,11 +61,13 @@ The different archive is accepted, each member on its own ground:
   returns the source's length as a `size_t`: for a source of more than
   `INT_MAX` bytes, or a size above `INT_MAX`, the two can return and
   copy otherwise. Below those lengths each copies at most one byte
-  fewer than the size and ends the copy with a NUL where the size is
-  not 0; `strlcpy` and the header's `rte_strlcpy` return the source's
-  length, and `strlcat` and the header's `rte_strlcat` return the
-  length the destination held, up to the size, and the source's length
-  together. Whether a call that the product
+  fewer than the size; `strlcpy` and the header's `rte_strlcpy` end the
+  copy with a NUL where the size is not 0 and return the source's
+  length, and `strlcat` and the header's `rte_strlcat` end it with a
+  NUL where the destination held fewer bytes than the size, write
+  nothing where it held the size or more, and return the length the
+  destination held, up to the size, and the source's length together.
+  Whether a call that the product
   reaches passes such a length was not looked at: the sources and the
   sizes of those calls were not read. The exception for these members
   stands by a decision taken in the owner's place on 2027-01-01, whose
