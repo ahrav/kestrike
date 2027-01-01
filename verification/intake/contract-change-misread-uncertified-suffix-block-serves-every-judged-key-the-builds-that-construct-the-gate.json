@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-misread-uncertified-suffix-block-serves-every-judged-key-the-builds-that-construct-the-gate",
+  "kind": "contract-change",
+  "changed": "In the invariant of misread-uncertified-suffix-block-serves-every-judged-key, the clause on the builds that construct a HostGate changes. It read: \"only test builds construct a HostGate, so no production path reaches the owner composition\". It now reads: \"HostGate construction requires test code or a lab qualification; the default non-test owner binary exits without serving\". The reference of the record changes beside it, in the replay's criterion of a tail. The rest of the invariant, the tests and the controls stand.",
+  "property_action": {
+    "action": "none",
+    "reason": "The edit brings the record's words to the two forms of construction that the host gate's own source holds, and adds no property."
+  }
+}

@@ -1580,8 +1580,8 @@ pub(crate) struct HostLog {
     /// ([`RERUN_DISPLACED`]).
     pub(crate) rerun_displaced: u32,
     /// The next incarnations the host loop ran for a restart, takeover, held process, standby wait or park whose
-    /// incarnation ended with an exit naming a rerun (`host::Exit::Rerun`, or a failed role read), each a role read
-    /// and `host::recover`.
+    /// incarnation ended with an exit naming a rerun (`host::Exit::Rerun`, or a failed role read) or held
+    /// (`Exit::Held`) with its restart queued ([`Fleet::queue_held`]), each a role read and `host::recover`.
     pub(crate) refused_reruns: u32,
     pub(crate) rerun_shards: Vec<u32>,
     /// The agent turns after which the observer's detector read a peer `Dead` with a failure that needs a second
@@ -6030,6 +6030,7 @@ impl<'c> Fleet<'c> {
             for at in displaced {
                 self.end_displaced(at);
             }
+            self.queue_disowned();
             if self.rerun_first
                 && let Some(due) = self.refused_due()
             {
@@ -6491,12 +6492,17 @@ impl<'c> Fleet<'c> {
     /// entry ([`Fleet::rerun_starts`]); the next incarnation of an activation's hold (`Held::activation`),
     /// whichever kind it reports, is the activation's retry ([`Fleet::fresh_due`]) while the record names the
     /// installed replacement active and the member's host owner, as every version committed since the hold's
-    /// boundary did ([`Fleet::fresh_unbroken`]), and a restart otherwise. The process and device holds belong to
-    /// the incarnation that returned `Exit::Held` and stand until the next one starts ([`Fleet::restart_by`], and
+    /// boundary did ([`Fleet::fresh_unbroken`]), and a restart otherwise. Under the rerun arm
+    /// ([`Fleet::held_rerun_rounds`]) the restart's entry carries what the held incarnation did: whether it followed a
+    /// loss, and the round its recovery counts from; and where the hold is an activation's, the restart ends the marker
+    /// of the activation's retry ([`Fleet::end_retry`]), so one incarnation is due and not two. With the arm off a
+    /// script's event queues it, as after a loss and with no such round. The process and device holds belong to the
+    /// incarnation that returned `Exit::Held` and stand until the next one starts ([`Fleet::restart_by`], and
     /// [`Fleet::activate_fresh`] for a retry).
     pub(super) fn queue_held(&mut self, at: usize, member: usize, ended: u64) {
-        let held = &self.cells[at].held;
-        let activation = (held.iter()).any(|(of, held)| *of == member && held.activation);
+        let mut held = self.cells[at].held.iter();
+        let held = held.find(|(of, _)| *of == member).map(|(_, held)| *held);
+        let activation = held.is_some_and(|held| held.activation);
         let record = self.record_now(at);
         // A held fresh activation's rerun is the activation's retry over its installed replacement, while the
         // record names that replacement active and the member's host owner and no version since the hold's
@@ -6513,12 +6519,43 @@ impl<'c> Fleet<'c> {
             self.mark_fresh(at, (ended, volume, member));
             return;
         }
-        // The rerun is a first refusal with no start round, whatever marks an earlier entry of the process
-        // left behind.
-        self.refuse_first((at, member), (ended, true));
+        // The rerun is a first refusal, whatever marks an earlier entry of the process left behind.
+        let armed = held.filter(|_| self.held_rerun_rounds.is_some());
+        if armed.is_some() {
+            self.end_retry(at, member);
+        }
+        let after_loss = armed.is_none_or(|held| held.after_loss);
+        self.refuse_first((at, member), (ended, after_loss));
+        if let Some(from) = armed.and_then(|held| held.rerun_from) {
+            self.rerun_starts.insert((at, member), from);
+        }
         // A returned host's held restart completes its return at this rerun.
         if self.held_returns.remove(&(at, member)) {
             self.returning.insert((at, member));
+        }
+    }
+
+    /// Under the rerun arm, queues the restart of each held activation whose shard left its host over the installed
+    /// replacement: a version of the record committed since the hold names another owner, so the marker of the
+    /// activation's retry stands for none, now or under a later version ([`Fleet::fresh_stands`]). The entry carries the
+    /// marker's round in the marker's place, so the process runs again in the round its retry was due in
+    /// ([`Fleet::queue_held`]), with the role it then reads. The entry is queued at the first pass of the host loop
+    /// that reads such a version, so it holds the loop open to its turn. A record that names another active volume
+    /// queues nothing here: that replacement's first activation ends the hold ([`Fleet::activate_fresh`]).
+    fn queue_disowned(&mut self) {
+        if self.held_rerun_rounds.is_none() {
+            return;
+        }
+        for at in 0..self.cells.len() {
+            let cell = &self.cells[at];
+            let Some((ended, volume, member)) = cell.fresh_unread else {
+                continue;
+            };
+            let holds = (cell.held.iter()).any(|(of, held)| *of == member && held.activation);
+            let record = self.record_now(at);
+            if holds && record.active == volume && !self.fresh_stands(at, &record) {
+                self.queue_held(at, member, ended);
+            }
         }
     }
 
@@ -7231,7 +7268,7 @@ impl<'c> Fleet<'c> {
         let recovery = serving.owner.recovery_report();
         let (peak_bytes, saturated) = (recovery.io_peak_bytes, recovery.io_saturated_windows);
         let share = share_of(serving.storage);
-        let (mut read_bytes, pass_bytes) = super::device_reads(serving);
+        let (mut read_bytes, pass_bytes, slot_reads) = super::device_reads(serving);
         if after_loss
             && self.config.planted_at(Plant::RestoredEntryMiss, at)
             && let Some(n) = first
@@ -7359,6 +7396,7 @@ impl<'c> Fleet<'c> {
             pass_bytes,
             saturated,
         });
+        self.cells[at].slot_reads.push(slot_reads);
         self.brought_up(at, tenure, super::BringUp::Served);
         Ok(())
     }

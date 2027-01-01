@@ -109,7 +109,7 @@ use crate::failover::serving::State;
 use crate::failover::takeover::Device;
 use crate::host::duties::capture_tests::policy_bounded;
 use crate::host::duties::{Open, Periods};
-use crate::storage::device::sim::Captured;
+use crate::storage::device::sim::{Capture, Captured};
 use crate::storage::seeded::SplitMix64;
 use crate::storage::store::sim::{MemLog, Recorder, Request};
 use crate::storage::store::{Item, Key, Unavailable, Write};
@@ -332,12 +332,11 @@ fn slot_bytes(world: &World, slot: u32) -> Vec<u8> {
         .collect()
 }
 
-/// The units of the checkpoint slots that `device` accepted a read of. A read counts each unit its range touches,
+/// The units of the checkpoint slots that the reads of `capture` touch. A read counts each unit its range touches,
 /// so a reading of one slot's units is no reading of another's.
-fn slot_units_read(device: &SimControl) -> BTreeSet<u32> {
+pub(super) fn slot_units_read(capture: &Capture) -> BTreeSet<u32> {
     let first = FIRST_SLOT_UNIT as u32;
     let slots = first..first + layout().slots * layout().slot_units;
-    let capture = device.capture();
     assert!(!capture.overflow, "the capture holds every read");
     let mut units = BTreeSet::new();
     for event in &capture.events {
@@ -789,7 +788,7 @@ fn run(drawn: Drawn, window: Window, carried: Carried) -> Ran {
             let first = FIRST_SLOT_UNIT as u32 + seeded.slot * layout().slot_units;
             let named: BTreeSet<u32> = (first..first + seeded.units).collect();
             assert_eq!(
-                slot_units_read(&d.control),
+                slot_units_read(&d.control.capture()),
                 named,
                 "D's checkpoint reads are the units of the named checkpoint"
             );
@@ -802,7 +801,7 @@ fn run(drawn: Drawn, window: Window, carried: Carried) -> Ran {
             );
             let served = d.read_all(world);
             assert_eq!(
-                slot_units_read(&d.control),
+                slot_units_read(&d.control.capture()),
                 named,
                 "D's checkpoint reads behind its GETs are the units of the named checkpoint"
             );
