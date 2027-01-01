@@ -1911,8 +1911,9 @@ const LOOKS: usize = 32;
 /// also give up its processor where the wait asks for no pause, as at a page the kernel brings
 /// in. A pause of the wait comes with every call and such a wait of the kernel's does not, so
 /// behind a first call the case takes the counted call up to [`LOOKS`] times and holds the
-/// first whose two spans stand still, or the last. The leader runs, so the passed cutoff alone
-/// ends the wait.
+/// first whose two spans stand still, or the last. The spans alone are taken again: every call,
+/// the first among them, is held to its one read, to the state it returns and to the
+/// unconsulted predicate. The leader runs, so the passed cutoff alone ends the wait.
 ///
 /// `leader_left_by` itself then answers `Running` for that leader with its predicate
 /// unconsulted: a wait that consults `ended` went on past its first read. The case ends the
@@ -1947,11 +1948,19 @@ fn a_wait_to_a_passed_cutoff_returns_at_once() {
         let pauses = (began - entered, returned - done);
         (state.ok(), reads.get(), pauses, consulted.get())
     };
-    let mut counts = counted();
-    for _ in 0..LOOKS {
-        counts = counted();
-        if counts.2 == (0, 0) {
-            break;
+    let mut pauses = None;
+    for look in 0..=LOOKS {
+        let (state, reads, spans, consulted) = counted();
+        assert_eq!(
+            (state, reads, consulted),
+            (Some(super::Leader::Running), 1, false),
+            "the state, the reads and the predicate of call {look}"
+        );
+        if look > 0 {
+            pauses = Some(spans);
+            if spans == (0, 0) {
+                break;
+            }
         }
     }
     let consulted = std::cell::Cell::new(false);
@@ -1965,9 +1974,9 @@ fn a_wait_to_a_passed_cutoff_returns_at_once() {
     let exited = super::leader_left_by(pid, cutoff, PAUSE, &ended);
     child.wait().expect("the child is reaped");
     assert_eq!(
-        counts,
-        (Some(super::Leader::Running), 1, (0, 0), false),
-        "the state, the reads, the pauses ahead of the read and behind it, and the predicate"
+        pauses,
+        Some((0, 0)),
+        "the pauses ahead of the read and behind it"
     );
     assert_eq!(running.expect("the state reads"), super::Leader::Running);
     assert_eq!(held, Some(true), "the case holds the ended leader unreaped");
