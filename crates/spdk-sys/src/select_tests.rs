@@ -2982,8 +2982,14 @@ fn a_relative_path_a_destination_override_or_an_occupied_prefix_is_refused_befor
     assert_eq!(read_if_present(&called), None, "a refused build called git");
 }
 
+/// `recording_git` stubs the programs `native/install.sh build` starts ahead of its clone and a
+/// `git` that appends its words to the returned file and fails. Its `cc` exits 0 for every
+/// start, the probes of the build host's lookups among them, as the `pkg-config` of
+/// [`host_stubs`] answers the package's: a build that reaches the clone has read no header and
+/// no library of the test host, so a host that lacks one of them reaches the clone as well.
 fn recording_git(stub: &Path) -> PathBuf {
     host_stubs(stub);
+    executable(stub, "cc", "echo 'stub cc 1.0'\n");
     executable(
         stub,
         "git",
