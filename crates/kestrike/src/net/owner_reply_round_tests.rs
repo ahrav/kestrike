@@ -1394,3 +1394,106 @@ fn an_invalidate_whose_session_was_replaced_takes_no_place_in_its_peer_s_reply_r
         );
     });
 }
+
+/// Two peers on two links, at reply rings of one. Peer 1's first INVALIDATED leaves, the second, which the owner kept, takes its place in the ring, and from there peer 1's link takes no frame: one poll offers that INVALIDATED and leaves it in the ring. Peer 0, whose link takes each frame it is offered, then sends two INVALIDATEs, and one page write acknowledges both, so its ring takes the first INVALIDATED and the owner keeps the second. Both are looked for on peer 0's link through the turns of `max_wait_us`, the longest the owner lets a request run, which stands for the deadline of peer 0's caller: an INVALIDATE names none on the wire. It rejects an owner whose reply round starts each batch at the reply the last send left, so that a transport that takes a prefix is offered peer 1's reply ahead of peer 0's in every batch and takes neither.
+#[test]
+fn a_peer_whose_link_takes_no_frame_holds_back_no_other_peer_s_invalidated() {
+    use crate::net::owner_drain_tests::wire_invalidate_over;
+    use crate::net::owner_tests::key;
+    use crate::storage::store_tests::record;
+    scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
+        let ((_store, mut client), blocked) = keep_answers(&mut scene, 2);
+        scene.turns(1);
+        assert_eq!(
+            (
+                invalidated(&left_toward(&mut scene, 1)),
+                scene.owner.serve.replies_full(PeerId(1)),
+                scene.owner.kept_invalidated().len()
+            ),
+            (vec![blocked[0].1.request], true, 0),
+            "premise: peer 1's first INVALIDATED left, and the kept one took its place in the ring"
+        );
+        set_refusing(&scene, 1, true);
+        let offered = refused(&scene, 1);
+        scene.turns(1);
+        assert_eq!(
+            refused(&scene, 1) - offered,
+            1,
+            "premise: one poll offers peer 1's INVALIDATED, and its link takes no frame"
+        );
+        let pages = record().pages;
+        let names = (2..=u8::MAX).filter(|&n| page_of(&key(n), pages) == 0);
+        let asked: Vec<u64> = (1..=2)
+            .zip(names.skip(blocked.len()))
+            .map(|(slot, name)| wire_invalidate_over(&mut scene, 0, slot, name, (3, 5)).request)
+            .collect();
+        let mut acknowledged = Vec::new();
+        (scene.owner)
+            .cover_pending(&mut client, &mut acknowledged, 0)
+            .unwrap();
+        assert_eq!(
+            (acknowledged.len(), scene.owner.kept_invalidated().len()),
+            (2, 1),
+            "premise: one page write acknowledges peer 0's two entries, and the owner keeps its second INVALIDATED"
+        );
+        let (start, before) = (scene.turn, refused(&scene, 1));
+        let deadline = start + ONE_REPLY_RING.serve.max_wait_us / 100;
+        let mut left = Vec::new();
+        while scene.turn < deadline && left.len() < asked.len() {
+            scene.turns(1);
+            left.extend(invalidated(&left_toward(&mut scene, 0)));
+        }
+        assert_eq!(
+            (left, left_toward(&mut scene, 1)),
+            (asked, vec![]),
+            "each INVALIDATED of peer 0 leaves ahead of its deadline while peer 1's link takes no frame; {} turns ran, and peer 1's link refused {} sends in them",
+            scene.turn - start,
+            refused(&scene, 1) - before
+        );
+    });
+}
+
+/// One peer on a link that takes each frame it is offered, at a reply ring of one, under a pacer that holds one token and gains one a turn, in batches of eight. The peer holds one INVALIDATED in its ring and the other answers with the owner, and sends a GET of the fixture's object that gives the owner 2 ms, twenty turns. The DATA of that GET is looked for on the link in the turns ahead of its deadline. With one answer the DATA leaves on the token behind the answer's, so the read is served well inside the deadline. With thirty-two, a kept answer takes the ring's place behind each send, and kept answers still wait when the DATA leaves. It rejects an owner whose request frame is owed nothing where an INVALIDATED took its peer's one token, so that each new token goes to the ring's next INVALIDATED until the GET's deadline ends the request.
+#[test]
+fn a_get_s_data_leaves_ahead_of_its_deadline_while_its_peer_s_kept_invalidated_refill_the_ring() {
+    let serve = ServeConfig {
+        rate_per_sec: 10_000,
+        burst: 1,
+        ..ONE_REPLY_RING.serve
+    };
+    let config = OwnerConfig {
+        serve,
+        ..ONE_REPLY_RING
+    };
+    for answers in [1, 32] {
+        scene_with(config, &PRINCIPALS, |mut scene| {
+            let (_covered, asked) = keep_answers(&mut scene, answers);
+            let get = Header {
+                remaining_ms: 2,
+                ..scene.get(1, request(0, 8), 1)
+            };
+            scene.inject(1, &get);
+            let of_get = |(header, _): &(Header, Vec<u8>)| {
+                (header.kind, header.request) == (Kind::Data, get.request)
+            };
+            let mut toward = Vec::new();
+            for _ in 0..u64::from(get.remaining_ms) * 10 {
+                scene.turns(1);
+                toward.extend(left_toward(&mut scene, 1));
+                if toward.iter().any(of_get) {
+                    break;
+                }
+            }
+            let object = payload(1000, 1);
+            let data = toward.iter().filter(|frame| of_get(frame));
+            let whole: Vec<bool> = data.map(|(_, body)| *body == object).collect();
+            assert_eq!(
+                (whole, scene.owner.kept_invalidated().is_empty()),
+                (vec![true], answers == 1),
+                "{answers} answers: the DATA of the GET leaves whole ahead of its deadline, beside kept answers where the owner kept any; {} of {} INVALIDATED left in those turns",
+                invalidated(&toward).len(),
+                asked.len()
+            );
+        });
+    }
+}
