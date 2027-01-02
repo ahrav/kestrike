@@ -587,10 +587,49 @@ const LANE_MARKER: &str = "\n  lab_marker=\"KESTRIKE_LAB_SETTER=workspace-lane\"
 /// The tests of the tools crate that hold the lab cfg's name and the marker's name as text their cases compare:
 /// the cases that hold the lane script's lab step and the lane case behind it, the owner binary's lab line and
 /// the gate's guard to the texts they state. A test of that crate can start a build, so [`sets_cfgs`] names
-/// each Rust file under its tests. A listed file passes clauses 4 and 6 whole, since the rule does not tell a
-/// text that a case compares from one that a case hands to a build, and each of the two clauses fails a
-/// listed file that does not hold its name.
-const TEXT_CASES: [&str; 1] = ["crates/kestrike-tools/tests/rust_lane_text.rs"];
+/// each Rust file under its tests, and the rule does not tell a text that a case compares from one that a case
+/// hands to a build. So the list names lines and passes no file: for each test it holds, in the file's order,
+/// the name and the whole text of each line that holds that name, and a line that stands twice has two rows.
+/// Clause 4, for the cfg's name, and clause 6, for the marker's, each fail a line of a listed test that holds
+/// the name and has no row, and a row's line that the test holds another count of times than the list has
+/// rows of it ([`line_findings`]).
+const TEXT_CASES: [(&str, &[(&str, &str)]); 1] = [(
+    "crates/kestrike-tools/tests/rust_lane_text.rs",
+    &[
+        (LAB, r#"        "\"--cfg kestrike_lab -D warnings\"\n","#),
+        (
+            MARKER,
+            r#"        "  lab_marker=\"KESTRIKE_LAB_SETTER=workspace-lane\"\n","#,
+        ),
+        (
+            LAB,
+            r#"    assert_eq!(script.matches("kestrike_lab").count(), 1);"#,
+        ),
+        (
+            MARKER,
+            r#"    assert_eq!(script.matches("KESTRIKE_LAB_SETTER").count(), 1);"#,
+        ),
+        (
+            LAB,
+            r##"        main.contains("#[cfg(all(test, kestrike_lab))]\nmod lab_tests;\n"),"##,
+        ),
+        (LAB, r#"        text.replace("$lab_cfg", "kestrike_lab")"#),
+        (
+            MARKER,
+            r#"            .replace("${lab_marker%%=*}", "KESTRIKE_LAB_SETTER")"#,
+        ),
+        (
+            LAB,
+            r##"            "#[cfg(kestrike_lab)]\nconst LAB: &str = \"{line}\";\n""##,
+        ),
+        (LAB, r#"        "    #[cfg(kestrike_lab)]\n","#),
+        (LAB, r#"        "    #[cfg(not(kestrike_lab))]\n","#),
+        (
+            LAB,
+            r#"        .split_once("\n#[cfg(kestrike_lab)]\nconst _: () = ::core::assert!(\n")"#,
+        ),
+    ],
+)];
 
 /// The lab guard with its attribute, as it stands in the gate's file: one `const` item under the lab cfg alone.
 /// `env!` refuses an unset marker and the assertion an empty one, each with the guard's message.
@@ -2229,10 +2268,49 @@ fn form_findings(files: &Reading) -> Vec<String> {
     found
 }
 
+/// Whether [`TEXT_CASES`] lists the test at `path`.
+fn text_case(path: &str) -> bool {
+    TEXT_CASES.iter().any(|(listed, _)| *listed == path)
+}
+
+/// The findings of `clause` over the tests [`TEXT_CASES`] lists, for the name `name`: a line of a listed test
+/// that holds the name and has no row, and a row's line that the test holds another count of times than the
+/// list has rows of it for the name, 0 among them. A line is compared whole, and a listed test that `files`
+/// lacks holds none.
+fn line_findings(files: &Files, clause: u8, name: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for (path, rows) in TEXT_CASES {
+        let text = files.get(path).map(String::as_str).unwrap_or_default();
+        let held: Vec<&str> = text.lines().filter(|line| line.contains(name)).collect();
+        let listed = rows.iter().filter(|(of, _)| *of == name);
+        let listed: Vec<&str> = listed.map(|(_, line)| *line).collect();
+        let count = |lines: &[&str], line: &str| lines.iter().filter(|one| **one == line).count();
+        let mut judged: Vec<&str> = Vec::new();
+        for line in held.iter().chain(&listed).copied() {
+            if judged.contains(&line) {
+                continue;
+            }
+            judged.push(line);
+            let (stands, lists) = (count(&held, line), count(&listed, line));
+            if lists == 0 {
+                found.push(format!(
+                    "clause {clause}: {path} holds {name} in a line TEXT_CASES does not list: {line}"
+                ));
+            } else if stands != lists {
+                found.push(format!(
+                    "clause {clause}: {path} holds {stands} times a line TEXT_CASES lists {lists} times for {name}: {line}"
+                ));
+            }
+        }
+    }
+    found
+}
+
 /// The findings of clause 4 over `files`: a file [`sets_cfgs`] names that holds the lab cfg's name, other than
 /// the one `check-cfg` declaration of each manifest [`DECLARING`] lists, the one assignment of the lab
-/// step's flags in the lane script ([`LANE`]) and the tests [`TEXT_CASES`] lists; a listed test that does not
-/// hold the name; a build script of [`PACKAGES`], at
+/// step's flags in the lane script ([`LANE`]) and the tests [`TEXT_CASES`] lists; a line of a listed test that
+/// holds the name outside the list's rows, and a row's line that the test holds another count of times
+/// ([`line_findings`]); a build script of [`PACKAGES`], at
 /// `build.rs` or where its manifest names it, that holds the lab cfg's name or emits a cfg under a name its
 /// text does not spell ([`EMITS`], row S4 of the module's table); and a build
 /// script that a manifest of [`PACKAGES`] names outside the files the rule reads. The manifests, the build
@@ -2255,19 +2333,13 @@ fn setting_findings(files: &Reading) -> Vec<String> {
                     "clause 4: {path} holds {LAB} outside the flags of its lab step"
                 ));
             }
-        } else if held > 0 && !TEXT_CASES.contains(&path.as_str()) {
+        } else if held > 0 && !text_case(path) {
             found.push(format!(
                 "clause 4: {path} holds {LAB}, and the file can set a cfg"
             ));
         }
     }
-    for path in TEXT_CASES {
-        if !map.get(path).is_some_and(|text| text.contains(LAB)) {
-            found.push(format!(
-                "clause 4: TEXT_CASES lists {path}, which does not hold {LAB}"
-            ));
-        }
-    }
+    found.extend(line_findings(map, 4, LAB));
     for package in PACKAGES {
         let manifest = format!("{package}/Cargo.toml");
         for script in named_scripts(map, package) {
@@ -2355,7 +2427,8 @@ fn stands_alone(file: &str, item: &str) -> bool {
 /// The findings of clause 6 over `files`: a file that holds the marker's name ([`MARKER`]) and is neither the
 /// lane script nor a source [`MARKER_SOURCES`] lists nor a test [`TEXT_CASES`] lists, named as a file that can
 /// set a build's environment where
-/// [`sets_cfgs`] names it and as a Rust source otherwise; a listed test that does not hold the name; a build
+/// [`sets_cfgs`] names it and as a Rust source otherwise; a line of a listed test that holds the name outside
+/// the list's rows, and a row's line that the test holds another count of times ([`line_findings`]); a build
 /// script of [`PACKAGES`] that sets a variable of
 /// the compiler's environment under a name its text does not spell ([`SETS`]); a lane script ([`LANE`]) that
 /// holds the name another count of times than once or elsewhere than in the assignment of its lab step's marker
@@ -2368,7 +2441,7 @@ fn marker_findings(files: &Reading) -> Vec<String> {
     let map = files.files;
     let mut found = Vec::new();
     for (path, _) in files.holding(MARKER) {
-        let listed = MARKER_SOURCES.contains(&path.as_str()) || TEXT_CASES.contains(&path.as_str());
+        let listed = MARKER_SOURCES.contains(&path.as_str()) || text_case(path);
         if path == LANE || listed {
             continue;
         }
@@ -2379,13 +2452,7 @@ fn marker_findings(files: &Reading) -> Vec<String> {
         });
     }
     let text = |path: &str| map.get(path).map(String::as_str).unwrap_or_default();
-    for path in TEXT_CASES {
-        if !text(path).contains(MARKER) {
-            found.push(format!(
-                "clause 6: TEXT_CASES lists {path}, which does not hold {MARKER}"
-            ));
-        }
-    }
+    found.extend(line_findings(map, 6, MARKER));
     for script in PACKAGES
         .iter()
         .flat_map(|package| build_scripts(map, package))
@@ -3186,6 +3253,8 @@ fn each_planted_opening_fails_its_own_clause() {
     const AWS: &str = "crates/kestrike-aws/Cargo.toml";
     // A test of the tools crate, the cases of the lane's probe: a file whose cases start programs.
     const PROBE_CASES: &str = "crates/kestrike-tools/tests/lane_probe.rs";
+    // The test of the tools crate that `TEXT_CASES` lists, which the rule reads by its listed lines.
+    const LANE_CASES: &str = "crates/kestrike-tools/tests/rust_lane_text.rs";
     // A test of the C crate, the cases of the shipped library: a file whose cases start a build of that crate.
     const SHIPPED_CASES: &str = "crates/kestrike-c/tests/shipped/mod.rs";
     const ENTERS: &str = "fn main() -> ExitCode {";
@@ -3217,7 +3286,7 @@ fn each_planted_opening_fails_its_own_clause() {
     let build_key = format!(
         "form M4: {AWS}:{added}: a `build` key in another form than a bare key with a one-line string under `[package]`"
     );
-    let plants: [(&str, &str, &str, &str); 171] = [
+    let plants: [(&str, &str, &str, &str); 173] = [
         (
             STORE,
             "#[cfg(kestrike_lab)]\npub type LabRangesStore<'l> = RangesStore<'l>;",
@@ -4126,6 +4195,18 @@ fn each_planted_opening_fails_its_own_clause() {
             "clause 4: crates/kestrike-c/tests/shipped/mod.rs holds kestrike_lab, and the file can set a cfg",
         ),
         (
+            LANE_CASES,
+            "",
+            "fn lab_build() -> std::process::Command {\n    let mut build = std::process::Command::new(\"cargo\");\n    build.env(\"RUSTFLAGS\", \"--cfg kestrike_lab\");\n    build\n}\n",
+            "clause 4: crates/kestrike-tools/tests/rust_lane_text.rs holds kestrike_lab in a line TEXT_CASES does not list:     build.env(\"RUSTFLAGS\", \"--cfg kestrike_lab\");",
+        ),
+        (
+            LANE_CASES,
+            "    assert_eq!(script.matches(\"kestrike_lab\").count(), 1);\n",
+            "",
+            "clause 4: crates/kestrike-tools/tests/rust_lane_text.rs holds 0 times a line TEXT_CASES lists 1 times for kestrike_lab:     assert_eq!(script.matches(\"kestrike_lab\").count(), 1);",
+        ),
+        (
             GATE,
             "",
             "impl super::Opened {\n    pub fn opened() -> Self {\n        Self { 0: () }\n    }\n}\n\n",
@@ -4253,7 +4334,7 @@ fn each_planted_opening_fails_its_own_clause() {
     let commented = format!("/*\n{GUARD}*/\n");
     let nested = format!("#[cfg(test)]\nmod guarded {{\n{GUARD}}}\n");
     let decoyed = format!("{commented}{}", GUARD.replace(MARKER, "CARGO_PKG_NAME"));
-    let marked: [(&str, &str, &str, &str); 13] = [
+    let marked: [(&str, &str, &str, &str); 15] = [
         (
             LANE,
             "  step check deadline",
@@ -4283,6 +4364,18 @@ fn each_planted_opening_fails_its_own_clause() {
             "",
             "fn lab_build() -> std::process::Command {\n    let mut build = std::process::Command::new(\"cargo\");\n    build.env(\"KESTRIKE_LAB_SETTER\", \"a-test\");\n    build\n}\n",
             "clause 6: crates/kestrike-tools/tests/lane_probe.rs holds KESTRIKE_LAB_SETTER, and the file can set a build's environment",
+        ),
+        (
+            LANE_CASES,
+            "",
+            "fn lab_build() -> std::process::Command {\n    let mut build = std::process::Command::new(\"cargo\");\n    build.env(\"KESTRIKE_LAB_SETTER\", \"a-test\");\n    build\n}\n",
+            "clause 6: crates/kestrike-tools/tests/rust_lane_text.rs holds KESTRIKE_LAB_SETTER in a line TEXT_CASES does not list:     build.env(\"KESTRIKE_LAB_SETTER\", \"a-test\");",
+        ),
+        (
+            LANE_CASES,
+            "    assert_eq!(script.matches(\"KESTRIKE_LAB_SETTER\").count(), 1);\n",
+            "    assert_eq!(script.matches(\"KESTRIKE_LAB_SETTER\").count(), 1);\n    assert_eq!(script.matches(\"KESTRIKE_LAB_SETTER\").count(), 1);\n",
+            "clause 6: crates/kestrike-tools/tests/rust_lane_text.rs holds 2 times a line TEXT_CASES lists 1 times for KESTRIKE_LAB_SETTER:     assert_eq!(script.matches(\"KESTRIKE_LAB_SETTER\").count(), 1);",
         ),
         (
             "crates/kestrike/build.rs",
@@ -4861,20 +4954,25 @@ fn a_file_under_another_file_s_text_is_found_at_its_own_path_and_the_tree_reads_
     assert_eq!(findings(tree()), [""; 0]);
 }
 
-/// A test [`TEXT_CASES`] lists that holds neither name fails clause 4 and clause 6, each for its name, so a
-/// path stays on the list only while its file holds the text the list passes it for.
+/// A test [`TEXT_CASES`] lists that holds neither name fails clause 4 once for each row of the cfg's name and
+/// clause 6 once for each row of the marker's, since the test holds no row's line, so a row stays on the list
+/// only while its test holds the line the list states.
 #[test]
 fn a_listed_text_case_that_holds_no_name_fails_each_clause_that_passes_it() {
     let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
-    let [listed] = TEXT_CASES;
+    let [(listed, rows)] = TEXT_CASES;
     let bare = |text: &str| text.replace(LAB, "lab").replace(MARKER, "SETTER");
     let files = edited(tree().clone(), listed, bare);
+    let gone = |clause: u8, name: &'static str| {
+        let lines = rows.iter().filter(move |(of, _)| *of == name);
+        lines.map(move |(_, line)| {
+            format!("clause {clause}: {listed} holds 0 times a line TEXT_CASES lists 1 times for {name}: {line}")
+        })
+    };
+    assert_eq!((gone(4, LAB).count(), gone(6, MARKER).count()), (8, 3));
     assert_eq!(
         findings(&files),
-        [
-            "clause 4: TEXT_CASES lists crates/kestrike-tools/tests/rust_lane_text.rs, which does not hold kestrike_lab",
-            "clause 6: TEXT_CASES lists crates/kestrike-tools/tests/rust_lane_text.rs, which does not hold KESTRIKE_LAB_SETTER",
-        ]
+        gone(4, LAB).chain(gone(6, MARKER)).collect::<Vec<String>>()
     );
 }
 
