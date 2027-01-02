@@ -366,7 +366,10 @@ pub trait Kernel {
     /// and behind each run, and a run counts toward the agreement only
     /// where the reading behind it equals the one ahead of it: the
     /// listing handed out is then that of two runs that count and agree,
-    /// the later one's, with no run that counts between them. A run the
+    /// the later one's, with no run that counts between them. It takes
+    /// no other reading, so the last one a finish that hands out a
+    /// listing took is the reading behind that listing's run, which a
+    /// capture keeps (`IpShows` in `eni.rs`). A run the
     /// census moved across does not count, and its lines or elements still bind the
     /// answer, as those of a run that counts do. A
     /// reading that fails ends the read with its error. A census is valid

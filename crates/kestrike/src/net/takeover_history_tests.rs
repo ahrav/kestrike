@@ -1740,7 +1740,10 @@ impl World {
     /// # Panics
     ///
     /// When the world still lists a lie, which no bootstrap armed, so that the history would read as an honest run,
-    /// and when it holds an armed lie that no activation checked spent, whose damage row the history lacks.
+    /// and when it holds an armed lie that no activation checked spent, whose damage row the history lacks. When,
+    /// behind the lies, a read that the history records holds an owner's reply as none ([`Answer::Unanswered`] with
+    /// `Decider::Owner`), when a witness ([`Event::Untrusted`]) that the history records has no `Publish` of its
+    /// object behind it, and when a second witness stands ahead of that `Publish`.
     fn history(&self, group: Option<&[u8]>) -> crate::oracle::History {
         assert!(
             self.lies.is_empty(),
@@ -1915,15 +1918,16 @@ impl World {
     ///
     /// In the order the checks run:
     ///
-    /// - Ahead of every verdict and of every other check of this list, when an event other than a read names an
-    ///   object the world does not list, or a read of such an object found a label
+    /// - Ahead of every verdict and of every other check of this list, when an event other than a read or a witness
+    ///   ([`Event::Untrusted`]) names an object the world does not list, or a read of such an object found a label
     ///   ([`World::only_missed_or_refused_reads_name_unlisted_objects`], which [`World::judged_history`] runs
     ///   first).
     /// - Ahead of every verdict, as [`World::judged_history`] panics while it builds the history. Its
     ///   checks include a damage row between two reads of one tenure, or one behind a tenure's read where that
     ///   tenure never read an object an earlier event names ([`World::damage_outside_reads`]); a lie the world
     ///   still lists, or an armed lie that no activation checked spent ([`World::history`]); and, behind the
-    ///   lies, a witness ([`Event::Untrusted`]) with no `Publish` of its object behind it, or with a second
+    ///   lies, a read that records an owner's reply as none ([`Answer::Unanswered`] with `Decider::Owner`), and
+    ///   a witness ([`Event::Untrusted`]) with no `Publish` of its object behind it, or with a second
     ///   witness ahead of that `Publish`.
     /// - Behind the client judgment, which returns first where it fails, and ahead of every group's verdict: when
     ///   the world lists one object number more than once ([`World::key_groups`]).
@@ -1983,13 +1987,18 @@ impl World {
     ///
     /// # Panics
     ///
-    /// In the order the checks run. When an event other than a read names an object the world does not list, or a
-    /// read of such an object found a label ([`World::only_missed_or_refused_reads_name_unlisted_objects`]); a
-    /// read of an unlisted object that missed or was refused passes, and no key group's history holds its row.
+    /// In the order the checks run. When an event other than a read or a witness ([`Event::Untrusted`]) names an
+    /// object the world does not list, or a read of such an object found a label
+    /// ([`World::only_missed_or_refused_reads_name_unlisted_objects`]); a read of an unlisted object that missed or
+    /// was refused passes, and no key group's history holds its row.
     /// When a damage row breaks the premise of the grouped judgment ([`World::damage_outside_reads`]). When the
-    /// world still lists a lie, or holds an armed lie that no activation checked spent ([`World::history`]). Behind
-    /// the client judgment, when the world lists one object number more than once ([`World::key_groups`]). When
-    /// two groups' accounts of one activation name different tenures ([`add_account`]).
+    /// world still lists a lie, or holds an armed lie that no activation checked spent ([`World::history`]). When a
+    /// read records an owner's reply as none ([`Answer::Unanswered`] with `Decider::Owner`), at its turn as the rows
+    /// are recorded ([`World::history`]). When a
+    /// witness ([`Event::Untrusted`]) has no `Publish` of its object behind it, or a second witness stands ahead of
+    /// that `Publish` ([`World::history`]). Behind the client judgment, when the world lists one object number more
+    /// than once ([`World::key_groups`]). When two groups' accounts of one activation name different tenures
+    /// ([`add_account`]).
     fn judged_history(&self) -> Result<Vec<Preserved>, Verdict> {
         self.only_missed_or_refused_reads_name_unlisted_objects();
         self.damage_outside_reads();
