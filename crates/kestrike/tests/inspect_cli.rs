@@ -4334,7 +4334,9 @@ mod clock_probe {
     }
 
     /// What a run may not change: the directory's own modification time, and each entry's name, bytes, mode
-    /// and modification time, in name order.
+    /// and modification time, in name order. The bytes are read of a regular file alone, and an entry of
+    /// another kind, which its mode tells, stands with none: a pipe left in the directory is listed and not
+    /// opened, so the listing waits at no writer.
     pub(super) type Listing = (i64, i64, Vec<(OsString, Vec<u8>, u32, i64, i64)>);
 
     pub(super) fn listing(dir: &Path) -> Listing {
@@ -4343,9 +4345,13 @@ mod clock_probe {
             .map(|entry| {
                 let path = entry.unwrap().path();
                 let meta = fs::symlink_metadata(&path).unwrap();
+                let bytes = match meta.is_file() {
+                    true => fs::read(&path).unwrap(),
+                    false => Vec::new(),
+                };
                 (
                     path.file_name().unwrap().to_owned(),
-                    fs::read(&path).unwrap(),
+                    bytes,
                     meta.mode(),
                     meta.mtime(),
                     meta.mtime_nsec(),
@@ -5441,8 +5447,8 @@ fn format_set_of_an_inspector_that_cannot_read_its_file_prints_no_set_and_ends_2
 
 /// The three words of `kestrike-inspect formats`, over fixture files of sets that each case writes into a
 /// directory of its own, and for the word `built` over the fixture of a build record. Every run is held to
-/// leaving that directory as it stood, but for the runs of the case that gives a pipe as a word's file, the
-/// record of `built` among them, which skips the listing.
+/// leaving that directory as it stood, the runs of the case that gives a pipe as a word's file among them:
+/// the listing reads the bytes of regular files alone and does not open the pipe.
 mod formats {
     use std::ffi::OsStr;
     use std::fs;
@@ -6388,8 +6394,9 @@ family=SuffixBound reads=1-2 writes=2-2
     /// A pipe with no writer as a word's file is refused at once: each word, with the pipe in each place of a
     /// file, ends 2 with the reader's line for a file that is no regular file and no report, inside the ten
     /// seconds of [`ended`]. A word that opened its file as a regular file is opened would wait there for
-    /// the pipe's writer, be killed at that limit and fail the case. The runs are not held to the directory's
-    /// listing, which reads each entry's bytes and would wait at the pipe itself.
+    /// the pipe's writer, be killed at that limit and fail the case. Each of the four runs is held to the
+    /// directory's listing, which lists the pipe by its name, mode and times and does not open it: a run
+    /// that left an entry behind its refusal, or changed one, fails the case.
     #[test]
     fn a_pipe_with_no_writer_as_a_file_ends_2_and_waits_for_no_writer() {
         let files = Files::new("pipe");
@@ -6409,7 +6416,13 @@ family=SuffixBound reads=1-2 writes=2-2
                 .arg("formats")
                 .args(words)
                 .stdin(Stdio::null());
+            let before = listing(&files.0);
             let output = ended(command).unwrap();
+            assert_eq!(
+                listing(&files.0),
+                before,
+                "the run changed the directory: {words:?}"
+            );
             let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
             assert_eq!(
                 (status(&output), text(&output.stdout), text(&output.stderr)),
