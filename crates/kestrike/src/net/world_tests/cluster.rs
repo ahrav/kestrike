@@ -1926,6 +1926,68 @@ impl Checker {
             .map(|(version, _)| version)
     }
 
+    /// The rule that the bytes of a GET that did not end complete break,
+    /// whatever its ending earns: `None` for a complete GET, whose bytes
+    /// [`judged`](Self::judged) holds to an upload, and for bytes that
+    /// break none. The judgment of a GET records it, and so does the
+    /// collection of a GET whose ending has no cause, which earns nothing
+    /// and still fails for what its bytes show.
+    fn unreadable(&self, get: Judged, ended: Ended, bytes: &[u8]) -> Option<Failure> {
+        use Ended::{Driver, Engine, Unadmitted};
+        let history = |rule| Some(Failure::Violation(Obligation::History, rule));
+        let foreign = |rule| Some(Failure::Violation(Obligation::Bytes, rule));
+        let key = get.key;
+        match ended {
+            Engine(Fetched::Complete) => None,
+            Engine(Fetched::Incomplete(_)) if bytes.is_empty() => {
+                foreign(rule!("an incomplete GET exposed no bytes"))
+            }
+            Driver if bytes.is_empty() => None,
+            Engine(Fetched::Incomplete(_)) | Driver if !self.prefix_of_one(key, bytes) => {
+                // The bytes are a prefix of an object of a version a window
+                // cut retired, which the whole history reads as one the GET
+                // could not read.
+                let retired = decoded(bytes).is_some_and(|(named, _, version)| {
+                    let state = &self.keys[usize::from(key)];
+                    named == key
+                        && version < state.retired_below
+                        && !state.uploads.contains_key(&version)
+                });
+                if retired {
+                    history(rule!(
+                        "an incomplete GET exposed bytes of a version or owner it could not read"
+                    ))
+                } else if self.starting(key, bytes).next().is_some() {
+                    history(rule!(
+                        "a GET returned a version its owner reported as not published"
+                    ))
+                } else {
+                    foreign(rule!(
+                        "an incomplete GET exposed bytes no one upload of its key wrote"
+                    ))
+                }
+            }
+            Engine(Fetched::Incomplete(_)) | Driver
+                if self.readable(get, bytes).next().is_none() =>
+            {
+                history(rule!(
+                    "an incomplete GET exposed bytes of a version or owner it could not read"
+                ))
+            }
+            Engine(Fetched::Incomplete(_)) | Driver => None,
+            Engine(Fetched::Missing | Fetched::Pressure(_) | Fetched::Failed(_)) | Unadmitted
+                if !bytes.is_empty() =>
+            {
+                foreign(rule!(
+                    "a GET exposed bytes under an outcome that hands none out"
+                ))
+            }
+            Engine(Fetched::Missing | Fetched::Pressure(_) | Fetched::Failed(_)) | Unadmitted => {
+                None
+            }
+        }
+    }
+
     /// The version a complete GET read when every check passes. A GET that
     /// passes raises its key's floor to the version it read, for GETs
     /// issued later. A GET an engine decided is held to the engine's own
@@ -1952,69 +2014,26 @@ impl Checker {
             endpoint,
         } = get;
         use Ended::{Driver, Engine, Unadmitted};
+        if let Some(failure) = self.unreadable(get, ended, bytes) {
+            self.first.record(failure);
+            return None;
+        }
         match ended {
             Engine(Fetched::Complete) => {}
-            Engine(Fetched::Incomplete(_)) if bytes.is_empty() => {
-                self.foreign(rule!("an incomplete GET exposed no bytes"));
-                return None;
-            }
-            Driver if bytes.is_empty() => {
-                self.reached.refused += u64::from(!probe);
-                return None;
-            }
-            Engine(Fetched::Incomplete(_)) | Driver if !self.prefix_of_one(key, bytes) => {
-                // The bytes are a prefix of an object of a version a window
-                // cut retired, which the whole history reads as one the GET
-                // could not read.
-                let retired = decoded(bytes).is_some_and(|(named, _, version)| {
-                    let state = &self.keys[usize::from(key)];
-                    named == key
-                        && version < state.retired_below
-                        && !state.uploads.contains_key(&version)
-                });
-                if retired {
-                    self.violation(rule!(
-                        "an incomplete GET exposed bytes of a version or owner it could not read"
-                    ));
-                } else if self.starting(key, bytes).next().is_some() {
-                    self.violation(rule!(
-                        "a GET returned a version its owner reported as not published"
-                    ));
-                } else {
-                    self.foreign(rule!(
-                        "an incomplete GET exposed bytes no one upload of its key wrote"
-                    ));
-                }
-                return None;
-            }
-            Engine(Fetched::Incomplete(_)) | Driver
-                if self.readable(get, bytes).next().is_none() =>
-            {
-                self.violation(rule!(
-                    "an incomplete GET exposed bytes of a version or owner it could not read"
-                ));
-                return None;
-            }
             Engine(Fetched::Incomplete(_)) | Driver => {
                 self.reached.refused += u64::from(!probe);
                 // When one upload the GET could read starts with the
                 // prefix, as every prefix holding the object header does,
                 // the owner served that upload's bytes, so it was bound.
+                // A GET that holds no byte names none.
                 let named = {
                     let mut readable = self.readable(get, bytes);
-                    readable.next().filter(|_| readable.next().is_none())
+                    let first = readable.next().filter(|_| !bytes.is_empty());
+                    first.filter(|_| readable.next().is_none())
                 };
                 if let Some(version) = named {
                     self.keys[usize::from(key)].learned(version);
                 }
-                return None;
-            }
-            Engine(Fetched::Missing | Fetched::Pressure(_) | Fetched::Failed(_)) | Unadmitted
-                if !bytes.is_empty() =>
-            {
-                self.foreign(rule!(
-                    "a GET exposed bytes under an outcome that hands none out"
-                ));
                 return None;
             }
             Engine(Fetched::Missing) => {
@@ -2826,6 +2845,7 @@ impl<'s, 'm> Part<'s, 'm> {
             exposed,
             engine,
             unallocated,
+            taken_us,
         } = decided;
         let get = self.gets[client].remove(at);
         self.retiring[client].push(id);
@@ -2850,17 +2870,26 @@ impl<'s, 'm> Part<'s, 'm> {
             && matches!(engine, Some(Fetched::Failed(_)));
         let ended = ended(&terminal, engine);
         // An ending that the driver alone gave is held to its cause, which
-        // the terminal's outcome does not prove. A get that no endpoint
-        // admitted has no admission time and names no endpoint. A cancel is
-        // the issuer's own, and a deadline is the one the get was submitted
+        // the terminal's outcome does not prove. No reply of an owner
+        // decided such an ending, so its terminal names no endpoint, and
+        // its time is the time of the clients' turn that took the terminal,
+        // which is the driver's turn that wrote it, and not the time the
+        // terminal states. A get that no endpoint
+        // admitted has no admission time, and its driver ended it in the
+        // turn of the refusal, ahead of its deadline. A cancel is
+        // the issuer's own, taken ahead of the deadline, where a driver
+        // ends a get by the deadline alone, and a deadline is the one the
+        // get was submitted
         // with. The driver fails a get that its engine completed for one
         // cause, a fragment's manifest that names allocation zero, which
         // its test record keeps beside the engine's outcome.
+        let local = terminal.endpoint.is_none();
+        let due = taken_us >= get.deadline_us;
         let caused = match (ended, terminal.outcome) {
             (Ended::Engine(_), _) => true,
-            (Ended::Unadmitted, _) => terminal.admitted_us.is_none() && terminal.endpoint.is_none(),
-            (Ended::Driver, Outcome::Cancelled) => get.cancelled,
-            (Ended::Driver, Outcome::Expired) => terminal.decided_us >= get.deadline_us,
+            (Ended::Unadmitted, _) => terminal.admitted_us.is_none() && local && !due,
+            (Ended::Driver, Outcome::Cancelled) => get.cancelled && local && !due,
+            (Ended::Driver, Outcome::Expired) => local && due,
             (Ended::Driver, _) => unallocated,
         };
         // The owner the get is judged under, with each endpoint read at its
@@ -2893,16 +2922,21 @@ impl<'s, 'm> Part<'s, 'm> {
             checker.leaked = Some(self.cell);
         }
         // A get that did not end complete is judged on the bytes its steps
-        // took. Where the driver's mark says a step took a fragment and the
+        // took, and the driver's mark of a take and its record of the
+        // bytes have to agree on them. Where the mark says a step took a
+        // fragment and the
         // record holds no entry of it, or an entry with no byte, the
         // evidence is lost, and the read
         // fails as an incomplete GET that exposed none does, whatever ended
         // it but one: the mark alone names no outcome and checks no prefix.
         // Under a get that no endpoint admitted the mark is itself the
-        // failure, as a byte is, since such a get took nothing.
-        let lost = !complete
-            && handed
-            && (exposed.as_ref()).is_none_or(|exposed| exposed.bytes.is_empty());
+        // failure, as a byte is, since such a get took nothing. Where the
+        // record holds bytes and no mark says that a step took them, the
+        // bytes are no evidence of what an engine handed out, and the read
+        // fails as bytes do under an ending that hands none out.
+        let recorded = (exposed.as_ref()).is_some_and(|exposed| !exposed.bytes.is_empty());
+        let lost = !complete && handed && !recorded;
+        let unmarked = !complete && !handed && recorded;
         let mut bytes = if complete {
             terminal.bytes().to_vec()
         } else {
@@ -2975,8 +3009,8 @@ impl<'s, 'm> Part<'s, 'm> {
         if (selected || plant == Plant::Misread && complete) && misread(&mut bytes) {
             checker.acted = true;
         }
-        if lost {
-            checker.foreign(if ended == Ended::Unadmitted {
+        if lost || unmarked {
+            checker.foreign(if unmarked || ended == Ended::Unadmitted {
                 rule!("a GET exposed bytes under an outcome that hands none out")
             } else {
                 rule!("an incomplete GET exposed no bytes")
@@ -2989,10 +3023,14 @@ impl<'s, 'm> Part<'s, 'm> {
         // An ending with no cause is judged under no ending: the driver's
         // terminal contradicts its own record or what the get's issuer
         // knows, so the run cannot pass, and the get counts nowhere and
-        // reads nothing. A byte under a get that reads unadmitted fails the
-        // rule on an outcome that hands none out first, as it did.
-        if !caused && (ended != Ended::Unadmitted || bytes.is_empty()) {
-            checker.first.record(Failure::Unsuccessful(UNCAUSED));
+        // reads nothing. Its bytes are held to the rules all the same:
+        // where they break a rule of the cache, the run fails for that
+        // rule, and it ends under the text of an ending with no cause only
+        // where they break none.
+        if !caused {
+            let broken = checker.unreadable(judged, ended, &bytes);
+            let failure = broken.unwrap_or(Failure::Unsuccessful(UNCAUSED));
+            checker.first.record(failure);
             (checker.last, checker.missed) = (None, None);
             return APPLIED;
         }

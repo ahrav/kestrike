@@ -50,13 +50,17 @@ pub(super) struct Handle {
 /// its driver ended with no outcome of an engine, and for a put and an
 /// invalidate. `unallocated` is the driver's record, made at the same
 /// step, of whether a fragment's manifest of the get named allocation
-/// zero.
+/// zero. `taken_us` is the time of the clients' turn that took the terminal
+/// from its driver, which is the turn that wrote it: the clients' own
+/// reading of when the operation ended, apart from the time the terminal
+/// states.
 pub(super) struct Decided {
     pub(super) terminal: Terminal,
     pub(super) handed: bool,
     pub(super) exposed: Option<Exposed>,
     pub(super) engine: Option<Fetched>,
     pub(super) unallocated: bool,
+    pub(super) taken_us: u64,
 }
 
 /// What the cluster's controller asks of the logical clients, with their
@@ -174,8 +178,8 @@ pub(super) struct Clients<'m> {
     /// collected, in the order the turns wrote them, each with the outcome
     /// an engine gave its operation and whether a fragment's manifest of
     /// it named allocation zero, both read from the driver ahead of the
-    /// take.
-    decided: Vec<(Handle, Terminal, Option<Fetched>, bool)>,
+    /// take, and the time of the turn that took it.
+    decided: Vec<(Handle, Terminal, Option<Fetched>, bool, u64)>,
     /// The driver's marks of the gets whose steps take a fragment, armed
     /// while the clients live, with its record of the fragments' bytes
     /// unless a control planted that record's absence.
@@ -555,7 +559,7 @@ impl<'m> Clients<'m> {
             return None;
         }
         let at = self.decided.iter().position(|(held, ..)| *held == handle)?;
-        let (_, mut terminal, engine, unallocated) = self.decided.remove(at);
+        let (_, mut terminal, engine, unallocated, taken_us) = self.decided.remove(at);
         HANDED_OUT.with_borrow_mut(|record| {
             if let Some(record) = record {
                 let handed = (terminal.outcome, terminal.endpoint);
@@ -592,6 +596,7 @@ impl<'m> Clients<'m> {
             exposed,
             engine,
             unallocated,
+            taken_us,
         })
     }
 
@@ -797,7 +802,7 @@ impl<'m> Clients<'m> {
             match driver.take(id) {
                 Taken::Pending => true,
                 Taken::Done(terminal) => {
-                    decided.push((Handle { client, id }, terminal, engine, unallocated));
+                    decided.push((Handle { client, id }, terminal, engine, unallocated, now));
                     false
                 }
                 Taken::Gone => unreachable!("only this module takes a terminal of its drivers"),
