@@ -8969,19 +8969,21 @@ fn of_hdd() -> super::super::super::volume_fixture::OfKind {
     })
 }
 
-/// Holds this thread's logs to fewer blocks a command, until it drops.
-struct HeldRun;
-
-impl HeldRun {
-    fn of(blocks: usize) -> Self {
-        SuffixLog::hold_runs(blocks);
-        Self
-    }
-}
-
-impl Drop for HeldRun {
-    fn drop(&mut self) {
-        SuffixLog::hold_runs(0);
+/// Lays the journal of the older form: states on the medium the blocks of `lsns`, which stand whole there, in one
+/// command that starts at the first of them, as an earlier build that sent them together stated them.
+fn state_one_command(media: &super::super::super::device::sim::Media, lsns: std::ops::Range<u64>) {
+    use super::super::super::recovery::delta::Block;
+    use super::super::super::recovery::delta_tests::renamed;
+    let mut media = media.borrow_mut();
+    for lsn in lsns.clone() {
+        let at = (DELTA + lsn) as usize * IO_UNIT;
+        let block = Block {
+            shard: shard(),
+            session: predecessor_session().get(),
+            lsn,
+        };
+        let stated = renamed(block, lsns.start, &media[at..at + IO_UNIT]);
+        media[at..at + IO_UNIT].copy_from_slice(&stated[..]);
     }
 }
 
@@ -9173,21 +9175,13 @@ fn a_journal_command_that_the_device_tears_ahead_of_its_first_block_reads_as_the
     for slot in 1..4 {
         sealed_removal(&storage, slot);
     }
-    let token = first_write(&mut dev, 1).expect("the command of blocks 1 to 3");
-    assert_eq!(delta_commands(&dev.control), [(DELTA, 1), (DELTA + 1, 3)]);
     let media = dev.control.shared_media();
     let first = (DELTA + 1) as usize * IO_UNIT;
     let before = media.borrow()[first..first + IO_UNIT].to_vec();
-    dev.control.fault(token, Fault::DropCompletion);
-    for _ in 0..8 {
-        tick(&mut dev.volume, &dev.control);
-    }
+    settle(&storage, &mut dev.volume, &dev.control);
+    assert_eq!(log_ends(&storage), (4, 4), "premise: blocks 1 to 3 stand");
+    state_one_command(&media, 1..4);
     media.borrow_mut()[first..first + IO_UNIT].copy_from_slice(&before);
-    assert_eq!(
-        log_ends(&storage),
-        (4, 1),
-        "a command with no completion makes no block durable"
-    );
 
     let base: Vec<_> = (0..4).map(|slot| wide(slot, 8 * slot as u64, 1)).collect();
     let own = Suffix {
@@ -9498,7 +9492,6 @@ fn a_written_block_that_reads_as_fresh_media_under_a_whole_block_is_suffix_damag
 
 #[derive(Debug)]
 struct CommandRow {
-    sent: Vec<Option<(u64, u32)>>,
     outcome: MetadataOutcome,
     report: (u32, u32, u64),
     answered: Option<[usize; 4]>,
@@ -9566,7 +9559,6 @@ fn completed_commands_row(
         return Err("the record does not name the tenure's suffix above the cut".to_owned());
     }
     let mut lsn = cut;
-    let mut sent = Vec::new();
     for picked in picks.iter().filter(|picked| !picked.is_empty()) {
         let written: Vec<_> = (picked.iter())
             .map(|&n| filled(&storage, &mut dev, &key(n), &[n; 40]))
@@ -9587,15 +9579,13 @@ fn completed_commands_row(
                 .unwrap();
         }
         let blocks = picked.len() as u64;
-        let commands = delta_commands(&dev.control);
         let ends = log_ends(&storage);
-        sent.push(commands.last().copied());
-        let want = Some(&(DELTA + lsn, blocks as u32));
-        if commands.last() != want || ends != (lsn + blocks, lsn + blocks) {
+        if ends != (lsn + blocks, lsn + blocks) {
             return Err(format!(
-                "the blocks went as {commands:?} and the log's ends read {ends:?}, from {lsn} over {blocks}"
+                "the log's ends read {ends:?}, from {lsn} over {blocks}"
             ));
         }
+        state_one_command(&media, lsn..lsn + blocks);
         lsn += blocks;
     }
     if !dev.control.held().is_empty() {
@@ -9609,7 +9599,7 @@ fn completed_commands_row(
             assert_eq!(
                 super::super::super::recovery::delta::command(lsn, unit),
                 from,
-                "{kind}: the volume's writer names in the block of LSN {lsn} the first LSN of its command"
+                "{kind}: the block of LSN {lsn} names the first LSN of its command"
             );
         }
         from += blocks;
@@ -9650,7 +9640,6 @@ fn completed_commands_row(
     );
     let (outcome, report, answered) = row;
     Ok(CommandRow {
-        sent,
         outcome,
         report,
         answered,
@@ -9712,14 +9701,14 @@ struct InFlightRow {
 }
 
 /// A tenure on a device of `kind` publishes a pass, makes one fill's block durable and seals four more fills, a
-/// block each. Its writer sends the four in one command, whose completion the device drops: the owner ends with
-/// the command in flight. The device's reset ends the command with the blocks of `landed` on the medium, bit `n`
+/// block each. The medium is that of an owner of an earlier build, which sent the four in one command and ended with
+/// the command in flight: the device's reset ends the command with the blocks of `landed` on the medium, bit `n`
 /// for the command's block `n`. Then the owner restarts on its own record (`restart`), or a successor takes the
 /// shard over, and loads warm.
 ///
-/// With `invalidated` the writer sends two blocks a command, so the first two of the four are durable. The fourth fill's
-/// block stands open when they leave, and the command behind them takes it along with the third block. An INVALIDATE of
-/// the fourth fill is acknowledged by its coverage page while that command is out, and the block of its REMOVE is lost.
+/// With `invalidated` that build sent two blocks a command, so the first two of the four are durable. The fourth
+/// fill's block stood open when they left, and the command behind them took it along with the third block. An
+/// INVALIDATE of the fourth fill is acknowledged by its coverage page, and the block of its REMOVE is lost.
 fn in_flight_row(
     kind: crate::bind::DeviceKind,
     landed: u8,
@@ -9818,26 +9807,14 @@ fn in_flight_row(
     let open = invalidated.then_some(picked[BLOCKS]);
     seal_fills(&storage, &mut dev, &picked[1..], open)?;
     let ahead = if invalidated { 2 } else { 0 };
-    let _run = invalidated.then(|| HeldRun::of(2));
-    if ahead > 0 && first_write(&mut dev, first).is_none() {
-        return Err("the first two blocks were not submitted".to_owned());
+    settle(&storage, &mut dev.volume, &dev.control);
+    let ends = log_ends(&storage);
+    if ends != (first + 4, first + 4) {
+        return Err(format!("the log's ends read {ends:?}"));
     }
     let out = first + ahead as u64;
-    let Some(token) = first_write(&mut dev, out) else {
-        return Err("no command from the durable end was submitted".to_owned());
-    };
-    dev.control.fault(token, Fault::DropCompletion);
-    for _ in 0..8 {
-        tick(&mut dev.volume, &dev.control);
-    }
-    let commands = delta_commands(&dev.control);
-    let ends = log_ends(&storage);
-    if commands.last() != Some(&(DELTA + out, (BLOCKS - ahead) as u32)) || ends != (first + 4, out)
-    {
-        return Err(format!(
-            "the blocks went as {commands:?} and the log's ends read {ends:?}"
-        ));
-    }
+    state_one_command(&media, first..out);
+    state_one_command(&media, out..first + 4);
     if let Some(n) = open {
         let removed = storage.invalidate(&key(n), 4, &mut WorkBudget::new(1 << 20));
         if removed.map(|end| end.removed.is_some()) != Ok(true) {

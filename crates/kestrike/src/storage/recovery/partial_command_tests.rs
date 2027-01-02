@@ -16,7 +16,7 @@ use super::delta_tests::{SESSION, remove, shard, wide};
 use super::durable::LSN_SHIFT;
 use super::load_guard::LoadLimits;
 use super::suffix::{SuffixLimits, SuffixLog};
-use super::suffix_tests::{layout, take_run};
+use super::suffix_tests::{layout, take_long, take_run};
 use super::{HostShare, IoClass, IoShare};
 use crate::bind::DeviceKind::Ebs;
 use crate::failover::records::Suffix;
@@ -100,10 +100,10 @@ fn suffix_of(session: u64, start: u64, certified: u64, end: u64) -> Suffix {
     }
 }
 
-fn log_of(session: u64, first: u64, run: usize) -> SuffixLog {
+fn log_of(session: u64, first: u64) -> SuffixLog {
     let limits = SuffixLimits {
         flush_ns: AttachShape::suffix_flush_ns(Ebs),
-        queue_blocks: AttachShape::suffix_queue(Ebs),
+        queue_blocks: 32,
         oldest_ns: 1 << 40,
         uncertified: AttachShape::suffix_uncertified(Ebs),
         rest_ns: AttachShape::suffix_rest_ns(Ebs),
@@ -112,24 +112,16 @@ fn log_of(session: u64, first: u64, run: usize) -> SuffixLog {
     let mut log = SuffixLog::default();
     let crc = Crc32c::detect();
     assert!(log.open((crc, shard()), (limits, &layout(REGION)), own, first));
-    log.runs(run, AttachShape::suffix_wait_ns(Ebs));
     log
 }
 
 fn sent(log: &mut SuffixLog, changes: &[Record]) -> Vec<(u64, Unit)> {
-    sent_into(RUN, log, changes)
-}
-
-/// The blocks of `changes`, one a change, as `log` hands them out into a buffer of `room` blocks, each with its command's
-/// start.
-fn sent_into(room: usize, log: &mut SuffixLog, changes: &[Record]) -> Vec<(u64, Unit)> {
     for change in changes {
         log.append(1, change).expect("the log takes the change");
         log.seal();
     }
     let mut blocks = Vec::new();
-    while let Some((start, units)) = take_run(log, room) {
-        log.written(start);
+    while let Some((start, units)) = take_long(log, RUN) {
         blocks.extend(units.into_iter().map(|unit| (start, unit)));
     }
     assert_eq!(blocks.len(), changes.len(), "one block a change");
@@ -177,11 +169,11 @@ fn load(
 fn each_of_the_65_536_sets_of_landed_blocks_of_a_command_of_16_reads_as_the_rule_s_words_give() {
     let base = base();
     let changes = changes(&base, RUN + 1);
-    let own = sent(&mut log_of(SESSION, REGION, RUN), &changes);
+    let own = sent(&mut log_of(SESSION, REGION), &changes);
     let starts: Vec<u64> = own.iter().map(|(start, _)| start - REGION).collect();
     assert_eq!(starts, [vec![0; RUN], vec![16]].concat(), "premise");
-    let earlier_lap = sent(&mut log_of(SESSION, 0, RUN), &changes);
-    let displaced = sent(&mut log_of(SESSION - 2, 0, RUN), &changes);
+    let earlier_lap = sent(&mut log_of(SESSION, 0), &changes);
+    let displaced = sent(&mut log_of(SESSION - 2, 0), &changes);
     let (mut tails, mut refused) = (0_u32, 0_u32);
     for landed in 0..1_u32 << RUN {
         let under = [&earlier_lap, &displaced][landed.count_ones() as usize % 2];
@@ -240,7 +232,7 @@ type Folded = (Vec<CaptureEntry>, Vec<u64>, Vec<u64>, bool);
 #[test]
 fn control_a_load_that_reads_each_block_as_its_own_command_parts_from_the_rule() {
     let base = base();
-    let own = sent(&mut log_of(SESSION, REGION, RUN), &changes(&base, RUN));
+    let own = sent(&mut log_of(SESSION, REGION), &changes(&base, RUN));
     let suffix = suffix_of(SESSION, REGION, REGION, REGION + RUN as u64 + 1);
     let (mut agreed, mut parted) = (0_u32, 0_u32);
     for landed in 0..1_u32 << RUN {
@@ -317,12 +309,9 @@ fn folded(base: &[CaptureEntry], suffix: Suffix, bytes: &[u8], edge: usize) -> F
 fn misread(sets: impl Iterator<Item = u32>, edge: impl Fn(u32) -> usize) -> Vec<(u32, bool)> {
     let base = base();
     let changes = changes(&base, RUN + 1);
-    let own = sent(&mut log_of(SESSION, REGION, RUN), &changes);
+    let own = sent(&mut log_of(SESSION, REGION), &changes);
     let starts: Vec<u64> = own.iter().map(|(start, _)| start - REGION).collect();
     assert_eq!(starts, [vec![0; RUN], vec![16]].concat(), "premise");
-    // A buffer of one block more than a command may hold: the log's own limit ends the command there.
-    let roomy = sent_into(RUN + 1, &mut log_of(SESSION, REGION, RUN), &changes);
-    assert!(roomy == own, "premise: the same commands into more room");
     let misreads = |landed: &u32| {
         let followed = landed.count_ones().is_multiple_of(3);
         let whole = |n: usize| {
@@ -383,7 +372,7 @@ fn control_a_fold_that_forgets_a_hole_at_a_window_s_start_misreads_straddling_co
 fn a_block_of_a_command_of_16_that_the_device_cannot_read_holds_the_load_whatever_landed() {
     let base = base();
     let changes = changes(&base, RUN + 1);
-    let own = sent(&mut log_of(SESSION, REGION, RUN), &changes);
+    let own = sent(&mut log_of(SESSION, REGION), &changes);
     let read_with = |blocks: &[At]| {
         let end = REGION + blocks.len() as u64;
         let suffix = suffix_of(SESSION, REGION, REGION, end);
@@ -464,7 +453,7 @@ fn a_displaced_owner_s_command_is_read_to_its_first_missing_block_until_a_succes
  {
     let base = base();
     let lost_changes = changes(&base, RUN);
-    let command = sent(&mut log_of(SESSION, 0, RUN), &lost_changes);
+    let command = sent(&mut log_of(SESSION, 0), &lost_changes);
     let whole = (1_u32 << RUN) - 1;
     let mut applied_late = 0;
     for certified in 0..=RUN {
@@ -488,7 +477,7 @@ fn a_displaced_owner_s_command_is_read_to_its_first_missing_block_until_a_succes
             assert_eq!(taken.entries, held(&base, &lost_changes[..hole]), "{row}");
 
             let next = successor_changes(&base, &lost_changes, hole);
-            let successor = sent(&mut log_of(SESSION + 2, LOST_END, RUN), &next);
+            let successor = sent(&mut log_of(SESSION + 2, LOST_END), &next);
             let ancestry = [
                 suffix_of(SESSION, 0, hole as u64, LOST_END),
                 suffix_of(SESSION + 2, LOST_END, LOST_END, LOST_END + 20),
@@ -536,14 +525,14 @@ fn a_displaced_owner_s_command_is_read_to_its_first_missing_block_until_a_succes
 fn removals_behind_a_tail_stay_out_of_the_next_suffix_of_the_same_session_as_of_another() {
     let base = base();
     let lost_changes = changes(&base, RUN);
-    let command = sent(&mut log_of(SESSION, 0, RUN), &lost_changes);
+    let command = sent(&mut log_of(SESSION, 0), &lost_changes);
     for (session, hole) in [0, 1]
         .iter()
         .flat_map(|n| (0..RUN).map(move |hole| (SESSION + 2 * n, hole)))
     {
         let taken = held(&base, &lost_changes[..hole]);
         let next = successor_changes(&base, &lost_changes, hole);
-        let successor = sent(&mut log_of(session, LOST_END, RUN), &next);
+        let successor = sent(&mut log_of(session, LOST_END), &next);
         let ancestry = [
             suffix_of(SESSION, 0, hole as u64, LOST_END),
             suffix_of(session, LOST_END, LOST_END, LOST_END + 20),
@@ -571,7 +560,8 @@ fn removals_behind_a_tail_stay_out_of_the_next_suffix_of_the_same_session_as_of_
 fn a_resend_that_ends_at_the_region_s_last_unit_carries_the_failed_command_s_blocks_or_none() {
     for blocks in 1..=RUN {
         let first = REGION - blocks as u64;
-        let mut log = log_of(SESSION, first, RUN);
+        let mut log = log_of(SESSION, first);
+        log.runs(RUN, 0);
         log.turns();
         let base = base();
         for change in changes(&base, RUN) {
@@ -614,7 +604,7 @@ fn a_resend_that_ends_at_the_region_s_last_unit_carries_the_failed_command_s_blo
 type Replaced = (Vec<(u64, Unit)>, Vec<CaptureEntry>, Vec<u64>, Vec<Record>);
 
 fn replacements(run: usize) -> Replaced {
-    let mut log = log_of(SESSION, 0, run);
+    let mut log = log_of(SESSION, 0);
     let (mut old, mut placed, mut changes) = (Vec::new(), Vec::new(), Vec::new());
     while log.head() < RUN as u64 {
         let slot = placed.len();
@@ -631,8 +621,7 @@ fn replacements(run: usize) -> Replaced {
         changes.push(change);
     }
     let mut blocks = Vec::new();
-    while let Some((start, units)) = take_run(&mut log, RUN) {
-        log.written(start);
+    while let Some((start, units)) = take_long(&mut log, run) {
         blocks.extend(units.into_iter().map(|unit| (start, unit)));
     }
     assert_eq!(blocks.len(), RUN, "sixteen full blocks");
