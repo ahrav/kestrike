@@ -110,9 +110,9 @@ fn bind_after(prepare: impl FnOnce(&Fixture, &super::binder::Binder<FakeKernel>)
 fn bind_seeing(addresses: [String; 2], routes: [&str; 2]) -> Outcome {
     bind_after(|_, binder| {
         let mut queued = binder.kernel.queued.borrow_mut();
-        // Each check's capture looks at the address listing twice.
-        let looks = addresses.map(|listing| [Some(listing.clone()), Some(listing)]);
-        queued.insert(SHOW_ADDR.into(), looks.into_iter().flatten().collect());
+        // The first check's capture looks at the address listing once and the second check's twice.
+        let [first, second] = addresses.map(Some);
+        queued.insert(SHOW_ADDR.into(), [first, second.clone(), second].into());
         queued.insert(
             SHOW_ROUTE.into(),
             routes.map(|listing| Some(listing.to_owned())).into(),

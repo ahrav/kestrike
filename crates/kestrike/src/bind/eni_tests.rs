@@ -10,7 +10,7 @@ use std::time::Duration;
 use super::binder::{BindError, mappings_path};
 use super::binder_tests::{bind_eni, new_binder, untouched};
 use super::eni::{Eni, EniError, LISTING_LIMIT, NetState, Sighting, next_hop};
-use super::eni_classes_tests::{ROOT6, set};
+use super::eni_classes_tests::{self, ROOT6, set};
 use super::fake_links::{self, Address};
 use super::fake_neighbors::{Entry, PROXIES_OF_NO_DEVICE, READ};
 use super::fake_routes::{self, Hop, READ6, Route, Rule};
@@ -1642,9 +1642,11 @@ impl Kernel for Ordered<'_> {
     }
 
     fn start<'k>(&'k self, program: &str, args: &[&str]) -> std::io::Result<Box<dyn Started + 'k>> {
+        let arguments = noted(args);
+        self.events.borrow_mut().push(format!("start {arguments}"));
         Ok(Box::new(Noted {
             tool: self.kernel.start(program, args)?,
-            arguments: noted(args),
+            arguments,
             events: &self.events,
             behind: self.behind(args),
         }))
@@ -1652,16 +1654,20 @@ impl Kernel for Ordered<'_> {
 
     /// A settled listing run goes to the fake kernel's same start, with its
     /// census, and its feed and its finish are noted as a plain start's
-    /// are.
+    /// are. Its start is noted as `settle`, apart from a plain start, which
+    /// the provided plain listing primitive makes through `start`: on the
+    /// system kernel a settled run is two processes at the least.
     fn start_settled_listing<'k>(
         &'k self,
         program: &str,
         args: &[&str],
         census: Option<Box<Census<'k>>>,
     ) -> std::io::Result<Box<dyn Started + 'k>> {
+        let arguments = noted(args);
+        self.events.borrow_mut().push(format!("settle {arguments}"));
         Ok(Box::new(Noted {
             tool: (self.kernel).start_settled_listing(program, args, census)?,
-            arguments: noted(args),
+            arguments,
             events: &self.events,
             behind: self.behind(args),
         }))
@@ -1714,32 +1720,66 @@ impl Kernel for Ordered<'_> {
 /// IPv6 program (`-6 -json`), the JSON listing of the links and the IPv4
 /// rules (`-4 -json`) and the address listing (`-json -details`). A trace
 /// that noted the first argument alone reads the same where the two
-/// programs that open with `-4` are finished the other way round. Behind
-/// the four finishes the capture feeds and finishes the address listing
-/// once more, its second look.
+/// programs that open with `-4` are finished the other way round. The
+/// stand-in notes a settled start (`settle`) apart from a plain one
+/// (`start`), so the address listing shows as the one plain start among
+/// the four.
+///
+/// A last capture, where those steps give a state, looks at the address
+/// listing once more: one more plain start of that listing, behind the
+/// fourth finish, fed and finished there. A second look that was started
+/// beside the first and fed late, or that was a settled run, gives another
+/// trace. A capture that is not the last, the one
+/// of a bind's first check, ends with the fourth finish, and so does a
+/// last capture of which a run failed, the IPv4 program's listing by
+/// device here: neither starts the listing a second time.
 #[test]
 fn the_capture_feeds_each_program_before_it_finishes_any() {
-    let fixture = Fixture::new(512);
-    let kernel = Ordered {
-        kernel: &FakeKernel::new(&fixture.host),
-        events: std::cell::RefCell::default(),
-        behind: None,
+    let traced = |last: bool, failed: Option<&str>| {
+        let fixture = Fixture::new(512);
+        let fake = FakeKernel::new(&fixture.host);
+        if let Some(failed) = failed {
+            fake.outputs.borrow_mut().insert(failed.to_owned(), None);
+        }
+        let kernel = Ordered {
+            kernel: &fake,
+            events: std::cell::RefCell::default(),
+            behind: None,
+        };
+        let (state, _) = (fixture.host).net_state_captured(&kernel, None, "ens6", None, last);
+        (state.is_ok(), kernel.events.take())
     };
-    assert!(fixture.host.net_state(&kernel, "ens6").is_ok());
+    let four = [
+        "settle -4 -o",
+        "settle -6 -json",
+        "settle -4 -json",
+        "start -json -details",
+        "feed -4 -o",
+        "feed -6 -json",
+        "feed -4 -json",
+        "feed -json -details",
+        "finish -4 -o",
+        "finish -6 -json",
+        "finish -4 -json",
+        "finish -json -details",
+    ];
+    let again = [
+        "start -json -details",
+        "feed -json -details",
+        "finish -json -details",
+    ];
+    let (taken, events) = traced(true, None);
+    assert!(taken, "premise: the last capture gives a state");
+    assert_eq!(events, [&four[..], &again[..]].concat());
     assert_eq!(
-        *kernel.events.borrow(),
-        [
-            "feed -4 -o",
-            "feed -6 -json",
-            "feed -4 -json",
-            "feed -json -details",
-            "finish -4 -o",
-            "finish -6 -json",
-            "finish -4 -json",
-            "finish -json -details",
-            "feed -json -details",
-            "finish -json -details"
-        ]
+        traced(false, None),
+        (true, four.map(str::to_owned).to_vec()),
+        "a capture that is not the last"
+    );
+    assert_eq!(
+        traced(true, Some(eni_classes_tests::ROUTES)),
+        (false, four.map(str::to_owned).to_vec()),
+        "a last capture of which a run failed"
     );
 }
 
@@ -1848,7 +1888,7 @@ impl Kernel for Relayed<'_> {
     fn start<'k>(&'k self, _: &str, _: &[&str]) -> std::io::Result<Box<dyn Started + 'k>> {
         unreachable!(
             "a capture starts three of its programs as settled listing runs and the address \
-             listing, at each of its two looks, as a plain one"
+             listing, at its one look or at each of a last capture's two, as a plain one"
         )
     }
 
@@ -1930,11 +1970,11 @@ impl Kernel for Relayed<'_> {
 /// census's reading at that run's feed failed, which no row scripts. Each row runs the capture over live tools and counts, in the
 /// runner's record of its waits and signals, the exits a wait that does
 /// not block returned, which a finished run makes, and the signals and
-/// blocking waits, which the drop of an unfinished runner makes. A capture
-/// whose four programs each returned a listing runs a fifth tool, its
-/// second look at the addresses, and finishes it as well, also where a
-/// listing then refuses: the first two rows count five exits. A capture
-/// with a program that exits 1 makes no second look and counts four. The rows:
+/// blocking waits, which the drop of an unfinished runner makes. A last
+/// capture whose steps give a state runs a fifth tool, its second look at
+/// the addresses, and finishes it as well: the first row counts five
+/// exits. A capture that refuses makes no second look and counts four,
+/// whether a listing refuses or a program exits 1. The rows:
 /// the fixture's listings, which the capture admits; an IPv4 listing with
 /// a route that holds a program's annotation; an IPv4 program that exits
 /// 1; that refused IPv4 listing beside an IPv6 program that exits 1, which
@@ -2014,7 +2054,7 @@ fn a_capture_finishes_each_fed_program_and_a_refusal_leaves_none_to_its_drop() {
                 ],
                 [
                     (Ok(true), 5, 0),
-                    (refused("routes"), 5, 0),
+                    (refused("routes"), 4, 0),
                     (refused("ip"), 4, 0),
                     (refused("routes"), 4, 0),
                     (refused("ip"), 4, 0),

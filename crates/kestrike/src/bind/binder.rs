@@ -1614,7 +1614,11 @@ impl<K: Kernel> Binder<K> {
     /// Callers run ENI checks early and repeat them with the first `Sighting`
     /// immediately before the ENI leaves `ena`. The network read finishes
     /// `ip`, the `ip` programs started before; a read without them, or a
-    /// repeated read, starts its own.
+    /// repeated read, starts its own. A check that is given the first
+    /// `Sighting` is the bind's last ahead of the move, and its network read
+    /// is a last capture, which looks at the ENI's addresses a second time
+    /// ([`Host::net_state_captured`]); the early check's read makes the one
+    /// look.
     fn eni_preflight(
         &self,
         request: &EniRequest<'_>,
@@ -1625,6 +1629,7 @@ impl<K: Kernel> Binder<K> {
     ) -> Result<(Eni, NetState, Sighting), BindError> {
         read.take();
         let ip = Cell::new(ip);
+        let last = seen.is_some();
         let (found, net, seen) = self
             .host
             .resolve_eni_while(
@@ -1633,8 +1638,13 @@ impl<K: Kernel> Binder<K> {
                 request.id,
                 seen,
                 |(netdev, mac)| {
-                    let (state, kept) =
-                        (self.host).net_state_listed(&self.kernel, ip.take(), netdev, Some(mac));
+                    let (state, kept) = (self.host).net_state_captured(
+                        &self.kernel,
+                        ip.take(),
+                        netdev,
+                        Some(mac),
+                        last,
+                    );
                     read.set(kept);
                     state
                 },
@@ -1646,11 +1656,12 @@ impl<K: Kernel> Binder<K> {
 
     /// `start_ip` overlaps the startup of the `ip` programs a network read
     /// finishes with the work before that read: the IPv6 program, the
-    /// program of the links and the IPv4 rules and the first look of the
+    /// program of the links and the IPv4 rules and the
     /// address listing start here, and the IPv4 program, which takes one
     /// command a process, starts its processes at its finish and takes
-    /// from here the deadline its runs share. The address listing's second
-    /// look starts in the read, behind the finish of those four. A failed start leaves the
+    /// from here the deadline its runs share. The second look of a last
+    /// capture at the address listing starts in the read, behind its other
+    /// steps, and only inside the runner's deadline for a run counted from here. A failed start leaves the
     /// read to start its own programs and report any failure from that attempt.
     fn start_ip(&self) -> Option<IpShows<'_>> {
         IpShows::start(&self.kernel, &self.host).ok()

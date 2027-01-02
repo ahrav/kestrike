@@ -452,22 +452,35 @@ where the address has them, `metric`, `broadcast`, `noprefixroute`,
 `secondary`, `dynamic` and the two lifetimes. A listing outside that
 form, of another device or with no `addr_info` refuses the bind with
 `ip`, and an address with another member refuses it under the words
-below. Each check of a bind reads that listing twice, in two runs of
-`ip`: the first beside its route and rule listings, the second behind
-the last run of those. An address that the second run lists outside
+below. A bind reads that listing in each of its two checks of the ENI.
+The first check reads it in one run of `ip`. The second check, the
+bind's last ahead of the ENI's driver write, reads it in two runs: the
+first beside its route and rule listings, the second where nothing
+else of the check's read of the ENI's state refuses, behind the last
+run of those listings. An address that the second run lists outside
 that form refuses the bind under the same words: an address whose
 preferred lifetime ended between the two runs is listed as deprecated
 in the second and refuses with `deprecated`. A second run that fails,
 or that lists another interface index, other alternative names, other
 addresses or another order of them than the first, refuses the bind
-with `ip`. A lifetime that counted down between the two runs refuses
-nothing. A bind refused so has made no driver write for the ENI; run it
-again once the ENI's addresses stand still, and for `deprecated` once
-`ip -4 addr show dev <device>` lists the address without that word.
+with `ip`, and so does a second check whose `ip` runs have used their
+whole deadline by then, which starts no second run. A lifetime that
+counted down between the two runs refuses
+nothing. A refusal that the check's other reads give stands ahead of
+the second run, in its own word, and the check then makes no second
+run. A bind that the second run refuses read the ENI's addresses twice
+inside its second check, and the two reads did not agree or the second
+did not stand; it has made no driver write for the ENI. Where the
+second run did not bear the first out and the bind answers
+`Eni(Management)` with the three classes of the ENI that are stated
+below, no class reads `none`: each ends with `unread`
+or `and the rest unread`, and the class of rules lists a rule that
+selects by an address of either run. The bind's exit and its printed
+remedy are those of the word it names.
 The two runs shorten the stretch in which an address can change
-unseen and do not shut it: an address that changes behind a check's
-second run and ahead of the ENI's driver write is recorded as that run
-read it. The listing holds the ENI's IPv6 addresses as well, which a bind
+unseen and do not shut it: an address that changes behind the second
+run and ahead of the ENI's driver write is not seen by that capture
+and is recorded as the first run read it. The listing holds the ENI's IPv6 addresses as well, which a bind
 reads from the kernel's own table. A release
 whose replay failed looks the
 returned ENI up again and replays from its first command, with listings

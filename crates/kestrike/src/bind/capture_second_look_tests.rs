@@ -1,27 +1,45 @@
-//! A capture's second look at the ENI's address listing. Behind the
-//! finishes of its four programs a capture runs the address listing once
-//! more, as a plain listing run of the same command, and holds what the
-//! reader gives of it against the first look: an address the reader turns
-//! away refuses in the reader's word, and a listing that differs in the
-//! device's index, its alternative names, its IPv4 addresses in listed
-//! order or its IPv6 addresses refuses with `ip`. A lifetime that counted
-//! down is no difference.
+//! The second look of a last capture at the ENI's address listing. A
+//! capture that is the last ahead of a move, the one of a bind's second
+//! check or one with none behind it (`Host::net_state`), runs the address
+//! listing once more where its other steps would return a state, as a
+//! plain listing run of the same command, and holds what the reader gives
+//! of it against the first look: an address the reader turns away refuses
+//! in the reader's word, and a listing that differs in the device's index,
+//! its alternative names, its IPv4 addresses in listed order or its IPv6
+//! addresses refuses with `ip`. A lifetime that counted down is no
+//! difference. A capture that one of the other steps refuses answers that
+//! refusal and looks once, and so does the capture of a bind's first
+//! check, whatever it reads.
 //!
 //! The fake kernel answers a command line from its queue first and from
 //! its scripted outputs then, so a case gives the first look one listing,
-//! through the queue, and the second look another. Each case runs the
-//! capture (`Host::net_state`) or a bind over the fake kernel.
+//! through the queue, and the second look another. Each case runs a last
+//! capture (`Host::net_state`, `Host::net_state_listed`) or a bind over
+//! the fake kernel.
+
+use std::time::Duration;
 
 use super::binder::BindError;
 use super::binder_tests::{bind_eni, new_binder, untouched};
-use super::eni::{EniError, Listings, NetState};
+use super::eni::{EniClass, EniError, Listings, NetState};
 use super::eni_classes_tests::ROUTES;
 use super::fake_links::{self, Address, Link};
 use super::fake_neighbors::READ;
 use super::fake_routes::READ4;
 use super::fixture::{FakeKernel, FakeMetadata, Fixture};
+use super::network_tests::{ATTRIBUTES, LINK_LOCAL};
+use super::tool::LIMITS;
 
-/// The address of the fixture's ENI as the kernel lists it once its
+/// The command line of a capture's printed listing of the IPv4 rules.
+const RULES: &str = "ip -4 -o rule show";
+
+/// The fixture's ENI address one second ahead of the end of its preferred
+/// lifetime: the kernel lists it with no mark.
+fn ending() -> Address {
+    fake_links::ens6_address().lifetimes(2401, 1)
+}
+
+/// That address one second later, as the kernel lists it once its
 /// preferred lifetime has ended: deprecated, with a valid lifetime left.
 fn deprecated() -> Address {
     fake_links::ens6_address()
@@ -46,26 +64,44 @@ fn script(kernel: &FakeKernel, first: (&Link, &[Address]), second: (&Link, &[Add
     kernel.outputs.borrow_mut().insert(listing, second);
 }
 
-/// What a capture of the fixture's ENI returns and keeps where its first
-/// look at the address listing reads `first` and its second `second`, with
-/// the number of runs of the address listing it made.
-fn looked(
+/// The runs of the ENI's address listing that `kernel` made.
+fn looks(kernel: &FakeKernel) -> usize {
+    let listing = fake_links::address_listing("ens6");
+    (kernel.runs.borrow().iter())
+        .filter(|run| **run == listing)
+        .count()
+}
+
+/// What a last capture of the fixture's ENI returns and keeps where its
+/// first look at the address listing reads `first` and its second
+/// `second`, over `rules` as the printed listing of the IPv4 rules where
+/// a case gives one, with the number of runs of the address listing it
+/// made.
+fn looked_over(
+    rules: Option<&str>,
     first: (&Link, &[Address]),
     second: (&Link, &[Address]),
 ) -> (Result<NetState, EniError>, Listings, usize) {
     let fixture = Fixture::new(512);
     let kernel = FakeKernel::new(&fixture.host);
     script(&kernel, first, second);
+    if let Some(rules) = rules {
+        (kernel.outputs.borrow_mut()).insert(RULES.to_owned(), Some(rules.to_owned()));
+    }
     let (state, kept) = fixture.host.net_state_listed(&kernel, None, "ens6", None);
-    let listing = fake_links::address_listing("ens6");
-    let looks = (kernel.runs.borrow().iter())
-        .filter(|run| **run == listing)
-        .count();
-    (state, kept, looks)
+    (state, kept, looks(&kernel))
 }
 
-/// The answer of a capture whose two looks read `first` and `second` of
-/// the fixture's own link.
+/// [`looked_over`] the fixture's own rules.
+fn looked(
+    first: (&Link, &[Address]),
+    second: (&Link, &[Address]),
+) -> (Result<NetState, EniError>, Listings, usize) {
+    looked_over(None, first, second)
+}
+
+/// The answer of a last capture whose two looks read `first` and `second`
+/// of the fixture's own link.
 fn captured(first: &[Address], second: &[Address]) -> Result<Vec<String>, EniError> {
     let link = fake_links::ens6();
     let (state, _, _) = looked((&link, first), (&link, second));
@@ -74,26 +110,39 @@ fn captured(first: &[Address], second: &[Address]) -> Result<Vec<String>, EniErr
 
 /// An address whose preferred lifetime ends between the two looks is
 /// deprecated in the second, and the capture refuses with the reader's
-/// word for it. The first look read the address as preferred: a capture
-/// that read the listing once would record it so, and a release would
-/// write it back as preferred with no end.
+/// word for it. The first look read the address one second ahead of that
+/// end, with no mark; the second reads the same address one second later,
+/// with a preferred lifetime of 0 and the kernel's mark. A capture that
+/// read the listing once would record the address as preferred, and a
+/// release would write it back as preferred with no end. The other way
+/// round refuses as well: an address that the first look reads as
+/// deprecated refuses there, whatever the second look would read, so a
+/// capture that turned to its second look where the reader refused the
+/// first would take an address renewed between the two.
 #[test]
 fn an_address_that_turns_deprecated_between_the_two_looks_refuses_the_capture() {
-    let leased = fake_links::ens6_address();
     assert_eq!(
-        captured(std::slice::from_ref(&leased), std::slice::from_ref(&leased)),
+        captured(&[ending()], &[ending()]),
         Ok(vec!["10.0.1.5/24 brd 10.0.1.255 metric 1003".to_owned()]),
-        "premise: the capture takes the address where both looks read it as preferred"
+        "premise: the capture takes the address where both looks read it with no mark"
     );
+    let refused = || Err(EniError::Unverifiable("deprecated"));
     assert_eq!(
-        captured(&[leased], &[deprecated()]),
-        Err(EniError::Unverifiable("deprecated"))
+        [
+            captured(&[ending()], &[deprecated()]),
+            captured(&[deprecated()], &[ending()])
+        ],
+        [refused(), refused()],
+        "(the lifetime ends between the looks, a deprecated address is renewed between them)"
     );
 }
 
 /// The second look is read by the reader of the first, so each address it
 /// turns away refuses in its own word: a peer, another label, another
-/// scope, and a member outside the row.
+/// scope, and a member outside the row. The reader also judges the
+/// device's alternative names: one that holds a line feed at the second
+/// look refuses with `text`, where a second look read without that
+/// judgment would refuse as a list of names that differs does, with `ip`.
 #[test]
 fn an_address_the_reader_turns_away_at_the_second_look_refuses_in_the_reader_s_word() {
     let leased = fake_links::ens6_address;
@@ -109,6 +158,9 @@ fn an_address_the_reader_turns_away_at_the_second_look_refuses_in_the_reader_s_w
         ["peer", "label", "scope", "addresses"].map(refused),
         "(a peer, another label, another scope, a member outside the row)"
     );
+    let (own, named) = (fake_links::ens6(), fake_links::ens6().altname("up\nlink"));
+    let state = looked((&own, &[leased()]), (&named, &[leased()])).0;
+    assert_eq!(state.map(drop), Err(EniError::Unverifiable("text")));
 }
 
 /// An address that joins the device between the two looks, one that
@@ -184,6 +236,15 @@ fn a_lifetime_that_counts_down_between_the_two_looks_leaves_the_capture_its_stat
     assert_eq!((state, looks), (still, 2));
 }
 
+/// An IPv6 address of the device that stands in the first look and
+/// leaves ahead of the second.
+fn arrived() -> Address {
+    Address::inet("fe80::811:22ff:fe33:4455", 64, "")
+        .family("inet6")
+        .scope("253")
+        .unlabeled()
+}
+
 /// The reader gives the device's interface index, its alternative names
 /// and its IPv6 addresses from the same listing, and the capture judges
 /// rules and routes by them. Each that differs at the second look refuses
@@ -194,13 +255,7 @@ fn a_lifetime_that_counts_down_between_the_two_looks_leaves_the_capture_its_stat
 fn an_index_a_name_or_an_ipv6_address_that_differs_at_the_second_look_refuses_the_capture() {
     let own = fake_links::ens6();
     let leased = [fake_links::ens6_address()];
-    let arrived = [
-        fake_links::ens6_address(),
-        Address::inet("fe80::811:22ff:fe33:4455", 64, "")
-            .family("inet6")
-            .scope("253")
-            .unlabeled(),
-    ];
+    let joined = [fake_links::ens6_address(), arrived()];
     let (mut renumbered, mut renamed) = (fake_links::ens6(), fake_links::ens6());
     renumbered.index += 1;
     renamed.name = "ens7".to_owned();
@@ -208,7 +263,7 @@ fn an_index_a_name_or_an_ipv6_address_that_differs_at_the_second_look_refuses_th
     let rows = [
         (&renumbered, &leased[..]),
         (&named, &leased[..]),
-        (&own, &arrived[..]),
+        (&own, &joined[..]),
         (&renamed, &leased[..]),
     ];
     let refused = || Err(EniError::Unverifiable("ip"));
@@ -219,9 +274,28 @@ fn an_index_a_name_or_an_ipv6_address_that_differs_at_the_second_look_refuses_th
     );
 }
 
+/// The second look speaks where every other step of the capture would
+/// give a state, and displaces no refusal of theirs. The first look lists
+/// an IPv6 address that the kernel's address table did not give, which
+/// refuses with `ipv6`; the address leaves ahead of the second look, so
+/// the two looks differ as well. The capture answers `ipv6`, as a capture
+/// of one look does, and makes no second look. A second look judged ahead
+/// of the table's check would answer `ip`.
+#[test]
+fn a_refusal_of_the_first_look_stands_ahead_of_what_the_second_look_reads() {
+    let own = fake_links::ens6();
+    let leased = [fake_links::ens6_address()];
+    let joined = [fake_links::ens6_address(), arrived()];
+    let (state, _, looks) = looked((&own, &joined), (&own, &leased));
+    assert_eq!(
+        (state.map(drop), looks),
+        (Err(EniError::Unverifiable("ipv6")), 1)
+    );
+}
+
 /// A second look whose run fails shows nothing of the addresses behind
-/// the other programs' runs, so the capture refuses with `ip`, as it does
-/// where the first look's run fails.
+/// the first look, so the capture refuses with `ip`, as it does where the
+/// first look's run fails.
 #[test]
 fn a_second_look_whose_run_fails_refuses_the_capture() {
     let fixture = Fixture::new(512);
@@ -237,92 +311,236 @@ fn a_second_look_whose_run_fails_refuses_the_capture() {
     );
 }
 
-/// What a capture keeps for the classes of a refusal is the address
-/// listing its refusal read. Where the reader turned an address of the
-/// second look away, that is the second look's text, which the classes
-/// cannot read either, so no class reads whole. Where the two looks differ
-/// and each reads, it is the first look's text, and the classes read whole
-/// as they do behind a capture that gave its state.
+/// The second look starts only inside the capture's deadline, the
+/// runner's deadline for a run counted from ahead of the capture's first
+/// start: where that has passed, the capture refuses with `ip` and starts
+/// no run, so a last capture whose programs took their whole deadline
+/// holds the route-step lock for no further run. The fake kernel's clock
+/// moves by that whole deadline with each command line it runs, so the
+/// capture's deadline has passed when its other steps have given their
+/// state, and the address listing ran once. With a clock that stands
+/// still the same capture gives its state over two looks.
 #[test]
-fn the_classes_of_a_refusal_read_the_look_that_refused() {
-    let link = fake_links::ens6();
-    let leased = [fake_links::ens6_address()];
-    let (state, kept, _) = looked((&link, &leased), (&link, &[deprecated()]));
-    assert_eq!(state.map(drop), Err(EniError::Unverifiable("deprecated")));
-    let classes = kept.classes();
-    assert!(
-        !classes.rules.whole && !classes.defaults.whole && !classes.tables.whole,
-        "the classes read the listing the reader refused: {classes:?}"
-    );
-    let two = [fake_links::ens6_address(), other()];
-    let (state, kept, _) = looked((&link, &leased), (&link, &two));
-    assert_eq!(state.map(drop), Err(EniError::Unverifiable("ip")));
-    let (taken, whole, _) = looked((&link, &leased), (&link, &leased));
-    assert!(taken.is_ok(), "premise: {taken:?}");
-    assert_eq!(kept.classes(), whole.classes());
-    assert!(kept.classes().rules.whole, "{:?}", kept.classes());
-}
-
-/// A capture that a failed run has ended cannot give a state, and starts
-/// no further process. Where a route run fails, the IPv4 program's
-/// listing by device here, or the run of the program of the links and the
-/// IPv4 rules does, the capture refuses with `ip` as it does with one
-/// look, and the count of the address listing's runs shows no second look.
-#[test]
-fn a_capture_that_a_failed_run_ended_makes_no_second_look() {
-    for failed in [ROUTES, READ4[1]] {
+fn a_second_look_that_the_capture_s_deadline_leaves_no_time_refuses_and_starts_no_run() {
+    let captured = |cost: Duration| {
         let fixture = Fixture::new(512);
         let kernel = FakeKernel::new(&fixture.host);
-        kernel.outputs.borrow_mut().insert(failed.to_owned(), None);
+        kernel.run_cost.set(cost);
+        let state = fixture.host.net_state(&kernel, "ens6");
+        (state.map(drop), looks(&kernel))
+    };
+    assert_eq!(
+        [captured(Duration::ZERO), captured(LIMITS.total)],
+        [(Ok(()), 2), (Err(EniError::Unverifiable("ip")), 1)],
+        "(a clock that stands still, a clock past the capture's deadline): (the answer, the runs of \
+         the address listing)"
+    );
+}
+
+/// A class of no entries that reads whole says that the device has none.
+/// Where the second look did not bear the first out, the capture read two
+/// address listings of which neither stands, so its classes hold what the
+/// addresses of either look select and none reads whole. A rule selects
+/// by 10.0.2.5, which the second look alone lists: the capture refuses
+/// with `ip`, and the rules class lists that rule and does not read
+/// whole. Classes built from the first look alone would read "none",
+/// whole, though the capture read both the rule and its address. Where
+/// the second look's run fails, or the reader turns an address of it
+/// away, no class reads whole either. Where both looks read the first
+/// listing, the capture gives a state and the rules class is empty and
+/// whole: the rule names no address of the device.
+#[test]
+fn the_classes_of_a_second_look_that_differs_list_by_both_looks_and_none_reads_whole() {
+    let link = fake_links::ens6();
+    let rules = "0:\tfrom all lookup local\n32765:\tfrom 10.0.2.5 lookup 10001\n\
+                 32766:\tfrom all lookup main\n32767:\tfrom all lookup default\n";
+    let leased = [fake_links::ens6_address()];
+    let two = [fake_links::ens6_address(), other()];
+    let over = |second: &[Address]| {
+        let (state, kept, _) = looked_over(Some(rules), (&link, &leased), (&link, second));
+        let classes = kept.classes();
+        let whole = [&classes.defaults, &classes.tables, &classes.rules].map(|class| class.whole);
+        (state.map(drop), classes.rules, whole)
+    };
+    let none = EniClass {
+        listed: Vec::new(),
+        whole: true,
+    };
+    assert_eq!(
+        over(&leased),
+        (Ok(()), none, [true, true, true]),
+        "premise: both looks read the one address"
+    );
+    let selected = EniClass {
+        listed: vec!["32765: from 10.0.2.5 lookup 10001".to_owned()],
+        whole: false,
+    };
+    assert_eq!(
+        over(&two),
+        (Err(EniError::Unverifiable("ip")), selected, [false; 3]),
+        "the second look alone lists the address the rule selects by"
+    );
+    let (refusal, _, whole) = over(&[deprecated()]);
+    assert_eq!(
+        (refusal, whole),
+        (Err(EniError::Unverifiable("deprecated")), [false; 3]),
+        "the reader turns an address of the second look away"
+    );
+    let fixture = Fixture::new(512);
+    let kernel = FakeKernel::new(&fixture.host);
+    let listing = fake_links::address_listing("ens6");
+    let first = Some(fake_links::addressed(&link, &leased));
+    (kernel.queued.borrow_mut()).insert(listing.clone(), [first].into());
+    kernel.outputs.borrow_mut().insert(listing, None);
+    let (state, kept) = fixture.host.net_state_listed(&kernel, None, "ens6", None);
+    let classes = kept.classes();
+    assert_eq!(
+        (
+            state.map(drop),
+            [classes.defaults, classes.tables, classes.rules].map(|class| class.whole)
+        ),
+        (Err(EniError::Unverifiable("ip")), [false; 3]),
+        "the second look's run fails"
+    );
+}
+
+/// A capture that refuses starts no further process. Where a route run
+/// fails, the IPv4 program's listing by device here, or the run of the
+/// program of the links and the IPv4 rules does, the capture refuses
+/// with `ip` as a capture of one look does; where a rule selects by the
+/// device's address, it refuses with `rules`. In each the count of the
+/// address listing's runs shows no second look, though the listing the
+/// second look would read holds a deprecated address.
+#[test]
+fn a_capture_that_refuses_makes_no_second_look() {
+    let selecting = "0:\tfrom all lookup local\n32765:\tfrom 10.0.1.5 lookup 10001\n\
+                     32766:\tfrom all lookup main\n32767:\tfrom all lookup default\n";
+    let rows = [
+        (ROUTES, None, "ip"),
+        (READ4[1], None, "ip"),
+        (RULES, Some(selecting.to_owned()), "rules"),
+    ];
+    for (command, output, word) in rows {
+        let fixture = Fixture::new(512);
+        let kernel = FakeKernel::new(&fixture.host);
+        let link = fake_links::ens6();
+        let leased = [fake_links::ens6_address()];
+        script(&kernel, (&link, &leased), (&link, &[deprecated()]));
+        (kernel.outputs.borrow_mut()).insert(command.to_owned(), output);
         let (state, _) = fixture.host.net_state_listed(&kernel, None, "ens6", None);
         assert_eq!(
-            state.map(drop),
-            Err(EniError::Unverifiable("ip")),
-            "{failed}"
+            (state.map(drop), looks(&kernel)),
+            (Err(EniError::Unverifiable(word)), 1),
+            "{command}: {:?}",
+            kernel.runs.borrow()
         );
-        let listing = fake_links::address_listing("ens6");
-        let looks = (kernel.runs.borrow().iter())
-            .filter(|run| **run == listing)
-            .count();
-        assert_eq!(looks, 1, "{failed}: {:?}", kernel.runs.borrow());
     }
 }
 
-/// A bind captures the ENI's state in each of its two checks, and each
-/// capture looks at the addresses twice. An address that turns deprecated
-/// between the two looks of the first check refuses the bind there, ahead
-/// of its next hops and its record, and one that turns between the two
-/// looks of the second check refuses it ahead of the ENI's driver write:
-/// in both the bind writes nothing. The case gives each bind the number of
-/// looks that read the address as preferred, one for the first check and
-/// three for the second, and reads whether the bind went on to the ENI's
-/// neighbors, which it reads behind its first check alone.
+/// A bind captures the ENI's state in each of its two checks. The first
+/// check's capture looks at the addresses once and the second check's,
+/// the bind's last capture, twice: a bind that goes through ran the
+/// address listing three times. An address that turns deprecated behind
+/// the first check's look is refused by the first look of the last
+/// capture, and one that turns between the two looks of the last capture
+/// by its second look. Both refuse behind the read of the ENI's
+/// neighbors, which a bind makes behind its first check alone, and ahead
+/// of the ENI's driver write: the bind writes nothing. The case gives
+/// each bind the number of looks that read the address as preferred.
 #[test]
-fn a_bind_refuses_an_address_that_turns_deprecated_inside_either_check_and_writes_nothing() {
+fn a_bind_refuses_an_address_that_turns_deprecated_behind_its_first_check_and_writes_nothing() {
     let link = fake_links::ens6();
     let listing = fake_links::address_listing("ens6");
-    let met = |ahead: usize| {
+    let met = |ahead: Option<usize>| {
         let fixture = Fixture::new(4096);
         let binder = new_binder(&fixture);
-        let turned = Some(fake_links::addressed(&link, &[deprecated()]));
-        (binder.kernel.outputs.borrow_mut()).insert(listing.clone(), turned);
-        let preferred = fake_links::addressed(&link, &[fake_links::ens6_address()]);
-        let queue = std::iter::repeat_n(Some(preferred), ahead).collect();
-        (binder.kernel.queued.borrow_mut()).insert(listing.clone(), queue);
+        if let Some(ahead) = ahead {
+            let turned = Some(fake_links::addressed(&link, &[deprecated()]));
+            (binder.kernel.outputs.borrow_mut()).insert(listing.clone(), turned);
+            let preferred = fake_links::addressed(&link, &[ending()]);
+            let queue = std::iter::repeat_n(Some(preferred), ahead).collect();
+            (binder.kernel.queued.borrow_mut()).insert(listing.clone(), queue);
+        }
+        let answer = match bind_eni(&binder, None, &FakeMetadata::new()) {
+            Err(BindError::Eni(EniError::Unverifiable(word))) => word.to_owned(),
+            other => format!("{:?}", other.map(drop)),
+        };
+        let resolved = (binder.kernel.runs.borrow().iter()).any(|run| run == READ[1]);
+        (answer, resolved, untouched(&binder), looks(&binder.kernel))
+    };
+    assert_eq!(
+        [met(None), met(Some(1)), met(Some(2))],
+        [
+            ("Ok(())".to_owned(), true, false, 3),
+            ("deprecated".to_owned(), true, true, 2),
+            ("deprecated".to_owned(), true, true, 3)
+        ],
+        "for a bind of the fixture's own listing, for a turn behind the first check's look and for \
+         one between the two looks of the last capture: (the word of the bind's answer, whether \
+         the bind read the ENI's neighbors, whether it wrote nothing, the runs of the address \
+         listing)"
+    );
+}
+
+/// Each approved attribute outside the restoration domain that appears
+/// between the two captures of a bind is refused by the bind's last
+/// capture in the attribute's own word, as a capture of one look refuses
+/// it. The case binds the fixture's ENI alone under the script of the
+/// combined bind's case (`network_tests`): each command that plants the
+/// attribute answers the first capture as the fixture prints it and the
+/// next run with the planted text, and the address table gains the
+/// attribute's line at the read of the ENI's neighbors, which stands
+/// between the captures. The first capture looks at the address listing
+/// once and so reads it ahead of the attribute; the last capture's first
+/// look reads the planted listing, and the refusal of that read stands:
+/// the capture makes no second look, whose listing would be the
+/// fixture's own again, so the address listing ran twice in the bind at
+/// the most, and once where the last capture refuses ahead of its
+/// programs' feed. A
+/// second look judged ahead of the rules would answer `ip` for the
+/// altname that a rule names, and a first capture of two looks would
+/// meet the planted listing ahead of the neighbors' read.
+#[test]
+fn each_attribute_that_appears_between_the_captures_refuses_in_its_own_word_at_the_first_look() {
+    let met = ATTRIBUTES.iter().map(|attribute| {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        for (command, output) in attribute.planted() {
+            let first = binder.kernel.outputs.borrow().get(&command).cloned();
+            let first = first.or_else(|| binder.kernel.listed6(&command).map(Some));
+            binder.kernel.queued.borrow_mut().insert(
+                command,
+                [first.unwrap_or(Some(String::new())), Some(output)].into(),
+            );
+        }
+        fixture.file("proc/thread-self/net/if_inet6", LINK_LOCAL);
+        if let Some(line) = attribute.inet6 {
+            let table = fixture.root.join("proc/thread-self/net/if_inet6");
+            let plant = move || std::fs::write(table, format!("{LINK_LOCAL}{line}")).unwrap();
+            let at = Some((READ[1].to_owned(), Box::new(plant) as _));
+            binder.kernel.during_run.replace(at);
+        }
         let refused = match bind_eni(&binder, None, &FakeMetadata::new()) {
             Err(BindError::Eni(EniError::Unverifiable(word))) => word.to_owned(),
             other => format!("{:?}", other.map(drop)),
         };
         let resolved = (binder.kernel.runs.borrow().iter()).any(|run| run == READ[1]);
-        (refused, resolved, untouched(&binder))
-    };
+        let twice = looks(&binder.kernel) < 3;
+        (attribute.name, refused, resolved, untouched(&binder), twice)
+    });
+    let asked = (ATTRIBUTES.iter()).map(|attribute| {
+        (
+            attribute.name,
+            attribute.detail.to_owned(),
+            true,
+            true,
+            true,
+        )
+    });
     assert_eq!(
-        [met(1), met(3)],
-        [
-            ("deprecated".to_owned(), false, true),
-            ("deprecated".to_owned(), true, true)
-        ],
-        "for the first check and for the second: (the word of the bind's refusal, whether the bind \
-         read the ENI's neighbors, whether it wrote nothing)"
+        met.collect::<Vec<_>>(),
+        asked.collect::<Vec<_>>(),
+        "for each attribute: (its name, the word of the bind's refusal, whether the bind read the \
+         ENI's neighbors, whether it wrote nothing, whether the address listing ran twice at the most)"
     );
 }
