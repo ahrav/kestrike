@@ -1686,6 +1686,11 @@ int32_t kestrike_completion_release(kestrike_handle_token handle,
  * place for it, from its call until its answer; KESTRIKE_CAUSE_STOPPED or
  * KESTRIKE_CAUSE_CONTAINED, admission was closed ahead of a claim. The
  * counters' `busy` counts none of these.
+ * NOT KEPT on a rekey that a turn has claimed and whose caller read
+ * KESTRIKE_REKEY_UNKNOWN at its deadline: a second rekey is refused with
+ * KESTRIKE_CAUSE_BUSY until that turn has decided, as the case
+ * `a_claimed_rekey_reads_unknown_at_the_deadline_and_its_decision_is_counted_all_the_same`
+ * of `crates/kestrike/src/net/driver/table_rekey_tests.rs` holds.
  */
 #define KESTRIKE_REKEY_REFUSED 2
 /* Claimed: `key_epoch` is the epoch in force; nothing changed. */
