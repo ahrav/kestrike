@@ -2657,7 +2657,7 @@ one list it reads is the rule's own source file in the tree it judges. A tree fa
   `scripts/` whose name ends in neither `.json` nor `.jsonl`. Such a line is no comment line, its first
   byte that is no space or tab being other than `#`, and holds `python` as a whole word, alone or
   followed by digits and dots, which one `t` may follow behind a digit: `python`, `python3`,
-  `python3.12 -m venv`, `python3.13t`, `env python3` and `${PYTHON:-python3}` each hold one, and `setup-python`, `python_lines` and `python.org` hold none. A file whose name ends in `.rs` is none of these files: the word stands in a Rust source's module names, recorded arguments and comments, so the rule reads a Rust source by the two items below alone, also where it is an entry of `scripts/` or opens with another interpreter's line than a shell's.
+  `python3.12 -m venv`, `python3.13t`, `env python3`, `${PYTHON-python3}` and `${PYTHON:-python3}` each hold one, and `setup-python`, `python_lines` and `python.org` hold none. In a `.yml` or `.yaml` file under `.github/`, the two bytes `\n` inside a double-quoted scalar, which can run over several lines, end a word as a line feed does, so `run: "set -e\npython3 tool"` holds one. In a single-quoted, a block and a plain scalar the two bytes are text, as they are behind a backslash that another one escapes, and the rule takes no other escape of YAML for a line feed or a space. A file whose name ends in `.rs` is none of these files: the word stands in a Rust source's module names, recorded arguments and comments, so the rule reads a Rust source by the two items below alone, also where it is an entry of `scripts/` or opens with another interpreter's line than a shell's.
   A file whose name ends in `.rs` and whose first line is a shell's, by the test of a shell file
   that [Where the rule runs](#where-the-rule-runs) states, is a shell text that the compiler can
   read as a Rust source as well, so the rule reads it line by line, as it reads a file of any
@@ -2949,6 +2949,27 @@ The rule reads text, and these pass it. Each stays the reviewer's, as
   written in Rust. The hosted step fails the commit that adds a shell file, as
   [Where the rule runs](#where-the-rule-runs) states.
 
+The verdict on four more lines is not what a run does:
+
+- A comment that holds `/*`, as `# inputs: build/*` does, ahead of a quoted here-document that writes
+  a Rust file, in a shell text whose name ends in `.rs`. The rule takes what follows the `/*` for a
+  Rust comment, so a `Command::new("python3")` of the here-document is a starting line, which a row
+  passes, and no line of the item that no row passes, and behind an attribute that opens its line, as
+  `#[cfg(unix)]`, it is neither. A run writes the line into the Rust file, and the program built from
+  it starts the interpreter.
+- An `exec` of an absolute path directly behind a back quote in a script's text of a Rust source, as
+  in ``v=`exec /usr/bin/python3 tool` ``. The rule takes it for a starting line, which a row of the
+  port list passes, and not for a line of the item that no row passes. A run starts the interpreter
+  at that path.
+- A `#` that opens a line of a shell file inside a quote which an earlier line opened, as in the two
+  lines `printf '%s\n' 'Usage:` and `# options'; python3 tool`. The rule takes the whole second line
+  for a comment, also behind the quote that closes, so the start passes. A run ends the text at that
+  quote and starts the interpreter.
+- A step's display name that holds the word, as `- name: Confirm python3 is absent`. The rule refuses
+  the line as a starting line. A run shows the name and starts nothing.
+
+The first three stay the reviewer's, as [the review policy](../../REVIEW.md) states.
+
 ### The port list
 
 `crates/kestrike-tools/src/tools/no_python/left.rs` holds the port list: each line of the tree that
@@ -3038,7 +3059,11 @@ held to its first parent's shell files
 as well: a shell file of the commit at a path where the parent's tree holds no shell file is the
 fault `the commit adds a shell file`. A shell file is an entry whose path ends in `.sh`, or a regular
 file whose first line opens with `#!` and a word that does not open with `[` and holds a piece that
-ends in `sh`, the line behind `#!` cut at ASCII white space, `/`, `=` and quote marks. A commit whose first
+ends in `sh`, the line behind `#!` cut at ASCII white space, `/`, `=` and quote marks, or names an
+interpreter whose name ends in `sh` once the digits, dots and hyphens at its end are set aside, as
+`ksh93` and `bash-5.2` do. The interpreter is the first word behind `#!` or, where the last part of that word is `env`, the
+first one behind it that neither opens with `-` nor holds `=`, and its name is the last part of its
+path. A commit whose first
 parent holds no port list, as the commit that brought the rule, is held to no list but its own, and a
 commit whose stored header names no parent is read by its tree alone. A first parent outside the judged range that holds
 a directory at the port list's path counts as a parent with no port list for the comparison of rows.
