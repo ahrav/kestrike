@@ -20,8 +20,11 @@ the parent of this change.
 
 This replaces, for this ledger alone, the first paragraph of [the decision that
 opened the rows](2026-12-31-2240-ledgers-open-again.md), and its sentence that
-names the landing of 4 January 2027. The rows of every other ledger keep their
-status.
+names the landing of 4 January 2027. For this credit alone it also sets aside one
+condition of the entry of 2026-12-28 on the `freeze` line in
+[Decisions](../DECISIONS.md): that no change of a file under the `frozen_paths`
+is still due. The rest of that entry stands, for this ledger's later rounds too.
+The rows of every other ledger keep their status.
 
 **Why now, ahead of that landing.** The decision that opened the rows had the
 next round wait until the changes that were then waiting had landed. This credit
