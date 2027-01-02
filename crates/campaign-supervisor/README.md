@@ -472,7 +472,11 @@ the driver's: the checker makes up no outcome for it and holds the bytes
 its steps took to a prefix of one upload. It counts so only where the
 cancel is the one its issuer asked for and the deadline is the one it was
 submitted with; a terminal whose cause does not stand ends the run
-unsuccessful. A GET that no endpoint admitted is held apart: it took
+unsuccessful under `a GET's terminal names an ending whose cause does not
+stand`. That text is no rule of the cache and names none broken: a sweep
+counts such a run under `uncredited`, and its operator reports it with its
+seed as a fault of a driver or of the harness, and reads it neither as a
+pass nor as a violation. A GET that no endpoint admitted is held apart: it took
 nothing, so a byte or a take under it fails the run, and so does such a
 terminal that holds an admission time or names an endpoint. A GET that took a fragment, did
 not end complete and left no record of the bytes it took fails the run. A
