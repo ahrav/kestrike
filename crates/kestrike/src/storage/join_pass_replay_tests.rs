@@ -19,7 +19,7 @@
 //! | Joint step | Calls |
 //! | --- | --- |
 //! | `place` | the pass's side list taken; the set's `reserve_stage` over a `Cut` of the walked entries and that side list, then `StagedCheckpoint::encode` over the same `Cut` |
-//! | `writeUnit(u)` | `Storage::submit_capture_unit` around the copy of unit `u` to the medium, the stage's `wrote` and its `returned` |
+//! | `writeUnit(u)` | `Storage::hold_capture`, then `Storage::submit_capture_unit` around the copy of unit `u` to the medium, the stage's `wrote` and its `returned` |
 //! | `readBack(u)` | the stage's `read_back` over the medium's bytes of unit `u` |
 //! | `submit` | `Storage::cut_intact`, then the stage's `take_units`; where an `apply` does not follow, also `checkpoint::publish`, whose write the store parks and answers unknown |
 //! | `apply(1)` ahead of the reply | that `checkpoint::publish`, which the store commits and acknowledges |
@@ -341,6 +341,8 @@ impl Publishing {
             Step::WriteUnit(unit) => {
                 let stage = self.stage.as_mut().ok_or("writeUnit of no stage")?;
                 let counter = tenure.capture.counter.ok_or("writeUnit of no pass")?;
+                let held = storage.hold_capture(counter);
+                held.map_err(|error| format!("writeUnit hold {error:?}"))?;
                 if self.driver == Driver::PassReleased {
                     assert!(release_capture(storage), "no pass to release");
                 }

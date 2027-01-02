@@ -509,11 +509,34 @@ pub(crate) fn recorded<T: DeserializeOwned + Serialize>(
     ordinal: u64,
     base: &Base,
 ) -> Result<Option<T>, String> {
+    recorded_within(dir, kind, ordinal, base, state::TEXT_LIMIT)
+}
+
+/// `recorded_within` is [`recorded`] with the bound of the record's text given: it takes a text of at most
+/// `limit` bytes, which it holds to every check of [`recorded`], and refuses a longer entry, of which it reads
+/// no more than one byte above the bound. [`recorded`] reads at
+/// [`state::TEXT_LIMIT`], and the reader of a kind whose record can be longer gives that kind's bound.
+///
+/// # Errors
+///
+/// As [`recorded`]. An entry of more than `limit` bytes and one whose bytes are no UTF-8 are entries that it
+/// cannot read.
+pub(crate) fn recorded_within<T: DeserializeOwned + Serialize>(
+    dir: &Path,
+    kind: &str,
+    ordinal: u64,
+    base: &Base,
+    limit: usize,
+) -> Result<Option<T>, String> {
     let name = record_name(kind, ordinal);
-    let read = state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()))?;
-    let Some(text) = read else {
+    let unread = |kind: io::ErrorKind| format!("{name}: {kind:?}");
+    let read = state::read_bounded(dir, &name, limit);
+    let Some(bytes) = read.map_err(|error| unread(error.kind()))? else {
         return Ok(None);
     };
+    let text = String::from_utf8(bytes).ok();
+    let text = text.filter(|text| text.len() <= limit);
+    let text = text.ok_or_else(|| unread(io::ErrorKind::InvalidData))?;
     let unformed = || format!("{name} is no record");
     let value: serde_json::Value = serde_json::from_str(&text).map_err(|_| unformed())?;
     let own = value["form"].as_u64() == Some(FORM)
@@ -861,6 +884,42 @@ pub(super) fn lodged_once<T: DeserializeOwned + Serialize + PartialEq>(
         },
         Err(error) => Err(format!("{name}: {:?}", error.kind())),
     }
+}
+
+/// The case that judges a crash exercise's cycle, which the refusal of [`crashless`] names.
+const CRASH_CHECK: &str = "storage::device::spdk::hardware_tests::gated::crash::check";
+
+/// The kinds of the records that a crash exercise leaves at a start's ordinal: the armed record of a start
+/// that was given a crash's instant or point, the record that an owner writes at such a hold and at the ask
+/// of a crash exercise's command, the record of a `reuse`, and that command's ask itself, which stands alone
+/// where the start was cut ahead of its owner's answer.
+const CRASH_KINDS: [&str; 4] = ["armed", "instant", "reuse", "ask"];
+
+/// `crashless` holds the cycle in `dir` to no record of [`CRASH_KINDS`]. A record's name ends in a start's
+/// ordinal, which is above 0. The check of the reading exercise calls it: that check judges by the cell's rule and by a
+/// reading, and neither knows a miss that a recovery owes, so over a crash exercise's cycle it could print a
+/// passing result beside such a miss. `crashless` passes a directory that holds no such record, which states
+/// nothing of the cycle there: an exercise leaves these records only as far as it ran.
+///
+/// # Errors
+///
+/// `crashless` names the record of the first kind that stands, by its lowest ordinal, with
+/// [`CRASH_CHECK`]. For a listing that does not read it returns the kind with the words of [`ordinals`]'
+/// error: the listing's failure, an entry at such a name that is no regular file, and a name under the
+/// prefix with no ordinal, an ordinal of 0 among them.
+pub(crate) fn crashless(dir: &Path) -> Result<(), String> {
+    for kind in CRASH_KINDS {
+        let starts = ordinals(dir, kind);
+        let starts = starts.map_err(|error| format!("the {kind} records: {error}"))?;
+        if let Some(start) = starts.into_iter().min() {
+            return Err(format!(
+                "{} stands: {CRASH_CHECK} judges a crash exercise's cycle, and this check gives it no \
+                 verdict",
+                record_name(kind, start)
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// A command's ask for the owner's record, `cell-ask.<ordinal>`. The owner's answer states the ask's number. An ask

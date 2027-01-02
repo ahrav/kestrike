@@ -122,7 +122,7 @@ const MOVED_PAGE_WRITTEN: bool = false;
 
 const SHORT_REMOVAL_RECORD: u32 = 7;
 const SHORT_REMOVAL_READ: bool = true;
-const SHORT_REMOVAL_WRITTEN: bool = false;
+const SHORT_REMOVAL_WRITTEN: bool = AttachShape::SHORTENS_REMOVALS;
 
 const _: () = assert!(
     SHARED_PAGE_READ || !SHARED_PAGE_WRITTEN,

@@ -593,7 +593,7 @@ fn an_absent_log_leaf_refuses_even_while_the_case_holds_the_file() {
     let error = io::Error::from_raw_os_error(libc::ENOENT);
     assert_eq!(
         read_case_log(&log, &path),
-        Err(format!("{}: {error}", path.display()))
+        Err(format!("{path:?}: {error}"))
     );
 }
 
@@ -608,10 +608,7 @@ fn a_log_symlink_to_the_held_file_refuses() {
 
     assert_eq!(
         read_case_log(&log, &path),
-        Err(format!(
-            "{}: is not the log opened for this case",
-            path.display()
-        ))
+        Err(format!("{path:?}: is not the log opened for this case"))
     );
 }
 
@@ -778,8 +775,7 @@ fn a_replay_case_s_directory_whose_path_holds_a_colon_is_refused_ahead_of_its_bi
         let directory = scratch.0.join(below);
         fs::create_dir_all(&directory).unwrap();
         let sentence = format!(
-            "{}: holds a colon, so its bin cannot be one entry of the case's PATH",
-            directory.display()
+            "{directory:?}: holds a colon, so its bin cannot be one entry of the case's PATH"
         );
         for session in [false, true] {
             let refused =
@@ -798,6 +794,57 @@ fn a_replay_case_s_directory_whose_path_holds_a_colon_is_refused_ahead_of_its_bi
     assert!(sibling.join("bin/quint").is_file());
 }
 
+/// A sentence names its path in a form from which a reader can tell which path it was: a byte
+/// outside UTF-8 and a line feed stand as escapes between double quotes, so the path's field stays
+/// one line, and two names that differ in such a byte alone give two sentences. A backslash of the
+/// name stands doubled, so a name that spells an escape reads otherwise than the byte it spells.
+#[test]
+fn a_path_sentence_escapes_a_byte_outside_utf_8_and_a_line_feed_between_double_quotes() {
+    let scratch = Scratch::new("quint-path-form");
+    let exists = io::Error::from_raw_os_error(libc::EEXIST);
+    let parent = format!("{:?}", scratch.0);
+    let parent = parent.strip_suffix('"').unwrap();
+    for (name, written) in [
+        (&b"out\xffput"[..], r"out\xFFput"),
+        (b"out\xfeput", r"out\xFEput"),
+        (b"out\nput", r"out\nput"),
+        (br"out\xFFput", r"out\\xFFput"),
+    ] {
+        let standing = scratch.0.join(OsStr::from_bytes(name));
+        fs::create_dir(&standing).unwrap();
+        let sentence = format!("{parent}/{written}\": {exists}");
+        assert_eq!(mkdir(&standing), Err(sentence));
+    }
+}
+
+/// The search of a case's `PATH` passes over a shim that it cannot execute and starts the next
+/// program of that name, so a shim that lost its execute bits behind its write is refused, for both
+/// kinds of replay and for a temporal case. The kernel grants no process, user 0 included, execution
+/// of a regular file with no execute bit.
+#[test]
+fn a_shim_that_cannot_be_executed_is_refused_with_its_path_and_the_system_s_reason() {
+    let scratch = Scratch::new("quint-shim-mode");
+    let environ = vec![("PATH".into(), "/usr/bin:/bin".into())];
+    let quint = OsStr::new("/opt/quint");
+    let denied = io::Error::from_raw_os_error(libc::EACCES);
+    for (case, name, script) in [
+        ("replay", "quint", shim(quint, false)),
+        ("session", "quint", shim(quint, true)),
+        ("temporal", "java", "#!/bin/sh\n".into()),
+    ] {
+        let directory = scratch.0.join(case);
+        fs::create_dir(&directory).unwrap();
+        let refused = first_on_path_then(&directory, name, &script, &environ, |shim| {
+            fs::set_permissions(shim, fs::Permissions::from_mode(0o644)).unwrap();
+        });
+        let sentence = format!(
+            "{:?}: cannot be executed, so the search of the case's PATH would pass it over: {denied}",
+            directory.join("bin").join(name)
+        );
+        assert_eq!(refused, Err(sentence), "{case}");
+    }
+}
+
 #[test]
 fn a_temporal_case_s_java_puts_the_jar_ahead_of_the_class_path_of_tlc_alone() {
     let scratch = Scratch::new("quint-temporal");
@@ -806,15 +853,12 @@ fn a_temporal_case_s_java_puts_the_jar_ahead_of_the_class_path_of_tlc_alone() {
     let real = scratch.0.join("jdk");
     fs::create_dir(&real).unwrap();
     let told = b"#!/bin/sh\nprintf '%s\\n' \"PATH=$PATH\" \"$@\"\n";
-    write_new(&real.join("java"), told, true).unwrap();
+    write_new(&real.join("java"), told, Some(0o755)).unwrap();
     let inherited = format!("{}:/usr/bin:/bin", real.display());
-    let environ: Environ = vec![
-        ("PATH".into(), inherited.clone().into()),
-        ("TLA_TOOLS_JAR".into(), jar.clone().into_os_string()),
-    ];
+    let environ: Environ = vec![("PATH".into(), inherited.clone().into())];
     let directory = scratch.0.join("case");
     fs::create_dir(&directory).unwrap();
-    let given = tlc_environment(&directory, &environ).unwrap();
+    let given = tlc_environment(&directory, &jar, &environ).unwrap();
     let ahead = format!("{}:/lib/apalache.jar", jar.display());
     let rows: [(&[&str], &[&str]); 4] = [
         (
@@ -845,53 +889,87 @@ fn a_temporal_case_s_java_puts_the_jar_ahead_of_the_class_path_of_tlc_alone() {
 }
 
 #[test]
-fn a_temporal_case_with_no_usable_jar_starts_nothing_and_another_tlc_case_asks_for_none() {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint");
-    let loaded = crate::quint_check::DISPATCH.load_cases(&source).unwrap();
-    let named = |name: &str| {
-        let mut cases = loaded.cases().iter();
-        cases.find(|case| case.fields().name == name).unwrap()
+fn a_run_copies_the_jar_that_its_checkout_declares_and_no_other() {
+    let scratch = Scratch::new("quint-jar");
+    let held = |name: &str, bytes: &str| {
+        let path = scratch.0.join(name);
+        fs::write(&path, bytes).unwrap();
+        path
     };
-    let scratch = Scratch::new("quint-temporal-refused");
-    let (colon, plain) = (scratch.0.join("a:b.jar"), scratch.0.join("plain.jar"));
-    fs::write(&colon, "").unwrap();
-    let quint = scratch.0.join("quint");
-    let started = scratch.0.join("started");
-    let body = format!("#!/bin/sh\necho >> '{}'\nexit 3\n", started.display());
-    write_new(&quint, body.as_bytes(), true).unwrap();
+    let (own, other) = (held("own.jar", "own"), held("other.jar", "other"));
+    let (colon, absent) = (held("a:b.jar", "own"), scratch.0.join("absent.jar"));
+    let registry = scratch.0.join("verification/tlc");
+    fs::create_dir_all(&registry).unwrap();
+    // The SHA-256 of the three bytes `own`.
+    let digest = "5b3975651c3cab92d044c096dc30a1c2d9525497457472de48c51ecb363d1f4a";
+    let declared =
+        format!("{{\"jar\": {{\"sha256\": \"{digest}\", \"banner\": \"TLC2 Version\"}}}}\n");
+    fs::write(registry.join("expected.json"), declared).unwrap();
+    let output = scratch.0.join("out");
+    fs::create_dir(&output).unwrap();
+    let copy = output.join("tla2tools.jar");
+    let taken = |jar: Option<&Path>| {
+        let named = jar.map(|jar| ("TLA_TOOLS_JAR".into(), jar.as_os_str().to_owned()));
+        let environ: Environ = named.into_iter().collect();
+        let copied = ToolsJar::copied(&scratch.0, &environ, &output);
+        assert_eq!(copied.is_ok(), copy.exists(), "{jar:?}");
+        copied.map(|jar| (jar.path, jar.digest))
+    };
     let unnamed = "TLA_TOOLS_JAR names no tla2tools.jar".to_owned();
+    assert_eq!(taken(None), Err(unnamed.clone()));
+    assert_eq!(taken(Some(&absent)), Err(unnamed));
     let split = format!(
         "the jar path {} holds a colon, which splits a Java class path",
         colon.display()
     );
-    let rows = [
-        ("tail-progress", None, Some(&unnamed)),
-        ("tail-progress", Some(&plain), Some(&unnamed)),
-        ("tail-progress", Some(&colon), Some(&split)),
-        ("tail-safety", None, None),
-    ];
-    for (row, (name, jar, refusal)) in rows.into_iter().enumerate() {
-        let mut environ: Environ = vec![("PATH".into(), "/usr/bin:/bin".into())];
-        if let Some(jar) = jar {
-            environ.push(("TLA_TOOLS_JAR".into(), jar.clone().into_os_string()));
-        }
-        let output = scratch.0.join(format!("output-{row}"));
-        fs::create_dir(&output).unwrap();
+    assert_eq!(taken(Some(&colon)), Err(split));
+    let differs = format!(
+        "the jar {} digests to d9298a10d1b0735837dc4bd85dac641b0f3cef27a47e5d53a54f2f3f5b2fcffa, declared {digest}",
+        other.display()
+    );
+    assert_eq!(taken(Some(&other)), Err(differs));
+    let environ: Environ = vec![("TLA_TOOLS_JAR".into(), own.as_os_str().to_owned())];
+    let beyond = scratch.0.join("out\u{e9}");
+    fs::create_dir(&beyond).unwrap();
+    let refused = ToolsJar::copied(&scratch.0, &environ, &beyond).err();
+    let named = beyond.join("tla2tools.jar");
+    let decoded = format!(
+        "the jar path {} holds a byte outside ASCII, which Java's decode of a class path can change",
+        named.display()
+    );
+    assert_eq!(refused, Some(decoded));
+    assert!(!named.exists());
+    assert_eq!(taken(Some(&own)), Ok((copy.clone(), digest.to_owned())));
+    assert_eq!(fs::read(&copy).unwrap(), b"own");
+    assert_eq!(fs::metadata(&copy).unwrap().mode() & 0o777, 0o444);
+}
+
+#[test]
+fn a_temporal_case_with_no_checked_jar_starts_nothing_and_another_tlc_case_asks_for_none() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint");
+    let loaded = crate::quint_check::DISPATCH.load_cases(&source).unwrap();
+    let scratch = Scratch::new("quint-temporal-refused");
+    let quint = scratch.0.join("quint");
+    let started = scratch.0.join("started");
+    let body = format!("#!/bin/sh\necho >> '{}'\nexit 3\n", started.display());
+    write_new(&quint, body.as_bytes(), Some(0o755)).unwrap();
+    let environ: Environ = vec![("PATH".into(), "/usr/bin:/bin".into())];
+    for (name, starts) in [("tail-progress", false), ("tail-safety", true)] {
+        let mut cases = loaded.cases().iter();
+        let case = cases.find(|case| case.fields().name == name).unwrap();
         let (interrupt, mut out) = (Interrupt::new(), Vec::new());
         let end = Runner::new(&environ, &interrupt, &mut out).run_case(
             &loaded,
-            named(name),
+            case,
             &source,
-            &output,
+            &scratch.0,
             quint.as_os_str(),
             &Integer::from(1u64),
         );
-        match refusal {
-            Some(reason) => {
-                assert_eq!(end, End::Failed(format!("{name}: {reason}")), "row {row}");
-                assert!(!started.exists(), "row {row} started the checker");
-            }
-            None => assert!(started.exists(), "row {row}: {end:?}"),
+        assert_eq!(started.exists(), starts, "{name}: {end:?}");
+        if !starts {
+            let refused = format!("{name}: the run holds no TLA+ tools jar");
+            assert_eq!(end, End::Failed(refused));
         }
     }
 }

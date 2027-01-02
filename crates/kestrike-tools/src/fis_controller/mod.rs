@@ -95,6 +95,7 @@
 
 mod arguments;
 mod aws;
+pub(crate) mod bound;
 mod bounds;
 mod cleanup;
 mod close_out;

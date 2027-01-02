@@ -187,10 +187,10 @@ pub(super) struct Capture {
     proved: Option<(u64, u64, u64)>,
     pub(super) measured: Option<(u64, u64)>,
     measured_units: u64,
-    /// The turn time at which the running pass staged its latest run's write.
-    staged_at: u64,
-    /// `runs_us` accumulates microseconds from write staging to read-back completion for runs whose read-back matches
-    /// during the pass.
+    /// The turn time from which the running pass has had a unit command out, `None` while it has none out.
+    out_from: Option<u64>,
+    /// `runs_us` accumulates the microseconds in which the running pass has one unit command out or two. The waits
+    /// between a pass's runs, with no command out, count nothing.
     runs_us: u64,
     /// The storage's eviction total at the running pass's start.
     began_evicted: u64,
@@ -217,7 +217,7 @@ pub(super) struct Capture {
     asked: Option<Asked>,
     due_ahead: bool,
     /// The time from which [`Duties::publish_ahead`] reads the log again.
-    ahead_at: u64,
+    pub(super) ahead_at: u64,
     pub(super) slow: bool,
     pub(super) paced_lets: u64,
     pub(super) apart: bool,
@@ -442,6 +442,14 @@ impl Capture {
         }
     }
 
+    /// Counts the time with a unit command out, from the turn that leaves one out to the turn that leaves none.
+    fn commands_out(&mut self, out: bool, now: u64) {
+        match (out, self.out_from.take()) {
+            (true, from) => self.out_from = from.or(Some(now)),
+            (false, from) => self.runs_us += from.map_or(0, |from| now.saturating_sub(from)),
+        }
+    }
+
     /// Records why the running pass publishes nothing. The first reason stands.
     fn unpublished(&mut self, why: Unpublished) {
         if self.outcome == Err(Unpublished::Stopped) {
@@ -525,6 +533,8 @@ thread_local! {
     /// turns whose kept answer differed from a run on the turn's inputs.
     pub(super) static AHEAD_TURNS: std::cell::Cell<(u64, u64, u64)> =
         const { std::cell::Cell::new((0, 0, 0)) };
+    /// `AHEAD_READS` counts the thread's turns that reach the read of the log for a publication ahead.
+    pub(super) static AHEAD_READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     pub(crate) static KEYED_ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(super) static TELLS_THE_BUILD_S: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -720,7 +730,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             proved: None,
             measured: None,
             measured_units: 0,
-            staged_at: 0,
+            out_from: None,
             runs_us: 0,
             began_evicted: 0,
             calm: None,
@@ -1114,7 +1124,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 (capture.began, capture.units_from, capture.proved) = (now, None, None);
                 (capture.cut, capture.members) = (started.cut, 0);
                 capture.outcome = Err(Unpublished::Stopped);
-                capture.runs_us = 0;
+                (capture.out_from, capture.runs_us) = (None, 0);
                 capture.apart = false;
                 #[cfg(any(test, feature = "measure"))]
                 {
@@ -1184,6 +1194,8 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             return Ok(false);
         }
         let storage = owner.storage();
+        #[cfg(test)]
+        AHEAD_READS.with(|reads| reads.set(reads.get() + 1));
         let read = storage.with_suffix_counted(|log| Ahead::read(log));
         let log = match read {
             Ok(read) => read,
@@ -1734,15 +1746,13 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                     if unequal != Some(at) {
                         retries = 0;
                     }
-                    if unequal.is_none() {
-                        let capture = self.counts();
-                        capture.runs_us += now.saturating_sub(capture.staged_at);
-                    }
                     match unequal {
                         Some(unit) => again(&mut retries, Unit::Rewrite(unit, end)),
                         None if end >= units => {
                             let runs = u64::from(units.div_ceil(run.max(1)));
-                            self.counts().proved = Some((now, runs, u64::from(units)));
+                            let capture = self.counts();
+                            capture.commands_out(false, now);
+                            capture.proved = Some((now, runs, u64::from(units)));
                             return Pass::Proving { counter, staged };
                         }
                         None => match std::mem::replace(&mut behind, Behind::None) {
@@ -1766,6 +1776,11 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             let write = (counter, &mut staged);
             behind = self.stage_behind(owner, write, (end, run.min(units - end)), now);
         }
+        let out = matches!(
+            unit,
+            Unit::Written(_) | Unit::Rewritten(..) | Unit::Reading(..)
+        ) || matches!(behind, Behind::Written(_));
+        self.counts().commands_out(out, now);
         Pass::Writing {
             counter,
             staged,
@@ -1820,7 +1835,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 let capture = self.counts();
                 capture.spent = true;
                 capture.units_from.get_or_insert(now);
-                capture.staged_at = now;
                 let _ = capture.policy.submitted_run(nanos(now), count);
                 Some(true)
             }

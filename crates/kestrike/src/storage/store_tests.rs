@@ -45,7 +45,7 @@ pub(crate) fn shard() -> Shard {
 
 thread_local! {
     pub(crate) static PAGES: std::cell::Cell<u16> = const { std::cell::Cell::new(2) };
-    pub(crate) static PAGE_CAP: std::cell::Cell<u32> = const { std::cell::Cell::new(4096) };
+    pub(crate) static PAGE_CAP: std::cell::Cell<u32> = const { std::cell::Cell::new(20_467) };
 }
 
 pub(crate) fn record() -> ShardRecord {
@@ -6861,6 +6861,27 @@ fn a_withdrawn_client_sends_neither_the_held_page_writes_nor_the_record_write() 
         (sizes(&calls), store.0.borrow().asked()),
         (Vec::new(), asked)
     );
+}
+
+/// The lead's own read withdraws the client while two page writes are held. A client that has withdrawn writes nothing
+/// more, so the held writes end `Withdrawn` and no store call carries them.
+#[test]
+fn held_page_writes_leave_in_no_call_behind_a_lead_that_withdrew_the_client() {
+    let store = Shared::new();
+    let (mut owner, keys, reads, _, calls, log) = beside(&store, 3);
+    let commits = |key: &Key| store.0.borrow().commit_count(key);
+    let before = [commits(&keys[0]), commits(&keys[1])];
+    let (pages, led) = owner.replace_beside(fenced(&reads[..2]), |client| {
+        log.log.fail.set(true);
+        advance(&store, keys[2]);
+        client.read::<CoveragePage>(keys[2]).map(drop)
+    });
+    let pages: Vec<_> = pages.into_iter().map(|page| page.map(drop)).collect();
+    assert_eq!(led, Err(StoreError::Log), "premise: the lead withdraws it");
+    assert!(owner.withdrawn());
+    assert_eq!(pages, [Err(StoreError::Withdrawn); 2]);
+    assert_eq!(sizes(&calls), Vec::<usize>::new());
+    assert_eq!([commits(&keys[0]), commits(&keys[1])], before);
 }
 
 #[test]
