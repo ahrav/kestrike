@@ -9,7 +9,7 @@ use crate::select::{
     Held, INCLUDE_ROOT, Install, LOCK, LOCK_WAIT, OUTPUTS, agreed, bindings_only, created,
     digest_words, flags_line, include_root, install_patches, matching, names, normalized, opened,
     prefixes, record_directory, record_file, recorded, recorded_sanitizer, repeats, sanitizer,
-    shared, states,
+    shared, shim_words, states,
 };
 
 const X86: &str = "x86_64-unknown-linux-gnu";
@@ -3292,22 +3292,19 @@ fn the_header_digest_keeps_the_headers_the_compiler_names_under_the_physical_inc
 }
 
 /// `reached` returns the headers under the include root `includedir` that the host's `cc` names
-/// for `source` of `native/` under the install's flags, each by its path below that root. The
-/// compiler starts under `PATH`, `HOME` and `TMPDIR` alone, as the header digest's does, with
-/// `-Inative` and the build's copy of the output ahead of the install's flags, as the shim's
-/// compile searches, and a header it names under the root's physical path counts as one under
-/// the root.
-fn reached(source: &str, includedir: &str, cflags: &[String]) -> BTreeSet<String> {
+/// for `source` of `native/` under `words`, each by its path below that root. The compiler starts
+/// in the crate's directory under `PATH`, `HOME` and `TMPDIR` alone, as the header digest's and
+/// the shim's do, and a header it names under the root's physical path counts as one under the
+/// root.
+fn reached(source: &str, includedir: &str, words: &[String]) -> BTreeSet<String> {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let generated = std::format!("-I{}", env!("SPDK_SYS_GENERATED"));
     let kept = ["PATH", "HOME", "TMPDIR"]
         .into_iter()
         .filter_map(|name| std::env::var_os(name).map(|value| (name, value)));
     let listed = Command::new("cc")
         .env_clear()
         .envs(kept)
-        .args(["-Inative", &generated])
-        .args(cflags)
+        .args(words)
         .args(["-M", "-MT", "x"])
         .arg(Path::new("native").join(source))
         .current_dir(manifest)
@@ -3332,13 +3329,25 @@ fn reached(source: &str, includedir: &str, cflags: &[String]) -> BTreeSet<String
 /// The header digest covers the headers `native/bindings.h` reaches, and the C sources under
 /// `native/` compile against further headers of the install. `docs/agents/tools.md` names those
 /// as outside the digest: the names its paragraph holds are the ones the host's compiler gives
-/// for the C sources and not for `bindings.h`, under the flags of the host's install.
+/// for the C sources and not for `bindings.h`, under the flags of the host's install. Each side
+/// is listed under the words of the compile it stands for. `bindings.h` takes the digest
+/// script's, `-Inative` ahead of the install's flags and no further word, which
+/// `the_header_digest_compiles_where_the_shim_compiles_and_refuses_a_forced_include_outside_the_include_root`
+/// holds the script to. Each C source takes the build script's, [`shim_words`], which the
+/// build script compiles that source with: `-O2`, `-fPIC`, the directory of the generated
+/// sources, the source's own word and a sanitizer's words among them, under which a header
+/// included on a condition is read as the shim's compile reads it. The sanitizer is the one the
+/// build script gave the crate's probes, and the PCI bus object's size stands as 0, since the
+/// listing evaluates no assertion on it.
 #[test]
 fn the_guide_names_each_header_the_shim_reaches_outside_the_header_digest() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let install = crate::generated_tests::install_answers();
     let (includedir, cflags) = (install.includedir.as_str(), install.cflags);
-    let digested = reached("bindings.h", includedir, &cflags);
+    let of_the_digest: Vec<String> = std::iter::once("-Inative".to_string())
+        .chain(cflags.iter().cloned())
+        .collect();
+    let digested = reached("bindings.h", includedir, &of_the_digest);
     assert!(
         digested.contains("spdk/nvme.h"),
         "the compiler names no header of bindings.h under {includedir}: {digested:?}"
@@ -3353,9 +3362,16 @@ fn the_guide_names_each_header_the_shim_reaches_outside_the_header_digest() {
         sources.len() >= 6,
         "native/ holds the C sources {sources:?}"
     );
+    let generated = Path::new(env!("SPDK_SYS_GENERATED"));
+    let sanitizer = env!("SPDK_SYS_PROBE_FLAGS")
+        .split('\x1f')
+        .find_map(|flag| flag.strip_prefix("-Zsanitizer="));
     let outside: BTreeSet<String> = sources
         .iter()
-        .flat_map(|source| reached(source, includedir, &cflags))
+        .flat_map(|source| {
+            let of_the_shim = shim_words(source, generated, &cflags, sanitizer, Some("0"));
+            reached(source, includedir, &of_the_shim)
+        })
         .filter(|header| !digested.contains(header))
         .collect();
     let guide = std::fs::read_to_string(manifest.join("../../docs/agents/tools.md")).unwrap();
@@ -10033,9 +10049,29 @@ fn the_header_digest_finds_its_compiler_through_a_relative_path_entry_of_its_cal
 
 /// The lines a stand-in `cc` opens with so that the digest script takes it for GCC: asked to
 /// preprocess the three names of the script's test of its driver, it gives a number for the first
-/// and leaves the two of Clang as they stand.
-const GCC: &str =
-    "case \" $* \" in *' -E '*) echo '11 __clang__ __clang_version__'; exit ;; esac\n";
+/// and leaves the two of Clang as they stand, and started with `-v` it writes on standard error
+/// the line GCC's driver writes of itself.
+const GCC: &str = "case \" $* \" in *' -E '*) echo '11 __clang__ __clang_version__'; exit ;; \
+                   *' -v '*) echo 'gcc version 11.5.0 (stand-in)' >&2; exit ;; esac\n";
+
+/// The digest script's refusal of `word`, a word of its caller's in none of the three forms of
+/// row C2 of the script's table.
+fn outside_the_forms(word: &str) -> String {
+    std::format!(
+        "header-digest.sh: the word {word} is in none of the three forms the digest takes of its \
+         caller's words (row C2): `-I` and a path that opens with `/`, `-include` and its file, \
+         `-m` and more\n"
+    )
+}
+
+/// The digest script's refusal of a word `-include` that stands ahead of `behind`, which is no
+/// file's name: no word, or a word that opens with `-` or `@`.
+fn without_a_file(behind: &str) -> String {
+    std::format!(
+        "header-digest.sh: the word -include takes its file from the word behind it, which is \
+         not empty and opens with neither `-` nor `@`, and stands ahead of {behind} (row C2)\n"
+    )
+}
 
 /// Makes under `root` a scratch crate `crate` with the checkout's digest script and an empty
 /// `native/bindings.h`, an include root `include` with the header `a.h`, and a directory `stub`
@@ -10078,10 +10114,12 @@ fn listing_digest(krate: &Path, stub: &Path, words: &[&OsStr]) -> std::process::
 }
 
 /// Under an inherited `nocasematch` a pattern of the shell matches without regard to case, and
-/// the search directory `-Includes` of an install's flags would read as a file the flags force
-/// in, which row L6 refuses where the listing holds no such file. The digest script turns the
-/// option off at its start: under a start-up file that sets it, the flag gives the digest it
-/// gives without the file, so the script reads each flag by its bytes.
+/// the word `-MP` of a caller would read as one that opens with `-m`, which row C2 takes: the
+/// compiler would write a phony target behind the rule for it. The digest script turns the
+/// option off at its start: under a start-up file that sets it, the word is refused by the row
+/// as it is without the file, with no digest, where a script that matched under the option
+/// handed the word to the stand-in GCC and printed the digest of the header it lists. So the
+/// script reads each word by its bytes.
 #[test]
 fn the_header_digest_reads_a_flag_by_its_bytes_under_an_inherited_nocasematch() {
     let tree = Tree::new("header-digest-nocasematch");
@@ -10094,19 +10132,28 @@ fn the_header_digest_reads_a_flag_by_its_bytes_under_an_inherited_nocasematch() 
     executable(&stub, "cc", &listing);
     let startup = root.join("startup.sh");
     std::fs::write(&startup, "shopt -s nocasematch\n").unwrap();
-    let words = [include.as_os_str(), OsStr::new("-Includes")];
+    let taken = listing_digest(&krate, &stub, &[include.as_os_str()]);
+    let stderr = String::from_utf8_lossy(&taken.stderr);
+    assert!(taken.status.success(), "{stderr}");
+    assert_eq!(
+        String::from_utf8(taken.stdout).unwrap(),
+        stream_digest(root, b"a.h\0int a;\n")
+    );
+    let words = [include.as_os_str(), OsStr::new("-MP")];
     let plain = listing_digest(&krate, &stub, &words);
-    let stderr = String::from_utf8_lossy(&plain.stderr);
-    assert!(plain.status.success(), "{stderr}");
-    let digest = String::from_utf8(plain.stdout).unwrap();
-    assert_eq!(digest, stream_digest(root, b"a.h\0int a;\n"));
     let blind = listing_command(&krate, &stub, &words)
         .env("BASH_ENV", &startup)
         .output()
         .unwrap();
-    let stderr = String::from_utf8_lossy(&blind.stderr);
-    assert!(blind.status.success(), "{stderr}");
-    assert_eq!(String::from_utf8(blind.stdout).unwrap(), digest);
+    for (refused, option) in [(plain, false), (blind, true)] {
+        assert_eq!(refused.status.code(), Some(1), "nocasematch {option}");
+        assert!(refused.stdout.is_empty(), "nocasematch {option}: a digest");
+        assert_eq!(
+            String::from_utf8_lossy(&refused.stderr),
+            outside_the_forms("-MP"),
+            "nocasematch {option}"
+        );
+    }
 }
 
 /// The words behind each refusal of a listing: the row of the table in the digest script.
@@ -10445,10 +10492,11 @@ fn the_header_digest_refuses_a_driver_other_than_gcc_by_what_it_preprocesses() {
 /// `-Inative` ahead of the include root: a `forced.h` in the crate directory or in `native/` is
 /// then the file the shim compiles against, and stands outside the digest. The script refuses
 /// each by the name the compiler lists it under and row L6, where the install's own gives the
-/// digest of its two headers. The flag's joined spelling, `-includeforced.h`, reads as its two
-/// words do, and of two forced includes the second is held to the include root as the first is.
+/// digest of its two headers. The flag's joined spelling, `-includeforced.h`, is in none of the
+/// three forms of row C2 and is refused by the word, and of two forced includes the second is
+/// held to the include root as the first is.
 /// A stand-in GCC whose listing names no file for the forced include is refused by the row as
-/// well, under either spelling. An include root that opens with no slash names one directory to
+/// well. An include root that opens with no slash names one directory to
 /// the compiler and another to the script's caller, and is refused ahead of the compiler.
 #[test]
 fn the_header_digest_compiles_where_the_shim_compiles_and_refuses_a_forced_include_outside_the_include_root()
@@ -10522,14 +10570,13 @@ fn the_header_digest_compiles_where_the_shim_compiles_and_refuses_a_forced_inclu
         OsStr::new(&flag),
         OsStr::new("-includeforced.h"),
     ];
-    let own = listing_digest(&krate, &stub, &joined);
-    let stderr = String::from_utf8_lossy(&own.stderr);
-    assert!(own.status.success(), "{stderr}");
+    let refused = listing_digest(&krate, &stub, &joined);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(refused.stdout.is_empty(), "the joined spelling: a digest");
     assert_eq!(
-        String::from_utf8(own.stdout).unwrap(),
-        stream_digest(root, b"forced.h\0#define FORCED 1\nown.h\0int own;\n")
+        String::from_utf8_lossy(&refused.stderr),
+        outside_the_forms("-includeforced.h")
     );
-    outside(&joined, "forced.h");
     let second = [
         words[0],
         words[1],
@@ -10545,21 +10592,19 @@ fn the_header_digest_compiles_where_the_shim_compiles_and_refuses_a_forced_inclu
     );
     executable(&stub, "cc", &unlisted);
     let physical = std::fs::canonicalize(&include).unwrap();
-    for words in [&words[..], &joined[..]] {
-        let refused = listing_digest(&krate, &stub, words);
-        assert_eq!(refused.status.code(), Some(1));
-        assert!(
-            refused.stdout.is_empty(),
-            "an unlisted forced include: a digest"
-        );
-        let what = std::format!(
-            "header-digest.sh: cc lists the forced include forced.h under neither {}/ nor {}/{}",
-            include.display(),
-            physical.display(),
-            listing_row("L6")
-        );
-        assert_eq!(String::from_utf8_lossy(&refused.stderr), what);
-    }
+    let refused = listing_digest(&krate, &stub, &words);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        refused.stdout.is_empty(),
+        "an unlisted forced include: a digest"
+    );
+    let what = std::format!(
+        "header-digest.sh: cc lists the forced include forced.h under neither {}/ nor {}/{}",
+        include.display(),
+        physical.display(),
+        listing_row("L6")
+    );
+    assert_eq!(String::from_utf8_lossy(&refused.stderr), what);
     let relative = [
         OsStr::new("include"),
         OsStr::new("-Iinclude"),
@@ -10579,16 +10624,18 @@ fn the_header_digest_compiles_where_the_shim_compiles_and_refuses_a_forced_inclu
     );
 }
 
-/// Row L6 reads a forced include by the flag `-include` alone, so a flag that forces a file in
-/// by another spelling is refused ahead of the compiler, by the flag and the row, with no
+/// Row C2 takes a forced include in one form, the word `-include` and the word behind it, so a
+/// word that forces a file in by another spelling is refused ahead of the compiler, by the word
+/// and the row, with no
 /// digest. Under the host's `cc` each of these spellings brings in the `forced.h` of the crate
 /// directory, which the listing names as any other file outside the include root: a script that
 /// read `-include` alone printed the digest of the install's one header for it. The word
 /// `--include-directory=`, a search directory under a long name that opens as the forced
-/// include's does, forces no file in and gives that digest. A stand-in `cc` leaves a mark where
+/// include's does, is in none of the row's forms either and is refused as they are. A stand-in
+/// `cc` leaves a mark where
 /// it is started for a listing, with `-M`, and hands each start to the host's compiler: no mark
-/// stands behind a refused spelling, so the refusal comes ahead of the listing, and one stands
-/// behind the allowed word.
+/// stands behind a refused word, so the refusal comes ahead of the listing, and one stands
+/// behind the flags without such a word, which give that digest.
 #[test]
 fn the_header_digest_refuses_a_flag_that_forces_a_file_in_by_a_spelling_it_does_not_read() {
     let tree = Tree::new("header-digest-spellings");
@@ -10608,7 +10655,8 @@ fn the_header_digest_refuses_a_flag_that_forces_a_file_in_by_a_spelling_it_does_
         "case \" $* \" in *' -M '*) : > \"${0%/*}/listed\" ;; esac\n\
          PATH=${PATH#*:} exec cc \"$@\"\n",
     );
-    let spellings: [&[&str]; 9] = [
+    let directory = std::format!("--include-directory={}", include.display());
+    let spellings: [&[&str]; 10] = [
         &["--include", "forced.h"],
         &["--include=forced.h"],
         &["-imacros", "forced.h"],
@@ -10618,6 +10666,7 @@ fn the_header_digest_refuses_a_flag_that_forces_a_file_in_by_a_spelling_it_does_
         &["-Wp,-include,forced.h"],
         &["-Xpreprocessor", "-include", "-Xpreprocessor", "forced.h"],
         &["@flags.rsp"],
+        &[&directory],
     ];
     for spelling in spellings {
         let mut words = std::vec![include.as_os_str(), OsStr::new(&flag)];
@@ -10625,25 +10674,14 @@ fn the_header_digest_refuses_a_flag_that_forces_a_file_in_by_a_spelling_it_does_
         let refused = listing_digest(&krate, &stub, &words);
         assert_eq!(refused.status.code(), Some(1), "{spelling:?}");
         assert!(refused.stdout.is_empty(), "{spelling:?}: a digest");
-        let what = std::format!(
-            "header-digest.sh: the flag {} forces a file in by a spelling the digest does not \
-             read{}",
-            spelling[0],
-            listing_row("L6")
-        );
         assert_eq!(
             String::from_utf8_lossy(&refused.stderr),
-            what,
+            outside_the_forms(spelling[0]),
             "{spelling:?}"
         );
         assert!(!listed.exists(), "{spelling:?}: the listing call ran");
     }
-    let directory = std::format!("--include-directory={}", include.display());
-    let searched = listing_digest(
-        &krate,
-        &stub,
-        &[include.as_os_str(), OsStr::new(&directory)],
-    );
+    let searched = listing_digest(&krate, &stub, &[include.as_os_str(), OsStr::new(&flag)]);
     let stderr = String::from_utf8_lossy(&searched.stderr);
     assert!(searched.status.success(), "{stderr}");
     assert_eq!(
@@ -10652,19 +10690,19 @@ fn the_header_digest_refuses_a_flag_that_forces_a_file_in_by_a_spelling_it_does_
     );
     assert!(
         listed.exists(),
-        "the allowed search directory reached no listing call"
+        "the flags of the three forms reached no listing call"
     );
 }
 
-/// Row L6 refuses a response file in every place among the flags, the one behind `-include`
+/// Row C2 refuses a response file in every place among the words, the one behind `-include`
 /// too. The compiler puts a response file's words in the word's place ahead of its reading of
 /// any flag: under the host's `cc`, `-include @config.args` over a `config.args` of the crate
 /// directory that holds the name of a header under the include root, `-imacros` and a header
 /// outside it forces both headers in, and the listing names the second as any other file
 /// outside the include root. A script that took the word behind `-include` for a name ahead of
 /// its test for `@` found a header `@config.args` under the include root for it and printed a
-/// digest, which the second header stands outside of. The script refuses the word by the flag
-/// and the row, with no digest.
+/// digest, which the second header stands outside of. The script refuses the word by the word
+/// `-include` it stands behind and the row, with no digest.
 #[test]
 fn the_header_digest_refuses_a_response_file_behind_an_include_flag() {
     let tree = Tree::new("header-digest-response-file");
@@ -10697,21 +10735,19 @@ fn the_header_digest_refuses_a_response_file_behind_an_include_flag() {
         refused.stdout.is_empty(),
         "a response file behind -include: a digest"
     );
-    let what = std::format!(
-        "header-digest.sh: the flag @config.args forces a file in by a spelling the digest does \
-         not read{}",
-        listing_row("L6")
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stderr),
+        without_a_file("the word `@config.args`")
     );
-    assert_eq!(String::from_utf8_lossy(&refused.stderr), what);
 }
 
-/// Row L6 refuses flags that end in `-include` with no name behind it. The script starts its
-/// compiler with its own `-M` behind the flags, and the compiler takes that word as the forced
-/// file's name: under the host's `cc`, over flags that hold a `-M` of their own, a second search
-/// directory and `-include` as their last word, the header `-M` of that directory is forced in
-/// and listed, outside the include root. A script that kept no name for the row from such flags
-/// printed the digest of the install's one header for them, the same digest whatever that file
-/// holds. The script refuses the flags by the row ahead of the compiler, with no digest.
+/// Row C2 refuses words that end in `-include` with no file behind it. The script starts its
+/// compiler with its own `-M` behind the words, and the compiler would take that word as the
+/// forced file's name: under the host's `cc`, over words that hold a second search
+/// directory and `-include` as their last, the header `-M` of that directory is the forced
+/// file, and the compiler, left with `-MT` and no `-M`, fails with no listing. The script
+/// refuses the words by the row ahead of the compiler, with no digest, and names the word where
+/// a script that handed the words on ended at the compiler's complaint.
 #[test]
 fn the_header_digest_refuses_flags_that_end_in_an_include_flag_with_no_name() {
     let tree = Tree::new("header-digest-last-include");
@@ -10732,18 +10768,15 @@ fn the_header_digest_refuses_flags_that_end_in_an_include_flag_with_no_name() {
         include.as_os_str(),
         OsStr::new(&flag),
         OsStr::new(&second),
-        OsStr::new("-M"),
         OsStr::new("-include"),
     ];
     let refused = listing_digest(&krate, &stub, &words);
     assert_eq!(refused.status.code(), Some(1));
     assert!(refused.stdout.is_empty(), "a last -include: a digest");
-    let what = std::format!(
-        "header-digest.sh: the flags end in -include with no name behind it, and the compiler \
-         would take this script's -M as the forced file{}",
-        listing_row("L6")
+    assert_eq!(
+        String::from_utf8_lossy(&refused.stderr),
+        without_a_file("no word")
     );
-    assert_eq!(String::from_utf8_lossy(&refused.stderr), what);
 }
 
 /// Row L5 refuses a tab or a number sign that stands raw inside an absolute name. GCC writes a
@@ -10900,8 +10933,11 @@ fn the_header_digest_refuses_an_include_root_that_holds_a_name_of_the_crate_s_tw
 
 /// The header digest is the SHA-256 of one stream, each header's name, a NUL byte and the
 /// header's bytes in byte order of the names, and the stream holds no length of a header. Two
-/// sets of headers whose streams are equal so digest alike: two headers apart, and one header
-/// whose bytes hold the name record and the bytes of the second behind its own. The texts that
+/// sets of headers whose streams are equal would so digest alike: two headers apart, and one
+/// header whose bytes hold the name record and the bytes of the second behind its own. The
+/// script gives the two headers the digest of their stream, and by row H1 of its table it
+/// refuses the one header by its path and its NUL byte, with no digest, where a script that
+/// hashed each listed header as it stands printed the digest of the two. The texts that
 /// say what the check of the digest holds an install to, in the crate, the build script, the
 /// digest script and the hosts' guide, state the digest as that stream, and none says that an
 /// install whose headers differ in a byte has another digest.
@@ -10923,8 +10959,25 @@ fn the_header_digest_is_one_stream_of_names_and_bytes_and_the_texts_claim_no_mor
     let apart = digest(&std::format!("x: native/bindings.h {at}/a.h {at}/b.h\n"));
     assert_eq!(apart, stream_digest(root, b"a.h\0int a;\nb.h\0int b;\n"));
     std::fs::write(include.join("a.h"), b"int a;\nb.h\0int b;\n").unwrap();
-    let joined = digest(&std::format!("x: native/bindings.h {at}/a.h\n"));
-    assert_eq!(joined, apart);
+    std::fs::write(
+        stub.join("deps"),
+        std::format!("x: native/bindings.h {at}/a.h\n"),
+    )
+    .unwrap();
+    let joined = listing_digest(&krate, &stub, &[include.as_os_str()]);
+    assert_eq!(joined.status.code(), Some(1));
+    assert!(
+        joined.stdout.is_empty(),
+        "a header that holds a second header's name record: a digest"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&joined.stderr),
+        std::format!(
+            "header-digest.sh: the header {at}/a.h holds a NUL byte, which the digest's stream \
+             would read as the end of a header's name{}",
+            listing_row("H1")
+        )
+    );
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     for file in [
         "src/lib.rs",

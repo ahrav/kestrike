@@ -25,9 +25,16 @@
 //! below, is not the selected record's. The `cc` that `PATH` names must be GCC
 //! for the build, for `native/install.sh record`, and so for the last step of
 //! `native/install.sh build`, and for `regenerate.sh`: the header digest
-//! reads GCC's form of a listing and refuses, by row L1 of the table in
+//! reads GCC's form of a listing and refuses, by rows L1 and D1 of the table in
 //! `native/header-digest.sh`, a driver whose probe fails or answers otherwise
-//! than GCC's does. The row proves no more of the driver. `CC` selects the
+//! than GCC's does, or whose `cc -v` fails or writes no line that opens with
+//! `gcc version `. The rows prove no more of the driver. The digest takes the
+//! install's flags in three forms alone, `-I` and a path that opens with a
+//! slash, the word `-include` and its file, and a word that opens with `-m`:
+//! by row C2 of that table the build fails for an install whose metadata
+//! prints another word, a `-D` among them, and by row L7 for one whose
+//! include root, or a further directory its flags name, holds a `bindings.h`
+//! or a `shim.h`. `CC` selects the
 //! compiler of SPDK
 //! alone and does not meet this. The pinned install is SPDK tag `v25.05.1` (commit
 //! `44b23be7c35469bc0aba4b942c08c935125e2315`) with its `dpdk` submodule at
@@ -161,7 +168,11 @@
 //! header check. The digest is the SHA-256 of the stream of each header's
 //! name, a NUL byte and the header's bytes, in byte order of the names, with
 //! no length of a header in it. The check holds an install to that stream and
-//! claims no more: two sets of headers that give one stream pass alike.
+//! claims no more: two sets of headers that give one stream pass alike. By
+//! row H1 of the table in `native/header-digest.sh` the build fails for an
+//! install with a listed header that holds a NUL byte or whose last line ends
+//! in no line feed, so no two sets of headers that the script takes give one
+//! stream.
 //! The record's prefix is its include root without the final `/include`;
 //! where the install's include root is another path than its prefix and
 //! `/include`, or the record's does not end in `/include`, the build compares

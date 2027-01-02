@@ -2422,7 +2422,12 @@ Prepare the host once, as root unless a step says otherwise:
    states as a table, words
    of the bytes `0x21` to `0x7E` without the backslash, and refuses an
    install whose metadata prints another byte by a line that names the
-   query and the row. SPDK's libraries name the tree the install was
+   query and the row. The header digest takes the flags that metadata
+   prints in three forms alone, `-I` and a path that opens with a slash,
+   the word `-include` and its file, and a word that opens with `-m`: an
+   install whose metadata prints another word, a `-D` among them, fails
+   the archive build by that word and row C2 of the table in
+   `crates/spdk-sys/native/header-digest.sh`. SPDK's libraries name the tree the install was
    built in, so the `TMPDIR` of `install.sh build` is held to the same
    form, and `build` itself ends ahead of its clone where the build
    tree's path, as spelled or as resolved, holds a byte outside

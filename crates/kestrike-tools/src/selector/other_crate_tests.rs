@@ -652,6 +652,7 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "readiness_words::controls::the_walking_cases_hold_a_copy_of_the_committed_tree_and_fail_on_a_record_that_changes_a_word",
     "rust_lane_native::a_fixed_path_under_an_install_s_prefix_is_rewritten_and_the_install_refused",
     "rust_lane_native::an_include_root_that_gives_no_prefix_is_compared_by_its_raw_digest",
+    "rust_lane_native::of_two_header_sets_of_one_stream_the_digest_script_takes_one_alone",
     "select_tests::the_build_and_the_tool_s_word_give_one_answer_for_each_row_of_the_prefix_rule",
     "tools::measure_drive::cases::schedule_tests::a_request_offered_while_the_client_is_busy_keeps_its_intended_time_and_shows_its_wait",
     "tools::measure_drive::cases::schedule_tests::control_an_intended_send_set_to_the_admitting_turn_s_time_fails_the_tape_check",
