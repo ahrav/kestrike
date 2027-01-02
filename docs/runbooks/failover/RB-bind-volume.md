@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 191 |
+| Revision | 192 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and beside the stop that follows no other part of this runbook serves that bind. A custody notice that an owner printed behind a refused attach takes step 4's stop under each kind, `ebs`, `nvme` and `hdd`: leave the process and the bind as they are, run no release and escalate to `{escalation_owner}` with the owner's lines. Under `nvme` and `hdd` step 4 gives that stop alone, and no bind and no release of this runbook. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. The section A hold that RB-hold-device routed here serves a restart of the owner that holds behind a mappings record of another boot or instance or behind a controller off `vfio-pci`: for each it holds reads and an escalation, and it runs no bind and no release. |
@@ -2481,9 +2481,11 @@ What the read does not see:
   address. Under a record of format 4, which states no mark, a controller of the recorded PCI pair that stands at the address on `nvme`, on `vfio-pci` or on no
   driver passes the device check, whichever volume it serves: the release reads no serial, restores it as the
   record's own and prints `released`; under a record of format 5 it compares the mark that the function at the
-  address shows with the recorded one and holds that function's directory, compares the address with that
-  directory ahead of each write, and then writes by the address: a function that takes the address between a
-  compare and the write behind it is in the span that this step's Precondition states, with its read and its
+  address shows with the recorded one. Under either format it holds that function's directory, compares the
+  address with that directory ahead of each write and once more behind its last read, and refuses with
+  `Changed` where the two differ. It writes `driver_override` through that directory and a driver's `unbind`
+  and `bind` files by the address: a function that takes the address between a compare and one of those two
+  writes is in the span that this step's Precondition states, with its read and its
   write. So the two lines tell the two ends apart: `released` shows a restore at
   each recorded address, and a skip's line shows that the release wrote nothing at the address it names. This
   runbook runs such a release in the Deviation's item on `AlreadyBound` alone, behind the reads of its
@@ -2503,7 +2505,14 @@ What the read does not see:
   release of `{bind_state_dir}` with neither `--volume` nor `--record`, run on the escalation's word, has exited 0: a release that
   finds no record syncs the directory ahead of its answer and refuses with `Mappings(Io(...))` of kind `Other`
   where that sync fails, and until a sync has answered, a power cut can bring the removed record back beside
-  another owner's record of the same device. Where `{bind_state_dir}` holds no mappings
+  another owner's record of the same device. Where that line reads
+  `the record's name links another file than the one read, or none`, the release restored the devices of the
+  record that it read and removed no entry: the entry that stands at the record's name now is none that it
+  judged. Where the line names `mappings.displaced`, an entry stands at that name beside the record: a release
+  sets its record aside there for the span of its removal, and the next bind or release of the directory moves
+  a record that an ended release left there back to `mappings` where that name links nothing. Behind either
+  line move and remove no entry of the directory, run no further release of it but on the escalation's word,
+  and escalate to `{escalation_owner}` with the output and a listing of the directory. Where `{bind_state_dir}` holds no mappings
   record at the release's read, the command with neither `--volume` nor `--record` prints
   `nothing to release: the state directory "<directory>" holds no mappings record` and exits 0: it restored no
   device and removed no record, the controller is where the last bind or release left it, and the directory named
@@ -2787,9 +2796,9 @@ What the read does not see:
   Rollback names the runbook that holds its release. A second read of the
   record is no cure, since nothing holds the interval behind it. `bound` and exit 0
   do not show it: where the inspector could not read the record or show each of its devices, step 3 released
-  nothing, and neither does this step. The release names a directory and no volume, and it acts on the record
-  it finds there; the release with `--volume {volume_id}` behind `--release`, which step 3's Rollback states,
-  is not this step's command. The release, and a new bind behind it, act on the devices of this host's binding, the ENI
+  nothing, and neither does this step. The release names a directory and neither a volume nor a record's
+  identity, and it acts on the record it finds there; neither the release with `--volume {volume_id}` behind
+  `--release`, which step 3's Rollback states, nor one with `--record` is this step's command. The release, and a new bind behind it, act on the devices of this host's binding, the ENI
   included where one is recorded: the release
   gives up this host's custody of the controller and restores the recorded ENI, the bind takes both again,
   and neither shows anything of

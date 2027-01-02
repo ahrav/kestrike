@@ -2385,12 +2385,14 @@ a release stand beside that restore, as stated above: the look at another
 owner's record and the clear of a detached volume's record each read a
 serial, and an ENI on `ena` is held to its recorded MAC.
 
-The release writes the driver files of a device by its PCI address, as every
-release does, and the kernel looks the address up at each write. The release
-compares the address with the function that it holds open ahead of each write,
-so a function that took the address ahead of a comparison takes no write
-behind it. One that takes the address between a comparison and its write takes
-that write. So attach and detach nothing on the host from the start of the
+The release writes a device's `driver_override` through the function that it
+holds open, and a driver's `unbind` and `bind` files by the device's PCI
+address, as every release does; the kernel looks the address up at each of
+those two. The release compares the address with the function that it holds
+ahead of each write and once more behind its last read, so a function that
+took the address ahead of a comparison takes no write behind it. One that
+takes the address between a comparison and an `unbind` or a `bind` takes that
+write. So attach and detach nothing on the host from the start of the
 release until it has returned.
 
 A bind with `--earlier-boot` binds again, behind a reboot, the devices
