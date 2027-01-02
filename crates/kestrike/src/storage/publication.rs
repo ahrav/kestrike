@@ -378,7 +378,7 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
         if let Err(error) = self.bind(expires_at_ticks, expiry, naming, budget) {
             return Err(self.unbound(volume, error, kept));
         }
-        volume.pair_stored(expiry);
+        self.pair = expiry;
         let (id, tail) = (self.id(), self.kept());
         self.spent = true;
         self.end_writes(volume);
@@ -485,9 +485,12 @@ impl<'s, 'a, P: Platform> WritableFill<'s, 'a, P> {
                     && !volume.is_lost()
             },
         );
-        if paged && installed.is_ok() {
-            let right = ReadRight::new(storage, id);
-            volume.hold_answered(right, self.record().fingerprint, self.kept());
+        if installed.is_ok() {
+            volume.pair_published(self.pair);
+            if paged {
+                let right = ReadRight::new(storage, id);
+                volume.hold_answered(right, self.record().fingerprint, self.kept());
+            }
         }
         match busy {
             0 => {}

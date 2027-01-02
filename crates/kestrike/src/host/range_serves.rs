@@ -7,7 +7,7 @@ use std::time::Duration;
 use super::cause::Cause;
 use super::config::Config;
 use super::cycle::CycleEnd;
-use super::duties::{NamedVersion, STATUS_US, StoppedFills, StrayedRoll};
+use super::duties::{NamedVersion, STATUS_US, StartTold, StoppedFills, StrayedRoll};
 use super::exit::{Exit, Rerun};
 use super::fencer::{Admitted, Kept};
 use super::incarnation::{Announce, Composition, Device, Ending, Opening, Serving, Single};
@@ -179,13 +179,13 @@ impl Statuses<'_> {
 }
 
 #[derive(Default)]
-struct Told {
+pub(super) struct Told {
     checked: u64,
     noted: DeviceNotes,
     rolling: Option<StrayedRoll>,
     stopped: Option<StoppedFills>,
     named: Option<NamedVersion>,
-    held: Option<(&'static str, Option<String>)>,
+    held: StartTold,
 }
 
 fn unserved<C>(label: Option<Ended>, done: bool) -> Tenure<C, ()> {
@@ -650,7 +650,7 @@ where
 }
 
 impl Told {
-    fn turned<'l, 'a, S, L, P, D, T>(
+    pub(super) fn turned<'l, 'a, S, L, P, D, T>(
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,
         duties: &Duties<'l, S, L, P>,
@@ -683,9 +683,7 @@ impl Told {
             notes.since(&self.noted).for_each(|note| say(&note));
             self.noted = notes;
         }
-        if duties.start_changed(&mut self.held)
-            && let Some(refusal) = duties.start_refused()
-        {
+        if let Some(refusal) = self.held.turned(duties) {
             let words = duties.start_words().map(|words| format!(": {words}"));
             say(&format_args!(
                 "a planned restart is held: the next start is refused at its stage {}: {refusal:?}{}",

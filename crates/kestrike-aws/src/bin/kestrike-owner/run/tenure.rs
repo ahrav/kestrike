@@ -134,7 +134,7 @@ use kestrike::failover::restart::LocalSource;
 use kestrike::host::cause::Cause;
 use kestrike::host::config::Config;
 use kestrike::host::cycle::CycleEnd;
-use kestrike::host::duties::{NamedVersion, STATUS_US, StoppedFills, StrayedRoll};
+use kestrike::host::duties::{NamedVersion, STATUS_US, StartTold, StoppedFills, StrayedRoll};
 use kestrike::host::fencer::{Admitted, Connect, Kept};
 use kestrike::host::incarnation::{
     Announce, Composition, Device, Ending, Held, Opening, Serving, Single, Stopped,
@@ -867,7 +867,7 @@ where
     let cycle = Cell::new(None::<CycleEnd>);
     let (parking, parked) = (Cell::new(Parking::Unstopped), Cell::new(0_u64));
     let mut checked = 0_u64;
-    let mut held = None::<(&'static str, Option<String>)>;
+    let mut held = StartTold::default();
     let mut rolling = None::<StrayedRoll>;
     let mut stopped = None::<StoppedFills>;
     let mut told = None::<NamedVersion>;
@@ -974,9 +974,7 @@ where
                     }
                     noted = notes;
                 }
-                if duties.start_changed(&mut held)
-                    && let Some(refusal) = duties.start_refused()
-                {
+                if let Some(refusal) = held.turned(duties) {
                     let words = duties.start_words().map(|words| format!(": {words}"));
                     said(
                         err,

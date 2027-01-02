@@ -19,7 +19,10 @@ use super::super::portable::{
     ClockContractFailure, ClockInput, ClockOther, ClockReason, ClockScale, PhysicalClock,
     ProviderCause, ProviderShape, Reading, StartReading, Trust, Untrusted,
 };
-use super::super::publish_tests::PAGE;
+use super::super::publication::Kept;
+use super::super::publication_tests::payload;
+use super::super::publish_tests::{PAGE, TRIES, budget};
+use super::super::record::Crc32c;
 use super::super::recovery::{LoadCause, LoadRefusal, MetadataOutcome, session_at};
 use super::super::tail_page::TailPlace;
 use super::super::test_platform::TestPlatform;
@@ -27,22 +30,27 @@ use super::super::volume_fixture::{
     BUFFER, DEPTH, Device, MEDIA, TICK, TestVolume, attach_under_clock, bootstrap, buffer_config,
     config_for, facts, fenced, maintenance_len, specs_with,
 };
-use super::super::{ConfigError, Storage};
+use super::super::writable_tests::reserve_at;
+use super::super::{CacheVersion, ConfigError, FillPublishError, Storage, WritableFill};
 use super::composed::{Composed, Counts, Pooled};
 use super::gate_fixture::{self, Reserving};
+use super::removed_slot_tests::settle;
 use super::warm::Sourced;
 use super::warm_sim::{
-    FILLS, SECOND, SHARDS, checkpointed, cold, config_changed, driven, fill_beside, formed,
-    index_over, layout, object_key, prefix, storage, storage_changed, storage_over, tenure_a_with,
+    FILLS, SECOND, SHARDS, SUFFIX_LIMITS, checkpointed, cold, config_changed, driven, fill_beside,
+    formed, index_over, layout, object_key, prefix, storage, storage_changed, storage_over,
+    tenure_a_with,
 };
 use super::{
     AttachError, ChainMember, ChainShort, Counted, MemberCount, NextStart, PlanMember, PlanShort,
     RecordShort, ServingClock, StartRefusal, TickConfig, Volume,
 };
 use crate::bind::DeviceKind;
-use crate::failover::records::{Layout, NamedCheckpoint, ShardRecord};
+use crate::failover::records::{Ancestry, Layout, NamedCheckpoint, ShardRecord, Suffix};
+use crate::index::ShardIndex;
 use crate::instrument;
 use crate::storage::ServingAuthority;
+use crate::storage::budget::WorkBudget;
 
 /// `POOLS` counts the read-response and receive-write buffers of each case's arena.
 const POOLS: (u32, u32) = (4, 9);
@@ -242,6 +250,9 @@ struct Written {
     media: Media,
     named: NamedCheckpoint,
     record: ShardRecord,
+    /// Each start over the record runs in the session of this attempt, and its coverage pages exclude these keys.
+    attempt: u32,
+    covered: Vec<[u8; 32]>,
 }
 
 fn written() -> Written {
@@ -263,6 +274,8 @@ fn written_as(media: Media, named: NamedCheckpoint) -> Written {
         media,
         named,
         record,
+        attempt: 4,
+        covered: Vec::new(),
     }
 }
 
@@ -272,10 +285,10 @@ fn authority(
     limits: Option<ReservationLimits>,
 ) -> Option<ServingAuthority> {
     let limits = limits.unwrap_or(gate_fixture::limits());
-    let mut authority =
-        ServingAuthority::fixture_limits_under(limits, session_at(3, 4)).laid_out(layout);
-    let source =
-        super::WarmSource::new(&written.record, layout, authority.session(), &fenced(&[]))?;
+    let session = session_at(3, written.attempt);
+    let mut authority = ServingAuthority::fixture_limits_under(limits, session).laid_out(layout);
+    let coverage = fenced(&written.covered);
+    let source = super::WarmSource::new(&written.record, layout, authority.session(), &coverage)?;
     authority.warm = Some(Box::new(source));
     Some(authority)
 }
@@ -2183,6 +2196,17 @@ fn a_start_whose_load_would_meet_a_member_s_pair_ahead_of_its_reading_is_refused
     assert_eq!(loaded(&lower, &written, behind), Load::clocked(BACKWARD));
     assert_eq!(volume.admit_start(&lower.start(), source), Err(BEHIND));
     assert_eq!(BEHIND.stage(), "load");
+    let awaited = StartRefusal::Clock {
+        reason: None,
+        width_ns: 2_000_000,
+        bound_ns: 4_000_000,
+        waits: true,
+    };
+    assert_eq!(
+        volume.admit_start(&read_as(behind, true).start(), source),
+        Err(awaited),
+        "a wait that still runs is answered as a wait"
+    );
 }
 
 const BACKWARD: ClockReason = ClockReason::Other(ClockOther::BackwardStep);
@@ -2249,38 +2273,443 @@ fn saved(
     written_as(Rc::new((**store).clone()), named)
 }
 
-/// A check that leaves out the bound itself, adds a slack of its own, or keeps the latest time in place of the
-/// highest answers one of these readings otherwise than the load.
+/// A cold tenure over the fresh medium `store`, with the script of its clock.
+fn fresh<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    store: &Media,
+) -> (Device<'s, 'a>, ClockScript) {
+    let authority = ServingAuthority::fixture_under(session_at(3, 3)).laid_out(layout());
+    let (clock, script) = ScriptedClock::on(storage.clock.scale);
+    let (mut volume, control) =
+        attach_under_clock(storage, arena, store, authority, clock).expect("attach");
+    bootstrap(&mut volume, &control);
+    (Device { volume, control }, script)
+}
+
+/// The owner that a start over `written` brings up under `reading`, with the script of its clock. Its suffix log is
+/// open behind the suffixes that the record names.
+fn owner_of<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    arena: &'a BufferArena<TestPlatform>,
+    written: &Written,
+    reading: Reading,
+) -> (Device<'s, 'a>, ClockScript) {
+    let authority = authority(written, layout(), None).expect("the record names a checkpoint");
+    let (clock, script) = ScriptedClock::on(storage.clock.scale);
+    script.queue(&[reading]);
+    let (mut volume, control) =
+        attach_under_clock(storage, arena, &written.media, authority, clock).expect("attach");
+    driven(storage, &mut volume, &control);
+    assert_eq!(volume.readiness(), crate::storage::Readiness::Live);
+    let start = (written.record.ancestry.as_slice().last()).map_or(0, |last| last.end);
+    let own = Suffix {
+        session: session_at(3, written.attempt).get(),
+        start,
+        certified: start,
+        end: start + 8,
+    };
+    let (crc, shard) = (Crc32c::detect(), written.record.shard);
+    let opened = storage.with_suffix(|log| {
+        let limits = (SUFFIX_LIMITS, &layout());
+        log.open((crc, shard), limits, own, 0)
+    });
+    assert_eq!(opened, Ok(true), "the owner's log opens");
+    storage.readiness.opened();
+    volume.certify_to(u64::MAX);
+    (Device { volume, control }, script)
+}
+
+/// The record behind the tenure of `dev` over `written`: it names the same checkpoint and the tenure's suffix, whose
+/// blocks are durable. The start over it runs in the next session.
+fn left_by(
+    storage: &Storage<TestPlatform>,
+    dev: &mut Device<'_, '_>,
+    written: &Written,
+) -> Written {
+    assert!(settle(storage, dev), "the suffix drains");
+    let own = storage.with_suffix(|log| Suffix {
+        certified: log.durable(),
+        ..log.recorded()
+    });
+    let mut chain = written.record.ancestry.as_slice().to_vec();
+    chain.push(own.expect("the log is free"));
+    Written {
+        media: Rc::new((*written.media).clone()),
+        record: ShardRecord {
+            ancestry: Ancestry::new(&chain).expect("a chain of rising sessions"),
+            ..written.record
+        },
+        attempt: written.attempt + 1,
+        covered: Vec::new(),
+        ..*written
+    }
+}
+
+/// A fill of member `n` at `version`, whole on the device, whose first try to publish reads a clock that stands at
+/// `earliest`.
+fn whole<'s, 'a>(
+    (storage, dev): (&'s Storage<TestPlatform>, &mut Device<'s, 'a>),
+    script: &ClockScript,
+    (n, version): (u8, u64),
+    earliest: u64,
+) -> WritableFill<'s, 'a, TestPlatform> {
+    let sample = last_sample(storage).unwrap_or(1);
+    storage.platform.ticks(&[Some(sample + 1_000_000)]);
+    script.trusted(earliest, earliest + 2_000_000);
+    let key = object_key(n);
+    let mut fill = reserve_at(storage, &key, CacheVersion(version), 4, 40).expect("room");
+    dev.fill(&mut fill, &payload(&key, &[0x5a; 40]));
+    fill
+}
+
+fn serve_fills(storage: &Storage<TestPlatform>) {
+    for shard in 0..SHARDS.len() {
+        let served = storage.service_fills(ShardIndex(shard), 8, &mut WorkBudget::new(1 << 20));
+        served.expect("the fill table is served");
+    }
+}
+
+/// Publishes a member as [`put`] does, at `version` and with a life of `life` nanoseconds.
+fn put_for<'s>(
+    (storage, dev): (&'s Storage<TestPlatform>, &mut Device<'s, '_>),
+    script: &ClockScript,
+    (n, version): (u8, u64),
+    (earliest, life): (u64, u64),
+) {
+    let fill = whole((storage, dev), script, (n, version), earliest);
+    let expires = storage
+        .clock_ticks()
+        .expect("a sample")
+        .saturating_add(life);
+    let published = fill.publish(&mut dev.volume, expires, TRIES, &mut budget());
+    assert_eq!(published.map(drop), Ok(()), "member {n}");
+    serve_fills(storage);
+}
+
+fn served_by(storage: &Storage<TestPlatform>, n: u8) -> bool {
+    let mut reader = storage.register().expect("a reader");
+    super::super::lookup_tests::lookup(&mut reader, &object_key(n), 4).is_ok()
+}
+
+/// The answers at the reading `kept`, and one nanosecond below and above it.
+fn around(
+    volume: &TestVolume<'_, '_>,
+    asked: (&Written, ClockScale, u64),
+    kept: u64,
+) -> [(bool, bool); 3] {
+    [kept - 1, kept, kept + 1].map(|latest| answers(volume, asked, latest))
+}
+
+/// The check and the load refuse below a reading and pass at it and above it.
+const ALIKE: [(bool, bool); 3] = [(false, false), (true, true), (true, true)];
+
+const AHEAD: u64 = TEST_EARLIEST + 5 * SECOND;
+
+/// A put whose index route finds no work left behind its bind is refused, and no reader ever sees its object. A
+/// check that counts a time at the bind holds a start that loads.
 #[test]
-fn the_check_and_the_load_answer_alike_around_the_highest_reading_that_a_member_s_time_came_from() {
-    const AHEAD: u64 = TEST_EARLIEST + 5 * SECOND;
-    const ALIKE: [(bool, bool); 3] = [(false, false), (true, true), (true, true)];
+fn a_put_that_fails_behind_its_bind_holds_no_start_back() {
+    let _restarted = crate::storage::restart_sessions();
+    let storage = storage(1);
+    let arena = super::super::volume_fixture::arena_with(POOLS.0, POOLS.1);
+    let store = media(MEDIA);
+    let (mut dev, script) = fresh(&storage, &arena, &store);
+    put((&storage, &mut dev), &script, (1, TEST_EARLIEST));
+
+    let fill = whole((&storage, &mut dev), &script, (2, 0), AHEAD);
+    let mut bind_alone = WorkBudget::new(2);
+    let refused = fill.publish(&mut dev.volume, u64::MAX, TRIES, &mut bind_alone);
+    assert_eq!(refused.err(), Some(FillPublishError::BudgetExhausted));
+    assert_eq!(bind_alone.counters().updates, 1, "premise: the bind ran");
+    serve_fills(&storage);
+    assert_eq!([1, 2].map(|n| served_by(&storage, n)), [true, false]);
+
+    let written = saved(&storage, &mut dev, &store, None);
+    let smeared = (&written, ClockScale::UtcSmeared, 1);
+    assert_eq!(around(&dev.volume, smeared, TEST_EARLIEST), ALIKE);
+}
+
+/// A busy capture mutex hands the fill back behind its bind, and the clock goes on before the next try. A check that
+/// counts the put at the bind holds the start between the tries, one that counts only a put whose first try succeeds
+/// admits a start below the bind's reading, and one that reads the clock again for the later try holds a start at
+/// the bind's reading.
+#[test]
+fn a_put_published_at_a_later_try_counts_from_then_on_by_the_pair_of_its_bind() {
+    let _restarted = crate::storage::restart_sessions();
+    let storage = storage(1);
+    let arena = super::super::volume_fixture::arena_with(POOLS.0, POOLS.1);
+    let store = media(MEDIA);
+    let (mut dev, script) = fresh(&storage, &arena, &store);
+    put((&storage, &mut dev), &script, (1, TEST_EARLIEST));
+    let before = saved(&storage, &mut dev, &store, None);
+
+    let mut fill = whole((&storage, &mut dev), &script, (2, 0), AHEAD);
+    let (publishing, mut kept) = ((u64::MAX, None), Kept::Nothing);
+    {
+        let _busy = storage.pool().capture_lock().expect("a usable capture");
+        let volume = &mut dev.volume;
+        let first = fill.publish_keeping(volume, publishing, TRIES, &mut budget(), &mut kept);
+        assert_eq!(first.err(), Some(FillPublishError::Contended));
+    }
+    assert!(kept == Kept::Fill, "premise: the fill is kept for a retry");
+    let smeared = (&before, ClockScale::UtcSmeared, 1);
+    assert_eq!(around(&dev.volume, smeared, TEST_EARLIEST), ALIKE);
+
+    let sample = last_sample(&storage).expect("a sample");
+    storage.platform.ticks(&[Some(sample + 1_000_000)]);
+    script.trusted(AHEAD + SECOND, AHEAD + SECOND + 2_000_000);
+    let volume = &mut dev.volume;
+    let later = fill.publish_keeping(volume, publishing, TRIES, &mut budget(), &mut kept);
+    assert_eq!(later.map(drop), Ok(()));
+    serve_fills(&storage);
+    let behind = saved(&storage, &mut dev, &store, Some(before.named));
+    let smeared = (&behind, ClockScale::UtcSmeared, 2);
+    assert_eq!(around(&dev.volume, smeared, AHEAD), ALIKE);
+}
+
+/// The member of the later end came from the lower reading, so a check that keeps the pair of the latest end admits a
+/// start that meets the other one.
+#[test]
+fn a_later_end_from_a_lower_reading_does_not_take_the_highest_reading_s_place() {
     for scale in [ClockScale::UtcSmeared, ClockScale::UtcStepped] {
         let _restarted = crate::storage::restart_sessions();
         let storage = storage_changed(|config| config.volume.clock.scale = scale);
         let arena = super::super::volume_fixture::arena_with(POOLS.0, POOLS.1);
         let store = media(MEDIA);
-        let authority = ServingAuthority::fixture_under(session_at(3, 3)).laid_out(layout());
-        let (clock, script) = ScriptedClock::on(scale);
-        let (mut volume, control) =
-            attach_under_clock(&storage, &arena, &store, authority, clock).expect("attach");
-        bootstrap(&mut volume, &control);
-        let mut dev = Device { volume, control };
+        let (mut dev, script) = fresh(&storage, &arena, &store);
+        let (long, short) = ((AHEAD, 120 * SECOND), (AHEAD + 10 * SECOND, 20 * SECOND));
+        put_for((&storage, &mut dev), &script, (1, 0), long);
+        put_for((&storage, &mut dev), &script, (2, 0), short);
+        let written = saved(&storage, &mut dev, &store, None);
+        let held = around(&dev.volume, (&written, scale, 2), short.0);
+        assert_eq!(held, ALIKE, "{scale:?}");
+    }
+}
+
+/// One member of the highest reading is expired at the load, which restores the others, and it stands in the piece of
+/// either index shard in turn. A check that keeps the time of the first piece or of restored members alone admits a
+/// start that meets it. Below a durable coverage page no load judges it, and a check that counts it there holds a
+/// start that loads.
+#[test]
+fn an_expired_member_in_any_piece_of_a_mixed_load_holds_a_start_back_unless_a_coverage_page_covers_it()
+ {
+    const MEMBERS: u8 = 8;
+    for piece in 0..SHARDS.len() {
+        let _restarted = crate::storage::restart_sessions();
+        // The owner's hasher places the members, so its storage stands ahead of the medium.
+        let owned = [(); 2].map(|()| storage(1));
+        let arena = || super::super::volume_fixture::arena_with(POOLS.0, POOLS.1);
+        let arenas = [(); 2].map(|()| arena());
+        for (covered, (owned, held)) in [false, true].into_iter().zip(owned.iter().zip(&arenas)) {
+            let of = |n: &u8| super::warm_sim::placed(owned, *n).0 == piece;
+            let high = (1..=MEMBERS).find(of).expect("a member of each shard");
+            assert!(!(1..=MEMBERS).all(|n| of(&n)), "premise: two pieces");
+            let (storage, arena, store) = (storage(1), arena(), media(MEDIA));
+            let (mut dev, script) = fresh(&storage, &arena, &store);
+            for n in 1..=MEMBERS {
+                let times = match n == high {
+                    true => (AHEAD, 10 * SECOND),
+                    false => (TEST_EARLIEST, u64::MAX),
+                };
+                put_for((&storage, &mut dev), &script, (n, 0), times);
+            }
+            let mut written = saved(&storage, &mut dev, &store, None);
+            written.covered.extend(covered.then(|| object_key(high)));
+
+            let (owner, _) = owner_of(owned, held, &written, stood(AHEAD + 60 * SECOND));
+            let warm = owner.volume.recovery_record().warm;
+            let seen = (warm.installed, warm.expired);
+            assert_eq!(seen, (u64::from(MEMBERS) - 1, u64::from(!covered)));
+            let (members, expected) = match covered {
+                true => (u64::from(MEMBERS) - 1, [(true, true); 3]),
+                false => (u64::from(MEMBERS), ALIKE),
+            };
+            let asked = (&written, ClockScale::UtcSmeared, members);
+            let answered = around(&owner.volume, asked, AHEAD);
+            assert_eq!(answered, expected, "piece {piece}, covered {covered}");
+        }
+    }
+}
+
+/// Where the row stands that a later INSERT of its key shadows.
+enum Below {
+    Checkpoint,
+    Suffix,
+}
+
+/// A record over whose names member 1's row of the reading [`AHEAD`] stands below an INSERT of its key from a right
+/// reading, beside member 2. The two hold `versions`. The row was expired at the load of the tenure that filled the
+/// key again, so no REMOVE names it.
+fn shadowed(below: Below, versions: [u64; 2]) -> Written {
+    let pools = || super::super::volume_fixture::arena_with(POOLS.0, POOLS.1);
+    let (storages, arenas) = ([(); 3].map(|()| storage(1)), [(); 3].map(|()| pools()));
+    let store = media(MEDIA);
+    let (high, times) = ((1, versions[0]), (AHEAD, 10 * SECOND));
+    let (mut dev, script) = fresh(&storages[0], &arenas[0], &store);
+    if matches!(below, Below::Checkpoint) {
+        put_for((&storages[0], &mut dev), &script, high, times);
+    }
+    put((&storages[0], &mut dev), &script, (2, TEST_EARLIEST));
+    let mut written = saved(&storages[0], &mut dev, &store, None);
+    if matches!(below, Below::Suffix) {
+        let (mut dev, script) = owner_of(&storages[1], &arenas[1], &written, TRUSTED);
+        put_for((&storages[1], &mut dev), &script, high, times);
+        written = left_by(&storages[1], &mut dev, &written);
+    }
+
+    let late = stood(AHEAD + 60 * SECOND);
+    let (mut dev, script) = owner_of(&storages[2], &arenas[2], &written, late);
+    let warm = dev.volume.recovery_record().warm;
+    assert_eq!((warm.installed, warm.expired), (1, 1), "premise");
+    let right = (TEST_EARLIEST + SECOND, u64::MAX);
+    put_for((&storages[2], &mut dev), &script, (1, versions[1]), right);
+    left_by(&storages[2], &mut dev, &written)
+}
+
+/// A reading above each right time of these cases and below [`AHEAD`].
+const RIGHT: u64 = TEST_EARLIEST + 2 * SECOND;
+
+/// A REMOVE that names the newer entry alone takes it out of the next replay, and the row below it stands again and
+/// is judged. An owner that counted no time of a shadowed row, at its own load, admits that start.
+#[test]
+fn a_row_that_the_removal_of_the_entry_above_it_brings_back_holds_a_start_back() {
+    for below in [Below::Checkpoint, Below::Suffix] {
+        let _restarted = crate::storage::restart_sessions();
+        let written = shadowed(below, [1, 2]);
+        let storage = storage(1);
+        let arena = super::super::volume_fixture::arena_with(POOLS.0, POOLS.1);
+        let (mut dev, _) = owner_of(&storage, &arena, &written, stood(RIGHT));
+        let warm = dev.volume.recovery_record().warm;
+        assert_eq!((warm.installed, warm.expired), (2, 0), "premise");
+        invalidate(&storage, &object_key(1)).expect("the newer entry leaves");
+        let exposed = left_by(&storage, &mut dev, &written);
+        let asked = (&exposed, ClockScale::UtcSmeared, 2);
+        assert_eq!(around(&dev.volume, asked, AHEAD), ALIKE);
+    }
+}
+
+/// While the newer entry stands, the row below it refuses no load. The owner's check holds the start all the same,
+/// until the next reading ends at the row's: nothing tells it whether a REMOVE of the newer entry goes out first.
+#[test]
+fn a_shadowed_row_holds_the_check_to_its_reading_and_no_load() {
+    for below in [Below::Checkpoint, Below::Suffix] {
+        let _restarted = crate::storage::restart_sessions();
+        let written = shadowed(below, [1, 2]);
+        let storage = storage(1);
+        let arena = super::super::volume_fixture::arena_with(POOLS.0, POOLS.1);
+        let (dev, _) = owner_of(&storage, &arena, &written, stood(RIGHT));
+        let asked = (&written, ClockScale::UtcSmeared, 2);
+        let answered = around(&dev.volume, asked, AHEAD);
+        assert_eq!(answered, [(false, true), (true, true), (true, true)]);
+    }
+}
+
+/// A coverage page of the key keeps both entries out of each later load, whichever of them is removed. The same
+/// record under pages that do not hold the key still counts the row, so a reader that is not handed the coverage
+/// holds a start that loads.
+#[test]
+fn a_shadowed_row_below_a_coverage_page_holds_no_start_back() {
+    for below in [Below::Checkpoint, Below::Suffix] {
+        let _restarted = crate::storage::restart_sessions();
+        let mut written = shadowed(below, [0, 0]);
+        for covered in [false, true] {
+            written.covered.extend(covered.then(|| object_key(1)));
+            let storage = storage(1);
+            let arena = super::super::volume_fixture::arena_with(POOLS.0, POOLS.1);
+            let (dev, _) = owner_of(&storage, &arena, &written, stood(RIGHT));
+            let members = 2 - u64::from(covered);
+            let asked = (&written, ClockScale::UtcSmeared, members);
+            let answered = around(&dev.volume, asked, AHEAD);
+            let expected = [(covered, true), (true, true), (true, true)];
+            assert_eq!(answered, expected, "covered {covered}");
+        }
+    }
+}
+
+/// The row's own removal is recorded, alone as the half of a REPLACE or with the removal of the entry above it. Each
+/// later replay over the same names takes the row out again, so a load that counts each discarded row's time holds a
+/// start that loads.
+#[test]
+fn a_row_that_a_removal_names_holds_no_start_of_a_later_owner_back() {
+    for both in [false, true] {
+        let _restarted = crate::storage::restart_sessions();
+        let pools = || super::super::volume_fixture::arena_with(POOLS.0, POOLS.1);
+        let (storages, arenas) = ([(); 3].map(|()| storage(1)), [(); 3].map(|()| pools()));
+        let store = media(MEDIA);
+        let (mut dev, script) = fresh(&storages[0], &arenas[0], &store);
+        put((&storages[0], &mut dev), &script, (1, AHEAD));
+        put((&storages[0], &mut dev), &script, (2, TEST_EARLIEST));
+        let named = saved(&storages[0], &mut dev, &store, None);
+
+        let (mut dev, script) = owner_of(&storages[1], &arenas[1], &named, stood(AHEAD));
+        assert_eq!(dev.volume.recovery_record().warm.installed, 2, "premise");
+        put(
+            (&storages[1], &mut dev),
+            &script,
+            (1, TEST_EARLIEST + SECOND),
+        );
+        if both {
+            invalidate(&storages[1], &object_key(1)).expect("the newer entry leaves");
+        }
+        let written = left_by(&storages[1], &mut dev, &named);
+
+        let (dev, _) = owner_of(&storages[2], &arenas[2], &written, stood(RIGHT));
+        let asked = (&written, ClockScale::UtcSmeared, 2 - u64::from(both));
+        assert_eq!(around(&dev.volume, asked, AHEAD), [(true, true); 3]);
+    }
+}
+
+/// The refill's time is the only high one. A check that counts a first fill's time alone admits the start, and so
+/// does one that asks no time where the record names no checkpoint yet: the start behind such a restart loads the
+/// checkpoint that the drain publishes.
+#[test]
+fn a_refill_at_a_later_version_holds_a_start_over_a_record_with_no_checkpoint_and_over_its_first() {
+    let _restarted = crate::storage::restart_sessions();
+    let storage = storage(1);
+    let arena = super::super::volume_fixture::arena_with(POOLS.0, POOLS.1);
+    let store = media(MEDIA);
+    let (mut dev, script) = fresh(&storage, &arena, &store);
+    for (version, earliest) in [(1, TEST_EARLIEST), (2, AHEAD)] {
+        let times = (earliest, u64::MAX);
+        put_for((&storage, &mut dev), &script, (1, version), times);
+    }
+    let named = saved(&storage, &mut dev, &store, None);
+    let unnamed = ShardRecord {
+        checkpoint: None,
+        ..named.record
+    };
+    let asked = [AHEAD - 1, AHEAD].map(|latest| {
+        let next = read_as(stood(latest), false);
+        dev.volume.admit_restart(&next.start(), &unnamed, false)
+    });
+    assert_eq!(asked, [Err(BEHIND), Ok(())]);
+    let smeared = (&named, ClockScale::UtcSmeared, 1);
+    assert_eq!(around(&dev.volume, smeared, AHEAD), ALIKE);
+}
+
+/// A check that leaves out the bound itself, adds a slack of its own, or keeps the latest time in place of the
+/// highest answers one of these readings otherwise than the load.
+#[test]
+fn the_check_and_the_load_answer_alike_around_the_highest_reading_that_a_member_s_time_came_from() {
+    for scale in [ClockScale::UtcSmeared, ClockScale::UtcStepped] {
+        let _restarted = crate::storage::restart_sessions();
+        let storage = storage_changed(|config| config.volume.clock.scale = scale);
+        let arena = super::super::volume_fixture::arena_with(POOLS.0, POOLS.1);
+        let store = media(MEDIA);
+        let (mut dev, script) = fresh(&storage, &arena, &store);
 
         put((&storage, &mut dev), &script, (1, TEST_EARLIEST));
         put((&storage, &mut dev), &script, (2, TEST_EARLIEST));
         let level = saved(&storage, &mut dev, &store, None);
-        let around = |volume: &TestVolume<'_, '_>, written: &Written, kept: u64| {
-            [kept - 1, kept, kept + 1].map(|latest| answers(volume, (written, scale, 2), latest))
-        };
-        let filled = around(&dev.volume, &level, TEST_EARLIEST);
+        let filled = around(&dev.volume, (&level, scale, 2), TEST_EARLIEST);
         assert_eq!(filled, ALIKE, "{scale:?}: behind two fills");
 
         put((&storage, &mut dev), &script, (1, AHEAD));
         let right = TEST_EARLIEST + 1_000_000;
         put((&storage, &mut dev), &script, (2, right));
         let ahead = saved(&storage, &mut dev, &store, Some(level.named));
-        let overwritten = around(&dev.volume, &ahead, AHEAD);
+        let overwritten = around(&dev.volume, (&ahead, scale, 2), AHEAD);
         assert_eq!(overwritten, ALIKE, "{scale:?}: behind two overwrites");
 
         invalidate(&storage, &object_key(1)).expect("member 1 leaves");

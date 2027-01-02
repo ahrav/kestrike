@@ -71,6 +71,8 @@ struct Kept {
     begun: Cell<Option<u32>>,
     tracked: Cell<Option<u64>>,
     resumed: Cell<Option<u64>>,
+    /// The lines on a held planned restart that the owner's emitter said, one turn after another.
+    held: std::cell::RefCell<Vec<String>>,
 }
 
 fn composed(
@@ -92,9 +94,16 @@ fn composed_with(
     let kept = Rc::new(Kept::default());
     crate::net::owner_drain_tests::reset_drains();
     let (probe, next) = (Rc::clone(&kept), Rc::clone(at));
+    let mut told = crate::host::range_serves::Told::default();
     let left = probed(
         move |turn: Turn<'_, '_>| {
             NOW.set(turn.now);
+            told.turned(turn.owner, turn.duties, &|line| {
+                let line = line.to_string();
+                if line.starts_with("a planned restart is held") {
+                    probe.held.borrow_mut().push(line);
+                }
+            });
             if GROWN.get() && turn.registry.borrow().admin.is_none() {
                 let admin = crate::storage::device::ScriptedAdmin::grown("scripted:grown-roll");
                 turn.registry.borrow_mut().admin = Some(admin);
@@ -1222,6 +1231,30 @@ const STOPPED: Reading = Reading::untrusted(Untrusted::NoWriterUpdate);
 
 const UNSYNCHRONIZED: Reading = Reading::untrusted(Untrusted::Unknown);
 
+/// A reading that ends at the one that the members' times came from, and one that ends about five seconds below it.
+const LEVEL: Reading = Reading {
+    earliest: TEST_EARLIEST - 2_000_000,
+    latest: TEST_EARLIEST,
+    trust: Trust::Trusted,
+};
+
+const BEHIND: Reading = Reading {
+    earliest: TEST_EARLIEST - 5_000_000_000,
+    latest: TEST_EARLIEST - 5_000_000_000 + 2_000_000,
+    trust: Trust::Trusted,
+};
+
+const BACKWARD: ClockReason = ClockReason::Other(ClockOther::BackwardStep);
+
+fn refused_behind() -> StartRefusal {
+    StartRefusal::Clock {
+        reason: Some(BACKWARD),
+        width_ns: 2_000_000,
+        bound_ns: hosted().storage.volume.clock.max_uncertainty_ns,
+        waits: false,
+    }
+}
+
 fn reason_of(reading: Reading) -> ClockReason {
     match reading.trust {
         Trust::Trusted => ClockReason::Contract(ClockContractFailure::WidthExceeded),
@@ -1258,16 +1291,36 @@ fn read_as(reading: Reading, waits: bool) -> Composition {
     })
 }
 
-fn held_under(left: &Requested, reading: Reading) {
-    use crate::host::serve::loop_tests::staged_reading_on;
-    use crate::storage::{LoadRefusal, MetadataOutcome};
+/// A start over the medium and the record that `left`'s run drained and left holds its load on the clock under
+/// `reading`, for `reason`.
+fn held_for(left: &Requested, reading: Reading, reason: ClockReason) {
+    use crate::host::serve::Custody;
+    use crate::host::serve::loop_tests::{REFUSED, staged_reading_on};
+    use crate::storage::{LoadCause, LoadRefusal, MetadataOutcome};
     let volume = left.volume.clone();
+    let caused = Rc::new(Cell::new((None, None)));
+    let seen = Rc::clone(&caused);
+    REFUSED.with(|observer| {
+        observer.replace(Some(Box::new(move |unbrought, _| {
+            if let Custody::Owner(owner) = &unbrought.custody {
+                let warm = owner.recovery_report().warm;
+                seen.set((warm.cause, warm.reason));
+            }
+        })));
+    });
     let short = staged_reading_on(volume, left.registry.clone(), reading, |staged| {
         staged.err()
     });
+    REFUSED.with(|observer| observer.replace(None));
     let outcome = short.and_then(|(_, outcome)| outcome);
     let unrestorable = MetadataOutcome::Unloadable(LoadRefusal::Unrestorable);
     assert_eq!(outcome, Some(unrestorable), "{reading:?}");
+    let clock = (Some(LoadCause::Clock), Some(reason));
+    assert_eq!(caused.get(), clock, "{reading:?}");
+}
+
+fn held_under(left: &Requested, reading: Reading) {
+    held_for(left, reading, reason_of(reading));
 }
 
 #[test]
@@ -1280,30 +1333,70 @@ fn a_requested_restart_is_refused_where_the_next_start_s_reader_finds_the_clock_
     held_under(&left, STOPPED);
 }
 
-/// The members' times came from a reading five seconds above the one of the next start's reader. The owner that
-/// drains on it ends, and each start behind it refuses its load.
+/// The members' times came from a reading five seconds above the one of the next start's reader. Two runs of one
+/// tenure: the first is asked under that reading, is refused and serves on, so it leaves no medium to start over.
+/// The second is asked under a right reading, drains and ends, and the start over the medium that it left meets the
+/// lower reading and holds its load for the reason that the first run's refusal named.
 #[test]
 fn a_requested_restart_is_refused_by_name_where_the_next_start_s_clock_stands_below_a_member_s() {
-    let earliest = TEST_EARLIEST - 5_000_000_000;
-    let behind = Reading {
-        earliest,
-        latest: earliest + 2_000_000,
-        trust: Trust::Trusted,
-    };
-    let refused = StartRefusal::Clock {
-        reason: Some(ClockReason::Other(ClockOther::BackwardStep)),
-        width_ns: 2_000_000,
-        bound_ns: hosted().storage.volume.clock.max_uncertainty_ns,
-        waits: false,
-    };
-    refused_before_any_drain(read_as(behind, false), refused);
+    let refused = refused_behind();
+    refused_before_any_drain(read_as(BEHIND, false), refused);
     // The owner's report line ends with the refusal's debug text.
     let told = format!("{refused:?}");
     assert!(told.contains("reason: Some(Other(BackwardStep))"), "{told}");
 
     let (left, _) = composed(restart_request, vec![hosted()], &Rc::default(), |_| {});
     assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
-    held_under(&left, behind);
+    held_for(&left, BEHIND, BACKWARD);
+}
+
+/// A due roll asks again at each view. Its next start's reader first waits for a clock that is not synchronized, then
+/// trusts one that stands below the members' times, then reads that clock a little later and wider. The owner's
+/// emitter says one line for each reason and none for the numbers that moved. One that compares the stage alone says
+/// nothing of the second reason, and one that compares the whole refusal says a third line.
+#[test]
+fn the_owner_s_line_on_a_held_roll_is_said_once_for_each_reason_of_the_clock() {
+    let wider = Reading {
+        latest: BEHIND.latest + 1_000_000,
+        ..BEHIND
+    };
+    let compositions = vec![
+        read_as(UNSYNCHRONIZED, true),
+        read_as(BEHIND, false),
+        read_as(wider, false),
+        hosted(),
+    ];
+    CHECKS.with(|checks| checks.borrow_mut().clear());
+    let at = Rc::new(Cell::new(0));
+    let (switch, widest) = (Rc::clone(&at), Rc::new(Cell::new(0)));
+    let seen = Rc::clone(&widest);
+    let (left, kept) = composed_with(
+        (restart_request, never),
+        compositions,
+        &at,
+        |duties| duties.roll_due = true,
+        move |slot| {
+            let duties = slot.as_ref().expect("the harness keeps its duties");
+            if let Some(StartRefusal::Clock { width_ns, .. }) = duties.start_refused() {
+                seen.set(seen.get().max(width_ns));
+            }
+            // Each refused composition is asked twice.
+            let checks = CHECKS.with(|checks| checks.borrow().len());
+            switch.set((checks / 2).min(3));
+        },
+    );
+    assert_eq!(widest.get(), 3_000_000, "premise: the width moved");
+    let line =
+        "a planned restart is held: the next start is refused at its stage load: Clock { reason: ";
+    let said = [
+        "Some(Other(Provider(ProviderCause(Unknown)))), width_ns: 0, bound_ns: 4000000, waits: true }",
+        "Some(Other(BackwardStep)), width_ns: 2000000, bound_ns: 4000000, waits: false }",
+    ];
+    assert_eq!(
+        *kept.held.borrow(),
+        said.map(|rest| format!("{line}{rest}"))
+    );
+    assert_eq!(left.exit, Exit::Rerun(Rerun::Planned));
 }
 
 #[test]
@@ -1603,26 +1696,32 @@ fn a_bound_roll_waits_under_an_awaited_reading_and_starts_in_the_same_tenure_onc
 fn a_next_start_s_reading_that_turns_between_the_check_and_the_stop_resumes_the_restart_at_the_withdrawal()
  {
     let control = unrequested();
-    for turned in [
-        read_as(WIDE, false),
-        read_as(DISRUPTED, false),
-        read_as(UNSYNCHRONIZED, true),
+    for (first, turned, refused) in [
+        (hosted(), read_as(WIDE, false), clocked(WIDE)),
+        (hosted(), read_as(DISRUPTED, false), clocked(DISRUPTED)),
+        (
+            hosted(),
+            read_as(UNSYNCHRONIZED, true),
+            awaited(UNSYNCHRONIZED),
+        ),
+        // A check that asks for the members' times at the request alone withdraws here.
+        (
+            read_as(LEVEL, false),
+            read_as(BEHIND, false),
+            refused_behind(),
+        ),
     ] {
         let reading = turned.reading;
         let at = Rc::new(Cell::new(0));
         let switch = Rc::clone(&at);
         let (left, kept) = with_cell(&FILL_AFTER_RESUME, true, || {
-            composed(restart_request, vec![hosted(), turned], &at, move |slot| {
+            composed(restart_request, vec![first, turned], &at, move |slot| {
                 let duties = slot.as_ref().expect("the harness keeps its duties");
                 if duties.planned_state() == Some(crate::failover::planned::State::Sealed) {
                     switch.set(1);
                 }
             })
         });
-        let refused = match reading.waits {
-            true => awaited(reading.reading),
-            false => clocked(reading.reading),
-        };
         assert_eq!(bindings(), [Binding::Accept], "{reading:?}");
         assert_eq!(kept.refused.get(), Some(refused), "{reading:?}");
         assert!(

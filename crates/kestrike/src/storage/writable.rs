@@ -292,6 +292,8 @@ pub struct WritableFill<'s, 'a, P: Platform> {
     promise: Option<TailPromise<'s>>,
     /// `bound` is zero while the reservation owns a filling slot. After a bind, the slot is resident and `bound` counts the credits the fill must return.
     pub(super) bound: u8,
+    /// The pair that the bind stored with the slot, absent ahead of it. Each later try publishes under this pair.
+    pub(super) pair: PortableExpiry,
     pub(super) busy: bool,
     /// Whether the extent, the record and the credits left this owner: to a publication in place, or by its disposal. Every later end does nothing.
     pub(super) spent: bool,
@@ -725,6 +727,7 @@ fn revalidated<'s, 'a, P: Platform>(
                 kept,
                 promise,
                 bound: 0,
+                pair: PortableExpiry::ABSENT,
                 busy: false,
                 spent: false,
             })

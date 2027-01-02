@@ -97,6 +97,4 @@ pub struct ClockReport {
     /// The monotonic sample taken after the last trusted reading; `None` before the first. A reader subtracts it from its own sample for the reading's age.
     pub last_trusted_at: Option<u64>,
     pub absent: AbsentCounts,
-    /// The pair of the highest reading among those that the volume bound and those that its committed load judged; absent before the first. It never falls, also when its member leaves: a start that it holds back is admitted once the clock has passed that reading.
-    pub(crate) highest: PortableExpiry,
 }

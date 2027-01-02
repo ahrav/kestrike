@@ -25,6 +25,10 @@ pub(super) struct Clock {
     /// The last conversion under `pair`: the live deadline in whole seconds and what it gave.
     converted: Option<(u32, Result<PortableExpiry, Absent>)>,
     pub(super) report: ClockReport,
+    /// The pair of the highest reading among those of the publications that were admitted and those of the rows that the committed load read: each row that it judged, the expired ones included, and each row that a newer entry shadowed there. Absent before the first. It never falls, also when its member leaves. `Volume::admit_start` refuses a start that loads while the latest bound of that start's reading lies below it.
+    pub(super) highest: PortableExpiry,
+    /// The pair of the highest reading among the rows that a newer entry shadows in the warm load under way, each of which a later load can judge. The load's commit takes it into `highest`.
+    pub(super) shadowed: PortableExpiry,
 }
 
 impl Clock {
@@ -35,6 +39,8 @@ impl Clock {
             expected_at: None,
             converted: None,
             report: ClockReport::default(),
+            highest: PortableExpiry::ABSENT,
+            shadowed: PortableExpiry::ABSENT,
         }
     }
 

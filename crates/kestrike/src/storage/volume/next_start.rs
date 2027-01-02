@@ -14,11 +14,14 @@
 //!   `Composed::load_limits` derives both sides.
 //! - SCALE-KEPT: `admit_start` returns [`StartRefusal::Scale`], with both scales, when the start's clock scale
 //!   differs from the serving storage's clock scale.
-//! - READING-KEPT: where the start loads, `admit_start` returns [`StartRefusal::Clock`] with the reason
-//!   `BackwardStep` when [`Recovery::retained`], the load's own judgment of a stored pair, gives it under the
-//!   start's reading for the pair of the volume's highest reading (`ClockReport::highest`). That pair stays when its
-//!   member leaves, so a start can be refused over a pair that its load would not meet, until the start's latest
-//!   bound reaches that reading.
+//! - READING-KEPT: where the start loads and its clock reader's wait has ended, `admit_start` returns
+//!   [`StartRefusal::Clock`] with the reason `BackwardStep` when [`Recovery::retained`], the load's own judgment of a
+//!   stored pair, gives it under the start's reading for the pair of the volume's highest reading (`Clock::highest`).
+//!   It gives it while the reading's latest bound lies below the kept reading, and a latest bound at the kept reading
+//!   ends that hold. The load refuses by the same comparison only for a pair that it judges. The kept pair stays when
+//!   its member leaves, and it can be that of a row which a newer entry shadows at the load, so a start can be refused
+//!   whose load would pass. How long a hold lasts is not bounded: a clock can stand, be set back again or repeat a
+//!   second, and a later publication can raise the kept reading.
 //! - RECORD-HELD: `admit_restart` returns [`StartRefusal::Named`] when `restart::layout_holds` refuses the record
 //!   under the bound layout, and [`StartRefusal::PageCap`] when `Fencing::page_bytes` refuses the record.
 //! - LOAD-ROUTED: with a warm source, `admit_start` returns [`StartRefusal::Load`] with the outcome that
@@ -624,17 +627,16 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             }
         }
         match loads {
-            true => clock_admits(&composed.clock, &next.reading, self.clock.report.highest),
+            true => clock_admits(&composed.clock, &next.reading, self.clock.highest),
             false => Ok(()),
         }
     }
 
-    /// Raises the volume's highest reading to the one that `pair` came from, where that is higher. Each caller has just
-    /// bound `pair` to a slot of this volume.
+    /// Raises the volume's highest reading to the one that `pair` came from, where that is higher. The caller's
+    /// publication has just been admitted under `pair`: a slot that is bound and not published gives the next load no row.
     #[inline(always)]
-    pub(crate) fn pair_stored(&mut self, pair: PortableExpiry) {
-        let report = &mut self.clock.report;
-        report.highest = report.highest.higher(pair);
+    pub(crate) fn pair_published(&mut self, pair: PortableExpiry) {
+        self.clock.highest = self.clock.highest.higher(pair);
     }
 
     pub(crate) fn count_members(&self, count: &mut MemberCount) -> Counted {
@@ -683,7 +685,7 @@ fn clock_admits(
     let reading = read.reading;
     let recovery = Recovery::new(&next.encode(), next, &reading, read.sample);
     let verdict = match recovery.retained((highest.deadline_ns, highest.lifetime_ms)) {
-        Err(Withheld::BackwardStep) => Err(Withheld::BackwardStep),
+        Err(Withheld::BackwardStep) if !read.waits => Err(Withheld::BackwardStep),
         _ => recovery.verdict(),
     };
     let reason = match verdict {

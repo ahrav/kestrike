@@ -1701,6 +1701,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         let replacing = !load.lost.is_empty();
         let holed = load.damage.as_ref().is_some_and(failed) || replacing;
         self.storage.readiness.hold_past_open(holed);
+        self.clock.shadowed = load.shadowed;
         let loss = load.damage.as_ref().map(Damage::cause);
         let suffix = &load.suffix;
         let overlong = (suffix.overlong > 0).then_some(LoadCause::Saved);
@@ -1918,6 +1919,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             Some(until) => reader.reading_units(self.metadata.retries, until),
             None => reader,
         };
+        reader.reading_coverage(Arc::clone(&source.coverage));
         let slots = self.descriptor.slot_count;
         let shares = self.storage.pool().image.tables.shares_tails();
         self.metadata.places = shares.then(|| Arc::new(ReadPlaces::new(slots)));
@@ -2909,8 +2911,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         }
         warm.stage = Stage::Done;
         let highest = warm.converted.iter().map(|piece| piece.highest);
-        let report = &mut self.clock.report;
-        report.highest = highest.fold(report.highest, PortableExpiry::higher);
+        let highest = highest.fold(self.clock.shadowed, PortableExpiry::higher);
+        self.clock.highest = self.clock.highest.higher(highest);
         self.metadata.places = None;
         self.recovery.warm_installed(warm.installed);
         if let Some(touches) = self.touches.as_mut().filter(|_| warm.installed > 0) {

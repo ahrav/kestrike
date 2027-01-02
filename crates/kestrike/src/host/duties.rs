@@ -264,8 +264,11 @@ use crate::storage::checkpoint::{
 use crate::storage::page_coverage::{
     Cover, Entry as CoverageEntry, PageReply, PageRequest, Withdraw,
 };
+use crate::storage::portable::ClockReason;
 use crate::storage::store::{AT_ONCE, Read, Refusal, Store, StoreError, Version, WatermarkLog};
-use crate::storage::{CaptureError, Disk, Platform, PolledRefusal, PolledReport, Readiness};
+use crate::storage::{
+    CaptureError, Disk, Platform, PolledRefusal, PolledReport, Readiness, StartRefusal,
+};
 
 /// `Viewing`, `Confirming` and `Opening` each cover both an outstanding job and the wait before its retry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -504,6 +507,36 @@ type Snapshot = (
 
 type Viewed<R> = Result<Read<R>, StoreError>;
 
+/// What an owner's line on a held planned restart said last: the refusal's stage with [`Duties::start_words`], and the
+/// reason of the clock that held the start.
+#[derive(Debug, Default)]
+pub struct StartTold {
+    stage: Option<(&'static str, Option<String>)>,
+    reason: Option<ClockReason>,
+}
+
+impl StartTold {
+    /// The refusal of `duties`' last start admission where the line has to be said: its stage or its words differ from
+    /// what was said last, as [`Duties::start_changed`] judges, or the clock holds the start for another reason than
+    /// the one said last. A refusal in which a number alone moved, as the width of a reading, gives `None`.
+    pub fn turned<S: Store, L: WatermarkLog, P: Platform>(
+        &mut self,
+        duties: &Duties<'_, S, L, P>,
+    ) -> Option<StartRefusal> {
+        let refused = duties.start_refused();
+        let reason = match refused {
+            Some(StartRefusal::Clock { reason, .. }) => reason,
+            _ => None,
+        };
+        let changed = duties.start_changed(&mut self.stage);
+        if !changed && (reason.is_none() || reason == self.reason) {
+            return None;
+        }
+        self.reason = reason;
+        refused
+    }
+}
+
 pub struct Duties<'l, S, L, P: Platform> {
     /// The gate of the owner's reclaim step, [`Owner::owner_reclaim`], and of the planned transfer, which only test
     /// builds and a build under the lab cfg construct. A transfer job carries it while it runs.
@@ -651,7 +684,7 @@ pub struct Duties<'l, S, L, P: Platform> {
     /// The host of the last word that named a standby short, until a word says that the same host can hold the set.
     standby_short: Option<Host>,
     composing: Option<Box<dyn roll::Composes>>,
-    start_refused: Option<crate::storage::StartRefusal>,
+    start_refused: Option<StartRefusal>,
     /// The words of the last refusal of the next start's configuration file, beside `StartRefusal::File`.
     start_words: Option<String>,
     /// A judgment of the next start's configuration file admitted the start that is being asked for.

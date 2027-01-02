@@ -71,10 +71,11 @@ use crate::index::{Key, KeyHasher, KeyPair, LANES, reduce};
 use crate::net::ownership::Shard;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use super::super::IO_UNIT;
 use super::super::allocation::AllocationId;
+use super::super::cache::coverage::Coverage;
 use super::super::device::{BlockWrite, DeviceStatus, RefusalReason};
 use super::super::extent::LOCATOR_START_LIMIT;
 use super::super::geometry::{DIRECT_UNITS, EXTENT_LIMIT};
@@ -93,7 +94,7 @@ use super::delta::{BlockHole, Identity, identity_of};
 use super::delta_replay::{
     Fate, Fold, Listed, Patch, Seek, Settle, SuffixReport, Unlisted, replayed,
 };
-use super::held::{Lists, Live, LiveEntry};
+use super::held::{Lists, Live, LiveEntry, shadowed_pair};
 use super::load_guard::{
     LoadCause, LoadLimits, LoadRefusal, apart_in_bounds, checked, direct, end_fits,
     entry_in_bounds, extent_range, fingerprint, key_high, shared_key,
@@ -1771,6 +1772,10 @@ pub struct SlotLoad {
     pub lost: Vec<u32>,
     /// The slot's entries a suffix entry superseded.
     pub slot_superseded: u64,
+    /// The pair of the highest reading among the superseded entries of the slot and of the suffix that a later load can
+    /// judge, as `shadowed_pair` of `held` gives them; absent where there is none, and in a load of a decode that was
+    /// handed no coverage.
+    pub(crate) shadowed: PortableExpiry,
     /// The slot's entries withheld because the reader does not admit their session.
     pub slot_withheld: u64,
     /// The slot's whole entries the decode found on its intact units, before the suffix.
@@ -1805,6 +1810,7 @@ impl SlotLoad {
             suffix: SuffixReport::default(),
             lost: Vec::new(),
             slot_superseded: 0,
+            shadowed: PortableExpiry::ABSENT,
             slot_withheld: 0,
             slot_found: 0,
             disputed_units: 0,
@@ -2078,6 +2084,7 @@ fn classify(chunk: &mut Chunk, patch: Option<&Patch>, context: &Context) -> Gone
     let patch = patch.filter(|patch| !patch.is_empty());
     let (mut gone, mut dropped) = (Gone::default(), std::mem::take(&mut chunk.dropped));
     let (mut ahead, mut seek) = (chunk.run().skip(AHEAD), Seek::default());
+    let mut shadowed = PortableExpiry::ABSENT;
     for (at, (entry, extents)) in chunk.run().enumerate() {
         if let (Some(patch), Some((entry, extents))) = (patch, ahead.next()) {
             patch.request(&entry.identity, extents);
@@ -2095,8 +2102,12 @@ fn classify(chunk: &mut Chunk, patch: Option<&Patch>, context: &Context) -> Gone
             Fate::Superseded if KEEP_SUPERSEDED.with(std::cell::Cell::get) => Fate::Kept,
             fate => fate,
         };
-        if let (Fate::Excluded, Some(places)) = (fate, &context.places) {
+        if let (Fate::Excluded, Some(places)) = (fate, context.places()) {
             places.excluded(entry.identity.allocation);
+        }
+        if fate == Fate::Superseded {
+            let pair = shadowed_pair(context.coverage(), &entry.identity, entry.expiry());
+            shadowed = shadowed.higher(pair);
         }
         if misfit || fate != Fate::Kept {
             dropped.resize(chunk.entries.len().div_ceil(64), 0);
@@ -2109,6 +2120,7 @@ fn classify(chunk: &mut Chunk, patch: Option<&Patch>, context: &Context) -> Gone
         }
     }
     drop(ahead);
+    context.shadow(shadowed);
     chunk.dropped = dropped;
     gone
 }
@@ -2267,6 +2279,17 @@ pub(crate) fn mark(bits: &mut [u64], start: u64, end: u64) -> bool {
     seen
 }
 
+/// What the volume hands a decode ahead of its first job, and what the jobs give back beside their results. It stands
+/// behind one pointer of the context, so [`SlotDecode::bytes`], which the plans of a start charge, keeps its figure.
+#[derive(Debug, Default)]
+struct Beside {
+    places: Option<Arc<ReadPlaces>>,
+    /// The coverage that the load's conversion omits entries under.
+    coverage: Option<Arc<Coverage>>,
+    /// The pair of the highest reading among those that [`shadowed_pair`] gave for the superseded entries so far.
+    shadowed: Mutex<PortableExpiry>,
+}
+
 /// What every job of one slot decode reads, and its `destinations` destinations: destination `d` owns the keys whose
 /// `hasher` fingerprints route to the `d`th of `destinations` enabled shards, the slots `[d·slots, (d+1)·slots)` and
 /// the payload units `d·units` to `(d+1)·units` past the payload start, so every key, slot and unit has one
@@ -2286,7 +2309,7 @@ struct Context {
     routing: std::sync::OnceLock<Option<KeyHasher>>,
     /// A successful `routing.set(stated)` with `marks == false` sets `unmarked` to true, indicating that every row in the slot is free of read marks.
     unmarked: std::sync::atomic::AtomicBool,
-    places: Option<Arc<ReadPlaces>>,
+    beside: Option<Arc<Beside>>,
     destinations: usize,
     slots: u64,
     units: u64,
@@ -2737,8 +2760,9 @@ impl ReplayJob {
         #[cfg(test)]
         REPLAYS.with(|replays| replays.set(replays.get() + 1));
         let context = Arc::clone(&self.context);
-        let (live, report, patch, checked) = settle.settled();
-        if let Some(places) = &context.places {
+        let (live, report, patch, checked, shadowed) = settle.settled(context.coverage());
+        context.shadow(shadowed);
+        if let Some(places) = context.places() {
             places.replayed(&live);
         }
         let firsts = self.judged(&report, &checked).into_iter().map(|at| {
@@ -3113,8 +3137,16 @@ struct Rest {
 
 impl SlotDecode {
     pub(in crate::storage) fn reading_places(&mut self, places: Arc<ReadPlaces>) {
+        self.reading_beside(|beside| beside.places = Some(places));
+    }
+
+    pub(in crate::storage) fn reading_coverage(&mut self, coverage: Arc<Coverage>) {
+        self.reading_beside(|beside| beside.coverage = Some(coverage));
+    }
+
+    fn reading_beside(&mut self, set: impl FnOnce(&mut Beside)) {
         let Some(replay) = self.replay.take() else {
-            unreachable!("a decode takes its places ahead of its first job");
+            unreachable!("a decode takes its places and its coverage ahead of its first job");
         };
         let ReplayJob {
             context,
@@ -3129,9 +3161,9 @@ impl SlotDecode {
             last,
         } = *replay;
         drop(context);
-        Arc::get_mut(&mut self.context)
-            .expect("no job of the decode has started")
-            .places = Some(places);
+        let context = Arc::get_mut(&mut self.context).expect("no job of the decode has started");
+        let beside = context.beside.get_or_insert_default();
+        set(Arc::get_mut(beside).expect("the context alone holds it"));
         self.replay = Some(Box::new(ReplayJob {
             context: Arc::clone(&self.context),
             prefix,
@@ -3181,7 +3213,7 @@ impl SlotDecode {
             hasher,
             routing: std::sync::OnceLock::new(),
             unmarked: std::sync::atomic::AtomicBool::new(false),
-            places: None,
+            beside: None,
             destinations,
             slots,
             units: payload,
@@ -3965,6 +3997,29 @@ impl SlotDecode {
 }
 
 impl Context {
+    fn places(&self) -> Option<&ReadPlaces> {
+        self.beside.as_ref()?.places.as_deref()
+    }
+
+    fn coverage(&self) -> Option<&Coverage> {
+        self.beside.as_ref()?.coverage.as_deref()
+    }
+
+    /// Takes `pair`, the highest of the superseded entries that one job saw, into the load's.
+    fn shadow(&self, pair: PortableExpiry) {
+        if let Some(beside) = &self.beside {
+            let mut held = (beside.shadowed.lock()).unwrap_or_else(PoisonError::into_inner);
+            *held = held.higher(pair);
+        }
+    }
+
+    fn shadowed(&self) -> PortableExpiry {
+        let held = |beside: &Arc<Beside>| {
+            *(beside.shadowed.lock()).unwrap_or_else(PoisonError::into_inner)
+        };
+        self.beside.as_ref().map_or(PortableExpiry::ABSENT, held)
+    }
+
     /// Whether `bytes` decode as unit `unit` under `write` by every check of [`Context::unit`]. The decode's counts
     /// go to a scratch tally, and `rows` keeps its length.
     #[cold]
@@ -4121,7 +4176,7 @@ impl Context {
                 rows.truncate(from);
                 return Err(content);
             }
-            if let (Form::Placed, Some(places)) = (form, &self.places) {
+            if let (Form::Placed, Some(places)) = (form, self.places()) {
                 let packed = &payload[ROWS_AT..ROWS_AT + filled * stride];
                 for row in packed.chunks_exact(stride) {
                     let word = |at: usize| u64::from_le_bytes(row[at..at + 8].try_into().unwrap());
@@ -4378,6 +4433,7 @@ impl SlotDecode {
             suffix: report,
             lost,
             slot_superseded,
+            shadowed: self.context.shadowed(),
             slot_withheld,
             slot_found: found,
             disputed_units: self.disputed,

@@ -14,12 +14,14 @@ use super::super::extent::{ExtentLocator, work_bound};
 use super::super::lookup::LookupError;
 use super::super::lookup_tests::lookup;
 use super::super::owner_fixture::{ask_sweep, write_holds, write_tokens};
+use super::super::portable::scripted::{ScriptedClock, TEST_EARLIEST};
+use super::super::portable::{ClockOther, ClockReason};
 use super::super::publication::{CUT, Cut, Kept};
 use super::super::publication_tests::{DEADLINE, drain as serve};
 use super::super::publish_tests::{TRIES, budget, key, refs};
 use super::super::record::{Crc32c, ExtentPosition, RecordIdentity, encode_header};
-use super::super::recovery::session_at;
 use super::super::recovery::suffix::{SuffixLimits, SuffixLog, SuffixShort};
+use super::super::recovery::{LoadRefusal, session_at};
 use super::super::tail_page::{TAIL_ROWS, TailPlace, open_row};
 use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{
@@ -32,10 +34,14 @@ use super::super::{
     CaptureError, ExtentLease, FillPublishError, FillReserveError, ReadStatus, ReceiveError,
     Storage, WritableFill,
 };
+use super::StartRefusal;
+use super::next_start_tests::Composition;
 use super::removed_slot_tests::{free, invalidate, settle};
+use super::warm::Sourced;
 use super::warm_sim::{
-    SUFFIX_LIMITS, TenureA, cold, config_changed, formed, index_over, layout, regioned,
-    storage_changed, storage_over, storage_with_fills, tenure, tenure_a_with, warm_device,
+    LoadClock, SECOND, SUFFIX_LIMITS, TenureA, cold, config_changed, formed, index_over, layout,
+    regioned, storage_changed, storage_over, storage_with_fills, tenure, tenure_a_with,
+    warm_device,
 };
 use crate::bind::DeviceKind;
 use crate::failover::records::{Ancestry, Layout, ShardRecord, Suffix};
@@ -2412,6 +2418,80 @@ fn the_entry_cap_counts_the_answered_objects_that_wait_for_their_insert() {
     assert_eq!(third, Err(FillPublishError::History(SuffixShort::Room)));
     let again = answered(&storage, &mut dev, 2);
     assert!(again.is_ok(), "it takes the place of a waiting version");
+}
+
+/// The object is in the index from its answer on, and its INSERT goes out behind its page. Its time counts once, from
+/// the answer: an owner that counts it at the INSERT alone admits a start in between, whose load meets it where the
+/// page lands first.
+#[test]
+fn an_answered_object_s_time_holds_a_start_back_ahead_of_its_page_s_end_and_behind_it() {
+    const AHEAD: u64 = TEST_EARLIEST + 5 * SECOND;
+    let backward = ClockReason::Other(ClockOther::BackwardStep);
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let a = first_tenure();
+    let (storage, arena) = (answering(64), buffers());
+    let mut dev = second(&storage, &arena, &a);
+    let (clock, script) = ScriptedClock::with_script();
+    script.trusted(AHEAD, AHEAD + 2_000_000);
+    dev.volume.clock = super::clock::Clock::new(clock);
+    let reason = |dev: &Device<'_, '_>, latest| {
+        let next = Composition::fixture((4, 12), 1 << 25).changed(|next| {
+            next.storage = config_changed(|config| {
+                config.body_cap = 5 * IO_UNIT;
+                config.volume.shared_tails = true;
+                config.volume.kept_tails = 64;
+            });
+            (next.reading.reading.earliest, next.reading.reading.latest) = (latest, latest);
+        });
+        let source = Sourced {
+            layout: &layout(),
+            named: a.named,
+            cut: 0,
+            ancestry: &[],
+        };
+        match dev.volume.admit_start(&next.start(), Some(source)) {
+            Ok(()) => None,
+            Err(StartRefusal::Clock { reason, .. }) => reason,
+            Err(other) => panic!("the clock alone is asked: {other:?}"),
+        }
+    };
+    let unfilled = reason(&dev, TEST_EARLIEST);
+    assert_eq!(unfilled, None, "no time is kept ahead of the put");
+
+    let id = answered(&storage, &mut dev, 2).unwrap();
+    assert!(!is_member(&storage, id), "premise: the page is under way");
+    let held = [AHEAD - 1, AHEAD].map(|latest| reason(&dev, latest));
+    assert_eq!(held, [Some(backward), None], "ahead of the page's end");
+
+    end_pages(&mut dev);
+    assert!(is_member(&storage, id), "premise: the INSERT is recorded");
+    let held = [AHEAD - 1, AHEAD].map(|latest| reason(&dev, latest));
+    assert_eq!(held, [Some(backward), None], "behind the page's end");
+    assert!(settle(&storage, &mut dev), "premise: the INSERT is durable");
+    let record = ShardRecord {
+        checkpoint: Some(a.named),
+        ancestry: Ancestry::new(&[recorded(&storage)]).unwrap(),
+        ..record()
+    };
+    drop(dev);
+    let started = [AHEAD - 1, AHEAD].map(|physical_ns| {
+        let (storage, arena) = (answering(64), buffers());
+        let source = (&record, layout(), session_at(3, 6));
+        let clock = Some(LoadClock {
+            physical_ns,
+            monotonic_ns: 1,
+        });
+        let started = warm_device(&storage, &arena, &a.media, source, clock, None);
+        let volume = started.expect("attached").volume;
+        let warm = volume.recovery_record().warm;
+        (volume.metadata_outcome(), warm.installed, warm.reason)
+    });
+    let withheld = MetadataOutcome::Unloadable(LoadRefusal::Unrestorable);
+    let expected = [
+        (withheld, 0, Some(backward)),
+        (MetadataOutcome::Open, 2, None),
+    ];
+    assert_eq!(started, expected, "the next loads");
 }
 
 mod sealed {

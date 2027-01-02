@@ -5,7 +5,10 @@ use std::sync::Arc;
 use crate::failover::records::{Layout, Suffix};
 use crate::index::Key;
 
-use super::super::portable::recovery::absent;
+use super::super::attempt::CacheVersion;
+use super::super::cache::coverage::Coverage;
+use super::super::portable::PortableExpiry;
+use super::super::portable::recovery::{absent, malformed};
 use super::super::prefetch::hint_read;
 use super::super::tail_page::{Member, Shift};
 use super::checkpoint::LANDED_READS;
@@ -170,6 +173,13 @@ struct Held {
 }
 
 impl Held {
+    fn expiry(&self) -> PortableExpiry {
+        PortableExpiry {
+            deadline_ns: self.deadline_ns,
+            lifetime_ms: self.lifetime_ms,
+        }
+    }
+
     fn paired(&self) -> bool {
         !absent((self.deadline_ns, self.lifetime_ms))
     }
@@ -556,12 +566,15 @@ fn standing(held: &Slab<Held>) -> impl Iterator<Item = (u32, &Held)> + Clone {
 }
 
 impl Rest {
+    /// The live entries and the unlisted part of the patch, with the pair of the highest reading among those that
+    /// [`shadowed_pair`] gives for the superseded entries under `coverage`.
     pub fn settle(
         self,
         ends: &[u32],
         extents: usize,
         report: &mut SuffixReport,
-    ) -> (Live, Unlisted) {
+        coverage: Option<&Coverage>,
+    ) -> (Live, Unlisted, PortableExpiry) {
         let Self { held, names, count } = self;
         let mut moved = Vec::new();
         if names.told.moves.is_some() {
@@ -580,6 +593,7 @@ impl Rest {
         let (fate, slots, spans) = fates(&held, ends);
         let mut levels = vec![false; ends.len()];
         let (mut words, mut left): (Vec<u64>, Vec<u64>) = (Vec::new(), Vec::new());
+        let mut shadowed = PortableExpiry::ABSENT;
         for (at, entry) in standing(&held) {
             let wide = entry.extents().len() > extents;
             match fate[at as usize] {
@@ -593,6 +607,10 @@ impl Rest {
                     levels[ends.partition_point(|&end| end <= entry.order)] = true;
                 }
                 _ => report.superseded += 1,
+            }
+            if fate[at as usize] == SUPERSEDED {
+                let pair = shadowed_pair(coverage, &entry.identity, entry.expiry());
+                shadowed = shadowed.higher(pair);
             }
             left.extend(entry.place());
             report.paired += u64::from(entry.paired());
@@ -616,12 +634,29 @@ impl Rest {
             left: left.into_boxed_slice(),
             moved: moved.into_boxed_slice(),
         };
-        (live, patch)
+        (live, patch, shadowed)
     }
 }
 
 const WITHHELD: u8 = 1;
 const SUPERSEDED: u8 = 2;
+
+/// What a row that a later entry supersedes gives to the highest pair of its load: the row's own pair, or the absent
+/// one where the pair is malformed or `coverage` excludes the row. The row restores nothing and refuses nothing in
+/// this load. A REMOVE of the later entry alone takes that entry out of the next replay, and the row is judged then.
+/// A row that a REMOVE names is not asked for: each later replay over the same names excludes it again, so its time
+/// would hold back a start that loads.
+pub(super) fn shadowed_pair(
+    coverage: Option<&Coverage>,
+    row: &Identity,
+    pair: PortableExpiry,
+) -> PortableExpiry {
+    let excluded = |coverage: &Coverage| coverage.excludes(&row.key, CacheVersion(row.version));
+    match malformed((pair.deadline_ns, pair.lifetime_ms)) || coverage.is_some_and(excluded) {
+        true => PortableExpiry::ABSENT,
+        false => pair,
+    }
+}
 
 fn fates(held: &Slab<Held>, ends: &[u32]) -> (Vec<u8>, Vec<u64>, Vec<u64>) {
     let entries = || standing(held);

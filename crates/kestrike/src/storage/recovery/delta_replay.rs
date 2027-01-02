@@ -28,8 +28,10 @@ use crate::index::Key;
 use crate::net::ownership::Shard;
 
 use super::super::allocation::AllocationId;
+use super::super::cache::coverage::Coverage;
 use super::super::device::BlockWrite;
 use super::super::geometry::DIRECT_UNITS;
+use super::super::portable::PortableExpiry;
 use super::super::portable::recovery::{absent, malformed};
 use super::super::prefetch::hint_read;
 use super::super::record::{Crc32c, HeaderMismatch, RecordPricer, admits};
@@ -701,10 +703,13 @@ impl Settle {
         }
     }
 
-    pub(super) fn settled(mut self) -> (Live, SuffixReport, Unlisted, Checked) {
-        let report = &mut self.report;
-        let (live, patch) = self.rest.settle(&self.ends, self.extents, report);
-        (live, self.report, patch, self.checked)
+    pub(super) fn settled(
+        mut self,
+        coverage: Option<&Coverage>,
+    ) -> (Live, SuffixReport, Unlisted, Checked, PortableExpiry) {
+        let (rest, report) = (self.rest, &mut self.report);
+        let (live, patch, shadowed) = rest.settle(&self.ends, self.extents, report, coverage);
+        (live, self.report, patch, self.checked, shadowed)
     }
 }
 
@@ -781,7 +786,7 @@ impl Fold {
     #[cfg(any(test, fuzzing))]
     pub fn finish(self) -> Folded {
         let (lists, settle) = self.apart();
-        let (live, report, patch, checked) = settle.settled();
+        let (live, report, patch, checked, _) = settle.settled(None);
         (live, report, patch.listed(lists.listed()), checked)
     }
 

@@ -61,6 +61,7 @@ use crate::index::KeyHasher;
 use crate::net::ownership::{Shard, session_of};
 
 use super::IO_UNIT;
+use super::cache::coverage::Coverage;
 use super::device::{BlockWrite, DeviceRange};
 use super::ledger::EngineBudget;
 use super::record::Crc32c;
@@ -2175,6 +2176,10 @@ impl SlotReader {
 
     pub(in crate::storage) fn reading_places(&mut self, places: std::sync::Arc<ReadPlaces>) {
         self.decode.reading_places(places);
+    }
+
+    pub(in crate::storage) fn reading_coverage(&mut self, coverage: std::sync::Arc<Coverage>) {
+        self.decode.reading_coverage(coverage);
     }
 
     pub(in crate::storage) fn expire(&mut self, now: u64) {
