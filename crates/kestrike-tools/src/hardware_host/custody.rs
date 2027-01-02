@@ -100,7 +100,9 @@ fn is_identity(text: &Text) -> bool {
 /// `process group <pgid> of <place>; the census could not decide whether the group is gone, so
 /// <marker> is judged held: <path> cannot be read: <error>`, with the path of the first read that
 /// so failed. The markers behind such a marker are judged as ever. An operator who reads that line
-/// shows the group gone and removes the marker, or boots the host anew.
+/// shows that no process of the group is left and that no process lives, in whatever group, under
+/// a recorded pid with its recorded start time, and then removes the marker, or boots the host
+/// anew; where either is not shown, the marker stays.
 ///
 /// The judgment admits work only under the host reservation: a caller takes [`reserve_host`] before
 /// this read and holds it, itself or through a child, while the cases it admits run, and reads an empty
@@ -470,13 +472,17 @@ fn still_held(
     Ok(recorded_leader == Some(&leader))
 }
 
-/// Whether the process of the `/proc` entry `entry` started at `started`, as field 22 of its `stat`
-/// record says, and [`holds_memory`]. An absent record is a process that has ended.
+/// Whether the `/proc` entry `entry` shows a process that started at `started` and holds memory:
+/// its `stat` record holds twenty fields or more behind the command, field 22 of the record
+/// equals `started`, and [`holds_memory`], which is asked only of a record whose start time
+/// matches. An absent record is a process that has ended, and a record of fewer fields or of
+/// another start time shows no such process.
 ///
 /// # Errors
 ///
-/// [`CustodyError::Unread`] for a record that fails to read with an error that is no absence, and
-/// the errors of [`holds_memory`].
+/// [`CustodyError::Unread`] for a record that fails to read with an error that is no absence,
+/// [`CustodyError::Number`] for a field 22 that reads as no integer, and the errors of
+/// [`holds_memory`].
 fn shown_alive(entry: &Path, started: &Integer) -> Result<bool, CustodyError> {
     let record = entry.join("stat");
     let Some(fields) = present_fields(&record).map_err(unread(&record))? else {

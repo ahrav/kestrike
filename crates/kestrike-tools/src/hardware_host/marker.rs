@@ -132,13 +132,16 @@ pub fn write_custody_marker(
 /// with `pgid` null, `supervisor`, `episode`, `profile`, `role` and `custody`, then attempts to remove
 /// the sentinel `starting-<supervisor>.json`. Where the sentinel reads as a JSON object whose `case` is a
 /// text, the marker holds that `case` and its custody gains `; <case> was starting`; a sentinel
-/// longer than [`SENTINEL_BYTES`] reads as none. `boot` is the path
+/// longer than [`SENTINEL_BYTES`] reads as none. The lane leaves the sentinel standing from ahead
+/// of a case's start until the end of the case's ending step lifts it, so the case that the
+/// sentinel names was starting, running or ending when its supervisor ended. `boot` is the path
 /// of the boot identity.
 ///
 /// The function returns the line `- <label>: the custody marker could not be written under
 /// <directory>: <error>` on write failure and leaves the sentinel in place. `None` indicates that the
 /// write succeeded. The function then attempts to remove the sentinel and returns `None` even if
-/// removal fails.
+/// removal fails. So the sentinel's hold of the host passes to the marker only behind a write of the
+/// marker that passed, and a write that failed leaves the sentinel to hold.
 #[must_use = "the line is the one report of a failed write"]
 pub fn mark_dead_supervisor(
     directory: &Path,

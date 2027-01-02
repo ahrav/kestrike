@@ -50,8 +50,7 @@ impl Gate {
 }
 
 /// `Marks` holds the resolved custody directory, the boot identity's path and the lane's
-/// episode, profile and role, which [`mark_host`] writes into the marker of a silent controller
-/// and into the marker of an unproven device stop.
+/// episode, profile and role, which [`mark_host`] writes into the marker of a silent controller.
 #[derive(Clone, Debug)]
 pub(super) struct Marks {
     pub(super) directory: PathBuf,
@@ -62,7 +61,7 @@ pub(super) struct Marks {
 }
 
 /// `custody` is the line the role prints for the host that a marker of [`mark_host`] holds, a
-/// silent controller's or an unproven device stop's, and `failure` holds the role's error if
+/// silent controller's, and `failure` holds the role's error if
 /// the marker write fails.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Left {

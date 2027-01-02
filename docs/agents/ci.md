@@ -4056,19 +4056,42 @@ marker stays and its line reads
 `process group <pgid> of <profile>/<role> (episode <episode>): <custody>; the census could not decide whether the group is gone, so <marker> is judged held: <path> cannot be read: <error>`,
 with the path of the first read that so failed. A process whose group cannot be
 read can be a member, so a record of any process of the table can hold every
-group's marker that way. Whoever reads the line does what a held group's
-marker asks: show that no process of the group `<pgid>` is left and remove
-the marker's file, or boot the host anew, since the census drops a marker of
+group's marker that way. Whoever reads the line shows two things before the
+marker's file is removed: that no process of the group `<pgid>` is left, and
+that no process lives, in whatever group, under a pid that the marker records
+with the start time it records for that pid, since a recorded holder that moved
+to another group still holds. Where either is not shown, the marker stays; a
+boot of the host anew releases it as well, since the census drops a marker of
 another boot. The census of a case's start, of its stop and of its kill meets
 the same reads and ends with the same error in place of a list that leaves a
 process out; the markers that stand then are the ones the step had written.
 
-Where a ready case of the lane outlives its grace behind SIGTERM, the marker
-`device-<episode>-<pgid>.json` holds the host. A close that meets an error
-between its SIGTERM and the end of the grace does not know the outcome of the
-grace: it writes the same marker, whose text says that the outcome is not
-known and gives the error, asks no controller and returns that error. An
-operator's removal of the file, or a reboot, releases that marker.
+The lane's fence holds the host from ahead of a case's start: the entry
+`starting-<pid>.json`, which the lane writes under the process ID of the role
+that supervises the case and which names no process group. Behind a started
+case the end of the case's ending step alone takes it away, for four reasons,
+none of which proves that a device stopped: the controller
+acknowledged the case's containment; a close read the ready case's exit 0
+inside its grace behind SIGTERM and no other member of its group, behind no
+withheld kill, and the ending step passed and holds no row for the group; the
+lane sent the case's kill and read its kill marker back as one that holds the
+host in the present boot; or no close and no containment was attempted, and
+the ending step passed and holds no row for the group, as behind a case that
+died, failed or went unwatched and left no member. Two more removals show
+nothing of a device: a start that made no process removes the file it wrote,
+and a sweep that finds a role's process dead writes `supervisor-<pid>.json`
+and then removes the file. Behind every other end
+it stands, with the first cause the lane knew written into its `custody` where
+that write passes; where that write fails, the file holds the host all the
+same, whether a sweep can read it or not. A close that meets an error between
+its SIGTERM and the end
+of the grace does not know the outcome of the grace: it asks no controller and
+returns that error, and the fence's text says that the outcome is not known
+and gives the error. An operator's removal of the file, or a reboot, releases
+the fence. The line that a sweep prints for the file names when that removal
+is allowed: once its case is contained; and, for a fence whose cause is the
+grace that the ready case outlived, once the case's device functions are shown
+stopped or the host is contained, which that file alone holds as its `release`.
 
 The manifest's `qualification` object is the predeclared hit-latency and
 recovery protocol of the `hit-gate` profile, so each lane receipt's manifest

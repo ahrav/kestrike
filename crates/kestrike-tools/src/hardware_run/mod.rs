@@ -15,11 +15,13 @@
 //! behind a kill and a sweep's judgment of a marker take, tells an absent `stat` record or `task`
 //! list from one that fails to read with another error: the first is a process or a task that has
 //! ended, and the second ends the census with an error that names the path, since the process may
-//! be a member. The stop proof's walk for running members still reads such a record as a process
-//! gone. A sweep holds the host by the marker of a group whose census so ended, with the line
+//! be a member. The stop proof's walk for running members tells the two apart the same way and
+//! ends with such an error. A sweep holds the host by the marker of a group whose census so ended, with the line
 //! `process group <pgid> of <place>; the census could not decide whether the group is gone, so
-//! <marker> is judged held: <path> cannot be read: <error>`, and whoever reads that line shows the
-//! group gone and removes the marker, or boots the host anew. After a reap, the
+//! <marker> is judged held: <path> cannot be read: <error>`, and whoever reads that line shows
+//! that no process of the group is left and that no process lives, in whatever group, under a
+//! recorded pid with its recorded start time, and then removes the marker, or boots the host
+//! anew; where either is not shown, the marker stays. After a reap, the
 //! ending step probes the kernel for the group and fails where a member stands in it. The caller's
 //! process may signal the child and every member of its group, and ignores `SIGXFSZ`, so that a
 //! write of the observer log past the soft file size limit fails as an observer failure.
