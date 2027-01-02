@@ -41,7 +41,9 @@
 //!   authenticated heartbeat that arrived, so it is no evidence that the observer is cut off. The gray reading of a
 //!   peer whose work stands still while its healthy heartbeats arrive rests on the same kind of heartbeat, so that
 //!   peer stays out of the count whatever its progress reads, and a silent owner beside such peers is nominated as it
-//!   is beside healthy ones. A gray peer counts once an observed window closes with no heartbeat from it, while its
+//!   is beside healthy ones. A peer whose last close counted `D` windows with no heartbeat is no such peer: it
+//!   returns from silence as the rule below says, or counts where a spent probe cycle reads it UNKNOWN there. A gray
+//!   peer counts once an observed window closes with no heartbeat from it, while its
 //!   newest heartbeat reports it unhealthy, and behind an unobserved close, where the observer cannot say whether
 //!   the peer was heard. A peer recovers from a declared hold ([`Peer::recovers`](super::Peer::recovers)) from the
 //!   healthy heartbeat with progress that ends its declaration, through the gray suspicion that heartbeat leaves, for
@@ -332,8 +334,8 @@ struct Watched {
     vetoed: [Option<Host>; MAX_PROBERS],
     /// The last observed window close.
     observed_at: u64,
-    /// The last close was observed and its window admitted no heartbeat.
-    missed: bool,
+    /// The windows with no heartbeat that stood in a row at the last close, whatever arrived since.
+    empty_at_close: u32,
     /// Healthy heartbeats of this boot sent with no outstanding work; each counts as progress.
     idle: u64,
     opening: Option<Opening>,
@@ -795,7 +797,7 @@ impl Watch {
                 floor: None,
                 vetoed: [None; MAX_PROBERS],
                 observed_at: now,
-                missed: false,
+                empty_at_close: 0,
                 idle: 0,
                 opening: None,
                 received: None,
@@ -1252,7 +1254,7 @@ impl Watch {
                 p.returned_at = None;
             }
             p.returned &= peer.suspicion().is_some();
-            p.missed = observed && peer.empty() > 0;
+            p.empty_at_close = peer.empty();
             if observed {
                 p.observed_at = due;
             }
@@ -1335,12 +1337,14 @@ impl Watch {
         heard && peer.empty() < windows
     }
 
-    /// Whether `p`'s last close was observed and its newest heartbeat, a healthy one, arrived in the window that close
-    /// ended or in the open one. An unobserved close leaves the empty count as it was, so behind one the count says
-    /// nothing of the last window.
+    /// Whether `p`'s last close was observed and counted fewer than `D` windows with no heartbeat in a row, and its
+    /// newest heartbeat, a healthy one, arrived in the window that close ended or in the open one. An unobserved close
+    /// leaves the empty count as it was, so behind one the count says nothing of the last window. A peer that `D` such
+    /// windows stood behind was silent there, also where its spent probe cycle read UNKNOWN.
     fn heard_in_last_window(&self, p: &Watched) -> bool {
         let closed = peer_of(&self.detector, p.slot).window_at();
-        p.observed_at == closed && self.heard_within(p, 1)
+        let silent = p.empty_at_close >= self.bounds.detect.d;
+        p.observed_at == closed && !silent && self.heard_within(p, 1)
     }
 
     fn heard_within_return(&self, p: &Watched) -> bool {
@@ -1557,7 +1561,8 @@ impl Watch {
                 true => heard += 1,
                 false => {
                     counted += 1;
-                    missed += usize::from(p.missed);
+                    missed +=
+                        usize::from(p.observed_at == peer.window_at() && p.empty_at_close > 0);
                 }
             }
         }
