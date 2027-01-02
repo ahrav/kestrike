@@ -272,14 +272,17 @@ what to do where one fails behind it.
    behind `workflow: exit 0` is the version that the head asks for: none, or
    two, ends the procedure as well. The compilers agree where `rustc` names
    that version. Where both agree, go on at step 6.
-4. Where the compilers differ, run `rustup toolchain install VERSION
-   --profile minimal` and `rustup default VERSION` as `sim`, with the
-   version of the workflow. This comes ahead of step 5, whose command
-   builds a tool with the toolchain that its own checkout pins.
+4. Write down first what `rustup default` names as `sim`, or that there is
+   none: the way back needs it. Where the compilers differ, run
+   `rustup toolchain install VERSION --profile minimal` and
+   `rustup default VERSION` as `sim`, with the version of the workflow. This
+   comes ahead of step 5, whose command builds a tool with the toolchain that
+   its own checkout pins.
 5. Where the patches differ, or the install's commit is not known, build the
    install again as `sim`, from a checkout that holds the head's commit and
-   nothing else. `NATIVE` is a new path for each try. `PREFIX` is a new
-   absolute name, and the first line looks that nothing stands there:
+   nothing else. `NATIVE` is a new **absolute** path for each try; put it as
+   one quoted word in both commands. `PREFIX` is a new absolute name, and the
+   first line looks that nothing stands there:
 
    ```sh
    [ ! -e PREFIX ] && [ ! -L PREFIX ] &&
@@ -298,11 +301,13 @@ what to do where one fails behind it.
 6. Start the unit and read the settings in force with
    `systemctl show --property=Environment sim-host-publish.service`. Where
    step 5 switched the install, they name the new `PREFIX`. Where the reload,
-   the start or that read fails, put back what this renewal changed: the saved
-   drop-in, and the default compiler of before. Reload, start and read again.
-   **The renewal has then ended:** the commit and the `PREFIX` that were
-   written down stay, with the failed try beside them. Where the way back
-   fails too, stop the unit, leave it stopped and report it.
+   the start or that read fails, this renewal goes back. A prefix that is not
+   the expected one is a failed read. Then stop the unit and wait until it is
+   inactive, and put back what this renewal changed: the saved drop-in, and
+   the default compiler of before. Reload, start it again and read: it has to
+   name the `PREFIX` of before. **The renewal has then ended:** the commit and
+   the `PREFIX` that were written down stay, with the failed try beside them.
+   Where any of this fails, leave the unit stopped and report it.
 
    Only where the unit runs with an install of step 5, write its commit and
    its `PREFIX` down in place of the old ones, as not yet verified. A unit
@@ -312,9 +317,10 @@ what to do where one fails behind it.
    report in the journal, with `"published":true` and the `build`, and the
    compiler in the build's own record, `.record.provenance.toolchain` of the
    file `archive/build` in `builds/<build>/archive.tar`. Take the first report
-   that the journal holds behind this start, and no earlier line. That shows
-   the compiler. It does not show the patches of the install: those rest on
-   `install: exit 0` of step 5.
+   with `"published":true` and a `build` behind this start, and no earlier
+   line. That shows the compiler. It does not show the patches. For a new
+   install those rest on `install: exit 0` of step 5; where step 5 was passed
+   over, the install was kept and step 3 compared two trees of patches.
 
 **What these steps do not hold.** The comparison of step 3 is one of two
 trees of patches and not of the install: a drop-in that names another
@@ -416,8 +422,8 @@ holds the last 64 KiB of what the step wrote to standard error. A build
 script's own words can stand in both, and the record is read by everyone
 who reads the bucket. So of a URL both hold the scheme and the host, with
 `/...` for everything behind it, or the scheme alone where the host cannot
-be told. Each word is judged by itself. A word with no `:/` is left out where
-it holds an `@` and a `:` ahead of its end, in either order. A word with `:/`
+be told. Each word is judged by itself. Without `:/`, a word is left out where
+it holds an `@` and a `:` other than at its very end. A word with `:/`
 is treated as a URL, also where it is a path. That holds for what Git says
 too, and `...` stands for a word that is left out. What was cut cannot be read
 back from the record. Look at the Git, Cargo or archive step that failed, on
