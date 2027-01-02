@@ -5,7 +5,7 @@ use std::io::Read as _;
 use std::os::fd::AsFd as _;
 
 use super::*;
-use crate::net::host_pair_tests::{lent, stage_stop};
+use crate::net::host_pair_tests::{Place, Undetached, lent, stage_stop};
 use crate::storage::SpdkDisk;
 use crate::storage::device::{Call, Scripted, calls, scripted_registers, scripted_silent};
 
@@ -91,7 +91,7 @@ const SERVED_ROW: Row = Row {
 struct Bearing {
     address: String,
     row: Row,
-    disk: Option<SpdkDisk<'static, Scripted>>,
+    disk: Place<SpdkDisk<'static, Scripted>>,
     /// How often the stage's stop was asked, by a release or by the runner.
     asked: Rc<Cell<u32>>,
 }
@@ -121,7 +121,7 @@ impl CallerStage<TestPlatform> for Bearing {
             drop(disk);
             panic!("{ATTACH_UNWOUND}");
         }
-        self.disk = Some(disk);
+        self.disk.store(disk);
         Ok(())
     }
 
@@ -137,17 +137,17 @@ impl CallerStage<TestPlatform> for Bearing {
     fn stop(&mut self) -> Result<Option<DeviceStopped>, String> {
         self.asked.set(self.asked.get() + 1);
         match self.row.stop {
-            Stop::Own => stage_stop(self.disk.as_mut()),
+            Stop::Own => stage_stop(&mut self.disk),
             Stop::Refused => Err("the stop refused".to_owned()),
             Stop::Unwound => panic!("{STOP_UNWOUND}"),
         }
     }
 
     fn detach(&mut self, undone: &Unregistered<'_>) -> Result<(), String> {
-        let disk = self.disk.take().ok_or("no controller is attached")?;
-        disk.detach(undone).map_err(|disk| {
-            self.disk = Some(disk);
-            "the controller stayed attached".to_owned()
+        let detached = self.disk.detach(|disk| disk.detach(undone).err());
+        detached.map_err(|kept| match kept {
+            Undetached::Absent => "no controller is attached".to_owned(),
+            Undetached::Kept => "the controller stayed attached".to_owned(),
         })
     }
 }
@@ -190,7 +190,7 @@ fn launched(at: usize, row: Row) -> (Word, mpsc::Receiver<Word>) {
         let mut stage = Bearing {
             address: format!("scripted:runner-stage-{at}"),
             row,
-            disk: None,
+            disk: Place::empty(),
             asked: Rc::clone(&asked),
         };
         let (steps, function) = (Arc::clone(&process.script.counted), process.function_dir());

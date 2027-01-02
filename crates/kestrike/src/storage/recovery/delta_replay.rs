@@ -743,6 +743,16 @@ impl Fold {
         Ok(fold)
     }
 
+    /// This fold with the table of `bound` in the place of the one that its limits give.
+    #[cfg(test)]
+    pub fn under(self, bound: &Bound) -> Self {
+        let table = Table::new(bound).expect("the bound has a table");
+        Self {
+            table: Some(table),
+            ..self
+        }
+    }
+
     pub fn expects(&self) -> Option<u64> {
         (self.level < self.ancestry.len()).then_some(self.next)
     }

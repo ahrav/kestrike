@@ -11,7 +11,8 @@
     "\nExecStartPre=/bin/sh -c 'f=/run/kestrike-clock/shm0; [ ! -e \"$$f\" ] || [ \"$$(stat -c %%s \"$$f\")\" = 80 ] || rm -f \"$$f\"'\n",
     "\nExecStartPre=+/bin/sh -c 'c=$$(/usr/sbin/chronyd -p) && [ \"$$(echo \"$$c\" | grep -i \"^maxclockerror \" | tail -n 1)\" = \"maxclockerror 50\" ] && ! echo \"$$c\" | grep -qi \"^refclock PHC \" || { echo \"chronyd runs without maxclockerror 50, or with a refclock PHC\" >&2; exit 1; }'\nExecStart=/usr/local/bin/kestrike-clockbound --max-drift-rate 50\nRestart=always\nRestartSec=1\n"
    ],
-   "count": {"ExecStartPre=": 4, "ExecStart=": 1}
+   "count": {"ExecStartPre=": 4, "ExecStart=": 1},
+   "order": ["\nExecStartPre=+/bin/rm -rf /run/kestrike-clock-writer\n", "grep -i \"^maxclockerror \""]
   },
   {
    "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
@@ -83,6 +84,19 @@
     "removes a segment file whose size is not the segment's 80 bytes",
     "reading of its configuration (`chronyd -p`) and starts the daemon only where the last `maxclockerror` line",
     "that chronyd takes reads `maxclockerror 50` and chronyd takes no `refclock PHC` line",
+    "No line here limits how fast chronyd corrects the clock (`maxslewrate`).",
+    "Not kept today: an object that lives while chronyd corrects a clock that ran ahead is served past its end, by up to the amount that was corrected.",
+    "Set no lower limit.",
+    "So each boot would keep healthy volumes shut for most of an hour or longer.",
+    "no record stands and a reader trusts nothing. Not kept today: on AArch64 a reader can go on with a trusted snapshot for less than 100 ms, with its checks.",
+    "the check does not see a chronyd that was started with `-f` and another file, with `-x` or with directives on its command line. Do not start chronyd so beside this daemon",
+    "that clock runs at most 200 ppm too slow or too fast, with every correction by the time service included (`rate_error_ppb` of `CLOCK` in `crates/kestrike/src/host/plan.rs`)",
+    "Inside the contract's bound `r`, an object with a life of `T` ends late by at most `T * r / (1 - r)`: about 17.3 s for a life of a day, from the clock's rate alone",
+    "While that is more than 5 ms, a reading is wider than the 10 ms that the contract takes, so fills store no deadline, and a start waits",
+    "The `makestep` line of the distribution stands.",
+    "A jump back can lengthen the life of an entry whose deadline is stored already",
+    "No code of the owner measures the rate of its clock.",
+    "while chronyd has no good one, as in the first updates of a chronyd with no drift file, the steady clock can run further off than the contract allows, with the line in place",
     "Each source that chronyd can select therefore has `maxpoll` 6 or less",
     "where the unit gives the daemon 50 ppm (`--max-drift-rate 50`)",
     "Do not run the vendor's daemon beside this one on a host."
@@ -108,7 +122,24 @@
     "`systemctl restart chronyd`, ahead of the unit's first start",
     "The unit makes that read at its own start alone",
     "takes the read by hand, behind the change and ahead of chronyd's restart",
+    "reads `maxclockerror 50`, and it prints no line that opens with `refclock PHC`",
+    "first its process id, `systemctl show -p MainPID --value chronyd.service`, then `ps -ww -o args= -p <id>`. A `0`, an empty line or an error stops this step.",
+    "The read passes only where the line is, whole and with nothing behind it, the one that the site expects",
+    "The expected line holds no `-f`, no directive and no `-x`",
+    "run `systemctl daemon-reload` behind an edit of the unit's file, restart chronyd and read again",
+    "Make the first read behind the last of these events: a start of the daemon, which resets chronyd's sources, a restart of chronyd, a loss or change of the source, a loss of chronyd's drift file and a step of the clock.",
+    "Ahead of the first read take the daemon's run by two commands: `systemctl show -p InvocationID --value kestrike-clock.service` has to print a word and no empty line, and `systemctl is-active kestrike-clock.service` has to print `active`.",
+    "The word is the sign and the time is not: each start of the daemon has a word of its own, and behind a clock that was turned back a later start can print the same second.",
+    "repeat both `chronyc` commands every few seconds until they show an update that came behind the first read: `Ref time (UTC)` is another one than in the first read, and `LastRx` of the source that `chronyc -n sources` marks with `*`, the time since that source's last good sample, has begun again and reads lower than at the reading before. This is the second read.",
+    "It passes only where its `Skew` is below 30 ppm, its `Leap status` is `Normal`, its `Reference ID` and the `*` of `chronyc -n sources` name one and the same source, that source is an approved source of the network, one that the site's policy on leap seconds allows (`RB-activation` check 12.6), and behind it the two commands of the daemon's run print `active` and the same word as ahead of the first read.",
+    "A local reference clock, which `chronyc -n sources` shows with `#`, can carry the `*` too and does not pass.",
+    "Begin again with the first read behind each new one of these events, also where it comes between the two reads or between the second read and the start of the owner. Directly ahead of the owner's start run the two commands of the daemon's run once more: another word, an empty line or a unit that is not `active` begins the reads again, here and behind the second read. Where you cannot show that order, keep the owner's starts off.",
+    "Compare no `Ref time (UTC)` with the time of an event",
+    "A later start waits for none of these reads: a supervisor starts an owner by itself at the host's boot",
+    "They leave out the correction of an offset, up to about 83,333 ppm, and a source whose own rate is wrong.",
+    "The evidence of the rate for `RB-activation` check 12.7 stays owed where neither it nor that check's alternative is there, the recorded decision to accept late service under a stated clock-fault budget; these reads replace neither.",
     "The unit is bound to no stop and no restart of chronyd (`PartOf=`)",
+    "a start of a volume in that time is held; and a stop of chronyd would stop the daemon, which no start of chronyd brings back. Not kept today for the start of a volume: it is held for the clock only where entries of the volume may carry a deadline.",
     "Put the `ExecStartPre=` line of \"The units\" in each owner's unit, which waits at most 30 s for the record,",
     "Read `/run/kestrike-clock-writer`"
    ]
@@ -146,7 +177,7 @@
     "behind each start of `kestrike-clock.service`, by a rule of its own supervisor",
     "Build the executable with `bash scripts/tool.sh clock-daemon-build <dir>`"
    ],
-   "order": ["`systemctl disable --now clockbound.service`", "Install it at `/usr/local/bin/kestrike-clockbound`"]
+   "order": ["`systemctl disable --now clockbound.service`", "Install it at `/usr/local/bin/kestrike-clockbound`", "Read `/run/kestrike-clock-writer`", "read `chronyc -n tracking` and `chronyc -n sources`"]
   },
   {
    "case": "the_clock_daemon_s_units_run_the_build_and_write_the_record_the_reader_takes_and_the_guides_name_them",
