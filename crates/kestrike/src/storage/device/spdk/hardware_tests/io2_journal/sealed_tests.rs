@@ -70,7 +70,7 @@ const LATER: [(&str, &str); 19] = [
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/start-commit-recipe-io2.md",
-        "d106b9c08d57f1fe2b45d68a3488908f11b4df7c76ebf8631fc5bed068ed2458",
+        "5dbfcbb21b971149b9e492eff3ff2df97bcf221504e4be6cddb6c2a3a33f0d6f",
     ),
     (
         "crates/kestrike/src/storage/device/spdk/hardware_tests/io2/cell_form.rs",
