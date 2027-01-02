@@ -19,6 +19,7 @@ mod lifecycle;
 mod log;
 mod loss_fence;
 mod properties;
+mod reading;
 mod recovery;
 mod reopen;
 #[cfg(target_os = "linux")]

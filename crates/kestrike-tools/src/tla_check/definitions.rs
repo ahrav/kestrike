@@ -1,17 +1,18 @@
 //! Reads top-level TLA+ definitions and their name references. Span offsets count code points
 //! in the comment-blanked module. Delimiter scans mask string contents; returned bodies keep them.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::{Error, uncommented};
+use super::{Error, reading, uncommented};
 use crate::classes::{NONSPACE, SPACE, compiled};
 use crate::python::{WORD, is_word};
 use crate::text::{self, Text};
 
-static STRING: LazyLock<Regex> = LazyLock::new(|| compiled(r#""(?:\\[\s\S]|[^"\\])*""#));
+pub(super) const STRING_LITERAL: &str = r#""(?:\\[\s\S]|[^"\\])*""#;
+static STRING: LazyLock<Regex> = LazyLock::new(|| compiled(STRING_LITERAL));
 static MODULE_HEADER: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
         r"\A-{{4,}}[ \t]*MODULE[ \t]+{}+[ \t]*-{{4,}}",
@@ -31,12 +32,14 @@ static DEFINITION: LazyLock<Regex> = LazyLock::new(|| {
 static LOCAL: LazyLock<Regex> = LazyLock::new(|| compiled(r"LET|IN|=="));
 
 /// `start..end` counts code points in the comment-blanked module; `body` begins just after `==`.
+/// `written` is the same span of the module as it stands, with its comments.
 #[derive(Debug)]
 pub struct Definition {
     pub name: String,
     pub start: usize,
     pub end: usize,
     pub body: String,
+    written: String,
 }
 
 /// Name lookup and iteration refer to the same entry in module order.
@@ -44,6 +47,7 @@ pub struct Definition {
 pub struct Definitions {
     ordered: Vec<Definition>,
     indices: HashMap<String, usize>,
+    recursive: HashSet<String>,
 }
 
 impl Definitions {
@@ -61,6 +65,35 @@ impl Definitions {
 
     pub fn get(&self, name: &str) -> Option<&Definition> {
         self.indices.get(name).map(|&at| &self.ordered[at])
+    }
+
+    /// The text that TLC reads for the definition `name`: the definition and each definition of the same
+    /// module that it reaches by name, through any number of steps, in the order of their names. A module
+    /// without the definition gives `None`.
+    ///
+    /// Comments drop, and so do the blanks that carry no meaning: each definition is written as its TLA+
+    /// tokens with one blank between two. The layout of a list of conjuncts or disjuncts carries meaning, so
+    /// each item of such a list stands in brackets. Definitions of an extended or an instanced module, the
+    /// module's constants, variables and assumptions and the configuration stay out.
+    ///
+    /// TLA+ refuses a local binding of a name that stands defined or declared above it, and a use of a name
+    /// above its definition unless a `RECURSIVE` line declares it. A name therefore reaches the definitions
+    /// above the one that holds it and those that the module declares `RECURSIVE`; any other name is bound
+    /// locally, by a `LET`, a quantifier or a parameter, or is no definition of the module.
+    pub fn reading(&self, name: &str) -> Option<String> {
+        let root = self.get(name)?;
+        let mut texts = BTreeMap::new();
+        following(Some(root.name.as_str()), |name| {
+            let at = self.indices[name];
+            let (text, named) = reading::laid_out(&self.ordered[at].written);
+            texts.insert(name, text);
+            let reached = named.into_iter().filter_map(|name| {
+                let (name, &above) = self.indices.get_key_value(&name)?;
+                (above < at || self.recursive.contains(name)).then_some(name.as_str())
+            });
+            reached.collect()
+        });
+        Some(texts.into_values().collect::<Vec<_>>().join("\n"))
     }
 }
 
@@ -135,6 +168,8 @@ pub fn definitions(module: &str) -> Result<Definitions, Error> {
     let mut found = Definitions::default();
     let mut byte_start = lead;
     let mut point_start = text[..lead].chars().count();
+    let mut source = module.chars();
+    source.by_ref().take(point_start).for_each(drop);
     let ends = LINE_OPEN
         .find_iter(&text[..close.start()])
         .skip(1)
@@ -143,6 +178,7 @@ pub fn definitions(module: &str) -> Result<Definitions, Error> {
         let raw = &text[byte_start..byte_end];
         let span = &plain[byte_start..byte_end];
         let point_end = point_start + raw.chars().count();
+        let written = source.by_ref().take(point_end - point_start).collect();
         let line = || {
             repr(
                 raw.split(|c: char| text::is_line_break(c.into()))
@@ -153,6 +189,10 @@ pub fn definitions(module: &str) -> Result<Definitions, Error> {
         let header_end = if let Some(m) = MODULE_LINE.find(span).filter(|m| {
             m.as_str().starts_with('-') || !span[m.end()..].chars().next().is_some_and(is_word)
         }) {
+            if m.as_str() == "RECURSIVE" {
+                let declared = identifiers(&span[m.end()..]).map(str::to_owned);
+                found.recursive.extend(declared);
+            }
             m.end()
         } else if let Some(m) = DEFINITION.captures(span) {
             let name = &m[1];
@@ -169,6 +209,7 @@ pub fn definitions(module: &str) -> Result<Definitions, Error> {
                 start: point_start,
                 end: point_end,
                 body: raw[head..].to_owned(),
+                written,
             });
             head
         } else {
@@ -221,7 +262,7 @@ fn local_definitions(span: &str, header_bytes: usize) -> Result<(), &'static str
     }
 }
 
-fn name_start(word: &str) -> bool {
+pub(super) fn name_start(word: &str) -> bool {
     matches!(
         word.as_bytes().first(),
         Some(b'A'..=b'Z' | b'a'..=b'z' | b'_')
@@ -247,11 +288,22 @@ pub fn names(text: &str) -> impl Iterator<Item = &str> {
 /// A defined root belongs to its own result; a missing root gives an empty set. A matching name
 /// in a string or local binding counts as a reference to the map entry of that spelling.
 pub fn reached<'a>(found: &HashMap<&'a str, &'a str>, root: &str) -> BTreeSet<&'a str> {
+    let held = |name: &str| found.get_key_value(name).map(|(&name, _)| name);
+    following(held(root), |name| {
+        names(found[name]).filter_map(held).collect()
+    })
+}
+
+/// `root` and each name that `named` gives for a name of the result, asked once for each.
+fn following<'a>(
+    root: Option<&'a str>,
+    mut named: impl FnMut(&'a str) -> Vec<&'a str>,
+) -> BTreeSet<&'a str> {
     let mut seen = BTreeSet::new();
-    let mut pending: Vec<_> = found.get_key_value(root).into_iter().collect();
-    while let Some((&name, &body)) = pending.pop() {
+    let mut pending: Vec<_> = root.into_iter().collect();
+    while let Some(name) = pending.pop() {
         if seen.insert(name) {
-            pending.extend(names(body).filter_map(|name| found.get_key_value(name)));
+            pending.extend(named(name));
         }
     }
     seen
