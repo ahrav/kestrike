@@ -1672,15 +1672,20 @@ mod program {
     /// The scripted owner states no tenure that no owner states: an act that
     /// would activate a session at one ends the stand-in's process behind a
     /// word on the error stream. The act `spent` leaves the serving
-    /// endpoint's row with no session, whose members read zero, and the act
-    /// `reopened` behind it would activate a session there at generation 0.
-    /// The service reads the acts at its next step, a `status`, which so
-    /// gets no reply: the abort's signal ends the service, and its error
-    /// stream holds the stand-in's word and nothing else.
+    /// endpoint's row with no session, whose members read zero. The act
+    /// `reopened` behind it would activate a session there at generation 0,
+    /// and the act `takeover` behind it would activate one at the other
+    /// endpoint at generation 1, below the tenure the owner held. Each is
+    /// played in a `serve` of its own. The service reads the acts at its
+    /// next step, a `status`, which so gets no reply: the abort's signal
+    /// ends the service, and its error stream holds the stand-in's word and
+    /// nothing else.
     ///
     /// The case rejects a stand-in that opens such a row again at the tenure
     /// `0.2`, which no READY names and which the hosted program's check reads
-    /// as no owner's.
+    /// as no owner's, and one that takes the shard over at `1.2` behind
+    /// `1.8`, a tenure that a READY can name and that no owner states behind
+    /// a higher one.
     #[test]
     fn an_act_that_would_activate_a_tenure_no_owner_states_ends_the_scripted_owner() {
         use std::os::unix::process::ExitStatusExt;
@@ -1693,16 +1698,22 @@ mod program {
             "KESTRIKE_SCRIPT_OWNER",
             acts.to_str().expect("the path is text"),
         )];
-        let lines = ["!spent reopened", "status"];
-        let (replies, status, err) = lined(&scene, &words, &service, &owner, &lines);
-        // The signal of `abort`, which is 6 on Linux.
-        assert_eq!(status.signal(), Some(6), "{status:?}, which said {err:?}");
-        assert_eq!(
-            err,
-            "scripted: an act activates a tenure that no owner states\n"
-        );
-        let answered = matches!(&replies[1], Ok(reply) if !reply.is_empty());
-        assert!(!answered, "the status was answered: {:?}", replies[1]);
+        for acts in ["!spent reopened", "!spent takeover"] {
+            let lines = [acts, "status"];
+            let (replies, status, err) = lined(&scene, &words, &service, &owner, &lines);
+            // The signal of `abort`, which is 6 on Linux.
+            assert_eq!(status.signal(), Some(6), "{acts}: {status:?} said {err:?}");
+            assert_eq!(
+                err, "scripted: an act activates a tenure that no owner states\n",
+                "{acts}"
+            );
+            let answered = matches!(&replies[1], Ok(reply) if !reply.is_empty());
+            assert!(
+                !answered,
+                "{acts}: the status was answered: {:?}",
+                replies[1]
+            );
+        }
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }
 

@@ -63,8 +63,10 @@
  * even, so an act that moves the epoch raises it by two, and the first epoch
  * of a generation is 2. An act that would activate a session at another
  * tenure ends the process behind a word on the error stream: one that moves
- * on from a row whose tenure was cleared, whose members read zero, and one
- * that moves past the last epoch or the last generation.
+ * on from a row whose tenure was cleared, whose members read zero, one that
+ * moves past the last epoch or the last generation, and so each that would
+ * not stand above the last tenure the owner activated, which the owner's
+ * state holds apart from the clients' rows.
  * A case writes the words of one act or more into the acts' file between two
  * request lines; the stand-in reads the file where the next step first reads
  * the clock, removes it and takes the acts, and a word that is none ends the
@@ -224,6 +226,8 @@ static void told(const kestrike_config *config)
  * put is submitted behind it and 2 from there on, and `first` holds what
  * that put held; `late_us` is the time of the act `late` until a wait takes
  * it, and `woke_late` marks that wait's end;
+ * `generation` and `epoch` hold the last tenure the owner activated, apart
+ * from every client's row, which an act can clear;
  * `refusals` counts the puts that ended failed with a status; `lent` holds
  * the bytes of the loan under way; and `standing` marks the request that
  * stands, whose completion is `completion`.
@@ -231,10 +235,10 @@ static void told(const kestrike_config *config)
 static struct {
 	const char *acts, *putting, *getting;
 	char puts[64], gets[64];
-	uint32_t peers, serving, lent_len;
+	uint32_t peers, serving, lent_len, epoch;
 	int gone, moving, standing, same, woke_late;
 	uint16_t refusals;
-	uint64_t now_us, late_us;
+	uint64_t now_us, late_us, generation;
 	kestrike_peer_row row[2];
 	struct {
 		uint8_t key[KESTRIKE_OBJECT_KEY_LEN];
@@ -272,15 +276,21 @@ static void owner_ended(const char *word)
  * a byte below 16 and two above 127, and the tenure `generation`.`epoch`.
  * This is the one place that activates, and it ends the process at a tenure
  * that no READY names, so no row states one: a generation of zero or past
- * the last, and an epoch that is zero, odd or past the last.
+ * the last, and an epoch that is zero, odd or past the last. It ends the
+ * process as well at a tenure that does not stand above the last one the
+ * owner activated, generation first and then epoch: an owner's tenure does
+ * not go back, and an act behind a cleared row would take it back.
  */
 static void owner_session(uint32_t at, uint8_t boot, uint64_t generation, uint32_t epoch)
 {
 	kestrike_peer_row *row = &owner.row[at];
 
 	if (generation < 1 || generation > OWNER_GENERATION_LAST || epoch < 2 ||
-	    epoch % 2 != 0 || epoch > OWNER_EPOCH_LAST)
+	    epoch % 2 != 0 || epoch > OWNER_EPOCH_LAST || generation < owner.generation ||
+	    (generation == owner.generation && epoch <= owner.epoch))
 		owner_ended("an act activates a tenure that no owner states");
+	owner.generation = generation;
+	owner.epoch = epoch;
 	row->activations++;
 	row->admitted = KESTRIKE_PEER_ADMITTED;
 	row->state = KESTRIKE_SESSION_ACTIVE;

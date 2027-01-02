@@ -136,7 +136,9 @@ Two stand-ins of the tree change with the rules. The scripted owner of
 the C program's cases,
 `crates/kestrike-c/tests/c_client/scripted.c`, ends its process at an
 act that would activate a session at a tenure that no READY names, as
-the act `reopened` behind the act `spent` did at generation 0. And the
+the act `reopened` behind the act `spent` did at generation 0, and at
+one that does not stand above the last tenure the owner activated, as
+the act `takeover` behind `spent` did. And the
 hosted check of the C program's exercise is a child that a word of its
 own starts, so that no variable of the environment turns the
 exercise's case into the check.
