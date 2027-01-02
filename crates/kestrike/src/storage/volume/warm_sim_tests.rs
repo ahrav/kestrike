@@ -98,16 +98,31 @@ pub(in crate::storage::volume) fn cold_under<'s, 'a>(
     Device { volume, control }
 }
 
-/// [`cold`] with the tenure's suffix log open under [`SUFFIX_LIMITS`] over the blocks `[0, end)` of [`layout`]'s
-/// delta region.
-/// The fixture has no store, so its volume counts every durable block as certified.
+/// [`uncertified`] whose volume is handed the largest certified end there is, so it counts every durable block as
+/// certified.
+/// The fixture has no store. A case that lays a store's record of this suffix beside it joins two ends that no one
+/// tenure has together where the record's certified end is another: an owner hands its volume the end that its record
+/// gives.
 pub(in crate::storage::volume) fn tenure<'s, 'a>(
     storage: &'s Storage<TestPlatform>,
     buffers: &'a super::super::super::device::BufferArena<TestPlatform>,
     end: u64,
 ) -> Device<'s, 'a> {
-    let mut dev = cold(storage, buffers);
+    let mut dev = uncertified(storage, buffers, end);
     dev.volume.certify_to(u64::MAX);
+    dev
+}
+
+/// [`cold`] with the tenure's suffix log open under [`SUFFIX_LIMITS`] over the blocks `[0, end)` of [`layout`]'s
+/// delta region.
+/// The volume is handed no certified end, so it holds the units of each recorded removal until the caller hands it one
+/// past the removal's block.
+pub(in crate::storage::volume) fn uncertified<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a super::super::super::device::BufferArena<TestPlatform>,
+    end: u64,
+) -> Device<'s, 'a> {
+    let dev = cold(storage, buffers);
     let own = Suffix {
         session: predecessor_session().get(),
         start: 0,
