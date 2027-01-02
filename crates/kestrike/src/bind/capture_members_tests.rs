@@ -655,6 +655,65 @@ fn a_metric_of_the_listing_is_held_against_the_route_s_message_of_the_dump() {
     }
 }
 
+/// A record holds a route as words that white space parts, and the typed
+/// route is read from those words, so a member whose string holds white
+/// space would stand there as several words. The tool prints an address
+/// and a flag as one word each; a member that holds white space refuses
+/// the capture with `routes`, on a route of the device and on another
+/// device's. A capture that wrote the string as it stands would read the
+/// second row's route of `ens5` as one under no metric: it stands under
+/// the key of the device's own route, destination and metric, where a
+/// route of another device refuses, and would pass as a route under
+/// another key.
+#[test]
+fn a_member_whose_string_is_no_one_word_refuses_the_capture() {
+    let flagged = OWN4.replace(r#""flags":[]"#, r#""flags":["onlink realm 5"]"#);
+    assert_ne!(flagged, OWN4, "premise: the route holds its flags");
+    let under = |gateway: &str, metric: &str| {
+        format!(
+            r#"{{"type":"1","dst":"10.0.1.0/24","gateway":"{gateway}","dev":"ens5","table":"254","protocol":"3","scope":"0"{metric},"flags":[]}}"#
+        )
+    };
+    let (worded, keyed, apart) = (
+        under("10.0.0.1 metric 1003", ""),
+        under("10.0.0.1", r#","metric":1003"#),
+        under("10.0.0.1", ""),
+    );
+    let rows: [(&str, Vec<&str>, Vec<String>, _); 4] = [
+        (
+            "a flag of the device's route with words behind it",
+            vec![&flagged, LOCAL4],
+            vec![by(&flagged), by(LOCAL4)],
+            refused("routes"),
+        ),
+        (
+            "a gateway of another device's route with words behind it",
+            vec![OWN4, &worded, LOCAL4],
+            vec![by(OWN4), by(LOCAL4)],
+            refused("routes"),
+        ),
+        (
+            "the control: that route under the key, in the tool's members",
+            vec![OWN4, &keyed, LOCAL4],
+            vec![by(OWN4), by(LOCAL4)],
+            refused("routes"),
+        ),
+        (
+            "the control: that route under another key",
+            vec![OWN4, &apart, LOCAL4],
+            vec![by(OWN4), by(LOCAL4)],
+            recorded(&[OWN]),
+        ),
+    ];
+    for (name, complete, by_device, expected) in rows {
+        let fixture = Fixture::new(512);
+        let kernel = fake_routes4::kernel(&fixture.host);
+        let by_device: Vec<&str> = by_device.iter().map(String::as_str).collect();
+        script(&kernel, &complete, &by_device);
+        assert_eq!(captured(&fixture, &kernel), expected, "{name}");
+    }
+}
+
 /// The listing by device is a check of the complete listing and never
 /// the source of a route. The two have to hold the same routes of the
 /// device: the capture refuses with `routes` a route that the listing by
