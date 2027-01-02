@@ -2499,7 +2499,10 @@ impl<K: Kernel> Binder<K> {
     /// `check_unrecorded` looks up and reads each record through one directory descriptor, and refuses with
     /// `Mappings(Format("state directory"))` when the entry of `others` names another directory once the record
     /// is read or confirmed absent. It returns `RecordChanged` with the entry of `others` when either lookup
-    /// finds an entry at the record's name and the read returns `NotFound`.
+    /// finds an entry at the record's name and the read returns `NotFound`. Where the record's name links nothing,
+    /// the read takes the entry at the record's displaced name as that owner's record
+    /// ([`Mappings::pinned_or_set_aside`]): a removal that ended between its move and its unlink left it there,
+    /// and the look moves nothing in a directory that is not its caller's.
     ///
     /// KERNEL-LOCAL applies to the binder's own state directory and each entry in `others`. `check_unrecorded`
     /// reads the file system type on the opened descriptor before any other read of the entry, and returns
@@ -2555,8 +2558,10 @@ impl<K: Kernel> Binder<K> {
             #[cfg(test)]
             super::replay_control::act_ahead_of("consultRead");
             let read = |rule: &dyn Fn(&fs::Metadata) -> bool| {
-                let pin = held.placed(name).map_err(MappingsError::Io)?;
-                Mappings::read_pinned(name, &pin, rule)
+                // A record that an ended removal set aside is still that owner's record, and is read where it stands.
+                let pinned = Mappings::pinned_or_set_aside(&held, name, HeldDirectory::placed);
+                let (name, pin) = pinned.map_err(MappingsError::Io)?;
+                Mappings::read_pinned(&name, &pin, rule)
             };
             let mappings = match trusted.ruled(&mappings_path(state_dir), read) {
                 Ok(mappings) => Some(mappings),

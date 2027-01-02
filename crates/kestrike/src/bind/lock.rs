@@ -243,7 +243,8 @@ use kept_threads::{Kept, forget_payload};
 use super::behind_open::Opened;
 use super::held_directory::{Alias, HeldDirectory, opened_path, reopened_write_only};
 use super::mappings::{
-    Family, KeptStaging, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding, canonical_bdf, sweep,
+    Family, KeptStaging, MAPPINGS_NAME, Mappings, MappingsError, NvmeBinding, canonical_bdf,
+    displaced, sweep,
 };
 
 /// The owner-directory staging sweep uses these families to identify complete staged records eligible for
@@ -666,13 +667,18 @@ impl OwnerLock {
         Self::acquire_for(state_dir, None, false)
     }
 
-    /// Whether `directory` is on a file system the lock admits and holds neither a lock file nor a record.
+    /// Whether `directory` is on a file system the lock admits and holds neither a lock file nor a record, at the
+    /// record's name or at its displaced name, where an ended removal leaves one.
     pub(crate) fn vacant(directory: &HeldDirectory) -> bool {
-        let absent = |name: &str| {
-            let looked = directory.link_metadata(OsStr::new(name));
+        let absent = |name: &OsStr| {
+            let looked = directory.link_metadata(name);
             looked.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
         };
-        directory.is_local() && absent(LOCK_NAME) && absent(MAPPINGS_NAME)
+        let record = OsStr::new(MAPPINGS_NAME);
+        directory.is_local()
+            && absent(OsStr::new(LOCK_NAME))
+            && absent(record)
+            && absent(&displaced(record))
     }
 
     /// [`acquire`](Self::acquire) in the directory that `held` holds, with no open of `state_dir`. The checks
@@ -1098,8 +1104,10 @@ impl OwnerLock {
         Mappings::read_in_where(&self.directory, OsStr::new(MAPPINGS_NAME), accept)
     }
 
+    /// The pin of the record that [`mappings_where`](Self::mappings_where) reads, with the type of its file system.
     pub(crate) fn mappings_pin(&self) -> io::Result<(File, io::Result<super::local_fs::Magic>)> {
-        let pin = self.directory.pinned(OsStr::new(MAPPINGS_NAME))?;
+        let name = OsStr::new(MAPPINGS_NAME);
+        let (_, pin) = Mappings::pinned_or_set_aside(&self.directory, name, HeldDirectory::pinned)?;
         let kind = super::binder::file_system_type(pin.as_fd());
         Ok((pin, kind))
     }

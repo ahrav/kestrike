@@ -25,7 +25,8 @@ use super::fixture::{
 };
 use super::held_directory::{MOUNTED, Misplaced, PINNED};
 use super::host::SysfsKernel;
-use super::mappings::{MappingsError, Unconfirmed};
+use super::lock::LOCK_NAME;
+use super::mappings::{Mappings, MappingsError, Unconfirmed};
 use super::release_identity_tests::{OTHER_BDF, OTHER_SERIAL, OTHER_VOLUME, on_nvme_as_another};
 use super::replay_control::ahead_of;
 
@@ -136,6 +137,61 @@ fn a_record_that_an_ended_removal_set_aside_is_the_record_of_the_next_bind_and_r
         "a release beside a record set aside: {released:?}"
     );
     assert_eq!(stands(), [None, None], "behind the release");
+    assert_eq!(observed(&fixture, ENI_BDF).0.as_deref(), Some("ena"));
+}
+
+/// REMOVES-READ, for a look that moves nothing: a record that an ended removal left at the displaced name, with no
+/// entry at the record's name, is still its directory's record. Another owner's record of the running boot names
+/// the release's own device, and the release refuses over it with `OtherOwner` ahead of every driver write,
+/// whether that record stands at its name or at its displaced name. Both directories keep their entries, and a
+/// read of the other directory that holds no lock returns the record at either name.
+///
+/// A look that goes by the record's name alone takes the other directory for one that holds no record, and the
+/// release restores the device that the other record names. The last row removes the lock file beside a record
+/// set aside: a release that names no record still finds and releases it, where a look at the lock file and the
+/// record's name alone answers that the directory holds nothing to release.
+#[test]
+fn a_record_that_an_ended_removal_set_aside_is_its_owner_s_record_to_a_look_that_moves_nothing() {
+    for name in ["mappings", "mappings.displaced"] {
+        let (fixture, binder, record, text) = interface();
+        let beside = fixture.root.join("beside");
+        owner_dir(&beside).unwrap();
+        record_at(beside.join(name), &text).unwrap();
+        let standing = || {
+            let directories = [fixture.state_dir(), beside.clone()];
+            (kernel_logs(&binder), directories.map(|dir| entries(&dir)))
+        };
+        let before = standing();
+        let released = binder.release(std::slice::from_ref(&beside));
+        assert!(
+            matches!(
+                &released,
+                Err(BindError::OtherOwner { bdf, state_dir, record: OtherRecord::Running })
+                    if bdf == ENI_BDF && *state_dir == beside
+            ),
+            "a release beside another owner's record of its device at {name}: {released:?}"
+        );
+        assert_eq!(
+            standing(),
+            before,
+            "{name}: the driver writes and both directories"
+        );
+        let read = Mappings::ruled_at(&beside).map(|read| read.first_bdf().to_owned());
+        assert_eq!(
+            read.ok().as_deref(),
+            Some(ENI_BDF),
+            "{name}: a read with no lock"
+        );
+        assert_eq!(fs::read_to_string(&record).unwrap(), text, "{name}");
+    }
+    let (fixture, binder, record, _) = interface();
+    fs::rename(&record, record.with_file_name("mappings.displaced")).unwrap();
+    fs::remove_file(fixture.state_dir().join(LOCK_NAME)).unwrap();
+    let released = binder.release_found(&[]).0;
+    assert!(
+        matches!(released, Ok(Some(Released::Restored))),
+        "a release of a directory with a record set aside and no lock file: {released:?}"
+    );
     assert_eq!(observed(&fixture, ENI_BDF).0.as_deref(), Some("ena"));
 }
 

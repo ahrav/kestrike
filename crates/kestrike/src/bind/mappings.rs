@@ -34,7 +34,10 @@
 //!   took it, and every other entry goes back to the record's name with its inode and its bytes. A move back
 //!   that fails leaves the entry at the displaced name, and the removal's error names that name. A removal that
 //!   ended between its move and its unlink leaves the record there, and the next bind or release of the
-//!   directory moves it back ahead of its first look at the record ([`Mappings::returned_in`]).
+//!   directory moves it back ahead of its first look at the record ([`Mappings::returned_in`]). Until then the
+//!   entry there is the directory's record to a read that moves nothing ([`Mappings::pinned_or_set_aside`]),
+//!   which takes it where the record's name links nothing: such a read answers for no directory that holds a
+//!   record as for one that holds none.
 //!
 //! Each read of [`Mappings`] that opens the record's file decodes the file's bytes in one call that also takes
 //! their SHA-256 (`Mappings::decoded`), so the digest such a read returns is that of the bytes its record came
@@ -83,7 +86,7 @@ pub(crate) const STAGING_SUFFIX: &str = ".tmp";
 pub(crate) const DISPLACED_SUFFIX: &str = ".displaced";
 
 /// The displaced name of the record `name`.
-fn displaced(name: &OsStr) -> OsString {
+pub(crate) fn displaced(name: &OsStr) -> OsString {
     let mut displaced = name.to_owned();
     displaced.push(DISPLACED_SUFFIX);
     displaced
@@ -2397,7 +2400,7 @@ impl Mappings {
     /// # Errors
     ///
     /// With every entry where it stood: [`Unconfirmed::Displaced`] where `name` links another file than `read` or
-    /// none, `AlreadyExists` with [`DisplacedTaken`] under it where an entry stands at the displaced name, and the
+    /// none, `AlreadyExists` with a text that names the displaced name where an entry stands there, and the
     /// error of a look, of the move or of the unlink. Behind the move, the error of a move back that failed, with a
     /// text that names the displaced name, where the entry may stand. An error from opening or syncing `directory`
     /// follows a completed unlink or a completed move back.
@@ -2424,7 +2427,13 @@ impl Mappings {
         let displaced = displaced(name);
         let moved = directory.rename_noreplace(name, &displaced);
         moved.map_err(|refused| match refused.kind() {
-            io::ErrorKind::AlreadyExists => DisplacedTaken::refusal(&displaced, refused),
+            io::ErrorKind::AlreadyExists => {
+                let text = format!(
+                    "the displaced name {displaced:?} holds an entry, and the removal moved and removed nothing: \
+                     the record and that entry stand as they stood"
+                );
+                Precondition::error(text, refused)
+            }
             _ => unflagged(refused),
         })?;
         let removed = holds(&displaced).and_then(|()| directory.unlink(&displaced));
@@ -2564,8 +2573,38 @@ impl Mappings {
         Self::read_in_where(directory, name, |_| true)
     }
 
+    /// REMOVES-READ, for a read that moves nothing: pins the record `name` of `directory` by `pin`, and where
+    /// `name` links nothing, the entry at the record's displaced name, which a removal that ended between its move
+    /// and its unlink left there. That entry is the directory's record until the next bind or release moves it
+    /// back ([`returned_in`](Self::returned_in)), so a reader that went by `name` alone would take a directory
+    /// that holds a record for one that holds none. A record that goes back to `name` between the two looks is
+    /// pinned by a third look, at `name`. The answer holds the name that was pinned.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` where neither name links an entry, and every other error of `pin`, for the name that gave it.
+    pub(crate) fn pinned_or_set_aside(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        pin: fn(&HeldDirectory, &OsStr) -> io::Result<File>,
+    ) -> io::Result<(OsString, File)> {
+        let at_name = |pinned| (name.to_owned(), pinned);
+        let absent = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
+        match pin(directory, name) {
+            Err(none) if absent(&none) => {}
+            stands => return stands.map(at_name),
+        }
+        let aside = displaced(name);
+        match pin(directory, &aside) {
+            Err(none) if absent(&none) => pin(directory, name).map(at_name),
+            set_aside => set_aside.map(|pinned| (aside, pinned)),
+        }
+    }
+
     /// [`read_in`](Self::read_in) where `accept` admits the metadata of the file the read opened: the bytes
-    /// decoded are those of the descriptor `accept` judged, whatever file the entry names by then.
+    /// decoded are those of the descriptor `accept` judged, whatever file the entry names by then. Where `name`
+    /// links nothing, the read takes the entry at the record's displaced name
+    /// ([`pinned_or_set_aside`](Self::pinned_or_set_aside)).
     ///
     /// # Errors
     ///
@@ -2575,8 +2614,9 @@ impl Mappings {
         name: &OsStr,
         accept: impl FnOnce(&fs::Metadata) -> bool,
     ) -> Result<Self, MappingsError> {
-        let pin = directory.pinned(name).map_err(MappingsError::Io)?;
-        Self::read_pinned(name, &pin, accept)
+        let pinned = Self::pinned_or_set_aside(directory, name, HeldDirectory::pinned);
+        let (name, pin) = pinned.map_err(MappingsError::Io)?;
+        Self::read_pinned(&name, &pin, accept)
     }
 
     /// `ruled_in` uses the held directory's owner to construct the trust rule for `mappings`.
