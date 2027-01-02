@@ -76,9 +76,12 @@ to the environment that the row `environment` records, and the head's
 
 Limits: a program that a case starts inherits the variable and can write
 the file on purpose; the lane's start does not look at the path, where a
-run's new directory holds nothing unless a program put it there; and the
-cases run over a child of the test executable and a shell stand-in, with
-nothing run on hardware.
+run's new directory holds nothing unless a program put it there; the
+run's directory stays at its path from the start of a case to its end,
+and the lane, which makes it and moves nothing of it, does not see it
+moved, so a path that is gone with its directory reads as a file that
+was never made; and the cases run over a child of the test executable and
+a shell stand-in, with nothing run on hardware.
 
 Rejected:
 

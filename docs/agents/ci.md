@@ -4052,7 +4052,11 @@ observer log; a role that names this one under `after` starts its case behind
 that event, and a role's `kill` is counted from it. The lane names each case
 one file for the word, in `KESTRIKE_HARDWARE_READY`: `<stem>.ready` of the
 run's directory, beside the case's `<stem>.stdout` and `<stem>.stderr`. The
-lane makes no file there. A case that makes the file is read from it alone:
+lane makes no file there. The run's directory stays at its path from the
+start of a case to its end: the lane makes it and moves nothing of it, and
+it does not see it moved, so a path that is gone with its directory reads
+to the lane as a file that was never made. A case that makes the file is
+read from it alone:
 its readiness is a whole line of the file, ended by a line feed, that opens
 with the role's `ready` string, and from the first turn of the lane's search
 that finds an entry at the path no line of the case's two transcripts
