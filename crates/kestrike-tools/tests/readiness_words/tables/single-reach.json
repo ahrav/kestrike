@@ -180,7 +180,7 @@
    "document": "docs/runbooks/failover/RB-retirement.md",
    "region": [{"after": "### A single-reach shard"}, {"before": "### Step 1"}, {"flat": true}],
    "in": ["A build whose gate is open, here and on each page that links here, constructs `StandbyGate` for its loop and writes receipt format 3",
-          "With either record missing, or where one of the reads cannot be made, take the gate as closed."]},
+          "With no such record, or where one of the reads cannot be made, take the gate as closed."]},
   {"case": "the_committed_runbooks_give_one_act_for_each_state_of_the_instance_behind_a_lost_disk",
    "document": "docs/runbooks/failover/RB-blocker.md",
    "region": [{"step": "I1", "field": "Action"}],

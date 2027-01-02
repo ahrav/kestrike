@@ -162,15 +162,16 @@ with that code ([RB-blocker](RB-blocker.md#a-single-reach-device-that-is-not-the
 A build whose gate is open, here and on each page that links here, constructs `StandbyGate` for its loop and writes
 receipt format 3, which a ceiling of its own holds back (`RECEIPT_JUDGED_WRITE_MAX`). No field of `status.json` shows
 it: `gate` there is the deploy gate. Read the revision of the running process's file on `{reconciler_host}`, the first
-line that `kestrike-reconciler --version` prints where the file at the unit's path and `/proc/PID/exe` of its process
-have one SHA-256. Then look in `{evidence_store}` for two records, each of a change that that revision holds, in
-either order of the two changes: the signed record of [RB-activation step 13](RB-activation.md#step-13-decide) whose
-change opened the loop's gate, and the record of a
-[receipt ceiling entry of RB-activation step 2](RB-activation.md#step-2-the-gone-rules-settle-time-covers-every-detach-in-flight)
-that passed for the raise of `RECEIPT_JUDGED_WRITE_MAX` to the value that revision holds, with no later record that
-closed the gate or took the raise back. Neither record stands for the other. A signed record beside no passing entry
-record leaves the gate closed. A passing entry record beside no signed record leaves it closed as well. With either
-record missing, or where one of the reads cannot be made, take the gate as closed.
+line that the file at the unit's path prints for `--version`, started by its whole path, once its SHA-256 equals that
+of `/proc/PID/exe` of its process; where that line does not read, take the gate as closed. Then look in
+`{evidence_store}` for the signed record of
+[RB-activation step 13](RB-activation.md#step-13-decide) whose change opened both, which that revision holds, with no
+later record that closed either. With no such record, or where one of the reads cannot be made, take the gate as closed.
+Where the raise of `RECEIPT_JUDGED_WRITE_MAX` landed ahead of that change by a
+[receipt ceiling entry of RB-activation step 2](RB-activation.md#step-2-the-gone-rules-settle-time-covers-every-detach-in-flight),
+a signed record counts as one whose change opened both only where its own step 2 names `RECEIPT_JUDGED_WRITE_MAX` at
+the value that the revision holds and names the entry's passing record; an entry record beside no such signed record
+leaves the gate closed.
 
 ### Step 1: Confirm the request
 
