@@ -44,7 +44,7 @@ use crate::bind::record_step::{RecordStep, SCRIPT, Script};
 use crate::bind::{HeldDirectory, Host, Mappings, OwnerLock, Trusted};
 use crate::net::serving::Serving;
 use crate::net::{Caps, ClientConfig, FetchConfig, UploadConfig};
-use crate::storage::{CpuSet, HugepageSize, LinuxPlatform, PoolKind};
+use crate::storage::{CpuSet, HugepageSize, LinuxPlatform, PoolKind, PoolSpec};
 
 mod boot_mark;
 mod host_counts;
@@ -830,13 +830,19 @@ fn a_start_s_words_give_the_configuration_and_each_malformed_word_is_refused() {
     named_by_word(parse);
 }
 
-/// The rows of the parse's table that hold a refusal to the name of the word at fault, each a line with its one sentence, judged over `parse`. A word whose value was left out ahead of another word of its step, at the head of a start's line, in its middle and ahead of its last word, and in a request word's line, is named itself, with the word that stands in the value's place. A line names every word it lacks in one sentence, in the usage's order: one word, three, every word of a start but `--state`, and the words of a request word and of a `check requests`, whose `--arm` may be left out. A line that lacks a word and holds another outside its grammar is refused for the word it lacks, whichever of the two stands first. And each refusal of the arena's validator that a word can cause names `--pool` ahead of the validator's own sentence: a kind given twice, a count of zero, a length of zero, a length that is no power of two, one below 4,096 bytes and one that does not divide the page size, five pools whose bytes overflow, and three whose backing passes one mapping's largest extent. A length of two pages of 2 MiB is refused under those pages and taken under pages of 1 GiB, which it divides: the last row reads `a start`. The sentences are written out here, the validator's in the words the hosted module gives its refusals, and none is read from the parse.
+/// The rows of the parse's table that hold a refusal to the name of the word at fault, each a line with its one sentence, judged over `parse`, and the lines the parse takes, each held to the start it returns.
 ///
-/// The check rejects a reader that takes the argument behind a word as its value whatever it reads, which names a rightly given value, or the word behind it, as the one at fault; a reader that names the first missing word alone; a parse that holds the words' buffer configuration to no validator, which takes each line of a refused pool as a start; and a parse with a bound of its own for a pool's length, which knows no page size but one.
+/// A word whose value was left out ahead of another word of its step, at the head of a start's line, in its middle and ahead of its last word, and in a request word's line, is named itself, with the word that stands in the value's place.
+///
+/// A line names every word it lacks in one sentence, in the usage's order: one word, three, every word of a start but `--state`, and the words of a request word and of a `check requests`, whose `--arm` may be left out. A line that lacks a word and holds another outside its grammar is refused for the word it lacks, whichever of the two stands first.
+///
+/// Each refusal of the arena's validator that a word can cause names `--pool` ahead of the validator's own sentence: a kind given twice, a count of zero, a length of zero, a length that is no power of two, one below 4,096 bytes and one that does not divide the page size, five pools whose bytes overflow, and three whose backing passes one mapping's largest extent. A length of two pages of 2 MiB is refused under those pages and taken under pages of 1 GiB, which it divides, and so is a pool of four buffers of 1 GiB each: the parse returns a `serve` of that page size and that one pool, by its count and its length. The sentences are written out here, the validator's in the words the hosted module gives its refusals, and none is read from the parse.
+///
+/// The check rejects a reader that takes the argument behind a word as its value whatever it reads, which names a rightly given value, or the word behind it, as the one at fault; a reader that names the first missing word alone; a parse that holds the words' buffer configuration to no validator, which takes each line of a refused pool as a start; a parse with a bound of its own for a pool's length, which knows no page size but one; and a parse with a bound of its own on the pools' bytes below the validator's, or one that changes a length it takes, which refuses or bends the four buffers of 1 GiB. A refusal is compared with a refusal and a start with a start, so no sentence reads as a line the parse took.
 ///
 /// # Panics
 ///
-/// With every row whose line reads otherwise, each by its name, what the line read and the sentence it is held to.
+/// With every row whose line reads otherwise, each by its name, what the line read and what it is held to.
 fn named_by_word(parse: impl Fn(Vec<OsString>) -> Result<Step, String>) {
     let state = Path::new("/var/lib/kestrike/client/state");
     let good = words("serve", state, ROUTED);
@@ -877,7 +883,7 @@ fn named_by_word(parse: impl Fn(Vec<OsString>) -> Result<Step, String>) {
             "--pool: the `ReadResponse` pool's buffers of {bytes} bytes are no power of two of at least 4096 bytes that divides the page size, `dataplane.page`"
         )
     };
-    let rows: [(&str, Vec<OsString>, String); 19] = [
+    let rows: [(&str, Vec<OsString>, String); 18] = [
         (
             "a value left out at the head of a start's line",
             unvalued("--state"),
@@ -973,21 +979,56 @@ fn named_by_word(parse: impl Fn(Vec<OsString>) -> Result<Step, String>) {
             over(&huge[..3], "1G"),
             "--pool: the pools' backing of 13835058052060938240 bytes passes the largest extent of one mapping, 9223372036854775807 bytes".to_owned(),
         ),
+    ];
+    // The lines the parse takes, each a `serve` under pages of 1 GiB with one `read-response` pool, by that pool's count and its length.
+    let taken: [(&str, Vec<OsString>, u32, u32); 2] = [
         (
             "a length that divides 1 GiB and not 2 MiB, under pages of 1 GiB",
             over(&["read-response:1x4194304"], "1G"),
-            "a start".to_owned(),
+            1,
+            4_194_304,
+        ),
+        (
+            "four buffers of 1 GiB under pages of 1 GiB",
+            over(&["read-response:4x1073741824"], "1G"),
+            4,
+            1_073_741_824,
         ),
     ];
+    let read = |parsed: Result<Step, String>| match parsed {
+        Ok(Step::Start(kind, start)) => {
+            let (page, pools) = (start.page, start.pools);
+            format!("the start {kind:?} under pages of {page:?} with the pools {pools:?}")
+        }
+        Ok(step) => format!("{step:?}"),
+        Err(refused) => refused,
+    };
     let mut faults = Vec::new();
     for (row, words, sentence) in rows {
-        let read = match parse(words) {
-            Ok(Step::Start(..)) => "a start".to_owned(),
-            Ok(step) => format!("{step:?}"),
-            Err(refused) => refused,
-        };
-        if read != sentence {
+        let parsed = parse(words);
+        if parsed.as_ref().err() != Some(&sentence) {
+            let read = read(parsed);
             faults.push(format!("{row}: reads `{read}`, not `{sentence}`"));
+        }
+    }
+    for (row, words, count, buffer_len) in taken {
+        let kind = PoolKind::ReadResponse;
+        let pool = PoolSpec {
+            kind,
+            count,
+            buffer_len,
+        };
+        let parsed = parse(words);
+        let held = matches!(
+            &parsed,
+            Ok(Step::Start(Kind::Serve, start))
+                if start.page == HugepageSize::OneGiB && start.pools == [pool]
+        );
+        if !held {
+            let read = read(parsed);
+            faults.push(format!(
+                "{row}: reads `{read}`, not the start Serve under pages of OneGiB with the pools [{pool:?}]"
+            ));
         }
     }
     assert!(faults.is_empty(), "{}", faults.join("\n"));
