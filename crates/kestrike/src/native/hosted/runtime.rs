@@ -301,6 +301,12 @@ impl Runtime {
         self.shell.returned_starts()
     }
 
+    /// The reports and the starts the polling thread has offered the table so far, taken and refused alike, as the table's lock counts them.
+    #[cfg(all(test, not(loom)))]
+    pub(crate) fn offered(&self) -> u64 {
+        self.shell.lock.offered()
+    }
+
     /// The records the polling thread's passes read over its turns, as the shell counts them: the listed records each pass read and every record where a turn listed its requests anew. A start's or a cancel's lookup of its own entry is outside the count.
     #[cfg(test)]
     pub(crate) fn visited_records(&self) -> u64 {

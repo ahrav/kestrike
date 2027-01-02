@@ -38,8 +38,10 @@ use crate::storage::{serialize_after_sample, serialize_before_sample};
 thread_local! {
     /// A case's script of the runtime's clock on the case's own thread. While it holds a reading, [`Shared::now_us`] answers that reading there in the timer's place, so a caller's instant and the reading a turn takes with a note are the case's to set. The readings the lock itself takes stay the timer's: a section's, a turn's time among them, and those a turn and an idle take with no section.
     pub(crate) static SCRIPTED_US: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
-    /// A case's script of the production timer on the case's own thread. While it holds a reading, [`Monotonic`] answers that reading there, so every reading the lock takes on that thread is the case's to set, a section's and a turn's time among them, and a body that a case runs on its own thread turns in simulated time. The timer's wait still counts on the host's clock, so a case that runs a body on its own thread under a script runs it at an idle sleep of zero, under which no turn asks a wait. A case whose polling thread is another and that scripts the timer sets one reading on both threads, the polling thread's where that thread leaves the gate the case shut, so the two read one clock.
+    /// A case's script of the production timer on the case's own thread. While it holds a reading, [`Monotonic`] answers that reading there, so every reading the lock takes on that thread is the case's to set, a section's and a turn's time among them, and a body that a case runs on its own thread turns in simulated time. The timer's wait still counts on the host's clock, so a case that runs a body on its own thread under a script runs it at an idle sleep of zero, under which no turn asks a wait. A case whose polling thread is another holds one source on every thread that reads the runtime's clock ([`SHARED_US`]).
     pub(crate) static SIMULATED_US: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    /// A case's script of the production timer that several threads hold together. While a thread holds a source here, [`Monotonic`] answers the source's reading there at each read, ahead of [`SIMULATED_US`]. So every thread that holds the one source reads one clock, at a recheck behind a wake as at its first read; a reading copied to a thread where it starts is that thread's own from there on, and no shared clock. The timer's wait still counts on the host's clock.
+    pub(crate) static SHARED_US: std::cell::RefCell<Option<Arc<AtomicU64>>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(all(test, loom))]
@@ -97,6 +99,12 @@ impl Monotonic {
 
 impl Timer for Monotonic {
     fn now_us(&self) -> u64 {
+        #[cfg(all(test, not(loom)))]
+        if let Some(now_us) =
+            SHARED_US.with_borrow(|shared| shared.as_ref().map(|us| us.load(SeqCst)))
+        {
+            return now_us;
+        }
         #[cfg(all(test, not(loom)))]
         if let Some(now_us) = SIMULATED_US.get() {
             return now_us;
@@ -273,6 +281,9 @@ pub(crate) struct Shared<T> {
     /// Whether the table has work for the polling side, as the last released section left it. Written with the table locked; the polling thread reads it with no lock.
     waiting: Apart<Word>,
     timer: Apart<T>,
+    /// What the polling side has offered the table, for a case that holds it to offer nothing more: each report a publication brought, taken or refused, and each start handed back, taken or refused. The count is the lock's own, so an offer that the polling side counts nowhere stands in it.
+    #[cfg(all(test, not(loom)))]
+    offered: AtomicU64,
 }
 
 /// One entry's mark, on a cache line of its own, so a caller that polls its ticket reads a line that no section writes for another entry. Under Loom its words are Loom's atomics, so the model's schedules hold a switch at each read and each write of one.
@@ -311,6 +322,8 @@ impl<T: Timer> Shared<T> {
             table: Mutex::new(table),
             polling: Condvar::new(),
             timer: Apart(timer),
+            #[cfg(all(test, not(loom)))]
+            offered: AtomicU64::new(0),
         }
     }
 
@@ -633,6 +646,18 @@ impl<T: Timer> Shared<T> {
         (polling, self.parked[entry as usize].load(Relaxed))
     }
 
+    /// The reports and the starts the polling side has offered the table so far, taken and refused alike.
+    #[cfg(all(test, not(loom)))]
+    pub(crate) fn offered(&self) -> u64 {
+        self.offered.load(Relaxed)
+    }
+
+    /// Whether `ticket`'s entry is marked as holding that ticket's request with no terminal, read with no lock as a take reads it, for a case that turns the polling thread until a terminal stands and only then waits for it.
+    #[cfg(all(test, not(loom)))]
+    pub(crate) fn marked(&self, ticket: Ticket) -> bool {
+        self.pending(ticket).is_some()
+    }
+
     /// The start of a polling turn: moves each cancel, each queued request and a rekey that waits for its claim into `work`, wakes the waiters of a request that reached its deadline unstarted, and returns the turn's time, read inside this section, with whether admission is closed. Once admission is closed it moves cancels alone: a queued request starts no more and ends at its deadline, at the stop or at a containment. A `work` with room for twice the table's entries takes a turn's work without allocating. AN EMPTY TURN TAKES NO LOCK: a turn that reads the word false ahead of its read of the clock and behind it takes no section, moves nothing, and returns that time with admission open.
     pub(crate) fn drain(&self, work: &mut Vec<Work>) -> (u64, bool) {
         // The first read chooses the path. The second stands behind the time's read, in the one order of the word's stores: false there, the last section ahead of it left no cancel, no queued request and no rekey that waits for its claim, and admission open. The serialization holds that second read behind the clock's sample on a processor that would run it ahead.
@@ -666,6 +691,8 @@ impl<T: Timer> Shared<T> {
         if reports.is_empty() {
             return 0;
         }
+        #[cfg(all(test, not(loom)))]
+        self.offered.fetch_add(reports.len() as u64, Relaxed);
         let mut table = self.lock();
         let had = table.waiting();
         let end_us = self.timer.now_us();
@@ -731,6 +758,8 @@ impl<T: Timer> Shared<T> {
     ///
     /// `submit` itself, whole, where the table refuses it: nothing changed, and the start stays with the polling thread.
     pub(crate) fn unstarted(&self, started: Started, submit: Submit) -> Result<(), Submit> {
+        #[cfg(all(test, not(loom)))]
+        self.offered.fetch_add(1, Relaxed);
         let mut table = self.lock();
         let had = table.waiting();
         let returned = table.unstarted(started, submit);

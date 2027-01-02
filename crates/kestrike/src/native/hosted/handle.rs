@@ -490,6 +490,12 @@ impl Handle {
         self.shell.lock.sleepers(entry).1
     }
 
+    /// Whether `ticket`'s entry is marked as holding that ticket's request with no terminal, for a case that turns the polling thread until a terminal stands and only then waits for it.
+    #[cfg(all(test, not(loom)))]
+    pub(crate) fn marked(&self, ticket: Ticket) -> bool {
+        self.shell.lock.marked(ticket)
+    }
+
     /// Whether the runtime is contained, read from the table under its lock: for the client program's request words, which answer a contained runtime with one error. The read submits nothing and counts nothing.
     pub(crate) fn contained(&self) -> bool {
         self.shell.lock.contained()
