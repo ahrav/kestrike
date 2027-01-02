@@ -10,10 +10,13 @@
 //!   beside the two records the cycle's next start holds a trip record to, the writes record of that tenure
 //!   and the start's tenure record ([`super::point::credited`]); for a fill, the cycle's pattern record,
 //!   which the cell's check asks of an open it accepts and which a fill at a state of the open lays itself
-//!   ([`at_open`]); the sync of the state directory behind those reads; the end of the fill's wait; and the
+//!   ([`at_open`]), and a listing of the cycle's units that names the start's own unit, since an owner that
+//!   ended behind its trip record holds no state; the sync of the state directory behind those reads; the
+//!   end of the fill's wait; and the
 //!   fill's word, which a failed act that the hold does not explain closes ([`held_fill`]). A record of
 //!   another run, cycle, start or state is refused, and a record beside the mark of a pending publish is
-//!   none. `HELD` is said of a unit that a listing names behind its trip record ([`held_submitted`]). A fill
+//!   none. `HELD` is said of a unit that a listing names behind its trip record ([`held_submitted`]), and
+//!   `INSTANT` of one that a listing names in the last look. A fill
 //!   prints its line once, through a writer whose write waits at most the exercise's limit
 //!   ([`held_printed`]), and with no such hold it prints none and exits 1.
 //! - CELL'S-STEPS: the held launch ([`held_launched`]) takes the steps of the cell's launch ahead of the
@@ -151,10 +154,12 @@ header-write or header-landed exits 2 ahead of its bind where its workload gives
 than one write command, a record longer than the shape's buffer: the pattern's first fill for a segment
 state, one fill of the pattern for a header state. The fill of gated::commands reads the same two words.
 With a state it prints INSTANT with the state's name once, behind the same records of the last start and of
-that state, the cycle's cell-pattern and a sync of the state directory, inside its limit: behind the
+that state, the cycle's cell-pattern, a listing that names that start's unit and a sync of the state
+directory, inside its limit: behind the
 pattern's acts for a state of a fill, where a call that ended with no reply or at its limit is the one
 failed act a hold explains, and with no act for a state of the open, where it lays cell-pattern itself. It
-exits 1 with no line where no such hold stands; with no state it is the cell's fill.";
+exits 1 with no line where no such hold stands, and where the unit of that start ended; with no state it
+is the cell's fill.";
 
 /// One named state of the write path. [`Instant::ALL`] and [`WORDS`] list the nine in one order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -613,9 +618,9 @@ pub(super) type Listing<'l> = &'l (dyn Fn() -> Result<Vec<Live>, String> + Sync)
 
 /// What the last look ahead of a line of a hold holds the line to, beside the hold's own records.
 pub(super) struct Look<'l> {
-    /// For a fill's line, the listing of the cycle's units, which the look does not read yet: such a
-    /// line stands behind the cycle's pattern record as well. A held start takes its listings in its own
-    /// wait, and its look takes none.
+    /// For a fill's line, the listing of the cycle's units: such a line stands behind the cycle's pattern
+    /// record and behind a listing that names the start's own unit as well. A held start takes its
+    /// listings in its own wait, and its look takes none.
     pub(super) fill: Option<Listing<'l>>,
     /// The sync of the state directory.
     pub(super) sync: Synced<'l>,
@@ -632,6 +637,9 @@ pub(super) struct Look<'l> {
 /// - the records stand and fit: the confirmed trip record of the start and of `instant`, beside the writes
 ///   record of its tenure and that start's tenure record ([`point::credited`]), and, for a fill's line,
 ///   the cycle's pattern record, which the cell's check asks of an open that it accepts;
+/// - for a fill's line, a listing of the cycle's units, taken behind those reads, names the start's own
+///   unit: an owner that published its trip record and ended holds no state, and a row that names no
+///   unit is no proof of that unit;
 /// - the state directory is synced, behind those reads: the owner takes the mark of its pending publish
 ///   away and syncs the directory only then, so a line ahead of that sync could stand over a mark that a
 ///   power loss returns;
@@ -642,7 +650,8 @@ pub(super) struct Look<'l> {
 ///
 /// # Errors
 ///
-/// As [`point::credited`]; a fill's line beside no pattern record; the failure of the sync; a trip record
+/// As [`point::credited`]; a fill's line beside no pattern record; a listing that does not read or that
+/// names no unit of the start; the failure of the sync; a trip record
 /// that was read at or behind the end of the fill's wait, or under a clock that gives no reading; and the
 /// failure of the line's write. Each gives no line.
 fn lined_behind(
@@ -654,12 +663,22 @@ fn lined_behind(
     if !point::credited(dir, start, instant)? {
         return Ok(false);
     }
-    if look.fill.is_some() {
+    if let Some(listing) = look.fill {
         let pattern = state::read(dir, PATTERN);
         let pattern = pattern.map_err(|error| format!("{PATTERN}: {:?}", error.kind()))?;
         if pattern.is_none() {
             return Err(format!(
                 "no {PATTERN} stands beside {TRIP}: the cycle's check takes no open beside none"
+            ));
+        }
+        let unit = unit_name(start.0, start.1);
+        if !listing()?
+            .iter()
+            .any(|live| live.named && live.unit == unit)
+        {
+            return Err(format!(
+                "the unit {unit} is in no listing behind its {TRIP}: its owner ended, and no owner \
+                 holds the state"
             ));
         }
     }
@@ -805,14 +824,16 @@ pub(super) fn held_printed<C: Call>(
 
 /// `held_filled` is the fill of `exercise` under the state `instant`, run by the user `owner`. It prints
 /// `INSTANT` with the state's name to `out` behind the last look at the hold of the cycle's last start
-/// and of that state ([`lined_behind`]), under the clock `now` and the directory's sync `sync`: for a
+/// and of that state ([`lined_behind`]), under the clock `now`, the directory's sync `sync` and the
+/// listing of the cycle's units that `units` gives inside one limit of that clock: for a
 /// state whose write the open issues ([`Instant::opens`]) it sends no act, lays the cycle's pattern
 /// record and looks once ([`at_open`]), and for a state of a fill it sends the pattern through the cell's
 /// fill and reads for the record beside it ([`held_fill`]). It reads the state directory through the
 /// directory it holds, whatever the configured path names later.
 ///
 /// It exits 2 for a state directory the cell's rules refuse and as the cell's fill does ahead of its
-/// acts, 1 with no line where the state was not reached, and 0 behind the line.
+/// acts, 1 with no line where the state was not reached or the unit of the cycle's last start is in no
+/// listing, and 0 behind the line.
 pub(super) fn held_filled<C: Call>(
     (mut exercise, owner): (Exercise, u32),
     instant: Instant,

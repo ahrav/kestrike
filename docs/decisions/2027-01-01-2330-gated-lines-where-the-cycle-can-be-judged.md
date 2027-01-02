@@ -48,6 +48,11 @@ this order:
   and the start's tenure record (`credited` of `gated/point.rs`). The
   cycle's next start refuses a trip record beside neither. For a fill's
   line the cycle's `cell-pattern` stands as well.
+- For a fill's line, a listing of the cycle's units, taken behind those
+  reads, names the unit of the fill's start. An owner that published its
+  trip record and ended, between the held start's exit and the fill or
+  behind a fill's last acknowledgment, holds no state; `INSTANT` is said
+  of a live unit alone, as `HELD` is.
 - The state directory is synced behind those reads. The owner takes
   `cell-trip-pending` away and syncs the directory only then, so a line
   ahead of that sync could stand over a mark that a power loss returns, and

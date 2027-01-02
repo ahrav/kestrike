@@ -1447,12 +1447,16 @@ whose write waits at most `KESTRIKE_CELL_LIMIT_S` for standard output to take it
 so the fill prints it only where the cycle behind it can still end in a judgment. One last look stands
 ahead of the line, for both kinds of state, in this order. The records stand and fit: the confirmed
 `cell-trip` of the state directory's last start and of that state, beside the `cell-writes` whose header
-states that tenure, the start's tenure record, and the cycle's `cell-pattern`. The state directory is
+states that tenure, the start's tenure record, and the cycle's `cell-pattern`. A listing of the cycle's
+units, taken behind those reads as a start takes it, names the unit of that start: `INSTANT` is said of a
+live unit alone, as `HELD` is, since an owner that published its `cell-trip` and ended holds no state,
+and a row of the listing that names no unit is no proof of that unit. The state directory is
 synced behind those reads: the owner takes `cell-trip-pending` away and syncs the directory only then,
 and a line ahead of that sync could stand over a mark that a power loss returns. The clock, read behind
 the sync, stands inside the end of the fill's wait. It prints the line behind no other record: one of
 another run, cycle, start or state fails the fill, so does one beside no `cell-writes` of its tenure or
-no tenure record, and one beside `cell-trip-pending` is no record of a hold that stands. A sync that
+no tenure record, and one beside `cell-trip-pending` is no record of a hold that stands. A unit that is in
+no listing, a listing that does not read, a sync that
 fails, and a clock that gives no reading, give no line and fail the fill.
 
 For `activation-write` and `root-slot-write` the fill sends no act, since the held start left no open
