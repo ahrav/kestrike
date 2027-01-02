@@ -110,18 +110,26 @@ impl ZoneWord {
 /// instance, the volume and the zone of the state directory's assignment, which verifies under the host key of
 /// the lock's one read, sealed under the report key of that host key. The key and the assignment stay in this
 /// call: the caller gets the word's bytes alone. The evidence `_here` is the host's answer that it built the
-/// program (BUILT-HERE). The call writes nothing and constructs no gate (WORDS-OPEN-NO-DOOR).
+/// program (BUILT-HERE), and `shown` is the instance the running host shows, by the reader a bind stamps its
+/// record by and a start holds its mappings to: the maker makes no word for an assignment that names another
+/// instance, so a state directory carried to another machine gives none there. The call writes nothing and
+/// constructs no gate (WORDS-OPEN-NO-DOOR).
 ///
 /// # Errors
 ///
-/// The errors of `OwnerLock::verified_assignment`.
+/// The errors of `OwnerLock::verified_assignment`, then `Instance` for an assignment that names another
+/// instance than `shown`.
 #[cfg(kestrike_lab)]
 pub fn lab_zone_word(
     lock: &crate::bind::OwnerLock,
     _here: crate::host::BuiltHere,
     host: Host,
+    shown: &str,
 ) -> Result<[u8; WORD_LEN], crate::failover::admission::AdmissionError> {
     let (key, assignment) = lock.keyed_assignment()?;
+    if assignment.fields().instance != shown {
+        return Err(crate::failover::admission::AdmissionError::Instance);
+    }
     Ok(ZoneWord::of(&assignment, host).sealed(&ReportKey::derive(&key)))
 }
 

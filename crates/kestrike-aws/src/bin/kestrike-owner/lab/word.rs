@@ -1,10 +1,13 @@
 //! `zone-word`: the word this lab host gives the service of its zone, that it is a lab host of that zone.
 //!
 //! `zone-word --config FILE --host N --out PATH` loads the configuration and admits its places as `init`
-//! does, takes the state directory's owner lock without waiting, asks the host whether it built this binary
-//! (`BuiltHere::ask`), and has the kernel crate make the word (`kestrike::host::lab::lab_zone_word`): the host's
+//! does, reads the host's instance and boot as `init` does, takes the state directory's owner lock without
+//! waiting, asks the host whether it built this binary (`BuiltHere::ask`), holds the state directory's mappings
+//! to that instance and boot as a start of `run` does (`Mappings::check_current`), and has the kernel crate
+//! make the word (`kestrike::host::lab::lab_zone_word`): the host's
 //! number `N`, and the instance, the volume and the zone of the state directory's assignment, which verifies
-//! under the host key beside it, sealed under that key's report key. `N` is the number under which the zone's
+//! under the host key beside it and names the instance this host shows, sealed under that key's report key. A
+//! state directory that another machine made gives no word here. `N` is the number under which the zone's
 //! directory lists this host. A number of another host harms nothing: the service reads such a word as a seal
 //! that does not hold for that host and finds no word for this one. The command gets the word's bytes alone:
 //! the host key and the assignment stay in the kernel crate's call and leave the host in no form.
@@ -17,8 +20,9 @@
 //!
 //! The statuses are the lab module's: `DONE` for a word that stands in its file, `REFUSED` for another
 //! command line and for a configuration the loader refuses or whose places are not admitted, and `FAILED`
-//! for a lock that is held, a binary that another host built, an assignment that does not verify and a file
-//! that was not written, one that stands among them.
+//! for a host whose instance or boot cannot be read, a lock that is held, a binary that another host built,
+//! mappings of another instance or boot, an assignment that does not verify or that names another instance
+//! than the host shows, and a file that was not written, one that stands among them.
 
 use std::ffi::OsString;
 use std::fs::OpenOptions;
@@ -79,11 +83,22 @@ impl Lab<'_> {
 
     fn worded(&mut self, words: &Words<'_>) -> Result<u8, u8> {
         let (_, config) = self.admitted(WORD, lab_provision(words.config, self.host))?;
+        // One read of the host's identity ahead of the lock, by the reader a bind stamps its record by.
+        let Some((instance, boot)) = (self.identity)() else {
+            let unread = format!("{WORD}: the host's instance or its boot cannot be read");
+            return Err(self.ended(FAILED, unread));
+        };
         let (lock, swept) = self.locked(WORD, &config)?;
         let made = (self.built)(self.host)
             .map_err(|refused| refused.to_string())
             .and_then(|here| {
-                lab_zone_word(&lock, here, words.host)
+                let mappings = lock
+                    .mappings()
+                    .map_err(|error| format!("the mappings: {error:?}"))?;
+                mappings.check_current(&instance, &boot).map_err(|other| {
+                    format!("the mappings are not this host's from this boot: {other:?}")
+                })?;
+                lab_zone_word(&lock, here, words.host, &instance)
                     .map_err(|error| format!("the assignment: {error:?}"))
             });
         drop(lock);

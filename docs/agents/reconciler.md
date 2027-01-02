@@ -4071,12 +4071,17 @@ kestrike-owner zone-word --config FILE --host N --out PATH
 ```
 
 The command takes the state directory's owner lock, asks the host whether it
-built the binary, verifies the assignment under the host key beside it and
+built the binary, holds the state directory's mappings to the instance and
+the boot that the host shows, verifies the assignment under the host key
+beside it, requires that assignment to name the instance the host shows, and
 writes the word to `PATH` as one new file. It puts nothing in the place of
-an entry that stands at `PATH`. It ends at status 1 for a held lock, for a
-binary that another host built, for an assignment that does not verify and
+an entry that stands at `PATH`. It ends at status 1 for a host whose
+instance or boot cannot be read, for a held lock, for a binary that another
+host built, for mappings of another instance or boot, for an assignment that
+does not verify or that names another instance, and
 for a file it did not write, and at status 2 for another command line and
-for a configuration it refuses. The host key and the assignment leave the
+for a configuration it refuses. So a state directory that is carried to
+another machine gives no word there. The host key and the assignment leave the
 host in no form. `N` is the number under which the zone's directory lists
 this host. A word under another host's number reads as a seal that does not
 hold for that host and as no word for this one, so no harm comes of a wrong
@@ -4102,7 +4107,8 @@ listed host that its word holds, or why it does not:
 | `Bytes` | bytes that name it are no word: another version, another length or a text outside its rule |
 
 The zone's answer is yes only where the directory lists a host and every
-listed host has a word that holds. Every word that names a host has to hold,
+listed host has a word that holds. A listed host with no assignment gives
+no word, and the zone then reads no. Every word that names a host has to hold,
 and the first that fails, in the order given, is the host's reason: a word
 of another version is a word that does not hold, and never an absent one. A
 word of a host the directory does not list gives nothing and breaks nothing,

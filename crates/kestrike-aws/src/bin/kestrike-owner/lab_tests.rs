@@ -2107,10 +2107,13 @@ fn the_act_words_run_over_the_state_directory_s_store_and_report_its_versions() 
 
 /// The word `zone-word` takes its one command line and writes no word where its evidence fails: for an
 /// assignment that does not verify under the host key beside it, an absent one and one whose key file holds
-/// another key; for a binary that the host's own answer says another host built; and at a path where an entry
+/// another key; for a host whose instance or boot cannot be read; for mappings of another boot than the host
+/// shows; for an assignment that names another instance than the host shows, over mappings that are that
+/// host's own, as a state directory carried to another machine reads there; for a binary that the host's own
+/// answer says another host built; and at a path where an entry
 /// stands, a file, which keeps its bytes, or a link that names nothing, which is followed to no new file. A
-/// command that skips the host's answer, takes an unverified assignment or opens its file over one that
-/// stands writes a word in one of these rows.
+/// command that skips the host's answer, takes an unverified assignment or one of another instance, or opens
+/// its file over one that stands writes a word in one of these rows.
 #[test]
 fn the_word_zone_word_writes_no_word_without_its_evidence_and_none_over_a_file_that_stands() {
     let _locks = locking();
@@ -2198,13 +2201,38 @@ fn the_word_zone_word_writes_no_word_without_its_evidence_and_none_over_a_file_t
     unverified("Assignment(Tag)");
     std::fs::write(&key_file, &key).expect("the host key again");
 
+    let short = |identity: Option<(&str, &str)>, reason: &str| {
+        let (status, written, err) = invoked_in(&line, identity);
+        assert_eq!((status, written.as_str()), (Some(FAILED), ""), "{err}");
+        assert_eq!(err, format!("kestrike-owner: zone-word: {reason}\n"));
+        assert!(!out.exists(), "{reason}");
+    };
+    short(None, "the host's instance or its boot cannot be read");
+    let later = "6f2a9a1c-0000-4000-8000-000000000002";
+    let unheld = "the mappings are not this host's from this boot: Boot";
+    short(Some((INSTANCE, later)), unheld);
+    // The mappings become another machine's own, and the assignment still names the machine `init` ran on.
+    let other = "i-0fedcba9876543210";
+    let mapped = kestrike::bind::mappings_path(&state);
+    let moved = |instance: &str| {
+        let lock = OwnerLock::acquire(&state).expect("the owner lock");
+        let mut mappings = lock.mappings().expect("the mappings");
+        drop(lock);
+        mappings.instance = instance.into();
+        std::fs::remove_file(&mapped).expect("the mappings' removal");
+        mappings.write(&mapped).expect("the mappings");
+    };
+    moved(other);
+    short(Some((other, BOOT)), "the assignment: Instance");
+    moved(INSTANCE);
+
     // This test build names no instance that this host shows, so the host's own answer refuses it.
     let (host, trees) = identity_host(Some((INSTANCE, BOOT)));
     let (mut written, mut err) = (Vec::new(), Vec::new());
     let mut lab = Lab {
         host: &host,
         built: &BuiltHere::ask,
-        identity: &|| None,
+        identity: &|| Some((INSTANCE.to_owned(), BOOT.to_owned())),
         metadata: &Reader(Some(ZONE)),
         out: &mut written,
         err: &mut err,
