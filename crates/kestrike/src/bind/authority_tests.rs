@@ -6618,6 +6618,49 @@ fn the_directory_check_refuses_a_held_directory_whose_own_descriptor_reads_a_ser
     );
 }
 
+/// The held directory's check judges the type its own descriptor reads by the rule alone, whether or not a
+/// descriptor of the path reads the same type. [`held_reads`] substitutes `EXT4_SUPER_MAGIC`, `XFS_SUPER_MAGIC` or
+/// `TMPFS_MAGIC` only for the lock's directory descriptor, and each path-component descriptor gets its file system
+/// type from `local_fs::type_of`. `authority_directory` admits the path under each substitution.
+/// `check_authority_directory` admits the first two and returns `Err(AdmissionError::StateDirectory)` for
+/// `TMPFS_MAGIC`: a reboot discards a memory file system.
+#[test]
+fn the_directory_check_refuses_a_held_directory_whose_own_descriptor_reads_a_memory_file_system() {
+    let setup = Setup::new();
+    let owner = fs::metadata("/proc/self").unwrap().uid();
+    let held = setup
+        .lock
+        .directory()
+        .anchored()
+        .file_name()
+        .and_then(|number| number.to_str()?.parse::<i32>().ok())
+        .expect("premise: the held directory's descriptor number");
+    let checked = |kind: super::local_fs::Magic| {
+        HELD_TYPE.set(Some((held, Ok(kind))));
+        let reader = StandInType::set(held_reads);
+        let checked = (
+            super::authority_directory(&setup.state),
+            setup.lock.check_authority_directory(),
+        );
+        drop(reader);
+        HELD_TYPE.set(None);
+        checked
+    };
+    assert_eq!(
+        [
+            checked(libc::EXT4_SUPER_MAGIC),
+            checked(libc::XFS_SUPER_MAGIC),
+            checked(libc::TMPFS_MAGIC)
+        ],
+        [
+            (Ok(owner), Ok(owner)),
+            (Ok(owner), Ok(owner)),
+            (Ok(owner), Err(AdmissionError::StateDirectory))
+        ],
+        "(the path's rule, the held directory's check) with the held descriptor read as ext4, as XFS and as tmpfs"
+    );
+}
+
 /// The cleanup must remove the `authority` record of a held directory that reads as FUSE or fails its type read.
 #[test]
 fn a_retention_behind_a_held_directory_of_a_served_or_unread_type_removes_the_local_record() {

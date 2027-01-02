@@ -6268,6 +6268,7 @@
             "storage::suffix_replay_tests"
           ],
           "tests": [
+            "bind::authority_tests::the_directory_check_refuses_a_held_directory_whose_own_descriptor_reads_a_memory_file_system",
             "bind::eni_tests::a_listing_past_32_interfaces_resolves_with_bounded_requests_in_flight",
             "bind::eni_tests::a_resolution_past_its_deadline_refuses",
             "bind::eni_tests::every_request_batch_checks_the_discovery_deadline",
