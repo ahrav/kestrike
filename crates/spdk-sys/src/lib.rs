@@ -501,7 +501,8 @@ pub const PINS: &str = env!("SPDK_SYS_PINS");
 /// is not made or opens
 /// with another magic than `!<arch>`, as a thin archive's does, or whose
 /// lookup fails other than as not found; an entry `lib<name>.so` of such a
-/// library in that directory; a record that holds `Archive: ` lines and
+/// library in that directory; a library that the install's metadata names
+/// both by its archive's path and bare; a record that holds `Archive: ` lines and
 /// states, for a linked archive or such an archive, no line of the
 /// archive's name with the SHA-256 of the build's copy, whatever the lane
 /// states, or whose copy the build could not read, or that holds such a
@@ -513,7 +514,12 @@ pub const PINS: &str = env!("SPDK_SYS_PINS");
 /// build's record, and the constant states that build's patch set there
 /// unless a clause above withholds it, as the record's rows of the
 /// replaced archives do. The build
-/// compared the digest with nothing.
+/// compared the digest with nothing. Where the final link plan holds one
+/// library name as an archive and as a system library, the build ends and
+/// hands on nothing. The clause on a library that the metadata names both by
+/// its archive's path and bare is not kept for a DPDK library of libdpdk's
+/// whole-archive scope: the plan holds that library once, as the scope's
+/// archive, and its two names withhold no digest.
 pub const INSTALL_PATCHES: Option<&str> = {
     let stated = env!("SPDK_SYS_INSTALL_PATCHES");
     if stated.is_empty() {
