@@ -50,6 +50,10 @@ const WITHIN: Duration = Duration::from_secs(10);
 ///
 /// `started` panics where, at the deadline, the program has not ended or one of its two streams is still
 /// open. It kills the program and reaps it first, and the message names `words`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the wait for the built program's process, which runs on the host and outside the simulation, is bounded with host time, and a thread of the host reads each of its streams"
+)]
 fn started(words: &[&str]) -> Output {
     let mut program = Command::new(env!("CARGO_BIN_EXE_kestrike-measure"));
     program.env_clear().args(words).stdin(Stdio::null());
