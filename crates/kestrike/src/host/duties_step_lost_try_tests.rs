@@ -18,10 +18,13 @@
 //! view behind it; and the sample's own writes are made by a step one turn behind the adoption, with no step period
 //! between and where the log shows no need as well, and a step that loses its own sample is followed as the first
 //! lost one is; and the next PUT's reservation reads room in the log there; and a step over a read that holds an
-//! end of the tenure's suffix writes none of it to the store again. Two cases read what the duties do in a
+//! end of the tenure's suffix writes none of it to the store again. Five cases read what the duties do in a
 //! history for which the record that lists them in `verification/obligations.json` gives another turn: behind a
-//! view that fell due on the turn behind the adoption the step goes out one turn later, and where the step period
-//! has passed it goes out on the adopting turn itself. A certified end above the log's durable prefix stays owed
+//! view that fell due on the turn behind the adoption the step goes out one turn later, where the step period
+//! has passed it goes out on the adopting turn itself, and where that step loses its own sample the step whose
+//! sample lands goes out two turns later; an owed end whose try loses on the turn behind the adopting one as well
+//! stands one turn later, and so do the ends that a view supplies where the tries of the turn that adopts it
+//! lose. A certified end above the log's durable prefix stays owed
 //! until its block is written, and a poisoned mutex ends the debt. A control holds that an end the store did not
 //! commit moves no end of the log.
 
@@ -587,7 +590,8 @@ fn a_page_step_whose_certification_lost_the_capture_mutex_lands_the_certified_en
 /// pool's count by one and the try that lands raises nothing, and none adds to the lane's counts, which hold the
 /// step's one lost certification. Behind the landing the debt is paid: the turn on which every try at the suffix
 /// entry reads as lost counts none. Duties that keep the end owed behind its landing try on that turn too, and
-/// the plant counts it.
+/// the plant counts it. The record that lists this case in `verification/obligations.json` gives another turn for
+/// this history, the turn behind the adopting one, and the case reads what the code does.
 #[test]
 fn a_certified_end_whose_apply_and_two_repeats_lost_the_capture_mutex_lands_on_the_turn_behind_them()
  {
@@ -985,7 +989,8 @@ fn a_step_behind_a_lost_sample_goes_out_on_the_adopting_turn_where_the_step_peri
 /// being unpassed, and the turn behind that one, turn 4, sends a third step with the mutex free, whose sample
 /// lands, clears the flag and raises the capacity to 45. The lane counts the two lost samples. Duties that go
 /// again for the first lost sample of a run alone send no third step ahead of the step period's end, which never
-/// comes here.
+/// comes here. The record that lists this case in `verification/obligations.json` gives another turn for this
+/// history, the turn behind the first adoption, and the case reads what the code does.
 #[test]
 fn a_step_behind_a_lost_sample_that_loses_its_own_sample_is_followed_by_a_further_step() {
     let read = sample_lost(Schedule::HeldAgain);
