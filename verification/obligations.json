@@ -8015,7 +8015,8 @@
       "invariant": "the shared library that the release build of the crate alone gives loads at program start and through dlopen and answers kestrike_version with KESTRIKE_ABI_VERSION, the version its header states, at both loads, in a process whose map names no shared SPDK or DPDK library; its dynamic section holds no text relocation and needs no shared SPDK or DPDK library; and its symbol table defines the constructors that register the NVMe PCIe transport, the PCI bus, the ENA PMD and the two ring mempool handlers",
       "job": "workspace",
       "tests": [
-        "library::the_shipped_library_loads_both_ways_answers_its_version_and_holds_every_constructor"
+        "library::the_shipped_library_loads_both_ways_answers_its_version_and_holds_every_constructor",
+        "interface::a_c_and_a_cpp_program_link_the_shipped_library_and_read_the_header_s_numbers_back"
       ],
       "controls": [
         {

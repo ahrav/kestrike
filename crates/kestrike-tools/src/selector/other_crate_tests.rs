@@ -628,6 +628,7 @@ const LISTED_BY_ANOTHER_CRATE: &[&str] = &[
     "pins::control_a_member_retyped_at_an_equal_width_reads_red",
     "library::the_shipped_library_loads_both_ways_answers_its_version_and_holds_every_constructor",
     "library::control_each_check_fails_on_its_planted_defect",
+    "interface::a_c_and_a_cpp_program_link_the_shipped_library_and_read_the_header_s_numbers_back",
     "ec2::volumes::tests::another_zone_s_rows_without_a_recorded_volume_are_no_listing",
     "ec2::volumes::tests::a_reply_whose_rows_name_another_zone_is_unlisted",
     "ec2::volumes::tests::a_row_of_another_zone_among_the_zone_s_own_leaves_the_zone_unlisted",
