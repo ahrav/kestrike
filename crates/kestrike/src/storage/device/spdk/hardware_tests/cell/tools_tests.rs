@@ -296,7 +296,6 @@ const UNFINISHED: &str = "storage::device::spdk::hardware_tests::cell::tools_tes
 const FILTERED_MERGE: &str = super::merge_tests::FILTERED;
 const OUTLIVED: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_child_that_outlives_another_case_s_one_case_child_is_reaped_with_its_status";
 const STARTED_MERGE: &str = super::merge_tests::STARTED;
-const UNREAD_WRITER: &str = super::binding_tests::UNREAD_WRITER;
 const LINGERING: &str = "storage::device::spdk::hardware_tests::cell::tools_tests::a_case_started_with_sigchld_ignored_stays_alive_and_ends_by_itself";
 const STAYS: &str = "cell launcher fixture: stays alive as process ";
 const ENDS: &str = "cell launcher fixture: ends by itself";
@@ -764,7 +763,6 @@ fn a_case_that_runs_a_child_passes_under_a_launcher_s_own_signal_state() {
         (FILTERED_MERGE, 1),
         (OUTLIVED, 3),
         (STARTED_MERGE, 2),
-        (UNREAD_WRITER, 4),
     ];
     let head_form = include_str!("binding.rs") != include_str!("binding_start.rs");
     let other_kinds = [
@@ -1506,11 +1504,15 @@ fn each_child_executes_beside_threads_of_atomic_operations() {
             let refused =
                 (0..2000).find_map(|_| {
                     match crate::exact_child::ExactChild::spawn_under("true", &[], "", &[]) {
-                        Ok(child) => {
-                            let _ = child.finish(Instant::now() + CHILD_WAIT);
-                            None
-                        }
-                        Err(error) => Some(error),
+                        Ok(child) => match child.finish(Instant::now() + CHILD_WAIT) {
+                            crate::exact_child::Outcome::Failed { status, .. }
+                                if status.success() =>
+                            {
+                                None
+                            }
+                            ended => Some(format!("{ended:?}")),
+                        },
+                        Err(error) => Some(error.to_string()),
                     }
                 });
             stopped.store(true, Ordering::Release);

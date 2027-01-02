@@ -4,13 +4,16 @@
 //! made with mode 0700 under `TMPDIR` when it is set and not empty, else under `/tmp`, and drawn again
 //! while a name is taken. On every way out of [`run_checks`] after the directory is made,
 //! `git worktree remove --force --force` runs once, the second `--force` removing a worktree that a killed
-//! `git worktree add` left locked, and then the directory is removed if it still stands. Three ways out
+//! `git worktree add` left locked, and where it fails the directory is removed if it still stands. Three
+//! ways out
 //! keep the worktree: a `git worktree add` whose stop failed, which may still write it, and a check
 //! whose SIGKILL or the wait behind it failed, or whose `cargo` or compared command had not
 //! ended [`cancel::kept`]'s bound after its SIGKILL: a process of the check may still run in the worktree,
 //! so [`cleared`] runs neither removal and prints the worktree's path. A worktree that holds a
 //! directory of another file system than its own, at whose name another entry stands by then than the
-//! directory that was made there, or that cannot be read to tell, stays as well, by [`removals`]. An
+//! directory that was made there, or that cannot be read to tell, stays as well, by [`removals`]. Each
+//! check starts only in a worktree that is the one the tool made and that holds its commit, by [`unready`],
+//! since its result is reported against that commit. An
 //! add that ends
 //! after registering a locked worktree whose directory lacks its `.git` file leaves that registration: the
 //! removal reads the directory as no working tree and fails, and the tool names the worktree it could not
@@ -95,7 +98,9 @@ use crate::environ::Environ;
 use crate::git::{self, GitError};
 use crate::hook::{Check, LAUNCHER, Plan, TOOLS_TARGET, argument, short};
 use crate::ownership::{self, Opened, SHARED, TOOLCHAIN_FILES, ignored, real_uid};
-use crate::text::{Text, strip_str};
+use crate::text::{Text, escaped, strip_str};
+#[cfg(target_os = "linux")]
+use crate::verify_receipts::{Departure, Stands, departure};
 
 use super::cancel::{self, Lingering, Unwaited};
 use super::clock::{Monotonic, took};
@@ -464,19 +469,34 @@ pub(super) fn kept_line(tree: &Path, tip: &Text) -> String {
 /// command that removes it, with the path as one word of a POSIX shell. Ahead of the command stands
 /// every condition under which it takes the worktree alone, since `since` names the first entry
 /// that was met and there can be more. For a path that is no UTF-8 the line names the command
-/// without the path, which no text of the line can carry as it stands.
+/// without the path, which no text of the line can carry as it stands. A worktree whose files lead
+/// elsewhere gets [`parted_line`] in the place of this one.
 fn stays_line(tree: &Path, tip: &Text, since: &str) -> String {
     let path = shown(tree);
     let stays = format!(
         "pre-push: {}: the worktree {path} stays, since {since}; once no process of a check runs in \
-         it, nothing is mounted in it or in the directory that Git keeps for it, and both are the \
-         directories that were made, remove it with git worktree remove --force --force",
+         it, nothing is mounted in it or in the directory that Git keeps for it, both are the \
+         directories that were made, and the worktree's .git and that directory's gitdir lead to \
+         each other, remove it with git worktree remove --force --force",
         short(tip)
     );
     match tree.to_str() {
         Some(_) => format!("{stays} -- {}", crate::shell::join([&path])),
         None => format!("{stays} and the worktree's path as one argument"),
     }
+}
+
+/// `parted_line` names the worktree `tree` of `tip` that stays since one of the two files that join
+/// it to the directory that Git keeps for it leads elsewhere, as `since` says with the file and the
+/// path that it names. The line says that the tool asked Git for no removal and made none itself,
+/// names no command, and says to find out who wrote the file ahead of any removal by hand.
+fn parted_line(tree: &Path, tip: &Text, since: &str) -> String {
+    format!(
+        "pre-push: {}: the worktree {} stays, since {since}; the tool asked Git for no removal and \
+         made none itself: find out who wrote that file ahead of any removal by hand",
+        short(tip),
+        shown(tree)
+    )
 }
 
 /// `unadded_line` names the worktree `tree` of `tip` that [`cleared`] leaves in place behind a
@@ -645,10 +665,8 @@ fn checks_in(
         }
         let paired = matches!(check, Check::Contract | Check::Judges);
         let mut piped = None;
-        // An earlier check can have moved the worktree and left a link at its name, through which
-        // the tool's own files for this one would go.
-        if let Some(stray) = strayed(None, added, true) {
-            failures.push(format!("{command}: {}", reason(&stray)));
+        if let Some(why) = unready(environ, added, tip)? {
+            failures.push(format!("{command}: {why}"));
             continue;
         }
         let output = paired
@@ -837,6 +855,59 @@ fn checks_in(
     Ok((failures, pending))
 }
 
+/// `unready` says why no check is to start in the worktree `added` of `commit`, and `None` where one
+/// can: the worktree is the one that the tool made, by [`strayed`], and holds the commit, by
+/// [`departed`]. An earlier check can have moved the worktree and left a link at its name, through
+/// which the tool's own files for the next one would go, or have left another commit or other files
+/// there, which the next one would judge under the name of this one. The first question is asked once
+/// more behind the comparison, which passes through such a link and starts Git in the worktree.
+///
+/// The comparison waits for each of its Git children with no look at a signal, unlike the hook's
+/// other reads of Git: a signal to the hook alone ends the hook behind the last of them.
+///
+/// # Errors
+///
+/// A signal is recorded.
+fn unready(environ: &Environ, added: &Worktree, commit: &Text) -> Result<Option<String>, Ended> {
+    let moved = || strayed(None, added, true).map(|stray| reason(&stray));
+    let left = || departed(environ, &added.tree.path, commit);
+    let why = moved().or_else(left).or_else(moved);
+    cancel::check().map_err(Ended::Cancelled)?;
+    Ok(why)
+}
+
+/// `departed` says how the worktree `tree` has left `commit`, by [`departure`], or that this cannot be
+/// read, and `None` where it holds the commit. A file that the commit does not name is passed over, as
+/// a build that a check left is.
+#[cfg(target_os = "linux")]
+fn departed(environ: &Environ, tree: &Path, commit: &Text) -> Option<String> {
+    let short = short(commit);
+    let compared = departure(tree, environ, &commit.to_string(), Stands::CheckedOut);
+    Some(match compared {
+        Ok(None) => return None,
+        Ok(Some(Departure::Head(head))) => {
+            format!("the HEAD of its worktree names {head} by now, and not {short}")
+        }
+        Ok(Some(Departure::Entry(file))) => {
+            format!("its worktree holds {file} otherwise than {short} lists it by now")
+        }
+        Ok(Some(Departure::Unread(file, why))) => format!(
+            "{short} lists {file}, which {why}, so its worktree is not known to hold the commit"
+        ),
+        Err(unread) => format!(
+            "its worktree cannot be compared with {short}: {}",
+            unread.reason()
+        ),
+    })
+}
+
+/// The comparison opens each file below held directories by Linux's own calls. On another host the
+/// hook starts the contract check alone, by [`unrunnable`], with no comparison ahead of it.
+#[cfg(not(target_os = "linux"))]
+fn departed(_: &Environ, _: &Path, _: &Text) -> Option<String> {
+    None
+}
+
 /// The launcher and the base Cargo run both build in a private worktree. Only a fresh target
 /// directory can establish that the arm started from its own sources.
 fn private_build(top: &Path, tree: &Path, revision: &Text) -> Result<Result<(), String>, Ended> {
@@ -886,12 +957,10 @@ fn alone(check: Check) -> &'static str {
     }
 }
 
-fn holds(tree: &Path, marker: &str) -> io::Result<bool> {
-    match fs::symlink_metadata(tree.join(marker)) {
-        Ok(_) => Ok(true),
-        Err(error) if ignored(&error) => Ok(false),
-        Err(error) => Err(error),
-    }
+/// Whether `listing`, the whole output of a `git ls-tree -z --full-tree`, holds a record at `path`.
+fn lists(listing: &str, path: &str) -> bool {
+    let mut records = listing.split_terminator('\0');
+    records.any(|record| record.split_once('\t').is_some_and(|(_, at)| at == path))
 }
 
 fn in_history(environ: &Environ, base: &Text, tip: &Text) -> Result<Result<bool, String>, Ended> {
@@ -962,38 +1031,32 @@ pub(super) fn predates_validator(listing: &str, ledger: &str) -> Result<bool, St
     Ok(regular == Some(true) && !validator)
 }
 
-/// `older_than_validator` lists the tree of `base` at `ledger` and at [`VALIDATOR`] with one
-/// `git ls-tree -z --full-tree`, whose standard output goes to an unlinked file in `tree`, and
-/// gives the listing to [`predates_validator`].
+/// `listed` gives `read` the tree of `commit` at `paths`, listed with one
+/// `git ls-tree -z --full-tree`, whose standard output goes to `file`, a new one.
 ///
 /// # Errors
 ///
 /// The inner error is a reason that refuses the row: Git exits other than 0, as it does where
-/// this clone lacks a tree of `base`, the output is unreadable, or [`predates_validator`] refuses
-/// the listing. The outer error ends the push: the output file cannot be created, Git cannot
+/// this clone lacks a tree of `commit`, the output is unreadable, or `read` refuses
+/// the listing. The outer error ends the push: `file` cannot be handed on, Git cannot
 /// start, or the wait for Git gives no status.
-fn older_than_validator(
+fn listed<T>(
     environ: &Environ,
-    tree: &Path,
-    base: &Text,
-    ledger: &str,
-) -> Result<Result<bool, String>, Ended> {
-    let base = argument(base);
-    let paths = [ledger, VALIDATOR].map(|path| OsString::from(format!("{LITERAL}{path}")));
-    let args = [
-        OsStr::new("ls-tree"),
-        "-z".as_ref(),
-        "--full-tree".as_ref(),
-        &base,
-        "--".as_ref(),
-        &paths[0],
-        &paths[1],
-    ];
+    file: File,
+    commit: &Text,
+    paths: &[&str],
+    read: impl FnOnce(&str) -> Result<T, String>,
+) -> Result<Result<T, String>, Ended> {
+    let words = ["ls-tree", "-z", "--full-tree"].map(OsString::from);
+    let paths = paths.iter().map(|path| format!("{LITERAL}{path}").into());
+    let args: Vec<OsString> = words
+        .into_iter()
+        .chain([argument(commit), "--".into()])
+        .chain(paths)
+        .collect();
     let label = git::label(&args);
-    let file =
-        comparison::capture(tree).map_err(|error| Ended::Fault(format!("{label}: {error}")))?;
     let started = git::git_spawned(environ, |git| {
-        git.args(args)
+        git.args(&args)
             .stdin(Stdio::null())
             .stdout(file.try_clone()?)
             .process_group(0);
@@ -1005,7 +1068,7 @@ fn older_than_validator(
         return Ok(Err(format!("{label} ended with {status}")));
     }
     Ok(comparison::text(file)
-        .and_then(|listing| predates_validator(&listing, ledger))
+        .and_then(|listing| read(&listing))
         .map_err(|reason| format!("{label}: {reason}")))
 }
 
@@ -1036,35 +1099,55 @@ fn base_results(
     let made = make_tree(tip_tree.parent()).map_err(|error| Ended::Stream(error.exit()))?;
     let tree = &made.tree.path;
     let run = || {
+        // The markers are read of the two commits: what stands in a worktree can be a file that the
+        // checkout left there and that the commit does not hold.
+        let marker = check
+            .row()
+            .held
+            .expect("each compared row names its marker file");
+        let held = |listing: &str| Ok(lists(listing, marker));
+        let (paths, contract) = ([marker, VALIDATOR], check == Check::Contract);
+        let paths = if contract { &paths[..] } else { &paths[..1] };
+        // The listings write into two files that are made in the new directory ahead of its first
+        // child, and unlinked there: Git runs between the two, and can leave another directory at
+        // the name by the second. Both listings end, and both files are closed, ahead of the add:
+        // a network file system keeps an unlinked file that is still open as an entry of its
+        // directory, and Git adds a worktree to an empty directory alone.
+        let read = {
+            let output = || {
+                comparison::capture(tree).map_err(|error| Ended::Fault(format!("{label}: {error}")))
+            };
+            let (of_base, of_tip) = (output()?, output()?);
+            let of_base = listed(environ, of_base, base, paths, |listing| {
+                let predates = contract && predates_validator(listing, marker)?;
+                Ok((held(listing)?, predates))
+            })?;
+            match of_base {
+                Err(reason) => Err(reason),
+                Ok((_, true)) => Ok(Some(format!(
+                    "this commit's tree holds {marker} and no entry at {VALIDATOR}"
+                ))),
+                Ok((true, _)) => Ok(None),
+                Ok((false, _)) => listed(environ, of_tip, head, &[marker], held)?.map(|adds| {
+                    adds.then(|| format!("the tip adds {marker} to this commit's tree"))
+                }),
+            }
+        };
         match add(environ, &made, base) {
             Err(Ended::Git(error)) => {
                 return Ok(vec![format!("checkout failed: {error}")]);
             }
             added => added?,
         }
-        let marker = check
-            .row()
-            .held
-            .expect("each compared row names its marker file");
-        let added = holds(tip_tree, marker).and_then(|tip| Ok(tip && !holds(tree, marker)?));
-        match added {
-            Ok(false) => (),
-            Ok(true) => return skipped(&format!("the tip adds {marker} to this commit's tree")),
-            Err(error) => return Ok(vec![format!("{marker}: {error}")]),
+        match read {
+            Err(reason) => return Ok(vec![reason]),
+            Ok(Some(why)) => return skipped(&why),
+            Ok(None) => (),
         }
-        if check == Check::Contract {
-            match older_than_validator(environ, tree, base, marker)? {
-                Ok(false) => (),
-                Ok(true) => {
-                    return skipped(&format!(
-                        "this commit's tree holds {marker} and no entry at {VALIDATOR}"
-                    ));
-                }
-                Err(reason) => return Ok(vec![reason]),
-            }
-        }
-        if let Some(stray) = strayed(None, &made, true) {
-            return Ok(vec![reason(&stray)]);
+        // The question stands behind each Git child of the base's worktree, directly ahead of what
+        // is built and written there.
+        if let Some(why) = unready(environ, &made, base)? {
+            return Ok(vec![why]);
         }
         if let Err(reason) = private_build(top, tree, base)? {
             return Ok(vec![reason]);
@@ -1391,8 +1474,11 @@ pub(super) fn ended(program: &str, unwaited: Unwaited) -> Ended {
 /// A reader of one of Git's output streams: the stream's bytes to its end, or the read's error.
 type Reader = thread::JoinHandle<io::Result<Vec<u8>>>;
 
-/// `add` runs `git worktree add --quiet --detach <tree> <tip>`, reading its two output streams to their
-/// ends on threads of their own. The leader stays unreaped until it has ended and both streams have
+/// `add` runs `git -c core.sparseCheckout=false worktree add --quiet --detach <tree> <tip>`, reading
+/// its two output streams to their ends on threads of their own. The option has Git check out each
+/// file of the commit also where the caller's checkout is sparse: Git gives a new worktree the
+/// sparse patterns of the one that it is added from, and the comparison of [`departed`] asks for
+/// each file that the commit lists. The leader stays unreaped until it has ended and both streams have
 /// reached their ends, so a signal recorded while a process of the add's group holds a stream still stops
 /// that group. A successful add whose standard output is not UTF-8 is a refusal. Behind a successful
 /// add the directory that Git keeps for the worktree is read, by [`Worktree::registered`], ahead of the
@@ -1400,7 +1486,9 @@ type Reader = thread::JoinHandle<io::Result<Vec<u8>>>;
 fn add(environ: &Environ, added: &Worktree, tip: &Text) -> Result<(), Ended> {
     let tip = argument(tip);
     let args = [
-        OsStr::new("worktree"),
+        OsStr::new("-c"),
+        "core.sparseCheckout=false".as_ref(),
+        "worktree".as_ref(),
         "add".as_ref(),
         "--quiet".as_ref(),
         "--detach".as_ref(),
@@ -1526,8 +1614,11 @@ fn remove(environ: &Environ, tree: &Path) -> (bool, Option<String>) {
     (started, Some(line))
 }
 
-/// `reason` is what `stray` says of a worktree, in the words of the tool's lines.
+/// `reason` is what `stray` says of a worktree, in the words of the tool's lines. An entry's name can
+/// hold a line feed, and each of those lines is one, so a character of the name that is not printable
+/// is written as its escape.
 fn reason(stray: &Stray) -> String {
+    let shown = |path: &Path| escaped(&shown(path).to_string());
     match stray {
         Stray::Crossed(entry) => format!(
             "{} stands on another file system, whose files the removal would take",
@@ -1539,6 +1630,11 @@ fn reason(stray: &Stray) -> String {
             shown(entry)
         ),
         Stray::Gone(entry) => format!("nothing stands at {} by now", shown(entry)),
+        Stray::Parted(entry, named) => format!(
+            "{} no longer joins the worktree to the directory that Git keeps for it and names {}",
+            shown(entry),
+            shown(named)
+        ),
         Stray::Unread(unread) => {
             let (path, error) = (shown(unread.path()), unread.error());
             format!("{path} cannot be read: {error}")
@@ -1548,14 +1644,18 @@ fn reason(stray: &Stray) -> String {
 
 /// `removals` returns the two removals of the worktree `added` of `tip` that [`cleared`] runs: Git's,
 /// by [`remove`], and the recursive one of the directory behind it. Neither asks what it takes, so the
-/// first asks [`strayed`] ahead of both, and the second runs only behind a first whose question
-/// passed. Where a directory of another device stands in the worktree, as one of a file system that a
+/// first asks [`strayed`] ahead of both. The second runs only behind a first whose question passed
+/// and whose Git failed, and only on the directory that was made: a worktree that Git has removed
+/// leaves its name to the next one that is made. A look at that name that fails is the second's
+/// error, since it shows no removal. Where a directory of another device stands in the
+/// worktree, as one of a file system that a
 /// check mounted there does, or in the directory that Git keeps for it, where another entry stands at
 /// the name of either than the directory that
 /// was made there, as where a check moved it and left a link through which Git's removal would go, and
 /// where one of the two cannot be read to tell, neither removes a file. The worktree stays whole
 /// and registered, and the first returns [`stays_line`] with that entry as the line that
-/// `cleared` writes. A worktree that stays leaves the exit of the hook as it is: the results of
+/// `cleared` writes, or [`parted_line`] where one of the two files that join the worktree to Git's
+/// directory leads elsewhere. A worktree that stays leaves the exit of the hook as it is: the results of
 /// the checks decide it.
 pub(super) fn removals<'a>(
     environ: &'a Environ,
@@ -1566,18 +1666,26 @@ pub(super) fn removals<'a>(
     impl FnOnce() -> io::Result<()>,
 ) {
     let tree = &added.tree.path;
-    let passed = Rc::new(Cell::new(false));
-    let asked = Rc::clone(&passed);
+    let failed = Rc::new(Cell::new(false));
+    let left = Rc::clone(&failed);
     let first = move || {
         let Some(stray) = strayed(None, added, false) else {
-            asked.set(true);
-            return remove(environ, tree);
+            let (started, unremoved) = remove(environ, tree);
+            left.set(unremoved.is_some());
+            return (started, unremoved);
         };
-        (true, Some(stays_line(tree, tip, &reason(&stray))))
+        let line = match &stray {
+            Stray::Parted(..) => parted_line(tree, tip, &reason(&stray)),
+            _ => stays_line(tree, tip, &reason(&stray)),
+        };
+        (true, Some(line))
     };
-    let second = move || match passed.get() {
-        true => fs::remove_dir_all(tree),
-        false => Ok(()),
+    let second = move || {
+        let look = || added.tree.found().map_err(|unread| unread.into_error());
+        match failed.get() && look()? == Some(true) {
+            true => fs::remove_dir_all(tree),
+            false => Ok(()),
+        }
     };
     (first, second)
 }
