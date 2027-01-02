@@ -847,6 +847,30 @@ fn planted_writes_and_calls_outside_the_guarded_writers_refuse() {
 }
 
 #[test]
+fn a_write_through_a_parenthesized_receiver_outside_the_guard_refuses() {
+    let close = "    pub fn close(&self) {";
+    let store = format!("{close}\n        (self.maintain.stage).store(0, Ordering::Relaxed);");
+    judged_rows(vec![(
+        MAINTAIN,
+        vec![at("reserve.rs", &[(close, &store)])],
+        vec![("unlisted-writer", MAINTAIN)],
+    )]);
+}
+
+#[test]
+fn a_write_through_a_self_pattern_outside_the_guard_refuses() {
+    let start = "impl MaintainCursor {\n";
+    let rogue = format!(
+        "{start}    pub(super) fn rogue(&self) {{\n        let Self {{ stage, .. }} = self;\n        stage.store(0, Ordering::Relaxed);\n    }}\n\n"
+    );
+    judged_rows(vec![(
+        MAINTAIN,
+        vec![at("maintain.rs", &[(start, &rogue)])],
+        vec![("unlisted-writer", MAINTAIN)],
+    )]);
+}
+
+#[test]
 fn a_write_outside_the_locked_region_refuses() {
     let lock = "        let guard = self.maintain.gate.try_lock()";
     let bound = "        })?;\n        let cursor = &self.maintain;";

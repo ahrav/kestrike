@@ -1,7 +1,9 @@
 //! The locked region of a serialized surface runs from the end of the statement that binds its guard to
 //! the guard's release or the end of the guard's block, less each closure or async body inside it.
 
-use super::scan::{boundary, loose, next_char, search, skip_space, space, word_before, write_call};
+use super::scan::{
+    boundary, loose, next_char, past_place, search, skip_space, space, word_before, write_call,
+};
 use super::sites::{Caller, Site};
 use super::words::entry_repr;
 use super::{End, Span, Store};
@@ -266,7 +268,10 @@ fn ampersand(text: &str, at: usize, field: &str) -> Option<usize> {
     starts.push(q);
     for chain in starts {
         let mut ends = Vec::new();
-        let mut p = chain;
+        let (mut p, mut open) = (chain, 0);
+        while text[p..].starts_with('(') {
+            (p, open) = (skip_space(text, p + 1), open + 1);
+        }
         loop {
             let word = super::scan::word_end(text, p);
             if word == p {
@@ -282,14 +287,46 @@ fn ampersand(text: &str, at: usize, field: &str) -> Option<usize> {
         for &p in ends.iter().rev() {
             let end = p + field.len();
             if text[p..].starts_with(field) && boundary(text, end) {
-                let next = text[skip_space(text, end)..].chars().next();
-                if !next.is_some_and(|c| matches!(c, '.' | '(' | '[')) {
+                let next = text[past_place(text, end, open)..].chars().next();
+                if !next.is_some_and(|c| matches!(c, '.' | '(')) {
                     return Some(end);
                 }
             }
         }
     }
     None
+}
+
+static IMPL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    compiled(&format!(
+        r"(?m)^[ \t]*(?:unsafe{SPACE}+)?impl(?:[^{{;]*{SPACE}for{SPACE}|[^{{;]*?>{SPACE}+|{SPACE}+)(?:[{WORD}:]*::)?({WORD}+)(?:<[^{{;]*>)?{SPACE}*(?:where[^{{;]*)?\{{"
+    ))
+});
+
+/// The end of a pattern of `Self` at `at` that binds `field`, inside an `impl` of one of `structs`: one with a rest, or
+/// one with a `=`, a `:` or a `|` behind it. A literal of `Self` makes a new value and writes no word that stands.
+fn self_pattern(text: &str, at: usize, field: &str, structs: &[String]) -> Option<usize> {
+    let body = super::scan::then_char(text, at, "Self", '{')?;
+    let end = closing(text, body - 1)?;
+    let inner = text[body..end - 1].trim_end_matches(space);
+    let after = &text[skip_space(text, end)..];
+    let next = after.chars().nth(1);
+    let bound = match after.chars().next() {
+        Some('=') => next != Some('='),
+        Some(':') => next != Some(':'),
+        Some('|') => next != Some('|'),
+        _ => false,
+    };
+    let names = (inner.match_indices(field))
+        .any(|(i, _)| !word_before(inner, i) && boundary(inner, i + field.len()));
+    let of_struct = || {
+        IMPL.captures_iter(&text[..at]).any(|found| {
+            structs.iter().any(|name| *name == found[1])
+                && closing(text, found.get(0).expect("a whole match").end() - 1)
+                    .is_some_and(|end| at < end)
+        })
+    };
+    (names && (inner.ends_with("..") || bound) && of_struct()).then_some(end)
 }
 
 fn write_site(
@@ -309,7 +346,7 @@ fn write_site(
     if let Some(r) = receiver
         && text[r..].starts_with(field)
     {
-        let q = skip_space(text, r + field.len());
+        let q = past_place(text, r + field.len(), usize::MAX);
         if let Some(end) = write_call(text, q) {
             return Some(end);
         }
@@ -318,6 +355,9 @@ fn write_site(
         return Some(end);
     }
     if !structs.is_empty() && !word_before(text, at) {
+        if let Some(end) = self_pattern(text, at, field, structs) {
+            return Some(end);
+        }
         for name in structs {
             if let Some(end) = super::scan::then_char(text, at, name, '{') {
                 return Some(end);
@@ -613,6 +653,7 @@ impl Store {
                 firsts.push(&name);
             }
             firsts.extend(structs.iter().map(String::as_str));
+            firsts.push("Self");
             let starts = super::scan::first_bytes(&firsts);
             let sites = self.sites(
                 &|t, at| write_site(t, at, &name, is_static, &structs),

@@ -112,6 +112,42 @@ pub(super) fn write_call(text: &str, at: usize) -> Option<usize> {
     text[q..].starts_with('(').then_some(q + 1)
 }
 
+/// The byte offset past the bracket that closes the one at `at`, or `None` where none stands there or none closes it.
+pub(super) fn bracketed(text: &str, at: usize) -> Option<usize> {
+    if !text[at..].starts_with('[') {
+        return None;
+    }
+    let mut depth = 0i64;
+    for (i, c) in text[at..].char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' => depth -= 1,
+            _ => (),
+        }
+        if depth == 0 {
+            return Some(at + i + 1);
+        }
+    }
+    None
+}
+
+/// The byte offset past the indexes behind a place expression at `at`, and past up to `open` parentheses that close
+/// around it, with the whitespace behind them.
+pub(super) fn past_place(text: &str, at: usize, mut open: usize) -> usize {
+    let mut end = skip_space(text, at);
+    loop {
+        let next = match text[end..].starts_with(')') && open > 0 {
+            true => {
+                open -= 1;
+                Some(end + 1)
+            }
+            false => bracketed(text, end),
+        };
+        let Some(next) = next else { return end };
+        end = skip_space(text, next);
+    }
+}
+
 pub(super) fn calls_write(text: &str) -> bool {
     search(text, 0, write_call).is_some()
 }
