@@ -2200,11 +2200,11 @@ mod tests {
 
     /// A confirm that cannot start is due again one stint behind the failure,
     /// by the deadline that the runner keeps on its monotonic clock, for the
-    /// current root and for an earlier one. A poll ahead of the deadline starts
-    /// none, with the whole stint left and with a quarter of it, and a poll
-    /// behind it starts one. The failure lies inside the first poll, so the
-    /// deadline lies between the readings around that poll, each a stint later.
-    /// The case sets the later deadlines and waits for none.
+    /// current root and for an earlier one. The failure lies inside the first
+    /// poll, so the deadline lies between the readings around that poll, each a
+    /// stint later. A poll ahead of the deadline starts none and keeps it, with
+    /// the whole stint left and close to its end, and a poll behind it starts
+    /// one.
     #[test]
     fn a_confirm_that_cannot_start_is_due_again_one_stint_behind_the_failure() {
         let stint = Duration::from_secs(86_400);
@@ -2214,13 +2214,10 @@ mod tests {
             let campaign = unconfirmed_root(&mut runner, "00");
             runner.state.current = current.then(|| campaign.clone());
             assign(&mut runner, stint.as_secs());
-            // An upload of the record that stays in flight keeps every poll
-            // from starting one.
-            let (_in_flight, ended) = std::sync::mpsc::channel::<()>();
-            runner.record = Some(std::thread::spawn(move || {
-                let _ = ended.recv();
-                Ok(())
-            }));
+            // The record's last upload counts as started a century from now, so
+            // no poll starts one.
+            let century = Duration::from_secs(crate::assignment::SECONDS_MAX);
+            runner.record_started = Some((Instant::now() + century, runner.stint_seconds()));
             let build = runner.state.roots[&campaign].build.clone();
             let (program, text) = (build::campaign(&dir, &build), "#!/bin/sh\n");
             let commit = Commit {
@@ -2265,16 +2262,27 @@ mod tests {
             );
 
             std::fs::remove_dir(&blocked).expect("the log path is restored");
-            assert!(
-                !starts(&mut runner),
-                "current {current}: a confirm started with the whole stint left"
+            let started = starts(&mut runner);
+            assert_eq!(
+                (started, runner.confirm_after.get(&campaign)),
+                (false, Some(&due)),
+                "current {current}: a poll with the whole stint left"
             );
-            let quarter = Instant::now() + stint / 4;
-            runner.confirm_after.insert(campaign.clone(), quarter);
-            assert!(
-                !starts(&mut runner),
-                "current {current}: a confirm started with a quarter of the stint left"
-            );
+            // A poll that a stall carries past the near deadline shows nothing,
+            // so another is taken.
+            loop {
+                let near = Instant::now() + Duration::from_millis(900);
+                runner.confirm_after.insert(campaign.clone(), near);
+                let started = starts(&mut runner);
+                if Instant::now() < near {
+                    assert_eq!(
+                        (started, runner.confirm_after.get(&campaign)),
+                        (false, Some(&near)),
+                        "current {current}: a poll close ahead of the deadline"
+                    );
+                    break;
+                }
+            }
             runner.confirm_after.insert(campaign, Instant::now());
             assert!(
                 starts(&mut runner),
