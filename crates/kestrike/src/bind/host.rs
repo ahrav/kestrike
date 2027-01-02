@@ -583,14 +583,14 @@ pub trait Kernel {
 pub trait Started {
     /// Ends each later input, output and exit wait of the program's runs by
     /// `deadline`, where that instant lies ahead of the one the start gave
-    /// them. A read made again inside the time of its first pass holds its
-    /// further programs to that time so. An implementation that starts a
-    /// process, or wraps one that does, says in a body of its own how it
-    /// keeps the instant; the provided body serves one that starts none,
-    /// which has no wait to end. A scripted program that keeps the provided
-    /// body shows nothing of the instant: a case over it passes whether its
-    /// caller sets one or not, and a case of the bound overrides the method.
-    fn end_by(&mut self, _deadline: Instant) {}
+    /// them. A network read made again ends the waits on its further
+    /// programs by the instant of its first ones so. The method has no
+    /// provided body, so that none drops the instant unsaid: an
+    /// implementation that starts a process keeps it, one that wraps
+    /// another program hands it on, and one that has no wait to end says so
+    /// in a body of its own. A case over such a program shows nothing of the
+    /// instant: it passes whether its caller sets one or not.
+    fn end_by(&mut self, deadline: Instant);
 
     /// Gives the program `input` as its whole standard input. The program
     /// acts on the input from this call on, beside whatever the caller does
@@ -705,6 +705,11 @@ struct Unstarted<'k, K: Kernel + ?Sized> {
 }
 
 impl<K: Kernel + ?Sized> Started for Unstarted<'_, K> {
+    /// Drops the instant: nothing runs until the finish, which makes the
+    /// whole run through [`Kernel::run`] or [`Kernel::run_within`], and those
+    /// take no instant. The run keeps the bounds `kernel` gives it.
+    fn end_by(&mut self, _deadline: Instant) {}
+
     fn feed<'s>(mut self: Box<Self>, input: &str) -> Box<dyn Fed + 's>
     where
         Self: 's,

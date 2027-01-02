@@ -980,8 +980,11 @@ fn a_run_whose_instant_lies_its_tool_s_deadline_ahead_is_refused_ahead_of_its_wa
 /// A started listing run ends by an instant ahead of the 30 seconds its start gave it, where its caller sets one:
 /// a plain listing run, a settled one whose first process its start started, and a settled one that starts each
 /// process at its finish. Each tool here sleeps 20 seconds, and each run is stopped as `TimedOut` inside five. A
-/// settled run that keeps its first process on the start's deadline, or its later processes, runs on. An instant
-/// behind the one the start gave moves nothing.
+/// settled run that keeps its first process on the start's deadline, or its later processes, runs on. The fourth run
+/// is a batch whose first process prints its listing at once and whose second, which the settled run starts to read
+/// the listing again, sleeps; each later one prints it again. A run that gives the instant to its first process alone
+/// sleeps on in the second and then returns the listing. A run whose programs end inside the instant prints its
+/// listing, so the instant is no end by itself. An instant behind the one the start gave moves nothing.
 #[test]
 fn a_started_listing_run_ends_by_the_earlier_instant_its_caller_sets() {
     exact_child::run(
@@ -993,25 +996,48 @@ fn a_started_listing_run_ends_by_the_earlier_instant_its_caller_sets() {
                 kernel.start_settled_listing(program, args, None).unwrap()
             };
             let plain = kernel.start_listing("sleep", &["20"], None).unwrap();
+            let fixture = super::fixture::Fixture::new(512);
+            let [first, second] = ["first", "second"].map(|ran| fixture.root.join(ran));
+            let quick_once = format!(
+                "if [ -e '{1}' ]; then exec cat; fi; \
+                 if [ -e '{0}' ]; then : > '{1}'; exec sleep 20; fi; : > '{0}'; exec cat",
+                first.display(),
+                second.display()
+            );
+            let at_once = Duration::from_millis(100);
             let forms = [
-                ("a plain listing run", plain),
+                ("a plain listing run", plain, at_once),
                 (
                     "a settled run of one process",
                     settled("sh", &["-c", "sleep 20", "-batch", "-"]),
+                    at_once,
                 ),
                 (
                     "a settled run of a process a command",
                     settled("sleep", &[]),
+                    at_once,
+                ),
+                (
+                    "a settled run whose second process sleeps",
+                    settled("sh", &["-c", &quick_once, "-batch", "-"]),
+                    Duration::from_secs(2),
                 ),
             ];
-            for (form, mut run) in forms {
+            for (form, mut run, ahead) in forms {
                 let started = Instant::now();
-                run.end_by(started + Duration::from_millis(100));
+                run.end_by(started + ahead);
                 let error = run.feed("20\n").finish().expect_err(form);
                 let took = started.elapsed();
                 assert_eq!(error.kind(), ErrorKind::TimedOut, "{form}: {error}");
                 assert!(took < LIMITS.cleanup, "{form} took {took:?}");
             }
+            assert!(
+                second.exists(),
+                "premise: the quick process printed its listing and the second one started"
+            );
+            let mut inside = settled("sh", &["-c", "exec cat", "-batch", "-"]);
+            inside.end_by(Instant::now() + LIMITS.total / 2);
+            assert_eq!(inside.feed("20\n").finish().unwrap(), "20\n");
             let mut running = Running::new(spawn_sh("exit 0"));
             let given = running.deadline();
             running.end_by(given + Duration::from_secs(1));
@@ -1032,6 +1058,10 @@ struct SlowStart {
 struct Echo<'k>(&'k SlowStart, String);
 
 impl super::host::Started for Echo<'_> {
+    /// Has nothing to bound: no process runs, and the finish prints the input
+    /// at once.
+    fn end_by(&mut self, _deadline: Instant) {}
+
     fn feed<'s>(self: Box<Self>, input: &str) -> Box<dyn super::host::Fed + 's>
     where
         Self: 's,

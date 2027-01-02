@@ -732,10 +732,13 @@ pub(crate) struct IpShows<'k> {
     ip6: Box<dyn Started + 'k>,
     rules4: Box<dyn Started + 'k>,
     device: Box<dyn Started + 'k>,
-    /// The end of the time a network read has for all its passes: the tool
+    /// The instant behind which a network read begins no further pass, and
+    /// by which the waits on a further pass's programs end: the tool
     /// runner's total ([`LIMITS`]) behind the kernel's clock as it read
-    /// ahead of these programs' start.
-    ends: Instant,
+    /// ahead of the start of the read's first programs. `None` where the
+    /// clock cannot represent that instant: the read then makes its first
+    /// pass and no further one.
+    ends: Option<Instant>,
 }
 
 impl<'k> IpShows<'k> {
@@ -745,7 +748,13 @@ impl<'k> IpShows<'k> {
     /// namespace ([`Host::shown_census`]), and takes the IPv4 program's
     /// settled listing run, whose processes start at its finish.
     pub(crate) fn start(kernel: &'k dyn Kernel, host: &'k Host) -> io::Result<Self> {
-        let ends = kernel.now() + LIMITS.total;
+        Self::started(kernel, host, kernel.now().checked_add(LIMITS.total))
+    }
+
+    /// The programs of one pass, started as [`start`](Self::start) says, of
+    /// a read whose further passes end by `ends`. The programs themselves
+    /// keep the deadlines their starts gave them.
+    fn started(kernel: &'k dyn Kernel, host: &'k Host, ends: Option<Instant>) -> io::Result<Self> {
         Ok(Self {
             ip: kernel.start_settled_listing("ip", &IP_SHOW, None)?,
             ip6: kernel.start_settled_listing("ip", &IP_SHOW6, Some(host.shown_census()))?,
@@ -756,13 +765,10 @@ impl<'k> IpShows<'k> {
     }
 
     /// The programs of a further pass of a network read, started as
-    /// [`start`](Self::start) starts them and held to `ends`, the end of the
-    /// time the read's first programs gave it.
+    /// [`start`](Self::start) starts them, with the waits on each of them
+    /// ended by `ends`, the instant the read's first programs gave it.
     fn again(kernel: &'k dyn Kernel, host: &'k Host, ends: Instant) -> io::Result<Self> {
-        let mut shows = Self {
-            ends,
-            ..Self::start(kernel, host)?
-        };
+        let mut shows = Self::started(kernel, host, Some(ends))?;
         for program in [
             &mut shows.ip,
             &mut shows.ip6,
@@ -1513,6 +1519,31 @@ impl Host {
         seen: Option<&Sighting>,
         during: impl Fn((&str, [u8; 6])) -> R,
     ) -> Result<(Eni, R, Sighting), EniError> {
+        let ahead = |device: (&str, [u8; 6])| Some(during(device));
+        self.resolve_eni_ahead(clock, metadata, eni, seen, ahead, &during)
+    }
+
+    /// Resolves `eni` as [`resolve_eni_while`](Self::resolve_eni_while)
+    /// does, with `ahead_of_listing` in the place of `during` for the device
+    /// work that runs while the listing is still out. That work is thrown
+    /// away where the listing or the device turns out another, and its time
+    /// counts toward [`DISCOVERY_LIMIT`] all the same, so it is kept to what
+    /// one try costs: where it answers `None`, none of it serves, and
+    /// `during` runs on the device the resolution locates, as it does behind
+    /// a listing that changed.
+    ///
+    /// # Errors
+    ///
+    /// As [`resolve_eni_while`](Self::resolve_eni_while).
+    pub(crate) fn resolve_eni_ahead<R>(
+        &self,
+        clock: &dyn Kernel,
+        metadata: &dyn Metadata,
+        eni: &str,
+        seen: Option<&Sighting>,
+        ahead_of_listing: impl Fn((&str, [u8; 6])) -> Option<R>,
+        during: impl Fn((&str, [u8; 6])) -> R,
+    ) -> Result<(Eni, R, Sighting), EniError> {
         if !is_eni_id(eni) {
             return Err(EniError::Id);
         }
@@ -1546,12 +1577,11 @@ impl Host {
             early.extend(seen.listed.iter().map(id_path));
             early.extend(field_paths(&seen.mac));
         }
-        // The device's work, `during` first, then its function on `ena`. The
+        // The device's work, its caller's first, then its function on `ena`. The
         // function is read under the name the listing gave, so it stands only
         // when the device then under that name carries the MAC the listing
         // matched and sits on that function.
-        let on_device = |mac: [u8; 6], netdev: &String| {
-            let ran = during((netdev, mac));
+        let on_device = |mac: [u8; 6], netdev: &String, ran: R| {
             let bdf = self.ena_function(netdev).and_then(|bdf| {
                 if self.netdev_carries_on(netdev, mac, &bdf) {
                     Ok(bdf)
@@ -1563,7 +1593,7 @@ impl Host {
         };
         let early_locate = || match seen.map(|seen| (seen.mac, self.netdevs_with_mac(seen.mac))) {
             Some((mac, Ok(found))) => match found.as_slice() {
-                [netdev] => Some(on_device(mac, netdev)),
+                [netdev] => ahead_of_listing((netdev, mac)).map(|ran| on_device(mac, netdev, ran)),
                 _ => None,
             },
             _ => None,
@@ -1598,7 +1628,7 @@ impl Host {
         let paths = field_paths(&mac);
         let devices = self.netdevs_with_mac(mac);
         let locate = || match devices.as_deref() {
-            Ok([netdev]) => Some(on_device(mac, netdev)),
+            Ok([netdev]) => Some(on_device(mac, netdev, during((netdev, mac)))),
             _ => None,
         };
         let (bodies, located) = match seen {
@@ -1948,25 +1978,61 @@ impl Host {
         carried: Option<[u8; 6]>,
     ) -> (Result<NetState, EniError>, Listings) {
         let mut kept = Listings::default();
-        let unstarted = |_| EniError::Unverifiable("ip");
-        let shows = match shows {
-            Some(shows) => Ok(shows),
-            None => IpShows::start(kernel, self).map_err(unstarted),
-        };
-        let state = shows.and_then(|mut shows| {
+        let state = self.shows(kernel, shows).and_then(|mut shows| {
             let ends = shows.ends;
             for pass in 1..=NAME_PASSES {
                 if let Some(state) = self.net_state_from(shows, netdev, carried, &mut kept)? {
                     return Ok(state);
                 }
-                if pass == NAME_PASSES || kernel.now() >= ends {
+                let Some(ends) = ends.filter(|&ends| pass < NAME_PASSES && kernel.now() < ends)
+                else {
                     break;
-                }
-                shows = IpShows::again(kernel, self, ends).map_err(unstarted)?;
+                };
+                shows =
+                    IpShows::again(kernel, self, ends).map_err(|_| EniError::Unverifiable("ip"))?;
             }
             Err(EniError::Unverifiable("name"))
         });
         (state, kept)
+    }
+
+    /// One pass of [`net_state_listed`](Self::net_state_listed) and no
+    /// further one, for a caller that may throw the answer away. `None` where
+    /// the host's uevent counter moved across a pass that met no refusal: the
+    /// pass then shows neither the device's state nor a fault of it.
+    ///
+    /// # Errors
+    ///
+    /// As [`net_state_listed`](Self::net_state_listed), but for a counter
+    /// that moved across such a pass.
+    pub(crate) fn net_state_once<'k>(
+        &'k self,
+        kernel: &'k dyn Kernel,
+        shows: Option<IpShows<'k>>,
+        netdev: &str,
+        carried: Option<[u8; 6]>,
+    ) -> (Result<Option<NetState>, EniError>, Listings) {
+        let mut kept = Listings::default();
+        let state = self
+            .shows(kernel, shows)
+            .and_then(|shows| self.net_state_from(shows, netdev, carried, &mut kept));
+        (state, kept)
+    }
+
+    /// `shows`, or the programs of a first pass started here where there are
+    /// none.
+    ///
+    /// # Errors
+    ///
+    /// `Unverifiable("ip")` where a program does not start.
+    fn shows<'k>(
+        &'k self,
+        kernel: &'k dyn Kernel,
+        shows: Option<IpShows<'k>>,
+    ) -> Result<IpShows<'k>, EniError> {
+        shows
+            .map_or_else(|| IpShows::start(kernel, self), Ok)
+            .map_err(|_| EniError::Unverifiable("ip"))
     }
 
     /// One pass of [`net_state_listed`](Self::net_state_listed): the device's
@@ -2015,6 +2081,7 @@ impl Host {
             || kept.rules4.is_some()
             || kept.device.is_some();
         if state.is_err() && !listed {
+            *kept = Listings::default();
             return state.map(Some);
         }
         let address = self.sys.join("class/net").join(netdev).join("address");

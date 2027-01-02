@@ -1822,6 +1822,10 @@ struct Cut<'k> {
 }
 
 impl Started for Cut<'_> {
+    fn end_by(&mut self, deadline: Instant) {
+        self.started.end_by(deadline);
+    }
+
     fn feed<'s>(self: Box<Self>, input: &str) -> Box<dyn Fed + 's>
     where
         Self: 's,

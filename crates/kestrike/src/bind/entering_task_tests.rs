@@ -68,11 +68,13 @@ pub(super) const ENTERED_TICK: u64 = 10_001;
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 
 /// One change the host makes at a read of the check: the read of `path`
-/// waits until `change` has run, and then reads `text`.
+/// waits until `change` has run, and then reads `text`. Where `copied` is
+/// set, the read has `text` ahead of `change` and ends behind it.
 pub(super) struct Step<'s> {
     path: PathBuf,
     text: String,
     change: Box<dyn FnOnce() + Send + 's>,
+    copied: bool,
 }
 
 impl<'s> Step<'s> {
@@ -81,6 +83,17 @@ impl<'s> Step<'s> {
             path: path.to_owned(),
             text: text.to_owned(),
             change: Box::new(change),
+            copied: false,
+        }
+    }
+
+    /// A change the host makes behind its answer: the kernel has copied
+    /// `text` to the read of `path` when `change` runs, and the read ends
+    /// once it has run. `text` is at most a pipe's buffer.
+    pub(super) fn behind(path: &Path, text: &str, change: impl FnOnce() + Send + 's) -> Self {
+        Self {
+            copied: true,
+            ..Self::at(path, text, change)
         }
     }
 }
@@ -110,6 +123,9 @@ pub(super) fn played<R>(steps: Vec<Step<'_>>, check: impl FnOnce() -> R) -> (R, 
                 if ended.load(Ordering::SeqCst) {
                     break;
                 }
+                if step.copied {
+                    let _sent = sink.write_all(step.text.as_bytes());
+                }
                 (step.change)();
                 let next = steps.peek().map(|next| next.path.clone());
                 let stage = staged(&step.path);
@@ -122,7 +138,9 @@ pub(super) fn played<R>(steps: Vec<Step<'_>>, check: impl FnOnce() -> R) -> (R, 
                 if let Some(next) = next.filter(|next| *next != step.path) {
                     make_fifo(&next);
                 }
-                let _sent = sink.write_all(step.text.as_bytes());
+                if !step.copied {
+                    let _sent = sink.write_all(step.text.as_bytes());
+                }
                 made += 1;
             }
             made

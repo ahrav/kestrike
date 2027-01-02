@@ -1614,7 +1614,12 @@ impl<K: Kernel> Binder<K> {
     /// Callers run ENI checks early and repeat them with the first `Sighting`
     /// immediately before the ENI leaves `ena`. The network read finishes
     /// `ip`, the `ip` programs started before; a read without them, or a
-    /// repeated read, starts its own.
+    /// repeated read, starts its own. With a `Sighting`, the read that runs
+    /// while the interfaces are still listed makes one pass
+    /// ([`Host::net_state_once`]): a listing that changed throws it away, and
+    /// further passes of it would spend the time the resolution has for the
+    /// read that counts. Where the host's uevent counter moved across that
+    /// pass, the interface is read anew with every pass a read has.
     fn eni_preflight(
         &self,
         request: &EniRequest<'_>,
@@ -1627,11 +1632,17 @@ impl<K: Kernel> Binder<K> {
         let ip = Cell::new(ip);
         let (found, net, seen) = self
             .host
-            .resolve_eni_while(
+            .resolve_eni_ahead(
                 &self.kernel,
                 request.metadata,
                 request.id,
                 seen,
+                |(netdev, mac)| {
+                    let (state, kept) =
+                        (self.host).net_state_once(&self.kernel, ip.take(), netdev, Some(mac));
+                    read.set(kept);
+                    state.transpose()
+                },
                 |(netdev, mac)| {
                     let (state, kept) =
                         (self.host).net_state_listed(&self.kernel, ip.take(), netdev, Some(mac));

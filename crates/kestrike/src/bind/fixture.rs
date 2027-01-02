@@ -2413,6 +2413,10 @@ struct Deferred<'k> {
 
 #[cfg(test)]
 impl Started for Deferred<'_> {
+    /// Has nothing to bound: the scripted run answers whole at its feed and
+    /// waits for no process.
+    fn end_by(&mut self, _deadline: Instant) {}
+
     fn feed<'s>(self: Box<Self>, input: &str) -> Box<dyn Fed + 's>
     where
         Self: 's,
@@ -2464,6 +2468,10 @@ struct Counted<'k> {
 
 #[cfg(test)]
 impl Started for Counted<'_> {
+    fn end_by(&mut self, deadline: Instant) {
+        self.listed.end_by(deadline);
+    }
+
     fn feed<'s>(self: Box<Self>, input: &str) -> Box<dyn Fed + 's>
     where
         Self: 's,

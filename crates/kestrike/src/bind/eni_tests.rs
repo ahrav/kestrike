@@ -11,9 +11,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use super::binder::{BindError, Binder, mappings_path};
-use super::binder_tests::{bind_eni, new_binder, untouched};
+use super::binder_tests::{bind_eni, new_binder, untouched, with_secondary};
 use super::eni::{
-    Eni, EniClass, EniClasses, EniError, LISTING_LIMIT, NetState, Sighting, next_hop,
+    Eni, EniClass, EniClasses, EniError, IpShows, LISTING_LIMIT, NetState, Sighting, next_hop,
 };
 use super::eni_classes_tests::{ROOT6, ROUTES as OWN_ROUTES, set};
 use super::entering_task_tests;
@@ -1580,6 +1580,8 @@ fn a_host_without_ipv6_feeds_its_ipv6_program_no_command() {
 struct Ordered<'k> {
     kernel: &'k FakeKernel,
     events: std::cell::RefCell<Vec<String>>,
+    /// Each instant a started program was given to end by, with the program's first two arguments, in order.
+    ends: std::cell::RefCell<Vec<(String, std::time::Instant)>>,
 }
 
 struct Noted<'k, T: ?Sized> {
@@ -1588,6 +1590,7 @@ struct Noted<'k, T: ?Sized> {
     /// of them open with `-4`.
     arguments: String,
     events: &'k std::cell::RefCell<Vec<String>>,
+    ends: &'k std::cell::RefCell<Vec<(String, std::time::Instant)>>,
 }
 
 /// The first two of `args`, with a space between them, as [`Noted`] notes a program.
@@ -1596,6 +1599,11 @@ fn noted(args: &[&str]) -> String {
 }
 
 impl<'k> Started for Noted<'k, dyn Started + 'k> {
+    fn end_by(&mut self, deadline: std::time::Instant) {
+        (self.ends.borrow_mut()).push((self.arguments.clone(), deadline));
+        self.tool.end_by(deadline);
+    }
+
     fn feed<'s>(self: Box<Self>, input: &str) -> Box<dyn Fed + 's>
     where
         Self: 's,
@@ -1604,12 +1612,14 @@ impl<'k> Started for Noted<'k, dyn Started + 'k> {
             tool,
             arguments,
             events,
+            ends,
         } = *self;
         events.borrow_mut().push(format!("feed {arguments}"));
         Box::new(Noted {
             tool: tool.feed(input),
             arguments,
             events,
+            ends,
         })
     }
 }
@@ -1633,6 +1643,7 @@ impl Kernel for Ordered<'_> {
             tool: self.kernel.start(program, args)?,
             arguments: noted(args),
             events: &self.events,
+            ends: &self.ends,
         }))
     }
 
@@ -1649,6 +1660,7 @@ impl Kernel for Ordered<'_> {
             tool: (self.kernel).start_settled_listing(program, args, census)?,
             arguments: noted(args),
             events: &self.events,
+            ends: &self.ends,
         }))
     }
 
@@ -1706,6 +1718,7 @@ fn the_capture_feeds_each_program_before_it_finishes_any() {
     let kernel = Ordered {
         kernel: &FakeKernel::new(&fixture.host),
         events: std::cell::RefCell::default(),
+        ends: std::cell::RefCell::default(),
     };
     assert!(fixture.host.net_state(&kernel, "ens6").is_ok());
     assert_eq!(
@@ -1736,6 +1749,7 @@ fn a_kernel_that_keeps_the_provided_run_holding_is_refused_by_the_method_s_name_
     let kernel = Ordered {
         kernel: &fake,
         events: std::cell::RefCell::default(),
+        ends: std::cell::RefCell::default(),
     };
     let held = fs::File::open(&fixture.root).expect("premise: the fixture's root opens");
     let batch = "route replace 10.0.2.0/24 dev if6\n";
@@ -1775,6 +1789,11 @@ struct Relay<'k> {
 }
 
 impl Started for Relay<'_> {
+    fn end_by(&mut self, deadline: std::time::Instant) {
+        self.listed.end_by(deadline);
+        self.tool.end_by(deadline);
+    }
+
     fn feed<'s>(self: Box<Self>, input: &str) -> Box<dyn Fed + 's>
     where
         Self: 's,
@@ -2327,6 +2346,7 @@ struct Bounded<'k, T: ?Sized> {
 impl<'k> Started for Bounded<'k, dyn Started + 'k> {
     fn end_by(&mut self, deadline: std::time::Instant) {
         self.deadline = self.deadline.min(deadline);
+        self.listed.end_by(deadline);
     }
 
     fn feed<'s>(self: Box<Self>, input: &str) -> Box<dyn Fed + 's>
@@ -4351,13 +4371,15 @@ fn a_device_renamed_away_and_back_during_the_address_read_refuses_its_global_add
 }
 
 /// A device that leaves its name and takes it back inside every pass refuses `Unverifiable("name")`, over the tables
-/// of the case above. Each pass lists the address table twice, both times under the name the device then held, so no
-/// pass finds the global address, and the eighth is the last. A capture that hands out a pass whose count of uevents
-/// moved gives a state without the address.
+/// of the case above. Each pass lists the address table twice. The first listing is answered behind the rename to
+/// `ens9`, and the second is copied while the device still holds that name: it takes `ens6` back behind the copy and
+/// ahead of the listing's end. So no pass finds the global address, and the eighth is the last. A capture that hands
+/// out a pass whose count of uevents moved gives a state without the address, and one that makes its sixteen listings
+/// in fewer passes reads the count fewer than eight times as it opens them.
 #[test]
 fn a_device_renamed_away_and_back_during_every_pass_is_refused_by_its_name() {
-    let fixture = Fixture::new(512);
-    let kernel = FakeKernel::new(&fixture.host);
+    let fixture = Rc::new(Fixture::new(512));
+    let binder = Rc::new(new_binder(&fixture));
     let class = fixture.host.sys.join("class/net");
     let counter = fixture.host.sys.join("kernel/uevent_seqnum");
     let addresses = fixture.root.join("proc/thread-self/net/if_inet6");
@@ -4365,26 +4387,34 @@ fn a_device_renamed_away_and_back_during_every_pass_is_refused_by_its_name() {
     fixture.routed6(&addresses);
     let renamed = |from: &str, to: &str, count: u64| {
         let (from, to, counter) = (class.join(from), class.join(to), counter.clone());
-        let change = move || {
+        move || {
             fs::rename(from, to).unwrap();
             fs::write(counter, format!("{count}\n")).unwrap();
-        };
-        entering_task_tests::Step::at(&addresses, &a_global_address_under("ens9"), change)
+        }
     };
+    let listed = a_global_address_under("ens9");
     let steps = (0..10)
         .flat_map(|pass| {
             let count = 7065 + 2 * pass;
+            let [away, back] = [("ens6", "ens9", 1), ("ens9", "ens6", 2)]
+                .map(|(from, to, sent)| renamed(from, to, count + sent));
             [
-                renamed("ens6", "ens9", count + 1),
-                renamed("ens9", "ens6", count + 2),
+                entering_task_tests::Step::at(&addresses, &listed, away),
+                entering_task_tests::Step::behind(&addresses, &listed, back),
             ]
         })
         .collect();
-    let read = || fixture.host.net_state(&kernel, "ens6");
+    let (passes, begun) = uevents_inside(&fixture, &binder, 0);
+    let read = || under(passes, || binder.host.net_state(&binder.kernel, "ens6"));
     assert_eq!(
         entering_task_tests::played(steps, read),
         (Err(EniError::Unverifiable("name")), 16),
         "(the state, the listings of the address table, two a pass)"
+    );
+    assert_eq!(
+        begun.get(),
+        8,
+        "the passes that read the count as they open"
     );
 }
 
@@ -4426,7 +4456,7 @@ fn a_device_that_keeps_its_name_during_the_address_read_refuses_its_global_addre
 /// began. Inside each of the first `moved` passes the host sends three uevents, as `unshare -Urn true` makes it,
 /// while the pass's listing of the interface's IPv4 routes runs: behind the pass's first reading of the count of
 /// uevents and ahead of its second one. A read with no bound on its passes ends at the first pass behind the 40.
-fn uevents_inside(
+pub(super) fn uevents_inside(
     fixture: &Rc<Fixture>,
     binder: &Rc<Binder<FakeKernel>>,
     moved: u32,
@@ -4447,14 +4477,20 @@ fn uevents_inside(
     (steps.collect(), begun)
 }
 
-/// Makes `change` ahead of the second pass of a read under `steps`, the steps of [`uevents_inside`].
-fn ahead_of_the_second_pass(steps: &mut VecDeque<Step>, change: impl FnOnce() + 'static) {
-    let (phase, act) = steps.remove(1).expect("a step for the second pass");
+/// Makes `change` ahead of the pass `pass`, counted from one, of a read under `steps`, the steps of
+/// [`uevents_inside`]: behind the pass before it, its closing reading of the count among it, and ahead of this
+/// pass's opening one.
+pub(super) fn ahead_of_pass(
+    steps: &mut VecDeque<Step>,
+    pass: usize,
+    change: impl FnOnce() + 'static,
+) {
+    let (phase, act) = steps.remove(pass - 1).expect("a step for the pass");
     let both = move || {
         act();
         change();
     };
-    steps.insert(1, (phase, Box::new(both)));
+    steps.insert(pass - 1, (phase, Box::new(both)));
 }
 
 /// The fixture's count of uevents, 7065 until a case sends one.
@@ -4466,7 +4502,10 @@ fn uevents(fixture: &Fixture) -> u64 {
 /// The host's count of uevents moves with an event of any device of the host, so a pass it moved across says
 /// nothing of the interface, and the whole read is made again. The state is the one a host that sends no uevent
 /// gives, whether one pass or seven passes met an event: the eighth pass is the last, and its state counts. A
-/// capture of one pass refuses the second row, and one of seven passes the third.
+/// capture of one pass refuses the second row, and one of seven passes the third. In the fourth row a further event
+/// falls between the seventh pass and the eighth, behind the one's closing reading and ahead of the other's opening
+/// one: a capture that opens a pass with the reading that closed the pass before it finds the eighth moved as well,
+/// and refuses.
 #[test]
 fn an_event_of_another_device_costs_the_capture_a_further_pass_and_no_refusal() {
     let still = NetState {
@@ -4475,15 +4514,61 @@ fn an_event_of_another_device_costs_the_capture_a_further_pass_and_no_refusal() 
         addresses: vec!["10.0.1.5/24 brd 10.0.1.255 metric 1003".into()],
         routes: vec!["10.0.1.0/24 proto kernel scope link src 10.0.1.5 metric 1003".into()],
     };
-    for moved in [0, 1, 7] {
+    for (moved, between) in [(0, 0), (1, 0), (7, 0), (7, 1)] {
         let fixture = Rc::new(Fixture::new(512));
         let binder = Rc::new(new_binder(&fixture));
-        let (steps, begun) = uevents_inside(&fixture, &binder, moved);
+        let (mut steps, begun) = uevents_inside(&fixture, &binder, moved);
+        let sending = Rc::clone(&fixture);
+        ahead_of_pass(&mut steps, 8, move || send_uevents(&sending, between));
         let state = under(steps, || binder.host.net_state(&binder.kernel, "ens6"));
         assert_eq!(
             (state, begun.get(), uevents(&fixture)),
-            (Ok(still.clone()), moved + 1, 7065 + 3 * u64::from(moved)),
-            "(the state, the passes begun, the count of uevents), {moved} passes met an event"
+            (
+                Ok(still.clone()),
+                moved + 1,
+                7065 + 3 * u64::from(moved) + between
+            ),
+            "(the state, the passes begun, the count of uevents), {moved} passes met an event and {between} fell \
+             ahead of the eighth"
+        );
+    }
+}
+
+/// A further pass that cannot read the count of uevents as it opens ends the capture with `Unverifiable("name")`
+/// at once, as a first pass does: it feeds no listing, and no pass follows it. The count is a number again at the
+/// next listing and ahead of the next pass, so a capture that lists all the same, or that takes the failed reading
+/// for a count that moved, gives a state.
+#[test]
+fn a_further_pass_that_cannot_read_the_count_as_it_opens_ends_the_capture_and_lists_nothing() {
+    for unread in [Some("no number\n"), None] {
+        let fixture = Rc::new(Fixture::new(512));
+        let binder = Rc::new(new_binder(&fixture));
+        let counter = fixture.host.sys.join("kernel/uevent_seqnum");
+        let again = || {
+            let counter = counter.clone();
+            move || fs::write(counter, "7069\n").unwrap()
+        };
+        let (mut steps, begun) = uevents_inside(&fixture, &binder, 1);
+        ahead_of_pass(&mut steps, 3, again());
+        let (lost, listing, listed) = (counter.clone(), again(), Rc::clone(&binder));
+        ahead_of_pass(&mut steps, 2, move || {
+            match unread {
+                Some(text) => fs::write(lost, text).unwrap(),
+                None => fs::remove_file(lost).unwrap(),
+            }
+            let listing = Some((
+                OWN_ROUTES.to_owned(),
+                Box::new(listing) as Box<dyn FnOnce()>,
+            ));
+            listed.kernel.during_run.replace(listing);
+        });
+        let state = under(steps, || binder.host.net_state(&binder.kernel, "ens6"));
+        let runs = binder.kernel.runs.borrow();
+        let listings = runs.iter().filter(|run| *run == OWN_ROUTES).count();
+        assert_eq!(
+            (state, begun.get(), listings),
+            (Err(EniError::Unverifiable("name")), 2, 1),
+            "(the state, the passes begun, the passes that listed) behind {unread:?}"
         );
     }
 }
@@ -4523,7 +4608,7 @@ fn a_count_of_uevents_that_cannot_be_read_behind_a_pass_begins_no_further_pass()
         let (mut steps, begun) = uevents_inside(&fixture, &binder, 0);
         let counter = fixture.host.sys.join("kernel/uevent_seqnum");
         let again = counter.clone();
-        ahead_of_the_second_pass(&mut steps, move || fs::write(&again, "7066\n").unwrap());
+        ahead_of_pass(&mut steps, 2, move || fs::write(&again, "7066\n").unwrap());
         let lost = Box::new(move || match unread {
             Some(text) => fs::write(&counter, text).unwrap(),
             None => fs::remove_file(&counter).unwrap(),
@@ -4542,13 +4627,23 @@ fn a_count_of_uevents_that_cannot_be_read_behind_a_pass_begins_no_further_pass()
 /// name the ENI's function, the drivers of the controller and of the ENI, and whether the record stands.
 type Left = (Result<(), String>, u32, usize, [Option<String>; 2], bool);
 
+/// What the read under test met as it began: the controller's driver, and whether the record stood; and whether the
+/// bind had written any driver file by its end.
+type Met = (Option<String>, bool, bool);
+
 /// Binds the volume and the ENI, and has the host send uevents inside each of the first `moved` passes of one of
 /// the bind's two reads of the interface: the second one where `second` is set, which stands behind the move of
 /// the volume's controller to `vfio-pci`.
-fn bound_beside_uevents(second: bool, moved: u32) -> Left {
+fn bound_beside_uevents(second: bool, moved: u32) -> (Left, Met) {
     let fixture = Rc::new(Fixture::new(4096));
     let binder = Rc::new(new_binder(&fixture));
-    let (passes, begun) = uevents_inside(&fixture, &binder, moved);
+    let (mut passes, begun) = uevents_inside(&fixture, &binder, moved);
+    let met = Rc::new(Cell::default());
+    let (sampled, sampling) = (Rc::clone(&met), Rc::clone(&fixture));
+    ahead_of_pass(&mut passes, 1, move || {
+        let record = mappings_path(&sampling.state_dir()).exists();
+        sampled.set((sampling.host.driver(BDF), record));
+    });
     let mut steps: VecDeque<Step> = VecDeque::new();
     if second {
         // The controller's second check and, behind its move, the ENI's.
@@ -4564,53 +4659,131 @@ fn bound_beside_uevents(second: bool, moved: u32) -> Left {
     let to_the_eni = (writes.iter())
         .filter(|(file, value)| value == ENI_BDF || file.contains(ENI_BDF))
         .count();
-    (
+    let (controller, record) = met.take();
+    let left = (
         bound.map(drop).map_err(|refusal| refusal.to_string()),
         begun.get(),
         to_the_eni,
         [BDF, ENI_BDF].map(|bdf| fixture.host.driver(bdf)),
         mappings_path(&fixture.state_dir()).exists(),
-    )
+    );
+    (left, (controller, record, !writes.is_empty()))
 }
 
 /// The second read of a bind stands where the volume's controller has left its kernel driver. An event of another
 /// device inside that read costs it one more pass: the controller stays on `vfio-pci`, the ENI follows it, and the
-/// record stands. A read of one pass refuses there and takes the volume back.
+/// record stands. A read of one pass refuses there and takes the volume back. A bind that moves the controller
+/// behind its last read alone meets it on `nvme` there.
 #[test]
 fn an_event_inside_the_second_read_of_a_bind_leaves_the_volume_bound_and_the_bind_ends_well() {
     let vfio = || Some("vfio-pci".to_owned());
+    let (left, met) = bound_beside_uevents(true, 1);
     assert_eq!(
-        bound_beside_uevents(true, 1),
+        left,
         (Ok(()), 2, 3, [vfio(), vfio()], true),
         "(the bind, the passes of its second read, the writes that name the ENI, the drivers of the controller and \
          of the ENI, the record)"
     );
+    assert_eq!(
+        met,
+        (vfio(), true, true),
+        "(the controller's driver and the record as the second read began, a driver file written)"
+    );
 }
 
 /// A count of uevents that moves in every pass refuses a bind at either of its two reads with no driver written
-/// for the ENI and no record left. At the second read the controller stands on `nvme` again, as behind every
-/// refusal of that read. A bind that takes the last pass's state moves the ENI.
+/// for the ENI and no record left. The first read meets the controller on `nvme` and no record, and its refusal
+/// writes no driver file at all. The second meets the controller on `vfio-pci` and the record, and the controller
+/// stands on `nvme` again behind it, as behind every refusal of that read. The second read makes nine passes: the one
+/// beside the metadata's listing, which answers nothing, and the eight of the read made anew. A bind that takes the
+/// last pass's state moves the ENI.
 #[test]
 fn a_count_of_uevents_that_moves_in_every_pass_refuses_a_bind_with_no_driver_written_for_the_eni() {
     for second in [false, true] {
+        let (left, met) = bound_beside_uevents(second, u32::MAX);
         assert_eq!(
-            bound_beside_uevents(second, u32::MAX),
+            left,
             (
                 Err("Eni(Unverifiable(\"name\"))".to_owned()),
-                8,
+                if second { 9 } else { 8 },
                 0,
                 [Some("nvme".to_owned()), Some("ena".to_owned())],
                 false
             ),
             "at the bind's second read: {second}"
         );
+        let driver = if second { "vfio-pci" } else { "nvme" };
+        assert_eq!(
+            met,
+            (Some(driver.to_owned()), second, second),
+            "(the controller's driver and the record as the read began, a driver file written), at the bind's \
+             second read: {second}"
+        );
     }
 }
 
-/// A capture's state is the state of its last pass, whole. Ahead of the second pass the interface comes up: its
-/// MTU, its link state, its address's metric and its routes are others than those the first pass read, and the
-/// class of its default routes is no longer empty. A capture that keeps any one of these from its first pass gives
-/// a state the interface never had.
+/// The second look of a bind reads the interface while the metadata still lists the interfaces, and throws that read
+/// away where the list changed, here by an interface of another device. That read makes one pass: further ones would
+/// spend the 15 seconds the whole look has. Each pass takes six of them on the fake clock.
+///
+/// - A changed list, and an event in the first pass: the thrown-away pass and the one behind the list end at 12
+///   seconds and the bind ends well, as it does on a host that sends no event. A look whose first read makes its
+///   further pass as well ends at 18 and refuses with `Limit("deadline")`.
+/// - The same list and an event in the first pass: that pass serves nothing and the interface is read anew. A look
+///   that takes a moved first pass for a refusal ends with `name`.
+/// - A changed list and no event: the premise, two passes.
+/// - The same list and an event in every pass, where a pass takes no time: the first pass and the eight of the read
+///   made anew, and the refusal leaves the ENI on its driver.
+#[test]
+fn the_read_a_changed_list_throws_away_makes_one_pass_and_leaves_the_second_look_its_time() {
+    let name = || Err("Eni(Unverifiable(\"name\"))".to_owned());
+    for (grown, moved, pass, expected) in [
+        (true, 1, 6, (Ok(()), 2, "vfio-pci")),
+        (false, 1, 6, (Ok(()), 2, "vfio-pci")),
+        (true, 0, 6, (Ok(()), 2, "vfio-pci")),
+        (false, u32::MAX, 0, (name(), 9, "ena")),
+    ] {
+        let (fixture, longer) = with_secondary();
+        let fixture = Rc::new(fixture);
+        let binder = Rc::new(new_binder(&fixture));
+        let metadata = Rc::new(FakeMetadata::new());
+        let (passes, begun) = uevents_inside(&fixture, &binder, moved);
+        let passes = passes.into_iter().map(|(phase, act)| {
+            let binder = Rc::clone(&binder);
+            let lasting = move || {
+                act();
+                let clock = &binder.kernel.clock;
+                clock.set(clock.get() + Duration::from_secs(pass));
+            };
+            (phase, Box::new(lasting) as Box<dyn FnOnce()>)
+        });
+        let listing = Rc::clone(&metadata);
+        let second = move || {
+            if grown {
+                let listed = longer.0.into_inner().unwrap();
+                *listing.0.lock().unwrap() = listed;
+            }
+        };
+        let second: Step = ("secondCapture", Box::new(second));
+        let steps = std::iter::once(second).chain(passes).collect();
+        let bound = under(steps, || bind_eni(&binder, None, &metadata));
+        let bound = bound.map(drop).map_err(|refusal| refusal.to_string());
+        let driver = fixture.host.driver(ENI_BDF);
+        assert_eq!(
+            (bound, begun.get(), driver.as_deref().unwrap_or_default()),
+            expected,
+            "(the bind, the passes of its second look, the ENI's driver): the list changed: {grown}, {moved} passes \
+             met an event, {pass} s a pass"
+        );
+    }
+}
+
+/// A capture's state is the state of its last pass, whole. Ahead of the second pass the fields its state comes from
+/// take other values: the MTU, the link state, the address's metric and the routes, and the class of the default
+/// routes is no longer empty. A capture that keeps any one of these from its first pass gives a state no pass read.
+/// The fields vary one by one, each in the one source the capture takes it from, and the two views are no two dumps
+/// of a kernel: the complete route listing stays as it was while the device's listing changes, and the link listing
+/// shows the link up at an MTU of 9001 in both passes.
 #[test]
 fn an_interface_that_changed_between_two_passes_is_captured_as_the_last_pass_read_it() {
     const ENTRIES: &str = "local 10.0.1.5 table local proto kernel scope host src 10.0.1.5\n\
@@ -4648,7 +4821,7 @@ fn an_interface_that_changed_between_two_passes_is_captured_as_the_last_pass_rea
     );
     let (mut steps, begun) = uevents_inside(&fixture, &binder, 1);
     let changing = Rc::clone(&binder);
-    ahead_of_the_second_pass(&mut steps, move || {
+    ahead_of_pass(&mut steps, 2, move || {
         fs::write(net.join("mtu"), "1500\n").unwrap();
         fs::write(net.join("flags"), "0x1003\n").unwrap();
         let address = fake_links::ens6_address().metric(513);
@@ -4716,6 +4889,73 @@ fn the_programs_of_a_further_pass_of_a_capture_end_by_the_time_of_its_first_prog
         (Err(EniError::Unverifiable("ip")), 3),
         "(the state, the passes begun)"
     );
+}
+
+/// Each of the four programs of a further pass gets the same instant to end by, the 30 seconds of the capture's
+/// first programs, counted from ahead of their start. Here the first programs are started ahead of the capture, 3
+/// seconds pass until the capture takes them, and its first two passes take 7 seconds each and meet an event. The
+/// first programs get no instant, and those of the second and of the third pass get the first ones' end. A capture
+/// that counts from its own begin, or from the start of each pass's programs, gives later instants, and one that
+/// leaves out a program gives it none.
+#[test]
+fn each_program_of_a_further_pass_gets_the_end_of_the_first_programs_to_end_by() {
+    let fixture = Rc::new(Fixture::new(512));
+    let binder = Rc::new(new_binder(&fixture));
+    let kernel = Ordered {
+        kernel: &binder.kernel,
+        events: std::cell::RefCell::default(),
+        ends: std::cell::RefCell::default(),
+    };
+    let passing = |seconds| {
+        let binder = Rc::clone(&binder);
+        move || {
+            let clock = &binder.kernel.clock;
+            clock.set(clock.get() + Duration::from_secs(seconds));
+        }
+    };
+    let ends = kernel.now() + Duration::from_secs(30);
+    let shows = IpShows::start(&kernel, &binder.host).unwrap();
+    passing(3)();
+    let (mut steps, begun) = uevents_inside(&fixture, &binder, 2);
+    ahead_of_pass(&mut steps, 1, passing(7));
+    ahead_of_pass(&mut steps, 2, passing(7));
+    let (state, _) = under(steps, || {
+        (binder.host).net_state_listed(&kernel, Some(shows), "ens6", None)
+    });
+    assert_eq!((state.map(drop), begun.get()), (Ok(()), 3), "premise");
+    let programs = ["-4 -o", "-6 -json", "-4 -json", "-json -details"];
+    let given = programs.map(|program| (program.to_owned(), ends));
+    assert_eq!(*kernel.ends.borrow(), [given.clone(), given].concat());
+}
+
+/// A capture asks the clock for an instant 30 seconds ahead of it, which a clock near the last instant it can
+/// represent does not have. The first pass then runs as on every host and gives its state. Where an event of another
+/// device falls inside it, the capture refuses with `"name"` and begins no further pass, since nothing could end
+/// one. A capture that adds the 30 seconds unchecked panics in both rows, and one that goes on with no instant gives
+/// a state in the second.
+#[test]
+fn a_clock_with_no_instant_30_seconds_ahead_leaves_the_capture_its_first_pass_alone() {
+    for (moved, expected) in [(0, Ok(())), (1, Err(EniError::Unverifiable("name")))] {
+        let fixture = Rc::new(Fixture::new(512));
+        let binder = Rc::new(new_binder(&fixture));
+        let clock = &binder.kernel.clock;
+        let last = (0..64).rev().fold(clock.get(), |last, bit| {
+            (last.checked_add(Duration::from_secs(1 << bit))).unwrap_or(last)
+        });
+        clock.set(last - Duration::from_secs(20));
+        assert_eq!(
+            clock.get().checked_add(Duration::from_secs(30)),
+            None,
+            "premise"
+        );
+        let (steps, begun) = uevents_inside(&fixture, &binder, moved);
+        let state = under(steps, || binder.host.net_state(&binder.kernel, "ens6"));
+        assert_eq!(
+            (state.map(drop), begun.get()),
+            (expected, 1),
+            "(the state, the passes begun), {moved} passes met an event"
+        );
+    }
 }
 
 /// Resolves the ENI once while `during`, the work the resolution runs on the located device before it reads that

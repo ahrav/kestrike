@@ -1,9 +1,13 @@
+use std::rc::Rc;
+
 use super::binder::{BindError, BindRequest, EniRequest};
 use super::binder_tests::{ALLOWLISTED, PEERS, neighbors_untouched, new_binder, untouched};
 use super::eni::{EniClass, EniClasses, EniError};
+use super::eni_tests::{ahead_of_pass, uevents_inside};
 use super::fake_links::{self, Address, Link};
 use super::fake_routes::{self, Hop, READ4, READ6, Route, Rule};
 use super::fixture::{ENI, ENI_MAC, FakeKernel, FakeMetadata, Fixture};
+use super::unused_again_tests::under;
 
 pub(super) const ROUTES: &str = "ip -4 -o route show table all dev ens6";
 const RULES: &str = "ip -4 -o rule show";
@@ -752,6 +756,92 @@ fn a_capture_whose_closing_counter_moved_hands_out_no_class() {
             assert_eq!(made, passes, "the passes: {expected:?} {closing:?}");
         }
     }
+}
+
+/// The classes a capture hands out are those of the pass that answered, where a pass whose count of uevents moved
+/// stands ahead of it. The first pass reads a default route, which alone refuses nothing, and no rule of the device.
+/// In the first row the device's flags are gone ahead of the second pass, which refuses with `"flags"` ahead of its
+/// listings: it read no class, so each is empty and short. In the second row a policy rule comes up ahead of the
+/// second pass, which refuses with `"rules"` and lists it. A capture that keeps the listings of the moved pass until
+/// a later one writes over them hands out its default route in the first row, and one that keeps its class of rules
+/// hides the rule in the second.
+#[test]
+fn a_further_pass_that_refuses_hands_out_its_own_classes_and_none_of_the_moved_pass() {
+    let default = "default via 10.0.1.1 proto dhcp src 10.0.1.5 metric 513";
+    for ruled in [false, true] {
+        let fixture = Rc::new(Fixture::new(512));
+        let binder = Rc::new(new_binder(&fixture));
+        set(&binder.kernel, ROUTES, Some(format!("{MAIN}{LOCAL}")));
+        let first = EniClasses {
+            defaults: whole(&[default]),
+            tables: whole(&[]),
+            rules: whole(&[]),
+        };
+        let premise = (Ok(()), first);
+        assert_eq!(read(&fixture, &binder.kernel), premise, "the first pass");
+        let (mut steps, begun) = uevents_inside(&fixture, &binder, 1);
+        let (flags, changing) = (
+            fixture.host.sys.join("class/net/ens6/flags"),
+            Rc::clone(&binder),
+        );
+        ahead_of_pass(&mut steps, 2, move || match ruled {
+            true => set_rules(&changing.kernel, &format!("{HOST_RULES}{POLICY_RULE}")),
+            false => std::fs::remove_file(flags).unwrap(),
+        });
+        let expected = match ruled {
+            true => (
+                Err(EniError::Unverifiable("rules")),
+                EniClasses {
+                    defaults: whole(&[default]),
+                    tables: whole(&[]),
+                    rules: whole(&["32765: from 10.0.1.5 lookup 10001"]),
+                },
+            ),
+            false => (
+                Err(EniError::Unverifiable("flags")),
+                EniClasses {
+                    defaults: short(&[]),
+                    tables: short(&[]),
+                    rules: short(&[]),
+                },
+            ),
+        };
+        let answer = under(steps, || read(&fixture, &binder.kernel));
+        assert_eq!(answer, expected, "a rule came up: {ruled}");
+        assert_eq!(begun.get(), 2, "the passes begun, a rule came up: {ruled}");
+    }
+}
+
+/// A pass whose four listings all fail takes no closing reading of the count of uevents, so it hands out nothing it
+/// read by the device's name: neither the name nor the link-local address nor that the host lists IPv6. The premise
+/// is that a pass over the same host whose address listing alone fails hands the three out.
+#[test]
+fn a_pass_whose_every_listing_fails_keeps_nothing_it_read() {
+    let kept = |failing: &[&str]| {
+        let (fixture, kernel) = with_ipv6();
+        for command in failing {
+            set(&kernel, command, None);
+        }
+        let (state, kept) = fixture.host.net_state_listed(&kernel, None, "ens6", None);
+        (state.map(drop), format!("{kept:?}"))
+    };
+    let (state, one) = kept(&[DEVICE]);
+    assert_eq!(state, Err(EniError::Unverifiable("ip")), "premise");
+    assert!(
+        one.ends_with(&format!(
+            "device: None, netdev: \"ens6\", link_local: Some({ADDRESS6}), listed6: true }}"
+        )),
+        "premise: {one}"
+    );
+    assert_eq!(
+        kept(&[ROUTES, READ6[0], READ4[0], DEVICE]),
+        (
+            Err(EniError::Unverifiable("ip")),
+            "Listings { output: None, output6: None, rules4: None, device: None, netdev: \"\", \
+             link_local: None, listed6: false }"
+                .to_owned()
+        )
+    );
 }
 
 #[test]

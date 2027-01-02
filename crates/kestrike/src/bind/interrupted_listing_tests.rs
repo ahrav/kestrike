@@ -521,7 +521,9 @@ impl StoodIn {
 /// rules, and the route listings of a restore's route read as the
 /// remaining one. `settled` holds whether the binder asked for a settled
 /// listing run, which a [`Torn`] stand-in is then started as, held to
-/// `census`, the census the binder gave for the run.
+/// `census`, the census the binder gave for the run. `ends` is the instant
+/// the binder gave the run's waits, which the stand-in gets ahead of its
+/// feed.
 struct Relisted<'k> {
     kernel: &'k StoodIn,
     program: String,
@@ -529,9 +531,14 @@ struct Relisted<'k> {
     stdout: Option<usize>,
     settled: bool,
     census: Option<Box<Census<'k>>>,
+    ends: Option<Instant>,
 }
 
 impl Started for Relisted<'_> {
+    fn end_by(&mut self, deadline: Instant) {
+        self.ends = Some(self.ends.map_or(deadline, |ends| ends.min(deadline)));
+    }
+
     fn feed<'s>(self: Box<Self>, input: &str) -> Box<dyn Fed + 's>
     where
         Self: 's,
@@ -551,13 +558,20 @@ impl Started for Relisted<'_> {
         let listing = run_once_finished(fake, &self.program, &args, self.stdout)
             .feed(input)
             .finish();
+        let ends = self.ends;
+        let bounded = |mut stand_in: Box<dyn Started + 's>| {
+            if let Some(ends) = ends {
+                stand_in.end_by(ends);
+            }
+            stand_in
+        };
         let stood = self.kernel.stand_in(read);
         let torn = (self.kernel.torn.as_ref()).filter(|torn| torn.read == read);
         match (listing, stood, torn) {
             (Ok(listing), Some(stand_in), _) => Box::new(Noted {
                 kernel: self.kernel,
                 read,
-                run: stand_in.feed(&listing),
+                run: bounded(stand_in).feed(&listing),
                 listing,
             }),
             (Ok(listing), None, Some(torn)) => {
@@ -570,14 +584,14 @@ impl Started for Relisted<'_> {
                 let fed = match read {
                     Read::Capture6 | Read::CaptureRules | Read::Neighbors => {
                         (torn.start_arrays(self.settled, &listing, self.census))
-                            .map(|stand_in| stand_in.feed(input))
+                            .map(|stand_in| bounded(stand_in).feed(input))
                     }
                     _ => {
                         assert!(
                             self.census.is_none(),
                             "premise: no census holds a run whose stand-in is fed the fake's listing"
                         );
-                        (torn.start(self.settled)).map(|stand_in| stand_in.feed(&listing))
+                        (torn.start(self.settled)).map(|stand_in| bounded(stand_in).feed(&listing))
                     }
                 };
                 match fed {
@@ -676,6 +690,7 @@ impl Kernel for StoodIn {
             stdout,
             settled: false,
             census: None,
+            ends: None,
         }))
     }
 
@@ -706,6 +721,7 @@ impl Kernel for StoodIn {
             stdout: None,
             settled: true,
             census,
+            ends: None,
         };
         let torn = args.contains(&"-6")
             && (self.torn.as_ref()).is_some_and(|torn| torn.read == Read::Capture6);
@@ -1292,6 +1308,9 @@ fn refused_on_the_flag(read: Read, seen: &Bound) {
 struct Late;
 
 impl Started for Late {
+    /// Has nothing to bound: no process runs, and the finish answers at once.
+    fn end_by(&mut self, _deadline: Instant) {}
+
     fn feed<'s>(self: Box<Self>, _input: &str) -> Box<dyn Fed + 's>
     where
         Self: 's,
