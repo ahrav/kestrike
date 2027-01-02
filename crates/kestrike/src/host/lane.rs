@@ -67,15 +67,15 @@ pub const DEPTH: usize = 4;
 /// A store job the lane thread runs. Each variant is one kind; the lane holds at most one job of each kind.
 #[derive(Debug)]
 pub enum Job {
-    /// `sent_at` is a serving-clock sample the submitter takes before the submit,
-    /// which [`Done::View`] returns unchanged. A View can wait in the queue and behind the job running at its submit,
-    /// so the shard read is sent at or after `sent_at` and before the completion's adoption: `sent_at` is a lower
-    /// bound on the send time, and the adoption time an upper bound.
+    /// Reads the volume record `volume` through the client's volume memo ([`Client::read_volume`]), then the shard
+    /// record of `shard`, each once and in a request of its own (READ-ORDER). `sent_at` is a serving-clock sample
+    /// the submitter takes before the submit, which [`Done::View`] returns unchanged. A View can wait in the queue and
+    /// behind the job running at its submit, so the shard read is sent at or after `sent_at` and before the
+    /// completion's adoption: `sent_at` is a lower bound on the send time, and the adoption time an upper bound.
     View {
         volume: VolumeId,
         shard: Shard,
         sent_at: u64,
-        paired: bool,
     },
     /// Confirms the tenure's set over `read` with an own shard-record write ([`checkpoint::confirm`]).
     Confirm {
@@ -272,15 +272,9 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             volume,
             shard,
             sent_at,
-            paired,
         } => {
-            let (volume, shard) = match paired {
-                true => client.read_view(volume, shard, sent_at),
-                false => {
-                    let volume = client.read_volume(volume);
-                    (volume, client.read_sent(Key::Shard(shard), sent_at))
-                }
-            };
+            let volume = client.read_volume(volume);
+            let shard = client.read_sent::<ShardRecord>(Key::Shard(shard), sent_at);
             Done::View {
                 sent_at,
                 volume,

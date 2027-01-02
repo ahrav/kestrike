@@ -4783,7 +4783,7 @@ fn a_crash_drops_the_rerun_queued_for_its_hosts_ended_tenure() {
 /// root 1.
 #[test]
 fn untouched_shard_controls_fail_by_one_extra_read_and_one_duty_write() {
-    let reads = "an untouched shard's reads were other than one volume-record and one shard-record read a view period and one shard-record read more behind each new version of the volume record";
+    let reads = "an untouched shard's reads were other than one volume-record and one shard-record read a view period";
     let write = "an untouched shard's serving duties wrote its records";
     let report = passing(&Config::host_loss(1));
     let judged = |edit: fn(&mut oracles::Views)| {

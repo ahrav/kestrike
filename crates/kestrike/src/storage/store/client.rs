@@ -1305,54 +1305,6 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.settle_one(read)
     }
 
-    /// The client requests the volume and shard records in one [`Store::read_all`] call. The client retries the
-    /// shard read when the volume read succeeds without reusing the watermark version, unless the paired shard
-    /// result is an error and the client is withdrawn. The client uses the same `sent_at` for the paired shard
-    /// read and the retry. When the retry returns [`StoreError::Unavailable`] and the paired shard read succeeded,
-    /// the client returns the paired shard read and [`StoreError::Unavailable`] for the volume read.
-    ///
-    /// # Errors
-    ///
-    /// If `admit` fails, the client returns its error for both reads before contacting the store.
-    pub(crate) fn read_view(
-        &mut self,
-        volume: VolumeId,
-        shard: Shard,
-        sent_at: u64,
-    ) -> (
-        Result<Read<VolumeRecord>, StoreError>,
-        Result<Read<ShardRecord>, StoreError>,
-    ) {
-        if let Err(error) = self.admit() {
-            return (Err(error), Err(error));
-        }
-        let keys = [Key::Volume(volume), Key::Shard(shard)];
-        let mut memo = std::mem::take(&mut self.volumes);
-        let mut items = whole(self.store.read_all(&keys), keys.len()).into_iter();
-        let mut item = || items.next().unwrap_or(Err(Unavailable));
-        let (first, second) = (item(), item());
-        let stood = matches!(&first, Ok(Some(item)) if self.mark.reuses(&keys[0], item.version));
-        let read = self.taken(keys[0], first, |bytes| memo.decoded(bytes));
-        self.volumes = memo;
-        let volume = self.settle_one(read);
-        let paired = self.taken(keys[1], second, <ShardRecord as Tracked>::decoded);
-        let paired = paired.map(|(mut read, raised)| {
-            read.sent_at = Some(sent_at);
-            (read, raised)
-        });
-        let paired = self.settle_one(paired);
-        match paired {
-            Err(_) if self.withdrawn() => (volume, paired),
-            _ if volume.is_ok() && !stood => match self.read_sent(keys[1], sent_at) {
-                Err(StoreError::Unavailable) if paired.is_ok() => {
-                    (Err(StoreError::Unavailable), paired)
-                }
-                again => (volume, again),
-            },
-            _ => (volume, paired),
-        }
-    }
-
     /// The bytes and the value the volume memo keeps.
     #[cfg(test)]
     pub(crate) fn kept_volume(&self) -> Option<(&[u8], &VolumeRecord)> {
@@ -2505,8 +2457,6 @@ mod ask_tests;
 mod successor_control_tests;
 #[cfg(test)]
 pub(super) mod tally_saturation_tests;
-#[cfg(test)]
-test_module! { mod view_pair_tests; }
 #[cfg(test)]
 test_module! { mod volume_mark_tests; }
 #[cfg(test)]

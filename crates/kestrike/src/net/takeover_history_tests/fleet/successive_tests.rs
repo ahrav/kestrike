@@ -298,9 +298,8 @@ pub(super) fn isolated_on(root: u64) {
         .sum();
     assert_eq!(
         (first.sent_on(Key::Shard(shard)), volume_reads),
-        ((2, 0), 1),
-        "the one view over the offer meets the volume record at the version of its successor's enrollment, so it \
-         reads the shard record beside the volume record and once more: {first:?}"
+        ((1, 0), 1),
+        "the one view over the offer reads each record once, also at the version of its successor's enrollment: {first:?}"
     );
     for (at, of) in deposed.iter().enumerate() {
         assert_eq!(

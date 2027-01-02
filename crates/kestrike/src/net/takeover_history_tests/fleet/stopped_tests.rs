@@ -796,7 +796,7 @@ fn a_flip_request_for_a_tenure_the_record_left_counts_apart_from_one_it_names() 
 
 /// Standbys take over H0's shards 1, 2 and 3 during its pause, and H4 crashes one round after H0 resumes. The
 /// crash's watch of each taken shard holds one record view of the shard's deposed tenure on H0: one volume-record
-/// read and two shard-record reads, the second behind the volume-record version the takeover wrote. The watch counts
+/// read and one shard-record read, whatever version of the volume record the takeover wrote. The watch counts
 /// that view apart from the serving tenure's views and passes; the same reads summed with the serving tenure's fail
 /// the reads rule.
 #[test]
@@ -812,10 +812,10 @@ fn a_deposed_owner_s_last_record_view_counts_apart_in_the_watch_of_its_successor
     let once = oracles::DeposedViews {
         tenures: 1,
         volume: 1,
-        shard: 2,
+        shard: 1,
         other: 0,
         writes: 0,
-        moved: 1,
+        moved: 0,
     };
     let views = |watch: &oracles::Watched| (watch.shard.get(), watch.views.deposed);
     let mut deposed: Vec<_> = report.evidence.watched.iter().map(views).collect();
@@ -828,7 +828,7 @@ fn a_deposed_owner_s_last_record_view_counts_apart_in_the_watch_of_its_successor
             panic!("one watch of shard {shard}: {watches:?}");
         };
         let views = watch.views;
-        assert_eq!((views.shard, views.moved), (views.volume, 0), "{views:?}");
+        assert_eq!(views.shard, views.volume, "{views:?}");
         let summed = oracles::Watched {
             views: oracles::Views {
                 volume: views.volume + once.volume,
@@ -878,7 +878,8 @@ fn watched_beside_a_deposed_view(more: More) -> oracles::Watched {
     };
     let (mut serving, mut deposed) = (client_of(&fleet, hosts.0), client_of(&fleet, hosts.1));
     let view = |client: &mut Client<DutyCounted, MemLog>| {
-        let (volume, shard) = client.read_view(volume, shard, 0);
+        let volume = client.read_volume(volume);
+        let shard = client.read_sent::<ShardRecord>(Key::Shard(shard), 0);
         volume.expect("the volume record");
         shard.expect("the shard record");
     };
@@ -965,15 +966,15 @@ fn control_one_request_more_beside_a_deposed_owner_s_last_view_fails_the_part_th
     let once = oracles::DeposedViews {
         tenures: 1,
         volume: 1,
-        shard: 2,
+        shard: 1,
         other: 0,
         writes: 0,
-        moved: 1,
+        moved: 0,
     };
     let watch = watched_beside_a_deposed_view(More::Nothing);
     let views = watch.views;
-    let serving = (views.volume, views.shard, views.other, views.moved);
-    assert_eq!((serving, views.rounds), ((3, 3, 0, 0), 9), "{views:?}");
+    let serving = (views.volume, views.shard, views.other);
+    assert_eq!((serving, views.rounds), ((3, 3, 0), 9), "{views:?}");
     assert_eq!(views.deposed, once);
     assert_eq!(judged(watch), Verdict::Pass);
 
@@ -990,7 +991,7 @@ fn control_one_request_more_beside_a_deposed_owner_s_last_view_fails_the_part_th
     let watch = watched_beside_a_deposed_view(More::DeposedView);
     let twice = oracles::DeposedViews {
         volume: 2,
-        shard: 3,
+        shard: 2,
         ..once
     };
     assert_eq!((watch.views.shard, watch.views.deposed), (3, twice));

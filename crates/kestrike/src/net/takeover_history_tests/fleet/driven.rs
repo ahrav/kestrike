@@ -575,7 +575,7 @@ fn an_untouched_tenure_whose_duties_take_no_turn_for_a_view_period_fails_the_rea
     assert_eq!(views, [1, 0, 1, 1, 1]);
     let rounds = oracles::VIEW_ROUNDS;
     let at = format!("{shard} reads volume 0 shard 0 other 0 over {rounds} rounds");
-    let reads = "an untouched shard's reads were other than one volume-record and one shard-record read a view period and one shard-record read more behind each new version of the volume record";
+    let reads = "an untouched shard's reads were other than one volume-record and one shard-record read a view period";
     assert_eq!(untouched, Verdict::Fail(reads, at));
     let (views, _, untouched) = watched(false);
     assert_eq!(views, [1; 5]);
@@ -583,6 +583,55 @@ fn an_untouched_tenure_whose_duties_take_no_turn_for_a_view_period_fails_the_rea
         untouched,
         Verdict::Unrun("no request reached an untouched shard during a recovery")
     );
+}
+
+/// A reconciler's writes commit a new version of an untouched shard's volume record ahead of each view of its owner,
+/// while the shard serves a GET in each view period. Each view reads the volume record once and the shard record
+/// once: an owner that read the shard record again behind a moved volume record reads it twice a view and fails the
+/// reads rule.
+#[test]
+fn an_untouched_tenure_whose_volume_record_moves_under_load_reads_each_record_once_a_view() {
+    const PERIODS: u64 = 4;
+    let (views, versions, untouched) = driven(
+        &six(),
+        (&ALL, &[]),
+        |_| {},
+        |mut fleet| {
+            let crashed = fleet.fleet.crash(&mut fleet.live, 0, &mut fleet.draws);
+            let episode = crashed.expect("a recorded episode");
+            let key = Key::Volume(fleet.fleet.cells[2].placement.volume);
+            let held = |fleet: &Fleet<'_>| {
+                let item = fleet.store.0.borrow().current(&key).cloned();
+                item.expect("the stored volume record")
+            };
+            let first = held(&fleet.fleet).version.get();
+            fleet.fleet.window = true;
+            for _ in 0..PERIODS {
+                let item = held(&fleet.fleet);
+                let write = Write::Exact {
+                    expect: item.version,
+                    value: item.value,
+                };
+                let committed = Store::write(&mut fleet.fleet.store.clone(), &key, &write);
+                assert!(matches!(committed, Outcome::Committed(_)), "{committed:?}");
+                *fleet.fleet.tallied.borrow_mut().entry(key).or_default() += 1;
+                fleet.fleet.send(&mut fleet.live, 2, 1, Purpose::Neighbour);
+                fleet.turns(oracles::VIEW_ROUNDS);
+            }
+            fleet.fleet.drain(&mut fleet.live).expect("served GETs");
+            fleet.assert_serves(2);
+            fleet.fleet.watch(&fleet.live, &episode);
+            let watched = fleet.fleet.watched.iter();
+            let views: Vec<_> = watched
+                .map(|(watch, _)| (watch.views.volume, watch.views.shard))
+                .collect();
+            let versions = held(&fleet.fleet).version.get() - first;
+            (views, versions, fleet.judged().verdicts.untouched)
+        },
+    );
+    assert_eq!(versions, PERIODS, "one new version a view period");
+    assert_eq!(views, [(PERIODS, PERIODS); 5]);
+    assert_eq!(untouched, Verdict::Pass);
 }
 
 /// The workload's FILL steps the tenure with its serving duties, one duty turn after each owner poll: a record view

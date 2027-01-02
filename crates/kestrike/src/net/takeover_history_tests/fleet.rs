@@ -7063,7 +7063,6 @@ impl<'c> Fleet<'c> {
             *read_apart += apart.reads;
             let moved = moves.count_beside(&key, holder);
             views.drops += dropped;
-            views.moved += moves.count(&key) - moved;
             views.writes += writes - apart.writes - dropped;
             views.deposed.moved += moved;
             views.deposed.writes += apart.writes;
@@ -7125,7 +7124,6 @@ impl<'c> Fleet<'c> {
                     other: now.other - then.other,
                     writes: now.writes - then.writes,
                     drops: now.drops - then.drops,
-                    moved: now.moved - then.moved,
                     rounds: self.round - neighbor.round,
                     faulted,
                     splits,

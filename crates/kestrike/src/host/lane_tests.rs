@@ -84,7 +84,6 @@ pub(crate) struct Request {
 pub(crate) struct Locked {
     store: Arc<Mutex<SimStore>>,
     requests: Arc<Mutex<Vec<Request>>>,
-    batches: Arc<Mutex<Vec<Vec<Key>>>>,
     panic: Arc<AtomicBool>,
     bomb: Arc<AtomicBool>,
     dropped: Dropped,
@@ -95,7 +94,6 @@ impl Locked {
         Self {
             store: Arc::new(Mutex::new(shared.0.borrow().clone())),
             requests: Arc::default(),
-            batches: Arc::default(),
             panic: Arc::default(),
             bomb: Arc::default(),
             dropped: Arc::default(),
@@ -131,11 +129,6 @@ impl Store for Locked {
     fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
         self.issue(false, key);
         self.store.lock().unwrap().read(key)
-    }
-
-    fn read_all(&mut self, keys: &[Key]) -> Vec<Result<Option<Item>, Unavailable>> {
-        self.batches.lock().unwrap().push(keys.to_vec());
-        keys.iter().map(|key| self.read(key)).collect()
     }
 
     fn write(&mut self, key: &Key, write: &Write) -> Outcome {
@@ -236,7 +229,6 @@ fn view() -> Job {
         volume: volume_id(),
         shard: shard(),
         sent_at: 7,
-        paired: false,
     }
 }
 
@@ -489,43 +481,6 @@ fn viewed(
         }) => (volume, shard),
         other => panic!("{other:?}"),
     }
-}
-
-#[test]
-fn a_paired_view_sends_its_two_reads_in_one_call_and_an_unpaired_view_in_two() {
-    let shared = crate::storage::store_tests::seeded();
-    client(&shared)
-        .create(Key::Volume(volume_id()), volume_record())
-        .unwrap();
-    let store = Locked::of(&shared);
-    let storage: Storage<TestPlatform> = storage(1);
-    let mut lane = Lane::inline(locked_client(&store), &storage);
-    let keys = [Key::Volume(volume_id()), Key::Shard(shard())];
-    let unpaired = viewed(&mut lane);
-    let sent = |store: &Locked| -> Vec<Key> {
-        let requests = store.requests().into_iter();
-        requests.map(|request| request.key).collect()
-    };
-    assert_eq!(sent(&store), keys);
-    assert!(store.batches.lock().unwrap().is_empty());
-    let paired = Job::View {
-        volume: volume_id(),
-        shard: shard(),
-        sent_at: 9,
-        paired: true,
-    };
-    lane.submit(paired).unwrap();
-    match lane.poll() {
-        Some(Done::View {
-            sent_at: 9,
-            volume: Ok(volume),
-            shard: Ok(shard),
-        }) => assert_eq!((volume, shard), unpaired),
-        other => panic!("{other:?}"),
-    }
-    assert_eq!(sent(&store), [keys, keys].concat());
-    assert_eq!(*store.batches.lock().unwrap(), [keys.to_vec()]);
-    drop(lane.end());
 }
 
 /// VOLUME-MEMO: a serving owner's Views of a volume record that no write changed between them decode its stored
@@ -1966,23 +1921,13 @@ fn a_paced_store_holds_the_lane_s_thread_and_no_submit_of_the_owner_s() {
         took >= LEAST && took < 16 * LEAST,
         "one wait a call and none a key: {took:?}"
     );
-    store.batches.lock().unwrap().clear();
     let opened = Client::open(paced, SharedLog::default()).unwrap();
     let ahead = store.requests().len();
     std::thread::scope(|scope| {
         let gate = HostGate::qualified();
         let mut lane = Lane::start(&gate, scope, &mut Some(opened), &storage, cpus()).unwrap();
-        // The first view raises the client's marks, behind which a paired view makes its one call alone.
-        lane.submit(view()).unwrap();
-        assert!(matches!(lane.wait(), Some(Done::View { .. })));
         let began = std::time::Instant::now();
-        let paired = Job::View {
-            volume: volume_id(),
-            shard: shard(),
-            sent_at: 9,
-            paired: true,
-        };
-        lane.submit(paired).unwrap();
+        lane.submit(view()).unwrap();
         assert!(lane.poll().is_none(), "the view still waits at the store");
         assert!(began.elapsed() < LEAST, "the submit held its caller");
         assert!(matches!(lane.wait(), Some(Done::View { .. })));
@@ -1993,13 +1938,7 @@ fn a_paced_store_holds_the_lane_s_thread_and_no_submit_of_the_owner_s() {
         drop(lane.end());
     });
     let threads = store.threads();
-    assert_eq!(threads.len() - ahead, 4, "two reads a view");
-    let batches = store.batches.lock().unwrap();
-    assert_eq!(
-        batches.len(),
-        1,
-        "the paired view makes one call: {batches:?}"
-    );
+    assert_eq!(threads.len() - ahead, 2, "two reads a view");
     let lanes = |thread: &Option<String>| thread.as_deref() == Some("store-lane");
     assert!(threads[ahead..].iter().all(lanes), "{threads:?}");
 }

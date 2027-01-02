@@ -1166,7 +1166,6 @@ fn incarnation_over(
                     volume,
                     shard,
                     sent_at,
-                    paired: false,
                 };
                 assert!(lane.submit(view).is_ok(), "the lane takes one view");
                 Ok(lane)
