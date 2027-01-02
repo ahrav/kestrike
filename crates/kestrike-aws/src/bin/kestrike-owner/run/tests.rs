@@ -64,7 +64,7 @@ use kestrike::host::panic_note;
 use kestrike::host::plan::{self, Plan};
 use kestrike::host::recover::Role;
 use kestrike::host::unattached::{Unattached, ahead};
-use kestrike::host::{BuiltHere, Exit, HostGate, LabQualification, Refusal, Rerun};
+use kestrike::host::{BuiltHere, Exit, Refusal, Rerun};
 use kestrike::native::{
     Cause, DataplaneError, DmaObserved, DmaPolicy, Ended, EnvError, Held, OpenRoad, OpenRoads,
     PinError, PinStep, PortError, RegistrationError, RegistrationStep, ReleaseReport, ReleaseStage,
@@ -90,7 +90,7 @@ use super::lines::{
 use super::relayed::relayed;
 use super::start::{
     Built, Seated, Start, Words, cleaned, closed, finished, first_records, guarded, held_under,
-    left, mapped, on, over, permits_format, settled, unguarded,
+    left, mapped, on, over, permits_format, qualified, settled, unguarded,
 };
 use super::tenure::{Cycle, Outcome, Paging, Parking, Turns, lane_behind, park, reading};
 use crate::lab_tests::{
@@ -5034,7 +5034,7 @@ fn waited(
     (shard, holder): (Shard, &Holder),
     script: impl Fn(u32, &AtomicBool),
 ) -> (Waited, Status) {
-    let gate = HostGate::lab(&LabQualification::new(&verified(), BuiltHere::no_device()));
+    let (_, gate, _) = qualified(&verified(), BuiltHere::no_device());
     let mut client = Client::open(shelf.clone(), Marks).expect("the client opens");
     let stop = AtomicBool::new(false);
     let waiting = Waiting {
