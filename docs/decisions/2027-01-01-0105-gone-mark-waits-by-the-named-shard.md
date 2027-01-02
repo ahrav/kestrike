@@ -24,6 +24,15 @@ shard's standby binds (`standby_awaited`).
 - The loop's release step (`ZoneLoop::release` in
   `crates/kestrike/src/failover/zone_loop/reclaim.rs`) decides by the
   survey's read of that record and waits `Unlisted` ahead of the call.
+- The plan (`Zone::unwinds` in
+  `crates/kestrike/src/failover/zone_loop/plan.rs`) holds a gone mark
+  over a volume whose record names another shard in `Plan::mismatched`,
+  outside its steps, while the survey's listing counts an instance by a
+  row that a fresh report contradicts. The writer refuses that over
+  every such volume, whoever owns either shard. The plan asked it only
+  where the asking shard's own fence waits, so beside a live owner of
+  the asking shard the release stayed among its steps, where the wait
+  for the standby's row answers ahead of the writer.
 
 On such a volume the mark waits as well for the row of each other host
 whose live entry holds its enrolled pair and binds an instance
@@ -113,18 +122,23 @@ does not, the exit's check refuses `ForeignVolume`. At
 spend; where the role lands behind that call, `release_attach` gives it
 behind the spend. No `Wait(Moved)` follows either.
 
-The cases: four rows of
+The cases: six rows of
 `a_gone_write_beside_a_live_owner_lists_last_where_the_volume_names_another_shard`
 (`crates/kestrike/src/failover/reconcile_tests.rs`), "the named shard's
 standby omitted, last", the one on a named shard that names another
-volume active, and the two on the asking shard's stored record, which
+volume active, the two on the asking shard's stored record, which
 names another volume active in the one and whose read fails in the
-other;
+other, and the two that stand the named shard's standby apart from the
+asking shard's owner;
 `a_gone_write_under_another_shard_s_fence_waits_for_each_enrolled_host_of_the_volume_s_record`
 in the same file, with the designation committed inside the call that
-gives the last listing; and, in
+gives the last listing; the second scene of
+`a_gone_mark_the_fence_waits_for_is_held_out_of_the_steps_under_a_contradicting_statement`
+(`crates/kestrike/src/failover/zone_loop_tests/survey.rs`) for the
+plan; and, in
 `crates/kestrike/src/failover/zone_loop_tests/last_mark_foreign.rs`,
-`another_shard_s_gone_write_waits_on_a_survey_that_omits_the_named_shard_s_standby`,
-`another_shard_s_gone_write_is_refused_on_a_last_listing_that_omits_the_named_shard_s_standby`
+`another_shard_s_gone_write_waits_on_a_survey_that_omits_the_named_shard_s_standby`
 and
+`another_shard_s_gone_write_is_refused_on_a_last_listing_that_omits_the_named_shard_s_standby`,
+each under three layouts of the roles, and
 `a_lost_standby_of_the_named_shard_holds_another_shard_s_gone_write_and_its_own_release_lands`.
