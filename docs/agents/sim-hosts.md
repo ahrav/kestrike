@@ -854,14 +854,18 @@ listing's own checks, which names the count where the rule is one count's, as
 none where the recorder's rule fails, as `recorder counts cannot hold
 the manifest`. Of several faults the sweep can name another one first. The
 recorder's rule counts the digits of a run's root, which
-differ from one campaign to the next. The probe asks for the root
-18446744073709551615, the longest and the greatest that a campaign can draw,
+differ from one campaign to the next. The probe asks for the roots 1 and
+18446744073709551615, the least and the greatest that a campaign can draw,
 so it can refuse counts within one chunk of the limit that one root would
 have passed. The refusal names no count. `records`, and `bytes` divided by
 48, both have to hold the manifest: raise each of the two that is short, within
-the listing's own bounds; where neither is, the refusal has another cause. A
-listing whose roots end below that
-one is refused as `root fails its listed form`, since some campaign's root
+the listing's own bounds; where neither is, the refusal has another cause. Each
+of the two needs at least `c + c/every + ring + 5`, where `c` is the count of
+43-byte pieces of the manifest without its `cpu` line and `c/every` is rounded
+down, and at least `ring + 6`, or `ring + 7` where `every` is 1. The other
+causes are a `c` past 65536 and a `pending` that, times 48, passes 64 bits. A
+listing whose roots leave out one of these two
+is refused as `root fails its listed form`, since some campaign's root
 would be. A sweep can still end for what no listing
 holds, as its cgroup, its root directory or the progress stored there.
 
@@ -911,9 +915,9 @@ with a code other than 0 and 2, and the probe gives no verdict.
 | Probe | What follows |
 | --- | --- |
 | exit 0 | the pair is admitted |
-| exit 2 with a line that opens with `usage: campaign sim` on standard error and no JSON line with a `reason` on standard output, to the last question | the build's launcher predates `--profile`: the copy comes into force as it did before the probe existed, and `assignment_error` reads `the build's launcher takes no --profile; its profiles went unprobed` while that copy is in force, until a later copy's refusal or failed probe replaces the note or the runner restarts |
-| any other exit 2 | the pair is refused: the previous copy stays in force, and `assignment_error` reads `the profile probe of builds/<build> refused the copy: ` and the launcher's reason, which is the `reason` of its JSON line on standard output, or the last line of its standard error when standard output holds no such line. The reason names the first profile the rule refuses, or is one of the listing's checks at these counts; a launcher that refuses the archive itself also exits 2, with that reason |
-| any other code, a signal, a command that does not start or that outlives its wait, or a build that fails its check | no verdict: the previous copy stays in force, `assignment_error` reads `the profile probe of builds/<build> gave no verdict: ` and the cause, and the runner probes that pair again after the stint length in force, 60 seconds with no copy in force. A document that names another pair is probed without that wait, and the runner remembers the wait of the last failed pair alone |
+| exit 2 with a line that opens with `usage: campaign sim` on standard error and nothing on standard output, to the last question | the build's launcher predates `--profile`: the copy comes into force as it did before the probe existed, and `assignment_error` reads `the build's launcher takes no --profile; its profiles went unprobed` while that copy is in force, until a later copy's refusal or failed probe replaces the note or the runner restarts |
+| any other exit 2 with one reason | the pair is refused: the previous copy stays in force, and `assignment_error` reads `the profile probe of builds/<build> refused the copy: ` and the launcher's reason, which is the `reason` of its JSON line on standard output, also where other lines stand beside it, or the last line of its standard error when standard output is blank. The reason names the first profile the rule refuses, or is one of the listing's checks at these counts; a launcher that refuses the archive itself also exits 2, with that reason |
+| exit 2 with text on standard output and no one reason in it, any other code, a signal, a command that does not start or that outlives its wait, or a build that fails its check | no verdict: the previous copy stays in force, `assignment_error` reads `the profile probe of builds/<build> gave no verdict: ` and the cause, and the runner probes that pair again after the stint length in force, 60 seconds with no copy in force. A document that names another pair is probed without that wait, and the runner remembers the wait of the last failed pair alone |
 
 A verdict takes effect when the runner next builds the copy, which it
 does at its start and at the start of each stint. A document that names a

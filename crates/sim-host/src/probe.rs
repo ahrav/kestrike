@@ -13,9 +13,9 @@ use crate::build;
 use crate::capture::{self, Halt, Output};
 use crate::file;
 
-/// `judge` classifies exit 2 with no JSON `reason` as `Unprobed` when a line
-/// of standard error starts with `USAGE`, the opening words of the launcher's
-/// usage text. A warning can stand ahead of it.
+/// `judge` classifies exit 2 with nothing on standard output as `Unprobed`
+/// when a line of standard error starts with `USAGE`, the opening words of
+/// the launcher's usage text. A warning can stand ahead of it.
 const USAGE: &str = "usage: campaign sim";
 
 pub const UNPROBED: &str = "the build's launcher takes no --profile; its profiles went unprobed";
@@ -50,9 +50,10 @@ impl Pair {
 pub enum Verdict {
     /// Exit 0.
     Admitted,
-    /// Exit 2 with the launcher's usage on standard error and no reason.
+    /// Exit 2 with the launcher's usage on standard error and nothing on
+    /// standard output.
     Unprobed,
-    /// Any other exit 2, with the launcher's reason.
+    /// Any other exit 2 that gives one reason.
     Refused(String),
 }
 
@@ -61,30 +62,39 @@ struct Line {
     reason: String,
 }
 
-/// The JSON `reason` field of standard output, where it holds one.
-fn stated(output: &Output) -> Option<String> {
-    let line = serde_json::from_slice::<Line>(&output.stdout);
-    line.ok().map(|line| line.reason)
+/// The JSON `reason` of each line of standard output that holds one. The
+/// launcher answers in one line, and it can print others beside it.
+fn stated(output: &Output) -> Vec<String> {
+    let lines = output.stdout.split(|byte| *byte == b'\n');
+    lines
+        .filter_map(|line| serde_json::from_slice::<Line>(line).ok())
+        .map(|line| line.reason)
+        .collect()
 }
 
-/// Exit 0 and exit 2 give a [`Verdict`]. Where no `reason` is stated,
-/// [`Output::reason`] stands in for it.
+/// Exit 0 and exit 2 give a [`Verdict`]. Where standard output is blank,
+/// [`Output::reason`] stands in for a stated reason.
 ///
 /// # Errors
 ///
-/// Every other exit code, with the reason.
+/// Every other exit code, with the reason, and an exit 2 whose standard
+/// output holds text and no one reason.
 fn judge(output: &Output) -> Result<Verdict, String> {
     let mut lines = output.stderr.split(|byte| *byte == b'\n');
-    let stated = stated(output);
-    let usage = stated.is_none() && lines.any(|line| line.starts_with(USAGE.as_bytes()));
-    let reason = || stated.unwrap_or_else(|| output.reason());
-    match output.code {
-        0 => Ok(Verdict::Admitted),
-        2 if usage => Ok(Verdict::Unprobed),
-        2 => Ok(Verdict::Refused(reason())),
-        code => Err(format!(
+    let mut stated = stated(output);
+    stated.dedup();
+    let silent = output.stdout.iter().all(u8::is_ascii_whitespace);
+    match (output.code, stated.as_slice()) {
+        (0, _) => Ok(Verdict::Admitted),
+        (2, [reason]) => Ok(Verdict::Refused(reason.clone())),
+        (2, _) if !silent => Err("campaign sim capabilities exited 2 with text on standard \
+                                  output and no one refusal in it"
+            .to_owned()),
+        (2, _) if lines.any(|line| line.starts_with(USAGE.as_bytes())) => Ok(Verdict::Unprobed),
+        (2, _) => Ok(Verdict::Refused(output.reason())),
+        (code, stated) => Err(format!(
             "campaign sim capabilities exited {code}: {}",
-            reason()
+            stated.first().cloned().unwrap_or_else(|| output.reason())
         )),
     }
 }
@@ -211,6 +221,31 @@ mod tests {
             Ok(Verdict::Admitted),
             "exit 0 admits whatever standard error holds"
         );
+    }
+
+    /// A launcher can print a line of its own ahead of its answer or behind it. Standard output that holds
+    /// other text and no refusal, or two that differ, is no answer, also beside a usage text, which would
+    /// have the counts go unjudged.
+    #[test]
+    fn a_refusal_stands_among_other_lines_and_output_that_holds_no_one_refusal_is_no_verdict() {
+        let usage = "usage: campaign sim run\n";
+        let other = line().replace(REFUSAL, "another reason");
+        for stderr in ["", usage] {
+            for stdout in [
+                format!("a banner\n{}", line()),
+                format!("{}a last line\n", line()),
+            ] {
+                assert_eq!(
+                    judge(&output(2, &stdout, stderr)),
+                    Ok(Verdict::Refused(REFUSAL.to_owned())),
+                    "{stdout}{stderr}"
+                );
+            }
+            for stdout in ["a banner\n".to_owned(), line() + &other] {
+                let told = judge(&output(2, &stdout, stderr));
+                assert!(told.is_err(), "{stdout}{stderr}: {told:?}");
+            }
+        }
     }
 
     #[test]

@@ -75,32 +75,36 @@ pub(super) fn freeze_scoped(
     Ok((job, manifest))
 }
 
-/// Whether `request` freezes for the root `u64::MAX`, and so for each root
-/// that the listing's form takes. A root is a campaign's seed, which is any
-/// `u64` but 0, and its decimal digits take room in the recorder. A caller
-/// that knows no campaign knows no root, so a listing whose roots end below
-/// that one is refused by its own form: some campaign's seed lies past it.
+/// Whether `request` freezes for each root that a campaign can draw. A root
+/// is a campaign's seed, which is any `u64` but 0, and its decimal digits
+/// take room in the recorder. A caller that knows no campaign knows no root,
+/// so the least and the greatest one are asked: a listing whose form leaves
+/// one of them out is refused by it, since some campaign's seed is refused.
 ///
 /// # Errors
 ///
-/// As [`freeze`], with the manifest of that root.
+/// As [`freeze`], with the manifest of the root that does not freeze.
 pub(super) fn freezes_for_every_root(
     listing: &Listing,
     pins: Pins,
     request: &Request,
 ) -> Result<String, Error> {
     let (job, manifest) = derived(listing, pins, request, None)?;
-    let widest = format!("root = {}", u64::MAX);
-    let manifest: String = manifest
-        .lines()
-        .map(|line| match line.starts_with("root = ") {
-            true => widest.as_str(),
-            false => line,
-        })
-        .flat_map(|line| [line, "\n"])
-        .collect();
-    admitted(listing, &job, &manifest)?;
-    Ok(manifest)
+    let rooted = |root: u64| -> String {
+        let root = format!("root = {root}");
+        manifest
+            .lines()
+            .map(|line| match line.starts_with("root = ") {
+                true => root.as_str(),
+                false => line,
+            })
+            .flat_map(|line| [line, "\n"])
+            .collect()
+    };
+    admitted(listing, &job, &rooted(1))?;
+    let widest = rooted(u64::MAX);
+    admitted(listing, &job, &widest)?;
+    Ok(widest)
 }
 
 /// The job of `request` and its manifest, which [`admitted`] has not read.

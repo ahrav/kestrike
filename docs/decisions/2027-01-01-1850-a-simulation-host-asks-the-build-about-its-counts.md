@@ -28,13 +28,13 @@ fresh progress, of writing a profile's manifest and of its first run.
 owner of the listing's bounds, so the document's own check still passes a count
 of 0, which the build refuses.
 
-**The probe freezes the greatest root that a campaign can draw.** A run's root
+**The probe freezes the least and the greatest root that a campaign can draw.** A run's root
 is its seed, any number of 64 bits but 0, whose digits take room in the
 recorder, and the campaign that gives it is not known at the probe. An answer
 for one root would be kept as the answer for all. What is given up: counts
 within one chunk of the recorder's limit can be refused, though the roots of one
-campaign can fit, and a listing whose roots end below that one is refused for
-every document with counts.
+campaign can fit, and a listing whose roots leave out one of the two is refused
+for every document with counts.
 
 **Without `--set` the command judges the profiles alone, as before.** A runner
 of an earlier build asks that way also for a document with counts, and the
@@ -46,5 +46,6 @@ counts.** It answers the counts with its usage text, which a warning can stand
 ahead of, and one that takes `--profile` must not lose its profile rule by it.
 The counts stay unjudged and no warning names them: this is how every build
 stood until now, and a note would put each host that sets a count into a warning
-until the next build. On exit 2, with the protocol's single JSON object on
-standard output, a stated reason is a refusal, whatever text stands beside it.
+until the next build. On exit 2 one stated reason on standard output
+is a refusal, whatever text stands beside it. Text there with no one reason in it
+is no verdict, and never the usage text of an older build.

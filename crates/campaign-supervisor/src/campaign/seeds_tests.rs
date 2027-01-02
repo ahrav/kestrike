@@ -3729,16 +3729,12 @@ fn a_swept_root_rejects_another_campaign_or_other_counts() {
 /// beside the root's digits, so a root of 19 digits fills 8 chunks of 43
 /// bytes and one of 20 digits takes a byte of a ninth. With a ring of 64,
 /// 8 chunks need 77 records and 9 chunks need 78. A listing whose roots end
-/// at 3 admits no count, since a campaign's seed can lie past it.
+/// at 3, or begin behind 1, admits no count, since a campaign's seed can lie
+/// outside them.
 #[test]
 fn counts_at_the_recorder_s_edge_are_admitted_for_every_campaign_or_refused() {
     let full = LISTING.replace("profile: upload ", "profile: lone ");
     let listing = Listing::parse(&full).unwrap();
-    let narrow = full.replace(
-        &format!("root count min=1 max={}", u64::MAX),
-        "root count min=1 max=3",
-    );
-    let narrow = Listing::parse(&narrow).unwrap();
     let of = |build: char| Pins {
         toolchain: word("rustc 1"),
         ..pins(build)
@@ -3747,11 +3743,15 @@ fn counts_at_the_recorder_s_edge_are_admitted_for_every_campaign_or_refused() {
         let counts = [(word("records"), records)].into();
         sweepable(&[word("lone")], &counts, &of(build), listing)
     };
-    let refused = asked(&narrow, 'b', 78).err();
-    assert!(
-        matches!(&refused, Some(Error::Rejected(reason)) if reason == "root fails its listed form"),
-        "{refused:?}"
-    );
+    for (least, most) in [(1, 3), (2, u64::MAX), (u64::MAX, u64::MAX)] {
+        let whole = format!("root count min=1 max={}", u64::MAX);
+        let narrow = full.replace(&whole, &format!("root count min={least} max={most}"));
+        let refused = asked(&Listing::parse(&narrow).unwrap(), 'b', 78).err();
+        assert!(
+            matches!(&refused, Some(Error::Rejected(reason)) if reason == "root fails its listed form"),
+            "{least} to {most}: {refused:?}"
+        );
+    }
     let mut frozen = 0;
     for at in 0..64 {
         let sweep = |records: u64| {
