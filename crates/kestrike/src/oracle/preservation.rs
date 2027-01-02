@@ -113,7 +113,9 @@ use super::ids::{KeyId, Label, Ordinal, Tenure};
 use super::ledger::EXCLUSION_REVIVED;
 use super::obligation::Obligation;
 use super::outcome::Outcome;
-use super::retention::{captured_in, damaged_before, damages, dropped_count, refusals, sparing};
+use super::retention::{
+    captured_in, damaged_before, damages, dropped_count, refusals, reports, sparing,
+};
 use super::retention_order::Member;
 use super::row::Row;
 use super::tenure::{Activation, ActivationLog};
@@ -196,7 +198,8 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             let (always, ever) = of.map_or((false, false), |of| (of.always, of.ever));
             let doubt = (ever && !always).then_some(entry.op);
             if excluded {
-                if let Some(row) = revived(&live, &log, activation, entry) {
+                let revived = revived(&rows, &live, &log, activation, entry);
+                if let Some(row) = revived.map_err(Verdict::Inconclusive)? {
                     return Err(Verdict::Violation(Violation {
                         obligation: Obligation::Restart,
                         op: row.op,
@@ -355,16 +358,19 @@ fn bound(
 /// acknowledged a live publication or replacement of its key and label invoked
 /// ahead of that row's answer. An eviction shows no hold here, since a load can
 /// record its refusal of the entry as one. Nor does a visibility end that can report
-/// what another row took out: an acknowledged invalidation that covers the entry, or an
-/// eviction or another end of it in the tenure, requested ahead of the end's answer.
+/// what another row took out ([`reports`]): in some order of the key an acknowledged
+/// invalidation, or an eviction or another end of it in the tenure, had taken the captured
+/// landing out ahead of it. The unanswered invalidations that the exclusion speaks of do not
+/// count for that.
 /// An expiry and an expired lookup each find the entry, so they report nothing. `live`
 /// holds the history's live rows.
 fn revived<'r>(
+    rows: &[&Row],
     live: &[&'r Row],
     log: &ActivationLog,
     activation: &Activation,
     entry: &Row,
-) -> Option<&'r Row> {
+) -> Result<Option<&'r Row>, Inconclusive> {
     let published = |row: &Row| {
         live.iter().any(|by| {
             matches!(by.kind, ActionKind::Publish | ActionKind::Replace)
@@ -375,32 +381,7 @@ fn revived<'r>(
                 && by.interval().0 < row.interval().1
         })
     };
-    // A cover of no named version takes out what was published ahead of it, and one of an
-    // interval each landing of its versions.
-    let covers = |by: &Row| {
-        live.iter().any(|of| {
-            matches!(of.kind, ActionKind::Publish | ActionKind::Replace)
-                && of.key() == entry.key()
-                && of.label == entry.label
-                && by.covers.map_or_else(
-                    || of.interval().0 < by.interval().1,
-                    |covers| covers.contains(of.version),
-                )
-        })
-    };
-    let reports = |row: &Row| {
-        live.iter().any(|by| {
-            let here = log.tag(by) == activation.tenure && by.label == entry.label;
-            let removes = match by.kind {
-                ActionKind::Invalidate => by.outcome == Some(Outcome::Acknowledged) && covers(by),
-                ActionKind::Evict => here && by.records_event(),
-                ActionKind::VisibilityEnded => here && by.records_event() && !by.ends_by_expiry(),
-                _ => false,
-            };
-            removes && by.key() == entry.key() && by.interval().0 < row.interval().1
-        })
-    };
-    live.iter().copied().find(|row| {
+    let mut shown = live.iter().copied().filter(|row| {
         row.acquired_key() == entry.key()
             && row.label == entry.label
             && log.tag(row) == activation.tenure
@@ -408,11 +389,21 @@ fn revived<'r>(
                 (ActionKind::Restore, _) => row.records_event() && row.cut == activation.cut,
                 (ActionKind::Lookup, Some(Outcome::Hit | Outcome::Expired)) => !published(row),
                 (ActionKind::Expire, _) => row.records_event() && !published(row),
-                _ => {
-                    row.ends_by_expiry() && row.records_event() && !published(row) && !reports(row)
-                }
+                _ => row.ends_by_expiry() && row.records_event() && !published(row),
             }
-    })
+    });
+    let settled = unanswered(live, entry, activation.at);
+    let settled = |row: &Row| among(&settled, row);
+    shown
+        .find_map(|row| match row.kind {
+            ActionKind::VisibilityEnded => match reports(rows, log, entry, &settled, row) {
+                Ok(true) => None,
+                Ok(false) => Some(Ok(row)),
+                Err(stopped) => Some(Err(stopped)),
+            },
+            _ => Some(Ok(row)),
+        })
+        .transpose()
 }
 
 /// Whether `lookup` is a live lookup tagged at or above `activation`'s

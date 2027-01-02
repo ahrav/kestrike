@@ -267,12 +267,12 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 7_011,
+        histories: 7_090,
         wrong_passes: 0,
         wrong_failures: 0,
         other_rule: 0,
         other_row: 0,
-        other_key_rule: 233,
+        other_key_rule: 237,
         orders_part: 0,
         orders_differ: 0,
     };
@@ -782,6 +782,17 @@ const NAMED: &[Named] = &[
     ("A1 0<A J T<0 L0 m", LOST, 2),
     ("A1 0<A J T<0 L0 T<0", LOST, 2),
     ("A1 0<A J T<0 L0 T<0 L0", PASS, 0),
+    // The first tenure omits A and answers nothing. Damage that it records behind the next
+    // one's reply still excuses that, since the reply is no lookup of its own.
+    ("A1 0<A T<0 T<0 rA m 1'uA", PASS, 0),
+    // A label lands once, so a second publication of it in the tenure refuses the attempt that
+    // the capture would hold. No order explains the entry, and a restore of it fails as the
+    // order that gets furthest has it: with no capture, or of a covered version where a cover
+    // of the second publication landed.
+    ("A1w? 0<A T<0 A2 rA", UNCAPTURED, 5),
+    ("A1w? 0<A T<0 (1rA A2 )1", UNCAPTURED, 4),
+    ("A1w? 0<A T<0 A2 x2 rA", COVERED_RESTORE, 6),
+    ("A1w? 0<A T<0 A2 B3<5 x2-3? nxB rA", COVERED_RESTORE, 8),
     // Damage of the block behind both captures excuses both. Ahead of them it excuses neither,
     // also not where the earlier restore's unit is asked: each unit has a capture that nothing
     // excuses, so the restore retires the damage of the first one's row unit.
@@ -920,11 +931,10 @@ fn tells(rows: &[Row], bound: Option<Label>) -> bool {
     let mut last = Tenure::INITIAL;
     let mut due = Vec::new();
     for (by, start) in (1..).zip(starts) {
-        let next = Tenure {
+        last = start.tenure.unwrap_or_else(|| Tenure {
             g: last.g + 1,
             a: 0,
-        };
-        last = start.tenure.unwrap_or(next);
+        });
         if start.cut.is_none() {
             continue;
         }
@@ -994,11 +1004,11 @@ fn the_account_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Accounts {
-        histories: 2_251,
+        histories: 2_263,
         parted: 0,
         bound: 561,
         bound_parted: 0,
-        told: 5_671,
+        told: 5_707,
         told_parted: 0,
     };
     assert_eq!(accounts, registered);

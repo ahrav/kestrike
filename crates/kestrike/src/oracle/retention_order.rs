@@ -232,11 +232,13 @@ struct Reading {
 }
 
 /// The entry of `label`, which no effect of `settled` covered: each of those may have
-/// landed for the key's other versions.
+/// landed for the key's other versions. Where an end is `reporting`, only the orders count in
+/// which it finds the entry out.
 #[derive(Debug, Clone, Copy)]
 struct Spared {
     label: usize,
     settled: u128,
+    reporting: Option<usize>,
 }
 
 /// What one activation reads of the key's operations.
@@ -461,6 +463,9 @@ impl<'r, 'l> Orders<'r, 'l> {
                 }
             }
             _ if from.key.stands(here, at) => {
+                if self.spared.is_some_and(|of| of.reporting == Some(i)) {
+                    return None;
+                }
                 let bounds = &self.bounds[index];
                 let opened = from.opened || bounds.opened & (done | 1 << i) != 0;
                 let refusal = row.is_logical_eviction() && !opened;
@@ -940,11 +945,7 @@ impl<'r, 'l> Orders<'r, 'l> {
         label: Option<Label>,
         settled: &dyn Fn(&Row) -> bool,
     ) -> Result<Result<Kept, Failure>, Inconclusive> {
-        self.bounded(SEARCH_BOUND)?;
-        let label = self.labels.iter().position(|&of| Some(of) == label);
-        let picked = self.ops.iter().enumerate().filter(|(_, row)| settled(row));
-        let settled = picked.fold(0_u128, |picked, (op, _)| picked | 1 << op);
-        self.spared = label.map(|label| Spared { label, settled });
+        self.spare_entry(label, settled, None)?;
         let word = self.word(&mut SearchBudget::per_key())?;
         let members = word.members.iter().filter(|(hollow, ..)| *hollow < 2);
         let claims = members.flat_map(|(_, always, ever)| self.members(always, ever));
@@ -952,6 +953,52 @@ impl<'r, 'l> Orders<'r, 'l> {
             members: 0,
             claims: claims.collect(),
         }))
+    }
+
+    /// Reads the orders for the entry of `label` ([`Spared`]).
+    fn spare_entry(
+        &mut self,
+        label: Option<Label>,
+        settled: &dyn Fn(&Row) -> bool,
+        reporting: Option<&Row>,
+    ) -> Result<(), Inconclusive> {
+        self.bounded(SEARCH_BOUND)?;
+        let label = self.labels.iter().position(|&of| Some(of) == label);
+        let picked = self.ops.iter().enumerate().filter(|(_, row)| settled(row));
+        let settled = picked.fold(0_u128, |picked, (op, _)| picked | 1 << op);
+        let named = |of: &Row, row: &Row| (of.op, of.kind) == (row.op, row.kind);
+        let reporting = reporting.and_then(|row| self.ops.iter().position(|of| named(of, row)));
+        self.spared = label.map(|label| Spared {
+            label,
+            settled,
+            reporting,
+        });
+        Ok(())
+    }
+
+    /// Whether some order of the key has `end` behind a row that had taken out the entry of
+    /// `label`, and each capture of it behind a landing, where no effect of unknown outcome
+    /// that `settled` picks did. What the order breaks of a retained set is not asked.
+    pub(super) fn reports(
+        &mut self,
+        label: Option<Label>,
+        settled: &dyn Fn(&Row) -> bool,
+        end: &Row,
+    ) -> Result<bool, Inconclusive> {
+        self.spare_entry(label, settled, Some(end))?;
+        let captures = self.spared.map_or(0, |of| self.captures[of.label]);
+        let mut told = false;
+        let step = |state: &Order, step: Step| self.step(state, step, true, |_, _| {});
+        let complete = |_: usize, state: &Order| {
+            told |= state.hollow & captures == 0;
+            Ok(if told {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            })
+        };
+        self.explore(&mut SearchBudget::per_key(), step, complete)?;
+        Ok(told)
     }
 
     /// Gives each end by expiry the seconds of the rows of `live` that it `reads`, each with

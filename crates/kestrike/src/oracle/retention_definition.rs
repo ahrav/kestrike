@@ -51,8 +51,8 @@
 //!   each. Of two that are lost the earlier names the failure.
 //! - Damage excuses an entry that is owed, up to the place of the activated tenure's
 //!   first lookup that got a reply, whatever the reply says. A lookup that timed out, was
-//!   cancelled or was dropped got none. Its place is ahead of its reply, and ahead of the
-//!   end of a live row of its tenure that read a later second.
+//!   cancelled or was dropped got none. Its place is ahead of its reply, and that of a live
+//!   one ahead of the end of a live row of its tenure that read a later second.
 //!
 //! A history passes where one order breaks no rule and where, for each landing
 //! without the witness under which an order loses an entry and breaks nothing
@@ -706,22 +706,24 @@ impl<'r> Judge<'r> {
         let retires = |restore: &Row, unit: u32, damaged: u32| {
             let (start, _) = restore.interval();
             let activated = self.started[self.tag(restore)].at;
-            let read: Vec<u32> = (self.held.iter())
+            let record =
+                |(row_unit, payload_unit): (u32, u32)| (row_unit, row_unit == payload_unit);
+            let read: Vec<(u32, bool)> = (self.held.iter())
                 .filter(|held| (held.by, held.label) == (by, label) && held.at < activated)
-                .filter_map(|held| held.units.map(|(row_unit, _)| row_unit))
+                .filter_map(|held| held.units.map(record))
                 .collect();
-            let leaves_one = |&read: &u32| {
+            let leaves_one = |&read: &(u32, bool)| {
                 (owed.iter().map(|&(number, _)| &self.held[number])).any(|other| {
                     other.label == label
                         && other.units.is_some_and(|(row_unit, payload_unit)| {
-                            row_unit == read
+                            record((row_unit, payload_unit)) == read
                                 && !struck(row_unit, other.at.max(start))
                                 && !struck(payload_unit, other.at)
                                 && !damage.iter().any(|row| of_refusal(row, other.at))
                         })
                 })
             };
-            damaged < start && read.contains(&unit) && read.iter().all(leaves_one)
+            damaged < start && read.contains(&(unit, false)) && read.iter().all(leaves_one)
         };
         let retired = |unit: u32, damaged: u32| {
             let of_entry = |row: &&Row| {

@@ -8,7 +8,7 @@ use super::Geometry;
 use super::action::ActionKind;
 use super::bounds::{SEARCH_BOUND, SearchBudget};
 use super::checker::{check, check_within};
-use super::evidence::Evidence;
+use super::evidence::{DurableFact, Evidence};
 use super::golden::{A, ACK, B, BODY, HIT, J, K, MISSING, RECOVERED};
 use super::ids::{ClockSample, CutId, OpId, Ordinal, Tenure};
 use super::obligation::Obligation;
@@ -524,13 +524,16 @@ fn a_start_with_no_recorded_tenure_follows_the_generation_ahead_of_it() {
 
 /// An invalidation samples no clock, so a second on its row explains no end behind it,
 /// makes no later lookup go back and keeps no attempt behind it from landing. The rows are
-/// those of a history with no such second.
+/// those of a history with no such second. In the last one a publication of the other key
+/// samples second 10, which does keep the attempt from landing.
 #[test]
 fn a_second_on_an_invalidation_is_no_sample() {
+    let never_held = "a removal of a label the key never held";
     for (history, due) in [
         ("A1<5 0<A x2 nxA T<0", Some(EARLY_END)),
         ("A1 0<A x2 hA@1 T<0 rA", None),
         ("m@1 T x9?~ A2?<5 hA@1 0<A", None),
+        ("B1w 0<B m@11 T<0 x9?~ C2?~@10 A1?<5 nxA", Some(never_held)),
     ] {
         let mut rows = rows(&steps(history)).expect(history);
         let covers = rows
@@ -550,10 +553,16 @@ fn a_second_on_an_invalidation_is_no_sample() {
 
 /// A lookup that was answered ahead of the record of a damage had answered without it, also
 /// where the damage's request went out ahead of that answer. So the damage explains no loss,
-/// of the entry's own unit or of a journal block that the load names.
+/// of the entry's own unit or of a journal block that the load names. The record is the
+/// bound as well where a lookup's own answer came behind it and a later second of its
+/// tenure, read and answered ahead of the record, puts the lookup ahead of that.
 #[test]
 fn a_reply_ahead_of_the_record_of_a_damage_bounds_it_whenever_its_request_went_out() {
-    for history in ["A1 0<A T<0 m! J L0", "A1 0<A T<0 m! uA"] {
+    for history in [
+        "A1 0<A T<0 m! J L0",
+        "A1 0<A T<0 m! uA",
+        "A1 0<A T<0 (1m!@1 m?@2 J )1 L0",
+    ] {
         let recorded = rows(&steps(history)).expect(history);
         let mut spanned = recorded.clone();
         for row in &mut spanned {
@@ -584,13 +593,18 @@ fn a_reply_ahead_of_the_record_of_a_damage_bounds_it_whenever_its_request_went_o
 /// restore read that unit whole behind the damage, and the first one is lost as well. So is the
 /// first of two where it has a row unit and the other one is such a fill's: the restore read
 /// that unit whole, or the journal's record.
+///
+/// A later capture of the cut can have a row unit of the same number. The restore ahead of it
+/// read the journal's record alone, so it retires no damage of that row unit, and the damage
+/// excuses both.
 #[test]
 fn damage_between_two_captures_of_a_fill_in_the_journal_excuses_the_first() {
     let (between, behind) = ("A1 0<A uA 0<A T<0 rA T<0", "A1 0<A 0<A uA T<0 rA T<0");
     for (history, units, damaged, due) in [
-        (between, [(7, 7), (7, 7)], 7, 4),
-        (between, [(7, 8), (7, 8)], 7, 2),
-        (behind, [(0, 1), (7, 7)], 0, 2),
+        (between, [(7, 7), (7, 7)], 7, Some(4)),
+        (between, [(7, 8), (7, 8)], 7, Some(2)),
+        (behind, [(0, 1), (7, 7)], 0, Some(2)),
+        ("A1 0<A T<0 0<A uA rA T<0", [(7, 7), (7, 8)], 7, None),
     ] {
         let steps = steps(history);
         let mut rows = rows(&steps).expect(history);
@@ -602,22 +616,63 @@ fn damage_between_two_captures_of_a_fill_in_the_journal_excuses_the_first() {
             row.damaged_unit = row.damaged_unit.map(|_| damaged);
         }
         let defined = definition(&rows, K).map(|fault| (fault.text, step_of(&steps, fault.op)));
-        assert_eq!(defined, Some((LOST, due)), "{units:?}");
-        let Verdict::Violation(failed) = check(&stored(&rows)) else {
-            panic!("{units:?}: the second capture is owed");
+        assert_eq!(defined, due.map(|due| (LOST, due)), "{units:?}");
+        let said = match check(&stored(&rows)) {
+            Verdict::Pass(_) => None,
+            Verdict::Violation(said) => Some((said.rule.text(), step_of(&steps, said.op))),
+            verdict => panic!("{units:?}: {verdict:?}"),
         };
-        let said = (failed.rule.text(), step_of(&steps, failed.op));
-        assert_eq!(said, (LOST, due), "{units:?}");
+        assert_eq!(said, defined, "{units:?}");
+    }
+}
+
+/// An exclusion leaves an entry out of the load, and a visibility end of it there shows that
+/// the load brought it back, unless the end can report a removal that another row made. That
+/// takes an order of the key in which the removal took the captured landing out ahead of the
+/// end. In the second and the third history the acknowledged invalidation covers a version
+/// that never landed: the cache refused the one attempt, and the other one came behind the
+/// capture, which holds the first. In the fifth the hit of B puts the invalidation behind
+/// B's publication, and that one behind the end. With no such hit it can stand ahead.
+#[test]
+fn a_visibility_end_reports_a_removal_where_one_order_holds_both() {
+    let revived = "a recovery-safe exclusion was revived after restart";
+    for (history, shown) in [
+        ("A1 0<A x1 x2? bA T<0 nxA", false),
+        ("A7! A3 0<A x7 x9? bA uA T<0 nxA", true),
+        ("A3? 0<A x7 x9? bA A7? uA T<0 nxA", true),
+        // Every landing of A stands behind the capture, so none is the captured one.
+        ("A1? 0<A A3 x3 x9? bA uA T<0 nxA", true),
+        ("A1 0<A x9? bA uA T<0 (1x1-2 nxA B2 hB )1", true),
+        ("A1 0<A x9? bA uA T<0 (1x1-2 nxA B2 )1", false),
+    ] {
+        let mut rows = rows(&steps(history)).expect(history);
+        let fact = rows.iter_mut().find(|row| row.fact.is_some());
+        fact.expect("the fact").fact = Some(DurableFact::RecoveryExclusion);
+        match preserved(&stored(&rows)) {
+            Ok(accounts) => {
+                let members: Vec<u32> = accounts.iter().map(|of| of.members).collect();
+                assert_eq!((members, shown), (vec![0], false), "{history}");
+            }
+            Err(Verdict::Violation(said)) => {
+                assert_eq!((said.rule.text(), shown), (revived, true), "{history}");
+            }
+            Err(verdict) => panic!("{history}: {verdict:?}"),
+        }
     }
 }
 
 /// No check holds the second of a recovered lookup to those of the live rows, so it puts that
 /// lookup ahead of nothing. The same lookup of a live client looked ahead of second 2, and so
-/// ahead of the damage.
+/// ahead of the damage. A reply that a recovered one got ahead of the damage's record bounds
+/// it as any other.
 #[test]
 fn a_recovered_lookup_is_placed_by_no_second() {
-    let history = "A1 0<A T<0 (1m@1 C3@2 qA )1";
-    for (recovered, due) in [(true, None), (false, Some(LOST))] {
+    let across = "A1 0<A T<0 (1m@1 C3@2 qA )1";
+    for (history, recovered, due) in [
+        (across, true, None),
+        (across, false, Some(LOST)),
+        ("A1 0<A T<0 m@1 qA", true, Some(LOST)),
+    ] {
         let mut rows = rows(&steps(history)).expect(history);
         let lookup = rows.iter_mut().find(|row| row.kind == ActionKind::Lookup);
         if recovered {

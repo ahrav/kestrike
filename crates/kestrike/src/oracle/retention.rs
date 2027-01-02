@@ -227,7 +227,8 @@ fn answered_by(log: &ActivationLog, activation: &Activation) -> impl Fn(&Row) ->
 }
 
 /// Whether a lookup that `replied` accepts was answered ahead of the record of `damage`, or
-/// comes before it in its tenure's order ([`precedes`]). The damage explains nothing of what
+/// comes before that record in its tenure's order ([`precedes`]), as where it read an earlier
+/// second than a row that had ended by then. The damage explains nothing of what
 /// that lookup answered, also where the answer came behind it.
 fn follows_a_reply(
     rows: &[&Row],
@@ -235,10 +236,10 @@ fn follows_a_reply(
     damage: &Row,
     replied: &dyn Fn(&Row) -> bool,
 ) -> bool {
+    let mut record = damage.clone();
+    record.invoked = None;
     let mut lookups = rows.iter().filter(|row| replied(row));
-    lookups.any(|lookup| {
-        lookup.responded < damage.responded || precedes(rows, lookup, damage, log.tag(lookup), log)
-    })
+    lookups.any(|lookup| precedes(rows, lookup, &record, log.tag(lookup), log))
 }
 
 /// Whether a damage row that `names` accepts was recorded after `captured`, at
@@ -285,7 +286,8 @@ pub(super) fn damaged_before(
 /// A capture that bears one number twice names its payload unit alone. It is that of
 /// a fill that the load replays from the journal, and the capture names no unit of the
 /// fill's record there. So a restore of it read the record, and a delivery alone reads
-/// the unit: no restore retires damage of it, whatever another capture bears.
+/// the unit: no restore retires damage of it, whatever another capture bears. Nor does a
+/// restore that read the record alone retire damage of a row unit with the same number.
 ///
 /// Captures on more than one row unit leave open which of them the restore
 /// read, so they are judged together, against `bounded`, the damage rows that
@@ -474,12 +476,15 @@ pub(super) fn damages(
                     || (on_payload && !payload_read(row)))
         })
     };
-    let row_unit_of = |capture: &Row| capture.captured_units.map(|(row_unit, _)| row_unit);
+    let row_unit_of = |capture: &Row| {
+        let units = capture.captured_units;
+        units.map(|(row_unit, payload)| (row_unit, row_unit == payload))
+    };
     let row_read = || {
         let judged = held.iter().filter(|row| of_entry(row));
         rows.iter().any(|row| {
             let read = || read_by(row).into_iter().map(row_unit_of);
-            let unexcused = |of: Option<u32>| {
+            let unexcused = |of| {
                 let mut on_it = judged.clone().filter(|capture| row_unit_of(capture) == of);
                 on_it.any(|capture| !stays(capture, row))
             };
@@ -487,7 +492,7 @@ pub(super) fn damages(
                 && row.cut == activation.cut
                 && began(row) > damage.responded
                 && (row.responded < Some(activation.at) || log.tag(row) == activation.tenure)
-                && read().any(|of| of == Some(unit))
+                && read().any(|of| of == Some((unit, false)))
                 && read().all(unexcused)
         })
     };
@@ -768,6 +773,32 @@ pub(super) fn sparing(
         orders.sparing(entry.label, settled)
     });
     Joined { drops, keys }.retained_set().copied().collect()
+}
+
+/// Whether the visibility end `end` can report a removal that another row made: some order of
+/// `entry`'s key has it behind a row that had taken the entry out, where no effect of unknown
+/// outcome that `settled` picks did.
+///
+/// # Errors
+///
+/// The reason of a search that stops.
+pub(super) fn reports(
+    rows: &[&Row],
+    log: &ActivationLog,
+    entry: &Row,
+    settled: &dyn Fn(&Row) -> bool,
+    end: &Row,
+) -> Result<bool, Inconclusive> {
+    let mut told = false;
+    let keys = each_key(rows, log, &drops(rows, log), entry.key(), |orders| {
+        told |= orders.reports(entry.label, settled, end)?;
+        Ok(Ok(Kept {
+            members: 0,
+            claims: Vec::new(),
+        }))
+    });
+    let stopped = keys.into_iter().find_map(|(_, judged)| judged.err());
+    stopped.map_or(Ok(told), Err)
 }
 
 /// Judges the cut that each activation names, or the cold start where it names

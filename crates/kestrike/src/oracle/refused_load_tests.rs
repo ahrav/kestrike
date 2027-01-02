@@ -5,7 +5,7 @@
 
 use super::checker::check;
 use super::golden::*;
-use super::ids::{ClockSample, CutId, Label, OpId, Tenure};
+use super::ids::{ClockSample, CutId, OpId, Tenure};
 use super::obligation::Obligation;
 use super::outcome::{NoInformation, Outcome};
 use super::preservation::{NEVER_SERVED, preserved};
@@ -57,6 +57,12 @@ fn excused(s: &mut Script) -> [OpId; 2] {
     captures
 }
 
+/// A GET of the other key that reads `second` and times out. It got no reply, so it bounds no damage by itself.
+fn unanswered_across(s: &mut Script, second: ClockSample) {
+    let get = s.begin_lookup(J, second);
+    s.end_lookup(get, Outcome::NoInformation(NoInformation::TimedOut), None);
+}
+
 /// Asserts that the history of `s` fails `rule` at the capture `lost`.
 fn assert_lost(s: Script, rule: RuleText, lost: OpId, what: &str) {
     let failed = Verdict::Violation(Violation {
@@ -70,7 +76,7 @@ fn assert_lost(s: Script, rule: RuleText, lost: OpId, what: &str) {
 #[test]
 fn a_cut_refused_whole_on_recorded_journal_damage_passes_with_each_member_excused() {
     type Rows = fn(&mut Script);
-    let cases: [(&str, Rows); 7] = [
+    let cases: [(&str, Rows); 8] = [
         ("damage at rest", |s| _ = excused(s)),
         ("damage behind the activation, as of a lying read", |s| {
             captured(s);
@@ -103,6 +109,16 @@ fn a_cut_refused_whole_on_recorded_journal_damage_passes_with_each_member_excuse
         ("a ledger lookup behind the damage", |s| {
             excused(s);
             s.recovered_lookup(RECOVERED, K, MISSING, None);
+        }),
+        // A later second would put the open GET ahead of the damage.
+        ("a GET open across it, beside an equal second", |s| {
+            captured(s);
+            activated(s, T1);
+            let open = s.begin_lookup(K, ClockSample::Seconds(1));
+            unanswered_across(s, ClockSample::Seconds(1));
+            damaged(s);
+            s.end_lookup(open, Outcome::NoInformation(NoInformation::Refused), None);
+            refused(s);
         }),
     ];
     for (what, rows) in cases {
@@ -218,9 +234,7 @@ fn a_refused_cut_loses_its_members_without_recorded_damage_on_a_block_its_unused
             let [first, _] = captured(s);
             activated(s, T1);
             let open = s.begin_lookup(K, ClockSample::Seconds(1));
-            let mut behind = s.begin_publish(J, Label(21), BODY, None);
-            behind.set_clock(ClockSample::Seconds(2));
-            s.close(behind, Some(ACK));
+            unanswered_across(s, ClockSample::Seconds(2));
             damaged(s);
             s.end_lookup(open, Outcome::NoInformation(NoInformation::Refused), None);
             refused(s);
