@@ -103,13 +103,40 @@ fn shown(path: &Path) -> &str {
     path.to_str().expect("the path is UTF-8")
 }
 
-/// Writes `bytes` to `path` and makes the directories above it.
+/// The path of `path` beneath the cases' scratch root, with that root held. Every file and
+/// directory a case makes stands under its scratch directory, which stands under that root.
+fn beneath(path: &Path) -> (Held, PathBuf) {
+    let root = scratch_root()
+        .canonicalize()
+        .expect("the cases' scratch root resolves");
+    let beneath = path
+        .strip_prefix(&root)
+        .unwrap_or_else(|_| panic!("{} stands under no case's directory", path.display()));
+    let held = Held::hold(&root).unwrap_or_else(|error| panic!("{}: {error}", root.display()));
+    (held, beneath.to_path_buf())
+}
+
+/// Makes the directory `path` and the directories above it, each with mode 0700 and with no link
+/// followed beneath the cases' scratch root.
+fn directory(path: &Path) {
+    let (held, beneath) = beneath(&path.join("entry"));
+    if let Err(error) = held.parent(&beneath, true) {
+        panic!("making the directory {}: {error}", path.display());
+    }
+}
+
+/// Writes `bytes` to the file `path` and makes the directories above it. A script of the case may
+/// have run ahead of the call, so the file is made or replaced under its held parent: no link is
+/// followed beneath the cases' scratch root, a file that stands there is removed and made anew,
+/// and an entry that is no regular file, a FIFO among them, is refused and not opened.
 fn write(path: &Path, bytes: impl AsRef<[u8]>) {
-    let above = path
-        .parent()
-        .expect("the path names a file below a directory");
-    fs::create_dir_all(above).expect("the directories above the file are made");
-    fs::write(path, bytes).unwrap_or_else(|error| panic!("writing {}: {error}", path.display()));
+    let (held, beneath) = beneath(path);
+    let laid = held
+        .parent(&beneath, true)
+        .and_then(|(parent, name)| parent.replace(&name, bytes.as_ref()));
+    if let Err(error) = laid {
+        panic!("writing {}: {error}", path.display());
+    }
 }
 
 /// What a program wrote on standard error, for a failure's message. The bytes need not be UTF-8.
@@ -651,19 +678,18 @@ impl<'a> Tree<'a> {
     fn new(scratch: &'a Scratch) -> Self {
         let top = scratch.0.join("tree");
         let spdk_sys = top.join("crates/spdk-sys");
-        fs::create_dir_all(spdk_sys.join("src/generated/installs"))
-            .expect("the copy's record directory is made");
+        directory(&spdk_sys.join("src/generated/installs"));
         let launcher = format!(
             "#!/bin/bash\nexec {} {} \"$@\"\n",
             shell_word(Path::new(env!("CARGO_BIN_EXE_kestrike-tools"))),
             shell_word(&top)
         );
-        for (directory, name, text) in [
+        for (directory_of, name, text) in [
             (top.join("scripts"), "tool.sh", launcher.as_str()),
             (scratch.0.join("bin"), "pkg-config", PKG_CONFIG),
         ] {
-            fs::create_dir_all(&directory).expect("the directory of the stand-in is made");
-            executable(&directory.join(name), text);
+            directory(&directory_of);
+            executable(&directory_of.join(name), text);
         }
         write(&scratch.0.join("stand_in.c"), "int stand_in;\n");
         let native = self::spdk_sys().join("native");
@@ -731,19 +757,16 @@ impl<'a> Tree<'a> {
         let root = prefix.join("include");
         install_headers(&root, &prefix, lcores);
         metadata(&prefix, &root);
-        for archive in ["librte_eal.a", "libspdk_nvme.a"] {
-            fs::copy(
-                self.scratch.0.join("stand_in.a"),
-                prefix.join("lib").join(archive),
-            )
-            .expect("the archive copies");
+        let archive = written(&self.scratch.0, "stand_in.a");
+        for name in ["librte_eal.a", "libspdk_nvme.a"] {
+            write(&prefix.join("lib").join(name), &archive);
         }
         write(
             &prefix.join("share/spdk-sys/build-inputs.txt"),
             build_inputs(),
         );
         let work = self.scratch.0.join(format!("measure-{name}"));
-        fs::create_dir(&work).expect("the directory of measure's files is made");
+        directory(&work);
         let measured = self.install_sh(&[
             "measure",
             shown(&prefix.join("lib")),
