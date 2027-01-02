@@ -53,7 +53,7 @@ same formats can pass a formats-only comparison.
 
 The exception stands by the vote of three judges who wrote neither text.
 
-The older sentences of `docs/DECISIONS.md` on these options stand
+The older sentences of `docs/DECISIONS.md` that this entry meets stand
 whole, each in its entry:
 
 - The entry of 2026-12-26 that opens "`kestrike-bind`,
@@ -81,10 +81,12 @@ whole, each in its entry:
   the line at exit status 2". The sole `--version` and the sole `-V` of
   a lab build are an exception to it, and to nothing else in it. Every
   other command line that opens with none of the build's words keeps
-  status 2. Where that entry says that an environment that carries both
-  the cfg and the marker compiles the lab owner, this entry adds a
-  condition: the environment's `KESTRIKE_SOURCE_REVISION` is absent,
-  empty or of the revision form above.
+  status 2.
+- The same entry says, of what stays open: "an environment that carries
+  both the cfg and the marker compiles the lab owner". This entry adds
+  one condition to it, and changes nothing else in it: the environment's
+  `KESTRIKE_SOURCE_REVISION` is absent, empty or of the revision form
+  above.
 - The entry of 2026-12-23 that opens "The command line of
   `kestrike-soak` takes the one word `format-set`" says that `--version`
   "states the source revision and the formats a program itself reads or
