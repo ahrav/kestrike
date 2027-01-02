@@ -3967,7 +3967,7 @@ ceiling's bytes.
   last paragraph).
 
   Until the standby serves, the shard has no serving process, for a sum of
-  four times. The standby's detector reads the host silent behind its onset
+  five times. The standby's detector reads the host silent behind its onset
   count of empty windows and the votes of one probe round. The caller of the
   host agent sets the window and the count (`DetectBounds` in
   `crates/kestrike/src/failover/detect.rs`), and test code alone builds an
@@ -3996,6 +3996,12 @@ ceiling's bytes.
   The standby's agent sends its nomination once in each detector window, and
   the takeover that the first one behind the mark starts writes the shard
   record. The successor's start follows, and no document gives its time.
+  The fifth time is the wait behind the takeover's preempt: the successor
+  answers nobody until the former owner's serving window has passed on its
+  own clock, `window_us` times 1,226,000 over 774,000 (WINDOW-WAIT in
+  `crates/kestrike/src/storage/volume/fence.rs`). Its load runs inside that
+  time, so the first answer comes later by what is left of the wait when
+  the load ends, and never by more than the wait.
   A host that stays silent through the detector's
   span and the seal of the standby's next report loses its shards the same
   way, whatever is heard of it behind that seal: the loop ends the owner's
