@@ -950,7 +950,10 @@
   evidence each run of step R1 with an outstanding return for this unit on this host. Read each `end` line
   marked `left` with R1's evidence of what was not returned. Count a return left under another run's hold, a
   documented return skipped for an unknown disposition once the records identify the acting run and resolve that
-  disposition, and a refused return, including a boot setting recorded as withheld. Count as well a return whose `end`
+  disposition, and a refused return, including a boot setting recorded as withheld. Count as well a return that R1's
+  Rollback showed and referred to this step with no start, behind a `hold` line that reads `deactivating`: it is due
+  until this step records a checked start for it or names its refusal, and behind a named refusal it counts as a refused
+  return. Count as well a return whose `end`
   line reads `returned` behind a start, while neither R1's evidence nor this step's holds the `opened, TableId` line of
   that start's run with the recorded `TableId`: such an `end` line shows that the start was sent, and no table. A read
   of that line from the journal, tied to that start as stated below, ends this case where it names that `TableId`. Each
@@ -960,7 +963,9 @@
   unread file stands as a hold. If the records cannot resolve a skipped return, including the prior state needed for
   it, leave the unit stopped, record what is unknown and escalate to `{escalation_owner}`; do not treat it as a
   cleared return. If the records show no such run, a unit under no hold takes this step by exit status without the
-  table check. Keep each such line unchanged. A checked start has, in this step's evidence or the R1 Rollback's
+  table check. That sentence does not speak of a run whose checked start stands in the R1 Rollback's evidence alone: the
+  table is read for that run once more, as stated below. Keep each such line unchanged. A checked start has, in this
+  step's evidence or the R1 Rollback's
   evidence, the matching table reply for that skipped run and this unit on this host, the subsequent start time and
   that start's `status_schema=` or first status line. A matching reply without the corresponding start does not
   discharge the skip. Neither does a start whose run is not shown to have opened the recorded `TableId` by its own
@@ -989,8 +994,9 @@
   and the same command with `INVOCATION_ID=<InvocationID>` behind the unit's name. Each counts only where it prints
   `journal=0` and a `Started` line. The first `Started` line of the first read has to be the one that the second read
   prints. Once the run has printed its first status line, ahead of which it prints its table,
-  `journalctl _SYSTEMD_INVOCATION_ID=<InvocationID> --no-pager | grep 'opened, TableId'`
-  prints the line of that run alone. Record both lines with the `InvocationID`. Where the line is missing or was not
+  `{ journalctl _SYSTEMD_INVOCATION_ID=<InvocationID> --no-pager; echo "journal=$?"; } | grep -e '^journal=' -e 'opened, TableId'`
+  prints the line of that run alone and the exit of `journalctl` behind it, and counts as a read only where it prints
+  `journal=0`. Record both lines with the `InvocationID`. Where the line is missing or was not
   read, where it cannot be tied to the start, and behind a build that prints none, the return stays outstanding: record
   which of these it was and escalate to `{escalation_owner}`, as for an unread check. Where the line names another
   `TableId` than the recorded one, the return stays outstanding as well: record both and escalate to
@@ -1034,8 +1040,9 @@
   can be running on the zone. Where the file stands as a hold because it cannot be read, also record
   that step R1's disposition of the unit is
   unknown, and never that none was recorded, with the unit's exit status and what was
-  read, and escalate to `{escalation_owner}`. A unit that still runs has no exit status: record in its place the words
-  that the unit still runs, with its `InvocationID` and the time of that read. Those words stand for the run that goes
+  read, and escalate to `{escalation_owner}`. A unit that still runs has no exit status yet: record first the words
+  that the unit still runs, with its `InvocationID` and the time of that read, and add the exit status of that run to
+  the record when it has ended. Those words stand for the run that goes
   on alone: where an earlier run ended, that run's exit stays in the record beside them. Ahead of
   each start that a responder issues in this step, with the locked read for that start still required, read whether
   another reconciler of `{zone_name}` runs. One reconciler runs in a zone at a time
@@ -1163,8 +1170,9 @@
     made. Give no second try. Where the start command exits above 0, or has not returned at
     300 s, no run is shown: start nothing further, record what it printed with the journal read, and
     escalate to `{escalation_owner}`. A command that has not returned has no exit status: record in its place the words
-    that it had not returned, with the time and the unit's reply to the Action's read, and call its job pending and not
-    failed. Behind an exit 2, 4 or 126 that such a reply
+    that it had not returned, with the time and the unit's reply to the Action's read. Call its job pending only where
+    that reply's `Job` shows the job, else unknown, and in neither case failed. Behind an exit 2, 4 or 126 that such a
+    reply
     first shows, step 1's rule on `status.json` and `{state_dir}` holds from that reply on.
 
     The restart of a running unit, which the branch of the `moved-unserved` row alone gives, goes by a read of
@@ -2116,7 +2124,9 @@
   [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore), then the stop, and
   release the lock behind it. Where the lock is not taken or a hold stands, change no setting. There, and where the
   word was not read or one of those three acts failed, make the stop all the same and say in the escalation that a boot
-  of the host can start the unit. This stop stands until `{escalation_owner}` gives the unit's next start and the
+  of the host can start the unit. There too the record of this Deviation stands in this step's evidence ahead of the
+  stop, so that a rollback of step R1 that reads the evidence finds it. This stop stands until `{escalation_owner}`
+  gives the unit's next start and the
   evidence names it. Only with that start, ahead of it and under the unit's lock, restore the setting that this
   Deviation withdrew, by R1's enable, its sync and the read-back of `enabled`. A later `hold` line of step R1 that reads
   `disabled` saved the withdrawal and not the setting that is owed. A run that ended by exit 1
@@ -2172,8 +2182,9 @@
   or why it was not made; for each start, both reads of the zone's other units, ahead of and behind the locked read of
   the holds, each with its time;
   where the file could not be read, the words that step R1's disposition of the unit is unknown, the exit
-  status and the escalation; for a unit that still runs at that read, the words that it still runs in the place of an
-  exit status, beside the exit of each run that ended ahead of it; for each intended start subject to the table check,
+  status and the escalation; for a unit that still runs at that read, first the words that it still runs and then, when
+  that run has ended, its exit status, beside the exit of each run that ended ahead of it; for each intended start
+  subject to the table check,
   each run to be checked and
   its recorded `TableId` or what could not be identified, and for each of its `describe-table` attempts the
   time and the returned `Table.TableId` or why none was read; on refusal by that check, the reason and the escalation,

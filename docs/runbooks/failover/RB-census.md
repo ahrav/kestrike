@@ -541,7 +541,7 @@
   restores the Target proof's copy with its recorded owner, group and mode, and shows equality. If the undo put it
   back, use its comparison; do not restore twice. With no rename, report no put-back; in the no-proposal form show
   `{config}` still equals the copy. Keep the unit's lock from the clear hold read through comparison. If released
-  before restore, retake it and reread the holds. On a hold follow the Action for a hold; without the
+  before restore, retake it and reread the holds. On a hold follow the Action for a hold without referral; without the
   lock do not restore. After a shown restore, or when a restore is not owed, `{oncall}` releases the unit's lock
   (`exec 8<&-`) and `{directory_lock}` where held and resumes dispatch from any stop this step set, without waiting
   for a document. In `{evidence_store}` record `{oncall}`, `{approver}`, both `population_cap` settings (value or
@@ -550,11 +550,12 @@
   edit, record that doubt and escalate to `{escalation_owner}`; do not call the raise withdrawn. Record an absent cap
   in the copy: a start of it takes the directory's shard count. An unshown restore or a start that would change the
   cap clears no start: record that. Refer a pass that renamed a proposed file only after the shown restore, the
-  releases and the record. Refer every other stopped unit too, after the releases and the
-  record. A hold bars the start and not the referral: for a unit under a hold record its exit status and the last lines
-  of its ended run, or that they were not read, hand them to `{escalation_owner}` with the hold's lines, and refer the
-  unit with them to [RB-control-plane](RB-control-plane.md) step 3, which starts and repairs nothing while the hold
-  stands and decides by that exit status once it has ended.
+  releases and the record. Unless a hold stops it, refer every other stopped unit too, after the releases and the
+  record. Under a hold record the unit's exit status and the last lines of its ended run, or that they were not read,
+  and hand them to `{escalation_owner}` at once with the hold's lines. The referral follows once a locked read shows that
+  the hold has ended. `{oncall}` of this pass makes that read, at the word of `{escalation_owner}` that the hold has
+  ended or at this step's next read of the unit's holds, whichever comes first, and refers a unit that is still stopped
+  with those readings to [RB-control-plane](RB-control-plane.md) step 3, which decides by that exit status.
   For each unit referred, pass the cap record with the referral. If the next start would change the cap or its
   effective cap is unknown, refer for diagnosis only, keep the unit stopped and escalate to `{escalation_owner}`.
   Otherwise [RB-control-plane](RB-control-plane.md) step 3 decides by its exit status whether it
