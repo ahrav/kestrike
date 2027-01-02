@@ -68,4 +68,12 @@ Limits.
 - Memory for the line's text is asked of the allocator, whose failure
   aborts the process, as it does at the open line's own text.
 
+The change that carries this decision brings two files under the frozen
+paths of the ledger `verification/invariants`: `scripts/rust-lane.sh`,
+which gains the name of a lab case, and
+`crates/kestrike/src/host/serve_record_tests.rs`. So the ledger's 42
+rows read `open` again with this change, as [the decision that opens
+them](2027-01-02-1009-invariants-open-again.md) states for the first of
+the two files.
+
 This replaces no decision.
