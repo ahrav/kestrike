@@ -906,6 +906,11 @@ impl Search {
     /// dropped; neither, and it waits for the turn behind. So one look that fails, as under a
     /// directory that cannot be searched for a moment, takes no readiness from a case that
     /// makes no file, and gives none to a case whose file stands unseen.
+    ///
+    /// The turn that finds the file's line gives the held descriptor back ahead of its answer.
+    /// The append of the role's event follows that answer and opens the observer's log, and
+    /// with one free descriptor in the process's table the held file would leave that open
+    /// none. A search asked again behind that turn opens the file anew.
     fn holds(&mut self, ready: &Text) -> bool {
         self.holds_with(ready, || {})
     }
@@ -926,7 +931,11 @@ impl Search {
             Look::None => true,
             Look::Entry => {
                 self.pending = false;
-                self.file.as_mut().is_some_and(|file| file.holds(ready))
+                let found = self.file.as_mut().is_some_and(|file| file.holds(ready));
+                if found {
+                    self.file = None;
+                }
+                found
             }
             Look::Unknown => false,
         }

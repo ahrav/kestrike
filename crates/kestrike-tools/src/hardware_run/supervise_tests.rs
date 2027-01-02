@@ -3124,6 +3124,84 @@ fn a_file_found_behind_a_failed_second_look_drops_the_stream_s_line() {
     assert!(search.holds(&ready), "the file's line is the readiness");
 }
 
+/// Fills the descriptor table of this process, which the calling case has alone: it lowers the
+/// soft limit of descriptors to 64, or keeps a lower one, opens the null device until an open
+/// fails for want of a descriptor, and returns the files it holds.
+fn table_filled() -> Vec<File> {
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` and `setrlimit` read and write only `limit`, a live local of the type
+    // they take. The calling case runs alone in its process.
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
+        limit.rlim_cur = limit.rlim_cur.min(64);
+        assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+    }
+    let mut held = Vec::new();
+    let full = loop {
+        match File::open("/dev/null") {
+            Ok(file) => held.push(file),
+            Err(error) => break error.raw_os_error(),
+        }
+    };
+    assert_eq!(full, Some(libc::EMFILE), "the descriptor table is full");
+    held
+}
+
+const LAST_SLOT: &str = "KESTRIKE_TOOLS_HARDWARE_RUN_LAST_SLOT";
+
+/// The turn that finds the line of a case's readiness file gives the file's descriptor back.
+/// The case runs alone in a child of the test executable, which takes the claim of its start,
+/// since it fills its process's descriptor table.
+#[test]
+fn the_turn_that_finds_the_file_s_line_gives_its_descriptor_back() {
+    let executable = std::env::current_exe().expect("the test executable is named");
+    crate::restart::rerun(
+        std::process::Command::new(executable),
+        module_path!(),
+        "the_last_free_descriptor_alone",
+        LAST_SLOT,
+    );
+}
+
+/// The case's file holds the line `READY`, and the process's descriptor table has one free
+/// slot. The turn opens the file with that slot, finds the line and gives the slot back: an
+/// open behind the turn succeeds, as the observer's open of its log has to for the role's
+/// event to be written. A search that keeps the file it found the line in leaves that open no
+/// descriptor. The case reaches the module's private `Search`.
+#[test]
+fn the_last_free_descriptor_alone() {
+    if started_again(LAST_SLOT).is_none() {
+        return;
+    }
+    let place = Place::new("run-ready-last-slot");
+    let environ = Environ::new();
+    let start = Start {
+        argv: &[],
+        environ: &environ,
+        cwd: None,
+        stdout: place.stdout(),
+        stderr: place.stderr(),
+        ready: place.ready(),
+    };
+    let ready = Text::from("READY");
+    let mut search = super::Search::of(&start);
+    fs::write(place.ready(), "READY\n").expect("the case writes its line");
+    let mut held = table_filled();
+    held.pop();
+    assert!(
+        search.holds(&ready),
+        "the file's line is no readiness with one free descriptor"
+    );
+    let behind = File::open("/dev/null");
+    assert!(
+        behind.is_ok(),
+        "the search keeps the file behind the turn that found its line: {behind:?}"
+    );
+}
+
 /// In a readiness file the string counts only where it opens a whole line, and a line that turns
 /// cut is noted. The role prints nothing and makes no file: the case's hand makes the file and
 /// writes it between the turns. Three texts stand there that no turn may note: [`FORWARDED`], a
