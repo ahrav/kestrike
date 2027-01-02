@@ -22,6 +22,7 @@ use crate::storage::store::sim::{Arm, AsProvisioner, AsReconciler, MemLog, Share
 use crate::storage::store::{Client, Key, Outcome, Store, Write};
 
 use super::config::config_of;
+use super::directory::instance;
 use super::observe::{
     Fixture, S, START, ZONE, condition, error, id, in_use, owner, owner_of, reconciler,
     unknown_word, unvalued, volume,
@@ -600,7 +601,7 @@ fn a_loss_beside_an_impaired_replacement_in_creation_holds() {
 
 /// A create whose reply was lost leaves its receipt issued and may have made a volume with no record yet, so a
 /// record-less impaired volume beside an issued receipt leaves another shard's isolated loss unconfirmed, and so does
-/// one in use with no status value or under a status word that the listing does not know. The
+/// one in use, attached to an instance, with no status value or under a status word that the listing does not know. The
 /// issuer's own view stays complete, so its retry of the same token can settle the create, until a second shard's
 /// receipt reads issued too.
 #[test]
@@ -623,8 +624,15 @@ fn a_record_less_volume_beside_an_issued_receipt_leaves_an_isolated_loss_unconfi
         let absent = owner(&fixture.store).read::<VolumeRecord>(Key::Volume(made));
         assert!(absent.is_err(), "the create wrote no volume record");
         fixture.world.volume(made, listed);
+        if listed.state == ListedVolumeState::InUse {
+            fixture.world.attach(made, instance(1));
+        }
         fixture.world.volume(volume(2), error());
         let survey = warmed(&mut fixture);
+        let seen = survey.observation().zone.as_ref().unwrap();
+        let mut rows = seen.volumes.as_ref().unwrap().iter();
+        let row = rows.find(|row| row.volume == made).unwrap();
+        assert_eq!(row.condition, listed, "premise: what the loop sees");
         assert!(enrolls(&survey, 1), "{:?}", state(&survey, 1));
         assert!(!judgement(&survey, 2).complete, "{listed:?}");
         assert_eq!(state(&survey, 2), unconfirmed(), "{listed:?}");

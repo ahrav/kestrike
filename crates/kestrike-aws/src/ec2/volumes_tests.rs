@@ -1572,18 +1572,21 @@ fn an_empty_page_with_a_token_continues_the_listing() {
 /// known word, for `insufficient-data` and for a text outside the known
 /// words. Two rows of one volume whose texts differ leave the zone
 /// unlisted in both orders, also where one of the two or neither is a known
-/// word and where both give the volume no health value. The rows are added
-/// for a volume that the authored status pages leave out.
+/// word and where both give the volume no health value. Both hold for two
+/// rows on one status page and for one row on each of the two. The rows are
+/// added for a volume that the authored status pages leave out.
 #[test]
 fn a_repeated_identical_status_lists_the_volume_once() {
     use VolumeStatus::{InsufficientData, UnknownWord, Warning};
     let script = zone_page(4, "vol-00000000000000a99", "vol-00000000000000a06");
     assert_eq!(zone(script, 3).0, Ok(authored()));
-    let added = |texts: &[&str]| {
+    let added = |pages: [&[&str]; 2]| {
         let row = |text: &&str| status_row("vol-00000000000000a05", text);
-        let rows: String = texts.iter().map(row).collect();
         let mut bodies = zone_bodies();
-        bodies[4] = prepended(&bodies[4], "volumeStatusSet", &rows);
+        for (body, texts) in bodies[3..].iter_mut().zip(pages) {
+            let rows: String = texts.iter().map(row).collect();
+            *body = prepended(body, "volumeStatusSet", &rows);
+        }
         let view = zone(answers(&bodies), 3).0;
         view.map(|view| view[4].condition.status)
     };
@@ -1592,8 +1595,11 @@ fn a_repeated_identical_status_lists_the_volume_once() {
         ("insufficient-data", InsufficientData),
         ("throttled", UnknownWord),
     ] {
-        assert_eq!(added(&[text]), Ok(status), "{text:?} once");
-        assert_eq!(added(&[text, text]), Ok(status), "{text:?} twice");
+        assert_eq!(added([&[], &[text]]), Ok(status), "{text:?} once");
+        let twice = added([&[], &[text, text]]);
+        assert_eq!(twice, Ok(status), "{text:?} twice");
+        let apart = added([&[text], &[text]]);
+        assert_eq!(apart, Ok(status), "{text:?} on two pages");
     }
     for [one, other] in [
         ["ok", "throttled"],
@@ -1603,7 +1609,9 @@ fn a_repeated_identical_status_lists_the_volume_once() {
         ["paused", "throttled"],
     ] {
         for texts in [[one, other], [other, one]] {
-            assert_eq!(added(&texts), Err(Unlisted), "{texts:?}");
+            assert_eq!(added([&[], &texts]), Err(Unlisted), "{texts:?}");
+            let apart = added([&texts[..1], &texts[1..]]);
+            assert_eq!(apart, Err(Unlisted), "{texts:?} on two pages");
         }
     }
 }

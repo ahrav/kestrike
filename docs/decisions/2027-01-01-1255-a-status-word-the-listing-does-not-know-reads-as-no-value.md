@@ -24,12 +24,13 @@ Reason: the rule contradicts the promise that a lost host or a lost
 volume is replaced. One such row of a volume or an instance that no
 shard uses took its whole listing away, until the row changed or a new
 build ran. Without the volume listing no volume of the zone has a
-health, so the loop reads no volume lost and plans no replacement for
+health, so the loop reads no volume lost and begins no replacement for
 one. Without the instance listing each host that is not retired reads
-neither live nor lost, so the loop plans no move off a lost one. Each
+neither live nor lost, so the loop begins no move off a lost one. Each
 listing takes its own evidence with it and no more: the other still
 reads, a shard of reach `Instance` whose bound instance ended moves with
-no volume listing, and a retired host reads lost without either. EC2 can
+no volume listing, a receipt that carries the mark of a proved loss needs
+no fresh proof, and a retired host reads lost without either. EC2 can
 add a word at any time.
 
 ## The attached disk under such a word
@@ -102,10 +103,13 @@ too. A counted volume in a state other than `error` whose word stays
 raises the ticket `volume-unjudged` once 36 accepted statuses in a row
 count a volume.
 
-The rejection of a created replacement comes ahead of its health only
-where the loop retries a rejection that it has made already. A new
-mismatch of the volume's attachment is read behind the health, so under
-such a word it waits.
+The rejection of a created replacement comes ahead of its health in two
+cases: the loop retries a rejection that it has made already, or the
+shard leaves its volume by a sealed exit and the spare that its record
+names reads retired in a record of its own
+(`crates/kestrike/src/failover/zone_loop/replace.rs`). A new mismatch of
+the volume's attachment is read behind the health, so under such a word
+it waits.
 
 `verdict` prints `UnknownWord` for such a volume, a fifth word in its
 lines, and not the word that EC2 gave.

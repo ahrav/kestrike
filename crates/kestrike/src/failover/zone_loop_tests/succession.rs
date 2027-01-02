@@ -1928,16 +1928,42 @@ fn an_attached_disk_that_lists_error_takes_no_write_and_a_free_one_is_passed_ove
 
 #[test]
 fn an_unknown_status_word_stops_an_attached_disk_at_each_step_and_insufficient_data_at_none() {
-    let free: Made = |reach| {
+    fn free(reach: Reach) -> (Cell, [DiskEntry; 3]) {
         let (mut cell, [own, first]) = attached_loss();
         offer(&mut cell, &[own, first]);
         (cell, [own, first, disk(5, "vol-0b2", NEEDED, reach)])
-    };
-    for (stage, made) in [("ahead of the pick", free), STAGES[0], STAGES[1]] {
-        for (listed, moves) in [(unvalued(), true), (unknown_word(), false)] {
-            let what = format!("{:?}, {stage}", listed.status);
+    }
+    fn retried(reach: Reach) -> (Cell, [DiskEntry; 3]) {
+        let (cell, disks) = free(reach);
+        rewrite::<Receipt>(cell.store(), Key::Replacement(id(1)), |receipt| Receipt {
+            phase: Phase::Issued,
+            ..receipt
+        });
+        let made = record_of(&cell, disks[1].volume);
+        assert_eq!(made, None, "premise: the create left no record");
+        (cell, disks)
+    }
+    let stages: [(&str, Made); 4] = [
+        ("ahead of the pick", free),
+        ("at a create's second try", retried),
+        STAGES[0],
+        STAGES[1],
+    ];
+    let deleting = condition(ListedVolumeState::Deleting, VolumeStatus::UnknownWord);
+    for (stage, made) in stages {
+        for (listed, moves) in [
+            (unvalued(), true),
+            (unknown_word(), false),
+            (deleting, false),
+        ] {
+            let what = format!("{listed:?}, {stage}");
             let (mut cell, [_, first, _]) = made(Reach::Attached);
-            cell.fixture.world.volume(first.volume, listed);
+            let world = &mut cell.fixture.world;
+            world.volume(first.volume, listed);
+            let mut rows = world.volumes.iter();
+            let row = rows.find(|row| row.volume == first.volume).unwrap();
+            let shown = (row.condition, row.attachments.len());
+            assert_eq!(shown, (listed, 1), "{what}: premise");
             let written = single_commits(&cell, 1);
             let record = record_of(&cell, first.volume);
             ticks(&mut cell, 6);

@@ -172,7 +172,9 @@ fn a_zone_listing_holds_every_instance_page_as_reported() {
 /// `ok` is such a text in both. Two rows of one instance whose texts of one
 /// check differ leave the listing unlisted in both orders, also where one of
 /// the two or neither is a known word and where both give the check no
-/// value. Two rows with the same such text list as one row repeated.
+/// value, and so do two such rows on two pages, at the second page. Two
+/// rows with the same such text list as one row repeated, on one page and
+/// on two.
 #[test]
 fn a_check_outside_the_known_words_reads_insufficient_data_beside_every_other_row() {
     use StatusCheck::{Impaired, InsufficientData, Ok as Passed};
@@ -218,10 +220,24 @@ fn a_check_outside_the_known_words_reads_insufficient_data_beside_every_other_ro
         assert_eq!(listed(&[texts]), Ok((1, system, own)), "{texts:?}");
         assert_eq!(listed(&[texts; 2]), Ok((2, system, own)), "{texts:?} twice");
     }
+    let apart = |rows: [(&str, &str); 2]| {
+        let mut bodies = bodies.clone();
+        for (body, (system, own)) in bodies.iter_mut().zip(rows) {
+            let (system, own) = ((system, "failed"), (own, "failed"));
+            let row = row("i-0000000000000a0ff", (16, "running"), system, own);
+            *body = prepended(body, SET, &row);
+        }
+        let (view, replay) = read(answers(&bodies), 3);
+        (view.map(|view| view.len()), replay.sent().len())
+    };
+    let repeated = authored().len() + 2;
     for other in ["ok", "insufficient-data", "stalled"] {
         for (one, two) in [(other, "degraded"), ("degraded", other)] {
             for rows in [[(one, "ok"), (two, "ok")], [("ok", one), ("ok", two)]] {
                 assert_eq!(listed(&rows), Err(Unlisted), "{rows:?}");
+                assert_eq!(apart(rows), (Err(Unlisted), 2), "{rows:?} on two pages");
+                let same = [rows[0]; 2];
+                assert_eq!(apart(same), (Ok(repeated), 3), "{same:?} on two pages");
             }
         }
     }

@@ -826,7 +826,8 @@ instance and an instance whose row has left the listing with no mark written giv
     [RB-retirement](RB-retirement.md#a-single-reach-shard). Where
     the largest free disk already has the units, the size is not the cause: each fitting disk stands on a host that fails
     one of these, the shard's own owner's host at its roles' cap among them, and a further disk on the same host changes
-    nothing.
+    nothing. An `attached` disk under a status word that the volume listing does not know is the exception: its host can
+    meet all of these, and a further disk that fits, on the same host too, is then taken in its place.
   - The disk. Its serial, from `/sys/class/nvme/<controller>/serial` on the host, its reading as blank by the fifth premise of
     [RB-activation step 2](RB-activation.md#step-2-the-gone-rules-settle-time-covers-every-detach-in-flight), and a
     volume ID that no record holds: `kestrike-record 'volume#<volume id>'` prints `no item:`.

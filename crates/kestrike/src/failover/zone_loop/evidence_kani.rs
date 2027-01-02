@@ -354,6 +354,9 @@ mod verification {
         );
         kani::cover!(health.is_none() && condition.is_some());
         kani::cover!(
+            health.is_none() && condition.is_some_and(|c| c.status == VolumeStatus::UnknownWord)
+        );
+        kani::cover!(
             health == Some(Health::Lost)
                 && condition.is_some_and(|c| c.status == VolumeStatus::InsufficientData)
         );

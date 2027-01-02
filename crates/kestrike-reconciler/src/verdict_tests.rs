@@ -213,12 +213,29 @@ fn the_fake_volume_source_hands_a_failed_listing_s_sighting_out_once() {
     assert!(whole.sighted().is_empty());
 }
 
-/// The volume source gives a volume its status listing left out the status `InsufficientData`, the first row this
-/// case feeds, and one whose status is a word it does not know the status `UnknownWord`, the second: the read stays
-/// complete, neither volume has a verdict, and the two lines tell the two apart.
+/// The volume source gives a volume its status listing left out the status `InsufficientData`, the row this case
+/// feeds: the read stays complete and the volume has no verdict.
 #[test]
 fn a_listed_volume_with_no_status_row_prints_insufficient_data_and_no_verdict_in_a_complete_read() {
     let scratch = Scratch::new("verdict-no-status");
+    let service = load(&scratch.config(|_| {})).unwrap();
+    let unreported = volume(
+        "vol-0a",
+        ListedVolumeState::InUse,
+        VolumeStatus::InsufficientData,
+    );
+    let (text, code) = read(&service, NOW_US, Ok(vec![unreported]));
+    let line = "volume=vol-0a state=InUse status=InsufficientData verdict=none\n";
+    assert_eq!(text, head("complete", Some(1)) + line);
+    assert_eq!(code, 0);
+}
+
+/// The volume source gives a volume whose status is a word it does not know the status `UnknownWord`. Beside a
+/// volume with no status row the read stays complete, neither volume has a verdict, and the two lines tell the two
+/// apart.
+#[test]
+fn a_volume_under_an_unknown_status_word_prints_another_status_than_one_with_no_status_row() {
+    let scratch = Scratch::new("verdict-unknown-word");
     let service = load(&scratch.config(|_| {})).unwrap();
     let listed = |id, status| volume(id, ListedVolumeState::InUse, status);
     let listing = vec![
