@@ -5087,7 +5087,7 @@ fn rounds_past(wait_us: u64) -> u64 {
     wait_us / ROUND_US + 2
 }
 
-/// Requires of `rounds`, the bound of a wait that begins with the scene's next round, that the last round it allows polls strictly behind `deadline_us`, and returns the bound. The driver ends an operation that is still pending at its deadline in its first turn at or after it, so a wait under such a bound ends in a terminal, the driver's own where no reply ended the operation sooner, and what the case requires of that terminal decides the case.
+/// Requires of `rounds`, the bound of a wait that begins with the scene's next round, that the last round it allows polls strictly behind `deadline_us`, and returns the bound. A wait under such a bound reaches past the deadline, so it ends in a terminal; what the case requires of that terminal and of the time it was decided at decides the case.
 fn reaching_past(scene: &Scene<'_, '_>, deadline_us: u64, rounds: u64) -> u64 {
     let last_us = scene.now() + rounds.saturating_sub(1) * ROUND_US;
     assert!(
@@ -5297,8 +5297,10 @@ fn a_put_begun_while_the_log_is_required_and_closed_ends_contended_ahead_of_its_
         },
         ..SIZES
     };
-    // The wait of each put. The bound of each wait allows rounds past its put's deadline, which `reaching_past` requires, so a put still pending at its deadline comes to the comparison of its outcome with the terminal the driver writes there.
+    // The wait of each put that the owner answers. The bound of each wait allows rounds past its put's deadline, which `reaching_past` requires. The case requires of each terminal that the owner's reply decides that it was decided ahead of that deadline, and of a put that is still pending at its deadline that it ends `Expired`.
     let wait_us = 80_000;
+    // The wait of the put that no reply ends.
+    let short_us = 30_000;
     scene_sized(0x34B, slot_zero, &[], sizes, |mut scene| {
         scene.open(1);
         hold_log(&scene);
@@ -5313,6 +5315,10 @@ fn a_put_begun_while_the_log_is_required_and_closed_ends_contended_ahead_of_its_
             (terminal.outcome, terminal.status, terminal.endpoint),
             (Outcome::Failed, Some(Status::Contended), Some(0)),
             "a log that its tenure requires and that never opened reads as a volume starting up"
+        );
+        assert!(
+            terminal.decided_us < deadline_us,
+            "the owner's refusal ends the put ahead of its deadline at {deadline_us}: {terminal:?}"
         );
         assert_eq!(
             (
@@ -5345,6 +5351,32 @@ fn a_put_begun_while_the_log_is_required_and_closed_ends_contended_ahead_of_its_
             Some(Status::Contended as u16),
             "the refusal on the wire"
         );
+        // The log is still required and closed, so the owner refuses this put too, ahead of its deadline. Each PUT ERROR that stands toward the driver behind a round is dropped there, so the refusal never reaches the driver and no reply ends the put.
+        let deadline_us = scene.now() + short_us;
+        let pending = scene.submit(key(4), put, &sent, short_us);
+        let rounds = reaching_past(&scene, deadline_us, rounds_past(short_us));
+        let expired = (0..rounds)
+            .find_map(|_| {
+                scene.round();
+                scene.net.borrow_mut().retain(0, |bytes| {
+                    let header = Message::decode(0, 0, 0, bytes).header;
+                    header.is_none_or(|header| header.kind != Kind::PutError)
+                });
+                match scene.take(pending) {
+                    Taken::Done(terminal) => Some(terminal),
+                    _ => None,
+                }
+            })
+            .expect("the put ends within its rounds");
+        assert_eq!(
+            (
+                expired.outcome,
+                expired.admitted_us.is_some(),
+                expired.decided_us >= deadline_us
+            ),
+            (Outcome::Expired, true, true),
+            "an admitted put that is still pending at its deadline at {deadline_us} ends expired there: {expired:?}"
+        );
         open_log(&scene);
         let absent = scene.submit(key(2), Request::Get, &[], 10_000);
         // Rounds past this get's own deadline too, so an owner that never answers it fails the assertion below and not the bound.
@@ -5357,7 +5389,12 @@ fn a_put_begun_while_the_log_is_required_and_closed_ends_contended_ahead_of_its_
         let deadline_us = scene.now() + wait_us;
         let published = scene.submit(key(3), put, &sent, wait_us);
         let rounds = reaching_past(&scene, deadline_us, rounds_past(wait_us));
-        assert_eq!(scene.end(published, rounds).outcome, Outcome::Published);
+        let terminal = scene.end(published, rounds);
+        assert_eq!(
+            (terminal.outcome, terminal.decided_us < deadline_us),
+            (Outcome::Published, true),
+            "the open log publishes the put ahead of its deadline at {deadline_us}: {terminal:?}"
+        );
         let recorded = (scene.storage).with_suffix(|log| log.next_seq());
         assert!(
             matches!(recorded, Ok(records) if records > 0),
