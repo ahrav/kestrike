@@ -181,47 +181,6 @@ fn a_readonly_function_named_printf_leaves_the_head_s_refusal_at_status_2() {
     );
 }
 
-/// The exit traps of the lab step, the guest lane and the Quint lane each remove the directory that one name
-/// holds. A startup file that makes one of the three names readonly keeps the head from clearing it. The
-/// head's `unset` fails on the name, Bash reports the name on standard error, and the workspace lane ends
-/// with status 2 and the head's line behind Bash's: ahead of its evidence directory and of each step.
-#[test]
-fn a_readonly_name_that_an_exit_trap_reads_ends_the_lane_at_its_head_with_status_2() {
-    let line = "rust-lane.sh: LAB_DIR, QEMU_REFERENCE or QUINT_TOOLS does not unset, so the exit trap \
-                that reads it could remove a directory this run did not make\n";
-    for name in ["LAB_DIR", "QEMU_REFERENCE", "QUINT_TOOLS"] {
-        let lane = Lane::new();
-        lane.tree()
-            .create(
-                Path::new("startup"),
-                format!("readonly {name}\n").as_bytes(),
-            )
-            .expect("the startup file is created");
-        let mut command = lane.lane(top(), Path::new(SCRIPT), &["workspace"]);
-        command
-            .env("BASH_ENV", lane.path("startup"))
-            .env("STUB_ENV", lane.path("cargo-env.txt"));
-        let got = lane.run(command);
-        assert_eq!(got.code, Some(2), "{name}: {got:?}");
-        let (bash, head) = got
-            .stderr
-            .split_once('\n')
-            .unwrap_or_else(|| panic!("{name}: two lines: {got:?}"));
-        let words = format!(": unset: {name}: cannot unset: readonly variable\n");
-        assert!(numbered(&format!("{bash}\n"), &words), "{name}: {got:?}");
-        assert_eq!(head, line, "{name}: {got:?}");
-        assert_eq!(got.stdout, "", "{name}: {got:?}");
-        assert!(
-            !lane.path("cargo-env.txt").exists(),
-            "{name}: the stand-in Cargo ran"
-        );
-        assert!(
-            !lane.path("evidence").exists(),
-            "{name}: the lane made its evidence"
-        );
-    }
-}
-
 const QEMU_RECORDS: [&str; 24] = [
     "exit.txt",
     "failure.txt",

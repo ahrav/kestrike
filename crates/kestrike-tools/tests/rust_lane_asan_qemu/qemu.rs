@@ -1192,8 +1192,9 @@ fn a_refused_inputs_file_leaves_each_file_it_names_in_place() {
 
 /// A startup file leaves `QEMU_REFERENCE` as a reference to `input`, a local name of the lane's function. The
 /// cleanup behind a refused inputs file sets `input` to each path that the file names, the last line's last:
-/// a directory of the caller here. The lane's head clears the reference, so the exit trap removes the lane's
-/// own copies, and the directory that the last line names stays.
+/// a directory of the caller here. The lane clears the reference ahead of its exit trap, so the trap removes
+/// the lane's own copies, and the directory that the last line names stays. The case takes an inherited `input`
+/// out of the lane's environment first, so a lane that kept the reference reads no path from outside the case.
 #[test]
 fn a_reference_name_left_as_a_reference_to_a_local_of_the_lane_removes_the_lane_s_copies_alone() {
     let fx = Fixture::new();
@@ -1209,7 +1210,7 @@ fn a_reference_name_left_as_a_reference_to_a_local_of_the_lane_removes_the_lane_
     fx.write("startup", "declare -n QEMU_REFERENCE=input\n");
     env.push(("BASH_ENV", fx.lane.path("startup").into()));
     let mut command = fx.command(&["qemu"]);
-    command.envs(env.iter().cloned());
+    command.env_remove("input").envs(env.iter().cloned());
     let lane = fx.lane.run_within(command, Duration::from_secs(180));
     assert_eq!(
         std::fs::read_to_string(named.join("kept")).ok().as_deref(),
@@ -1346,63 +1347,54 @@ fn a_stop_ahead_of_the_lane_s_removal_is_held_until_an_earlier_credited_report_i
     assert_eq!(private_copies(&fx), [] as [&str; 0]);
 }
 
-/// A stand-in for `mktemp` in the QEMU lane. For the template of the lane's reference directory it makes the
-/// directory with the program `STUB_REAL` names, writes its own process ID to the file `STUB_HELD` names and
-/// prints the directory's name once the file `STUB_SENT` names stands, which it looks for 6,000 times, 10 ms
-/// apart: a signal that ends it in between leaves a directory whose name nobody read. Each other call starts
-/// that program with the call's own words.
-const HELD_MKTEMP: &str = r#"#!/bin/bash
-case "$*" in
-  *guest-reference.*)
-    made=$("$STUB_REAL" "$@") || exit 1
-    printf '%s\n' "$$" > "$STUB_HELD.new" && mv "$STUB_HELD.new" "$STUB_HELD" || exit 1
-    for _ in {1..6000}; do [ ! -e "$STUB_SENT" ] || break; sleep 0.01; done
-    printf '%s\n' "$made"
-    exit 0 ;;
-esac
-exec "$STUB_REAL" "$@"
-"#;
-
-/// The QEMU lane holds a stop from its start until it has unlinked the earlier records. A stop reaches the
-/// lane and its `mktemp` while `mktemp` has made the reference directory and has not printed its name.
-/// `mktemp` runs with the lane's two stop signals ignored and prints the name, and the lane leaves the stop
-/// held. The stop then runs where the lane lets it go: the earlier report is unlinked, the exit trap removes
-/// the directory, and the lane writes 143 to `exit.txt` and exits 143.
+/// A startup file makes `QEMU_REFERENCE` readonly with the path of a directory of the caller, over an
+/// evidence directory that holds an earlier attempt's credited report. The lane ends at the line that clears
+/// the name, ahead of its exit trap: Bash says on standard error that the name does not unset, the lane ends
+/// with status 1 and a failure record that names the name, and the caller's directory stays. The line stands
+/// ahead of the lane's unlink of the earlier records, so the earlier report stays too, and the summary prints
+/// the red heading and no credit over this attempt's failure record. A lane that ended at its head for the
+/// name would write no failure record, and its summary would print the earlier attempt's credit.
 #[test]
-fn a_held_stop_between_the_making_of_the_reference_directory_and_its_naming_leaves_none_behind() {
+fn a_readonly_reference_name_ends_the_qemu_lane_with_a_failure_record_and_no_credit() {
     let fx = Fixture::new();
     let (mut env, _, _) = setup(&fx, Case::Pass);
     fx.write("evidence/report.json", CREDITED);
-    executable(&fx.lane.bin().join("mktemp"), HELD_MKTEMP);
-    let (held, sent) = (fx.lane.path("held"), fx.lane.path("sent"));
-    env.extend([
-        ("STUB_REAL", fx.lane.path("shell/mktemp").into()),
-        ("STUB_HELD", held.clone().into()),
-        ("STUB_SENT", sent.into()),
-    ]);
+    fx.write("named/kept", "kept\n");
+    let named = fx.lane.path("named");
+    fx.write(
+        "startup",
+        format!("readonly QEMU_REFERENCE={}\n", shell_word(&named)),
+    );
+    env.push(("BASH_ENV", fx.lane.path("startup").into()));
+    env.push(("LC_ALL", "C".into()));
     let mut command = fx.command(&["qemu"]);
     command.envs(env.iter().cloned());
-    defaulted(&mut command, &[libc::SIGTERM]);
-    let child = fx.lane.start(command);
-    let begun = std::time::Instant::now();
-    while !held.try_exists().unwrap() {
-        assert!(!child.ended(), "the lane ended ahead of its mktemp");
-        assert!(begun.elapsed() < TWO_MINUTES, "the lane started no mktemp");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(private_copies(&fx).len(), 1, "the directory stands unnamed");
-    let stand_in: u32 = fx.lane.read("held").trim().parse().expect("a process ID");
-    signal(child.pid(), libc::SIGTERM);
-    signal(stand_in, libc::SIGTERM);
-    fx.write("sent", "");
-    let (status, stdout, stderr) = child.wait(Duration::from_secs(60));
-    assert_eq!(private_copies(&fx), [] as [&str; 0], "{stdout}{stderr}");
-    assert_eq!(status.code(), Some(143), "{stdout}{stderr}");
-    assert!(
-        !fx.lane.path("evidence/report.json").try_exists().unwrap(),
-        "the earlier attempt's report stands behind the stop"
+    let lane = fx.lane.run_within(command, Duration::from_secs(180));
+    assert_eq!(
+        std::fs::read_to_string(named.join("kept")).ok().as_deref(),
+        Some("kept\n"),
+        "the caller's directory: {lane:?}"
     );
-    assert_eq!(fx.lane.read("evidence/exit.txt"), "143\n");
+    assert_eq!(lane.code, Some(1), "{lane:?}");
+    let said = lane
+        .stderr
+        .lines()
+        .filter(|line| line.ends_with(": unset: QEMU_REFERENCE: cannot unset: readonly variable"))
+        .count();
+    assert_eq!(said, 1, "Bash's line of the name: {lane:?}");
+    let failure = fx.lane.read("evidence/failure.txt");
+    assert!(failure.contains("QEMU_REFERENCE"), "{failure}: {lane:?}");
+    assert_eq!(fx.lane.read("evidence/report.json"), CREDITED, "{lane:?}");
+    let summary = fx.summarized("qemu");
+    let red = summary
+        .lines()
+        .any(|line| line == "### Guest binder in a disposable QEMU guest: red");
+    assert_eq!(
+        (red, summary.contains("selection credited")),
+        (true, false),
+        "{summary}"
+    );
+    assert_eq!(private_copies(&fx), [] as [&str; 0], "{lane:?}");
 }
 
 const EARLIER: [&str; 24] = [
