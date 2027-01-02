@@ -124,6 +124,7 @@ fn a_row_of_the_loom_lane_ends_in_each_outcome_by_the_lane_s_judgment() {
         receipt: Value::Null,
         imported_sha256: None,
         passed: Vec::new(),
+        failed: Vec::new(),
         evidence: std::path::PathBuf::new(),
     };
     let own = judge(Selection::Record("route-binds"));

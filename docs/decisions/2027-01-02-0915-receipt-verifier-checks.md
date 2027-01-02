@@ -54,3 +54,62 @@ judgment and the open is the one the run holds and clears. The run reads
 nothing between its clearing of the place and the receipt's move, so a
 file that another writer puts at the name there is replaced by the
 receipt, and removed with it where the run then ends without one.
+
+## A row over a run whose test failed
+
+A new rule of `verify-receipts row`. The entry of 2026-12-26 that opens
+"Credit refuses a completed workspace receipt whose peak record holds a
+row of a listed process that did not end at exit 0" stays as written and
+is kept whole: `credit` and `aggregate` refuse such a receipt as before,
+and `unrun` names the first such row and its end.
+
+**The row judge passes that one refusal over where the failed tests are
+the record's only gap.** `Workspace::own_outcome` of
+`crates/kestrike-tools/src/verify_receipts/row_workspace.rs` names it as
+a fifth beside the four refusals of the two files that a lane stopped at
+its suite's judgment never wrote. `Workspace::passed_over` names those
+four as before, word for word, and the fifth is named only in a run of
+which the arm passes one of them over: so under the same conditions, a
+receipt that reads completed, whose saved report is not credited, and that
+binds no digest of `contract.txt` or of `lab-test.txt`. `failed_tests_exit` of
+`peak.rs` looks once at the rows of the bound record beside the `Running`
+lines of the bound run log and says yes where each row names an executable
+that the log starts as often as the record holds a row of it, each started
+executable has a row, and each row that did not end as `exit 0` ended by
+an exit status, stands once for an executable that the log starts once,
+under a target that the log starts once and that holds a failed name. The
+failed names are the ones that the receipt's derivation read: `derived` of
+`receipt.rs` hands on the targets under which the selection judge's
+summaries hold a failed name, which are the names of each program's
+outcome file where the evidence holds such files and the console's where
+it holds none, and `command::judged` keeps them beside the names passed.
+Reason: a test binary with a failed test ends with a status other than 0,
+so a row whose own test failed ended as a tool failure, exit 2, with the
+process's diagnostic in the place of the suite's reason.
+
+**A saved report that states no verdict passes nothing over.**
+`Arm::unstated` of `row.rs` is asked once for a row's verdict. The
+workspace arm answers yes where the report that the receipt binds is no
+object whose `credited` is a truth value. `verdict` then passes over no
+refusal: not `selection-refused`, `raw-failed` or `zero-executions`, not
+the four of the two unwritten files and not the exit of a failed test's
+process. The first refusal that stands decides, and the row is a tool
+failure. Reason: the receipt's derivation reads such a report as not
+credited and fills the member in, so a run that no judge of the suite
+turned down was read as one that stopped at its suite's judgment.
+
+What a caller sees: over a run whose only fault is a failed test, the row
+that selects the failed test is a mismatch, exit 1, by that test, and a
+row that selects a passed test is exit 2 with the suite's saved reason.
+Every other row of the record stays a tool failure: of a process that a
+signal ended, of a second program or a second run of one target, of a row
+that the log does not name and of a started executable with no row.
+
+Limits. Where two rows could be meant, nothing is passed over. A run
+whose selection judgment gave no summaries names no failed target, so
+nothing is passed over for it: that holds for evidence with an outcome
+file of a program that no `Running` line starts and with two outcome files
+of one program, which the selection judge refuses. The refusal that
+decides a tool failure names the first row that did not exit 0, as
+`credit` gives it, also where another gap of the record stands behind it.
+A report that states `credited` twice is read by its last statement.

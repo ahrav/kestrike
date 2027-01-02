@@ -244,16 +244,33 @@ pub(super) trait Arm {
         ran_on(commit, evidence).map(Some)
     }
 
-    /// Returns `true` when the run `lane` shows the lane's own stop as the cause of `refused`,
-    /// by its receipt and by the evidence that the judgment read: the lane ended its run ahead
-    /// of what the refusal misses. [`verdict`] treats that refusal like [`PASSED_OVER`], and
-    /// gives it as the reason of a tool failure only where the arm names every refusal of the
-    /// run; the run remains uncredited.
+    /// Returns `true` when `receipt` shows the lane's own stop as the cause of `refused`: the
+    /// lane ended its run ahead of what the refusal misses. [`verdict`] treats that refusal
+    /// like [`PASSED_OVER`], and gives it as the reason of a tool failure only where the arm
+    /// names every refusal of the run; the run remains uncredited.
+    fn passed_over(&self, _refused: &Refused, _receipt: &Value) -> bool {
+        false
+    }
+
+    /// Returns `true` when the run `lane` shows, by the evidence that the judgment read,
+    /// that `refused` is the lane's own outcome behind a stop that [`Arm::passed_over`]
+    /// names. [`verdict`] treats that refusal as one that `passed_over` names.
     ///
     /// # Errors
     ///
     /// The fault of a read of the evidence that says nothing of the file it read.
-    fn passed_over(&self, _lane: &Judged, _refused: &Refused) -> Result<bool, Fault> {
+    fn own_outcome(&self, _lane: &Judged, _refused: &Refused) -> Result<bool, Fault> {
+        Ok(false)
+    }
+
+    /// Returns `true` when the run `lane` saved a report of its own judge that states no
+    /// verdict. Such a run shows no stop of the lane's own, so [`verdict`] passes over none
+    /// of its refusals, those of [`PASSED_OVER`] among them.
+    ///
+    /// # Errors
+    ///
+    /// The fault of a read of the evidence that says nothing of the file it read.
+    fn unstated(&self, _lane: &Judged) -> Result<bool, Fault> {
         Ok(false)
     }
 
@@ -695,7 +712,8 @@ pub(super) fn reported(
 /// refusals, in their order, the passed-over ones and the ones under another record than the
 /// row's are stepped past, and the first other one decides: a mismatch where it names the
 /// row's record for a test or a control with no `ok` outcome, an incomplete run for a timeout
-/// or an exhausted search, and a tool failure otherwise. An exact test with no `ok` outcome in
+/// or an exhausted search, and a tool failure otherwise. Beside a saved report that states no
+/// verdict, by [`Arm::unstated`], no refusal is passed over. An exact test with no `ok` outcome in
 /// the lane's receipt, or with none under the judge's own target, by the name the run holds
 /// as [`Run::reported`] and the
 /// names the run passed under each target, is the selection's own refusal, a mismatch, as a
@@ -728,15 +746,20 @@ pub(super) fn verdict(
         (Value::String(named), Some(own)) => *named == own,
         _ => false,
     };
+    // The arm is asked of each refusal up to the one that decides, in the refusals' order.
+    let stated = !arm.unstated(lane)?;
     let mut stopped = Vec::with_capacity(lane.refusals.len());
+    let mut decides = None;
     for refused in &lane.refusals {
-        stopped.push(arm.passed_over(lane, refused)?);
+        let named = arm.passed_over(refused, &lane.receipt) || arm.own_outcome(lane, refused)?;
+        stopped.push(stated && named);
+        let passed = stated && (named || PASSED_OVER.contains(&refused.code));
+        if !passed && (refused.record == Value::Null || names(refused)) {
+            decides = Some(refused);
+            break;
+        }
     }
-    let stands = |(refused, stopped): &(&Refused, &bool)| {
-        let passed = PASSED_OVER.contains(&refused.code) || **stopped;
-        !passed && (refused.record == Value::Null || names(refused))
-    };
-    if let Some((decides, _)) = lane.refusals.iter().zip(&stopped).find(stands) {
+    if let Some(decides) = decides {
         let outcome = match decides.code {
             MISSING if names(decides) => unmet,
             code if STOPPED.contains(&code) => Outcome::Incomplete,

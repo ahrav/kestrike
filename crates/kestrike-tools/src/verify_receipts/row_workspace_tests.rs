@@ -1807,35 +1807,48 @@ const TURNED_DOWN: &str = "the selection judge turned the run down";
 const PROCESS_GAP: &str =
     "no peak-rss.txt that the receipt binds shows each library test process within its bounds";
 
-/// `singles` is two records of the workspace lane in `catalog`, each with its id and its
-/// test: the first two, in the catalog's order, that hold one test and no control and whose
-/// tests differ. A row over one of them rests on that one test's outcome.
-fn singles(catalog: &Value) -> [(String, String); 2] {
-    let single = |record: &Value| {
-        let Value::Object(record) = record else {
-            return None;
-        };
-        let bare = matches!(record.get("controls"), Some(Value::Array(none)) if none.is_empty());
-        match texts(record.get("tests"))?[..] {
-            [test] if bare && text(record, "job") == Some(WORKSPACE) => {
-                Some((text(record, "id")?.to_owned(), test.to_owned()))
-            }
+/// A target that the declared inventory's ordinary crates declare, with the tests that its
+/// crate requires of it, the modules that the crate requires a test of and the tests that it
+/// declares ignored.
+type Declared<'a> = (&'a str, [Vec<&'a str>; 3]);
+
+/// `declared` is each target of the declared inventory's ordinary crates, in the inventory's
+/// order.
+fn declared<'a>(checkout: &'a Checkout<'_>) -> Vec<Declared<'a>> {
+    fn below<'a>(members: Option<&'a Value>, name: &str) -> Option<&'a Value> {
+        match members {
+            Some(Value::Object(members)) => members.get(name),
             _ => None,
         }
+    }
+    let names = |names: Option<&'a Value>| texts(names).unwrap_or_default();
+    let ordinary = below(Some(&checkout.inventory), "ordinary");
+    let Some(Value::Object(ordinary)) = ordinary else {
+        panic!("the declared inventory holds no ordinary crates");
     };
-    let records = records_of(catalog).expect("the catalog lists its records");
-    let mut singles = records.iter().filter_map(single);
-    let first = singles.next().expect("a workspace record of one test");
-    let second = singles.find(|(_, test)| *test != first.1);
-    [first, second.expect("a workspace record of another test")]
+    let mut targets = Vec::new();
+    for (_, krate) in ordinary.iter() {
+        let krate = Some(krate);
+        for target in names(below(krate, "targets")) {
+            let required = below(below(krate, "required"), target);
+            let ignored = names(below(below(krate, "ignored"), target));
+            let tests = names(below(required, "tests"));
+            targets.push((target, [tests, names(below(required, "modules")), ignored]));
+        }
+    }
+    targets
 }
 
-/// The saved report of the suite's own judge for a run it turns down: not credited, with
-/// [`TURNED_DOWN`] as its reason.
-fn turned_down() -> String {
-    format!(
-        r#"{{"cfg": "ordinary", "code": 1, "credited": false, "reason": "{TURNED_DOWN}", "targets": {{}}, "rows": []}}"#
-    )
+/// `holder` is the target under which a run of the workspace lane reports `test`: the one
+/// target of `declared` whose required tests hold it, and `None` where none or several do.
+fn holder<'a>(declared: &[Declared<'a>], test: &str) -> Option<&'a str> {
+    let mut holders = declared
+        .iter()
+        .filter(|(_, [tests, ..])| tests.contains(&test));
+    match (holders.next(), holders.next()) {
+        (Some((holder, _)), None) => Some(*holder),
+        _ => None,
+    }
 }
 
 /// `processes` is the name of each test process that `script`, the lane's script, lists in
@@ -1851,28 +1864,96 @@ fn processes(script: &str) -> Vec<&str> {
     names.expect("a process is a target's name and a hash")
 }
 
-/// `process_of` is the test process of the lane's script under which a lane's run reports
-/// `test`: the one of `names`, the targets that the script's `UNIT_TEST_PROCESSES` name, whose
-/// list of the declared inventory holds the test.
-fn process_of<'a>(checkout: &Checkout<'_>, names: &[&'a str], test: &str) -> &'a str {
-    let lists = |name: &str| {
-        let mut at = &checkout.inventory;
-        for member in ["ordinary", "kestrike", "required", name, "tests"] {
-            let Value::Object(members) = at else {
-                return false;
-            };
-            let Some(held) = members.get(member) else {
-                return false;
-            };
-            at = held;
+/// `singles` is two records of the workspace lane, each with its id and its test, picked by
+/// the program that holds the test: of the records that hold one test and no control, in
+/// the catalog's order, the first whose test stands under a test process that the lane's
+/// script lists, and the first whose test stands under another of those processes. A row
+/// over one of them rests on that one test's outcome.
+fn singles(checkout: &Checkout<'_>) -> [(String, String); 2] {
+    let script = fs::read_to_string(checkout.top.join(LANE_SCRIPT)).expect("the lane's script");
+    let (names, declared) = (processes(&script), declared(checkout));
+    let single = |record: &Value| {
+        let Value::Object(record) = record else {
+            return None;
+        };
+        let bare = matches!(record.get("controls"), Some(Value::Array(none)) if none.is_empty());
+        match texts(record.get("tests"))?[..] {
+            [test] if bare && text(record, "job") == Some(WORKSPACE) => {
+                let holder = holder(&declared, test)?;
+                Some((text(record, "id")?.to_owned(), test.to_owned(), holder))
+            }
+            _ => None,
         }
-        texts(Some(at)).is_some_and(|tests| tests.contains(&test))
     };
-    let holders: Vec<&str> = names.iter().copied().filter(|name| lists(name)).collect();
-    match holders[..] {
-        [holder] => holder,
-        _ => panic!("{test} stands under {holders:?} of the script's test processes"),
+    let records = records_of(&checkout.catalog).expect("the catalog lists its records");
+    let held: Vec<_> = records.iter().filter_map(single).collect();
+    let first = held.iter().find(|(.., holder)| names.contains(holder));
+    let (passed, ok, passing) = first.expect("a record whose test a listed process holds");
+    let second = held
+        .iter()
+        .find(|(.., holder)| holder != passing && names.contains(holder));
+    let (failed, red, _) = second.expect("a record whose test another listed process holds");
+    [(passed.clone(), ok.clone()), (failed.clone(), red.clone())]
+}
+
+/// The saved report of the suite's own judge for a run it turns down: not credited, with
+/// [`TURNED_DOWN`] as its reason.
+fn turned_down() -> String {
+    format!(
+        r#"{{"cfg": "ordinary", "code": 1, "credited": false, "reason": "{TURNED_DOWN}", "targets": {{}}, "rows": []}}"#
+    )
+}
+
+/// Where a laid run states the outcome of its failed test.
+#[derive(Clone, Copy, PartialEq)]
+enum Said {
+    /// On the console alone: the evidence holds no outcome file.
+    Console,
+    /// In the outcome file of the test's program alone: the console's line of it is cut.
+    Record,
+    /// On the console alone, beside an outcome file in which the test passed.
+    ConsoleAlone,
+    /// Nowhere: the run holds no such test, and fails one of a target that the lane's script
+    /// lists no test process for, the first declared one that requires a test.
+    Elsewhere,
+}
+
+/// The header under which a build lists `target` and a run starts its executable.
+fn header(target: &str) -> String {
+    match target.strip_prefix("doc:") {
+        Some(name) => format!("   Doc-tests {name}\n"),
+        None => format!("     Running unittests src/lib.rs (target/debug/deps/{target}-0a)\n"),
     }
+}
+
+/// `listings` is the `list.txt` and the `ignored.txt` of a build of `declared` that the
+/// selection judge takes for the committed inventory: each target lists its required tests,
+/// a test of each required module that holds none of them and its declared ignores, and
+/// lists those ignores as ignored.
+fn listings(declared: &[Declared<'_>]) -> (String, String) {
+    let (mut list, mut ignored) = (String::new(), String::new());
+    for (target, [tests, modules, ignores]) in declared {
+        let bare = |module: &&&str| {
+            let under = format!("{module}::");
+            !tests.iter().any(|test| test.starts_with(&under))
+        };
+        let witnesses = modules.iter().filter(bare);
+        let witnesses = witnesses.map(|module| format!("{module}::witness_of_{target}"));
+        let names = tests.iter().chain(ignores).map(|name| (*name).to_owned());
+        let mut names: Vec<String> = names.chain(witnesses).collect();
+        names.sort();
+        names.dedup();
+        let ignores: Vec<String> = ignores.iter().map(|name| (*name).to_owned()).collect();
+        for (text, names) in [(&mut list, &names), (&mut ignored, &ignores)] {
+            let listed: String = names.iter().map(|name| format!("{name}: test\n")).collect();
+            let count = names.len();
+            *text += &format!(
+                "{}{listed}\n{count} tests, 0 benchmarks\n\n",
+                header(target)
+            );
+        }
+    }
+    (list, ignored)
 }
 
 /// `laid` lays in `evidence` what a run of the workspace lane leaves where its suite's own
@@ -1881,23 +1962,25 @@ fn process_of<'a>(checkout: &Checkout<'_>, names: &[&'a str], test: &str) -> &'a
 /// ahead of its `contract` step and of its lab step, so the evidence holds each file that a
 /// completed receipt of the lane binds but `contract.txt` and `lab-test.txt`: the record of
 /// the judged commit, which the lane writes
-/// ahead of its first build, the pins, the two listings, the passing run of each case that
+/// ahead of its first build, the pins, the two listings, as [`listings`] lays them, the passing run of each case that
 /// mounts outside the hold, as the lane's script lists them, the suite's output, in which the
 /// test `ok` passes and the test `red`, where the case gives one, fails, each under the test
-/// process that the declared inventory lists it for, its exit, a row of peak memory for each
-/// test process that the script names, with the exit status 101 of a test executable whose
-/// test failed for the process of `red` and 0 for each other, the text `report` as the report
-/// that the suite's judge saved, and the line of the lane's failure. The saved report beside
-/// that line leaves the receipt completed. The listing holds the targets of those test
-/// processes alone and lacks the tree's other declared targets, so the receipt step's second
-/// judgment of the selection refuses it as well and counts no execution. `record` gives the
-/// record of peak memory that the run leaves from the one a lane writes for it.
+/// process that holds it, its exit, a row of peak memory for each such process, with the
+/// exit status 101 for the process of the failed test, the text `report` as the report that
+/// the suite's judge saved, and the line of
+/// the lane's failure. The saved report beside that line leaves the receipt completed. The
+/// run starts the script's test processes alone, so the receipt step's second judgment of
+/// the selection reads the run, refuses it as well and counts no execution. `said` says
+/// where the run states the outcome of `red`; with an outcome file, each started executable
+/// leaves one. `record` gives the record of peak memory that the run leaves from the one a
+/// lane writes for it.
 fn laid(
     checkout: &Checkout<'_>,
     evidence: &Path,
     (ok, red): (&str, Option<&str>),
     report: &str,
     record: &dyn Fn(String) -> String,
+    said: Said,
 ) -> Judged {
     let script = fs::read_to_string(checkout.top.join(LANE_SCRIPT)).expect("the lane's script");
     let mounted = listed_cases(&script, MOUNT_CASE).expect("the script lists the cases that mount");
@@ -1905,21 +1988,37 @@ fn laid(
         .iter()
         .map(|case| format!("test {case} ... ok\n"))
         .collect();
-    let names = processes(&script);
-    let passing = process_of(checkout, &names, ok);
-    let failing = red.map(|red| process_of(checkout, &names, red));
-    let (mut list, mut run, mut peak) = (String::new(), String::new(), String::new());
-    for name in names {
-        let header = format!("     Running unittests src/lib.rs (target/debug/deps/{name}-0a)\n");
+    let declared = declared(checkout);
+    let (list, ignored) = listings(&declared);
+    let holds = |test: &str| holder(&declared, test).expect("one target holds the test");
+    let mut started = processes(&script);
+    let unlisted = |(target, [tests, ..]): &&Declared<'_>| {
+        !started.contains(target) && !target.starts_with("doc:") && !tests.is_empty()
+    };
+    let (passing, failing) = match (said, red) {
+        (Said::Elsewhere, _) => {
+            let (target, [tests, ..]) = declared.iter().find(unlisted).expect("such a target");
+            (holds(ok), Some((*target, tests[0])))
+        }
+        (_, red) => (holds(ok), red.map(|red| (holds(red), red))),
+    };
+    let red = failing.map(|(_, test)| test);
+    let failing = failing.map(|(target, _)| target);
+    if let Some(failing) = failing.filter(|failing| !started.contains(failing)) {
+        started.push(failing);
+    }
+    let (mut run, mut peak) = (String::new(), String::new());
+    for name in started {
         let (passes, fails) = (name == passing, Some(name) == failing);
-        let held = [(passes, Some(ok), "ok"), (fails, red, "FAILED")];
+        let cut = fails && said == Said::Record;
+        let shown = match cut {
+            true => "a line of another writer",
+            false => "FAILED",
+        };
+        let held = [(passes, Some(ok), "ok"), (fails, red, shown)];
         let held = held.into_iter().filter(|(here, ..)| *here);
         let held: Vec<_> = held
             .filter_map(|(_, test, outcome)| Some((test?, outcome)))
-            .collect();
-        let listed: String = held
-            .iter()
-            .map(|(test, _)| format!("{test}: test\n"))
             .collect();
         let ran: String = held
             .iter()
@@ -1929,17 +2028,28 @@ fn laid(
             1 => "1 test".to_owned(),
             count => format!("{count} tests"),
         };
-        let parted = if held.is_empty() { "" } else { "\n" };
         let (word, end) = match fails {
             true => ("FAILED", "exit 101"),
             false => ("ok", "exit 0"),
         };
         let (passed, failed) = (u8::from(passes), u8::from(fails));
-        list += &format!("{header}{listed}{parted}{count}, 0 benchmarks\n\n");
         run += &format!(
-            "{header}\nrunning {count}\n{ran}\ntest result: {word}. {passed} passed; {failed} failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n"
+            "{}\nrunning {count}\n{ran}\ntest result: {word}. {passed} passed; {failed} failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\n\n",
+            header(name)
         );
         peak += &format!("{name}-0a\t{end}\t2048\t1024\n");
+        if said != Said::Console {
+            let outcome = |outcome: &str| match (outcome, said) {
+                ("ok", _) | (_, Said::ConsoleAlone) => "ok",
+                _ => "failed",
+            };
+            let outcomes: String = held
+                .iter()
+                .map(|(test, shown)| format!("{} {test}\n", outcome(shown)))
+                .collect();
+            let file = evidence.join(format!("{name}-0a.7.outcomes"));
+            fs::write(file, outcomes).expect("the program's outcome file is written");
+        }
     }
     let peak = record(peak);
     let commit = format!("{JUDGED}\n");
@@ -1947,7 +2057,7 @@ fn laid(
         ("commit.txt", commit.as_str()),
         ("pins.txt", "- rustc 1.99.0\n"),
         ("list.txt", list.as_str()),
-        ("ignored.txt", ""),
+        ("ignored.txt", ignored.as_str()),
         ("unheld.txt", unheld.as_str()),
         ("run.txt", run.as_str()),
         ("exit.txt", "101\n"),
@@ -1978,11 +2088,11 @@ fn laid(
     lane.expect("credit judges the stored run")
 }
 
-/// `failing_process` is the test process of the lane's script under which the run that
-/// [`laid`] lays reports the failed test `red`.
+/// `failing_process` is the target under which the run that [`laid`] lays reports the test
+/// `red`.
 fn failing_process(checkout: &Checkout<'_>, red: &str) -> String {
-    let script = fs::read_to_string(checkout.top.join(LANE_SCRIPT)).expect("the lane's script");
-    process_of(checkout, &processes(&script), red).to_owned()
+    let failing = holder(&declared(checkout), red).expect("one target holds the test");
+    failing.to_owned()
 }
 
 /// `failed_process` is `credit`'s reason for the row of the record of peak memory that names
@@ -2002,17 +2112,20 @@ fn failed_process(checkout: &Checkout<'_>, red: &str) -> String {
 /// the order and the words that a row's judgment of such a run rests on: the absent
 /// `contract.txt` and then the absent `lab-test.txt` are refused first, each as an evidence
 /// file the receipt binds no digest for, the suite's own refusals stand behind them, and the
-/// contract case's missing line, the exit of the failed test's process and then the lab log
-/// that cannot be read for the run of the script's lab cases are the last.
-fn stopped(checkout: &Checkout<'_>, evidence: &Path, ok: &str, red: &str) -> Judged {
+/// contract case's missing line, the exit of the failed test's process, where the lane's
+/// script lists that process, and then the lab log that cannot be read for the run of the
+/// script's lab cases are the last.
+fn stopped(checkout: &Checkout<'_>, evidence: &Path, ok: &str, red: &str, stated: Said) -> Judged {
     let whole = |record: String| record;
-    let lane = laid(checkout, evidence, (ok, Some(red)), &turned_down(), &whole);
+    let tests = (ok, Some(red));
+    let lane = laid(checkout, evidence, tests, &turned_down(), &whole, stated);
     let script = fs::read_to_string(checkout.top.join(LANE_SCRIPT)).expect("the lane's script");
     let unrecorded = lane.refusals.iter();
     let unrecorded = unrecorded.take_while(|refused| refused.record == Value::Null);
     let unrecorded: Vec<_> = unrecorded.collect();
     let codes: Vec<&str> = unrecorded.iter().map(|refused| refused.code).collect();
-    let order = [
+    let listed = stated != Said::Elsewhere;
+    let mut order = vec![
         "unbound-input",
         "unbound-input",
         "selection-refused",
@@ -2020,27 +2133,30 @@ fn stopped(checkout: &Checkout<'_>, evidence: &Path, ok: &str, red: &str) -> Jud
         "zero-executions",
         "missing-result",
         "missing-result",
-        "missing-result",
     ];
+    order.extend(listed.then_some("missing-result"));
     assert_eq!(codes, order);
     let case = script
         .lines()
         .find_map(|line| line.strip_prefix("CONTRACT_CASE="));
     let case = case.expect("the script names its contract case");
     let lab = listed_cases(&script, LAB_CASES).expect("the script lists its lab cases");
-    let absent = [0, 1, 5, 6, 7].map(|at| said(&unrecorded[at].reason).to_string());
-    let words = [
+    let absent = [0, 1].into_iter().chain(5..order.len());
+    let absent: Vec<String> = absent
+        .map(|at| said(&unrecorded[at].reason).to_string())
+        .collect();
+    let mut words = vec![
         "the receipt binds no digest for contract.txt".to_owned(),
         "the receipt binds no digest for lab-test.txt".to_owned(),
         format!(
             "the protocol contract case {case} has no passing line in the contract.txt the receipt binds"
         ),
-        failed_process(checkout, red),
-        format!(
-            "lab-test.txt cannot be read for the run of {} in the lab step: the evidence holds no bytes of a digest the receipt names for it",
-            lab.join(" and of ")
-        ),
     ];
+    words.extend(listed.then(|| failed_process(checkout, red)));
+    words.push(format!(
+        "lab-test.txt cannot be read for the run of {} in the lab step: the evidence holds no bytes of a digest the receipt names for it",
+        lab.join(" and of ")
+    ));
     assert_eq!(absent, words);
     lane
 }
@@ -2087,39 +2203,48 @@ fn ended(checkout: &Checkout<'_>, lane: &Judged, record: &str) -> (u8, String) {
 /// `credit` refuses the `contract.txt` and the `lab-test.txt` that such a run never wrote
 /// twice each under no record: as an evidence file whose digest the receipt does not bind,
 /// ahead of the suite's own refusal, and, ahead of the records' refusals, as the contract
-/// case's missing line and as the lab log that cannot be read. Between those two it refuses
-/// the row of the record of peak memory that names the failed test's process, which did not
-/// exit 0. A row whose own
+/// case's missing line and as the lab log that cannot be read. A row whose own
 /// test passed in the run ends as a tool failure, exit 2, whose line gives the reason of the
-/// suite's saved report. A judgment that takes a refusal of an absent file, or of the failed
-/// test's process, for the run's own names that file or that process, and its line says
-/// nothing of what the suite refused.
+/// suite's saved report. A judgment that takes a refusal of an absent file for the run's own
+/// names that file, and its line says nothing of what the suite refused.
+/// The case holds two runs: one whose failed test a listed test process holds, which
+/// `credit` also refuses by that process's exit, and one whose failed test another target
+/// holds, with the four refusals alone. A judgment that passes the four over only beside
+/// the fifth names an absent file on the second.
 #[test]
 fn a_row_whose_test_passed_in_a_run_its_suite_turned_down_is_refused_by_the_suite_s_reason() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let checkout = Checkout::read(&top).expect("the checkout's committed files are read");
-    let [(row, ok), (_, red)] = singles(&checkout.catalog);
+    let [(row, ok), (_, red)] = singles(&checkout);
     let scratch = Directory::new("row-stopped-suite-passed");
-    let lane = stopped(&checkout, &scratch.0, &ok, &red);
+    let lane = stopped(&checkout, &scratch.0, &ok, &red, Said::Console);
     let none = "no refusal names the row's selection, and a run with a refusal credits none";
     let line = format!("tool-failure: {row}: workspace selection-refused: {TURNED_DOWN}; {none}");
+    assert_eq!(ended(&checkout, &lane, &row), (2, line.clone()));
+    let scratch = Directory::new("row-stopped-elsewhere-passed");
+    let lane = stopped(&checkout, &scratch.0, &ok, &red, Said::Elsewhere);
     assert_eq!(ended(&checkout, &lane, &row), (2, line));
 }
 
 /// A row whose own test failed in a run that its suite's judge turned down is a mismatch by
 /// that test, exit 1: the refusals of the `contract.txt` and of the `lab-test.txt` that the
-/// stopped run never wrote decide no row, and neither does the refusal of the process that
-/// the failed test ended with a status other than 0. A judgment that lets one of them decide ends the
-/// row as a tool failure, exit 2, with a line that names its file or its process and no test, so a run in
+/// stopped run never wrote decide no row. A judgment that lets one of them decide ends the
+/// row as a tool failure, exit 2, with a line that names its file and no test, so a run in
 /// which the row's own check failed gives no mismatch.
+/// Neither does the refusal of the process that the failed test ended with a status other
+/// than 0 decide a row: the case holds the run with that fifth refusal, and the run whose
+/// failed test another target holds, with the four alone.
 #[test]
 fn a_row_whose_test_failed_in_a_run_its_suite_turned_down_is_a_mismatch_by_that_test() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let checkout = Checkout::read(&top).expect("the checkout's committed files are read");
-    let [(_, ok), (row, red)] = singles(&checkout.catalog);
+    let [(_, ok), (row, red)] = singles(&checkout);
     let scratch = Directory::new("row-stopped-suite-failed");
-    let lane = stopped(&checkout, &scratch.0, &ok, &red);
+    let lane = stopped(&checkout, &scratch.0, &ok, &red, Said::Console);
     let line = format!("mismatch: {row}: workspace missing-result: {red} has no ok outcome");
+    assert_eq!(ended(&checkout, &lane, &row), (1, line.clone()));
+    let scratch = Directory::new("row-stopped-elsewhere-failed");
+    let lane = stopped(&checkout, &scratch.0, &ok, &red, Said::Elsewhere);
     assert_eq!(ended(&checkout, &lane, &row), (1, line));
 }
 
@@ -2140,16 +2265,17 @@ fn below<'a>(receipt: &'a mut Value, path: &[&str]) -> &'a mut Object {
     }
 }
 
-/// `each_stands` holds that each of the five refusals that a lane's stop at its suite's
-/// judgment leaves decides a row over `record` on the run `lane`: the stopped run, under a
-/// receipt that the caller changed in one member. The five are the refusals under no record
-/// that carry `credit`'s words for a `contract.txt` or a `lab-test.txt` that the receipt binds
-/// no digest of, for the contract case's missing line, for the record of the test processes
-/// and for the lab log that cannot be read, taken by the names of those words, at the places
-/// to which [`stopped`] holds them. The row ends as a tool failure, exit 2, whose line gives
-/// the refusal's code and reason: by the first of the five on the run as it stands, and by
-/// each of the five on the run with the other four taken out. A judgment that passes one of
-/// them over gives the suite's saved reason in its place.
+/// `each_stands` holds that each of the four refusals of the two unwritten files decides a
+/// row over `record` on the run `lane`: the stopped run, under a receipt that the caller
+/// changed in one member. The four are the refusals under no record that carry `credit`'s
+/// words for a `contract.txt` or a `lab-test.txt` that the receipt binds no digest of, for
+/// the contract case's missing line and for the lab log that cannot be read, taken by the
+/// names of those words, at the places to which [`stopped`] holds them. The row ends as a
+/// tool failure, exit 2, whose line gives the refusal's code and reason: by the first of the
+/// four on the run as it stands, and by each of the four on the run with the other three taken
+/// out. A judgment that passes one of them over gives the suite's saved reason in its place.
+/// The refusal of the failed test's process, by `credit`'s words for the record of the test
+/// processes, is held as a fifth beside the four, in the same way.
 fn each_stands(checkout: &Checkout<'_>, lane: &Judged, record: &str) {
     let absent = |refused: &Refused| {
         let reason = said(&refused.reason).to_string();
@@ -2183,47 +2309,47 @@ fn each_stands(checkout: &Checkout<'_>, lane: &Judged, record: &str) {
             receipt: lane.receipt.clone(),
             imported_sha256: None,
             passed: lane.passed.clone(),
+            failed: lane.failed.clone(),
             evidence: lane.evidence.clone(),
         };
         assert_eq!(ended(checkout, &alone, record), (2, line(kept)));
     }
 }
 
-/// The four refusals of the two unwritten files, and with them the refusal of the failed
-/// test's process, stand in a row's judgment under a receipt
+/// The four refusals of the two unwritten files stand in a row's judgment under a receipt
 /// whose saved report reads credited: a lane whose suite's judge credited the run goes on to
 /// its `contract` step and to its lab step, so no stop ahead of both left the files unwritten.
 /// The case lays the stopped run and sets `credited` of the receipt's saved report to true.
-/// A build that passes the five over without reading that member, for every completed
+/// A build that passes the four over without reading that member, for every completed
 /// receipt that binds neither file, ends the row by the suite's saved reason here.
 #[test]
 fn the_refusals_of_the_two_unwritten_files_stand_under_a_receipt_whose_saved_report_reads_credited()
 {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let checkout = Checkout::read(&top).expect("the checkout's committed files are read");
-    let [(row, ok), (_, red)] = singles(&checkout.catalog);
+    let [(row, ok), (_, red)] = singles(&checkout);
     let scratch = Directory::new("row-stopped-report-credited");
-    let mut lane = stopped(&checkout, &scratch.0, &ok, &red);
+    let mut lane = stopped(&checkout, &scratch.0, &ok, &red, Said::Console);
     below(&mut lane.receipt, &["selection", "report"]).insert("credited", Value::Bool(true));
     each_stands(&checkout, &lane, &row);
 }
 
-/// The five refusals stand in a row's judgment under a receipt that binds a digest of
+/// The four refusals stand in a row's judgment under a receipt that binds a digest of
 /// `contract.txt` and none of `lab-test.txt`: such a receipt shows a lane that reached its
 /// `contract` step, which is another state than a stop ahead of both steps. The case lays the
 /// stopped run and binds `contract.txt` in the receipt's `inputs`, under the digest that the
 /// receipt binds for the commit's record. `credit` refuses no unbound digest of a file that a
-/// stored receipt binds, so the case holds the arm's rule on its inputs, the refusal, the
-/// receipt and the run's evidence, and not a run that `credit` would give. A build that reads the binding of
-/// `lab-test.txt` alone takes this receipt for the stopped lane's and passes the five over.
+/// stored receipt binds, so the case holds the arm's rule on its two inputs, the refusal and
+/// the receipt, and not a run that `credit` would give. A build that reads the binding of
+/// `lab-test.txt` alone takes this receipt for the stopped lane's and passes the four over.
 #[test]
 fn the_refusals_of_the_two_unwritten_files_stand_under_a_receipt_that_binds_the_contract_file_alone()
  {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let checkout = Checkout::read(&top).expect("the checkout's committed files are read");
-    let [(row, ok), (_, red)] = singles(&checkout.catalog);
+    let [(row, ok), (_, red)] = singles(&checkout);
     let scratch = Directory::new("row-stopped-contract-bound");
-    let mut lane = stopped(&checkout, &scratch.0, &ok, &red);
+    let mut lane = stopped(&checkout, &scratch.0, &ok, &red, Said::Console);
     let inputs = below(&mut lane.receipt, &["inputs"]);
     let digest = inputs
         .get("commit.txt")
@@ -2233,22 +2359,22 @@ fn the_refusals_of_the_two_unwritten_files_stand_under_a_receipt_that_binds_the_
     each_stands(&checkout, &lane, &row);
 }
 
-/// The five refusals stand in a row's judgment under a receipt that binds a digest of
+/// The four refusals stand in a row's judgment under a receipt that binds a digest of
 /// `lab-test.txt` and none of `contract.txt`: a receipt that binds the lab step's log shows a
 /// lane that reached that step, which is another state than a stop ahead of both steps. The
 /// case lays the stopped run and binds `lab-test.txt` in the receipt's `inputs`, under the
 /// digest that the receipt binds for the commit's record. `credit` refuses no unbound digest
-/// of a file that a stored receipt binds, so the case holds the arm's rule on its inputs,
-/// the refusal, the receipt and the run's evidence, and not a run that `credit` would give. A build that reads
+/// of a file that a stored receipt binds, so the case holds the arm's rule on its two inputs,
+/// the refusal and the receipt, and not a run that `credit` would give. A build that reads
 /// the binding of `contract.txt` alone takes this receipt for the stopped lane's and passes
-/// the five over.
+/// the four over.
 #[test]
 fn the_refusals_of_the_two_unwritten_files_stand_under_a_receipt_that_binds_the_lab_log_alone() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let checkout = Checkout::read(&top).expect("the checkout's committed files are read");
-    let [(row, ok), (_, red)] = singles(&checkout.catalog);
+    let [(row, ok), (_, red)] = singles(&checkout);
     let scratch = Directory::new("row-stopped-lab-log-bound");
-    let mut lane = stopped(&checkout, &scratch.0, &ok, &red);
+    let mut lane = stopped(&checkout, &scratch.0, &ok, &red, Said::Console);
     let inputs = below(&mut lane.receipt, &["inputs"]);
     let digest = inputs
         .get("commit.txt")
@@ -2258,60 +2384,86 @@ fn the_refusals_of_the_two_unwritten_files_stand_under_a_receipt_that_binds_the_
     each_stands(&checkout, &lane, &row);
 }
 
-/// A saved report that states no verdict is no refusal of the suite's. The run holds the
-/// suite's evidence with one test, which passed, and beside it a report with no `credited`,
-/// or with one that is no truth value, so nothing says that the lane stopped at its suite's
-/// judgment. A row over a record whose test the run did not hold ends as a tool failure, exit
-/// 2, by the refusal of the unwritten `contract.txt`, the first of the run. A judgment that
-/// reads the member that the receipt's derivation filled as the report's own word passes the
-/// refusals of the unwritten files over and ends the row as a mismatch by its test, on a run
-/// that no judge of the suite turned down.
+/// A saved report that states no verdict is no refusal of the suite's, and a row over such a
+/// run passes no refusal over. The run holds the suite's evidence with one test, which
+/// passed, and beside it a report with no `credited`, or with one that is no truth value, so
+/// nothing says that the lane stopped at its suite's judgment. A row over a record whose test
+/// the run did not hold ends as a tool failure, exit 2, by the first refusal of the run:
+/// of the unwritten `contract.txt` where the run left neither file of its later steps, and
+/// of the saved report that is not credited where the run holds both and its receipt binds
+/// them. A judgment that reads the member that the receipt's derivation filled as the
+/// report's own word passes the refusals of the unwritten files over in the first run, and
+/// one that passes the suite's refusal over whatever the report states does so in the
+/// second; each ends the row as a mismatch by its test, on a run that no judge of the suite
+/// turned down.
 #[test]
 fn a_row_over_a_run_whose_saved_report_states_no_verdict_is_a_tool_failure() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let checkout = Checkout::read(&top).expect("the checkout's committed files are read");
-    let [(_, ok), (row, _)] = singles(&checkout.catalog);
+    let [(_, ok), (row, _)] = singles(&checkout);
     let whole = |record: String| record;
-    let unbound = "the receipt binds no digest for contract.txt";
-    let line = format!("tool-failure: {row}: workspace unbound-input: {unbound}");
+    let script = fs::read_to_string(checkout.top.join(LANE_SCRIPT)).expect("the lane's script");
+    let case = script
+        .lines()
+        .find_map(|line| line.strip_prefix("CONTRACT_CASE="));
+    let contract = format!(
+        "test {} ... ok\n",
+        case.expect("the script's contract case")
+    );
+    let lab = listed_cases(&script, LAB_CASES).expect("the script lists its lab cases");
+    let lab: String = lab
+        .iter()
+        .map(|case| format!("test {case} ... ok\n"))
+        .collect();
+    let unbound = "unbound-input: the receipt binds no digest for contract.txt";
+    let refused = "selection-refused: the saved report.json is not credited";
     for report in [
         "{}",
         r#"{"credited": null}"#,
         r#"{"credited": 0}"#,
         r#"{"credited": ""}"#,
     ] {
-        let scratch = Directory::new("row-report-states-no-verdict");
-        let lane = laid(&checkout, &scratch.0, (&ok, None), report, &whole);
-        assert_eq!(ended(&checkout, &lane, &row), (2, line.clone()), "{report}");
+        for (late, first) in [(false, unbound), (true, refused)] {
+            let scratch = Directory::new("row-report-states-no-verdict");
+            if late {
+                for (name, text) in [(CONTRACT, &contract), (LAB_LOG, &lab)] {
+                    fs::write(scratch.0.join(name), text).expect("a later step's file");
+                }
+            }
+            let tests = (ok.as_str(), None);
+            let lane = laid(&checkout, &scratch.0, tests, report, &whole, Said::Console);
+            let line = format!("tool-failure: {row}: workspace {first}");
+            assert_eq!(ended(&checkout, &lane, &row), (2, line), "{report} {late}");
+        }
     }
 }
 
 /// One refusal more is passed over and no other. Beside the row of the failed test's process,
 /// the record of peak memory holds a row of a second executable of that process's name, which
-/// no line of the suite's output names. That row is no outcome of the suite: `credit` names
-/// it as the record's gap, and each row of the run, the one whose test failed and the one
-/// whose test passed, ends as a tool failure, exit 2, by it. A judgment that named the failed
-/// test's process as the record's gap and passed that refusal over would give each row its
-/// own verdict on a run whose record of the test processes does not stand.
+/// no line of the suite's output names. That row is no outcome of the suite, so the record
+/// does not agree with the run: each row of the run, the one whose test failed and the one
+/// whose test passed, ends as a tool failure, exit 2, by `credit`'s refusal of the record,
+/// which names the first row that did not exit 0. A judgment that looked at the failed test's
+/// process alone and passed that refusal over would give each row its own verdict on a run
+/// whose record of the test processes does not stand.
 #[test]
 fn a_record_of_the_test_processes_with_another_gap_stays_a_tool_failure_beside_a_failed_test() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let checkout = Checkout::read(&top).expect("the checkout's committed files are read");
-    let [(passed, ok), (failed, red)] = singles(&checkout.catalog);
+    let [(passed, ok), (failed, red)] = singles(&checkout);
     let failing = failing_process(&checkout, &red);
     let second = |record: String| format!("{record}{failing}-0b\texit 0\t2048\t1024\n");
     let scratch = Directory::new("row-stopped-second-row");
-    let turned_down = turned_down();
+    let tests = (ok.as_str(), Some(red.as_str()));
     let lane = laid(
         &checkout,
         &scratch.0,
-        (&ok, Some(&red)),
-        &turned_down,
+        tests,
+        &turned_down(),
         &second,
+        Said::Console,
     );
-    let gap = format!(
-        "{PROCESS_GAP}: peak-rss.txt holds a row of {failing}-0b, which no Running line of the run names"
-    );
+    let gap = failed_process(&checkout, &red);
     for row in [passed, failed] {
         let line = format!("tool-failure: {row}: workspace missing-result: {gap}");
         assert_eq!(ended(&checkout, &lane, &row), (2, line));
@@ -2322,17 +2474,18 @@ fn a_record_of_the_test_processes_with_another_gap_stays_a_tool_failure_beside_a
 /// failed and an exit status ended it. In the first run the process of the passed test ends
 /// with the status 3 beside the failed test's process, and in the second a signal ends the
 /// failed test's process, whose row then holds no peak of its own. Each row of each run ends
-/// as a tool failure, exit 2, by that process's refusal. A judgment that passed over each row
-/// that did not exit 0 would give the first run's rows their own verdicts.
+/// as a tool failure, exit 2, by `credit`'s refusal of the record: in the first run it names
+/// the first row that did not exit 0, in the order of the script's test processes, and in
+/// the second the row with no peak of its own. A judgment that passed over each row that did
+/// not exit 0 would give the first run's rows their own verdicts.
 #[test]
 fn a_test_process_that_no_failed_test_ended_stays_a_tool_failure_beside_a_failed_test() {
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let checkout = Checkout::read(&top).expect("the checkout's committed files are read");
-    let [(passed, ok), (failed, red)] = singles(&checkout.catalog);
+    let [(passed, ok), (failed, red)] = singles(&checkout);
     let script = fs::read_to_string(checkout.top.join(LANE_SCRIPT)).expect("the lane's script");
-    let passing = process_of(&checkout, &processes(&script), &ok);
+    let passing = failing_process(&checkout, &ok);
     let failing = failing_process(&checkout, &red);
-    let turned_down = turned_down();
     let changed = |record: String, from: &str, to: &str| {
         assert_eq!(record.matches(from).count(), 1, "{record}");
         record.replace(from, to)
@@ -2345,10 +2498,18 @@ fn a_test_process_that_no_failed_test_ended_stays_a_tool_failure_beside_a_failed
         let row = format!("{failing}-0a\texit 101\t2048\t1024\n");
         changed(record, &row, &format!("{failing}-0a\tsignal 6\t2048\n"))
     };
+    let names = processes(&script);
+    let first = names
+        .iter()
+        .find(|name| **name == passing || **name == failing);
+    let first = match first {
+        Some(first) if *first == passing => format!("{passing}-0a (exit 3)"),
+        _ => format!("{failing}-0a (exit 101)"),
+    };
     let runs: [(&dyn Fn(String) -> String, String); 2] = [
         (
             &exited,
-            format!("peak-rss.txt holds a row of {passing}-0a (exit 3), which did not exit 0"),
+            format!("peak-rss.txt holds a row of {first}, which did not exit 0"),
         ),
         (
             &signalled,
@@ -2359,12 +2520,14 @@ fn a_test_process_that_no_failed_test_ended_stays_a_tool_failure_beside_a_failed
     ];
     for (record, gap) in runs {
         let scratch = Directory::new("row-stopped-other-process");
+        let tests = (ok.as_str(), Some(red.as_str()));
         let lane = laid(
             &checkout,
             &scratch.0,
-            (&ok, Some(&red)),
-            &turned_down,
+            tests,
+            &turned_down(),
             record,
+            Said::Console,
         );
         for row in [&passed, &failed] {
             let line =
@@ -2372,5 +2535,56 @@ fn a_test_process_that_no_failed_test_ended_stays_a_tool_failure_beside_a_failed
             let (exit, ended) = ended(&checkout, &lane, row);
             assert!(exit == 2 && ended.starts_with(&line), "{ended}");
         }
+    }
+}
+
+/// The failed tests are the ones that the receipt's derivation read, and where the run left
+/// an outcome file for each program those are the files' names and not the console's. In the
+/// first run another writer cuts the console's line of the failed test, so the console names
+/// no failed test and the program's outcome file alone does: the row over that test is a
+/// mismatch by it, exit 1, and the row whose test passed is refused by the suite's reason. In
+/// the second run the console shows a failed line of the test and the program's outcome file
+/// holds it as passed: no failed test of that program is recorded, so its exit is no outcome
+/// of the suite and each row ends as a tool failure, exit 2, by `credit`'s refusal of the
+/// record. A judgment that read the console again would end the first run's rows as tool
+/// failures and give the second run's rows their own verdicts.
+#[test]
+fn the_failed_tests_of_a_row_s_run_are_the_outcome_files_where_the_run_left_them() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let checkout = Checkout::read(&top).expect("the checkout's committed files are read");
+    let [(passed, ok), (failed, red)] = singles(&checkout);
+    let whole = |record: String| record;
+    let tests = (ok.as_str(), Some(red.as_str()));
+    let scratch = Directory::new("row-stopped-outcome-file");
+    let lane = laid(
+        &checkout,
+        &scratch.0,
+        tests,
+        &turned_down(),
+        &whole,
+        Said::Record,
+    );
+    let failing = failing_process(&checkout, &red);
+    assert_eq!(lane.failed, [Text::from(failing.as_str())]);
+    let line = format!("mismatch: {failed}: workspace missing-result: {red} has no ok outcome");
+    assert_eq!(ended(&checkout, &lane, &failed), (1, line));
+    let none = "no refusal names the row's selection, and a run with a refusal credits none";
+    let line =
+        format!("tool-failure: {passed}: workspace selection-refused: {TURNED_DOWN}; {none}");
+    assert_eq!(ended(&checkout, &lane, &passed), (2, line));
+    let scratch = Directory::new("row-stopped-console-alone");
+    let lane = laid(
+        &checkout,
+        &scratch.0,
+        tests,
+        &turned_down(),
+        &whole,
+        Said::ConsoleAlone,
+    );
+    assert_eq!(lane.failed, Vec::<Text>::new());
+    let gap = failed_process(&checkout, &red);
+    for row in [passed, failed] {
+        let line = format!("tool-failure: {row}: workspace missing-result: {gap}");
+        assert_eq!(ended(&checkout, &lane, &row), (2, line));
     }
 }

@@ -91,7 +91,6 @@ use std::path::Path;
 
 use super::admit::{CATALOG, Checkout};
 use super::checker::{Checker, QUINT};
-use super::command::Judged;
 use super::credit::Refused;
 use super::fault::Fault;
 use super::pointer::family_model;
@@ -308,12 +307,12 @@ impl Arm for Quint {
         }
     }
 
-    fn passed_over(&self, lane: &Judged, refused: &Refused) -> Result<bool, Fault> {
-        let Value::Object(receipt) = &lane.receipt else {
-            return Ok(false);
+    fn passed_over(&self, refused: &Refused, receipt: &Value) -> bool {
+        let Value::Object(receipt) = receipt else {
+            return false;
         };
         if refused.code != UNNAMED_TOOLS {
-            return Ok(false);
+            return false;
         }
         let completed = matches!(
             receipt.get("completion"),
@@ -329,7 +328,7 @@ impl Arm for Quint {
             }
             _ => false,
         };
-        Ok(completed && joined && unnamed)
+        completed && joined && unnamed
     }
 
     fn unstored(&self) -> Result<(), Fault> {

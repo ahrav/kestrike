@@ -497,6 +497,8 @@ pub(super) struct Judged {
     /// itself lists the names under no target. Empty where the judgment derived no such
     /// receipt: with no receipt path, for a checker's lane and for the barrier scan.
     pub passed: Passed,
+    /// The targets under which the lane's run failed a name, by the same reading.
+    pub failed: Vec<Text>,
     /// The evidence directory that the judgment read.
     pub evidence: PathBuf,
 }
@@ -545,6 +547,7 @@ pub(super) fn judged(
     let mut scanned = Vec::new();
     let mut fallback = None;
     let mut passed = Passed::new();
+    let mut failed = Vec::new();
     let mut imported_sha256 = None;
     let receipt = match receipt_path {
         Some(path) => {
@@ -588,8 +591,8 @@ pub(super) fn judged(
                         derived.into_receipt()
                     }
                     None => {
-                        let (receipt, by_target) = derived(&run, evidence)?;
-                        passed = by_target;
+                        let (receipt, by_target, failing) = derived(&run, evidence)?;
+                        (passed, failed) = (by_target, failing);
                         receipt
                     }
                 };
@@ -640,6 +643,7 @@ pub(super) fn judged(
             receipt,
             imported_sha256,
             passed,
+            failed,
             evidence: evidence.to_owned(),
         });
     }
@@ -670,6 +674,7 @@ pub(super) fn judged(
         receipt,
         imported_sha256,
         passed,
+        failed,
         evidence: evidence.to_owned(),
     })
 }

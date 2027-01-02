@@ -13,7 +13,7 @@ use std::path::Path;
 use super::super::admit::{Checkout, INVENTORY, WORKFLOW};
 use super::super::arguments::{KEYED, parse};
 use super::super::checker::{Checker, QUINT};
-use super::super::command::{Judged, judged};
+use super::super::command::judged;
 use super::super::credit::Refused;
 use super::super::evidence::named;
 use super::super::pointer::WORKSPACE;
@@ -1056,8 +1056,8 @@ impl Arm for Stating {
         &[LOOM]
     }
 
-    fn passed_over(&self, _lane: &Judged, _refused: &Refused) -> Result<bool, Fault> {
-        Ok(true)
+    fn passed_over(&self, _refused: &Refused, _receipt: &Value) -> bool {
+        true
     }
 
     /// The search stands behind the read of the saved receipt, and here it puts another

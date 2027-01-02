@@ -616,11 +616,12 @@ pub(super) type Passed = Vec<(Text, Vec<Text>)>;
 type Names = (Passed, Vec<Text>);
 
 /// `ran` returns the names a run passed, by target, and the names it failed, each in the order
-/// of `summaries`, a document of the run's parsed summaries by target.
-fn ran(summaries: &Object) -> Result<Names, Fault> {
-    let (mut passed, mut failed) = (Vec::new(), Vec::new());
+/// of `summaries`, a document of the run's parsed summaries by target, and beside them each
+/// target under which the run failed a name.
+fn ran(summaries: &Object) -> Result<(Names, Vec<Text>), Fault> {
+    let (mut passed, mut failed, mut failing) = (Vec::new(), Vec::new(), Vec::new());
     for (target, summary) in summaries.iter() {
-        let mut executed = Vec::new();
+        let (mut executed, held) = (Vec::new(), failed.len());
         for (names, kind) in [(&mut executed, "ok"), (&mut failed, "FAILED")] {
             let Value::Array(listed) = member(summary, kind)? else {
                 return Err(Fault::new(
@@ -639,8 +640,11 @@ fn ran(summaries: &Object) -> Result<Names, Fault> {
             }
         }
         passed.push((target.clone(), executed));
+        if failed.len() > held {
+            failing.push(target.clone());
+        }
     }
-    Ok((passed, failed))
+    Ok(((passed, failed), failing))
 }
 
 /// `parsed_run` returns the names the text of `run` passed, by target, and the names it
@@ -732,18 +736,24 @@ fn digests(lane: &LaneRun<'_>, held: &mut Held<'_>, fuzz: bool) -> Result<Object
 /// `pins.txt` holds more than [`super::shared::PINS_LINES`] lines or more than
 /// [`super::shared::PINS_BYTES`] bytes.
 pub fn build_receipt(lane: &LaneRun<'_>, evidence: &Path) -> Result<Value, Fault> {
-    derived(lane, evidence).map(|(receipt, _)| receipt)
+    derived(lane, evidence).map(|(receipt, ..)| receipt)
 }
 
 /// `derived` is [`build_receipt`] with, beside the receipt, the names that the lane's run
 /// passed under the target that reported each: the names the receipt lists as one sorted list
 /// under `executed`, from the same reading of the run. A lane whose receipt lists no executed
-/// name gives none.
+/// name gives none. Behind them stand the targets under which the run failed a name, by the
+/// selection judge's summaries of that reading, which hold the names of each program's outcome
+/// file where the evidence holds such files; a run whose judgment gave no summaries names
+/// none.
 ///
 /// # Errors
 ///
 /// The faults of [`build_receipt`].
-pub(super) fn derived(lane: &LaneRun<'_>, evidence: &Path) -> Result<(Value, Passed), Fault> {
+pub(super) fn derived(
+    lane: &LaneRun<'_>,
+    evidence: &Path,
+) -> Result<(Value, Passed, Vec<Text>), Fault> {
     let (job, module) = (lane.job, lane.module);
     let fuzz = declared_lanes(lane.inventory, false)?.contains(job);
     let report_path = named(evidence, "report.json");
@@ -828,7 +838,7 @@ pub(super) fn derived(lane: &LaneRun<'_>, evidence: &Path) -> Result<(Value, Pas
         Some(judged) => judged.report.as_ref().unwrap_or(&empty),
         None => report.as_ref().unwrap_or(&empty),
     };
-    let (mut passed, mut failed) = (Passed::new(), Vec::new());
+    let (mut passed, mut failed, mut failing) = (Passed::new(), Vec::new(), Vec::new());
     let mut executions = Integer::from(0u64);
     if fuzz {
         let path = named(evidence, "fuzz.json");
@@ -841,7 +851,11 @@ pub(super) fn derived(lane: &LaneRun<'_>, evidence: &Path) -> Result<(Value, Pas
         }
     } else if let Some(run) = &run {
         let names = match judged.as_ref().and_then(|judged| judged.summaries.as_ref()) {
-            Some(summaries) => Ok(ran(summaries)?),
+            Some(summaries) => {
+                let (names, targets) = ran(summaries)?;
+                failing = targets;
+                Ok(names)
+            }
             None => parsed_run(run)?,
         };
         match names {
@@ -988,7 +1002,7 @@ pub(super) fn derived(lane: &LaneRun<'_>, evidence: &Path) -> Result<(Value, Pas
         Value::String(text!("bash scripts/rust-lane.sh ", name)),
     );
     receipt.insert("ci", Value::Object(lane.ci.clone()));
-    Ok((Value::Object(receipt), passed))
+    Ok((Value::Object(receipt), passed, failing))
 }
 
 #[cfg(test)]
