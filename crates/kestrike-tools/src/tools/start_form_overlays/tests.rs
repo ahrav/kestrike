@@ -1416,6 +1416,13 @@ const MARKER: &str = "\n#[cfg(debug_assertions)]\n\
 /// line or Cargo's exit. A control build at the supervisor's limit gives the limit's line, and
 /// one whose stop the supervisor's end does not confirm ends the row and is said on standard
 /// error. And an exchanged form that does not take its bytes back ends the row by its path.
+///
+/// Two answers hold the control build to the laid bytes and to whole messages. A pass whose
+/// own build wrote the exchanged form gets `no verdict` ahead of the marker, with no control
+/// build started: a check that marks whatever the file holds and then writes the lay's bytes
+/// back prints `compiles over` for a build of other bytes. And a control build whose messages
+/// end behind the marker's error, with no closing line, gets `no verdict`: a check that takes
+/// the marker's error from messages that are cut prints `compiles over`.
 #[test]
 fn a_pass_counts_only_behind_a_control_build_that_fails_by_the_marker_of_its_mode() {
     let Some(fixture) = Fixture::admitted() else {
@@ -1524,6 +1531,15 @@ fn a_pass_counts_only_behind_a_control_build_that_fails_by_the_marker_of_its_mod
         "",
         2,
     );
+    let rewritten = "printf 'a form of the build\\n' > \"$form\"\ngood\n";
+    let unlaid = "the exchanged form src/kind/form.rs does not hold the bytes that the lay wrote, \
+                  behind the build of the pass with debug assertions on";
+    turned_down(rewritten, "refused\n", unlaid, "", 1);
+    let cut = format!(
+        "{}: Cargo's messages hold no closing line of a build that failed",
+        control("on")
+    );
+    turned_down("good\n", "(refused) | head -n 1\nexit 101\n", &cut, "", 2);
 }
 
 /// The unit's record is opened as a regular file of a bounded size. A record that is a pipe

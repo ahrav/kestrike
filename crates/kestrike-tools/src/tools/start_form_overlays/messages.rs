@@ -205,47 +205,80 @@ pub(super) struct Unit {
     pub(super) named: Named,
 }
 
-/// `unit` reads from the build's `messages` what a build that compiled the row's unit prints: the
-/// one closing line of the build, a line that reads as a JSON object whose `reason` is
-/// `build-finished`, which has to be the last line that reads as a JSON object and to state a
-/// `success` that is true, and the one artifact line of the row's own unit,
-/// one whose `reason` is `compiler-artifact`, whose `target.src_path` is the row's library root
-/// inside the start tree at `tree` ([`formed`]) and whose `profile.test` is true. Cargo prints
-/// one closing line for one call, behind every other message, so a second closing line and a
-/// message behind the closing line are no print of one build. The library
-/// root tells the unit from every other package's, and the test profile's mark tells it from the
-/// same library compiled for another target of the package.
+/// The lines of a build's `messages` that open with `{` and read as JSON, in Cargo's order.
+fn parsed(messages: &str) -> Vec<Value> {
+    let lines = messages.lines().filter(|line| line.starts_with('{'));
+    lines.filter_map(|line| json::parse(line).ok()).collect()
+}
+
+/// What a member of a message states as true or false, and `None` for any other value.
+fn flag(value: Option<&Value>) -> Option<bool> {
+    match value {
+        Some(Value::Bool(stated)) => Some(*stated),
+        _ => None,
+    }
+}
+
+/// `closed` holds the messages `read` of one build to their end: one closing line, a line whose
+/// `reason` is `build-finished`, which is the last of them and states the `success` that
+/// `succeeded` names. Cargo prints one closing line for one call, behind every other message,
+/// so a second closing line and a message behind the closing line are no print of one build,
+/// and messages with no closing line at their end are cut.
 ///
 /// # Errors
 ///
-/// `Cargo's messages hold no closing line of a build that succeeded`, for no closing line and
-/// for one that states no success; `Cargo's messages hold N closing lines, and one build prints
-/// one`; `Cargo's closing line is not the last of its messages`; and, behind the closing line,
-/// `Cargo's messages name no artifact of the library test target at ROOT` and `Cargo's messages
-/// name N artifacts of the library test target at ROOT, and the tool judges one`, since two such
-/// lines can state two answers.
-pub(super) fn unit(row: &Row<'_>, tree: &Path, messages: &str) -> Result<Unit, String> {
-    let lines = messages.lines().filter(|line| line.starts_with('{'));
-    let read: Vec<Value> = lines.filter_map(|line| json::parse(line).ok()).collect();
-    let stated = |value: Option<&Value>| match value {
-        Some(Value::Bool(stated)) => Some(*stated),
-        _ => None,
-    };
+/// `Cargo's messages hold N closing lines, and one build prints one`; `Cargo's messages hold no
+/// closing line of a build that succeeded`, or `that failed`, for no closing line and for one
+/// that states another end; and `Cargo's closing line is not the last of its messages`.
+fn closed(read: &[Value], succeeded: bool) -> Result<(), String> {
     let closing = |line: &Value| string(line, "reason") == Some("build-finished");
     let closings = read.iter().filter(|line| closing(line)).count();
-    let succeeded = |line: &&Value| closing(line) && stated(member(line, "success")) == Some(true);
     if closings > 1 {
         return Err(format!(
             "Cargo's messages hold {closings} closing lines, and one build prints one"
         ));
     }
-    if !read.iter().any(|line| succeeded(&line)) {
-        return Err("Cargo's messages hold no closing line of a build that succeeded".to_owned());
+    let ended = |line: &Value| closing(line) && flag(member(line, "success")) == Some(succeeded);
+    if !read.iter().any(ended) {
+        let end = if succeeded { "succeeded" } else { "failed" };
+        return Err(format!(
+            "Cargo's messages hold no closing line of a build that {end}"
+        ));
     }
     if !read.last().is_some_and(closing) {
         return Err("Cargo's closing line is not the last of its messages".to_owned());
     }
-    let profile = |line: &Value, key: &str| stated(member(member(line, "profile")?, key));
+    Ok(())
+}
+
+/// `failed` holds the `messages` of a control build to the end of a build that failed, by
+/// [`closed`]: messages that are cut behind the marker's error show no whole build.
+///
+/// # Errors
+///
+/// The words of [`closed`] for a build that failed.
+pub(super) fn failed(messages: &str) -> Result<(), String> {
+    closed(&parsed(messages), false)
+}
+
+/// `unit` reads from the build's `messages` what a build that compiled the row's unit prints: the
+/// one closing line of the build, which has to be the last line that reads as a JSON object and
+/// to state a `success` that is true ([`closed`]), and the one artifact line of the row's own unit,
+/// one whose `reason` is `compiler-artifact`, whose `target.src_path` is the row's library root
+/// inside the start tree at `tree` ([`formed`]) and whose `profile.test` is true. The library
+/// root tells the unit from every other package's, and the test profile's mark tells it from the
+/// same library compiled for another target of the package.
+///
+/// # Errors
+///
+/// The words of [`closed`] for a build that succeeded; and, behind the closing line,
+/// `Cargo's messages name no artifact of the library test target at ROOT` and `Cargo's messages
+/// name N artifacts of the library test target at ROOT, and the tool judges one`, since two such
+/// lines can state two answers.
+pub(super) fn unit(row: &Row<'_>, tree: &Path, messages: &str) -> Result<Unit, String> {
+    let read = parsed(messages);
+    closed(&read, true)?;
+    let profile = |line: &Value, key: &str| flag(member(member(line, "profile")?, key));
     let units: Vec<&Value> = read
         .iter()
         .filter(|line| {

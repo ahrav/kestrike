@@ -78,7 +78,9 @@ what the compiler ran and not at where the flag stood. And the record says that 
 exchanged file, which a source can take in as text, by `include_str!`.
 
 Behind a pass whose build ended well and showed the four, and ahead of
-any word that the pass counts, the tool appends one marker of two items to
+any word that the pass counts, the tool holds the exchanged file to the
+bytes that the lay wrote, since a build that wrote the file compiled
+other bytes than the laid ones, and appends one marker of two items to
 the exchanged file, in the start tree alone: a `compile_error!` under
 `cfg(debug_assertions)` and another under `cfg(not(debug_assertions))`,
 each with a fixed text of its own, one naming `on` and one `off`. It runs
@@ -86,8 +88,10 @@ the pass's own command again, word for word, in the same environment and
 directory, under the same supervisor and limit, and reads its messages by
 the same reader. The pass counts only where that build fails and its
 messages hold the marker's text of the mode that the pass asked for, as an
-error whose place is the exchanged file at that item's line, and do not
-hold the other text. Then the exchanged file takes the bytes back that the
+error whose place is the exchanged file at that item's line, do not
+hold the other text, and end as the messages of one build that failed
+end, with its one closing line as the last message: messages that are cut
+behind the marker's error count for nothing. Then the exchanged file takes the bytes back that the
 lay wrote, and the tool reads and compares them ahead of any further
 build. A control build that ends well gives the row `no verdict`: the
 exchanged file was read and not compiled. One that holds the other mode's
@@ -192,7 +196,8 @@ or by its whole path, but for one that stands plain, and two lines beside
 the row's own, the artifact line of another unit with an output and a
 record of its own and a line that states a target's name alone. One case
 holds the control build: the marker that the tool appends, the bytes that
-each pass builds, and ten answers to a control build that give `no
+each pass builds, and twelve answers of a pass or of its control build
+that give `no
 verdict`. One holds a record that is a pipe, in a second process of the
 test executable, and a record above the bound; one a name of the record
 whose `..` stands behind a link; and one the listing, which a signal ends
@@ -236,7 +241,13 @@ The control build shows the compile at the marker's place, the end of the
 exchanged file, in the mode that `cfg(debug_assertions)` reads, and for
 the exchanged file alone. It does not show that each line of that file is
 compiled: an item of it that stands under a condition of its own is
-compiled or left out as that condition reads. A Cargo that takes the
+compiled or left out as that condition reads. It reads the errors of a
+build and not the unit that gave each: where the row's own unit took the
+exchanged file in as text and another unit of the same build compiled it,
+the control build would fail by the marker and the pass would count. In
+the build that the tool starts, no
+unit but the kernel crate's library test target compiles a file of either
+row's directory. A Cargo that takes the
 marked file for fresh starts no compiler, ends well and gives the row no
 verdict.
 
@@ -255,9 +266,10 @@ answer holds the first direction of the list for a laid source file other
 than the exchanged one: a record that leaves that one file out gets no
 verdict by the file's name, and a tool that counts such a file as read,
 off the list and not named by the record, fails the case of the answers.
-Five wrong forms were each run once against the case that turns it away,
+Seven wrong forms were each run once against the case that turns it away,
 and each fails it: a listing that waits for its Git with no look at the
 record of signals, the tool with no control build under the two cases of
 a flag and of a file read as text, a read of the record as it stands, a
-compare of a record's name by its text, and a reader that takes the first
-closing line.
+compare of a record's name by its text, a reader that takes the first
+closing line, a control build over a file that the pass's build wrote,
+and a control build that counts on messages that are cut.

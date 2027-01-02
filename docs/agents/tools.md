@@ -5002,14 +5002,19 @@ root's path and not the package's name, which stands on an artifact line inside 
 Cargo's.
 
 Behind the four, and ahead of any word that the pass counts, the tool makes the pass's control
-build. It appends one marker of two items to the exchanged file, in the start tree alone: a
+build. It first holds the exchanged file to the bytes that the lay wrote: a file that the pass's
+own build wrote gives the row no verdict, since that build compiled other bytes than the laid
+ones. It appends one marker of two items to the exchanged file, in the start tree alone: a
 `compile_error!` under `cfg(debug_assertions)` with the text `start-form-overlays control: debug
 assertions on`, and one under `cfg(not(debug_assertions))` with the text `start-form-overlays
 control: debug assertions off`. It starts the pass's own command once more, word for word, in the
 same environment and directory and under the same supervisor and limit, with message files of its
 own, and reads the messages as it reads a pass's. The pass counts only where that build fails and
 its messages hold the text of the mode that the pass asked for, as an error whose place is the
-exchanged file at that item's line, and do not hold the other text. Then the tool writes the bytes
+exchanged file at that item's line, and do not hold the other text, and where those messages end as
+the messages of one build that failed end: with one closing line, `"reason":"build-finished"` with
+`"success":false`, as the last message, so messages that are cut behind the marker's error count
+for nothing. Then the tool writes the bytes
 that the lay wrote back to the exchanged file, reads the file and compares, ahead of any further
 build. A control build that ends well shows that the build read the exchanged file and did not
 compile it, as under a source that takes the file in as text alone, by `include_str!`. One that
@@ -5056,6 +5061,8 @@ One line a row goes to standard output, in the table's order, and each notice to
 | An entry of the row's list of unread files is no laid source file of the row, or stands in the list more than once | `ROW: no verdict: the row states ENTRY as read by no build of its start form, and the row lays no source file at that path`, or `ROW: no verdict: the row states ENTRY more than once as read by no build of its start form` | 3 |
 | Behind the row's list, the first laid source file in the listing's order that meets one: the record does not name it, for a file off the row's list, or names it, for one on it | The line of the exchanged file with that file as `FILE`, for a file off the row's list, or `ROW: no verdict: the record RECORD names FILE, which the row states as read by no build of its start form`, for one on it | 3 |
 | The control build of a pass ended well | `ROW: no verdict: the control build of the pass with debug assertions ASKED ended well, so the build read the exchanged form FILE and did not compile it`, with `ASKED` as `on` or `off` and `FILE` the exchanged file by its path inside the start tree | 3 |
+| The exchanged file does not hold the lay's bytes behind a pass's build | `ROW: no verdict: the exchanged form FILE does not hold the bytes that the lay wrote, behind the build of the pass with debug assertions ASKED` | 3 |
+| The control build's messages hold the marker's error and do not end as one build that failed | `ROW: no verdict: the control build of the pass with debug assertions ASKED: WORDS`, with `WORDS` one of `Cargo's messages hold no closing line of a build that failed`, `Cargo's messages hold N closing lines, and one build prints one` and `Cargo's closing line is not the last of its messages` | 3 |
 | Its messages hold the marker's text of the other mode | `ROW: no verdict: the pass asked for debug assertions ASKED, and the compiler of its control build ran with them OTHER` | 3 |
 | It failed without either text | `ROW: no verdict: the control build of the pass with debug assertions ASKED failed without the marker's error: ERROR`, with `ERROR` the first error as a row's line words it, by its file and line, or `ROW: no verdict: the control build of the pass with debug assertions ASKED failed with no compiler error, Cargo's exit N`, behind the last 40 lines of Cargo's standard error | 3 |
 | It passed its limit, or its stop is not confirmed | The limit's line, or `ROW: no verdict: the stop of the control build of the pass with debug assertions ASKED is not confirmed: WORDS`, beside the notice of that stop on standard error | 3 |

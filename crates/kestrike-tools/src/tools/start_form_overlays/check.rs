@@ -78,7 +78,7 @@ use std::time::Duration;
 use super::NAME;
 use super::install;
 use super::lock;
-use super::messages::{Fault, Named, Place, Written, faults, sources, unit};
+use super::messages::{Fault, Named, Place, Written, failed, faults, sources, unit};
 use super::table::{Lock, Row};
 use crate::environ::{Environ, get, set};
 use crate::json::Value;
@@ -985,12 +985,16 @@ fn marker(bytes: &[u8]) -> (String, [u64; 2]) {
 /// Such a build leaves two things open. Its record says that the compiler read the exchanged
 /// form, and a source can take that file in as text. And its artifact line states the debug
 /// assertions of the unit's profile, and a flag of the operator's Cargo configuration can set
-/// the compiler's own behind the profile's. So the tool appends the marker of [`marker`] to
+/// the compiler's own behind the profile's. So the tool first holds the exchanged form to the
+/// bytes that the lay wrote, since a build that wrote the file compiled other bytes than the
+/// laid ones; it appends the marker of [`marker`] to
 /// the exchanged form, in the start tree alone, and runs the pass's own command again by
 /// [`ran`], with two message files of its own. The pass counts only where that build fails and
 /// its messages (`messages::faults`) hold the marker's text of the mode that the pass asked
-/// for, as an error whose place is the exchanged form at that item's line, and do not hold the
-/// other text. Behind the build, on each way out, the tool writes the bytes that the lay wrote
+/// for, as an error whose place is the exchanged form at that item's line, do not hold the
+/// other text, and end as the messages of one build that failed end (`messages::failed`), so
+/// messages that are cut behind the marker's error count for nothing. Behind the build, on
+/// each way out, the tool writes the bytes that the lay wrote
 /// back to the exchanged form, reads the file and compares, ahead of any further build. It
 /// writes no other file of the start tree and none of the checkout.
 ///
@@ -1000,14 +1004,19 @@ fn marker(bytes: &[u8]) -> (String, [u64; 2]) {
 /// # Errors
 ///
 /// The outcome of a row that ends here, each with no verdict and in this order: `a signal ended
-/// the row`; the exchanged form's path and the error's kind for a marker that was not written;
+/// the row`; the exchanged form's path and the error's kind for a file that does not read, and
+/// `the exchanged form FORM does not hold the bytes that the lay wrote, behind the build of the
+/// pass with debug assertions ASKED`; the exchanged form's path and the error's kind for a
+/// marker that was not written;
 /// the outcomes of [`ran`]; the exchanged form's path and the error's kind where its bytes are
 /// not written back or not read, and `the exchanged form FORM does not hold the bytes that the
 /// lay wrote, behind CONTROL`, with `CONTROL` as `the control build of the pass with debug
 /// assertions ASKED`; `the stop of CONTROL is not confirmed: WORDS`, with the words that `stop`
 /// took; the limit's line; `the build's supervisor: KIND`; `CONTROL ended well, so
 /// the build read the exchanged form FORM and did not compile it`; `the pass asked for debug
-/// assertions ASKED, and the compiler of its control build ran with them OTHER`; and, for a
+/// assertions ASKED, and the compiler of its control build ran with them OTHER`; `CONTROL: WORDS`,
+/// with the words of `messages::failed`, for messages that hold the marker's error and do not
+/// end as one build that failed; and, for a
 /// build that failed without either text, `CONTROL failed without the marker's error: LINE`,
 /// with the first error as [`worded`] words it, or `CONTROL failed with no compiler error,
 /// Cargo's exit N` behind the last lines of Cargo's standard error.
@@ -1023,6 +1032,22 @@ fn controlled(
     if run.interrupt.recorded().is_some() {
         return Err(no_verdict("a signal ended the row"));
     }
+    let asked = usize::from(!which.assertions);
+    let mode = ["on", "off"];
+    let control = format!(
+        "the control build of the pass with debug assertions {}",
+        mode[asked]
+    );
+    let module = row.overlay.module();
+    let [form, start_form] = row.overlay.form.map(|name| format!("{module}/{name}"));
+    let stood = fs::read(&lay.form).map_err(|error| no_verdict(unread(&lay.form, &error)))?;
+    if stood != lay.bytes {
+        return Err(no_verdict(format!(
+            "the exchanged form {form} does not hold the bytes that the lay wrote, behind the \
+             build of the pass with debug assertions {}",
+            mode[asked]
+        )));
+    }
     let (marker, lines) = marker(&lay.bytes);
     let marked = fs::OpenOptions::new().append(true).open(&lay.form);
     let marked = marked.and_then(|mut form| form.write_all(marker.as_bytes()));
@@ -1035,14 +1060,6 @@ fn controlled(
         timed_out,
         read,
     } = ran?;
-    let asked = usize::from(!which.assertions);
-    let mode = ["on", "off"];
-    let control = format!(
-        "the control build of the pass with debug assertions {}",
-        mode[asked]
-    );
-    let module = row.overlay.module();
-    let [form, start_form] = row.overlay.form.map(|name| format!("{module}/{name}"));
     match restored {
         Err(error) => return Err(no_verdict(unread(&lay.form, &error))),
         Ok(stands) if stands != lay.bytes => {
@@ -1088,7 +1105,7 @@ fn controlled(
         place: Place::Laid(start_form, lines[asked]),
     };
     if found.contains(&marked) {
-        return Ok(());
+        return failed(&read).map_err(|words| no_verdict(format!("{control}: {words}")));
     }
     Err(no_verdict(match found.first() {
         Some(fault) => format!(
