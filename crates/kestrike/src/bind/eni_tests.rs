@@ -342,7 +342,7 @@ fn ambiguous_primary_or_foreign_interfaces_are_refused() {
         .remove("network/interfaces/macs/0a:11:22:33:44:55/subnet-id");
     assert!(matches!(
         resolve(&fixture, &missing, ENI),
-        Err(EniError::Metadata(_))
+        Err(EniError::Metadata(..))
     ));
 
     let duplicate = Fixture::new(512);
@@ -2908,7 +2908,10 @@ fn ib_metadata_envelope_failed_thread_start() {
     super::eni::UNSTARTABLE.with_borrow_mut(|unstartable| *unstartable = Some(path.clone()));
     let refused = fixture.host.resolve_eni(&FakeMetadata::new(), ENI);
     super::eni::UNSTARTABLE.with_borrow_mut(|unstartable| *unstartable = None);
-    assert_eq!(refused, Err(EniError::Metadata(path)));
+    assert!(
+        matches!(&refused, Err(EniError::Metadata(at, _)) if *at == path),
+        "{refused:?}"
+    );
     assert!(fixture.host.resolve_eni(&FakeMetadata::new(), ENI).is_ok());
 }
 

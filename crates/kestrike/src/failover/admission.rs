@@ -115,6 +115,14 @@ pub enum MetadataFault {
     NotUnderstood(IoCause),
 }
 
+impl MetadataFault {
+    /// `may_pass` returns `true` where the same request can succeed later with no act on the host: the request ended
+    /// with no answer, or the service answered 500 or 503.
+    pub const fn may_pass(self) -> bool {
+        matches!(self, Self::NoAnswer(_) | Self::Status(500 | 503))
+    }
+}
+
 /// A typed first failure of production attachment admission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdmissionError {
@@ -149,12 +157,12 @@ impl AdmissionError {
     /// undetermined.
     pub(super) const fn reruns(&self) -> bool {
         match self {
+            Self::Metadata(fault) => fault.may_pass(),
             Self::DurableWrite(Unwritten {
                 entry: LocalEntry::Authority,
                 step: LocalStep::Write | LocalStep::Sync | LocalStep::Rename,
                 cause: _,
-            })
-            | Self::Metadata(MetadataFault::NoAnswer(_) | MetadataFault::Status(500 | 503)) => true,
+            }) => true,
             Self::DurableWrite(Unwritten {
                 entry:
                     LocalEntry::Authority
@@ -165,7 +173,6 @@ impl AdmissionError {
                 step: LocalStep::Write | LocalStep::Sync | LocalStep::Rename | LocalStep::Removal,
                 cause: _,
             })
-            | Self::Metadata(MetadataFault::Status(_) | MetadataFault::NotUnderstood(_))
             | Self::Instance
             | Self::Record
             | Self::Volume

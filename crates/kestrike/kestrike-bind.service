@@ -50,7 +50,8 @@ RemainAfterExit=yes
 EnvironmentFile=/etc/kestrike/bind.env
 ExecStart=/usr/local/bin/kestrike-bind --earlier-boot --wc-manifest ${KESTRIKE_BIND_WC_MANIFEST} --state-dir ${KESTRIKE_BIND_STATE_DIR} --volume ${KESTRIKE_BIND_VOLUME} --kind ${KESTRIKE_BIND_KIND} $KESTRIKE_BIND_SERIAL $KESTRIKE_BIND_ENI $KESTRIKE_BIND_OPTIONS
 # kestrike-bind exits 75 where the same command may pass later: another holder has a lock the tool takes, the
-# instance metadata service gave the token request no answer, or, at this unit's bind with --earlier-boot, no
+# instance metadata service gave the token request no answer, or, at this unit's bind with --earlier-boot, a
+# request to that service ahead of every driver write had no answer or the answer 500 or 503, no
 # controller carries the serial (identity: not-found), the controller lists no namespace (identity: namespaces
 # count=0), a listing of the process table did not settle (rings-listing, processes-listing), or the write of
 # the record or the open of a lock's file met a full or a read-only file system.

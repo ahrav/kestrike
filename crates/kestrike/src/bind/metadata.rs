@@ -338,7 +338,9 @@ fn status_code(line: &str) -> Option<u16> {
     digits.parse().ok()
 }
 
-pub(super) fn fault(error: &io::Error) -> MetadataFault {
+/// The class of a failed request of [`Metadata`], by which a caller tells a request that may pass later
+/// ([`MetadataFault::may_pass`]) from one that stands.
+pub fn fault(error: &io::Error) -> MetadataFault {
     use io::ErrorKind::{FileTooLarge, InvalidData, NotFound, TimedOut, WriteZero};
     match (Answered::of(error), error.kind(), error.raw_os_error()) {
         (Some(status), _, _) => MetadataFault::Status(status),

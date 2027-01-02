@@ -27,6 +27,7 @@ use super::reading_label_tests::LABELS;
 use super::replay_control::{Ahead, ahead_of};
 use super::rings::thread_listing_tests::unpaired;
 use super::walk::Unanswered;
+use crate::failover::admission::{IoCause, MetadataFault};
 
 const NAMESPACE: &str = "nvme1n1";
 /// `SECOND_READING` fires before each try's second loop reading.
@@ -1223,7 +1224,8 @@ fn a_session_that_ends_before_the_eni_s_second_check_is_opened_again_ahead_of_th
     const HOUR: Duration = Duration::from_secs(3600);
     const SHORT: Duration = Duration::from_secs(5);
     assert!(SHORT < LISTING_PAUSE && LISTING_PAUSE + SESSION_SPAN < HOUR);
-    let token = || BindError::Eni(EniError::Metadata("api/token".to_owned()));
+    let silent = MetadataFault::NoAnswer(IoCause::Kind(io::ErrorKind::TimedOut));
+    let token = || BindError::Eni(EniError::Metadata("api/token".to_owned(), silent));
     type Expected = (Option<BindError>, u32);
     let rows: [(&str, bool, Duration, bool, Expected); 6] = [
         (

@@ -334,8 +334,9 @@ use std::time::{Duration, Instant};
 use super::host::{Census, Host, Kernel, MOUNT_TABLE_BYTES, Started, SysfsKernel, batch};
 use super::identity::Mounts;
 use super::listing;
-use super::metadata::Metadata;
+use super::metadata::{Metadata, fault};
 use super::names::{self, NamesRefusal};
+use crate::failover::admission::MetadataFault;
 
 /// The ENA PCI vendor and device IDs the pinned driver probes.
 pub(crate) const ENA_PCI: [(u16, u16); 2] = [(0x1d0f, 0xec20), (0x1d0f, 0xec21)];
@@ -1124,8 +1125,12 @@ fn names_device(rule: &str, names: &[&str], holds: impl Fn(&str) -> bool) -> boo
 pub enum EniError {
     /// The ENI ID is not `eni-` followed by hexadecimal digits.
     Id,
-    /// The metadata service did not answer for this path.
-    Metadata(String),
+    /// The request for this path failed, by this fault. A bind's second check of its ENI returns
+    /// [`MetadataRecheck`](Self::MetadataRecheck) in its place.
+    Metadata(String, MetadataFault),
+    /// The request for this path failed in the second of a bind's two checks of its ENI. A bind that names a
+    /// volume as well has written the driver files of the volume's controller by then.
+    MetadataRecheck(String, MetadataFault),
     NotFound,
     /// More than one interface, or more than one network device, matches.
     Duplicate,
@@ -1505,7 +1510,7 @@ impl Host {
         let answer = |path: &String, body: &io::Result<String>| {
             body.as_ref()
                 .map(|text| text.trim().to_owned())
-                .map_err(|_| EniError::Metadata(path.clone()))
+                .map_err(|error| EniError::Metadata(path.clone(), fault(error)))
         };
         let mut early = vec![base.to_owned()];
         if let Some(seen) = seen {

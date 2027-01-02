@@ -1384,7 +1384,7 @@ apart:
 | 0 | go | A bind or a release that completes, a release with neither `--volume` nor `--record` that finds no `mappings`, at its read under the owner lock or, in a directory that holds no `bind.lock`, at its lookup of the record's name, where it takes no lock, which prints `nothing to release: the state directory "<directory>" holds no mappings record` on standard output, `--help` that prints the help text, `format-set` that prints its set, and `--version` that prints the answer of a build that recorded its revision. |
 | 1 | stop | Every refusal and failure the other rows leave. No caller starts the command again on this status: the printed line names the check or the repair. `AlreadyBound` is among them, for a record of the running boot and of an earlier one alike, since the bind reports it before it reads the record, and so is a release that a held lock refuses. |
 | 2 | usage | A request the parser refuses, with the usage line. A valid `format-set` that did not print a complete set also exits 2. This is not a usage error; its diagnostic, if any, is its own, never the usage line. |
-| 75 | again | A bind that `Lock(Kind(WouldBlock))` or `Lock(Custom { kind: WouldBlock, error: DirectoryLockRefusal })` refuses, where another holder has a lock the tool takes, and `instance metadata: <error>` where the connection for the token request timed out, was refused, found the host or the network unreachable or found the network down. The refusal comes ahead of every record and driver write, and the same command may pass later. At a bind with `--earlier-boot`, also `identity: not-found`, `identity: namespaces count=0`, `identity: unverifiable what=rings-listing` and `identity: unverifiable what=processes-listing`, which a bind without the word ends at status 1: the run made no driver write and no count of the namespace's open files, the state directory holds the record of the earlier boot behind it, and the same command may pass later, as for a volume whose controller or namespace appears behind the run. At that bind also `mappings failed: <error>` and `Lock(<error>)` where the error is of no room, of a quota or of a read-only file system: the run made no driver write, and behind `mappings failed` at this status a record of the earlier boot stands. Where the command names a volume that is never attached, each run ends so, and a unit that starts again on this status runs its bounded starts and ends failed. Status 75 is necessary for a new start and does not permit one by itself: a caller waits between starts, bounds them, and makes the reads that RB-bind-volume's item for the line states. |
+| 75 | again | A bind that `Lock(Kind(WouldBlock))` or `Lock(Custom { kind: WouldBlock, error: DirectoryLockRefusal })` refuses, where another holder has a lock the tool takes, and `instance metadata: <error>` where the connection for the token request timed out, was refused, found the host or the network unreachable or found the network down. The refusal comes ahead of every record and driver write, and the same command may pass later. At a bind with `--earlier-boot`, also `identity: not-found`, `identity: namespaces count=0`, `identity: unverifiable what=rings-listing` and `identity: unverifiable what=processes-listing`, which a bind without the word ends at status 1: the run made no driver write and no count of the namespace's open files, the state directory holds the record of the earlier boot behind it, and the same command may pass later, as for a volume whose controller or namespace appears behind the run. At that bind also `Eni(Metadata("<path>", <cause>))` and `instance metadata: <error>` where the request had no answer or the service answered 500 or 503: the run made no driver write and no count, and a record of the earlier boot stands behind it. At that bind also `mappings failed: <error>` and `Lock(<error>)` where the error is of no room, of a quota or of a read-only file system: the run made no driver write, and behind `mappings failed` at this status a record of the earlier boot stands. Where the command names a volume that is never attached, each run ends so, and a unit that starts again on this status runs its bounded starts and ends failed. Status 75 is necessary for a new start and does not permit one by itself: a caller waits between starts, bounds them, and makes the reads that RB-bind-volume's item for the line states. |
 
 A `--move-kept` run ends at 0, 1 or 3, as stated below. Its status 1
 behind `Lock(Kind(WouldBlock))` is the one status 1 that is run again,
@@ -1578,7 +1578,9 @@ lines:
   session with the instance metadata service; exit 75 where the
   connection for the token request timed out, was refused, found the
   host or the network unreachable or found the network down, and exit 1
-  for every other error.
+  for every other error. A bind with `--earlier-boot` exits 75 as well
+  where the request failed in any other way with no answer, or where the
+  service answered 500 or 503.
 
 Behind a bind or a release that took the state directory's lock, the tool
 prints `owner lock: <report>` on standard error, once for each staging
@@ -1893,11 +1895,18 @@ text, as in `Lock(Kind(WouldBlock)): operation would block`:
   address ahead of the ENI's second check. `Primary`: the ENI is the instance's primary
   interface. `NextHop(<ip>)`: that next hop toward a peer stayed
   unresolved through the bind's rounds of solicitation.
-  `Metadata("<path>")`: the instance metadata service
-  gave no answer for that path. `api/token` stands for a new session:
+  `Metadata("<path>", <cause>)`: the request to the instance metadata
+  service for that path failed. `<cause>` is `NoAnswer(<error>)` where the
+  request ended with no answer, `Status(<code>)` where the service
+  answered that status, and `NotUnderstood(<error>)` where its answer is
+  outside the form the tool takes. `api/token` stands for a new session:
   ahead of its first driver write a bind of an ENI asks the service for
   one where its session would end within 300 seconds, and a request
-  that fails refuses the bind with no device moved. `Duplicate`: more than one interface of
+  that fails refuses the bind with no device moved.
+  `MetadataRecheck("<path>", <cause>)`: such a request failed in the
+  bind's second check of the ENI. A bind that names a volume as well has
+  moved the controller by then and returns it, so this refusal exits 1
+  whatever its cause. `Duplicate`: more than one interface of
   the metadata, or more than one network device, matches the ENI.
   `Attribute("<name>")`: the metadata's `mac`, `device-number`,
   `network-card`, `local-ipv4s` or `subnet-ipv4-cidr-block`, or the

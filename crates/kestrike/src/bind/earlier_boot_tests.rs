@@ -4,6 +4,8 @@ use std::io;
 use std::net::Ipv4Addr;
 use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
 use std::rc::Rc;
+use std::sync::Mutex;
+use std::time::Instant;
 
 use super::binder::{
     BindError, BindRequest, Binder, EarlierBoot, EarlierRecord, EniRequest, OtherRecord, Released,
@@ -1195,4 +1197,113 @@ fn a_run_names_each_recorded_peer_that_its_command_leaves_out_whatever_it_answer
         (Ok(()), vec![PEERS[1]]),
         "a run that binds"
     );
+}
+
+const LISTING: &str = "network/interfaces/macs/";
+const TOKEN: &str = "api/token";
+
+/// The fixture's metadata, whose request for one path fails once, behind a count of answered ones. A new session is
+/// the path [`TOKEN`].
+struct Failing {
+    inner: FakeMetadata,
+    fault: Mutex<Option<(&'static str, u32, io::Error)>>,
+}
+
+impl Failing {
+    fn new(path: &'static str, ahead: u32, error: io::Error) -> Self {
+        Self {
+            inner: FakeMetadata::new(),
+            fault: Mutex::new(Some((path, ahead, error))),
+        }
+    }
+
+    fn asked(&self, path: &str) -> io::Result<()> {
+        let mut fault = self.fault.lock().unwrap();
+        match fault.take() {
+            Some((at, 0, error)) if at == path => return Err(error),
+            Some((at, ahead, error)) if at == path => *fault = Some((at, ahead - 1, error)),
+            other => *fault = other,
+        }
+        Ok(())
+    }
+}
+
+impl Metadata for Failing {
+    fn get(&self, path: &str) -> io::Result<String> {
+        self.asked(path)?;
+        self.inner.get(path)
+    }
+
+    fn cover(&self, _: Instant) -> io::Result<()> {
+        self.asked(TOKEN)
+    }
+}
+
+#[test]
+fn one_failed_request_ahead_of_every_driver_write_leaves_the_earlier_record_and_the_command_then_binds()
+ {
+    for volume in [false, true] {
+        for path in [LISTING, TOKEN] {
+            let case = format!("{path}, volume: {volume}");
+            let fixture = Fixture::new(4096);
+            let binder = new_binder(&fixture);
+            let stale = rebooted(&fixture, &binder, (volume, true));
+            let writes = binder.kernel.writes.borrow().len();
+            let metadata = Failing::new(path, 0, io::ErrorKind::TimedOut.into());
+            let manifest = Fixture::manifest_of(&binder.host);
+            let request = toward(volume, &PEERS, &metadata, &manifest);
+            let refused = earlier(&binder, &request);
+            assert!(
+                matches!(refused, Err(BindError::Eni(EniError::Metadata(..)))),
+                "{case}: {refused:?}"
+            );
+            assert_eq!(
+                (
+                    recorded_boot(&binder).as_deref(),
+                    binder.kernel.writes.borrow().len(),
+                    drivers(&fixture)
+                ),
+                (Some(BOOT), writes, kernel_drivers()),
+                "{case}: the earlier boot's record, and no driver write"
+            );
+            if path == LISTING {
+                assert_eq!(record(&binder), Some(stale), "{case}: byte for byte");
+            }
+            let (cleared, _) = earlier(&binder, &request).expect(&case);
+            assert_eq!(
+                (cleared.as_str(), drivers(&fixture)),
+                (BOOT, bound_drivers(volume)),
+                "{case}: the same command, once the service answers"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_failed_request_of_the_interface_s_second_check_has_a_name_of_its_own() {
+    for volume in [false, true] {
+        let fixture = Fixture::new(4096);
+        let binder = new_binder(&fixture);
+        rebooted(&fixture, &binder, (volume, true));
+        let writes = binder.kernel.writes.borrow().len();
+        let metadata = Failing::new(LISTING, 1, io::ErrorKind::TimedOut.into());
+        let manifest = Fixture::manifest_of(&binder.host);
+        let refused = earlier(&binder, &toward(volume, &PEERS, &metadata, &manifest));
+        assert_eq!(
+            refused.map_err(|refusal| refusal.to_string()).err(),
+            Some(format!(
+                "Eni(MetadataRecheck(\"{LISTING}\", NoAnswer(timed out)))"
+            )),
+            "volume: {volume}"
+        );
+        assert_eq!(
+            (
+                binder.kernel.writes.borrow().len() > writes,
+                drivers(&fixture),
+                recorded_boot(&binder).as_deref()
+            ),
+            (volume, kernel_drivers(), Some(BOOT)),
+            "volume: {volume}: (a driver was written, the drivers behind the run, the record's boot)"
+        );
+    }
 }

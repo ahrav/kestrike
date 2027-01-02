@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 192 |
+| Revision | 193 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and beside the stop that follows no other part of this runbook serves that bind. A custody notice that an owner printed behind a refused attach takes step 4's stop under each kind, `ebs`, `nvme` and `hdd`: leave the process and the bind as they are, run no release and escalate to `{escalation_owner}` with the owner's lines. Under `nvme` and `hdd` step 4 gives that stop alone, and no bind and no release of this runbook. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. The section A hold that RB-hold-device routed here serves a restart of the owner that holds behind a mappings record of another boot or instance or behind a controller off `vfio-pci`: for each it holds reads and an escalation, and it runs no bind and no release. |
@@ -436,7 +436,7 @@ the bind has its inputs, its refusals and its verdict in
   block there, and where the line stays, the hop limit or the route is the cause. A `curl: (7)` line, with `exit 7`:
   the connection was refused or had no route. A status of `401` or another than `200` beside `exit 0`: the service did
   not take the token it gave, or does not serve that listing. In each case the tool's session would fail the same way,
-  and step 3 would refuse with `kestrike-bind: instance metadata:` or with `Eni(Metadata("<path>"))`. The endpoint,
+  and step 3 would refuse with `kestrike-bind: instance metadata:` or with `Eni(Metadata("<path>", <cause>))`. The endpoint,
   the tokens and the hop limit are the instance's metadata options, which the provider holds and no line of this
   runbook changes: escalate to `{escalation_owner}` with the read's output. The read of the volume's type, for a bind
   of kind `hdd` of an EBS volume: the read printed anything but one line of `st1`, a tab and `False` (another
@@ -997,7 +997,9 @@ What the read does not see:
   may pass later. A bind with `--earlier-boot`, which this step's command is in the item on `AlreadyBound`
   alone, ends at `75` behind
   `identity: not-found`, `identity: namespaces count=0` and the causes `rings-listing` and `processes-listing`
-  as well, and behind a `mappings failed` or a `Lock(..)` line whose cause names a file and no storage space, a
+  as well, behind an `Eni(Metadata("<path>", <cause>))` or an `instance metadata:` line of a request that had no
+  answer or the answer 500 or 503, and behind a `mappings failed` or a `Lock(..)` line whose cause names a file and
+  no storage space, a
   quota or a read-only file system ([The bind at boot](#the-bind-at-boot)). Status `75` is necessary for a new start and does not permit one by itself: follow the line's
   item below, and start the command again only as that item states. Status `1`: no caller starts a bind or a
   release again on the status, and the line's item below names the check or the repair. Status `2`: the request was
@@ -1905,7 +1907,9 @@ What the read does not see:
     that printed `bound`. With the option, four refusals of the identity exit 75 where the plain bind exits
     1, `identity: not-found` among them, as for a volume that is not attached: each wrote no driver file and
     left a record of the earlier boot, and the same command can pass later (`kestrike-bind --help` lists the
-    four). `EarlierRecord(Devices)` at exit 1: the record names another kind, another serial source or
+    four). `Eni(Metadata("<path>", <cause>))` exits 75 with the option as well, where `<cause>` is `NoAnswer(..)`,
+    `Status(500)` or `Status(503)`.
+    `EarlierRecord(Devices)` at exit 1: the record names another kind, another serial source or
     another ENI than the command; go on at item 3. Every other refusal has its item in this Deviation.
     Where the unit `kestrike-bind.service` is installed for `{bind_state_dir}`, make that bind as a start of
     the unit by hand (The bind at boot). A run of the command by hand in its place stands under the unit's
@@ -2147,14 +2151,18 @@ What the read does not see:
     was refused, found the host or the network unreachable or found the network down, and with exit 1 for
     every other error, for a bind
     that takes the ENI: the tool could not open
-    its session with the instance metadata service, ahead of the bind's checks and of every device write.
-    `kestrike-bind: Eni(Metadata("<path>"))`: the session stood, and the service gave no answer for that path;
+    its session with the instance metadata service, ahead of the bind's checks and of every device write. With
+    `--earlier-boot` it exits 75 as well where the request failed in any other way with no answer, or the service
+    answered 500 or 503.
+    `kestrike-bind: Eni(Metadata("<path>", <cause>))`: the session stood, and the request for that path failed by
+    that cause, `NoAnswer(..)`, `Status(<code>)` or `NotUnderstood(..)`;
     with `api/token` as the path, the tool asked the service for a new session ahead of its first driver write,
     as it does where the session in hand would end within 300 seconds, the request failed, and no device was
     moved. Run
     step 1's metadata read again in this shell and follow its Deviation; where it prints `200` and `exit 0`, run
     step 2 and this step again, and where the refusal stays, escalate to `{escalation_owner}` with both outputs.
-    In a bind that takes the volume too, `Eni(Metadata("<path>"))` can come from the ENI's second check behind the
+    `kestrike-bind: Eni(MetadataRecheck("<path>", <cause>))`, at exit 1: such a request failed in the ENI's second
+    check. In a bind that takes the volume too, it comes behind the
     controller's move to `vfio-pci` and its return to `nvme`: there run step 1 again from its first block ahead
     of step 2, and take no name from the earlier run.
   - `kestrike-bind: network failed: the route-step lock in <directory>: <error>; device now <state>`, for a bind
@@ -4285,7 +4293,9 @@ route:
   `Lock(Custom { kind: WouldBlock, error: DirectoryLockRefusal })`, where another holder has a lock the tool takes,
   `instance metadata: <error>`, where the service gave the token request no answer, and, at this unit's bind
   with `--earlier-boot`, `identity: not-found`, `identity: namespaces count=0` and the causes `rings-listing`
-  and `processes-listing`, and a `mappings failed` or a `Lock(..)` line whose cause names a file and no storage
+  and `processes-listing`, an `Eni(Metadata("<path>", <cause>))` or an `instance metadata: <error>` of a request
+  that had no answer or the answer 500 or 503, and a `mappings failed` or a `Lock(..)` line whose cause names a
+  file and no storage
   space, a quota or a read-only file system. A volume that
   is attached late is waited for through three such pauses and the time of the runs, and no longer: a run
   that finds no controller of the serial ends at `identity: not-found`, and a run that finds the controller
@@ -4294,11 +4304,15 @@ route:
   the cause `rings-listing` or `processes-listing` of step 3's Deviation, and the unit's next start makes the
   check again. Behind
   each of these four refusals the run made no driver write and no count, and the record of the earlier boot
-  stands. The same holds behind a `mappings failed` line at exit 75, and a `Lock(..)` line there tells of
+  stands. So it does behind an `Eni(Metadata("<path>", <cause>))` line at exit 75, and behind an
+  `instance metadata:` line, which the tool prints ahead of every lock and every read of the record.
+  The same holds behind a `mappings failed` line at exit 75, and a `Lock(..)` line there tells of
   the owner lock, ahead of every read of the record, or of a device's lock, behind the read of the earlier record. A file that names a volume which is never attached ends each run at `identity: not-found`, so the
   unit runs its four starts and ends `failed`. Every other refusal of a bind exits 1, one that an operator has
   to rule on among them, and the unit makes no further start behind it. A network interface that is attached
-  late is among them: its run ends at `Eni(NotFound)`, and the unit ends `failed` at that run.
+  late is among them: its run ends at `Eni(NotFound)`, and the unit ends `failed` at that run. A metadata request
+  that fails in the ENI's second check is another: that check stands behind the controller's move, and its run ends
+  at `Eni(MetadataRecheck("<path>", <cause>))`.
   A volume that is attached while a run makes its check can end that run at `unverifiable what=loops` or at
   `in-use device=<name>`, and the unit ends `failed` at that run.
 - `Result=exit-code` beside `ExecMainStatus=2`: the tool refused its command line, as where one of the first

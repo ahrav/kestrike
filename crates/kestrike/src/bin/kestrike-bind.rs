@@ -35,8 +35,8 @@ use kestrike::bind::{
     PathFault, Rebound, RecordIdentity, Released, RootRule, SESSION_SPAN, StateDirFault,
     StateDirRefusal, SysfsKernel, Unmoved, Unruled, Unshown, VFIO_MODULES, VfioPosture, WcError,
     WcManifest, admit_state_dir, drive_above, escaped_path, identities, is_cache_volume, is_eni_id,
-    is_serial, is_volume_id, make_state_dir, mappings_path, move_kept, one_station, serial_of,
-    shell_word,
+    is_serial, is_volume_id, make_state_dir, mappings_path, metadata_fault, move_kept, one_station,
+    serial_of, shell_word,
 };
 use kestrike::failover::rollout::Family;
 use kestrike::host::{config::Config, owners_fit::fits, plan::recovery_cpus};
@@ -1264,7 +1264,8 @@ fn eni_slip(error: &EniError, arguments: &Arguments, classes: &EniClasses) -> Op
             )
         }
         EniError::Id
-        | EniError::Metadata(_)
+        | EniError::Metadata(..)
+        | EniError::MetadataRecheck(..)
         | EniError::Duplicate
         | EniError::Attribute(_)
         | EniError::NotEna
@@ -2967,7 +2968,7 @@ fn bound(args: impl Iterator<Item = OsString>) -> ExitCode {
                 Ok(metadata) => metadata,
                 Err(error) => {
                     eprintln!("kestrike-bind: instance metadata: {error}");
-                    return ExitCode::from(metadata_status(&error));
+                    return ExitCode::from(metadata_status(&error, &arguments));
                 }
             };
             let request = BindRequest {
@@ -3021,6 +3022,11 @@ fn exit_status(result: &Result<String, BindError>, arguments: &Arguments) -> u8 
             | IdentityError::Namespaces(0)
             | IdentityError::Unverifiable("rings-listing" | "processes-listing"),
         )) if arguments.earlier_boot => AGAIN,
+        Err(BindError::Eni(EniError::Metadata(_, fault)))
+            if arguments.earlier_boot && fault.may_pass() =>
+        {
+            AGAIN
+        }
         Err(BindError::EarlierKept { error, .. } | BindError::Lock(error))
             if arguments.earlier_boot && unwritable(error) =>
         {
@@ -3030,12 +3036,13 @@ fn exit_status(result: &Result<String, BindError>, arguments: &Arguments) -> u8 
     }
 }
 
-fn metadata_status(error: &io::Error) -> u8 {
+fn metadata_status(error: &io::Error, arguments: &Arguments) -> u8 {
     use io::ErrorKind::{
         ConnectionRefused, HostUnreachable, NetworkDown, NetworkUnreachable, TimedOut,
     };
     match error.kind() {
         TimedOut | ConnectionRefused | HostUnreachable | NetworkUnreachable | NetworkDown => AGAIN,
+        _ if arguments.earlier_boot && metadata_fault(error).may_pass() => AGAIN,
         _ => STOP,
     }
 }
@@ -3176,6 +3183,7 @@ fn located<'a>(
 mod tests {
     use super::*;
     use kestrike::bind::{DeviceState, LockOwnerRefusal, Mappings, NamesRefusal};
+    use kestrike::failover::admission::MetadataFault;
 
     const VOLUME: &str = "vol-0123456789abcdef0";
 
@@ -8003,7 +8011,7 @@ mod tests {
         assert!(lines[1].contains(named), "{lines:#?}");
     }
 
-    const NAMED: [(&str, &str); 58] = [
+    const NAMED: [(&str, &str); 59] = [
         ("`Lock(", "Lock("),
         ("`OtherOwner {", "OtherOwner { bdf: "),
         ("`RecordChanged {", "RecordChanged { state_dir: "),
@@ -8041,7 +8049,7 @@ mod tests {
         ("`Eni(Primary)`", "Eni(Primary)"),
         ("`Eni(Management)`", "Eni(Management)"),
         ("`NextHop(<ip>)`", "Eni(NextHop("),
-        ("`Metadata(\"<path>\")`", "Eni(Metadata(\""),
+        ("`Metadata(\"<path>\", <cause>)`", "Eni(Metadata(\""),
         ("`Duplicate`", "Eni(Duplicate)"),
         ("`Attribute(\"<name>\")`", "Eni(Attribute(\""),
         ("`NotEna`", "Eni(NotEna)"),
@@ -8086,6 +8094,10 @@ mod tests {
             "`Unidentified(<device>)`",
             "Unidentified(DeviceState { bdf: ",
         ),
+        (
+            "`MetadataRecheck(\"<path>\", <cause>)`",
+            "Eni(MetadataRecheck(\"",
+        ),
     ];
 
     const fn named(error: &BindError) -> Result<usize, &'static str> {
@@ -8128,7 +8140,8 @@ mod tests {
             BindError::Eni(EniError::Primary) => Ok(22),
             BindError::Eni(EniError::Management) => Ok(23),
             BindError::Eni(EniError::NextHop(_)) => Ok(24),
-            BindError::Eni(EniError::Metadata(_)) => Ok(25),
+            BindError::Eni(EniError::Metadata(..)) => Ok(25),
+            BindError::Eni(EniError::MetadataRecheck(..)) => Ok(58),
             BindError::Eni(EniError::Duplicate) => Ok(26),
             BindError::Eni(EniError::Attribute(_)) => Ok(27),
             BindError::Eni(EniError::NotEna) => Ok(28),
@@ -8224,7 +8237,8 @@ mod tests {
             EniError::Primary,
             EniError::Management,
             EniError::NextHop(hop),
-            EniError::Metadata("mac".into()),
+            EniError::Metadata("mac".into(), MetadataFault::Status(503)),
+            EniError::MetadataRecheck("mac".into(), MetadataFault::Status(503)),
             EniError::Duplicate,
             EniError::Attribute("mac"),
             EniError::NotEna,
@@ -9974,6 +9988,10 @@ mod tests {
             identity(IdentityError::Unverifiable("loops")),
             identity(IdentityError::InUse("nvme1n1".to_owned())),
             Err(BindError::Eni(EniError::NotFound)),
+            Err(BindError::Eni(EniError::MetadataRecheck(
+                "mac".to_owned(),
+                MetadataFault::Status(503),
+            ))),
             Err(BindError::EarlierRecord(EarlierRecord::ThisBoot)),
         ];
         for (word, arguments, expected) in [
@@ -10022,12 +10040,86 @@ mod tests {
             io::ErrorKind::InvalidData,
             io::ErrorKind::PermissionDenied,
         ]
-        .map(|kind| metadata_status(&kind.into()));
+        .map(|kind| metadata_status(&kind.into(), &by_hand));
         assert_eq!(metadata, [AGAIN, AGAIN, AGAIN, AGAIN, AGAIN, STOP, STOP]);
         assert_eq!(
             format!("{:?}", usage("choose one action")),
             format!("{:?}", ExitCode::from(USAGE))
         );
+    }
+
+    struct Refusing<F>(F);
+
+    impl<F: Fn() -> io::Error + Sync> kestrike::bind::Metadata for Refusing<F> {
+        fn get(&self, _: &str) -> io::Result<String> {
+            Err((self.0)())
+        }
+    }
+
+    #[test]
+    fn a_metadata_request_that_may_pass_later_ends_the_unit_s_bind_with_the_status_of_a_retry() {
+        let answered =
+            |status| io::Error::new(io::ErrorKind::InvalidData, kestrike::bind::Answered(status));
+        let (at_boot, by_hand) = (bind_request(&["--earlier-boot"]), bind_request(&[]));
+        let os = io::Error::from_raw_os_error;
+        // Without the word a token request keeps the status of its error's kind, and each later request stops.
+        let rows: [(&str, &(dyn Fn() -> io::Error + Sync), u8, u8); 10] = [
+            (
+                "NoAnswer(timed out)",
+                &|| io::ErrorKind::TimedOut.into(),
+                AGAIN,
+                AGAIN,
+            ),
+            (
+                "NoAnswer(Connection refused (os error 111))",
+                &|| os(libc::ECONNREFUSED),
+                AGAIN,
+                AGAIN,
+            ),
+            (
+                "NoAnswer(Connection reset by peer (os error 104))",
+                &|| os(libc::ECONNRESET),
+                AGAIN,
+                STOP,
+            ),
+            ("Status(500)", &|| answered(500), AGAIN, STOP),
+            ("Status(503)", &|| answered(503), AGAIN, STOP),
+            ("Status(401)", &|| answered(401), STOP, STOP),
+            ("Status(404)", &|| answered(404), STOP, STOP),
+            ("Status(502)", &|| answered(502), STOP, STOP),
+            (
+                "NotUnderstood(invalid data)",
+                &|| io::ErrorKind::InvalidData.into(),
+                STOP,
+                STOP,
+            ),
+            (
+                "NotUnderstood(file too large)",
+                &|| io::ErrorKind::FileTooLarge.into(),
+                STOP,
+                STOP,
+            ),
+        ];
+        for (cause, error, at_the_unit, token_by_hand) in rows {
+            let read = Host::system().resolve_eni(&Refusing(error), "eni-0123456789abcdef0");
+            let refused = Err(BindError::Eni(read.expect_err(cause)));
+            assert_eq!(
+                [&at_boot, &by_hand].map(|arguments| exit_status(&refused, arguments)),
+                [at_the_unit, STOP],
+                "{refused:?}: (--earlier-boot, no word)"
+            );
+            assert_eq!(
+                refused.map_err(|refusal| refusal.to_string()),
+                Err(format!(
+                    "Eni(Metadata(\"network/interfaces/macs/\", {cause}))"
+                ))
+            );
+            assert_eq!(
+                [&at_boot, &by_hand].map(|arguments| metadata_status(&error(), arguments)),
+                [at_the_unit, token_by_hand],
+                "{cause}, of the token request: (--earlier-boot, no word)"
+            );
+        }
     }
 
     #[test]

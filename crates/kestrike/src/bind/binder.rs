@@ -81,7 +81,7 @@ use super::listing;
 use super::local_fs;
 use super::lock::{DEVICE_LOCKS, DeviceLock, OwnerLock, RouteStepLock, RouteStepRefusal};
 use super::mappings::{EniBinding, MAPPINGS_NAME, Mappings, MappingsError, Marks, NvmeBinding};
-use super::metadata::Metadata;
+use super::metadata::{Metadata, fault};
 use super::names;
 use super::owners_root::{self, RootRule};
 use super::record_identity::RecordIdentity;
@@ -1681,19 +1681,19 @@ impl<K: Kernel> Binder<K> {
 
     /// # Errors
     ///
-    /// `Eni(Metadata(SESSION_PATH))` when [`Metadata::cover`] returns an
+    /// `Eni(Metadata(SESSION_PATH, _))` when [`Metadata::cover`] returns an
     /// error or the clock cannot represent the end of [`SESSION_SPAN`].
     fn cover_session(&self, eni: Option<&EniRequest<'_>>) -> Result<(), BindError> {
         let Some(eni) = eni else {
             return Ok(());
         };
-        let covered = (self.kernel.now().checked_add(SESSION_SPAN))
-            .is_some_and(|until| eni.metadata.cover(until).is_ok());
-        if covered {
-            Ok(())
-        } else {
-            Err(BindError::Eni(EniError::Metadata(SESSION_PATH.to_owned())))
-        }
+        let covered = match self.kernel.now().checked_add(SESSION_SPAN) {
+            Some(until) => eni.metadata.cover(until),
+            None => Err(io::ErrorKind::InvalidInput.into()),
+        };
+        covered.map_err(|error| {
+            BindError::Eni(EniError::Metadata(SESSION_PATH.to_owned(), fault(&error)))
+        })
     }
 
     /// Reads the version of the host's `ip` through a listing run of
@@ -1790,6 +1790,11 @@ impl<K: Kernel> Binder<K> {
     /// record. The caller holds the ENI's device lock from before this call
     /// through the move it guards, and the host's route-step lock from ahead
     /// of this call to the end of that move ([`Self::move_recorded`]).
+    ///
+    /// # Errors
+    ///
+    /// A failed metadata request is `Eni(MetadataRecheck(_, _))` here and `Eni(Metadata(_, _))` everywhere ahead of
+    /// this check, where no driver is written yet.
     fn eni_second_check(
         &self,
         eni: &EniRequest<'_>,
@@ -1808,7 +1813,14 @@ impl<K: Kernel> Binder<K> {
             driver: Some(binding.original_driver.clone()),
             driver_override: binding.original_override.clone(),
         };
-        let (again, net, _) = self.eni_preflight(eni, posture, Some(&seen), ip, read)?;
+        let (again, net, _) = self
+            .eni_preflight(eni, posture, Some(&seen), ip, read)
+            .map_err(|refusal| match refusal {
+                BindError::Eni(EniError::Metadata(path, fault)) => {
+                    BindError::Eni(EniError::MetadataRecheck(path, fault))
+                }
+                other => other,
+            })?;
         if again != *found
             || !net.same_configuration(&binding.net)
             || self.original_state(&found.bdf) != Some(original)

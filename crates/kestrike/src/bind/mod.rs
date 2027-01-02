@@ -673,6 +673,7 @@ pub(crate) use mappings::{
     Family, MAPPINGS_NAME, STAGING_SUFFIX, check_record_name, staged_record, sweep, sweep_at,
 };
 pub use mark_guard::{Custody, Unguarded, guarded};
+pub use metadata::fault as metadata_fault;
 pub use metadata::{Answered, ENDPOINT, Imds, LIMITS, Limits, Metadata};
 pub use names::NamesRefusal;
 pub use owner_budgets::{
