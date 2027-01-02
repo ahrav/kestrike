@@ -2455,8 +2455,9 @@ through the park at once. An unsupported root hands over a status of its own, wh
 `entries.metadata` `unsupported`, and so does a hold whose authority withdrew for a suspend that the owner's
 serving clock detected (`suspended_status` in `host/recover.rs`), whose entry reads `entries.withdrawal` `suspend`
 and `entries.ended` `held` with no `entries.tenure`, in the phase of the authority's state; no latch keeps
-either, and such an entry can be a parked owner's last. No entry of such a hold stands in a report once the
-agent's last status of the start is older than `STALE_US` (3 s). No next
+either, and such an entry can be a parked owner's last. The agent seals the entry of such a status only
+while its receipt of that status is at most `STALE_US` (3 s) old (`fresh` in `host/agent.rs`), so a later report
+carries none of it. No next
 incarnation follows while the park stands. Step 3 sends an entry that still reads by its own label to its section,
 step 2's Deviation takes a report with none, and step P1 makes no rerun for any of them.
 
