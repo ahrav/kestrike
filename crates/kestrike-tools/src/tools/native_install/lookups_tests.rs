@@ -8,7 +8,7 @@ use std::process::ExitStatus;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use super::{LIMIT, REAP, behind, failed, judged, lookups, stoppable};
+use super::{LIMIT, REAP, failed, judged, lookups};
 use crate::environ::Environ;
 use crate::paths::tests::Scratch;
 use crate::process::Interrupt;
@@ -721,119 +721,104 @@ fn a_recorded_signal_ends_the_wait_and_the_probe_s_group() {
     none_runs(&log);
 }
 
-/// The word asks once, ahead of its first probe, whether this host lets it end a probe's
-/// process group, and starts no probe where the question refuses. With a question that
-/// refuses, the answer is the refusal and the stand-in compiler has written no log; with one
-/// that passes, each probe of the records' host runs and writes it. Each question is asked
-/// once. The word's own question passes on this host, which ends the groups of the probes of
-/// this file's other cases. A word that asked behind its probes, or that did not ask, leaves
-/// the log of five starts behind the refusal.
+/// Installs in the calling thread a seccomp filter that answers `waitid` on a process
+/// descriptor with `ECHILD` and lets every other call through. The thread keeps the filter to
+/// its end, and each process and each thread that it starts behind the call inherits it.
+fn childless_descriptor_waits() {
+    let statement = |code: u32, jt: u8, jf: u8, k: u32| libc::sock_filter {
+        code: u16::try_from(code).expect("a filter code fits u16"),
+        jt,
+        jf,
+        k,
+    };
+    let load = libc::BPF_LD | libc::BPF_W | libc::BPF_ABS;
+    let equal = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
+    let give = libc::BPF_RET | libc::BPF_K;
+    let low = if cfg!(target_endian = "big") { 4 } else { 0 };
+    let first = std::mem::offset_of!(libc::seccomp_data, args) + low;
+    let call = u32::try_from(libc::SYS_waitid).expect("a call number fits u32");
+    let childless = u32::try_from(libc::ECHILD).expect("an errno fits u32");
+    // The call's number, then the low word of its first argument: each jump that finds another
+    // value lands on the last statement, which lets the call through.
+    let mut filter = [
+        statement(load, 0, 0, 0),
+        statement(equal, 0, 3, call),
+        statement(
+            load,
+            0,
+            0,
+            u32::try_from(first).expect("an offset fits u32"),
+        ),
+        statement(equal, 0, 1, libc::P_PIDFD),
+        statement(give, 0, 0, libc::SECCOMP_RET_ERRNO | childless),
+        statement(give, 0, 0, libc::SECCOMP_RET_ALLOW),
+    ];
+    let program = libc::sock_fprog {
+        len: u16::try_from(filter.len()).expect("a filter's length fits u16"),
+        filter: filter.as_mut_ptr(),
+    };
+    const ZERO: libc::c_ulong = 0;
+    // SAFETY: `prctl` reads four `c_ulong` words, and reads them as integers alone for
+    // `PR_SET_NO_NEW_PRIVS`.
+    let private = unsafe {
+        libc::prctl(
+            libc::PR_SET_NO_NEW_PRIVS,
+            1 as libc::c_ulong,
+            ZERO,
+            ZERO,
+            ZERO,
+        )
+    };
+    assert_eq!(private, 0, "{}", io::Error::last_os_error());
+    let address = (&raw const program).expose_provenance() as libc::c_ulong;
+    // SAFETY: `prctl` reads four `c_ulong` words. The second is the address of `program`, which
+    // points at `filter`, initialized statements that outlive the call, which the kernel copies.
+    let filtered = unsafe {
+        libc::prctl(
+            libc::PR_SET_SECCOMP,
+            libc::c_ulong::from(libc::SECCOMP_MODE_FILTER),
+            address,
+            ZERO,
+            ZERO,
+        )
+    };
+    assert_eq!(filtered, 0, "{}", io::Error::last_os_error());
+}
+
+/// No caller of the word's module starts a probe on a host that fails the witness: `failed`
+/// asks the witness itself, ahead of its first probe. The case calls `failed` on a thread of
+/// its own whose filter answers `waitid` on a process descriptor with `ECHILD`, the answer on
+/// which the group's stop sends no signal. A filter is a thread's, and the witness, each start
+/// and each stop run on the thread that calls `failed`, so that thread is such a host. The
+/// answer is the witness's sentence, and the stand-in compiler, which writes its log at each
+/// start, has written none. A `failed` that left the question to its caller starts the
+/// compiler there and cannot end it.
 #[test]
-fn the_word_asks_once_ahead_of_its_first_probe_and_starts_none_where_the_stop_is_refused() {
-    let scratch = Scratch::new("lookups-stoppable");
+fn a_caller_on_a_host_that_fails_the_witness_starts_no_probe() {
+    let scratch = Scratch::new("lookups-witness");
     let (bin, log) = (scratch.0.join("bin"), scratch.0.join("log"));
     fs::create_dir(&bin).unwrap();
     program(&bin, "cc", COMPILER);
     program(&bin, "pkg-config", PKG_CONFIG);
     let environ = environ(&bin, &log, &[]);
     let file = scratch.0.join("probe");
-    let asked = std::cell::Cell::new(0);
-    let refusal = "the host refuses the stop";
-    let refusing = || {
-        asked.set(asked.get() + 1);
-        Err(refusal.to_owned())
-    };
-    assert_eq!(
-        behind(refusing, || answered(&environ, &file)),
-        Err(refusal.to_owned())
-    );
-    assert_eq!(asked.get(), 1, "the refusing question");
-    assert!(!log.exists(), "a probe started behind a refused question");
-    let passing = || {
-        asked.set(asked.get() + 1);
-        Ok(())
-    };
-    assert_eq!(
-        behind(passing, || answered(&environ, &file)),
-        Ok(Vec::new())
-    );
-    assert_eq!(asked.get(), 2, "the passing question");
-    let starts = fs::read_to_string(&log).unwrap();
-    assert_eq!(starts.matches("cc [").count(), 4, "{starts}");
-    assert_eq!(starts.matches("pkg-config [").count(), 1, "{starts}");
-    assert_eq!(stoppable(), Ok(()), "this host's own answer");
-}
-
-/// A compiler that starts a helper in a session of its own, writes its own process id and the
-/// helper's to `$LOG` and exits 1. The helper sleeps for thirty seconds with the probe's
-/// standard error open, outside the probe's process group, so the group's stop does not reach
-/// it and the stream does not end with the probe.
-const HELD_OUTSIDE: &str = "setsid sleep 30 &\necho \"$$ $!\" > \"$LOG\"\nexit 1\n";
-
-/// A signal that the word records while it waits for the rest of a failed probe's standard
-/// error ends that wait. The stand-in is [`HELD_OUTSIDE`], under a limit of one minute: its
-/// program exits 1 behind its line, the word ends its group, and a helper outside the group
-/// holds the stream open, so the word waits for the stream's end. The case records SIGTERM
-/// two seconds behind the line, in that wait, and the word stops with the signal's sentence
-/// within fifteen seconds of the record. A word that read no signal in that wait answers with
-/// a failed probe once the helper's sleep ends the stream, half a minute on, or waits out its
-/// limit. The case ends the helper itself.
-#[test]
-fn a_signal_recorded_in_the_wait_for_the_rest_of_standard_error_ends_that_wait() {
-    let scratch = Scratch::new("lookups-stream-signal");
-    let (bin, log) = (scratch.0.join("bin"), scratch.0.join("log"));
-    fs::create_dir(&bin).unwrap();
-    program(&bin, "cc", HELD_OUTSIDE);
-    let file = scratch.0.join("probe");
-    let environ = environ(&bin, &log, &[]);
-    let headers = names(&["numaif.h"]);
-    let during = Interrupt::new();
-    let answered = AtomicBool::new(false);
-    let began = Instant::now();
-    let (answer, line) = std::thread::scope(|scope| {
-        let record = scope.spawn(|| {
-            loop {
-                if written(&log).is_some() {
-                    std::thread::sleep(Duration::from_secs(2));
-                    if answered.load(Ordering::Acquire) {
-                        return Line::Answered;
-                    }
-                    during.record(libc::SIGTERM);
-                    return Line::Stands(Instant::now());
-                }
-                if answered.load(Ordering::Acquire) {
-                    return Line::Answered;
-                }
-                if began.elapsed() >= READY {
-                    return Line::RanOut;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
+    let answer = std::thread::scope(|scope| {
+        let filtered = scope.spawn(|| {
+            childless_descriptor_waits();
+            answered(&environ, &file)
         });
-        let file = file.as_os_str();
-        let answer = failed(&environ, file, &headers, &[], &[], WAIT, &during);
-        answered.store(true, Ordering::Release);
-        (answer, record.join().expect("the recording thread ends"))
+        filtered.join().expect("the filtered thread ends")
     });
-    let helper = written(&log).map(|(_, helper)| helper);
-    if let Some(helper) = &helper {
-        let ended = std::process::Command::new("kill")
-            .args(["-KILL", helper])
-            .status();
-        assert!(ended.is_ok(), "{ended:?}");
-    }
-    let Line::Stands(recorded) = line else {
-        panic!(
-            "no signal was recorded in the wait for the stream ({line:?}); the word answered \
-             {answer:?}"
-        );
-    };
-    let behind = recorded.elapsed();
-    assert_eq!(
-        answer,
-        Err("signal 15 ended the wait for the probe cc".to_owned())
+    let refusal = "this host does not let the word end a probe's process group, so no probe was \
+                   started: waitid on a process descriptor answered ECHILD for an ended child \
+                   that is held unreaped, so no stop could signal a probe; the group's stop \
+                   needs Linux 5.4 or later and a process that may open a process descriptor \
+                   and wait through it";
+    assert_eq!(answer, Err(refusal.to_owned()));
+    assert!(
+        !log.exists(),
+        "a probe started on a host that fails the witness"
     );
-    assert!(behind < Duration::from_secs(15), "{behind:?}");
 }
 
 /// The operands part at `--libraries` and at `--packages` behind it; a call without either is

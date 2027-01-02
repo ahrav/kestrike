@@ -83,14 +83,30 @@ bounded by 10 seconds: a compiler that the program started and waits
 on ends with it. A probe that the word does not see exit within the
 limit leaves the probes as not run, whatever its exit status. Ahead of
 its first probe the word asks the host once whether that stop can hold
-a program: it opens a process descriptor on itself and asks `waitid`
-through it. Where either call is refused, as on a kernel older than
-Linux 5.4, the stop would refuse ahead of any signal and a probe's
-compiler would run on, so the word starts no probe and exits 1. The
-word asks of itself and starts no child for the question: a child that
-ends by itself would be a process started on a host whose stop is not
-yet known to work, and the kernel's answer that the word is no child of
-itself shows that it takes both calls. The limit does not bound the
+a program, by a witness: it forks a child whose only call is its own
+end, opens a process descriptor on that child, waits by the child's id
+until the child has ended, and asks `waitid` through the descriptor.
+The host passes only where that wait reports that the unreaped child
+has ended. Where the open is refused, or where the wait fails, answers
+`ECHILD`, reports a running child or is interrupted 32 times in a row,
+as on a kernel older than Linux 5.4 or under a process policy that
+answers a wait through a descriptor with `ECHILD`, the stop would end
+ahead of any signal and a probe's compiler would run on, so the word
+starts no probe and exits 1. The word reaps the witness on every road,
+behind a pass and behind a refusal, and ahead of the answer it sends no
+signal to a process group by its number: a witness that has not ended
+within 10 seconds gets SIGKILL through its own descriptor. The witness
+is the check that `stoppable` of
+`crates/kestrike-tools/src/bounded_start.rs` makes ahead of its spawn,
+copied into the word's module, since that file and `process.rs` stand
+under `frozen_paths` of `chaos/project.yaml` and this change edits
+neither. It takes the place of a question that the word asked of its
+own process and that read `ECHILD` as the kernel's pass: a host that
+answers every wait through a descriptor with `ECHILD` passed that
+question, and the stop then sent no signal to the probe the word had
+started. The function that starts a probe's program takes the
+witness's answer, so no caller of the word's module starts one without
+it. The limit does not bound the
 start itself, since the call that starts a program returns only once
 the program is loaded, and the word holds no supervisor for that call.
 A signal that the word records while it waits for the rest of a failed

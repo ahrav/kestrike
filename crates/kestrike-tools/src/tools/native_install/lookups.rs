@@ -43,15 +43,21 @@
 //!
 //! Ahead of its first probe the word asks this host once whether it lets the word end a
 //! probe's process group. [`stop_group`] holds a probe's program by a process descriptor and
-//! asks the kernel through it, so on a host that refuses `pidfd_open`, or whose `waitid` takes
-//! no `P_PIDFD`, as a kernel older than Linux 5.4, the stop refuses ahead of any signal and a
-//! probe's compiler runs on. The word opens a process descriptor on itself and asks `waitid`
-//! through it once: the word is no child of itself, so a kernel that takes the question answers
-//! `ECHILD`. Where either call is refused the word starts no probe and exits 1 with one line
-//! on standard error that names the call, its error and Linux 5.4, the least kernel of the
-//! stop. The question starts no process and sends no signal. A child of the word that ends by
-//! itself would show the two calls on a child as well, and would be a process started on a
-//! host whose stop is not yet known to work, so the word asks of itself.
+//! asks the kernel through it, so on a host that refuses `pidfd_open`, or whose `waitid`
+//! through a process descriptor reports no ended child, as a kernel older than Linux 5.4 or a
+//! process policy that answers that wait with `ECHILD`, the stop ends ahead of any signal and
+//! a probe's compiler runs on. The word therefore starts a witness, a child whose only call is
+//! its own end: it opens a process descriptor on that child, waits by the child's id until the
+//! child has ended, and asks `waitid` through the descriptor. The host passes only where that
+//! wait reports that the child has ended. `ECHILD` for the ended child that the word holds
+//! unreaped, a child reported as running, an error, and a wait that a signal interrupts 32
+//! times in a row each refuse. The word reaps the witness on every road, behind a pass and
+//! behind a refusal. The one signal of the question is SIGKILL to a witness that has not ended
+//! within ten seconds, and it goes through the witness's descriptor: no signal goes to a
+//! process group by its number ahead of the answer. Where the host refuses, the word starts no
+//! probe and exits 1 with one line on standard error that names the failed step and Linux 5.4,
+//! the least kernel of the stop. [`failed`] asks the question itself and [`probed`] takes its
+//! answer, so no caller of either starts a probe on a host that has not passed.
 //!
 //! No probe holds the word. The word writes a probe's text in one write, and a text of at most
 //! [`TEXT`] bytes fits the smallest buffer Linux gives a pipe, so the write returns whether or
@@ -91,20 +97,19 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fmt::Display;
 use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::process::{Child, ChildStderr, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use self::witness::{Stoppable, stoppable};
 use super::cleared::KEPT;
 use super::command::USAGE;
 use crate::environ::{Environ, get};
 use crate::process::{
-    GroupStop, GroupStopped, Held, INTERRUPT, Interrupt, Leader, Overlong, POLL, answered,
-    install_handlers, leader_left_by, pidfd, refuse_ignored_sigchld, session, spawned_hooked,
-    stop_group,
+    GroupStop, GroupStopped, INTERRUPT, Interrupt, Leader, Overlong, POLL, install_handlers,
+    leader_left_by, refuse_ignored_sigchld, session, spawned_hooked, stop_group,
 };
 use crate::tools::json_field::document::Stop;
 
@@ -124,56 +129,211 @@ const REAP: Duration = Duration::from_secs(10);
 const TEXT: usize = 4096;
 /// The most bytes the word keeps of what a failed probe printed on standard error.
 const KEPT_BYTES: usize = 512;
-/// The least kernel on which the crate's group stop holds a probe's program: `pidfd_open` came
-/// with Linux 5.3 and `waitid` with `P_PIDFD` with Linux 5.4.
-const KERNEL: &str = "Linux 5.4";
 
-/// Whether this host lets the word end a probe's process group, asked of the word's own
-/// process with the two calls that [`stop_group`] makes ahead of its first signal: the open of
-/// a process descriptor and one `waitid` through it. The word is no child of itself, so
-/// `ECHILD`, which reads as [`Held::Gone`], is the answer of a kernel that takes the question.
-/// The question starts no process and sends no signal.
+/// The witness of the group's stop: whether this host lets the word end a probe's process
+/// group, read from a child of the word's own whose only call is its end.
 ///
-/// # Errors
-///
-/// `stoppable` returns the sentence of a host that refuses either call: it names the call, its
-/// error and [`KERNEL`], and says that no probe was started.
-fn stoppable() -> Result<(), String> {
-    let refused = |call: &str, why: &dyn Display| {
-        format!(
-            "this host does not let the word end a probe's process group, so no probe was \
-             started: {call}: {why}; the group's stop needs {KERNEL} or later and a process \
-             that may open a process descriptor"
-        )
-    };
-    let own = pidfd(std::process::id()).map_err(|error| refused("pidfd_open", &error))?;
-    let id = libc::id_t::try_from(own.as_raw_fd()).expect("an open descriptor");
-    let through = "waitid on a process descriptor";
-    loop {
-        match answered(libc::P_PIDFD, id, libc::WNOHANG) {
-            Ok(Held::Gone) => return Ok(()),
-            Ok(held) => {
-                let why = format_args!("it answered {held:?} for a process that is no child");
-                return Err(refused(through, &why));
-            }
-            Err(error) if error.raw_os_error() == Some(libc::EINTR) => {}
-            Err(error) => return Err(refused(through, &error)),
+/// The check stands twice in the crate: here, and as `stoppable` of `bounded_start.rs` with
+/// that file's `asked`, `probed` and `reaped`. This module is a copy of that check and no call
+/// of it because `crates/kestrike-tools/src/bounded_start.rs` and
+/// `crates/kestrike-tools/src/process.rs` stand under `frozen_paths` of `chaos/project.yaml`,
+/// and the word's file stands outside them. The row of the pair under "Rules held twice" of
+/// `docs/agents/tools.md` states what both hold.
+mod witness {
+    use std::io;
+    use std::os::fd::AsRawFd;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use crate::process::{Held, answered, killed_through, pidfd};
+
+    /// The longest wait for the witness's child to end, and the longest for its reap.
+    const PATIENCE: Duration = Duration::from_secs(10);
+    /// The most `waitid` calls of one question about the witness's child, and the most
+    /// `waitpid` calls of its reap that fail with `EINTR`.
+    const TRIES: usize = 32;
+    /// The longest sleep between two readings of the witness's child.
+    const SLEEP: Duration = Duration::from_millis(1);
+    /// The least kernel on which the crate's group stop holds a probe's program: `pidfd_open`
+    /// came with Linux 5.3 and `waitid` with `P_PIDFD` with Linux 5.4.
+    const KERNEL: &str = "Linux 5.4";
+
+    /// The answer of [`stoppable`] on a host that passed: a wait through a process descriptor
+    /// reported an unreaped child of the word as ended. The field is private to this module,
+    /// so [`stoppable`] alone makes the value, and a function that takes one starts its
+    /// program behind the witness.
+    pub(super) struct Stoppable(());
+
+    /// Whether this host lets the word end a probe's process group. `stoppable` forks a child
+    /// whose only call is `_exit`, calls [`ended`] on it and then [`reaped`] whatever `ended`
+    /// gave, each with [`PATIENCE`]: the child is reaped behind a pass and behind a refusal.
+    /// The one signal is SIGKILL through the child's descriptor to a child that has not ended;
+    /// no signal goes to a process group.
+    ///
+    /// # Errors
+    ///
+    /// `stoppable` returns the sentence of a host that refuses: it says that no probe was
+    /// started and names the fork's error, the error of [`ended`] or of [`reaped`], or both
+    /// joined by `; `, and [`KERNEL`].
+    pub(super) fn stoppable() -> Result<Stoppable, String> {
+        let refused = |why: String| {
+            format!(
+                "this host does not let the word end a probe's process group, so no probe was \
+                 started: {why}; the group's stop needs {KERNEL} or later and a process that \
+                 may open a process descriptor and wait through it"
+            )
+        };
+        // SAFETY: the child calls only the async-signal-safe `_exit` after `fork`: it
+        // allocates nothing and takes no lock, so the state of this process's other threads
+        // is immaterial.
+        let forked = unsafe { libc::fork() };
+        if forked == 0 {
+            // SAFETY: `_exit` is async-signal-safe and terminates the child immediately.
+            unsafe { libc::_exit(0) }
+        }
+        if forked < 0 {
+            let error = io::Error::last_os_error();
+            return Err(refused(format!("the witness cannot fork: {error}")));
+        }
+        match (ended(forked, PATIENCE), reaped(forked, PATIENCE)) {
+            (Ok(()), Ok(())) => Ok(Stoppable(())),
+            (Err(why), Ok(())) | (Ok(()), Err(why)) => Err(refused(why)),
+            (Err(end), Err(reap)) => Err(refused(format!("{end}; {reap}"))),
         }
     }
-}
 
-/// What `probes` gives behind the question `stoppable`, which is asked once and ahead of
-/// them: where it refuses, no probe starts.
-///
-/// # Errors
-///
-/// `behind` returns the refusal of `stoppable`, or the error of `probes`.
-fn behind<T>(
-    stoppable: impl FnOnce() -> Result<(), String>,
-    probes: impl FnOnce() -> Result<T, String>,
-) -> Result<T, String> {
-    stoppable()?;
-    probes()
+    /// `asked` calls [`answered`] with `WNOHANG`, again while a call returns `EINTR`, up to
+    /// [`TRIES`] calls in total, and returns the last call's answer.
+    fn asked(kind: libc::idtype_t, id: libc::id_t) -> io::Result<Held> {
+        let mut answer = answered(kind, id, libc::WNOHANG);
+        for _ in 1..TRIES {
+            match &answer {
+                Err(error) if error.raw_os_error() == Some(libc::EINTR) => {
+                    answer = answered(kind, id, libc::WNOHANG);
+                }
+                _ => break,
+            }
+        }
+        answer
+    }
+
+    /// `ended` opens a process descriptor on `child`, then polls `child` by its id until the
+    /// wait reports that `child` has ended, at pauses that double from 50 microseconds up to
+    /// [`SLEEP`]. It then makes through the descriptor the wait that the stop makes first on a
+    /// leader's descriptor, `waitid` with `WEXITED | WNOWAIT | WNOHANG`, and succeeds where
+    /// that wait reports the end. The caller reaps `child`.
+    ///
+    /// # Errors
+    ///
+    /// `ended` returns the sentence of the failed step: a descriptor that does not open; a
+    /// wait by the id that fails or finds `child` reaped; a `child` still running at
+    /// `patience`, to which `ended` then sends SIGKILL through the descriptor; and a wait
+    /// through the descriptor that fails, answers `ECHILD` or reports a running child. A wait
+    /// that returns `EINTR` [`TRIES`] times in a row is a failed wait.
+    fn ended(child: libc::pid_t, patience: Duration) -> Result<(), String> {
+        const UNSTOPPABLE: &str = "so no stop could signal a probe";
+        let id = child.unsigned_abs();
+        let descriptor = pidfd(id).map_err(|error| {
+            format!("a process descriptor cannot be opened, {UNSTOPPABLE}: {error}")
+        })?;
+        let killed = || match killed_through(&descriptor) {
+            Ok(()) => String::new(),
+            Err(error) => format!("; SIGKILL to it failed: {error}"),
+        };
+        let begun = Instant::now();
+        let mut pause = Duration::from_micros(50);
+        loop {
+            match asked(libc::P_PID, id) {
+                Ok(Held::Ended(_)) => break,
+                Ok(Held::Gone) => return Err("another waiter reaped the witness".to_owned()),
+                Ok(Held::Running) if begun.elapsed() < patience => {}
+                Ok(Held::Running) => {
+                    let (seconds, killed) = (patience.as_secs(), killed());
+                    return Err(format!(
+                        "the witness did not end within {seconds} seconds{killed}"
+                    ));
+                }
+                Err(error) => {
+                    let killed = killed();
+                    return Err(format!("the wait for the witness failed: {error}{killed}"));
+                }
+            }
+            thread::sleep(pause);
+            pause = (pause * 2).min(SLEEP);
+        }
+        let through = "waitid on a process descriptor";
+        let id = libc::id_t::try_from(descriptor.as_raw_fd()).expect("an open descriptor");
+        match asked(libc::P_PIDFD, id) {
+            Ok(Held::Ended(_)) => Ok(()),
+            Ok(Held::Gone) => Err(format!(
+                "{through} answered ECHILD for an ended child that is held unreaped, \
+                 {UNSTOPPABLE}"
+            )),
+            Ok(Held::Running) => Err(format!(
+                "{through} reported a running child for an ended one, {UNSTOPPABLE}"
+            )),
+            Err(error) => Err(format!("{through} failed, {UNSTOPPABLE}: {error}")),
+        }
+    }
+
+    /// `reaped` calls `waitpid` with `WNOHANG` on `child`, a forked child of this process, at
+    /// pauses that double from 50 microseconds up to [`SLEEP`], until a call reaps the child.
+    ///
+    /// # Errors
+    ///
+    /// `reaped` returns `Err` when `patience` expires with `child` unreaped or `waitpid` fails
+    /// with an error other than `EINTR`. The stop reaps its leader through `waitpid`, so the
+    /// refusal stands where the fallback reaps the child. A `waitpid` failure other than
+    /// `ECHILD` or `EINTR` selects the fallback, and so does the last of [`TRIES`] failures
+    /// with `EINTR`: `reaped` then polls a consuming `waitid` with `WEXITED | WNOHANG` on the
+    /// child's id. `reaped` returns the saved `waitpid` error as soon as `waitid` reaps
+    /// `child`; if the timeout check fires first, `reaped` appends the timeout message.
+    fn reaped(child: libc::pid_t, patience: Duration) -> Result<(), String> {
+        let begun = Instant::now();
+        let mut pause = Duration::from_micros(50);
+        let (mut failed, mut interrupted) = (None::<String>, 1);
+        loop {
+            if let Some(failed) = &failed {
+                // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` fills through
+                // a pointer to a local that outlives the call; `si_pid` reads the id `waitid`
+                // set for a reaped child, or the zero it left for a child with no end to
+                // collect yet.
+                let (found, reaped) = unsafe {
+                    let mut info: libc::siginfo_t = std::mem::zeroed();
+                    let options = libc::WEXITED | libc::WNOHANG;
+                    let found = libc::waitid(libc::P_PID, child.unsigned_abs(), &mut info, options);
+                    (found, info.si_pid())
+                };
+                if found == 0 && reaped == child {
+                    return Err(failed.clone());
+                }
+            } else {
+                // SAFETY: a null status pointer makes `waitpid` store nothing, and `child` is
+                // the id of a child that this process forked.
+                let waited = unsafe { libc::waitpid(child, std::ptr::null_mut(), libc::WNOHANG) };
+                if waited == child {
+                    return Ok(());
+                }
+                let error = io::Error::last_os_error();
+                if waited < 0 && error.kind() == io::ErrorKind::Interrupted && interrupted < TRIES {
+                    interrupted += 1;
+                } else if waited < 0 {
+                    let refusal = format!("the witness cannot be reaped by waitpid: {error}");
+                    if error.raw_os_error() == Some(libc::ECHILD) {
+                        return Err(refusal);
+                    }
+                    failed = Some(refusal);
+                }
+            }
+            if begun.elapsed() >= patience {
+                let seconds = patience.as_secs();
+                let stayed = format!("the witness stayed unreaped for {seconds} seconds");
+                return Err(failed.map_or(stayed.clone(), |failed| format!("{failed}; {stayed}")));
+            }
+            thread::sleep(pause);
+            pause = (pause * 2).min(SLEEP);
+        }
+    }
 }
 
 /// The text of the probe of `header`, as Meson's `cc.has_header` writes it for a header of no
@@ -295,6 +455,10 @@ fn judged(
 /// [`TEXT`] bytes at the most, the program reads it on standard input; one that ends without
 /// reading it leaves a closed pipe, and its exit status alone counts.
 ///
+/// `_host` is the witness's answer for this host, which [`stoppable`] alone gives: `probed` is
+/// the one function of the word that starts a probe's program, so no program starts on a host
+/// that has not passed the witness.
+///
 /// The program leads a session and a process group of its own, and `limit` counts from a
 /// reading of the clock ahead of its start. The wait ends at the program's exit, at the limit
 /// or at a signal that `interrupt` records, and every end then goes through [`ended`], with
@@ -309,6 +473,7 @@ fn judged(
 /// whose end or whose standard error cannot be read, that [`judged`] refuses, whose group
 /// [`ended`] did not see end, or whose wait a recorded signal ended.
 fn probed(
+    _host: &Stoppable,
     environ: &Environ,
     program: &OsStr,
     arguments: &[OsString],
@@ -397,12 +562,13 @@ fn probed(
 /// The probes of `headers`, `libraries` and `packages` that fail on a host that starts its
 /// programs under `environ`, in that order, each by its kind and name with what [`probed`]
 /// gives for it in parentheses. A link writes its program to `file`, and each probe runs under
-/// `limit` and ends at a signal that `interrupt` records.
+/// `limit` and ends at a signal that `interrupt` records. `failed` asks [`stoppable`] once,
+/// ahead of its first probe, and hands each probe the answer.
 ///
 /// # Errors
 ///
-/// `failed` returns the sentence of the first probe that answered nothing, as [`probed`]
-/// gives it.
+/// `failed` returns the refusal of [`stoppable`], with no probe started, and the sentence of
+/// the first probe that answered nothing, as [`probed`] gives it.
 pub(crate) fn failed(
     environ: &Environ,
     file: &OsStr,
@@ -416,10 +582,12 @@ pub(crate) fn failed(
     if compiler.is_empty() {
         compiler.push("cc".into());
     }
+    let host = stoppable()?;
     let compiled = |more: &[&[OsString]], text: &[u8]| {
         let mut arguments = compiler[1..].to_vec();
         arguments.extend(more.iter().flat_map(|words| words.iter().cloned()));
         probed(
+            &host,
             environ,
             &compiler[0],
             &arguments,
@@ -447,7 +615,7 @@ pub(crate) fn failed(
     for package in packages {
         let asked = [OsString::from("--exists"), package.clone()];
         let program = OsStr::new("pkg-config");
-        if let Some(why) = probed(environ, program, &asked, None, limit, interrupt)? {
+        if let Some(why) = probed(&host, environ, program, &asked, None, limit, interrupt)? {
             let package = package.to_string_lossy();
             failed.push(format!("the pkg-config metadata of {package} ({why})"));
         }
@@ -481,8 +649,8 @@ fn carried(headers: &[OsString], libraries: &[OsString], packages: &[OsString]) 
 /// `lookups` answers the word for FILE and the operands behind it. Ahead of its first probe it
 /// installs the crate's handlers of SIGINT, SIGTERM and SIGHUP, which record a signal: a probe
 /// leads a session of its own, which a signal to the word's process group does not reach, and
-/// the word ends the probe's group at the record. Behind the handlers and ahead of the first
-/// probe it asks [`stoppable`] once.
+/// the word ends the probe's group at the record. Behind the handlers [`failed`] asks
+/// [`stoppable`] once, ahead of the first probe.
 ///
 /// # Errors
 ///
@@ -509,12 +677,10 @@ pub fn lookups(file: &OsStr, operands: &[OsString]) -> Result<String, Stop> {
     })?;
     let kept = |name: &&str| env::var_os(name).map(|value| (OsString::from(name), value));
     let environ: Environ = KEPT.iter().filter_map(kept).collect();
-    let probes = || {
-        failed(
-            &environ, file, headers, libraries, packages, LIMIT, &INTERRUPT,
-        )
-    };
-    let failed = behind(stoppable, probes).map_err(Stop::refused)?;
+    let failed = failed(
+        &environ, file, headers, libraries, packages, LIMIT, &INTERRUPT,
+    )
+    .map_err(Stop::refused)?;
     if failed.is_empty() {
         return Ok(String::new());
     }

@@ -84,6 +84,49 @@ fn selected(target: &str, sanitizer: Option<&str>, cflags: &[String]) -> Vec<Str
         .collect()
 }
 
+/// The names that Git tracks under `src/generated/installs` are the seven of [`SHIPPED`], as a
+/// set: the shipped inventory is closed. The case asks Git for the index of the checkout the
+/// crate stands in and reads no directory. A record that a builder's `regenerate.sh` wrote
+/// into the checkout and that no commit holds passes, and an eighth record that a commit
+/// carries fails, as a shipped record that a commit lost does. The cases on what the shipped
+/// inventory serves read the shipped names out of whatever the directory holds, so each of
+/// them passes a tracked eighth record.
+///
+/// The case holds where Git lists a tracked file of the directory, and passes with nothing
+/// held where it lists none: on a host with no `git`, in a tree that stands in no repository,
+/// as a copy that `git archive` wrote, in a repository that refuses the listing, and in one
+/// that tracks no file of the directory. No other case of the crate asks Git about the
+/// checkout, and each of them passes in such a tree.
+#[test]
+fn git_tracks_the_seven_shipped_install_records_and_no_other() {
+    const INSTALLS: &str = "src/generated/installs/";
+    let listed = Command::new("git")
+        .args(["ls-files", "-z", "--", INSTALLS])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .output();
+    let Some(listed) = listed.ok().filter(|listed| listed.status.success()) else {
+        return;
+    };
+    let tracked: BTreeSet<String> = listed
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| {
+            let path = String::from_utf8_lossy(path);
+            let name = path.strip_prefix(INSTALLS);
+            name.expect("a path under the directory").to_string()
+        })
+        .collect();
+    if tracked.is_empty() {
+        return;
+    }
+    let shipped: BTreeSet<String> = SHIPPED.iter().map(|(name, _)| name.to_string()).collect();
+    assert_eq!(tracked, shipped);
+}
+
 /// The include root stands for the install's prefix alone, so the same
 /// install at another prefix selects the record of its headers, in either
 /// configuration.
