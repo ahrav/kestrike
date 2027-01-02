@@ -24,7 +24,7 @@ use super::fixture::{
 use super::identity::{IdentityError, UNUSED_TRIES};
 use super::kind::{DeviceKind, DeviceRequest};
 use super::kind_tests::admitted;
-use super::lock::DeviceLock;
+use super::lock::{DeviceLock, OwnerLock};
 use super::mappings::{Mappings, MappingsError};
 use super::metadata::{Answered, Metadata};
 use super::record_step::{RecordStep, SCRIPT, Scripted, scripted_run};
@@ -786,7 +786,7 @@ fn device_events_in_every_try_keep_the_earlier_record_and_the_next_call_binds() 
     let manifest = Fixture::manifest_of(&binder.host);
     let request = volume(DeviceRequest::ebs(VOLUME), &manifest);
     let (steps, _) = second_readings(&fixture, u32::MAX);
-    let (refused, _, _, asked, _) = under(steps, || binder.bind_earlier(&request));
+    let (refused, _, _, asked) = under(steps, || binder.bind_earlier(&request));
     assert!(
         matches!(
             refused,
@@ -1164,41 +1164,67 @@ fn a_command_that_leaves_a_recorded_peer_out_binds_and_records_its_own_peers_alo
     }
 }
 
+/// One run, with each line that it tells of left-out peers beside whether the earlier record still stands as it stood
+/// at the run's start: the bind's own record names none of them, so a line that came behind it would be lost with a
+/// run that a kill ends between the two.
+fn telling(
+    binder: &Binder<FakeKernel>,
+    request: &BindRequest<'_>,
+) -> (Result<(), String>, Vec<(String, bool)>) {
+    let (ahead, mut lines) = (record(binder), Vec::new());
+    let (bound, ..) = binder.bind_earlier_told(request, &mut |left_out| {
+        lines.push((left_out.to_string(), record(binder) == ahead));
+    });
+    let answer = bound.map(drop).map_err(|refusal| refusal.to_string());
+    (answer, lines)
+}
+
+fn left_out(peers: &str) -> Vec<(String, bool)> {
+    let line = "eni: the record of the earlier boot names peers that this command leaves out: ";
+    vec![(format!("{line}{peers}"), true)]
+}
+
 #[test]
-fn a_run_names_each_recorded_peer_that_its_command_leaves_out_whatever_it_answers() {
+fn a_run_names_every_left_out_peer_once_ahead_of_its_own_record_whether_it_binds_or_refuses() {
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     rebooted(&fixture, &binder, (false, true));
+    let more = [Ipv4Addr::new(10, 0, 1, 8), Ipv4Addr::new(10, 0, 2, 9)];
     changed(&binder, |record| {
         let hops = &mut record.eni.as_mut().unwrap().next_hops;
-        hops.push(hops[0]);
+        let repeated = [(more[0], hops[0].1), hops[1], hops[0], (more[1], hops[1].1)];
+        hops.extend(repeated);
     });
     stale_gateway(&fixture);
     let (metadata, manifest) = (FakeMetadata::new(), Fixture::manifest_of(&binder.host));
-    let ran = |peers: &[Ipv4Addr]| {
-        let (bound, .., left_out) =
-            binder.bind_earlier(&toward(false, peers, &metadata, &manifest));
-        (
-            bound.map(drop).map_err(|refusal| refusal.to_string()),
-            left_out,
-        )
-    };
+    let ran = |peers: &[Ipv4Addr]| telling(&binder, &toward(false, peers, &metadata, &manifest));
     let silent = || Err("Eni(NextHop(10.0.1.1))".to_owned());
     let added = Ipv4Addr::new(10, 0, 2, 8);
     assert_eq!(
-        ran(&[PEERS[1], added, PEERS[0]]),
+        ran(&[more[1], PEERS[1], added, PEERS[0], more[0]]),
         (silent(), vec![]),
         "a peer that the command adds is none that it leaves out"
     );
     assert_eq!(
         ran(&PEERS[1..]),
-        (silent(), vec![PEERS[0]]),
-        "a refused run, over a record that names the peer twice"
+        (silent(), left_out("10.0.1.9, 10.0.1.8, 10.0.2.9")),
+        "a run that refuses"
     );
+    let held = OwnerLock::acquire(&binder.state_dir).unwrap();
+    let (refused, lines) = ran(&PEERS[..1]);
+    assert!(refused.is_err_and(|refusal| refusal.starts_with("Lock(")));
+    assert_eq!(lines, [], "a run that ends ahead of its read of the record");
+    drop(held);
     assert_eq!(
         ran(&PEERS[..1]),
-        (Ok(()), vec![PEERS[1]]),
+        (Ok(()), left_out("10.0.2.7, 10.0.1.8, 10.0.2.9")),
         "a run that binds"
+    );
+    let (refused, lines) = ran(&PEERS[1..]);
+    assert_eq!(
+        (refused, lines),
+        (Err("EarlierRecord(ThisBoot)".to_owned()), vec![]),
+        "a run over the record of that bind"
     );
 }
 
@@ -1416,21 +1442,17 @@ fn each_refusal_that_the_unit_runs_again_leaves_the_record_byte_for_byte_and_the
         let manifest = Fixture::manifest_of(&binder.host);
         let request = toward(volume, &PEERS[1..], &met.metadata, &manifest);
         let writes = binder.kernel.writes.borrow().len();
-        let run = || {
-            let (bound, .., left_out) = binder.bind_earlier(&request);
-            let answer = bound.map_or_else(|refusal| refusal.to_string(), |_| "bound".to_owned());
-            (answer, left_out)
-        };
+        let run = || telling(&binder, &request);
         let ((answer, first), _) = scripted_run(&met.writes, |_| {}, || under(met.steps, run));
         drop(met.lock);
         let left = record(&binder);
         let untouched = binder.kernel.writes.borrow().len() == writes;
         let (_, second) = run();
-        let as_refused = answer.starts_with(&refusal);
+        let as_refused = matches!(&answer, Err(line) if line.starts_with(&refusal));
         let seen = (as_refused, untouched, left == Some(stale), first, second);
-        if seen != (true, true, true, vec![PEERS[0]], vec![PEERS[0]]) {
+        if seen != (true, true, true, left_out("10.0.1.9"), left_out("10.0.1.9")) {
             wrong.push(format!(
-                "{row} {refusal}, volume: {volume}: {answer}: {seen:?}"
+                "{row} {refusal}, volume: {volume}: {answer:?}: {seen:?}"
             ));
         }
     }

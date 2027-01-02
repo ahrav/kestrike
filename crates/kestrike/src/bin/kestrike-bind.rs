@@ -30,13 +30,13 @@ use std::process::ExitCode;
 use kestrike::bind::{
     BindError, BindRequest, Binder, BootMarkRefusal, CROSSING, DEVICE_LOCKS, DeviceKind,
     DeviceRequest, ESCALATE, EarlierBoot, EarlierRecord, EniClass, EniClasses, EniError,
-    EniRequest, Host, IdentityError, Imds, KEPT_ACT, KeptStaging, KernelFault, LOCK_NAME, Left,
-    MANIFEST_BYTES, ManifestStep, Mappings, MappingsError, ModuleLine, NOT_THE_WRITER, OtherRecord,
-    PathFault, Rebound, RecordIdentity, Released, RootRule, SESSION_SPAN, StateDirFault,
-    StateDirRefusal, SysfsKernel, Unmoved, Unruled, Unshown, VFIO_MODULES, VfioPosture, WcError,
-    WcManifest, admit_state_dir, drive_above, escaped_path, identities, is_cache_volume, is_eni_id,
-    is_serial, is_volume_id, make_state_dir, mappings_path, metadata_fault, move_kept, one_station,
-    serial_of, shell_word,
+    EniRequest, Host, IdentityError, Imds, KEPT_ACT, KeptStaging, Kernel, KernelFault, LOCK_NAME,
+    Left, MANIFEST_BYTES, ManifestStep, Mappings, MappingsError, ModuleLine, NOT_THE_WRITER,
+    OtherRecord, PathFault, Rebound, RecordIdentity, Released, RootRule, SESSION_SPAN,
+    StateDirFault, StateDirRefusal, SysfsKernel, Unmoved, Unruled, Unshown, VFIO_MODULES,
+    VfioPosture, WcError, WcManifest, admit_state_dir, drive_above, escaped_path, identities,
+    is_cache_volume, is_eni_id, is_serial, is_volume_id, make_state_dir, mappings_path,
+    metadata_fault, move_kept, one_station, serial_of, shell_word,
 };
 use kestrike::failover::rollout::Family;
 use kestrike::host::{config::Config, owners_fit::fits, plan::recovery_cpus};
@@ -2355,30 +2355,13 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
     )
 }
 
-/// The lines of a bind that stand ahead of its refusal or beside its verdict: one that names every peer of
-/// `left_out`, however many, since the bind's own record replaces the one that held them, and one for each check
-/// of `asked`.
-fn notes(left_out: &[Ipv4Addr], asked: &[&str]) -> Vec<String> {
-    let peers: Vec<String> = left_out.iter().map(Ipv4Addr::to_string).collect();
-    let left_out = (!peers.is_empty()).then(|| {
-        format!(
-            "eni: the record of the earlier boot names peers that this command leaves out: {}",
-            peers.join(", ")
-        )
-    });
-    let asked = (1..)
-        .zip(asked)
-        .map(|(count, cause)| format!("identity: asked again what={cause} count={count}"));
-    left_out.into_iter().chain(asked).collect()
-}
-
 /// After the bind or the release returns, `ended` ignores `SIGXFSZ`, so a write past the file size limit returns
 /// an error and the process keeps the operation's exit status. If setting the `SIGXFSZ` disposition fails, `ended`
 /// returns the operation's status before writing output.
 fn ended(
     result: Result<String, impl std::fmt::Display>,
     kept: impl IntoIterator<Item = impl std::fmt::Display>,
-    notes: impl IntoIterator<Item = impl std::fmt::Display>,
+    asked: impl IntoIterator<Item = impl std::fmt::Display>,
     shared: impl FnOnce() -> bool + Send + 'static,
 ) -> u8 {
     let status = match result {
@@ -2395,8 +2378,10 @@ fn ended(
         .into_iter()
         .map(|kept| format!("kestrike-bind: owner lock: {kept}\n"))
         .collect();
-    for note in notes {
-        lines.push_str(&format!("kestrike-bind: {note}\n"));
+    for (count, cause) in (1..).zip(asked) {
+        lines.push_str(&format!(
+            "kestrike-bind: identity: asked again what={cause} count={count}\n"
+        ));
     }
     if let Err(error) = &result {
         lines.push_str(&format!("kestrike-bind: {error}\n"));
@@ -2455,6 +2440,35 @@ fn handed(parts: Vec<(Stream, String)>) {
         for (stream, text) in parts.iter() {
             let _ = stream.unhelped(text);
         }
+    }
+}
+
+/// Hands standard error `line` while the run it belongs to goes on, through the bounded writer of the last lines. The
+/// writing thread blocks the two signals that a write can draw, so a file at its size limit or a terminal that stops
+/// writers in the background ends or stops no bind, and the run keeps its own dispositions.
+fn told(line: &impl std::fmt::Display) {
+    let text = format!("kestrike-bind: {line}\n");
+    let handed = text.clone();
+    let helper = helped(move || {
+        block_write_signals();
+        let _ = Stream::Errors.written(&handed);
+    });
+    if helper.is_err() {
+        block_write_signals();
+        let _ = Stream::Errors.unhelped(&text);
+    }
+}
+
+fn block_write_signals() {
+    let mut set = std::mem::MaybeUninit::<libc::sigset_t>::uninit();
+    // SAFETY: `sigemptyset` initializes `set` ahead of each call that reads it, and `pthread_sigmask` changes the mask
+    // of the calling thread alone.
+    unsafe {
+        libc::sigemptyset(set.as_mut_ptr());
+        for signal in [libc::SIGXFSZ, libc::SIGTTOU] {
+            libc::sigaddset(set.as_mut_ptr(), signal);
+        }
+        libc::pthread_sigmask(libc::SIG_BLOCK, set.as_ptr(), std::ptr::null_mut());
     }
 }
 
@@ -2956,7 +2970,7 @@ fn bound(args: impl Iterator<Item = OsString>) -> ExitCode {
     };
     let mut approved = None;
     let mut classes = EniClasses::default();
-    let mut noted = Vec::new();
+    let mut asked = Vec::new();
     let (result, kept) = match &arguments.action {
         Action::Release => {
             outlast_signals();
@@ -3009,14 +3023,14 @@ fn bound(args: impl Iterator<Item = OsString>) -> ExitCode {
             };
             outlast_signals();
             if arguments.earlier_boot {
-                let (bound, kept, read, again, left_out) = binder.bind_earlier(&request);
+                let (bound, kept, read, again) = bound_earlier(&binder, &request);
                 classes = read;
-                noted = notes(&left_out, &again);
+                asked = again;
                 (bound.map(rebound), kept)
             } else {
                 let (bound, kept, read, again) = binder.bind_listed(&request);
                 classes = read;
-                noted = notes(&[], &again);
+                asked = again;
                 (bound.map(|mappings| format!("bound {mappings:?}")), kept)
             }
         }
@@ -3024,8 +3038,22 @@ fn bound(args: impl Iterator<Item = OsString>) -> ExitCode {
     let report = located(&kept, &arguments.state_dir);
     let approved = approved.as_ref();
     ExitCode::from(reported(
-        result, report, noted, &arguments, approved, &classes,
+        result, report, asked, &arguments, approved, &classes,
     ))
+}
+
+/// The bind over the record of an earlier boot, whose line of left-out peers standard error gets ahead of the write
+/// that replaces that record: behind a run that a kill ends, the line is all that names them.
+fn bound_earlier<K: Kernel>(
+    binder: &Binder<K>,
+    request: &BindRequest<'_>,
+) -> (
+    Result<Rebound, BindError>,
+    Vec<KeptStaging>,
+    EniClasses,
+    Vec<&'static str>,
+) {
+    binder.bind_earlier_told(request, &mut |left_out| told(left_out))
 }
 
 const GO: u8 = 0;
@@ -3118,7 +3146,7 @@ fn session<S>(eni: Option<&str>, open: impl FnOnce() -> io::Result<S>) -> io::Re
 fn reported(
     result: Result<String, BindError>,
     kept: impl IntoIterator<Item = impl std::fmt::Display>,
-    notes: Vec<String>,
+    asked: Vec<&'static str>,
     arguments: &Arguments,
     approved: Option<&WcManifest>,
     classes: &EniClasses,
@@ -3131,7 +3159,7 @@ fn reported(
             slip: bind_slip(error, arguments, approved, classes),
         }),
     };
-    ended(outcome, kept, notes, one_pipe);
+    ended(outcome, kept, asked, one_pipe);
     status
 }
 
@@ -8522,11 +8550,11 @@ mod tests {
         ),
         (
             "`identity: asked again what=<cause> count=<n>`",
-            "\"identity: asked again what={cause} count={count}\"",
+            "\"kestrike-bind: identity: asked again what={cause} count={count}\\n\"",
         ),
         (
             "`eni: the record of the earlier boot names peers that this command leaves out: <addresses>`",
-            "\"eni: the record of the earlier boot names peers that this command leaves out: {}\"",
+            "binder.bind_earlier_told(request, &mut |left_out| told(left_out))",
         ),
         ("`kestrike-bind: cause:`", "\"kestrike-bind: cause: {}\""),
         ("`kestrike-bind: remedy:`", "\"kestrike-bind: remedy: {}\""),
@@ -8770,11 +8798,6 @@ mod tests {
             "asked again and failed" => &["loops", "rings-listing", "processes-listing"],
             _ => &[],
         };
-        let left_out: Vec<Ipv4Addr> = match scenario.as_str() {
-            "peers left out" => (1..=9).map(|host| Ipv4Addr::new(10, 0, 1, host)).collect(),
-            "asked again and failed" => vec![Ipv4Addr::new(10, 0, 2, 7)],
-            _ => Vec::new(),
-        };
         let kept: &[&str] = match scenario.as_str() {
             "bare" => &[],
             _ => &KEPT,
@@ -8805,7 +8828,7 @@ mod tests {
         let stalls = usize::from(reader.is_some() || holds || scenario == "stalled");
         a_panic_ends_the_child();
         let began = Instant::now();
-        let status = ended(result, kept, notes(&left_out, asked), probe);
+        let status = ended(result, kept, asked, probe);
         let waited = began.elapsed();
         if PROBED.load(Ordering::SeqCst) != usize::from(both) {
             std::process::exit(6)
@@ -8851,7 +8874,6 @@ mod tests {
             "failed",
             "asked again",
             "asked again and failed",
-            "peers left out",
         ] {
             let path = dir.join(scenario);
             let sink = std::fs::OpenOptions::new()
@@ -8868,12 +8890,6 @@ mod tests {
         let asked = |cause: &str, count: u32| {
             format!("kestrike-bind: identity: asked again what={cause} count={count}\n")
         };
-        let left_out = |peers: &str| {
-            format!(
-                "kestrike-bind: eni: the record of the earlier boot names peers that this command \
-                 leaves out: {peers}\n"
-            )
-        };
         assert_eq!(
             seen,
             [
@@ -8888,27 +8904,155 @@ mod tests {
                     Some(1),
                     false,
                     format!(
-                        "{kept}{}{}{}{}kestrike-bind: the release refused\n",
-                        left_out("10.0.2.7"),
+                        "{kept}{}{}{}kestrike-bind: the release refused\n",
                         asked("loops", 1),
                         asked("rings-listing", 2),
                         asked("processes-listing", 3)
                     )
                 ),
-                (
-                    Some(0),
-                    true,
-                    format!(
-                        "{kept}{}",
-                        left_out(
-                            "10.0.1.1, 10.0.1.2, 10.0.1.3, 10.0.1.4, 10.0.1.5, 10.0.1.6, \
-                             10.0.1.7, 10.0.1.8, 10.0.1.9"
-                        )
-                    )
-                ),
             ],
             "(the status, the verdict, standard error's lines)"
         );
+    }
+
+    /// A binder over this host, whose state directory holds a record of an earlier boot toward five peers, one of them
+    /// twice. The manifest that the case gives it names no kernel, so each bind refuses ahead of every device.
+    fn over_an_earlier_record(state_dir: PathBuf) -> Binder<SysfsKernel> {
+        let host = Host::system();
+        let Some((instance, _)) = host.shown_instance_and_boot() else {
+            std::process::exit(NOT_RUN)
+        };
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(&state_dir)
+            .expect("premise: a fresh directory of this case");
+        let peers = [
+            [10, 0, 1, 9],
+            [10, 0, 2, 7],
+            [10, 0, 1, 8],
+            [10, 0, 2, 7],
+            [10, 0, 2, 9],
+        ];
+        let record = Mappings {
+            instance,
+            boot: "6f2a9a1c-0000-4000-8000-000000000001".into(),
+            wc: approving(""),
+            nvme: None,
+            eni: Some(kestrike::bind::EniBinding {
+                eni: kestrike::bind::Eni {
+                    id: UNIT_ENI.into(),
+                    mac: [0x0a, 0x11, 0x22, 0x33, 0x44, 0x55],
+                    ipv4: [10, 0, 1, 5].into(),
+                    subnet: "subnet-0123".into(),
+                    cidr: ([10, 0, 1, 0].into(), 24),
+                    device_number: 1,
+                    network_card: 0,
+                    netdev: "ens6".into(),
+                    bdf: "0000:00:06.0".into(),
+                },
+                original_driver: "ena".into(),
+                original_override: None,
+                net: kestrike::bind::NetState {
+                    mtu: std::num::NonZeroU32::new(9001).unwrap(),
+                    up: true,
+                    addresses: vec!["10.0.1.5/24".into()],
+                    routes: Vec::new(),
+                },
+                next_hops: peers
+                    .map(|peer| (peer.into(), [0x0a, 0, 0, 0, 1, 1]))
+                    .into(),
+            }),
+            marks: kestrike::bind::Marks::default(),
+        };
+        record.write(&mappings_path(&state_dir)).unwrap();
+        Binder {
+            host,
+            kernel: SysfsKernel,
+            state_dir,
+        }
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the case times the wait for a stalled standard error with host time"
+    )]
+    fn bound_earlier_in_the_child() -> ! {
+        let scenario = std::env::var(REPORT_CHILD).unwrap_or_default();
+        let dir = std::env::var_os("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
+        let dir = dir.join(format!("kestrike-bind-left-out-{}", std::process::id()));
+        let binder = over_an_earlier_record(dir.clone());
+        let words = [
+            "--earlier-boot",
+            "--wc-manifest",
+            MANIFEST,
+            "--eni",
+            UNIT_ENI,
+        ];
+        let arguments = request(&[&words[..], &["--peer", "10.0.1.9"]].concat());
+        let (manifest, metadata) = (approving(""), Refusing(|| io::ErrorKind::TimedOut.into()));
+        let bind = BindRequest {
+            device: None,
+            eni: Some(EniRequest {
+                id: UNIT_ENI,
+                peers: &arguments.peers,
+                metadata: &metadata,
+            }),
+            posture: VfioPosture {
+                allow_no_iommu: false,
+            },
+            wc: &manifest,
+            others: &[],
+        };
+        let stall = (scenario == "a stalled stream").then(|| stalled(&[2]));
+        if scenario == "a file at its size limit" && !soft_limit(libc::RLIMIT_FSIZE, 0) {
+            std::process::exit(NOT_RUN)
+        }
+        a_panic_ends_the_child();
+        let began = std::time::Instant::now();
+        let (bound, kept, classes, asked) = bound_earlier(&binder, &bind);
+        let waited = began.elapsed();
+        std::fs::remove_dir_all(&dir).unwrap();
+        if stall.is_some() && !(WAIT <= waited && waited < WAIT + ROOM) {
+            std::process::exit(7)
+        }
+        let kept = located(&kept, &binder.state_dir);
+        let bound = bound.map(rebound);
+        let status = reported(bound, kept, asked, &arguments, Some(&manifest), &classes);
+        std::process::exit(i32::from(status))
+    }
+
+    /// The line leaves the process ahead of the bind, so it precedes each line of the run's end. A stream that takes no
+    /// write costs the run the bounded wait and the line, and no end of its own.
+    #[test]
+    fn a_bind_over_an_earlier_record_names_every_left_out_peer_once_ahead_of_its_other_lines() {
+        if std::env::var_os(REPORT_CHILD).is_some() {
+            bound_earlier_in_the_child();
+        }
+        let id = "tests::a_bind_over_an_earlier_record_names_every_left_out_peer_once_ahead_of_its_other_lines";
+        let (status, _, printed) = refused(id, "a pipe");
+        if !ran(status, "this host shows its instance's ID and its boot's") {
+            return;
+        }
+        let lines = "kestrike-bind: eni: the record of the earlier boot names peers that this command leaves out: \
+                     10.0.2.7, 10.0.1.8, 10.0.2.9\nkestrike-bind: Wc(Kernel)\nkestrike-bind: cause: ";
+        assert!(
+            (status, printed.starts_with(lines)) == (Some(1), true),
+            "{status:?}: {printed}"
+        );
+        let sink = std::env::var_os("TMPDIR").map_or_else(std::env::temp_dir, PathBuf::from);
+        let sink = sink.join(format!("kestrike-bind-left-out-{}.err", std::process::id()));
+        for scenario in ["a stalled stream", "a file at its size limit"] {
+            let errors = std::fs::File::create(&sink).unwrap();
+            let (status, _) = child(id, scenario, errors);
+            let printed = std::fs::read_to_string(&sink).unwrap();
+            if ran(status.code(), "a file size limit of 0") {
+                assert_eq!(
+                    (status.code(), printed.as_str()),
+                    (Some(1), ""),
+                    "{scenario}"
+                );
+            }
+        }
+        std::fs::remove_file(&sink).unwrap();
     }
 
     fn refused_in_the_child() -> ! {

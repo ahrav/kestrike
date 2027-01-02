@@ -348,10 +348,34 @@ enum Consult {
 /// operation.
 pub type Rebound = (String, Mappings);
 
-/// The peers of the earlier boot's record that the request of a [`Binder::bind_earlier`] leaves out, each once, in
-/// the record's order, whatever that bind answers. The list is empty where no such record licenses the bind. The
-/// bind's own record replaces that record, so behind the bind no file names these peers.
-pub type LeftOut = Vec<Ipv4Addr>;
+/// The peers of an earlier boot's record that the request of the bind over it leaves out: at least one, each once, in
+/// the record's order. The text is the diagnostic that names them all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftOut(Vec<Ipv4Addr>);
+
+impl LeftOut {
+    fn of(record: &Mappings, request: &BindRequest<'_>) -> Option<Self> {
+        let named = request.eni.iter().flat_map(|eni| eni.peers);
+        let mut seen: BTreeSet<Ipv4Addr> = named.copied().collect();
+        let recorded = record.eni.iter().flat_map(|eni| &eni.next_hops);
+        let peers: Vec<Ipv4Addr> = (recorded.map(|&(peer, _)| peer))
+            .filter(|&peer| seen.insert(peer))
+            .collect();
+        (!peers.is_empty()).then_some(Self(peers))
+    }
+}
+
+impl fmt::Display for LeftOut {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self(peers) = self;
+        let peers: Vec<String> = peers.iter().map(Ipv4Addr::to_string).collect();
+        write!(
+            f,
+            "eni: the record of the earlier boot names peers that this command leaves out: {}",
+            peers.join(", ")
+        )
+    }
+}
 
 /// The record of an earlier boot that a bind goes over, as the bind's one read of it returned it.
 ///
@@ -1991,6 +2015,8 @@ impl<K: Kernel> Binder<K> {
         }
     }
 
+    /// [`bind_earlier_told`](Self::bind_earlier_told) for a caller that needs no word of the peers that its request
+    /// leaves out.
     pub fn bind_earlier(
         &self,
         request: &BindRequest<'_>,
@@ -1999,26 +2025,42 @@ impl<K: Kernel> Binder<K> {
         Vec<super::KeptStaging>,
         EniClasses,
         Vec<&'static str>,
-        LeftOut,
+    ) {
+        self.bind_earlier_told(request, &mut |_| ())
+    }
+
+    /// Binds over the record of an earlier boot. Where that record names a peer that `request` leaves out, the call
+    /// hands `told` every such peer once, as soon as the record licenses the bind and ahead of each check of a device.
+    ///
+    /// TOLD-AHEAD: the bind's own record replaces the one record that names those peers, so `told` returns before that
+    /// write, whatever ends the run behind it. `told` runs under the owner lock and under no device's lock, and a
+    /// caller bounds what it waits for. A bind that refuses ahead of that point, for a lock, for the mark of the boot
+    /// or for the record itself, hands it nothing and leaves the record.
+    pub fn bind_earlier_told(
+        &self,
+        request: &BindRequest<'_>,
+        told: &mut dyn FnMut(&LeftOut),
+    ) -> (
+        Result<Rebound, BindError>,
+        Vec<super::KeptStaging>,
+        EniClasses,
+        Vec<&'static str>,
     ) {
         let (read, asked) = (Cell::default(), RefCell::default());
-        let mut left_out = LeftOut::new();
         match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
             Ok(mut lock) => {
                 let kept = lock.take_kept();
                 let unmarked = self.unmarked(&lock);
-                let bound = unmarked
-                    .and_then(|()| self.bound_over(request, &lock, &read, &asked, &mut left_out));
+                let bound =
+                    unmarked.and_then(|()| self.bound_over(request, &lock, &read, &asked, told));
                 drop(lock);
-                let classes = read.take().classes();
-                (bound, kept, classes, asked.take(), left_out)
+                (bound, kept, read.take().classes(), asked.take())
             }
             Err(error) => (
                 Err(BindError::Lock(error)),
                 Vec::new(),
                 EniClasses::default(),
                 Vec::new(),
-                left_out,
             ),
         }
     }
@@ -2029,10 +2071,12 @@ impl<K: Kernel> Binder<K> {
         lock: &OwnerLock,
         read: &Cell<Listings>,
         asked: &RefCell<Vec<&'static str>>,
-        left_out: &mut LeftOut,
+        told: &mut dyn FnMut(&LeftOut),
     ) -> Result<Rebound, BindError> {
         let earlier = self.earlier_record(request, lock)?;
-        *left_out = peers_left_out(&earlier.record, request);
+        if let Some(left_out) = LeftOut::of(&earlier.record, request) {
+            told(&left_out);
+        }
         let mappings = self.bound(request, lock, Some(&earlier), read, asked)?;
         Ok((earlier.record.boot, mappings))
     }
@@ -3927,15 +3971,6 @@ fn inputs<'w>(commands: impl IntoIterator<Item = Vec<&'w str>>) -> Option<Vec<St
         processes.push(current);
     }
     processes.into_iter().map(batch).collect()
-}
-
-fn peers_left_out(record: &Mappings, request: &BindRequest<'_>) -> LeftOut {
-    let named = request.eni.iter().flat_map(|eni| eni.peers);
-    let mut seen: BTreeSet<Ipv4Addr> = named.copied().collect();
-    let recorded = record.eni.iter().flat_map(|eni| &eni.next_hops);
-    (recorded.map(|&(peer, _)| peer))
-        .filter(|&peer| seen.insert(peer))
-        .collect()
 }
 
 fn names(record: &Mappings, request: &BindRequest<'_>, rows: &[IdentityRow]) -> bool {
