@@ -254,6 +254,7 @@ const QUINT_TOOLS: [&str; 4] = ["java", "node", "apalache", "quint"];
 
 /// The architectures the lanes install Node.js on, by the name of [`std::env::consts::ARCH`], each with the
 /// word that the name of its archive holds.
+#[cfg(target_os = "linux")]
 const NODE_ARCHIVES: [(&str, &str); 2] = [("x86_64", "-linux-x64."), ("aarch64", "-linux-arm64.")];
 
 /// The registry at `registry` as [`hosted`] gives it for a host of the architecture `machine`. The cache
