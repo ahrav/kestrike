@@ -1621,7 +1621,7 @@ fn a_custody_directory_whose_status_does_not_read_behind_the_preflight_starts_no
 /// word is the file's name, and the record names no supervisor.
 fn leave(custody: &Path, profile: &str, role: &str, left: &str) {
     if left == "unreadable" {
-        fs::set_permissions(custody, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(custody, fs::Permissions::from_mode(0o000)).unwrap();
         return;
     }
     let own = std::process::id();
