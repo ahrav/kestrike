@@ -77,11 +77,15 @@ Make and record the checks for a hosted client, the first four of
 [the entry conditions](runbooks/failover/RB-bind-volume.md#the-entry-conditions),
 also where no service is to be stopped, and ahead of stopping one. They can bar
 a bind for a client of an earlier boot as well. Make them again right ahead of
-each bind and each release. For a bind of a volume, check its controller's pair
-ahead of stopping any service that uses the volume, and meet the other
-conditions at the steps that name them. Where a check bars the act or cannot be
-made, start nothing, stop no service, leave each process as it is, and escalate
-as they say.
+each bind and each release. The four client checks can veto a bind or a release;
+they authorize neither. For the runbook's ordinary EBS bind, read the controller
+pair before stopping any service that opens the namespace. For the bind
+following [RB-wave](runbooks/failover/RB-wave.md)'s separately authorized
+release, read the pair back on `nvme`, before bind step 1. Meet all applicable
+entry conditions before step 1 and repeat checks where the steps require. Other
+device kinds and releases follow their own procedures. Where a check bars the
+act or cannot be made, start nothing, stop no service, leave each process as it
+is, and escalate as they say.
 
 ## The known faults
 
@@ -250,5 +254,7 @@ out of service. Obtain the platform's confirmation of the reset of this instance
 as well as the new boot ID. Have the operator judge the records before any bind
 or start; if their history cannot be established, stop there. Complete and
 verify all authorized binds **and required releases**, in runbook order, before
-admitting even the first attempted hosted-client start. On a host with another
-owner's directory, keep client units disabled until that work is verified.
+admitting even the first attempted hosted-client start. While the host has
+another owner's state directory, keep units that start hosted clients disabled
+and allow no automatic hosted-client start. Start such a unit by hand only after
+that boot's work is verified and the start is authorized.
