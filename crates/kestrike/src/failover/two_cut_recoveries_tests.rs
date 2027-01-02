@@ -3,8 +3,9 @@
 //! its preempt, and while it sleeps either the reconciler reserves, attaches, enrolls and designates the fresh host D
 //! and marks C, and D's takeover is cut at its first Report or runs whole, and behind a cut D's restart is cut at its
 //! second Report or at its lineage preempt and its second restart completes, or C's own restart bumps the record,
-//! whole or cut ahead of its fence. In one row D's takeover is itself superseded, by D's own restart, while it sleeps
-//! behind its Register. The cases hold the two reads of the shard record that guard a takeover
+//! whole or cut ahead of its fence. In two rows D's takeover is itself superseded by D's own restart: while it sleeps
+//! behind its Register, and, with that restart cut ahead of its fence, while it sleeps ahead of its last read. The
+//! cases hold the two reads of the shard record that guard a takeover
 //! (SUPERSEDED-TENURE-PREEMPT and KEY-REUSE-EXPOSURE in `failover::takeover`): it sends its preempt only directly
 //! behind a read that names its own tenure, by owner and by `E`, and refuses `Superseded` with no preempt where that
 //! read names a later one; its last read refuses `Superseded` and fences no page where a later tenure committed ahead
@@ -26,16 +27,16 @@
 //!
 //! Two things stand in these schedules that the product's surroundings rule out. The controller answers C's late
 //! preempt and its second Report behind C's mark, a host whose detach was marked, which the fence's premise
-//! FENCE-EXCLUSION of `docs/storage-assumptions.md` rules out. In the rows with C's own restart, and in the row in
-//! which D's restart runs beside D's takeover, two processes of one host stand at once, the sleeping takeover and
-//! the restart, which the host's supervisor forbids.
+//! FENCE-EXCLUSION of `docs/storage-assumptions.md` rules out. In the rows with C's own restart, and in the two
+//! rows in which D's restart runs beside D's takeover, two processes of one host stand at once, the sleeping
+//! takeover and the restart, which the host's supervisor forbids.
 //!
-//! Two cases lay C's registration into the start scene by hand, ahead of A's row in the controller's table. No
-//! writer of the product registers a named standby ahead of its takeover: the takeover sends its Register behind its
-//! own compare-and-swap (CAS-BEFORE-DEVICE), and the fresh path and the restart's lineage arm send theirs behind
-//! their own bump, each under a tenure of the registering host. The cases are there for a takeover that reads the
-//! shard record, or uses what it read, only where it has just registered, which passes every case in which C
-//! registers itself.
+//! Two cases, and two rows of the case at the last read, lay C's registration into the start scene by hand, ahead of
+//! A's row in the controller's table. No writer of the product registers a named standby ahead of its takeover: the
+//! takeover sends its Register behind its own compare-and-swap (CAS-BEFORE-DEVICE), and the fresh path and the
+//! restart's lineage arm send theirs behind their own bump, each under a tenure of the registering host. The rows are
+//! there for a takeover that makes a read of the shard record, or uses what it read, only where it has just
+//! registered, which passes every row in which C registers itself.
 //!
 //! C's late preempt names A's key while no registrant carries it: D's lineage preempt has removed A's registration,
 //! and D holds. The cases end that command in two ways, each a double's: [`Card`] ends it with success and changes
@@ -56,8 +57,13 @@
 //! their keys, whatever order the controller gives them, and no takeover here parses a Report in which a registrant
 //! that does not hold carries a key below the holder's. This module does not tell a holder taken as the first
 //! registrant that is not the issuer's own from the holder that the Report marks: no Report of these schedules lists a
-//! registrant that holds nothing, is not the issuer and carries a key below the holder's. The reconciler's requests go
-//! to the store direct and stand outside the recorded trace, and the cases assert their results from the records.
+//! registrant that holds nothing, is not the issuer and carries a key below the holder's. A takeover over a holder
+//! from further back than the owner its target names is D's alone, and only D's own restart follows D's tenure: no row
+//! supersedes such a takeover by another owner's tenure, at either read, and none lists it in its Report #1, since no
+//! writer of the product registers D ahead of its takeover. No row supersedes a restart: the restarts' own reads of
+//! the shard record meet no later tenure here. The caller of a refused takeover is not played. The reconciler's
+//! requests go to the store direct and stand outside the recorded trace, and the cases assert their results from the
+//! records.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -323,13 +329,14 @@ impl Store for Waking {
     }
 }
 
-/// The cut of D's first restart. Each row names the command that fails by its name and occurrence.
+/// The cut of a restart. Each row names the command that fails by its name and occurrence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Cut {
-    /// The restart's second Report fails: its write of the shard record stands, and its lineage preempt has removed
-    /// A's registration, so D holds.
+    /// The restart's second Report fails: its write of the shard record stands and its preempt has gone out, of the
+    /// holder it found or, where it held already, of its own key, so the restarting host holds.
     AtSecondReport,
-    /// The restart's lineage preempt fails: its write of the shard record stands, D is registered, and A holds.
+    /// The restart's lineage preempt fails: its write of the shard record stands, the restarting host is registered,
+    /// and the holder it found holds still.
     AtLineagePreempt,
 }
 
@@ -581,37 +588,72 @@ fn cut_takeover(scene: &Scene, held: &Held, local: &Stored, d: Pair) {
 
 /// D's takeover, whole, over a holder it inherits: the holder's tenure lies two takeovers back where A holds. It
 /// writes its tenure ahead of its first device command, registers, reads the shard record directly ahead of its
-/// preempt, names the holder's key and holds. Where `bumped`, D's own restart runs whole while that takeover sleeps
-/// behind its Register: the restart bumps D's tenure and preempts the inherited holder, and the takeover, itself
-/// superseded, refuses `Superseded` with its own tenure as the hint and sends no preempt.
-fn whole_takeover(scene: &Scene, held: &Held, local: &Stored, d: Pair, bumped: bool) {
+/// preempt, names the holder's key and holds. Where `bumped` names a sleep, D's own restart runs while that takeover
+/// sleeps there, and the takeover, itself superseded, refuses `Superseded` with its own tenure as the hint. Behind
+/// its Register the restart runs whole, bumps D's tenure and preempts the inherited holder, and the takeover sends
+/// no preempt. Behind the volume read of its Report #2 the takeover has preempted that holder itself; the restart
+/// bumps, is cut at its second Report ahead of its fence, and the takeover fences no page.
+fn whole_takeover(scene: &Scene, held: &Held, local: &Stored, d: Pair, bumped: Option<Sleep>) {
     let mut seat = scene.seat(d);
-    if bumped {
+    if let Some(sleep) = bumped {
+        let whole = sleep == Sleep::BehindRegister;
+        let fences = restart_tests::fences(&scene.store);
+        let left = Rc::new(RefCell::new(None));
         let (during, again, holder) = (scene.clone(), Stored(local.0.clone()), held.holder.key);
+        let slot = left.clone();
         let restart: Step = Box::new(move || {
             let mut seat = during.seat(d);
-            let restarted = restart_tests::restart_of(shard(), holder_of(d_host()))
-                .run(&mut during.client(), &again, &mut seat)
-                .unwrap_or_else(|refused| panic!("D's restart refused {refused:?}"));
-            assert_eq!(restarted.session().target(), tenure(d_host(), 7));
-            assert_eq!((restarted.lineage(), seat.preempted), (true, vec![holder]));
+            seat.cut = (!whole).then(|| Cut::AtSecondReport.command());
+            let run = restart_tests::restart_of(shard(), holder_of(d_host()));
+            let run = run.run(&mut during.client(), &again, &mut seat);
+            let under_d = tenure(d_host(), 7);
+            match run {
+                Ok(restarted) => {
+                    assert!(whole, "D's cut restart completed");
+                    assert_eq!(restarted.session().target(), under_d);
+                    assert_eq!((restarted.lineage(), seat.preempted), (true, vec![holder]));
+                }
+                Err(refused) => {
+                    assert!(!whole, "D's restart refused {refused:?}");
+                    let check = restart::Check::SecondReport(Failed(None));
+                    let refused = (refused.check, refused.flip, refused.recovery);
+                    assert_eq!(refused, (check, None, Some(under_d)));
+                }
+            }
+            during.trace.take();
+            *slot.borrow_mut() = Some(during.state());
         });
-        seat.sleep = Some((Sleep::BehindRegister, restart));
+        let armed = Rc::new(Cell::new(false));
+        let mut store = Waking {
+            inner: scene.trace.clone(),
+            armed: armed.clone(),
+            later: None,
+        };
+        if whole {
+            seat.sleep = Some((sleep, restart));
+        } else {
+            seat.reread = Some((2, armed));
+            store.later = Some(restart);
+        }
+        let mut client = Client::open(store, MemLog::default()).unwrap();
         let refused = takeover_of(&scene.store, d_host())
-            .run(&mut scene.client(), local, &mut seat)
+            .run(&mut client, local, &mut seat)
             .expect_err("D's takeover is superseded");
         let recovery = Some(tenure(d_host(), 6));
         let check = Check::Superseded;
         assert_eq!(refused, Refused { check, recovery });
-        assert_eq!(
-            seat.card.log,
-            ["start", "ready", "host", "report", "register"]
-        );
-        assert!(seat.preempted.is_empty());
+        // As for C: the read of the shard record is the one request behind the wake, and nothing changed.
+        assert_eq!(scene.trace.take(), [Request::Read(Key::Shard(shard()))]);
+        assert_eq!(Some(scene.state()), left.take());
+        let sent = [
+            "start", "ready", "host", "report", "register", "preempt", "report",
+        ];
+        assert_eq!(seat.card.log, sent[..if whole { 5 } else { 7 }]);
+        assert_eq!(seat.preempted, [holder][..usize::from(!whole)]);
         let under_d = tenure(d_host(), 7);
         assert_eq!(shard_now(&scene.store), record_under(under_d, None));
         assert_eq!(standing(&scene.table()), held.with(d, &[]));
-        scene.trace.take();
+        assert!(whole || restart_tests::fences(&scene.store) == fences);
         return;
     }
     let taken = takeover_of(&scene.store, d_host())
@@ -800,8 +842,8 @@ enum Tenure {
     FreshHost(Cut),
     /// D's, begun and no more: its takeover commits and is cut at its first Report.
     CutTakeover,
-    /// D's, by its takeover run whole, or, where `bumped`, by D's own restart beside that takeover.
-    WholeTakeover { bumped: bool },
+    /// D's, by its takeover run whole, or, where `bumped` names a sleep of that takeover, by D's own restart there.
+    WholeTakeover { bumped: Option<Sleep> },
     /// C's own at a later `E` ([`own_restart`]), whole or cut ahead of its fence.
     OwnRestart { cut: bool },
 }
@@ -966,11 +1008,14 @@ impl Woken {
 
 /// C sleeps behind its Register. Its read of the shard record behind its wake names D's tenure, by D's restarts or
 /// by D's whole takeover, or C's own at a later `E`, so C refuses `Superseded` and sends no preempt. In the last
-/// row D's takeover is itself superseded while it sleeps behind its own Register, by D's restart over the holder
-/// it inherits, and refuses the same way with D's tenure as the hint.
+/// two rows D's takeover, over the holder it inherits, is itself superseded by D's own restart and refuses the same
+/// way with D's tenure as the hint: asleep behind its own Register it sends no preempt, and asleep ahead of its
+/// last read, behind a restart that is cut ahead of its fence, it fences no page.
 #[test]
 fn a_takeover_that_wakes_behind_its_register_refuses_superseded_and_sends_no_preempt() {
-    let rows = [false, true].map(|bumped| Tenure::WholeTakeover { bumped });
+    let bumped = [Sleep::BehindRegister, Sleep::BehindReport(2)].map(Some);
+    let rows = [None].into_iter().chain(bumped);
+    let rows = rows.map(|bumped| Tenure::WholeTakeover { bumped });
     let rows = [Tenure::OwnRestart { cut: false }].into_iter().chain(rows);
     for later in FRESH_HOST.into_iter().chain(rows) {
         let row = format!("{later:?}");
