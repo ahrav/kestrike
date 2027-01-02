@@ -1642,15 +1642,15 @@ mod program {
     /// body reads no variable, and the hosted check is a child of a word of
     /// its own ([`CHECKING`]). The case runs here once more, in a child of
     /// this executable whose environment holds `KESTRIKE_C_CLIENT_CHECKS`,
-    /// the variable under which that case's body once was the hosted check,
-    /// with that check's words for a state directory in which no service
-    /// listens. The child ends at 0, the harness's line of its run reads
-    /// `1 passed`, and it printed no `RESULT` line.
+    /// a variable that no case reads, with the words of a hosted check for
+    /// a state directory in which no service listens. The child ends at 0,
+    /// the harness's line of its run reads `1 passed`, and it printed no
+    /// `RESULT` line.
     ///
-    /// The case rejects a body that takes the variable for the check: such
-    /// a child prints the check's line and ends ahead of the harness's
-    /// line. It does not reject a body that returns early under the
-    /// variable.
+    /// The case rejects a body that is the hosted check where that variable
+    /// stands: such a child prints the check's line and ends ahead of the
+    /// harness's line. It does not reject a body that returns early under
+    /// the variable.
     #[test]
     fn the_exercise_s_case_runs_whole_where_its_environment_holds_the_words_of_a_check() {
         let scene = Scene::made();

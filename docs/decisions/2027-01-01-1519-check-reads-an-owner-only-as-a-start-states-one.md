@@ -6,7 +6,12 @@ an owner that no start can state:
 
 - an endpoint that is no index a driver can hold, which is one at or
   above `MAX_PEERS` of `crates/kestrike/src/net/datagram.rs`, with a
-  session beside it or with none;
+  session beside it or with none. Since the decision of 2027-01-02 that
+  opens
+  ["`check requests` reads a status only as a start states it"](2027-01-02-1405-check-reads-a-status-only-as-a-start-states-it.md)
+  the reader gives `None` as well for each endpoint at or above `PEERS`
+  of `crates/kestrike/src/native/hosted/words.rs`, the two endpoints
+  that a start's words name at the most;
 - a tenure that `ShardGeneration::new` or `ActivatedEpoch::new` of
   `crates/kestrike/src/net/ownership.rs` refuses: a generation of zero
   or of 2^32 and above, an odd epoch, and an epoch above
@@ -18,10 +23,16 @@ an owner that no start can state:
 - an owner boot nonce of zero;
 - a session with no endpoint.
 
-The endpoint's bound is a bound of the form and no more. The reader
+The endpoint's bound is a bound of the form and no more.
+NOT KEPT on the input that native::hosted::words::tests::an_owner_that_no_start_can_state_is_not_read plays.
+The reader
 does not know which endpoints the start was given, and the check reads
 no `peers` fact of a `status`: an endpoint below `MAX_PEERS` that the
 start never had reads as an owner's.
+NOT KEPT on the input that native::hosted::words::tests::an_owner_that_no_start_can_state_is_not_read plays.
+Endpoint 2 and endpoint 65,534 are not read. What stands of the
+sentence is endpoint 1 in the status of a start that was given one
+endpoint, which reads as an owner's.
 
 Once the status, the fill and the put facts hold, `check requests`
 then answers `check:session`, the code it gives every `session` that
@@ -67,11 +78,15 @@ and changes no reason code and no word or fact of a `status`.
 Each bound keeps its one owner. The reader calls the two constructors,
 packs what they gave with `session_of` of
 `crates/kestrike/src/net/ownership.rs`, asks `Session::is_activated` of
-that value and holds the endpoint to the constant; it holds no number
-of its own. It holds the endpoint to what a driver can hold and not to
+that value and holds the endpoint to the constant. Two bounds are the
+reader's own, since no type holds them: a nonce is 32 lowercase
+hexadecimal digits, and it is not zero. It holds the endpoint to what a driver can hold and not to
 the two endpoints that the words of `kestrike-client serve` and of the
 C program take: a `status` does not state its driver's count, and that
 narrower bound stands with the readers of those words.
+NOT KEPT on the input that native::hosted::words::tests::an_owner_that_no_start_can_state_is_not_read plays.
+The reader holds the endpoint to `PEERS`, the constant by which
+the reader of those words refuses a third endpoint.
 
 What it costs: a status that a stand-in or a hand wrote with such an
 owner fails the check, once its status, fill and put facts hold. What
@@ -112,6 +127,9 @@ Rejected:
   check would hold a second copy of a bound that the words' readers
   own, and it would refuse the status of a start with more endpoints
   the day those words take more.
+  NOT KEPT on the input that native::hosted::words::tests::an_owner_that_no_start_can_state_is_not_read plays.
+  The decision of 2027-01-02 named above holds the endpoint to
+  two, by one constant that the words' reader and the check share.
 - The generation and the epoch kept in `Publisher` as their types. The
   writer's side reads them from those types already, and the reader is
   the one place that takes them from text; the change would reach the
