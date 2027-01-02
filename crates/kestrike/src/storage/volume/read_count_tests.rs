@@ -228,6 +228,51 @@ fn the_volume_s_second_read_of_a_failed_command_counts_into_the_object_s_slot() 
     settle(&mut dev.volume, &dev.control);
 }
 
+/// A hit that took its record's last bytes from memory counts the units its command read. The second read behind its
+/// failed check reads every unit, and the last one begins a block here.
+#[test]
+fn the_second_read_behind_a_failed_check_over_kept_last_bytes_counts_every_unit_of_the_command() {
+    const KEEPS: usize = 8_192;
+    let mut config = wide_config(8, 128);
+    config.volume.maintenance = Some(watermarks(64, 1));
+    config.volume.kept_tails = 8;
+    let storage = wide_from(2, &config);
+    let buffers = arena();
+    let _kind = held(DeviceKind::Nvme);
+    let mut dev = Device::new(&storage, &buffers);
+    assert!(turn_on(&mut dev));
+    let mut leases = vec![publish(&storage, &mut dev, 1, 4_096)];
+    leases.extend((2..=6).map(|n| publish(&storage, &mut dev, n, KEEPS)));
+    let lease = &leases[5];
+    let first = first_byte(&storage, lease);
+    assert!(
+        (first + KEEPS as u64).is_multiple_of(BLOCK),
+        "premise: the last unit begins a block"
+    );
+    dev.control.damage(first, 512);
+    let from = reads(&dev.control).len();
+    dev.volume.read(lease.duplicate(), u64::MAX).unwrap();
+    let ends = run(&mut dev, from, |_| None);
+    assert!(
+        matches!(ends[..], [ReadStatus::HeaderMismatch(_)]),
+        "{ends:?}"
+    );
+    assert_eq!(
+        reads(&dev.control).len() - from,
+        2,
+        "premise: a second read"
+    );
+    assert_eq!(
+        count(&dev, lease),
+        3,
+        "one block of the units ahead, then both blocks of the extent"
+    );
+    let report = dev.volume.read_count().expect("nvme counts");
+    assert_eq!((report.blocks, report.bytes), (3, 8_192 + 12_288));
+    drop(leases);
+    settle(&mut dev.volume, &dev.control);
+}
+
 #[test]
 fn a_volume_on_ebs_or_hdd_keeps_no_count() {
     for kind in [DeviceKind::Ebs, DeviceKind::Hdd] {

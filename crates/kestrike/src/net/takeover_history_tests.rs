@@ -73,6 +73,7 @@ mod preserve_replay;
 test_module! { mod purge_above; }
 mod readmitted;
 mod report_match;
+mod same_host;
 mod second_load;
 mod spent_page;
 mod stale_owner;

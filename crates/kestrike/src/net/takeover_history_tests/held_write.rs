@@ -315,7 +315,10 @@ fn gets(world: &World, tenure: Tenure) -> Gets {
 /// Steps the owner until a write whose first unit lies in `units` waits on its device, holds that write and serves
 /// [`HELD_ROUNDS`] rounds with the hold standing. Its premise: the picked write is the one command the device holds
 /// at the hold and behind those rounds. Returns the write's command and its first device unit.
-fn hold_the_picked_write(serving: &mut Serving<'_>, units: Range<u32>) -> (CommandToken, u32) {
+pub(super) fn hold_the_picked_write(
+    serving: &mut Serving<'_>,
+    units: Range<u32>,
+) -> (CommandToken, u32) {
     let mut held = serving.hold_write(units.clone());
     for _ in 0..4 {
         if held.is_some() {

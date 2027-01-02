@@ -49,7 +49,7 @@ use super::readmitted::{
     Sweep, Tenured, UNSERVED, firsts, loaded, published, read_sweep, rule_of, sweep, told,
 };
 use super::spent_page::{OTHER_ANSWER, Turned};
-use super::stale_owner::{Cut, counts, cut_at, left, removal};
+use super::stale_owner::{Cut, counts, cut_at, left, removal, removal_anywhere};
 use super::*;
 use crate::failover::takeover::tests::designate;
 use crate::net::driver_tests::sealed_invalidated;
@@ -244,8 +244,12 @@ fn run(row: Row, plant: Option<Plant>) -> Ran {
         (owner.tenure, write.expect("premise: the begun write of c"))
     });
     for n in named {
-        let removal = removal(&world, lost, n);
-        assert_eq!(removal, None, "premise: the media hold no removal record");
+        let read = (removal(&world, lost, n), removal_anywhere(&world, lost, n));
+        assert_eq!(
+            read,
+            (None, false),
+            "premise: the media hold no removal record"
+        );
     }
 
     let second = half_fenced(&mut world);
