@@ -837,9 +837,10 @@ fn configure_names_each_key_that_is_missing_or_not_known() {
 
 /// The setup block of the guide gives the required keys alone, and `configure`
 /// replaces the whole map, so a state that holds the two corpus limits loses
-/// them where the block runs again. The words ahead of the block say what to
-/// carry on. Rejects words that name no present map, and ones that leave the
-/// optional pair out.
+/// them where the block runs again. The words ahead of the block say what is
+/// required, and what to carry on. Rejects words that name no present map, ones
+/// that leave the optional pair out or except it, ones that do not say to change
+/// one setting alone, and a count of the required settings that is not the block's.
 #[test]
 fn the_guide_s_setup_step_carries_the_optional_pair_of_a_state_that_stands() {
     let guide = include_str!("../../README.md");
@@ -861,6 +862,14 @@ fn the_guide_s_setup_step_carries_the_optional_pair_of_a_state_that_stands() {
     ] {
         assert!(standing.contains(named), "lacks {named}: {standing}");
     }
+    let whole = "take the verified map that `campaign show` prints at `config.verified.config`, \
+                 carry every setting on, the optional `corpus_count` and `corpus_bytes` with them \
+                 where it holds the two, and change the one that is meant.";
+    assert_eq!(standing.trim_end(), whole);
+    let required = "The fourteen settings of the command below are required, `corpus_count` and \
+                    `corpus_bytes` go together or not at all, and each value is positive.";
+    assert!(words.starts_with(required), "{words}");
+    assert_eq!(block.matches("--set ").count(), 14);
 }
 
 /// A sweep whose totals carry a verdict exits 1 where its standard output

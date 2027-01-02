@@ -295,7 +295,15 @@ mod tests {
 
     /// The seconds that the host is awake in a pause of `interval` behind a
     /// fetch of `fetch` seconds, read each second, where `event` happens to it.
-    fn awake_in_pause(interval: u64, fetch: u64, asked: bool, boot: bool, event: Event) -> u64 {
+    /// `boot` says whether the first reading has the boot clock, and whether each
+    /// later one has. `None` for a pause that an hour does not end.
+    fn awake_in_pause(
+        interval: u64,
+        fetch: u64,
+        asked: bool,
+        boot: [bool; 2],
+        event: Event,
+    ) -> Option<u64> {
         let (interval, fetch) = (Duration::from_secs(interval), Duration::from_secs(fetch));
         let start = Clocks::now();
         let at = |awake: u64| {
@@ -308,7 +316,7 @@ mod tests {
             let wall = start.wall + Duration::from_secs(10_000) + passed;
             Clocks {
                 awake: start.awake + Duration::from_secs(awake),
-                boot: boot.then_some(Duration::from_secs(50_000) + passed),
+                boot: boot[usize::from(awake > 0)].then_some(Duration::from_secs(50_000) + passed),
                 wall: if set < 0 {
                     wall - Duration::from_secs(set.unsigned_abs())
                 } else {
@@ -317,7 +325,7 @@ mod tests {
             }
         };
         let left = |awake| left(interval, fetch, asked, &at(0), &at(awake));
-        (0..).find(|&awake| left(awake).is_none()).unwrap()
+        (0..3_600).find(|&awake| left(awake).is_none())
     }
 
     /// A pause of 300 s behind a fetch of 1 s, in which the wall clock is set or
@@ -325,31 +333,44 @@ mod tests {
     /// of the wall clock, one that does not count the time asleep or loses it with
     /// a step back, and a floor of four fetches that counts a step or a sleep.
     /// Without a boot clock the larger of the two other readings counts, so a sleep
-    /// still does, and a forward step ends the pause.
+    /// still does, and a forward step ends the pause. So it is where one of the two
+    /// readings has that clock and the other has not: rejects a time of none there,
+    /// with which a pause never ends, and the one reading taken for the time.
     #[test]
     fn a_step_of_the_wall_clock_leaves_the_pause_whole_and_a_sleep_counts() {
         let event = |sleeps, set| Event { sleeps, set };
+        let (both, none) = ([true; 2], [false; 2]);
+        let (first, later) = ([true, false], [false, true]);
         for (fetch, asked, boot, event, awake) in [
-            (1, false, true, event(0, 0), 300),
-            (1, false, true, event(0, 300), 300),
-            (1, false, true, event(0, 86_400), 300),
-            (1, false, true, event(0, -300), 300),
-            (1, false, true, event(200, 0), 100),
-            (1, false, true, event(200, 50), 100),
-            (1, false, true, event(200, -86_400), 100),
-            (1, false, true, event(3_600, 0), 10),
-            (100, false, true, event(0, 300), 400),
-            (100, false, true, event(3_600, 300), 400),
-            (20, true, true, event(3_600, 300), 80),
-            (1, false, false, event(0, 0), 300),
-            (1, false, false, event(200, 0), 100),
-            (1, false, false, event(0, -300), 300),
-            (1, false, false, event(0, 300), 10),
+            (1, false, both, event(0, 0), 300),
+            (1, false, both, event(0, 300), 300),
+            (1, false, both, event(0, 86_400), 300),
+            (1, false, both, event(0, -300), 300),
+            (1, false, both, event(200, 0), 100),
+            (1, false, both, event(200, 50), 100),
+            (1, false, both, event(200, -86_400), 100),
+            (1, false, both, event(3_600, 0), 10),
+            (100, false, both, event(0, 300), 400),
+            (100, false, both, event(3_600, 300), 400),
+            (20, true, both, event(3_600, 300), 80),
+            (1, false, none, event(0, 0), 300),
+            (1, false, none, event(200, 0), 100),
+            (1, false, none, event(0, -300), 300),
+            (1, false, none, event(0, 300), 10),
+            (100, false, none, event(0, 50), 400),
+            (1, false, first, event(200, 0), 100),
+            (1, false, first, event(0, 300), 10),
+            (100, false, first, event(0, 50), 400),
+            (100, true, first, event(0, 50), 400),
+            (1, false, later, event(200, 0), 100),
+            (1, false, later, event(0, 300), 10),
+            (100, false, later, event(0, 50), 400),
+            (100, true, later, event(0, 50), 400),
         ] {
             assert_eq!(
                 awake_in_pause(300, fetch, asked, boot, event),
-                awake,
-                "fetch {fetch}, asked {asked}, boot clock {boot}, {event:?}"
+                Some(awake),
+                "fetch {fetch}, asked {asked}, boot clock {boot:?}, {event:?}"
             );
         }
     }

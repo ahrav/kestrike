@@ -299,8 +299,11 @@ pub(super) fn jobs(
 /// The detail of `job` in `height` rows of `width` columns: its identity,
 /// as many of the `naming` signals and then of the attempts as fit, each
 /// list with a count of the rest. Where the two counts do not fit either,
-/// the last row counts both lists whole. A held job shows its reason and
-/// record path before its id. A job without a [`Job::shard`] shows no path.
+/// the last row counts both lists whole. A held job shows its reason and the
+/// place of its id's record before its id: the entry that is held can be
+/// another one of that id, and the id can have no record. A job without a
+/// [`Job::shard`] shows no path. An attempt shows the directory of its
+/// artifacts, since the files in it depend on the command that ran.
 pub(super) fn job_detail<'a>(
     job: &Job,
     naming: impl Iterator<Item = &'a Signal>,
@@ -312,7 +315,8 @@ pub(super) fn job_detail<'a>(
     if let Some(held) = &job.held {
         let mut lines = vec![Line::from(format!("held: {held}")).style(t.error)];
         if let Some(shard) = job.shard() {
-            lines.push(Line::from(format!("jobs/{shard}/{id}.json")).style(t.muted));
+            let record = format!("record of this id, if any: jobs/{shard}/{id}.json");
+            lines.push(Line::from(record).style(t.muted));
         }
         lines.push(Line::from(format!("job {id}")).style(t.heading));
         return bound(lines, height, width, "enlarge the pane for the job id", t);
@@ -398,7 +402,7 @@ pub(super) fn job_detail<'a>(
         {
             block.push(
                 Line::from(format!(
-                    "       attempts/{shard}/{id}/{number:04}/artifacts/{attempt}/run.stdout"
+                    "       attempts/{shard}/{id}/{number:04}/artifacts/{attempt}/"
                 ))
                 .style(t.muted),
             );

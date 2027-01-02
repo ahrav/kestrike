@@ -36,14 +36,15 @@ pause; a sleep during a read counts in the age of its snapshot. `r` shortens the
 pause, and never the floor. The interval runs on the clock that counts from the
 start of the monitor's host, goes on while that host sleeps and is set by
 nobody: the boot clock on Linux, and `CLOCK_MONOTONIC_RAW` on Apple's systems.
-So a step of the wall clock brings no poll early or late. On another system the
-interval counts the larger of the time awake and the time by the wall clock, and
-a step forward ends it early. The duration that the header shows as `fetch` is
+Where both reads of that clock succeed, a step of the wall clock brings no poll
+early or late. Where one of them fails, and on any other system, the interval
+counts the larger of the time awake and the time by the wall clock, and a step
+forward can end it early. The duration that the header shows as `fetch` is
 the time awake. The header shows the snapshot age and turns `STALE` when the
-next snapshot is overdue. The age counts from the fetch, by the same clock as
-the interval: a sleep counts, and a step of the wall clock does not. On another
-system it counts as the interval does there, and a step forward makes it read
-older until the next poll.
+next snapshot is overdue. The age counts from the fetch, and as the interval
+does: where both reads of that clock succeed, a sleep counts and a step of the
+wall clock does not, and else a step forward makes it read older until a fresh
+observation is shown.
 Where a source gives one observation several times with no other between, it
 counts from the first of them. Behind a pause it counts from the first of the
 reads in a row that gave the snapshot which the resume shows; where that is the
@@ -160,11 +161,15 @@ counts end in more than one outcome has a signal, and the title says what the
 seeds tell of it. It reads `changes outcome with the seed` only where two
 outcomes lie under two seeds. A seed that has two outcomes comes ahead of
 that, also where a third outcome lies under another seed: the title names that
-seed with its runs, since the run does not repeat, or its host or the form of
-its fork made the difference. A run whose row holds no seed counts for
-neither, and where the other runs have a seed for fewer than two outcomes the
-title says that a run lacks its seed. A control keeps its own titles, and a
-seed of two outcomes stands in the detail.
+seed with its runs. The seed is then not what differs, and the monitor names no
+cause: it compares neither the input of a target nor the host nor the form of a
+fork. A run whose row holds no seed counts for neither, and where the other runs
+have a seed for fewer than two outcomes the title says that a run lacks its seed.
+A control keeps its own titles, and a seed of two outcomes stands in the detail.
+
+On Jobs, an attempt shows the directory of its artifacts. A held row shows where
+the record of its id belongs: what is held can be another entry of that id, as a
+manifest or a stray file, and an id can have no record.
 
 The warning that jobs are unsettled and no controller runs reads the same
 for a queue that nobody started and for one that a limit of `dispatch`

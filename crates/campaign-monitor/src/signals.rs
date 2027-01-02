@@ -589,9 +589,11 @@ fn ends(outcomes: &Ends) -> String {
 /// outcomes, say of the seed: the title behind the profile's name, and a
 /// sentence for the detail. A seed that has two outcomes comes first, the
 /// lowest one of several: it shows that something else than the seed made a
-/// difference, which an outcome under another seed does not take back. Else two
-/// outcomes under two seeds are a change with the seed. Where fewer than two
-/// outcomes have a run with a seed, no seed tells them apart.
+/// difference, which an outcome under another seed does not take back. The
+/// sentence names no cause, since the input of a target, the host and the form
+/// of a fork are not compared. Else two outcomes under two seeds are a change
+/// with the seed. Where fewer than two outcomes have a run with a seed, no seed
+/// tells them apart.
 fn by_seed(outcomes: usize, mut seeded: Vec<Seeded>) -> (String, String) {
     seeded.sort_unstable();
     let mut repeated = seeded
@@ -620,8 +622,7 @@ fn by_seed(outcomes: usize, mut seeded: Vec<Seeded>) -> (String, String) {
                 list(numbers)
             ),
             format!(
-                ". Seed {seed}: {}. The seed is the same, so the run does not repeat, or its host \
-                 or the form of its fork made the difference.{others}",
+                ". Seed {seed}: {}. The seed is the same, so it is not what differs.{others}",
                 ends(&under)
             ),
         );

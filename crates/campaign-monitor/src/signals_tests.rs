@@ -40,6 +40,15 @@ fn detectors(signals: &[Signal]) -> Vec<&'static str> {
     signals.iter().map(|signal| signal.detector).collect()
 }
 
+/// `row` as it stands where `seeded`, and else without its seed, as a row of a
+/// snapshot that names none.
+fn with_seed(seeded: bool, mut row: Value) -> Value {
+    if !seeded {
+        row.as_object_mut().unwrap().remove("seed").unwrap();
+    }
+    row
+}
+
 fn of<'a>(signals: &'a [Signal], detector: &str) -> Vec<&'a Signal> {
     signals
         .iter()
@@ -468,32 +477,43 @@ fn a_profile_that_passes_under_one_seed_and_fails_under_another_is_a_service_war
     assert_eq!(signals[0].subjects, vec![r#"["c","get","b1","v1"]"#]);
 }
 
+/// Each comparison stands with a seed in each row and with none. Rejects one over
+/// two campaigns, also of rows that have no seed, and one key for two workloads.
 #[test]
 fn seed_sensitivity_compares_one_campaign_and_keys_slash_names_apart() {
-    let mut other = job("b", "get", 1, "pass", None);
-    other["campaign"] = json!("d");
-    let shown = snapshot(json!({"jobs": [job("a", "get", 0, "violation", None), other]}));
-    assert!(!detectors(&detect(&shown, &[])).contains(&"seed-sensitive"));
+    for seeded in [true, false] {
+        let mut other = job("b", "get", 1, "pass", None);
+        other["campaign"] = json!("d");
+        let jobs = [job("a", "get", 0, "violation", None), other];
+        let jobs = jobs.map(|row| with_seed(seeded, row));
+        let shown = snapshot(json!({"jobs": jobs}));
+        assert!(!detectors(&detect(&shown, &[])).contains(&"seed-sensitive"));
 
-    let workload = |campaign: &str, profile: &str| {
-        let mut failed = job("a", profile, 0, "violation", None);
-        let mut passed = job("b", profile, 1, "pass", None);
-        failed["campaign"] = json!(campaign);
-        passed["campaign"] = json!(campaign);
-        let signals = detect(&snapshot(json!({"jobs": [failed, passed]})), &[]);
-        of(&signals, "seed-sensitive")[0].key()
-    };
-    assert_ne!(workload("a/b", "c"), workload("a", "b/c"));
+        let workload = |campaign: &str, profile: &str| {
+            let mut failed = job("a", profile, 0, "violation", None);
+            let mut passed = job("b", profile, 1, "pass", None);
+            failed["campaign"] = json!(campaign);
+            passed["campaign"] = json!(campaign);
+            let jobs = [failed, passed].map(|row| with_seed(seeded, row));
+            let signals = detect(&snapshot(json!({"jobs": jobs})), &[]);
+            of(&signals, "seed-sensitive")[0].key()
+        };
+        assert_ne!(workload("a/b", "c"), workload("a", "b/c"));
+    }
 }
 
+/// So it is over two builds, with a seed in each row and with none.
 #[test]
 fn seed_sensitivity_compares_one_build() {
-    let mut old = job("a", "get", 0, "violation", None);
-    old["build"] = json!("b1");
-    let mut fixed = job("b", "get", 1, "pass", None);
-    fixed["build"] = json!("b2");
-    let shown = snapshot(json!({"jobs": [old, fixed]}));
-    assert!(!detectors(&detect(&shown, &[])).contains(&"seed-sensitive"));
+    for seeded in [true, false] {
+        let mut old = job("a", "get", 0, "violation", None);
+        old["build"] = json!("b1");
+        let mut fixed = job("b", "get", 1, "pass", None);
+        fixed["build"] = json!("b2");
+        let jobs = [old, fixed].map(|row| with_seed(seeded, row));
+        let shown = snapshot(json!({"jobs": jobs}));
+        assert!(!detectors(&detect(&shown, &[])).contains(&"seed-sensitive"));
+    }
 }
 
 /// Runs 1, 2 and so on of one workload, each with its seed and its end. The
@@ -503,7 +523,8 @@ fn seed_sensitivity_compares_one_build() {
 /// without a seed has none, so it stands for neither; a seed of 0 is one. Rejects
 /// run numbers that are taken for seeds, a missing seed that is read as 0 or as
 /// one more seed, a title by the seeds of the workload where each seed has one
-/// outcome in two runs, and another grade for a title of other words.
+/// outcome in two runs, one by the seeds where the failure has none, a sentence
+/// that names a cause, and another grade for a title of other words.
 #[test]
 fn two_outcomes_of_one_seed_are_no_change_with_the_seed() {
     let (changes, lacks) = (
@@ -511,10 +532,7 @@ fn two_outcomes_of_one_seed_are_no_change_with_the_seed() {
         "get has 2 outcomes, and a run lacks its seed",
     );
     let repeated = |seed: u64, ends: &str| {
-        format!(
-            ". Seed {seed}: {ends}. The seed is the same, so the run does not repeat, or its host \
-             or the form of its fork made the difference."
-        )
+        format!(". Seed {seed}: {ends}. The seed is the same, so it is not what differs.")
     };
     let unknown = ". A run without a seed does not tell whether the seed made the difference.";
     let (service, simulator) = (Severity::Warning, Severity::Info);
@@ -579,6 +597,13 @@ fn two_outcomes_of_one_seed_are_no_change_with_the_seed() {
             service,
             lacks,
             "pass in runs 1; violation in runs 2",
+            unknown.to_owned(),
+        ),
+        (
+            vec![(Some(7), "pass"), (Some(8), "pass"), (None, "violation")],
+            service,
+            lacks,
+            "pass in runs 1, 2; violation in runs 3",
             unknown.to_owned(),
         ),
         (
@@ -1548,10 +1573,19 @@ fn a_control_that_was_inconclusive_in_one_run_keeps_the_contrast_with_its_other_
 /// row without a class that counts as a control in a calibration, a pass
 /// beside a covered failure outside the service that is a warning since one of
 /// the two is a control, and a detector of its own for such a comparison, from
-/// which no job can be opened.
+/// which no job can be opened. Where no row has a seed the signals are the same
+/// but for the words on the seed: rejects a comparison that leaves such a row out.
 #[test]
 fn a_workload_that_is_a_control_in_a_part_of_its_runs_is_compared_whole() {
     let (plain, control) = (None, Some("control"));
+    let told = [
+        (true, "changes outcome with the seed", ""),
+        (
+            false,
+            "has 2 outcomes, and a run lacks its seed",
+            ". A run without a seed does not tell whether the seed made the difference.",
+        ),
+    ];
     for (runs, severity, ends) in [
         (
             vec![(plain, "pass"), (control, "violation")],
@@ -1589,7 +1623,8 @@ fn a_workload_that_is_a_control_in_a_part_of_its_runs_is_compared_whole() {
             "engine-failure in runs 2; pass in runs 1",
         ),
     ] {
-        for campaign in ["c", "calibration"] {
+        let arms = ["c", "calibration"].map(|campaign| told.map(|told| (campaign, told)));
+        for (campaign, (seeded, told, beside)) in arms.into_iter().flatten() {
             let jobs: Vec<Value> = (1..)
                 .zip(&runs)
                 .map(|(run, (class, end))| {
@@ -1598,7 +1633,7 @@ fn a_workload_that_is_a_control_in_a_part_of_its_runs_is_compared_whole() {
                     row["class"] = json!(class);
                     row["campaign"] = json!(campaign);
                     row["attempts"][0]["finding"] = json!(format!("{id}-0001"));
-                    row
+                    with_seed(seeded, row)
                 })
                 .collect();
             let signals: Vec<_> = detect(&snapshot(json!({"jobs": jobs})), &[])
@@ -1618,11 +1653,11 @@ fn a_workload_that_is_a_control_in_a_part_of_its_runs_is_compared_whole() {
                 [(
                     "seed-sensitive",
                     severity,
-                    "cluster-wrong-owner changes outcome with the seed".to_owned(),
+                    format!("cluster-wrong-owner {told}"),
                     vec![format!(r#"["{campaign}","cluster-wrong-owner","b1","v1"]"#)],
-                    format!("campaign {campaign}, build b1, variant v1: {ends}")
+                    format!("campaign {campaign}, build b1, variant v1: {ends}{beside}")
                 )],
-                "{runs:?}"
+                "{runs:?}, seeded {seeded}"
             );
         }
     }
@@ -1633,7 +1668,8 @@ fn a_workload_that_is_a_control_in_a_part_of_its_runs_is_compared_whole() {
 /// that it declares. The healthy workload of the two calibrations passes, and
 /// then fails under the second seed. Rejects a warning that reads the two ends
 /// of a control as a seed change of the service, silence for one named control
-/// alone, and silence for the healthy workload.
+/// alone, and silence for the healthy workload. So it is where no row has a seed,
+/// but that the title then says so.
 #[test]
 fn a_control_that_fails_otherwise_under_another_seed_is_no_seed_change() {
     let ended = |id: &str, profile: &str, class: &str, run: u64, end: &str| {
@@ -1648,24 +1684,37 @@ fn a_control_that_fails_otherwise_under_another_seed_is_no_seed_change() {
     let caught = ended("b", "cluster-wrong-owner", "control", 2, "violation");
     let healthy =
         |run: u64, end: &str| ended(&format!("h{run}"), "cluster-broad", "live", run, end);
-    let shown = |second: &str| {
+    let shown = |second: &str, seeded: bool| {
         let jobs = [
             idle.clone(),
             caught.clone(),
             healthy(1, "pass"),
             healthy(2, second),
         ];
+        let jobs = jobs.map(|row| with_seed(seeded, row));
         let signals = detect(&snapshot(json!({"jobs": jobs})), &[]);
         let changed = of(&signals, "seed-sensitive").into_iter();
         changed
-            .flat_map(|signal| signal.subjects.clone())
+            .map(|signal| {
+                let title = signal.title.clone();
+                (signal.severity, title, signal.subjects.clone())
+            })
             .collect::<Vec<_>>()
     };
-    assert_eq!(shown("pass"), Vec::<String>::new());
-    assert_eq!(
-        shown("violation"),
-        [r#"["calibration","cluster-broad","b1","v1"]"#]
-    );
+    for (seeded, told) in [
+        (true, "changes outcome with the seed"),
+        (false, "has 2 outcomes, and a run lacks its seed"),
+    ] {
+        assert_eq!(shown("pass", seeded), []);
+        assert_eq!(
+            shown("violation", seeded),
+            [(
+                Severity::Warning,
+                format!("cluster-broad {told}"),
+                vec![r#"["calibration","cluster-broad","b1","v1"]"#.to_owned()]
+            )]
+        );
+    }
 }
 
 /// The ten names are the kinds that the supervisor's finding record writes.

@@ -2119,15 +2119,16 @@ SIM=/data/dst/sim           # run artifacts of sim commands
    campaign sim capabilities --archive "$ARCHIVE" --artifacts "$SIM" | jq -r .capabilities | grep '^profile:'
    ```
 
-3. **Configure capacity.** Every key is required and positive. A
-   configuration installs when its budgets cover its slots, as the table
-   states for `cores`, `memory` and the `artifact_*` keys. Custody enforces
-   one CPU, `tree_memory` bytes and `processes` pids on each attempt, so an
-   attempt that exceeds its share ends in its own limit class. This command is
-   the first setup; for a state that stands, take the verified map that
-   `campaign show` prints at `config.verified.config`, carry every setting on,
-   the optional `corpus_count` and `corpus_bytes` with them where it holds the
-   two, and change the one that is meant.
+3. **Configure capacity.** The fourteen settings of the command below are
+   required, `corpus_count` and `corpus_bytes` go together or not at all, and
+   each value is positive. A configuration installs when its budgets cover its
+   slots, as the table states for `cores`, `memory` and the `artifact_*` keys.
+   Custody enforces one CPU, `tree_memory` bytes and `processes` pids on each
+   attempt, so an attempt that exceeds its share ends in its own limit class.
+   This command is the first setup; for a state that stands, take the verified
+   map that `campaign show` prints at `config.verified.config`, carry every
+   setting on, the optional `corpus_count` and `corpus_bytes` with them where it
+   holds the two, and change the one that is meant.
 
    ```sh
    campaign configure --state "$STATE" \

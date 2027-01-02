@@ -376,12 +376,15 @@ fn a_held_job_shows_only_its_identity_and_reason() {
 }
 
 /// The guide of the supervisor and the head of its `layout.rs` give the layout
-/// of a state directory in the same words. The case lays the standard output of
-/// an attempt and the record of a held job out by these words, and opens what
-/// the Jobs tab prints, below the state directory. Rejects a path without the
-/// shard, a shard of other characters than the first two, and a path for a row
-/// whose id is no whole one: a held row can have the name of a stray entry or
-/// the path of one for its id.
+/// of a state directory in the same words. The case lays two jobs of two
+/// directories out by these words, one that ran and one that took a branch: the
+/// record of each, the standard output of an attempt by the name that its command
+/// gives it, and a stray file with the bare id beside the record, which a status
+/// holds as a row of its own. It opens what the Jobs tab prints, below the state
+/// directory. Rejects a path without the shard, a shard of other characters than
+/// the first two, the name of a file that the attempt has not, the record given as
+/// the place of the stray, and a path for a row whose id is no whole one: a held
+/// row can have the name of a stray entry or the path of one for its id.
 #[test]
 fn an_attempt_s_printed_path_names_the_shard_of_its_job() {
     let (jobs, attempts) = ("jobs/<xx>/", "attempts/<xx>/<id>/<nnnn>/");
@@ -399,23 +402,8 @@ fn an_attempt_s_printed_path_names_the_shard_of_its_job() {
             .collect();
         assert!(words.join(" ").contains(&layout), "lacks {layout:?}");
     }
-    let id = format!("3f{:062x}", 0xa9);
-    let attempt = format!("{id}-0007");
     let state = std::env::temp_dir().join(format!("campaign-monitor-paths-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&state);
-    let lay = |place: &str, file: &str| {
-        let place = place.replace("<xx>", "3f").replace("<id>", &id);
-        let path = state.join(place.replace("<nnnn>", "0007")).join(file);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, file).unwrap();
-    };
-    let (output, record) = (
-        format!("artifacts/{attempt}/run.stdout"),
-        format!("{id}.json"),
-    );
-    lay(attempts, &output);
-    lay(jobs, &record);
-
     let ran = |id: &str| {
         let mut row = job(7, "get", "pass");
         row["id"] = json!(id);
@@ -424,27 +412,60 @@ fn an_attempt_s_printed_path_names_the_shard_of_its_job() {
         row["attempts"][0]["attempt"] = json!(format!("{id}-0007"));
         row
     };
-    let held = |id: &str| json!({"id": id, "held": "job binding differs"});
-    let printed = |row: Value| {
+    let held = |id: &str| json!({"id": id, "held": "unknown job entry"});
+    // The lines of the selected row's pane that hold a path. The row's id, which
+    // can look like one, stands behind `job`.
+    let places = |app: &Monitor| {
+        let shown = screen(app, 240, 40);
+        let pane = &shown[shown.find(" job · paths under").unwrap()..];
+        (pane.lines())
+            .take_while(|line| !line.starts_with('└'))
+            .map(|line| line.trim_matches(['│', ' ']))
+            .filter(|line| line.contains('/') && !line.starts_with("job "))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let printed = |rows: Vec<Value>| {
         let mut app = app(Vec::new(), json!({}));
         app.filter = JobFilter::All;
         app.tab = Tab::Jobs;
-        app.feed(parsed(json!({"jobs": [row]})), Duration::ZERO);
-        let shown = screen(&app, 240, 40);
-        let pane = &shown[shown.find(" job · paths under").unwrap()..];
-        let path = |word: &&str| word.ends_with(".json") || word.ends_with("run.stdout");
-        let paths: Vec<String> = (pane.split(['│', ' ', '\n']).filter(path))
-            .map(str::to_owned)
-            .collect();
-        paths
+        app.feed(parsed(json!({"jobs": rows})), Duration::ZERO);
+        let mut each = vec![places(&app)];
+        for _ in 1..rows.len() {
+            key(&mut app, KeyCode::Char('j').into());
+            each.push(places(&app));
+        }
+        each.sort();
+        each
     };
-    for (row, file) in [(ran(&id), output), (held(&id), record)] {
-        let paths = printed(row);
-        let found: Vec<_> = (paths.iter())
-            .map(|path| std::fs::read_to_string(state.join(path)).ok())
-            .collect();
-        assert_eq!(found, [Some(file)], "{paths:?}");
+    for (shard, output) in [("3f", "run.stdout"), ("a0", "branch.stdout")] {
+        let id = format!("{shard}{:062x}", 0xa9);
+        let lay = |place: &str, file: &str| {
+            let place = place.replace("<xx>", shard).replace("<id>", &id);
+            let path = state.join(place.replace("<nnnn>", "0007")).join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, file).unwrap();
+        };
+        let (stream, record) = (
+            format!("artifacts/{id}-0007/{output}"),
+            format!("{id}.json"),
+        );
+        lay(attempts, &stream);
+        lay(jobs, &record);
+        lay(jobs, &id);
+        let read = |path: std::path::PathBuf| std::fs::read_to_string(path).ok();
+        let each = printed(vec![ran(&id), held(&id)]);
+        let [[artifacts], [stray]] = [&each[0][..], &each[1][..]] else {
+            panic!("one place for each row: {each:?}");
+        };
+        let found = read(state.join(artifacts).join(output));
+        assert_eq!(found, Some(stream), "{each:?}");
+        let Some(path) = stray.strip_prefix("record of this id, if any: ") else {
+            panic!("not said to be the record: {stray}");
+        };
+        assert_eq!(read(state.join(path)), Some(record), "{each:?}");
     }
+    let id = format!("3f{:062x}", 0xa9);
     for id in [
         "stray",
         "jobs/zz",
@@ -456,7 +477,7 @@ fn an_attempt_s_printed_path_names_the_shard_of_its_job() {
         &format!("{}g", &id[..63]),
     ] {
         for row in [ran(id), held(id)] {
-            assert_eq!(printed(row), Vec::<String>::new(), "{id}");
+            assert_eq!(printed(vec![row]), [Vec::<String>::new()], "{id}");
         }
     }
     std::fs::remove_dir_all(&state).unwrap();
