@@ -503,6 +503,56 @@ fn a_body_that_ends_with_parts_unsent_owes_none_of_them() {
     drop(open);
 }
 
+/// The parts that a body in eight has still to send count as open for as long as the body stands, however long it
+/// sends nothing. Three bodies take 40,960 bytes each in one owner turn, are given eight parts each and stop with
+/// none sent. A body that arrives 999 microseconds of owner turns later, 1,000 microseconds later or a second later
+/// finds their 24 parts owed and goes in four. Once the three have ended they owe none, and a body goes in eight.
+#[test]
+fn bodies_that_stopped_arriving_hold_the_next_body_in_four_until_they_end() {
+    for stopped_us in [999, 1_000, 1_000_000] {
+        let row = format!("behind {stopped_us} microseconds");
+        let (storage, arena) = (storage_of(FAST), arena());
+        let mut dev = device(&storage, &arena);
+        dev.volume.begin_write_turn(64, 0);
+        let mut stopped: Vec<_> = (1..4)
+            .map(|name| Body::lent(&storage, &arena, name))
+            .collect();
+        for body in &mut stopped {
+            body.offer(&mut dev, 40_960);
+        }
+        turns(&mut dev, 0, stopped_us);
+        assert_eq!(
+            super::volume_fixture::writes(&dev.control),
+            0,
+            "{row}: premise: no body has sent a part"
+        );
+        let behind = Body::whole(&storage, &arena, &mut dev, 4);
+        assert_eq!(
+            behind.spans(&storage, &dev.control),
+            FOUR,
+            "{row}: the three bodies that stopped owe 24 parts"
+        );
+        settle(&mut dev.volume, &dev.control);
+        for body in stopped {
+            body.fill.abort();
+        }
+        let next = Body::whole(&storage, &arena, &mut dev, 5);
+        assert_eq!(
+            next.spans(&storage, &dev.control),
+            EIGHT,
+            "{row}: behind the end of the three"
+        );
+        settle(&mut dev.volume, &dev.control);
+        for body in [&behind, &next] {
+            assert!(
+                body.stands_whole(&storage, &dev),
+                "{row}: body {}",
+                body.name
+            );
+        }
+    }
+}
+
 #[test]
 fn a_body_whose_eight_parts_find_too_few_free_places_goes_in_four_at_once() {
     for (places, form) in [(12, &EIGHT[..]), (11, &FOUR[..])] {
