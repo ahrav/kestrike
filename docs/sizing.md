@@ -103,6 +103,21 @@ tenth of its units is free
 `keys_max` plans another layout, which a start refuses against the volume
 record.
 
+Every host of a shard states the same `volume_bytes`, `keys_max`,
+`object_bytes`, `owners` and `clock` in its own configuration. A start
+holds its plan's layout to the volume record and checks `volume_bytes` against
+its mapped range, if any, and not against its peer's `volume_bytes`, and a
+takeover does not compare the limits that the two hosts state. Where the
+owner's checkpoint names a unit past the end of the smaller volume, the
+standby's load is refused. The cold fallback can then drop the checkpoint, and
+behind that cold start the standby serves an empty cache. While both hosts
+live, an owner names a standby whose stated limits fail against its own, by
+the line `standby-lacks` in its record
+([RB-route-device](runbooks/failover/RB-route-device.md)). The comparison does
+not detect that a pair states more than its host has. A standby that states no
+limits in the volume record is not compared, and a target planned for `nvme`
+or `hdd` states none.
+
 A fourth key, `engine_bytes`, sets the engine budget that the plan judges the
 storage's memory against. A configuration that omits it plans under
 268,435,456 bytes, and the table below is for that value. On `nvme` and `hdd`
@@ -2871,6 +2886,13 @@ every reach:
   checkpoint. A power cut replays at
   most a quarter of the region, one ceiling's blocks and the blocks that
   come while the pass runs and publishes.
+
+  Do not size replay as 60 seconds of changes. On this revision a 60-second
+  capture timer can defer a pass while the tenure's own checkpoint is within a
+  quarter of the delta region. Size the restart for the blocks after the last
+  published checkpoint, including blocks accumulated before the next timer and
+  while the pass runs and publishes. This is not a wall-clock guarantee.
+
 - **The delta blocks.** A tenure records its changes in the layout's delta
   blocks, four for each key of `keys_max`: 259 for a sizing of 64 keys,
   1,027 for one of 256 keys and 16,387 for one of 4,096 keys or more. A

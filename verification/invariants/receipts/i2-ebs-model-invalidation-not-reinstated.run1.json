@@ -23,16 +23,16 @@
     "tool": {
       "name": "verify-receipts",
       "version": null,
-      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+      "sha256": "227b6936c2f8fccca92502af6fb8dc09bb781145c8dc5f57f49afb680be4775b"
     },
     "outcome": "credited",
-    "detail": "join-coverage-ack-recovered-membership-model: quint credited at a131ec793089df6a134441aae75a8d140e292ae5; join-typecheck: ok; join-coverage-preserve-safety: ok safety; join-coverage-preserve-reach-witnessAckedExcludedRetained: violation unreached; join-coverage-preserve-reach-witnessSuccessorRefusesAcked: violation unreached; join-coverage-preserve-reach-witnessFailedCasRetained: violation unreached; join-coverage-preserve-reach-witnessLostReplyExcluded: violation unreached; join-coverage-preserve-reach-witnessFallbackKeepsAcked: violation unreached; control join-coverage-preserve-mutant-recover-before-page-fence: violation ExclusionCovered; control join-coverage-preserve-mutant-exclusion-at-submission: violation ExclusionCovered; control join-coverage-preserve-mutant-fallback-before-page-fence: violation DropCovered; control join-coverage-preserve-mutant-acknowledged-entry-stays-live: violation InvalidationNotReinstated; control join-coverage-preserve-mutant-recover-reads-acks-alone: violation CoveredExcluded; control join-coverage-preserve-mutant-cover-at-submission: violation ExclusionCovered"
+    "detail": "join-coverage-ack-recovered-membership-model: quint credited at cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f; join-typecheck: ok; join-coverage-preserve-safety: ok safety; join-coverage-preserve-reach-witnessAckedExcludedRetained: violation unreached; join-coverage-preserve-reach-witnessSuccessorRefusesAcked: violation unreached; join-coverage-preserve-reach-witnessFailedCasRetained: violation unreached; join-coverage-preserve-reach-witnessLostReplyExcluded: violation unreached; join-coverage-preserve-reach-witnessFallbackKeepsAcked: violation unreached; control join-coverage-preserve-mutant-recover-before-page-fence: violation ExclusionCovered; control join-coverage-preserve-mutant-exclusion-at-submission: violation ExclusionCovered; control join-coverage-preserve-mutant-fallback-before-page-fence: violation DropCovered; control join-coverage-preserve-mutant-acknowledged-entry-stays-live: violation InvalidationNotReinstated; control join-coverage-preserve-mutant-recover-reads-acks-alone: violation CoveredExcluded; control join-coverage-preserve-mutant-cover-at-submission: violation ExclusionCovered"
   },
   "run": {
-    "started": "2026-12-31T20:56:49Z",
-    "seconds": 27.12,
-    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "started": "2027-01-02T05:09:51Z",
+    "seconds": 27.952,
+    "commit": "cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f",
     "evidence": "stored",
-    "lane_receipt_sha256": "aa68e309ed36f26e94871ce8173a72575ef558006d14a80374fb8230403c8e84"
+    "lane_receipt_sha256": "b6681a738a8d2a81e54f63cf5e8f2f6243d1c0e9b4d0a725a5a2f85580eabbd8"
   }
 }

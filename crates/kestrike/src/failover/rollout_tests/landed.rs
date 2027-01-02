@@ -45,7 +45,7 @@ const LANDED: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (3, u32::MAX), (3, 3)),
     ("GenerationWait", (1, 1), (1, 1)),
-    ("SuffixRun", (0, 7), (2, 7)),
+    ("SuffixRun", (0, 7), (2, 3)),
     ("SuffixBound", (1, 2), (2, 2)),
 ];
 
@@ -54,7 +54,7 @@ const ENTERED: &[Row] = &[];
 
 /// `TABLE` is this build's `FormatSet::current()` written as rows, one for each family.
 const TABLE: &[Row] = &[
-    ("ShardRecord", (2, 8), (2, 7)),
+    ("ShardRecord", (2, 7), (2, 7)),
     ("VolumeRecord", (2, 5), (2, 5)),
     ("CoveragePage", (1, 2), (2, 2)),
     ("Census", (1, 1), (1, 1)),
