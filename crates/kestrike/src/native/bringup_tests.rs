@@ -1303,7 +1303,10 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.unported.get() {
             return Err(Unstopped::Unported(ENI.to_owned()));
         }
-        stop_functions([(ENI, Ok((function, stop)))]).map_err(Unstopped::Unproven)
+        let stopped = stop_functions([(ENI, Ok((function, stop)))]).map_err(Unstopped::Unproven);
+        // Under the late plant the clock reaches the deadline inside this call, behind the stop that failed.
+        self.script.late_in(ReleaseStage::PortStop);
+        stopped
     }
 
     fn claims(&self) -> bool {
@@ -1390,9 +1393,10 @@ impl Stages<TestPlatform> for Scripted {
                 *self.script.deadline.borrow_mut() = Some(clock);
                 Ok(watchdog)
             }
+            // THE TEARDOWN'S CLOCK STANDS STILL WHERE NO PLANT MOVES IT: the watchdog's clock stays at its first reading and it has no worker, so no deadline is found passed however long a thread of the case pauses, and a case that counts the askings of a port alone counts no asking of the watchdog beside them.
             _ => {
                 assert_eq!(deadline, config().teardown, "the teardown's deadline");
-                Watchdog::arm(deadline, supervisor)
+                Ok(Watchdog::standing())
             }
         };
         // The count above rises on a failed arm as well: what a stop reads at its call is the state of the watchdog the arm returned, where it returned one.
@@ -4458,6 +4462,48 @@ fn a_watched_release_stage_that_refuses_behind_its_deadline_is_contained_with_it
             assert_eq!(process.mapped(), 1, "{plant:?}: the arena stays mapped");
         }
     }
+}
+
+/// The release of a start that made no registration reads its teardown's
+/// deadline where its one stage refuses. The registration refuses, so the
+/// release is the port's stop stage alone, under its own watchdog. The stop
+/// of the allowed functions fails, and the scripted clock reaches the
+/// deadline inside that stop, behind its failure, with the watchdog's
+/// worker left in its wait: no expiry is published, and only a read of the
+/// clock at the stage's return finds the deadline. The release is held at
+/// the port's stop as unproven with no stage run, the stop's own cause and
+/// not the deadline's. The supervisor is asked once, which only the
+/// watchdog can have done, since a failed stop of the functions asks
+/// nothing. The script is called for no stage behind the stop, so the
+/// environment is not finished, and the arena makes no unmap call and
+/// stays mapped.
+///
+/// The case rejects a release that returns that stage's refusal with no
+/// final checkpoint of its watchdog: the watchdog then drops with no read
+/// of the clock, and nothing asks.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_failed_stop_of_a_start_with_no_registration_is_contained_behind_its_deadline() {
+    let stop = ReleaseStage::PortStop;
+    let mut process = Process::new();
+    let refused = Some(Stage::Registration);
+    let (ended, log) = process.served(refused, Some(Plant::Late(stop)));
+    assert_eq!(ended.body.err(), refused.map(planted));
+    let held = Held {
+        stage: stop,
+        cause: Cause::Unproven,
+        ran: Vec::new(),
+    };
+    assert_eq!(ended.release, Err(held), "the stop's own cause");
+    let asked = process.supervisor.requests();
+    assert_eq!(asked, 1, "the watchdog asked once, behind the deadline");
+    assert_eq!(downs(&log), [stop], "no finish behind the failed stop");
+    assert_eq!(process.unmaps(), 0, "no unmap call");
+    assert_eq!(process.mapped(), 1, "the arena stays mapped");
+    assert_eq!(process.stages.armed, 1, "one teardown watchdog");
 }
 
 /// A failed start whose release is refused returns both: the stage's error

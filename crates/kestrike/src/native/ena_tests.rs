@@ -28,6 +28,7 @@ use super::recovery::RecoveryWatch;
 use super::registration::ArenaRegistration;
 use super::registration_tests::{Fake, Recorder, new_arena, ready, register, undone, watchdog};
 use super::watchdog::{Supervisor, Watchdog};
+use super::watchdog_tests::scripted;
 use crate::bind::Host;
 use crate::storage::{Bomb, Dropped, PoolKind};
 
@@ -375,7 +376,8 @@ fn a_stop_proven_within_its_watchdog_certifies() {
     let dir = Dir::new(0x0406, Some(false));
     let supervisor = Arc::new(Recorder::new());
     let mut port = leased_port(&dir, &mut registration, Arc::clone(&supervisor));
-    let deadline = Watchdog::arm(Duration::from_secs(60), supervisor.clone()).unwrap();
+    // The deadline's clock stands still, so the count below holds no asking of the watchdog however long this thread pauses inside the stop.
+    let (deadline, _clock) = scripted(supervisor.clone());
     let stopped = stop_port_watched(&mut port, &deadline).expect("the stop is proven in time");
     drop(deadline);
     assert_eq!(dir.command(), 0x0402, "the stop cleared bus mastering");
