@@ -938,10 +938,15 @@ pub struct VolumeEntry {
     pub roll_due: Option<bool>,
     /// A planned same-host restart runs; bit 2.
     pub roll_active: Option<bool>,
-    /// The stored signal that a checkpoint publication is owed. `Some(true)` while the capture's flag for a due
-    /// publication stands. With the flag clear, the publication bit of the signal that the last suffix step
-    /// stored. A settled Publish clears the flag and that bit. `None` where the flag is clear and that step stored
-    /// no signal or no step ran; bit 3.
+    /// The tenure owes a checkpoint publication that no Publish has settled: its suffix asks for one, its suffix
+    /// reservation was refused and its log stays closed until one commits, it opened cold, over a record that
+    /// names no checkpoint, and owes its first, its warm load holds its fills until one names another slot, its
+    /// warm load left units out, which stay held while the tenure takes fills until one settles, or the capture
+    /// start's reading of the log ahead found one due from the log's pace; bit 3.
+    /// The value is the stored signal of that debt. `Some(true)` while the capture's flag for a due publication
+    /// stands. With the flag clear, the publication bit of the signal that the last suffix step stored. A settled
+    /// Publish clears the flag and that bit. `None` where the flag is clear and that step stored no signal or no
+    /// step ran.
     pub publication_due: Option<bool>,
     pub times: RecoveryTimes,
     /// The warm load's retention account, `None` until the load commits or ends `Unloadable`, `Collided` or
