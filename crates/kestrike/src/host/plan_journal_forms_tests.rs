@@ -25,11 +25,11 @@ const HELD: u64 = 24;
 const STEPS: usize = 400;
 const EBS_GROUND: (usize, &str) = (
     101,
-    "13ca77e58c28477c7f91bd1002d64456bb47c00502f1faa50d3cbb3f71982f1d",
+    "a28ced6123cca23a880653b5554b8cea54298881ed86120f08ba7c951e98c977",
 );
 const HDD_GROUND: (usize, &str) = (
     19,
-    "11ec7cb6ae8b9e5ccfd67c4f7edea93169c4a80ce7d948e9a0243191de20f167",
+    "ed14197a5ff9bca0c4ac02b16e9f976c993cccc182a6ab3b6f534814bf4d60a9",
 );
 
 #[derive(Debug, Clone, Copy)]

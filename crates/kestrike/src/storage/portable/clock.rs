@@ -7,6 +7,9 @@ use super::expiry::NANOS_PER_SECOND;
 /// The shortest true time between two leap seconds, in nanoseconds: they fall at UTC month ends, and a February of 28 days whose own last second is removed is one second shorter.
 const MONTH_END_SPACING_NS: u128 = (28 * 86_400 - 1) * NANOS_PER_SECOND as u128;
 
+/// The seconds in the 24 hours over which a smeared scale spreads one leap second.
+const SMEAR_SECONDS: u128 = 86_400;
+
 /// A physical time scale with its leap-second profile, in nanoseconds since the Unix epoch, as a clock contract and a provider name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ClockScale {
@@ -27,11 +30,11 @@ impl ClockScale {
 
     /// The allowance bounds the leap-second discrepancy between `span_ns` of true time and the difference between its endpoint labels, in nanoseconds.
     ///
-    /// A smeared scale spreads each leap second into a rate change, which the contract's rate-error bound covers, so its allowance is zero.
+    /// A smeared scale spreads each leap second evenly over 24 hours, so its labels advance by at least 86,399 parts in 86,400 of true time and by at most 86,400 parts in 86,399. Its allowance is one part in 86,400 of the span, rounded up: a span of true time loses at most that much as labels, and a span of labels at most that much as true time. A span of zero has an allowance of zero, since a smeared label never repeats.
     /// A stepped scale moves by one second at each leap second, and a leap second falls only at the end of a UTC month; consecutive month ends lie at least 28 days less one second apart, the second being the one removed at the later of the two, so a span holds at most `span_ns / (28 days - 1 s) + 1` of them and the allowance is that many seconds.
     pub(crate) const fn leap_allowance_ns(self, span_ns: u128) -> u128 {
         match self {
-            Self::UtcSmeared => 0,
+            Self::UtcSmeared => span_ns.div_ceil(SMEAR_SECONDS),
             Self::UtcStepped => (span_ns / MONTH_END_SPACING_NS + 1) * NANOS_PER_SECOND as u128,
         }
     }

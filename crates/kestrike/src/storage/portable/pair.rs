@@ -29,7 +29,7 @@ impl PortableExpiry {
 
     /// The pair for `reading`, taken before the monotonic `sample`, of a binding whose whole-second live deadline is `live_s`, under `contract`.
     ///
-    /// [`portable`]'s lifetime counts true time. A stepped scale's labels can lag true time by one leap second per month end, so the pair subtracts the scale's [leap allowance](super::ClockScale::leap_allowance_ns) from both `lifetime_ms` and `deadline_ns`.
+    /// [`portable`]'s lifetime counts true time, and the scale's labels can lag true time by its [leap allowance](super::ClockScale::leap_allowance_ns): on a stepped scale one leap second per month end, on a smeared one a part of the whole span. The pair subtracts that allowance, rounded up to a millisecond, from both `lifetime_ms` and `deadline_ns`.
     pub(crate) fn of(
         reading: &Reading,
         contract: &ClockContract,
@@ -46,9 +46,10 @@ impl PortableExpiry {
             live_s,
         )?;
         let span = u128::from(lifetime_ms) * u128::from(NANOS_PER_MILLI);
-        // A lifetime of at most `u32::MAX` ms holds at most two month ends, so the allowance is at most 2,000 ms.
-        let allowance_ms =
-            (contract.scale.leap_allowance_ns(span) / u128::from(NANOS_PER_MILLI)) as u32;
+        // A lifetime of at most `u32::MAX` ms holds at most two month ends and 49,711 parts of 86,400 ms, so the allowance is at most 2,000 ms on a stepped scale and 49,711 ms on a smeared one.
+        let allowance_ms = (contract.scale)
+            .leap_allowance_ns(span)
+            .div_ceil(u128::from(NANOS_PER_MILLI)) as u32;
         let lifetime_ms = lifetime_ms.saturating_sub(allowance_ms);
         if lifetime_ms == 0 {
             return Err(Absent::LiveDeadlinePassed);

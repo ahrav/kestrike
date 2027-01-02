@@ -20,6 +20,8 @@ pub(crate) enum Plant {
     TrustDisrupted,
     /// The writer persists a lifetime at its `u32::MAX` cap as a deadline that never expires.
     ClampAsNever,
+    /// Recovery takes the label time that is left as true time.
+    IgnoreSmear,
 }
 
 thread_local! {
