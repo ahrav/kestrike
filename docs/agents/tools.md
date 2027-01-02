@@ -892,6 +892,12 @@ model whose restart asks a throttled bump again: seven rows of `quint_check/tenu
 `traces_recorded.json`; and in `tests/quint_tenure_replay_recorded.json` the log and the row of `tenure-replay`
 and the row `replay-wrong-action-total`, which state the count of traces and steps, with the digest of that
 recording's refusal stimuli in `tests/quint_family_refusals.json`. Every other row of the three stands.
+The trace `resume_activates`, the tenure declaration's sixth, behind the five of `init`, was laid this way over
+the same text of the model: one row of `quint_check/tenure/writer_recorded.json`, whose `over` says so; its
+blob, its declared entry and its step count in `traces_recorded.json`; and in
+`tests/quint_tenure_replay_recorded.json` the log and the row of `tenure-replay` and the row
+`replay-wrong-action-total`, which state 31 traces, with the digest of that recording's refusal stimuli in
+`tests/quint_family_refusals.json`. Every other row of the three stands.
 The coverage model whose tenure answers a repeat of an acknowledged INVALIDATE with no request was
 laid this way under five recordings: the 44 input rows of `coverage_recorded.json`, the 61 rows of
 `coverage_cli_recorded.json`, the model's pin and eleven rows of `join_recorded.json`, ten rows of

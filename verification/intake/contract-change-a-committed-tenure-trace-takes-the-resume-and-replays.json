@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-a-committed-tenure-trace-takes-the-resume-and-replays",
+  "kind": "contract-change",
+  "changed": "The invariants of two records change, tenure-fencer-trace-correspondence and tenure-admission-trace-correspondence, and no clause of either is taken out. The tenure declaration gains the recipe resume_activates, the restart behind a first acquisition whose bump committed and whose reply was lost, which takes the resume to its fencing boundary, its first medium write and a command; the committed traces are 31 with 388 steps where they were 30 with 375, and the recipes name 32 actions and reach 32 events where they named and reached 31, resumeReport being the new one. The replay answers a restart of a trace from init that refuses Unheld with Fresh::resume over the same client and fencer, in the order of host::recover. tenure-fencer-trace-correspondence states, behind its earlier text, what the replay compares on that trace: two Reports at restartReport1, the stands at the resume's bump, Register and Acquire, the Acquire and the fresh Report at resumeReport, and the medium admission behind those five commands. tenure-admission-trace-correspondence states that a restart on the resume is compared from its first freshWrite on, as a first acquisition is, and the two counts. Until this change no committed trace took the resume's action and the replay mapped no stand to the model's reportedUnheld.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "tenure-fencer-trace-correspondence",
+    "reason": "The record's invariant states the comparison on the new trace. The pinned Quint wrote the trace from the declaration's recipe and wrote the 30 earlier traces again byte for byte in the same run, and the committed replay passes over all 31. The model's record names a standby on every trace from init and the stored record of the replay names none, so the trace shows nothing of a resume beside a named standby; the references of both records say so, with the other schedules of the resume that no trace holds."
+  }
+}
