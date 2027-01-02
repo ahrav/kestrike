@@ -1279,6 +1279,124 @@ fn a_second_unserved_start_and_a_start_behind_a_held_end_seal_their_phase_and_la
     assert!(read.0.is_empty(), "a role this host does not own");
 }
 
+/// Seals what the agent takes at `now` of a cell that `published` went to ahead of its turn.
+fn sealed_behind(
+    agent: &mut Agent,
+    now: u64,
+    records: Option<&[ShardRecord]>,
+    published: &[Status],
+) -> Vec<VolumeEntry> {
+    let cell = StatusCell::default();
+    for &status in published {
+        assert!(cell.publish(status), "no other call holds the cell");
+    }
+    let taken: Vec<Status> = std::iter::from_fn(|| cell.take()).collect();
+    assert!(taken.len() <= 1, "each status went to the first slot");
+    sealed(agent, now, records, &taken).0
+}
+
+const RERUN: Option<Ended> = Some(Ended::Rerun);
+
+/// An agent whose first sync, at 0, names this host owner.
+fn owner() -> Agent {
+    let mut agent = agent();
+    turn(&mut agent, 0, Some(&named()), &[]);
+    agent
+}
+
+fn again() -> Vec<VolumeEntry> {
+    vec![short(Phase::Starting, Ended::Rerun)]
+}
+
+/// A start whose every status a later start replaced in the cell counts as one that the agent took a status of. A
+/// count of the taken statuses alone reads one start behind each of these takes.
+#[test]
+fn a_start_whose_status_the_next_start_replaced_in_the_cell_counts_toward_the_entry() {
+    let [first, second, third] = [1, 5, 9].map(|number| start(number, Phase::Starting, RERUN));
+    let loading = start(1, Phase::Recovering, RERUN);
+    let mut agent = owner();
+    let read = sealed_behind(&mut agent, 10 * S, None, &[first, second]);
+    assert_eq!(read, again(), "two starts met ahead of the take");
+
+    let mut agent = owner();
+    let read = sealed_behind(&mut agent, 10 * S, None, &[first, loading, second]);
+    assert_eq!(
+        read,
+        again(),
+        "the first start's two statuses were replaced"
+    );
+
+    let mut agent = owner();
+    let serving = start(0, Phase::Serving, None);
+    let read = sealed_behind(&mut agent, 10 * S, None, &[serving]);
+    assert!(read.is_empty(), "a served tenure: {read:?}");
+    let read = sealed_behind(&mut agent, 20 * S, None, &[first, second, third]);
+    assert_eq!(read, again(), "three starts met behind a service");
+}
+
+/// A start counts once, however many of its statuses later ones of its own run replaced. A count of the replaced
+/// statuses reads four starts here.
+#[test]
+fn a_start_whose_statuses_its_own_later_ones_replaced_counts_once() {
+    let [starting, loading] =
+        [Phase::Starting, Phase::Recovering].map(|phase| start(1, phase, RERUN));
+    let mut agent = owner();
+    let met = [starting, loading, starting, loading];
+    let read = sealed_behind(&mut agent, 10 * S, None, &met);
+    assert!(read.is_empty(), "one start that goes on: {read:?}");
+}
+
+/// The next start's status replaced the last one of a run. Where the agent took no status of that run, its start
+/// counts beside the next one. Where the agent took one, it has counted the start, here ahead of the run's service,
+/// and the next start is the first behind it. A count of every run that the cell replaced reads two there.
+#[test]
+fn a_replaced_run_counts_only_where_the_agent_took_no_status_of_it() {
+    let withdrawn = start(1, Phase::Withdrawn, RERUN);
+    let second = start(2, Phase::Starting, RERUN);
+    for (serving, entries) in [
+        (None, again()),
+        (Some(start(1, Phase::Serving, RERUN)), vec![]),
+    ] {
+        let mut agent = owner();
+        sealed_behind(&mut agent, 10 * S, None, serving.as_slice());
+        let read = sealed_behind(&mut agent, 20 * S, None, &[withdrawn, second]);
+        assert_eq!(read, entries, "its run taken: {}", serving.is_some());
+    }
+}
+
+/// The count is the ownership's: a start replaced ahead of the sync that gives this host the role counts in none. A
+/// count that takes what the cell hands over whole reads two starts at that sync.
+#[test]
+fn a_start_replaced_ahead_of_the_sync_that_gains_the_role_counts_in_no_ownership() {
+    let [first, second, third] = [1, 2, 3].map(|number| start(number, Phase::Starting, RERUN));
+    for owned_before in [false, true] {
+        let mut agent = self::agent();
+        if owned_before {
+            turn(&mut agent, 0, Some(&named()), &[]);
+        }
+        let standby = [record(1, 12, Some(OWN))];
+        sealed(&mut agent, 10 * S, Some(&standby), &[]);
+        let met = [first, second];
+        let read = sealed_behind(&mut agent, 20 * S, Some(&named()), &met);
+        assert!(read.is_empty(), "the role's first start here: {read:?}");
+        let read = sealed_behind(&mut agent, 30 * S, None, &[third]);
+        assert_eq!(read, again(), "its second");
+    }
+}
+
+/// HOST-HEALTH judges the starts of which the agent took a status: behind a replaced second start the third, 90 s
+/// behind the first, keeps its own grace. A clock that reads the starts since the role last served turns there.
+#[test]
+fn a_start_replaced_in_the_cell_turns_no_silence_clock() {
+    let [first, second, third] = [1, 2, 3].map(|number| start(number, Phase::Starting, RERUN));
+    let mut agent = self::agent();
+    sealed_behind(&mut agent, 0, Some(&named()), &[first]);
+    let read = sealed_behind(&mut agent, 90 * S, None, &[second, third]);
+    assert_eq!(read, again());
+    assert!(agent.healthy(90 * S + GRACE));
+    assert!(!agent.healthy(90 * S + GRACE + 1));
+}
+
 fn ended_short(
     number: u64,
     phase: Phase,
