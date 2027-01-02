@@ -77,6 +77,12 @@ pub(super) trait Logical {
     fn release_kept(&mut self) -> Option<Released> {
         None
     }
+    /// Whether the kept-lease plant holds, at an engine of `owner`, a
+    /// fragment's lease behind a request that the engine retired. The
+    /// default, for a world with no logical client, holds none.
+    fn holds_lease(&self, _owner: u8) -> bool {
+        false
+    }
 }
 
 /// What an engine held around the drop of the kept-lease plant's lease.
@@ -726,6 +732,10 @@ impl Logical for Rc<RefCell<Clients<'_>>> {
             reserved,
             returned: engine.reserved(),
         })
+    }
+
+    fn holds_lease(&self, owner: u8) -> bool {
+        matches!(self.borrow().kept, Kept::Held { owner: held, .. } if held == owner)
     }
 }
 

@@ -6181,6 +6181,110 @@ fn a_fragment_lease_kept_behind_a_retired_request_fails_the_resource_rule() {
     assert!(plain.judged().counts(), "root {root}: {:?}", plain.judged());
 }
 
+/// The kept-lease plant marks itself acted only where it holds its lease.
+/// The wrong form is a mark made where the plant asked for its get. Owner
+/// 0 publishes key 0's object and client 1 reads it complete. The plant
+/// asks at the collection of that read, and owner 0's links lose every
+/// datagram from then on, so the plant's get is never handed a fragment.
+/// The drivers turn for the wait of an unretired request, and owner 0's
+/// probe is judged: the plant's get is a request of its own, with no
+/// lease held. The judgment finds that request and ends the run under the
+/// resource rule, and the plant's mark does not stand: what the run shows
+/// there is a kept request, which the kept-slot plant is the control of,
+/// and no lease behind a retired request. A mark made at the asking would
+/// name this run the lease's.
+#[test]
+fn the_kept_lease_plants_mark_stands_only_where_its_lease_is_held() {
+    static LEASED: Shape = Shape {
+        name: "cluster-kept-lease",
+        phases: 1,
+        plant: Plant::KeptLease,
+        minima: super::NO_MINIMA,
+        ..super::BROAD
+    };
+    let (draws, _, setups) = drawn_at(shape("cluster-broad").unwrap(), 1);
+    let mut judged = None;
+    super::partitioned(
+        (&setups[..2], &draws, false),
+        (4096, crate::net::link::UNBOUNDED),
+        crate::net::driver::key_number,
+        &mut |mut cells, mut clients| {
+            let mut checker = checker(2, 2);
+            let mut now = 0;
+            driven_together(
+                (&mut cells[..], &mut *clients),
+                &mut checker,
+                &mut now,
+                |cells, _, _| cells[0].active(0) && cells[0].active(1),
+            );
+            let put = cells[0].put(0, 0, content(0, 0, 0, 2000), false, now);
+            assert_eq!(put, super::APPLIED);
+            checker.invoked(0, 0, 2000);
+            let collection = upload_ended(&mut cells, &mut *clients, &mut checker, &mut now, 0);
+            cells[0].apply(&collection, now, &mut checker, Plant::None);
+            checker.planted = true;
+            let get = cells[0].get(1, 0, (0, 0), false, now);
+            assert_eq!(get, super::APPLIED);
+            driven_to(
+                (&mut cells[..], &mut *clients),
+                &mut checker,
+                &mut now,
+                (u64::MAX, Plant::KeptLease),
+                |cells, checker, _| checker.first.get().is_some() || cells[0].pending(1) == 0,
+            );
+            assert_eq!(
+                (checker.leaked, checker.first.get(), checker.reached.hits),
+                (Some(0), None, 1),
+                "the premise: the plant asked for its get at the collection of a complete read of owner 0"
+            );
+            cells[0].set_faults(
+                super::link_faults(100, 0, 0, 0),
+                super::SOUND,
+                crate::net::link::TxRelease::AtDelivery,
+            );
+            let until = now + super::RETIRE_WAIT_US;
+            driven_to(
+                (&mut cells[..], &mut *clients),
+                &mut checker,
+                &mut now,
+                (until, Plant::None),
+                |_, _, _| false,
+            );
+            let topology = Topology {
+                owners: 2,
+                keys: 2,
+                hot: 0,
+            };
+            let reading = super::Phase::Probing {
+                owner: 0,
+                attempt: 0,
+                probe: super::Probe::Reading(Some(0)),
+            };
+            let mut world = world(&LEASED, topology, cells, checker, reading);
+            world.clients = clients;
+            world.checker.last = Some((0, 0, 0));
+            world.settle(now);
+            world.settle(now + super::RETIRE_WAIT_US);
+            judged = Some((
+                world.phase,
+                world.checker.first.get(),
+                world.clients.holds_lease(0),
+                world.checker.acted,
+            ));
+        },
+    );
+    let (phase, failure, lease, acted) = judged.expect("the partitions ran");
+    assert_eq!(
+        (phase, failure, lease),
+        (super::Phase::Done, kept_resources(), false),
+        "the premise: the probe's judgment found the plant's own request, with no lease held"
+    );
+    assert!(
+        !acted,
+        "the lease plant's mark stands at a judgment that found no lease"
+    );
+}
+
 /// A world of two stand-in owners that keep nothing of finished work, at
 /// the read of owner 0's probe with no fresh version to read: owner 0
 /// refused the probe's upload under storage pressure.

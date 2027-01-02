@@ -4125,8 +4125,14 @@ impl Cluster<'_> {
                     // The rule forbids a healed owner keeping finished
                     // work's resources, so a leaked request breaks it at
                     // this judgment of its owner, whatever the judgment
-                    // finds.
-                    self.checker.acted |= self.checker.leaked == Some(owner);
+                    // finds. The kept-lease plant leaks where it holds its
+                    // lease: the get it asked for is a request of its
+                    // own until its engine retired it, and a judgment
+                    // that falls before then finds no lease.
+                    let leaked = self.checker.leaked == Some(owner)
+                        && (self.shape.plant != Plant::KeptLease
+                            || self.clients.holds_lease(owner));
+                    self.checker.acted |= leaked;
                     if kept {
                         self.checker
                             .first
