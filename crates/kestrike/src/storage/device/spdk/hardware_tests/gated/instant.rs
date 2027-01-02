@@ -516,13 +516,15 @@ fn held_launched(
 /// `held_submitted` submits the owner of the held start `ordinal` as the cell's [`submitted`] does, with one
 /// wait and one ending more. While the wait for the open record runs, each listing of the units is taken
 /// behind a read of the start's records ([`point::credited`]). Where the trip record of that start and of
-/// `instant` stands beside its writes record and its tenure record, the listing leaves the start's own
-/// unit out: the cell's wait takes a unit it does not list as ended and hands
+/// `instant` stands beside its writes record and its tenure record, and the listing names the start's own
+/// unit, the listing leaves that unit out: the cell's wait takes a unit it does not list as ended and hands
 /// the ending no open record. The ending then writes `HELD` with the state's name to `out`, behind the last
 /// look ([`lined_behind`]) and the directory's sync `sync`, and leaves the unit at its hold, with no open
 /// record and nothing released, so the start exits 0. Every other ending is the cell's ([`opened_by`]): an
 /// owner that opened with no hold prints its `OPEN` line, and a unit that ended with neither record, or
-/// left none inside the limit, is stopped and its device handed back by `release`, as at every start. From the
+/// left none inside the limit, is stopped and its device handed back by `release`, as at every start. A
+/// unit that published its trip record and is in no listing ended with no open record, and is such a failed
+/// start; a row that names no unit is no proof of the start's own unit and stays in the listing. From the
 /// ending on, the units are listed as they stand, so the unwind of a failed ending waits for the unit's real
 /// end.
 ///
@@ -541,12 +543,13 @@ pub(super) fn held_submitted(
     let (base, ordinal) = (given.0, given.1);
     let held = (base.state.as_path(), (base, ordinal), instant);
     let stands = || point::credited(held.0, held.1, instant);
-    let waiting = Cell::new(true);
+    let (waiting, live) = (Cell::new(true), Cell::new(false));
     let mut parked = Parked {
         units,
         unit: unit_name(base, ordinal),
         waiting: &waiting,
         stands: &stands,
+        live: &live,
     };
     let write_open = |opened| {
         waiting.set(false);
@@ -557,25 +560,27 @@ pub(super) fn held_submitted(
             word: None,
         };
         let line = |out: &mut _| lined_behind("HELD", held, &look, out);
-        held_or_opened(opened, line, out)
+        held_or_opened(opened, live.get(), line, out)
     };
     submitted(var, binder, given, &mut parked, clock, write_open, release)
 }
 
 /// `held_or_opened` is the ending of a held start's wait, which gave `opened`. Where the wait gave no open
-/// record, it writes the start's `HELD` line by `line`, and where `line` wrote none, and at every other
-/// ending, it is the cell's ending ([`opened_by`]).
+/// record and `live` says that a listing named the start's own unit behind its trip record, it writes the
+/// start's `HELD` line by `line`. Every other ending is the cell's ([`opened_by`]), a unit that ended with
+/// no open record and no such listing among them.
 ///
 /// # Errors
 ///
 /// As [`opened_by`], and the error of `line`.
 fn held_or_opened<W: Write>(
     opened: Result<Option<(Opening, String)>, String>,
+    live: bool,
     line: impl FnOnce(&mut W) -> Result<bool, String>,
     out: &mut W,
 ) -> Result<(), Option<String>> {
     match opened {
-        Ok(None) => match line(out) {
+        Ok(None) if live => match line(out) {
             Ok(true) => Ok(()),
             Ok(false) => opened_by(Ok(None), out),
             Err(why) => Err(Some(why)),
@@ -663,20 +668,24 @@ fn lined(tag: &str, instant: Instant, out: &mut impl Write) -> Result<(), String
     tagged(out, tag, instant.name()).map_err(|error| format!("standard output: {:?}", error.kind()))
 }
 
-/// The units of a held start's wait: `units`, with the start's own unit left out of a listing while
-/// `waiting` is set and `stands` read the start's records as a hold's ahead of that listing.
+/// The units of a held start's wait: `units`, with the start's own unit left out of a listing that names
+/// it, while `waiting` is set and `stands` read the start's records as a hold's ahead of that listing.
+/// `live` is raised by such a listing.
 struct Parked<'p, U> {
     units: &'p mut U,
     unit: String,
     waiting: &'p Cell<bool>,
     stands: &'p dyn Fn() -> Result<bool, String>,
+    live: &'p Cell<bool>,
 }
 
 impl<U: Runner> Units for Parked<'_, U> {
     fn active(&mut self, prefix: &str, limit_us: u64) -> Result<Vec<Live>, String> {
         let held = self.waiting.get() && (self.stands)()?;
         let mut live = self.units.active(prefix, limit_us)?;
-        if held {
+        let own = |live: &Live| live.named && live.unit == self.unit;
+        if held && live.iter().any(own) {
+            self.live.set(true);
             live.retain(|live| !live.may_be(&self.unit));
         }
         Ok(live)
