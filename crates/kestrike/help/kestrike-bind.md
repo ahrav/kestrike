@@ -2258,7 +2258,10 @@ directory's lock ahead of its read, and so does every release with neither
 in a directory that holds a `bind.lock` or an entry at `mappings`. The taking removes a
 whole or empty staging file of the
 directory's records whatever `--volume` names, so a release that then
-refuses has made that removal. When the named release's locked read
+refuses has made that removal. The taking keeps a whole staging file that
+names another volume than the directory's `mappings`, and prints
+`owner lock: kept the staging entry` for it with the cause
+`a whole record of another volume than the record beside it`. When the named release's locked read
 finds no `mappings`, it refuses with `Mappings(Io(..))` of kind
 `NotFound` and exits 1. A release takes no
 `--kind` and no `--serial`: under every kind a record names its volume by
