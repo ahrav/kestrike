@@ -142,6 +142,66 @@ fn limit_s_signal(taken: fs::File) -> Option<i32> {
     limited(&mut shell, 0).status.signal()
 }
 
+/// The user and the group that a case changes a child to where its own user passes every permission check:
+/// the kernel's default ID for an owner outside its ID mappings, by convention that of an account that
+/// holds no privilege and owns no file.
+const OTHER: u32 = 65534;
+
+/// Has `command` change to the user and the group `user` ahead of its `execve`; `None` leaves it the case's
+/// own user.
+fn run_as(command: &mut Command, user: Option<u32>) {
+    use std::os::unix::process::CommandExt;
+    if let Some(id) = user {
+        command.uid(id).gid(id);
+    }
+}
+
+/// The user that a case starts the program as in `dir`, a directory of mode 0500 whose file `file` has mode
+/// 0400, to show that the program only reads: a user that cannot open `file` for writing. `None` is the
+/// case's own user, where its open of `file` for writing is refused. Where that open is given, as it is to
+/// the superuser, a run as the case's user would show nothing of the access: `reader` then gives the
+/// directory and each of its entries to [`OTHER`] and returns that user, of which it holds the premise: a
+/// shell that starts in `dir` as the program does, behind [`run_as`], is refused the open of `file` for
+/// appending, with the kernel's word for a missing permission.
+///
+/// # Panics
+///
+/// Where the case's user is given the open and cannot give an entry to [`OTHER`] or start the shell as that
+/// user in `dir`, and where the shell is not refused: the case has then no user to show the access by, and
+/// fails.
+fn reader(dir: &Path, file: &Path) -> Option<u32> {
+    if fs::OpenOptions::new().write(true).open(file).is_err() {
+        return None;
+    }
+    let stays = "the case's user opens a file of mode 0400 for writing, and the case runs no child as another \
+                 user";
+    let entries = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path());
+    for path in entries.chain([dir.to_owned()]) {
+        std::os::unix::fs::chown(&path, Some(OTHER), Some(OTHER)).unwrap_or_else(|error| {
+            panic!("{stays}: giving {path:?} to the user {OTHER}: {error}")
+        });
+    }
+    let mut shell = Command::new("/bin/sh");
+    shell
+        .env_clear()
+        .current_dir(dir)
+        .args(["-c", ": >>\"$1\"", "sh"])
+        .arg(file)
+        .stdin(Stdio::null());
+    run_as(&mut shell, Some(OTHER));
+    let refused = shell.output().unwrap_or_else(|error| {
+        panic!("{stays}: starting a child as the user {OTHER} in {dir:?}: {error}")
+    });
+    assert!(
+        !refused.status.success()
+            && String::from_utf8_lossy(&refused.stderr).contains("Permission denied"),
+        "premise: the user {OTHER}, which the program runs as, cannot open {file:?} for writing: {refused:?}"
+    );
+    Some(OTHER)
+}
+
 #[test]
 fn version_answers_with_the_build_s_revision_and_the_formats_of_its_commands_ahead_of_each_command()
 {
@@ -4258,7 +4318,8 @@ mod clock_probe {
     use std::process::{Command, Output};
 
     use super::{
-        SCAN_USAGE, ended, failing, fifo, inspect, limit_s_signal, limited, scratch, status,
+        SCAN_USAGE, ended, failing, fifo, inspect, limit_s_signal, limited, reader, run_as,
+        scratch, status,
     };
 
     const MARKER: u64 = 0xD15C;
@@ -4382,6 +4443,11 @@ mod clock_probe {
     /// Runs `clock-probe` on the fixture's two paths with `words` behind them, and holds the run to leaving the
     /// directory as it stood.
     fn probe(fixture: &Fixture, words: &[&OsStr]) -> Output {
+        probe_as(fixture, words, None)
+    }
+
+    /// [`probe`] in a child that [`run_as`] changes to `user`.
+    fn probe_as(fixture: &Fixture, words: &[&OsStr], user: Option<u32>) -> Output {
         let (segment, marker) = (fixture.segment(), fixture.marker());
         let mut args: Vec<&OsStr> = vec![
             "clock-probe".as_ref(),
@@ -4392,7 +4458,7 @@ mod clock_probe {
         ];
         args.extend(words);
         launched(fixture, |command| {
-            command.args(&args);
+            run_as(command.args(&args), user);
         })
     }
 
@@ -4856,9 +4922,10 @@ mod clock_probe {
 
     /// Read access to the two files is all a run needs: over a segment and a marker device that their owner
     /// can only read, in a directory that takes no new entry, the run reads both and reports as it does over
-    /// writable ones. The premise shows that the user of the case cannot open the marker device for writing,
-    /// which a user that passes every permission check can; the case holds nothing for such a user, and it
-    /// fails for one where `KESTRIKE_REQUIRE_BODY` is set, as a case whose body cannot run does.
+    /// writable ones. The run is made as the user that [`reader`] gives, one that cannot open the marker
+    /// device for writing: the case's own user, or, where that user passes every permission check, another
+    /// that owns the two files and the directory and that the child changes to. A user that passes every
+    /// check and cannot change to another fails the case.
     #[test]
     fn a_run_needs_read_access_to_its_two_files_alone() {
         let fixture = Fixture::new("read-only");
@@ -4870,30 +4937,17 @@ mod clock_probe {
         mode(&fixture.segment(), 0o400);
         mode(&fixture.marker(), 0o400);
         mode(&fixture.0, 0o500);
-        let writable = fs::OpenOptions::new()
-            .write(true)
-            .open(fixture.marker())
-            .is_ok();
-        let reads = (!writable).then(|| reads(&fixture, &probe(&fixture, &settings()), 1));
+        let user = reader(&fixture.0, &fixture.marker());
+        let reads = reads(&fixture, &probe_as(&fixture, &settings(), user), 1);
         mode(&fixture.0, 0o700);
-        match reads {
-            Some(reads) => assert_eq!(
-                reads,
-                [
-                    "read=1 readable".to_owned(),
-                    "read=2 equal".to_owned(),
-                    untrusted("NoWriterUpdate"),
-                ]
-            ),
-            None => {
-                let reason = "the case's user opens a read-only file for writing";
-                assert!(
-                    std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
-                    "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
-                );
-                eprintln!("not run: {reason}");
-            }
-        }
+        assert_eq!(
+            reads,
+            [
+                "read=1 readable".to_owned(),
+                "read=2 equal".to_owned(),
+                untrusted("NoWriterUpdate"),
+            ]
+        );
     }
 
     /// The first line's word `time-ns` is the link `ns/time` of the probe's own process, the one that reads the
@@ -5459,7 +5513,7 @@ mod formats {
     use std::time::{Duration, Instant};
 
     use super::clock_probe::listing;
-    use super::{ended, fifo, limit_s_signal, limited, programs, scratch, status};
+    use super::{ended, fifo, limit_s_signal, limited, programs, reader, run_as, scratch, status};
 
     /// The most bytes of a file the words read, written out: 4,097 sets of 2 KiB each, one for each of the
     /// 4,096 hosts a directory lists and one for a release's target, the most format sets a release lists.
@@ -5553,10 +5607,10 @@ family=SuffixBound reads=1-2 writes=2-2
             OsStr::new(name)
         }
 
-        /// Runs `kestrike-inspect formats` with `words` in the directory, with an empty environment, and
-        /// holds the run to leaving the directory as it stood: every file's bytes, mode and times, and no
-        /// new entry.
-        fn run(&self, words: &[&OsStr]) -> Output {
+        /// Runs `kestrike-inspect formats` with `words` in the directory, with an empty environment, in a
+        /// child that [`run_as`] changes to `user`, and holds the run to leaving the directory as it stood:
+        /// every file's bytes, mode and times, and no new entry.
+        fn run(&self, words: &[&OsStr], user: Option<u32>) -> Output {
             let mut command = Command::new(env!("CARGO_BIN_EXE_kestrike-inspect"));
             command
                 .env_clear()
@@ -5564,6 +5618,7 @@ family=SuffixBound reads=1-2 writes=2-2
                 .arg("formats")
                 .args(words)
                 .stdin(Stdio::null());
+            run_as(&mut command, user);
             let before = listing(&self.0);
             let output = command.output().unwrap();
             assert_eq!(
@@ -5576,7 +5631,12 @@ family=SuffixBound reads=1-2 writes=2-2
 
         /// The run of `words` as its exit status, its standard output and its standard error.
         fn said(&self, words: &[&OsStr]) -> (Option<i32>, String, String) {
-            let output = self.run(words);
+            self.said_as(words, None)
+        }
+
+        /// [`Files::said`] of a run as `user`.
+        fn said_as(&self, words: &[&OsStr], user: Option<u32>) -> (Option<i32>, String, String) {
+            let output = self.run(words, user);
             let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
             (status(&output), text(&output.stdout), text(&output.stderr))
         }
@@ -6199,13 +6259,13 @@ family=SuffixBound reads=1-2 writes=2-2
     /// writes would pass it. The control shows that the program starts under that limit, apart from
     /// the `formats` dispatch and from what `compare` makes of the two files: its answer to `--version`,
     /// which it gives ahead of that dispatch, is under the limit the answer it gives with none.
-    /// Where it is not, the case judges nothing, and it fails where `KESTRIKE_REQUIRE_BODY` is set, as a case
-    /// whose body cannot run does. Behind the control the dispatch owes its answers under the limit: bare
-    /// `formats` its usage with status 2, so a dispatch that passes the limit fails the case and is no
-    /// `not run`, and every other end of `compare` fails the case, a refusal of the long name among them.
+    /// Where it is not, the program did not start under the limit, and the case fails with the two answers,
+    /// each with its status and both its streams. Behind the control the dispatch owes its answers under the
+    /// limit: bare `formats` its usage with status 2, so a dispatch that passes the limit fails the case, and
+    /// every other end of `compare` fails the case, a refusal of the long name among them.
     /// The directory is read back directly behind the start under the limit that the control makes, ahead
-    /// of the skip, and behind the probe: a start under the limit that left a file there fails the case,
-    /// whether or not the program then ran, and is no `not run`.
+    /// of the control's judgment, and behind the probe: a start under the limit that left a file there fails
+    /// the case by the directory, whether or not the program then ran.
     #[test]
     fn compare_delivers_every_verdict_of_a_report_above_its_memory_limit() {
         const PROGRAM: &str = env!("CARGO_BIN_EXE_kestrike-inspect");
@@ -6254,15 +6314,11 @@ family=SuffixBound reads=1-2 writes=2-2
             before,
             "the start under the limit changed the directory"
         );
-        if said(&control) != said(&version) {
-            let reason = "the program does not start under an address space limit of 256 MiB";
-            assert!(
-                std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
-                "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
-            );
-            eprintln!("not run: {reason}");
-            return;
-        }
+        assert!(
+            said(&control) == said(&version),
+            "premise: the program starts under an address space limit of 256 MiB, where it answers \
+             --version as it does under none: under the limit {control:?}, under none {version:?}"
+        );
         let probe = limited(&["formats"], Stdio::piped())
             .wait_with_output()
             .unwrap();
@@ -6275,7 +6331,7 @@ family=SuffixBound reads=1-2 writes=2-2
             said(&probe),
             usage,
             "the program starts under the limit, so bare `formats` owes its usage there: a dispatch that \
-             passes the limit is a failure and no `not run`"
+             passes the limit fails the case"
         );
         let mut run = limited(&["formats", "compare", "listed", "printed"], Stdio::null());
         let mut report = BufReader::new(run.stdout.take().unwrap());
@@ -6307,9 +6363,10 @@ family=SuffixBound reads=1-2 writes=2-2
     /// absent file, a directory, which is no regular file, bytes that are no UTF-8 and a file one byte above
     /// the bound. A file that its user may read and not write, in a directory that user may not write, is no
     /// such file: each word reads it and gives its report, where a word that opened its file for writing as
-    /// well would end 2. Where the case's user opens such a file for writing all the same, as the superuser
-    /// does, that last part judges nothing of the access, and the case fails where `KESTRIKE_REQUIRE_BODY` is
-    /// set, as a case whose body cannot run does.
+    /// well would end 2. That last part runs as the user that [`reader`] gives, one that cannot open such a
+    /// file for writing: where the case's user opens it all the same, as the superuser does, the two words
+    /// run as another user that owns the directory and its files, and a user that cannot change to one
+    /// fails the case.
     #[test]
     fn a_refused_command_line_and_an_unreadable_file_end_2() {
         let files = Files::new("usage");
@@ -6379,13 +6436,12 @@ family=SuffixBound reads=1-2 writes=2-2
         };
         mode("whole", 0o400);
         mode(".", 0o500);
-        let whole = files.0.join("whole");
-        let writable = fs::OpenOptions::new().write(true).open(whole).is_ok();
+        let user = reader(&files.0, &files.0.join("whole"));
         let said = ["listed", "compare"].map(|word| {
             let files_given = if word == "listed" { 1 } else { 2 };
             let mut words = vec![OsStr::new(word)];
             words.resize(1 + files_given, OsStr::new("whole"));
-            files.said(&words)
+            files.said_as(&words, user)
         });
         mode(".", 0o700);
         assert_eq!(
@@ -6396,14 +6452,6 @@ family=SuffixBound reads=1-2 writes=2-2
             ],
             "each word reads a file its user may only read"
         );
-        if writable {
-            let reason = "the case's user opens a read-only file for writing";
-            assert!(
-                std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
-                "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
-            );
-            eprintln!("not run: {reason}");
-        }
     }
 
     /// A pipe with no writer as a word's file is refused at once: each word, with the pipe in each place of a
@@ -6647,9 +6695,10 @@ family=SuffixBound reads=1-2 writes=2-2
     /// `equal` and the laid path, each capture's digest line with `equal`, and the two counts. A second run
     /// prints the same lines, so no line holds a time, and each run leaves the directory as it stood. The
     /// second run reads files that its user may read and not write, in a directory that user may not write,
-    /// where a `built` that opened a file for writing as well would end otherwise; where the case's user
-    /// opens such a file for writing all the same, as the superuser does, the run judges nothing of the
-    /// access, and the case fails where `KESTRIKE_REQUIRE_BODY` is set. The
+    /// where a `built` that opened a file for writing as well would end otherwise; it runs as the user that
+    /// [`reader`] gives, one that cannot open such a file for writing: where the case's user opens it all
+    /// the same, as the superuser does, the run is made as another user that owns the directory and its
+    /// files, and a user that cannot change to one fails the case. The
     /// owner's line keeps the record's `because=it-prints-none` and the digest of the inspector, whose set
     /// stands for it. The binder's capture is given a second time: it gets a verdict line of its own, and
     /// the last line counts the record's six sets as with one capture of each, where a `built` that counted
@@ -6688,23 +6737,14 @@ family=SuffixBound reads=1-2 writes=2-2
         }
         mode("record".as_ref(), 0o400);
         mode(".".as_ref(), 0o500);
-        let record = files.0.join("record");
-        let writable = fs::OpenOptions::new().write(true).open(record).is_ok();
-        let second = files.said(&words);
+        let user = reader(&files.0, &files.0.join("record"));
+        let second = files.said_as(&words, user);
         mode(".".as_ref(), 0o700);
         assert_eq!(
             second,
             reported(0, &whole),
             "a second run prints the same lines, over files its user may only read"
         );
-        if writable {
-            let reason = "the case's user opens a read-only file for writing";
-            assert!(
-                std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
-                "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
-            );
-            eprintln!("not run: {reason}");
-        }
     }
 
     /// `built` ends 1 with `differs` and the digest it computed for a laid file that differs from the
