@@ -106,7 +106,18 @@
 //!   fallback's verdict does not drop, for a setup fault and for a hold over a root of an unsupported version
 //!   (HELD-LOAD and EARLY-END in `serve`), so a status in the cell does not show that the fallback ran. A
 //!   bring-up whose setup unwinds ahead of its first turn ends with nothing returned and reaches no fallback
-//!   (ONE-EXIT).
+//!   (ONE-EXIT). The fallback also decides the park of a warm bring-up at the bound of held warm ends
+//!   (HELD-WARM-PARK in [`fallback`](super::fallback)): the exit [`settle`] returns then parks in the restart
+//!   role, behind the caller's stop, and that park publishes nothing, so the agent keeps the last status the
+//!   cell took of the incarnation. That is the held final status where the bring-up or [`settle`] handed one over,
+//!   which an agent that runs on keeps by HELD-RESTART-LATCH in [`agent`](super::agent), and an agent that starts
+//!   inside the park never reads; the EARLY-END status of an unsupported root or of a hold whose authority
+//!   withdrew for a detected suspend, neither of which takes a latch; and
+//!   the incarnation's last status, `Starting`, a `Recovering` status of the load's progress or the `Standby`
+//!   status of a wait whose takeover acquired the tenure, for every end that handed none over: a load that ended
+//!   with no refusal ahead of its stage's account, a turn that unwound, a hold that is no refusal of the load
+//!   and hands over no EARLY-END status,
+//!   and a hand-over the cell refused on every try, whose status waits unpublished for the park's end.
 //! - FOUR-BUILDERS: serving duties come from [`Duties::over`], which [`Duties::new`] wraps, and from the in-place
 //!   form of each of the builders `capturing`, `rolling`, `requesting` and `linked` whose inputs the caller gave
 //!   (`set_capturing`, `set_rolling`, `set_requesting` and `set_linked`, which the by-value builders wrap). A
@@ -279,9 +290,11 @@ pub struct Announce<'l> {
     /// publishes are [`stand_by`]'s and carry none. A parked status carries the
     /// label of this run's own exit in its place. A final status of an end ahead of serving carries the label of
     /// the exit it was handed over under: `Held` for a held status, and the exit's own for the three ends
-    /// of EARLY-END in [`recover`](mod@super::recover). That is the label of this run's exit but where the custody's
-    /// release behind a hand-over of the bring-up unwinds: that release ends the run [`Rerun::Unwound`] behind
-    /// the hand-over ([`settle`]).
+    /// of EARLY-END in [`recover`](mod@super::recover). That is the label of this run's exit but in two cases.
+    /// Where the custody's
+    /// release behind a hand-over of the bring-up unwinds, that release ends the run [`Rerun::Unwound`] behind
+    /// the hand-over ([`settle`]). Where the fallback parks a warm bring-up at the bound of held warm ends, the
+    /// held status handed over ahead of it carries `Held` and the run's exit is the park's.
     pub ended: Option<Label>,
     pub unsettled: bool,
     /// The tries of the `Starting` publication and of each hand-over of a final status.
@@ -1129,6 +1142,8 @@ pub enum Fell {
 #[must_use = "the custody is the caller's to stop, and the unpublished status the supervisor's to hand over"]
 pub struct Settled<'s, 'a, 'm, P: Platform, D: Disk, T> {
     /// The bring-up's exit, or [`Rerun::Unwound`] where the fallback or the custody's release unwound.
+    /// Where the fallback found a warm bring-up at the bound of held warm ends, it is that bring-up's park
+    /// (`Refusal::WarmLoad`, HELD-WARM-PARK in [`fallback`](super::fallback)).
     pub exit: Exit,
     pub cause: Cause,
     pub fallback: Fell,
@@ -1162,7 +1177,7 @@ pub struct Settled<'s, 'a, 'm, P: Platform, D: Disk, T> {
 /// The cause is the one the bring-up returned ([`Unbrought::cause`]), or else the exit of a fault or of a custody
 /// that holds the bare driver, the metadata outcome of a volume in custody, and the open reason of an owner in
 /// custody, each read before the release. A bring-up whose own turn unwound names no open reason: its cause is
-/// its exit, whatever its custody reads.
+/// that unwinding, whatever its custody reads and whatever exit the fallback leaves it.
 pub fn settle<'s, 'a, 'm, P, D, T, S, L>(
     gate: &HostGate,
     mut unbrought: Box<Unbrought<'s, 'a, 'm, P, D, T>>,
@@ -1179,8 +1194,9 @@ where
     S: Store,
     L: WatermarkLog,
 {
-    // A bring-up whose own turn unwound names no open reason: its cause is its exit, whatever the volume's
-    // metadata reads at the unwind.
+    // A bring-up whose own turn unwound names no open reason: its cause is that unwinding, whatever the
+    // volume's metadata reads at the unwind and whatever exit the fallback leaves.
+    let unwound = matches!(unbrought.exit, Exit::Rerun(Rerun::Unwound));
     let by_exit = matches!(unbrought.exit, Exit::Rerun(Rerun::Unwound | Rerun::Cleared));
     let fallen = contain(|| fall_back(gate, &mut unbrought, client, refused, recovery));
     if fallen.is_err() {
@@ -1204,6 +1220,7 @@ where
     }
     let cause = cause.unwrap_or_else(|| match (&exit, &custody) {
         (Exit::Fault(_), _) | (_, Custody::Driver { .. }) => Cause::Exit(exit.clone()),
+        _ if unwound => Cause::Exit(Exit::Rerun(Rerun::Unwound)),
         _ if by_exit => Cause::Exit(exit.clone()),
         (_, Custody::Volume { volume, .. }) => {
             Cause::Open(OpenReason::Metadata(volume.metadata_outcome()))
@@ -2292,6 +2309,8 @@ where
                 );
                 // A bring-up short of `Live` served no tenure: its park publishes, for a request to retire, the
                 // status the bring-up built for it (REQUEST-PARK).
+                // A park at the bound of held warm ends is given neither status below and publishes nothing, so
+                // the agent keeps the last status the cell took (FALLBACK-PAIRED).
                 let refused = device_status((&holder, shard, run), &settled.exit);
                 break 'ended Unstopped {
                     exit: settled.exit,

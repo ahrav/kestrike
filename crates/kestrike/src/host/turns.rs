@@ -1,14 +1,19 @@
 //! - OWN-STOP-IS-A-FAULT: [`Turns::ended`] maps each [`Exit::Stopped`] to `Exit::Fault(CLOCK.to_owned())` if
 //!   [`Turns::turn`] changed `stop` from `false` to `true` on the first failed reading.
 //! - CYCLE-NEEDS-PROOF: [`Cycle::read`] returns [`Cycle::Whole`] exactly when `tallied` is `Some(None)`, `seen` is
-//!   `None`, `panicked` is `false`, and neither exit matches `Exit::Rerun(Rerun::Unwound)`.
+//!   `None`, `panicked` is `false`, neither exit matches `Exit::Rerun(Rerun::Unwound)`, and `open` is no refused
+//!   open whose cause is that exit. At the bound of held warm ends the exit of a bring-up that unwound is its
+//!   park ([`Refusal::WarmLoad`](super::exit::Refusal::WarmLoad)), and the refused open's cause alone names the
+//!   unwinding. The lab owner's program and the owner of a range read a cycle's end by this one function.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use super::cause::Cause;
 use super::cycle::CycleEnd;
 use super::exit::{Exit, Rerun};
+use super::incarnation::Opening;
 use crate::storage::ServingClock;
 
 pub const STEP_US: u64 = 1_000;
@@ -110,11 +115,14 @@ impl Cycle {
     pub fn read(
         seen: Option<CycleEnd>,
         tallied: Option<Option<CycleEnd>>,
-        (exit, left): (&Exit, Option<&Exit>),
+        (exit, open): (&Exit, &Opening),
+        left: Option<&Exit>,
         panicked: bool,
     ) -> Self {
         let unwound = |ended: &Exit| matches!(ended, Exit::Rerun(Rerun::Unwound));
-        let unproven = tallied.is_none() || unwound(exit) || left.is_some_and(unwound) || panicked;
+        let bring_up = matches!(open, Opening::Refused(Cause::Exit(ended)) if unwound(ended));
+        let ended = unwound(exit) || left.is_some_and(unwound) || bring_up;
+        let unproven = tallied.is_none() || ended || panicked;
         match tallied.flatten().or(seen) {
             Some(end) => Self::Ended(end),
             None if unproven => Self::Unproven,

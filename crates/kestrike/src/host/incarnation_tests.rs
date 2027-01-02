@@ -134,6 +134,9 @@ mod owner_body;
 #[path = "incarnation_take_back_tests.rs"]
 mod take_back;
 
+#[path = "incarnation_held_warm_tests.rs"]
+mod held_warm;
+
 /// The records, the reservation and the media one incarnation runs over: the warm volume its owner restarts on,
 /// or a volume that awaits its fresh first acquisition.
 struct World {

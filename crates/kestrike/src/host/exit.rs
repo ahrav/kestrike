@@ -27,7 +27,9 @@ pub enum Exit {
     /// `(g, owner, E)`. The holds are DEVICE-FAILURE-HOLD and RECORDED-HOLDER-HOLD. The process ends, and the next
     /// incarnation's sequence judges the records again. [`bring_up`](super::serve::bring_up) holds at the tenure's
     /// own `(g, owner, E)` when its bootstrap or replay ended short of `Live` with no flip request, a deposing status
-    /// included. For `MetadataOutcome::ForeignFormat` with `authority.state` outside `{State::Withdrawn,
+    /// included. Where that bring-up loaded warm and its shard record counts the bound of held warm ends, the
+    /// cold fallback turns the hold into a park ([`Refusal::WarmLoad`]). For `MetadataOutcome::ForeignFormat` with
+    /// `authority.state` outside `{State::Withdrawn,
     /// State::Closed}`, `serve::short_of_live` returns [`Exit::Retire`] at the tenure's target, and [`Exit::Fault`]
     /// where the authority's basis is `Basis::Record`.
     Held {
@@ -53,6 +55,8 @@ pub enum Exit {
     /// A takeover that stopped ends no incarnation: its standby stays in the wait. A restart's refusal of its
     /// host-local record parks the same way, except an unreadable record, which reruns as [`Rerun::Records`], and a
     /// retained refusal, which requests the flip and parks as [`Exit::Retire`].
+    /// A warm bring-up that ended short of `Live` at the bound of held warm ends parks as
+    /// `Refused(Refusal::WarmLoad(target))` (`fallback::fall_back`).
     Refused(Refusal),
     /// The role read found the volume retired ([`Role::Retired`](super::Role::Retired)). The process parks.
     Retired,
@@ -115,7 +119,9 @@ pub enum Rerun {
     /// the tenure's duties submitted to the store lane completed as `host::lane::Done::Panicked`: the job unwound
     /// on the lane thread or that thread ended with the job outstanding, and the possibly-named set the job carried
     /// is lost. In builds whose panics unwind, a restart or fresh sequence that unwinds inside `recover` ends
-    /// `Unwound`, and a bring-up turn that unwinds inside `bring_up` ends `Unwound`. So does a role read that
+    /// `Unwound`, and a bring-up turn that unwinds inside `bring_up` ends `Unwound`, an exit that the cold
+    /// fallback replaces with [`Refusal::WarmLoad`] at the bound of held warm ends, where the refused open's
+    /// cause keeps the unwinding. So does a role read that
     /// unwinds, ahead of a sequence in `incarnation::begin` and in a park's or a standby's wait (`serve::wait_with`),
     /// and the caller's clock, lookup or vetting step that unwinds in `incarnation::begin` ahead of a sequence,
     /// and a standby's takeover that unwinds inside its run, the caller's connect among it (`recover::stand_by`).
@@ -179,7 +185,9 @@ pub enum Rerun {
     TimeNamespace,
 }
 
-/// The check that refused a sequence, for [`Exit::Refused`].
+/// What parked an incarnation, for [`Exit::Refused`]: the check that refused its sequence, or, behind a sequence
+/// that completed, the device its bring-up found in the volume's place or the bound that parked its warm
+/// bring-up.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     Restart(restart::Check),
@@ -191,4 +199,7 @@ pub enum Refusal {
         outcome: MetadataOutcome,
         tenure: Target,
     },
+    /// The tenure `(g, owner, E)` of a warm bring-up that ended short of `Live` at the bound of held warm ends
+    /// (HELD-WARM-PARK in `fallback`, which states when `fallback::fall_back` builds it).
+    WarmLoad(Target),
 }

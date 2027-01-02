@@ -45,7 +45,9 @@
 //!    clock, with the incarnation `N` and the label `LABEL` of the volume's last end.
 //! 7. A SIGTERM sets the stop flag. A tenure ends on it stopped, through its teardown, and a park ends on it
 //!    stopped: status 0. A bring-up ends on it held, status 4: the library withdraws a bring-up's storage on
-//!    a stop request, and a withdrawn bring-up ends held and is settled through its fallback.
+//!    a stop request, and a withdrawn bring-up ends held and is settled through its fallback. Where that
+//!    fallback parks the end, a warm bring-up at the bound of held warm ends, the park ends on the standing
+//!    request stopped, ahead of its first role read: status 0.
 //! 8. Behind an end that left no device in reach of memory the mark the start laid is lifted, or the run's
 //!    last line names the lift's refusal, both handoffs are drained, and the status names the end.
 //!
@@ -81,8 +83,9 @@
 //! - A store request that ends unknown or fails as unavailable ends the cycle: the tenure ends on the turn
 //!   that reads it, the run ends with the cycle's status, and the next start follows a reset. So ends a run
 //!   that holds no proof that its cycle named no end: one whose incarnation returned no store client, one
-//!   whose incarnation or park ended on an unwind, and one whose process kept a panic, a store job's on the
-//!   lane's thread among them. A panic that stood in no store call ends its run the same way.
+//!   whose incarnation or park ended on an unwind or whose bring-up unwound, and one whose process kept a
+//!   panic, a store job's on the lane's thread among them. A panic that stood in no store call ends its run
+//!   the same way.
 //! - A run that was given a status descriptor publishes through the incarnation function's link with the
 //!   status period, and a relay on a thread of its own, placed on the recovery CPUs, takes each status of
 //!   the link's cell and writes it to that descriptor as one frame of the link codec, whole or not at all:

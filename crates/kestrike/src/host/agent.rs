@@ -82,7 +82,9 @@
 //!   entry cap, `MAX_ENTRIES`, can leave the latch out. The entry seals from the latch alone and credits no
 //!   owned role in the producer-missing gauge, since its process has ended. The final status of a bring-up held on
 //!   a refused warm load ([`held_load_status`](super::recover::held_load_status)) latches by the same rule, and its
-//!   entry, at the tenure its incarnation activated, seals and counts the same way. The latch clears on a later status of the
+//!   entry, at the tenure its incarnation activated, seals and counts the same way, since its process serves
+//!   nothing: it has ended, or it stands parked at the bound of held warm ends (HELD-WARM-PARK in
+//!   [`fallback`](super::fallback)). The latch clears on a later status of the
 //!   volume that passes INCARNATION-ORDER and the replay checks, with one exception: a `Starting` status with no
 //!   entry that carries the exit label `held` and a later incarnation than the latch's keeps the latch
 //!   (STARTING-ORDER in [`super`]). A caller that refused a frame of a later incarnation's process for its link
@@ -1282,7 +1284,8 @@ impl Agent {
             (entries, left_out.count() as u64)
         };
         out.entries_refused = refused;
-        // A waiting process's entry and a final held entry, a held restart's or a held load's, whose process has ended,
+        // A waiting process's entry and a final held entry, whose process serves nothing, since it has ended or, for
+        // a held load's, stands parked at the bound of held warm ends,
         // produce no owned role's entry. Neither does the final entry of an incarnation that ended ahead of serving
         // (EARLY-END in `recover`), whose process has ended too: an entry with no tenure whose phase is none of
         // `Standby`, `Parked` and `Held`.

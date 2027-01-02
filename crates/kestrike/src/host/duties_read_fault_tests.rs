@@ -901,17 +901,31 @@ impl Inc {
         }
     }
 
-    fn held_on(&self, outcome: &str, (verdict, fell): (&str, &str)) -> bool {
+    fn held_on(&self, outcome: &str, fallen: (&str, &str)) -> bool {
+        self.short_on(outcome, fallen)
+            .is_some_and(|end| matches!(end.exit, Exit::Held { .. }))
+    }
+
+    /// [`Inc::held_on`] for a start at the bound of held warm ends: the same outcome, verdict and fallback behind
+    /// the start's one bump, with the exit the park at the tenure of that bump in the hold's place.
+    fn parked_on(&self, outcome: &str, fallen: (&str, &str)) -> bool {
+        let tenure = crate::failover::retire::Target::of(&self.after);
+        let parked = Exit::Refused(crate::host::Refusal::WarmLoad(tenure));
+        self.short_on(outcome, fallen)
+            .is_some_and(|end| end.exit == parked)
+    }
+
+    /// The end of a start that ended short of `Live` with `outcome`, the verdict and the fallback named, behind
+    /// its one bump.
+    fn short_on(&self, outcome: &str, (verdict, fell): (&str, &str)) -> Option<&ShortEnd> {
         let Opened::Short(end) = &self.opened else {
-            return false;
+            return None;
         };
-        matches!(end.exit, Exit::Held { .. })
-            && end
-                .outcome
-                .is_some_and(|read| format!("{read:?}") == outcome)
+        let short = (end.outcome).is_some_and(|read| format!("{read:?}") == outcome)
             && end.verdict == format!("Some({verdict})")
             && end.fell == fell
-            && self.after.attempts == self.before.attempts + 1
+            && self.after.attempts == self.before.attempts + 1;
+        short.then_some(end)
     }
 }
 
@@ -1401,18 +1415,28 @@ fn a_second_read_that_fails_leaves_its_block_or_unit_unread_and_the_next_start_o
     });
 }
 
+/// A read that fails at every start ends each start's warm load unreadable, with the checkpoint named and the
+/// unit read once. The owner's three starts stand one, two and three attempts past the tenure whose suffix the
+/// record names, and each ends held. The standby's takeover write is the fourth attempt and its two starts the
+/// fifth and the sixth, so each stands at the bound of held warm ends and parks at its own tenure.
 #[test]
-fn a_read_that_fails_at_every_start_holds_each_incarnation_of_the_owner_and_of_the_standby() {
+fn a_read_that_fails_at_every_start_holds_the_owner_s_starts_and_parks_the_standby_s_at_the_bound()
+{
     let base = base(1);
     for unit in [base.certified[0], base.unwritten, base.slot[1]] {
         let mut world = base.world.fork();
         let before = shard_record(&world.volume.0);
         let incs = recover(&mut world, (unit, Form::Always(Bad::Failed)), [3, 2]);
         assert_eq!(incs.len(), 5, "unit {unit}");
-        for inc in &incs {
+        for (start, inc) in incs.iter().enumerate() {
+            let unreadable = ("Unloadable(Unreadable)", ("Hold(Cause)", "Held(Cause)"));
+            let ended = match start < 3 {
+                true => inc.held_on(unreadable.0, unreadable.1),
+                false => inc.parked_on(unreadable.0, unreadable.1),
+            };
             assert!(
-                inc.held_on("Unloadable(Unreadable)", ("Hold(Cause)", "Held(Cause)")),
-                "unit {unit}: {:?} {}",
+                ended,
+                "unit {unit} start {start}: {:?} {}",
                 inc.end().outcome,
                 inc.end().fell
             );
