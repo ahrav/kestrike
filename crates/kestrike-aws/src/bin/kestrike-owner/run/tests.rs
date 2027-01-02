@@ -5105,30 +5105,31 @@ impl ControlPlane for Scripted {
     }
 }
 
-thread_local! {
-    /// How many readings each scripted clock of a takeover's case has given on this thread: UTC's and the
-    /// monotonic clock's.
-    static READINGS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
-    /// The instant the scripted monotonic clock counts from.
-    static ORIGIN: Instant = Instant::now();
-}
-
 /// The first reading of the scripted UTC clock, in microseconds since 1970.
 const UTC_US: u64 = 1_798_862_640_000_001;
 
+/// How many readings the scripted clock `clock` of a takeover's case gave on this thread ahead of this
+/// one: clock 0 is UTC's and clock 1 the monotonic one.
+fn readings_ahead(clock: usize) -> u64 {
+    thread_local! {
+        static READINGS: [Cell<u64>; 2] = const { [Cell::new(0), Cell::new(0)] };
+    }
+    READINGS.with(|readings| readings[clock].replace(readings[clock].get() + 1))
+}
+
 /// A UTC clock whose readings on one thread each stand 1,000 us behind the one before.
 fn stepped_utc_us() -> u64 {
-    let (utc, monotonic) = READINGS.get();
-    READINGS.set((utc + 1, monotonic));
-    UTC_US + utc * 1_000
+    UTC_US + readings_ahead(0) * 1_000
 }
 
 /// A monotonic clock whose reading `k` on one thread stands `100 * k * k` us behind its origin, so the two
 /// readings around the read `j` of a case, `2j` and `2j + 1`, stand `100 * (4j + 1)` us apart: 100, 500, 900.
 fn stepped_instant() -> Instant {
-    let (utc, monotonic) = READINGS.get();
-    READINGS.set((utc, monotonic + 1));
-    ORIGIN.with(|origin| *origin + Duration::from_micros(100 * monotonic * monotonic))
+    thread_local! {
+        static ORIGIN: Instant = Instant::now();
+    }
+    let k = readings_ahead(1);
+    ORIGIN.with(|origin| *origin + Duration::from_micros(100 * k * k))
 }
 
 /// The record of shard 7 that names host 41 owner of the listed volume at `attempts`.
