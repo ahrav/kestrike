@@ -1697,6 +1697,16 @@ fn two_stated_rates_read_a_buffer_in_the_commands_their_operations_afford_up_to_
             "{operations:?} operations and {bytes:?} bytes a second"
         );
     }
+    let two = HostGrant {
+        extents: 2,
+        ..host(Some(64_000), Some(4_194_304_000))
+    };
+    let two = ebs(192, &two).expect("the rates plan two extents");
+    assert_eq!(
+        (two.shape.read_ahead, two.read_buffer_bytes),
+        (7, 65_536),
+        "two extents of four commands read as many ahead as one of eight"
+    );
     let short = AttachShape::facts(DeviceKind::Ebs).few_cut(7, 131_072, 65_536);
     assert_eq!(
         short, None,
