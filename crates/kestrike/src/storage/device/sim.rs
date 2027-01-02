@@ -64,6 +64,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeSet, VecDeque};
 use std::fmt::Write as _;
+use std::marker::PhantomData;
 use std::rc::Rc;
 use std::slice;
 
@@ -977,7 +978,7 @@ impl Fill {
 
     /// `hold` sets the calling thread's fill for [`media`]. Dropping the guard restores the fill it replaced.
     pub(crate) fn hold(self) -> Filled {
-        Filled(FILL.replace(self))
+        Filled(FILL.replace(self), PhantomData)
     }
 }
 
@@ -986,16 +987,16 @@ thread_local! {
     static RUN: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
-/// A [`Run`] guard scopes the calling thread's run seed. Each device built under it seeds its generator from the run's seed and its configured seed.
+/// A [`Run`] guard scopes the calling thread's run seed. Each device built under it seeds its generator from the run's seed and its configured seed. The guard stays on that thread, whose run its drop restores.
 #[must_use = "the guard's drop restores the run it replaced"]
-pub(crate) struct Run(Option<u64>);
+pub(crate) struct Run(Option<u64>, PhantomData<*const ()>);
 
 impl Run {
     const DEVICE: u64 = 0x2D15_C0DE_7A1E_5EED;
 
     /// Sets the calling thread's run to `seed`. Dropping the guard restores the run it replaced.
     pub(crate) fn hold(seed: u64) -> Self {
-        Self(RUN.replace(Some(seed)))
+        Self(RUN.replace(Some(seed)), PhantomData)
     }
 }
 
@@ -1005,14 +1006,27 @@ impl Drop for Run {
     }
 }
 
+/// A [`Filled`] guard stays on the thread that [`Fill::hold`] ran on, whose fill its drop restores.
 #[must_use = "the guard's drop restores the fill it replaced"]
-pub(crate) struct Filled(Fill);
+pub(crate) struct Filled(Fill, PhantomData<*const ()>);
 
 impl Drop for Filled {
     fn drop(&mut self) {
         FILL.set(self.0);
     }
 }
+
+/// If [`Run`] or [`Filled`] implements `Send`, two `AmbiguousIfSend` implementations apply to it and its lookup
+/// becomes ambiguous.
+const _: () = {
+    trait AmbiguousIfSend<A> {
+        fn item() {}
+    }
+    impl<T: ?Sized> AmbiguousIfSend<()> for T {}
+    impl<T: ?Sized + Send> AmbiguousIfSend<u8> for T {}
+    let _ = <Run as AmbiguousIfSend<_>>::item;
+    let _ = <Filled as AmbiguousIfSend<_>>::item;
+};
 
 /// [`media`] initializes `capacity` bytes using the calling thread's [`Fill`], initially [`Fill::Zero`].
 pub(crate) fn media(capacity: u64) -> Media {
