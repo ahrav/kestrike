@@ -1539,25 +1539,100 @@ fn ebs_shape() -> Shape {
     planned
 }
 
+/// What the input check answers a record with at one count of keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Answer {
+    Admitted,
+    Away,
+}
+
+/// The variables that state one record that the measure command lays.
+type Stated = &'static [(&'static str, &'static str)];
+
+/// The records that the measure command lays for a run of the tracked `ebs` workload that names no shape file, each by the variables that state it, with the answers that the input check gives it at the population and at a sized plan under the kind's attach budget as it stands. Each record's charge at a sized plan is above what the check admits of that budget, so the kind has no run that passes until the budget or the records change.
+const EBS_LAID: [(Stated, [Answer; 2]); 5] = [
+    (&[("CLASS", "baseline")], [Answer::Admitted, Answer::Away]),
+    (
+        &[("CLASS", "characterization")],
+        [Answer::Admitted, Answer::Away],
+    ),
+    (
+        &[
+            ("VOLUME_IOPS", "7500"),
+            ("VOLUME_BYTES_PER_SEC", "23855104"),
+        ],
+        [Answer::Admitted, Answer::Away],
+    ),
+    (
+        &[
+            ("VOLUME_IOPS", "16000"),
+            ("VOLUME_BYTES_PER_SEC", "4194304000"),
+        ],
+        [Answer::Admitted, Answer::Away],
+    ),
+    (
+        &[
+            ("VOLUME_IOPS", "64000"),
+            ("VOLUME_BYTES_PER_SEC", "4194304000"),
+        ],
+        [Answer::Away, Answer::Away],
+    ),
+];
+
+/// For the kind's tracked workload, each record that the measure command lays is answered at the population and at the sized plan of each of the five seeds as [`EBS_LAID`] states, by the charge that the command's own check computes under `attach_budget("ebs")`, and the command ends its input check with the check's line for the first count of keys that is turned away. The case states no charge and no budget by hand: a change of the kind's attach budget, or of what the product charges, that turns an answer fails it.
 #[test]
-fn the_ebs_workload_s_warm_charge_at_its_population_holds_within_the_engine_budget() {
+fn the_ebs_workload_s_warm_charge_of_each_record_the_measure_lays_is_answered_at_the_population_and_at_each_seed_s_sized_plan()
+ {
     let shape = ebs_shape();
     let layout = shape.admitted().unwrap();
     let population = shape.keys;
     let units = crate::failover::records::slot_units(population);
     let units = u32::try_from(units).unwrap();
     assert!(units < layout.slot_units, "{layout:?}");
-    let charge = charge_of(&shape, Some(units));
-    assert!(
-        charge <= ENGINE_BUDGET,
-        "{charge} bytes charged for {population} objects"
-    );
-    if include_str!("binding.rs") == include_str!("binding_start.rs") {
+    let Some(bytes) = tracked("ebs") else {
+        // The start commit's crate selects no shape, so its measure lays the plan's own shape for a run that names no record.
+        let charge = charge_of(&shape, Some(units));
+        assert!(
+            charge <= ENGINE_BUDGET,
+            "{charge} bytes charged for {population} objects"
+        );
         assert_eq!(
             charge, 249_382_188,
             "the start commit's charge for {population} objects"
         );
         return;
+    };
+    // Each record is read from a run on fewer keys, where the check admits every one, and charged at the tracked counts of keys.
+    let fewer = populated(&bytes, 400_000);
+    let (_few, small, _) = taped_run(fewer.as_bytes(), FRESH[0].0, 0);
+    let records = EBS_LAID.map(|(stated, _)| {
+        let read = laid(&small, stated).unwrap_or_else(|refused| panic!("{stated:?}: {refused}"));
+        Shape {
+            keys: population,
+            ..read.plan.storing()
+        }
+    });
+    let answered = |record: &Shape, keys: u64| match checked_at(record, keys) {
+        Ok(()) => Answer::Admitted,
+        Err(refused) => {
+            assert!(refused.starts_with("shape-record: Envelope: "), "{refused}");
+            Answer::Away
+        }
+    };
+    for (seed, fresh) in FRESH {
+        let (_scratch, whole, _) = taped_run(&bytes, seed, fresh);
+        let grown = population + fresh;
+        for ((stated, today), record) in EBS_LAID.iter().zip(&records) {
+            let named = format!("seed {seed}, {stated:?}");
+            let answers = [population, grown].map(|keys| answered(record, keys));
+            assert_eq!(&answers, today, "{named}");
+            let said = match answers {
+                [Answer::Away, _] => checked_at(record, population),
+                [Answer::Admitted, Answer::Away] => Err(away_at(record, grown)),
+                [Answer::Admitted, Answer::Admitted] => Ok(()),
+            };
+            assert_eq!(laid(&whole, stated).map(drop), said, "{named}");
+        }
     }
     // Charges from `main` at `ebe317850439` set the regression ceiling for each tested population on the default shape.
     let shape = with(&shape, DEFAULT);
