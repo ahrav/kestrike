@@ -5756,7 +5756,6 @@ fn the_scan_for_a_mark_s_definition_reads_the_patches_the_install_applies_as_byt
 
 /// `json_strings` returns a scalar string as a singleton vector and preserves array order when reading a
 /// Cargo JSON message.
-#[cfg(not(spdk_sys_asan))]
 fn json_strings(line: &str, member: &str) -> Vec<String> {
     let (_, rest) = line
         .split_once(&std::format!("\"{member}\":"))
@@ -5794,14 +5793,13 @@ fn json_strings(line: &str, member: &str) -> Vec<String> {
 
 /// `Script` holds the output directory, link lines and link search paths that Cargo reports for this
 /// crate's build script.
-#[cfg(not(spdk_sys_asan))]
 struct Script {
     out: PathBuf,
     libs: Vec<String>,
+    #[cfg(not(spdk_sys_asan))]
     paths: Vec<String>,
 }
 
-#[cfg(not(spdk_sys_asan))]
 impl Script {
     /// `planned` pairs each archive of `link-plan.txt` with the file its link line names in the copies'
     /// directory.
@@ -5834,6 +5832,7 @@ impl Script {
         planned.into_iter().zip(named.iter().map(copy)).collect()
     }
 
+    #[cfg(not(spdk_sys_asan))]
     fn copy(&self, file: &str) -> PathBuf {
         let planned = self.planned();
         let named =
@@ -5850,15 +5849,14 @@ impl Script {
     }
 }
 
-#[cfg(not(spdk_sys_asan))]
 struct Ran {
     passed: bool,
+    #[cfg(not(spdk_sys_asan))]
     stdout: String,
     stderr: String,
     script: Option<Script>,
 }
 
-#[cfg(not(spdk_sys_asan))]
 struct Warm {
     tree: Tree,
     lib: PathBuf,
@@ -5923,14 +5921,12 @@ fn stand_in_archive(scratch: &Path, archive: &Path, text: &str) {
     opened.set_modified(old).unwrap();
 }
 
-#[cfg(not(spdk_sys_asan))]
 fn private(directory: &Path) {
     use std::os::unix::fs::DirBuilderExt;
     let made = std::fs::DirBuilder::new().mode(0o700).create(directory);
     made.unwrap_or_else(|error| std::panic!("{}: {error}", directory.display()));
 }
 
-#[cfg(not(spdk_sys_asan))]
 fn owned(file: &Path) -> std::fs::File {
     use std::os::unix::fs::OpenOptionsExt;
     let made = std::fs::File::options()
@@ -5941,7 +5937,6 @@ fn owned(file: &Path) -> std::fs::File {
     made.unwrap_or_else(|error| std::panic!("{}: {error}", file.display()))
 }
 
-#[cfg(not(spdk_sys_asan))]
 fn regular(file: &Path, write: bool) -> Result<std::fs::File, String> {
     use std::os::unix::fs::OpenOptionsExt;
     const O_NONBLOCK: i32 = 0o4000;
@@ -5958,7 +5953,6 @@ fn regular(file: &Path, write: bool) -> Result<std::fs::File, String> {
     }
 }
 
-#[cfg(not(spdk_sys_asan))]
 fn copied_file(file: &Path, copy: &Path) -> Result<(), String> {
     let mut source = regular(file, false)?;
     let copied = std::io::copy(&mut source, &mut owned(copy));
@@ -5967,7 +5961,6 @@ fn copied_file(file: &Path, copy: &Path) -> Result<(), String> {
         .map_err(|error| std::format!("copying {}: {error}", file.display()))
 }
 
-#[cfg(not(spdk_sys_asan))]
 fn copied_tree(source: &Path, copy: &Path) -> Result<(), String> {
     use std::os::unix::fs::DirBuilderExt;
     let failed = |path: &Path, error: std::io::Error| std::format!("{}: {error}", path.display());
@@ -6005,7 +5998,6 @@ fn copied_tree(source: &Path, copy: &Path) -> Result<(), String> {
     copied.and(owned)
 }
 
-#[cfg(not(spdk_sys_asan))]
 fn copied_metadata(pc: &OsStr, modules: &Path, from: &str, to: &str) -> Result<(), String> {
     use std::io::{Read, Write};
     for directory in std::env::split_paths(pc) {
@@ -6032,7 +6024,6 @@ fn copied_metadata(pc: &OsStr, modules: &Path, from: &str, to: &str) -> Result<(
     Ok(())
 }
 
-#[cfg(not(spdk_sys_asan))]
 fn led_by(headers: &Path, lead: Option<(&str, &str)>) -> Result<(), String> {
     use std::io::{Read, Seek, Write};
     let lead = lead.map(|(from, to)| (std::format!("\"{from}/"), std::format!("\"{to}/")));
@@ -6084,7 +6075,6 @@ fn led_by(headers: &Path, lead: Option<(&str, &str)>) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(spdk_sys_asan))]
 fn copied_headers(
     includedir: &Path,
     configured: &str,
@@ -6104,7 +6094,41 @@ fn copied_headers(
     led_by(headers, replaced.then_some((configured, to)))
 }
 
-#[cfg(not(spdk_sys_asan))]
+/// The nested Cargo invocation takes its sanitizer flags from `SPDK_SYS_PROBE_FLAGS`.
+#[cfg(spdk_sys_asan)]
+fn sanitized(command: &mut Command) {
+    let mut flags: Vec<String> = match std::env::var("CARGO_ENCODED_RUSTFLAGS") {
+        Ok(encoded) => encoded.split('\x1f').map(String::from).collect(),
+        Err(_) => std::env::var("RUSTFLAGS").map_or_else(
+            |_| Vec::new(),
+            |flags| flags.split_whitespace().map(String::from).collect(),
+        ),
+    };
+    flags.retain(|flag| !flag.is_empty());
+    let probe = env!("SPDK_SYS_PROBE_FLAGS").split('\x1f');
+    for flag in probe.filter(|flag| !flag.starts_with("--target=")) {
+        if !flags.iter().any(|held| held == flag) {
+            flags.push(flag.to_string());
+        }
+    }
+    command
+        .env("CARGO_ENCODED_RUSTFLAGS", flags.join("\x1f"))
+        .env_remove("RUSTFLAGS");
+}
+
+/// The build script emits the selected `src/generated/installs` record's path as
+/// `SPDK_SYS_INSTALL`.
+#[cfg(spdk_sys_asan)]
+fn selected_install(lines: &str) -> Install {
+    let lead = "cargo::rustc-env=SPDK_SYS_INSTALL=";
+    let record = lines.lines().find_map(|line| line.strip_prefix(lead));
+    let record = Path::new(record.expect("the build script names an install record"));
+    let selected = installs()
+        .into_iter()
+        .find(|install| install.record == record);
+    selected.unwrap_or_else(|| std::panic!("{} is no record of the crate", record.display()))
+}
+
 impl Warm {
     fn new(case: &str) -> Self {
         let tree = Tree::new(case);
@@ -6215,6 +6239,8 @@ impl Warm {
                 command.env_remove(&name);
             }
         }
+        #[cfg(spdk_sys_asan)]
+        sanitized(&mut command);
         if let Some(searched) = searched {
             let inherited = match std::env::var("CARGO_ENCODED_RUSTFLAGS") {
                 Ok(encoded) => encoded.split('\x1f').map(String::from).collect(),
@@ -6245,6 +6271,7 @@ impl Warm {
         let script = scripts.first().map(|line| Script {
             out: PathBuf::from(json_strings(line, "out_dir").remove(0)),
             libs: json_strings(line, "linked_libs"),
+            #[cfg(not(spdk_sys_asan))]
             paths: json_strings(line, "linked_paths"),
         });
         if let Some(script) = &script {
@@ -6257,6 +6284,7 @@ impl Warm {
         }
         Ran {
             passed: output.status.success(),
+            #[cfg(not(spdk_sys_asan))]
             stdout: stdout.into_owned(),
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
             script,
@@ -6269,12 +6297,14 @@ impl Warm {
         built.script.expect("Cargo reports the build script's run")
     }
 
+    #[cfg(not(spdk_sys_asan))]
     fn one_patch(&self) {
         one_patch_archive(&self.tree.0, &self.lib.join("libspdk_env_dpdk.a"));
     }
 
     /// Names `libraries`, link words of a case's own, ahead of the system libraries that the
     /// copied metadata of SPDK's system libraries names.
+    #[cfg(not(spdk_sys_asan))]
     fn links(&self, libraries: &str) {
         let syslibs = Path::new(&self.modules).join("spdk_syslibs.pc");
         let named = std::fs::read_to_string(&syslibs).unwrap();
@@ -6292,10 +6322,8 @@ fn inode(file: &Path) -> (u64, u64) {
     (entry.dev(), entry.ino())
 }
 
-#[cfg(not(spdk_sys_asan))]
 type Sample = (PathBuf, Vec<u8>, (u64, u64), [i64; 4]);
 
-#[cfg(not(spdk_sys_asan))]
 fn sampled(file: &Path) -> Sample {
     use std::io::Read;
     use std::os::unix::fs::MetadataExt;
@@ -6320,7 +6348,6 @@ fn sampled(file: &Path) -> Sample {
     (file.to_path_buf(), bytes, inode, times)
 }
 
-#[cfg(not(spdk_sys_asan))]
 fn standing(script: &Script) -> Vec<Sample> {
     let copies = script.planned().into_iter().map(|(_, copy)| copy);
     [
@@ -6333,7 +6360,6 @@ fn standing(script: &Script) -> Vec<Sample> {
     .collect()
 }
 
-#[cfg(not(spdk_sys_asan))]
 fn resampled(stood: &[Sample]) -> Vec<Sample> {
     stood.iter().map(|(file, ..)| sampled(file)).collect()
 }
@@ -6421,7 +6447,8 @@ fn a_warm_target_directory_links_the_checked_archives_until_a_changed_digest_rer
 /// The build script rejects an install when its header digest differs from the digest in its
 /// record, and its refusal names a digest other than the record's. The header digest covers
 /// `spdk/keyring.h`, which `spdk/nvme.h` includes.
-#[cfg(not(spdk_sys_asan))]
+///
+/// Under `cfg(spdk_sys_asan)` the record of the first build states the sanitizer `address`.
 #[test]
 fn the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s() {
     use std::io::Write;
@@ -6439,6 +6466,17 @@ fn the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s() 
     ] {
         let warm = Warm::new(case);
         let script = warm.built();
+        #[cfg(spdk_sys_asan)]
+        {
+            let lines = std::fs::read_to_string(script.out.with_file_name("output")).unwrap();
+            let install = selected_install(&lines);
+            assert_eq!(
+                recorded_sanitizer(&install),
+                Some("address"),
+                "{case}: the sanitized build's script selects the record {}",
+                name(&install)
+            );
+        }
         let stood = standing(&script);
         let header = warm.headers.join(changed);
         let mut opened = std::fs::File::options().append(true).open(&header).unwrap();
@@ -6477,7 +6515,8 @@ fn the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s() 
 /// search paths those of the modules it requires, so the changed file requires none. The same
 /// copy with the file as copied builds: the script names the install record that the crate's own
 /// build selected, and its pins line holds that record's header digest.
-#[cfg(not(spdk_sys_asan))]
+///
+/// Under `cfg(spdk_sys_asan)` the record of that build states the sanitizer `address`.
 #[test]
 fn the_build_script_accepts_the_install_under_a_second_prefix_and_refuses_a_module_that_links_elsewhere()
  {
@@ -6513,6 +6552,16 @@ fn the_build_script_accepts_the_install_under_a_second_prefix_and_refuses_a_modu
         Some(env!("SPDK_SYS_INSTALL")),
         "the copy's build selects another record than the crate's own"
     );
+    #[cfg(spdk_sys_asan)]
+    {
+        let install = selected_install(&lines);
+        assert_eq!(
+            recorded_sanitizer(&install),
+            Some("address"),
+            "the sanitized build's script selects the record {}",
+            name(&install)
+        );
+    }
     let (recorded, _) = crate::generated_tests::selected_digests();
     let recorded = std::format!(" header digest {recorded}, ");
     assert!(
