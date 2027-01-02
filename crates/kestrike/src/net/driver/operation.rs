@@ -1175,7 +1175,7 @@ fn count_once(count: &mut u64, changed: &mut bool, marks: &mut u8, bit: u8) {
 pub struct PutRefusals {
     /// No session was active.
     pub no_session: u64,
-    /// The engine had no room for the put: where the owner stated a share for the session's uploads, its live uploads hold that share, or the one request slot left is kept for a get while uploads hold half of the slots or more, because a get holds a slot or was refused for request pressure; or the session's slot cap, the request table or the wire generations refuse the request. The engine gives one cause for all of these, and the count does not tell them apart.
+    /// The engine answered `RequestPressure` to the put, `PutRefused::RequestPressure` of `Client::put`. It gives that answer where the session's slot cap, the request table or the wire generations refuse the request; where the owner stated a share for the active session's uploads and the client's live uploads number that share or more; and where the owner stated a share, at most one of the request slots in effect is left and the client's live uploads number half of the slots in effect or more, while a get holds a slot or was refused for request pressure. The live uploads are the client's, those of an ended session whose source slots the device still holds among them, and the slots in effect are the least of the session's slot cap, the request table's slots and the table's cap on one peer's live requests, half of them rounded up. The engine gives one answer for all of these, and the count does not tell them apart.
     pub request_pressure: u64,
     /// The shard's route does not admit the session's tenure.
     pub unrouted: u64,
@@ -1198,7 +1198,7 @@ impl PutRefusals {
 pub struct InvalidateRefusals {
     /// No session was active.
     pub no_session: u64,
-    /// The engine did not report the INVALIDATE taken on that offer: the session had spent its send sequence, the frame failed to seal, or the transport refused the frame or failed to send it. The engine gives one cause for all of them, and the count does not tell them apart.
+    /// The engine answered `RequestPressure` to the invalidate, `PutRefused::RequestPressure` of `Client::invalidate_under`: the session had no send sequence left, which ends the session, or the transport did not report the frame taken, because the frame failed to encode or tag or the transport refused it or failed its send. The engine gives one answer for all of them, and the count does not tell them apart. An engine that answers for no session, no route or spent request numbers reports no frame taken either, and the invalidate counts under that answer's member. The count tells what the transport reported at that offer and nothing of delivery: a frame the transport reports taken counts nothing, one that its device may hold among them.
     pub request_pressure: u64,
     /// The shard's route does not admit the session's tenure.
     pub unrouted: u64,
