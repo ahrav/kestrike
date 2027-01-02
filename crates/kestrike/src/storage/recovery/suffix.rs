@@ -9,7 +9,14 @@
 //!   the command's first LSN (BLOCK-NAMES-COMMAND of `delta`). COMMAND-START: a command starts at LSN `S` only
 //!   after completed writes have covered every block below `S`. A valid block naming `S` therefore proves that
 //!   every block below `S` was written. RESEND-WHOLE: a failed command stays queued. Each resend writes the failed
-//!   command's exact LSN range, preserving each block's unit bytes across attempts. OPEN-JOINS: in a log that
+//!   command's exact LSN range, preserving each block's unit bytes across attempts. RESEND-PAID: a resend owes the
+//!   whole charge of its blocks at the price that stands at the call ([`IoShare::journal_charge`](super::IoShare)).
+//!   Each call of [`take_within`](SuffixLog::take_within) charges the share what its bucket holds of the rest, the
+//!   share keeps what was charged as paid under the command's first LSN ([`IoShare::pay`](super::IoShare)), and the
+//!   command leaves at the call that pays
+//!   the last of it. So every block that leaves again is charged its whole bytes at that price, and no charge puts
+//!   more into the bucket than its capacity. Where the price has fallen below what is paid, the command leaves and
+//!   what was paid stays charged. OPEN-JOINS: in a log that
 //!   [`joins`](SuffixLog::joins), a command that takes every sealed block seals the open block and carries it once that
 //!   block has waited its flush interval and its pace. A younger block stays open and takes further records. A command
 //!   that ends at the region's last unit, a resend, and a command whose next block the share refuses leave the open
@@ -1093,7 +1100,9 @@ impl SuffixLog {
     /// [`flush_due`](Self::flush_due). The caller holds the block's device write buffer before it calls, releases it on
     /// `None`, and calls [`failed`](Self::failed) for a taken block it does not submit. A block the share refuses stays
     /// queued with its payload. The charge leaves the share by the share's drain alone: a block ended through
-    /// [`failed`](Self::failed), submitted or not, keeps its charge.
+    /// [`failed`](Self::failed), submitted or not, keeps its charge. A command that is taken again behind
+    /// [`failed`](Self::failed) is returned at the call that pays the last of its whole charge (RESEND-PAID); a call
+    /// ahead of it returns `None` and keeps what it charged as paid.
     pub(crate) fn take_within(
         &mut self,
         share: &mut super::IoShare,
@@ -1109,12 +1118,14 @@ impl SuffixLog {
         let (units, _) = units.as_chunks_mut::<UNIT_LEN>();
         let whole = self.sent as usize;
         if whole > 0 {
-            // RESEND-WHOLE: one charge admits the failed command's blocks together. It is at most the bucket's capacity, so
-            // a command whose blocks left at a lower price (JOURNAL-PRICE) leaves again once the bucket has drained.
-            let bytes = share.journal_charge(whole as u64 * UNIT_LEN as u64);
-            let bytes = bytes.min(share.capacity());
-            let held = whole <= units.len().min(self.sealed.len());
-            if !held || !share.admit(now, bytes, super::IoClass::Suffix) {
+            // RESEND-WHOLE: the failed command's blocks leave together or not at all.
+            if whole > units.len().min(self.sealed.len()) {
+                return None;
+            }
+            // RESEND-PAID: the share is charged what its bucket holds of the resend's whole charge at the price that
+            // stands, what earlier calls paid stays paid, and the command leaves at the call that pays the last of it.
+            let owed = share.journal_charge(whole as u64 * UNIT_LEN as u64);
+            if !share.pay(now, (first, owed), super::IoClass::Suffix) {
                 return None;
             }
         }

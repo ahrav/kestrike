@@ -21,13 +21,16 @@
 //!
 //! SHARE-BEFORE-ISSUE: the share charges a named slot's window and suffix-run reads, and checkpoint-unit writes and
 //! read-backs as the volume submits them to the device, and suffix-block writes as the suffix log hands one out for
-//! writing. Each is charged its byte length, and beside a pressed pass the part of it that JOURNAL-PRICE states.
-//! One exception: a suffix command that the device failed is sent again under one charge for all of its blocks, and
-//! that charge is at most the capacity (RESEND-WHOLE in the `suffix` module), so each such resend leaves uncharged at
-//! most the command's full charge less the capacity. A resend that is charged the capacity takes it from an empty
-//! bucket alone, so at most `1 + t * part / (interval * capacity)` of them are admitted in any span of `t` ticks.
-//! A command the bucket cannot hold stays staged with
-//! its buffer and is offered again at a later tick. The attach's two root probes
+//! writing. Each is charged its byte length, and beside a pressed pass the part of it that JOURNAL-PRICE states. A command the bucket cannot hold stays staged with
+//! its buffer and is offered again at a later tick. A suffix command that is sent again owes the whole charge of its
+//! blocks, which can stand above the capacity: the share takes it in parts, each within the room that the bucket has
+//! at its tick, and keeps what is paid under the command's first LSN until the command
+//! leaves ([`IoShare::pay`]; RESEND-PAID in the `suffix` module). Where the price falls below what is paid while a resend pays, what is paid stays
+//! charged. Each part fills the bucket to its capacity. While a resend pays, a bulk charge therefore finds only the
+//! room that has drained since the resend's last call, less the reserve, and a resend that is asked at every tick
+//! leaves the bulk charges none: for at most `blocks * UNIT_LEN * interval / part` ticks, rounded up, the ticks in
+//! which the part drains the resend's whole charge, with at most the 256 blocks of the journal's longest command
+//! (`COMMAND_BLOCKS` of the `delta` module). The attach's two root probes
 //! and its RESET roots, with each failed root write retried up to `metadata_retries` times, run outside the share.
 //! Guarded first-format signature reads bypass the share. The bucket charges metadata commands at issue and drains
 //! with elapsed time regardless of command completion.
@@ -47,10 +50,7 @@
 //! faster than that drains one block per such span, and its queue and age caps refuse appends before acknowledgment.
 //! A suffix block may also take bulk room, so sustained suffix demand defers bulk charges and the checkpoints they
 //! carry; the delta region then fills and the log refuses appends before acknowledgment. Attach refuses an owner part
-//! that holds less than its largest bulk charge plus the reserve, so an empty bucket holds every bulk charge and,
-//! beside it, one suffix block. Attach bounds no suffix command by the bucket: a command's blocks are charged one by
-//! one as the log takes them, and the one charge of a command that is sent again (RESEND-WHOLE in the `suffix`
-//! module) is at most the capacity, so an empty bucket holds that charge too.
+//! that holds less than its largest bulk charge plus the reserve, so every charge fits an empty bucket.
 //!
 //! JOURNAL-PRICE: a pressed pass's unit commands are charged the part `fast / paced` of their bytes, so the drain carries
 //! them at the pressed share. While the pass stands pressed a journal block is charged the same part.
@@ -137,6 +137,8 @@ pub(crate) struct IoShare {
     /// The most bytes charged in one closed window, and the windows that refused a charge.
     peak: u64,
     saturated: u64,
+    /// The one charge in payment ([`pay`](Self::pay)): its key and the bytes charged for it so far.
+    paying: Option<(u64, u64)>,
 }
 
 impl IoShare {
@@ -162,6 +164,7 @@ impl IoShare {
             refused: false,
             peak: 0,
             saturated: 0,
+            paying: None,
         })
     }
 
@@ -193,12 +196,7 @@ impl IoShare {
             self.peak = self.peak.max(self.used);
             (self.opened, self.used, self.refused) = (Some(now), 0, false);
         }
-        let room = match class {
-            IoClass::Bulk => self.bulk,
-            #[cfg(test)]
-            IoClass::Suffix if NO_RESERVE.with(std::cell::Cell::get) => self.bulk,
-            IoClass::Suffix => self.suffix,
-        };
+        let room = self.room(class);
         let held = (self.held).saturating_add(u128::from(bytes) * u128::from(self.interval));
         #[cfg(test)]
         let room = if IGNORE.with(std::cell::Cell::get) {
@@ -218,6 +216,45 @@ impl IoShare {
             self.saturated += 1;
         }
         fits
+    }
+
+    /// The most byte-ticks the bucket holds behind a charge of `class`.
+    fn room(&self, class: IoClass) -> u128 {
+        match class {
+            IoClass::Bulk => self.bulk,
+            #[cfg(test)]
+            IoClass::Suffix if NO_RESERVE.with(std::cell::Cell::get) => self.bulk,
+            IoClass::Suffix => self.suffix,
+        }
+    }
+
+    /// Charges as much of `bytes` of `class` at `now` as the bucket holds and returns the bytes it charged: all of
+    /// them where [`admit`](Self::admit) holds them, and otherwise the part that fills the class's room, with the
+    /// window marked saturated as behind a refusal. The bucket therefore never holds more than that room, and a
+    /// caller that keeps the sum of the returns has paid a charge above the capacity once the sum reaches it.
+    #[must_use]
+    fn admit_part(&mut self, now: u64, bytes: u64, class: IoClass) -> u64 {
+        if self.admit(now, bytes, class) {
+            return bytes;
+        }
+        // The refused charge drained the bucket to `now`, so the room left is this tick's.
+        let left = self.room(class).saturating_sub(self.held) / u128::from(self.interval);
+        let part = u64::try_from(left).unwrap_or(u64::MAX).min(bytes);
+        self.held += u128::from(part) * u128::from(self.interval);
+        self.used = self.used.saturating_add(part);
+        part
+    }
+
+    /// Pays toward the whole charge `owed` of the command that `key` names and returns whether the whole is paid.
+    /// Each call charges as much of the rest as the bucket holds at `now` ([`admit_part`](Self::admit_part)). What the
+    /// calls charged stays paid until the call that returns `true`; a call under another key begins anew, and a
+    /// charge that has fallen to what is paid or below it is paid.
+    #[must_use]
+    pub(crate) fn pay(&mut self, now: u64, (key, owed): (u64, u64), class: IoClass) -> bool {
+        let paid = (self.paying.filter(|&(paying, _)| paying == key)).map_or(0, |(_, paid)| paid);
+        let paid = paid + self.admit_part(now, owed.saturating_sub(paid), class);
+        self.paying = (paid < owed).then_some((key, paid));
+        paid >= owed
     }
 
     /// Returns `bytes` the volume charged at this tick for a command the device then turned away.
@@ -249,9 +286,11 @@ impl IoShare {
         self.saturated
     }
 
-    /// The part plus the bucket capacity, the most bytes one window can charge, saturating at `u64::MAX`.
+    /// The part plus the bucket capacity, the most bytes one window can charge, saturating at `u64::MAX`. [`Self::of`]
+    /// sets `suffix` to the `u64` capacity times the nonzero `interval`, so the quotient is that capacity exactly.
     pub(crate) fn limit(&self) -> u64 {
-        self.part.saturating_add(self.capacity())
+        let capacity = self.suffix / u128::from(self.interval);
+        self.part.saturating_add(capacity as u64)
     }
 
     /// `span_beside` returns the ticks an empty bucket needs to admit `bytes` bulk bytes while other charges take
@@ -275,13 +314,6 @@ impl IoShare {
     /// An empty bucket admits `capacity - RESERVE` as one bulk charge.
     pub(crate) fn bulk_room(&self) -> u64 {
         (self.bulk / u128::from(self.interval)) as u64
-    }
-
-    /// The capacity: an empty bucket admits it as one suffix charge, and no charge above it at any tick.
-    /// [`Self::of`] sets `suffix` to the `u64` capacity times the nonzero `interval`, so the quotient is that capacity
-    /// exactly.
-    pub(crate) fn capacity(&self) -> u64 {
-        (self.suffix / u128::from(self.interval)) as u64
     }
 
     /// Whether the window open at `now` refused a charge; a window `interval` ticks old reads not full, whether or
