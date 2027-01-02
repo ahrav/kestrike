@@ -116,17 +116,23 @@
 //!   layout shows a write from outside it, and the tenure's checkpoint units and suffix blocks would take their
 //!   addresses from a layout that no check of this sequence judged the shard record's checkpoint against. The
 //!   restart turns such a reread down by the store's rule, `StoreError::Successor` of `SuccessorRule::Layout`, and
-//!   holds with no flip (DEVICE-FAILURE-HOLD): as [`Check::Records`] behind Report #1, ahead of the bump, with the
-//!   tenure step 1 read as the recovery hint and no write sent, and behind the self preempt's Report #2 with the
+//!   requests the flip with no recovery hint: as [`Check::Records`] behind Report #1, ahead of the bump, with the
+//!   tenure step 1 read and no write sent, and behind the self preempt's Report #2 with the
 //!   bumped tenure; in the lineage arm as [`Lineage::Reread`] ahead of the preempt and as [`Lineage::Confirm`] of
 //!   `Check::Records` behind Report #2, each with the bumped tenure. No page is fenced and no warm source is read.
+//!   The host parks the incarnation as a retirement (`restart_exit` in `host::recover`). A flip carries the shard
+//!   record's page count and page cap to the spare's generation as the record reads (`flip::flipped`), so the
+//!   request is one to serve only over a shard record and a volume record that are shown to be the committed
+//!   ones or are repaired: `Reconciler::flip_for` serves it under an operator's release alone, and the
+//!   retirement runbook holds it at no exit until then.
 //!   A turn-down leaves the caller the layout it admitted and the record its own write committed: `admit`
 //!   replaces the caller's volume record only with a reread that kept the layout, and [`Restart::run_kept`]
 //!   returns both beside the refusal ([`Kept`]), so that the caller can keep them for the starts that follow.
 //!   The comparison reaches one run,
-//!   as the comparison of LAST-READ-JUDGED does: the next start is not held yet. Its first read of the volume
-//!   record admits the replaced layout by the floor alone, and it completes under that layout where the layout
-//!   holds the checkpoint the shard record names.
+//!   as the comparison of LAST-READ-JUDGED does. The park holds the request while its process lives, and the
+//!   sequence writes no marker: a park ends with its process, and a host that starts anew has the replaced record
+//!   as its first read of the volume record, admits its layout by the floor alone and completes under that
+//!   layout where the layout holds the checkpoint the shard record names.
 //! - ACTIVATION-INERT: the sequence reads and writes no activation unit; its authority is its own acknowledged bump,
 //!   so an activation record, of any tenure, changes nothing it decides.
 //! - LAST-READ-JUDGED: in the lineage arm step 9 fences the pages and reads the warm source of the record the shard
@@ -171,7 +177,8 @@
 //!   reach it serves and turns such a record down ahead of the sequence (`begin` in `host::incarnation`).
 //! - Every refusal issues no later device command. A refusal requests the flip only on observed evidence or
 //!   exhausted counters: a volume-record trigger ([`Check::Volume`]), exhausted session counters
-//!   ([`Check::Exhausted`]), a retained refusal ([`Local::Retained`]), and a Report refusal that rests on an observed
+//!   ([`Check::Exhausted`]), a retained refusal ([`Local::Retained`]), a volume record read again under another
+//!   layout than step 1 admitted (LAYOUT-ADMITTED), and a Report refusal that rests on an observed
 //!   registrant set ([`NotSole::observed`]): an unrecorded holder or registrant, a second own record, a reservation
 //!   of another type, or a count the recorded pairs cannot account for. The flip names the step-1 read's
 //!   `(g, owner, E)`, or `(g, owner, n + 1)` once the own bump committed and the client reported the commit; a
@@ -191,6 +198,7 @@
 //!   recorded holder the lineage arm cannot preempt ([`Check::RecordedHolder`]), a failed step of the lineage arm
 //!   ([`Check::Lineage`]), a Report with nobody holding beside recorded registrants ([`Check::Unheld`]) and a
 //!   coverage fencing refusal ([`Check::Coverage`]) do. Every refusal after the lineage arm's bump but a deposition
+//!   and the turn-down of a volume record read again under another layout (LAYOUT-ADMITTED)
 //!   holds this way, an observed Report #2 refusal, a failed record read and another shard's name on the volume
 //!   record at the arm's volume reread included ([`Lineage::Confirm`],
 //!   [`Lineage::Reread`]): the rerun's step 1 and Report #1 judge that evidence again. None of them shows
@@ -408,8 +416,8 @@ pub enum Local {
 pub enum Check {
     /// A volume or shard read in `records`, or the volume reread in `admit` outside the lineage arm's Report #2,
     /// failed. The same reread also refuses so, with `StoreError::Successor` of `SuccessorRule::Layout`, a volume
-    /// record whose layout is not the one step 1 admitted (LAYOUT-ADMITTED). That one refusal holds with the
-    /// tenure the Report was taken under as its recovery hint; every other one requests nothing and carries none.
+    /// record whose layout is not the one step 1 admitted (LAYOUT-ADMITTED). That one refusal requests the flip of
+    /// the tenure the Report was taken under; every other one requests nothing and carries no recovery hint.
     Records(StoreError),
     /// The step-1 shard record names another owner or another active volume, or in `admit` a `ForeignHolder`
     /// refusal's `superseded`, checked against the reread volume record before the reread's step-1 and enrollment
@@ -427,7 +435,8 @@ pub enum Check {
     RecordedHolder,
     /// A step of the lineage arm failed: a full registrant table before its bump, which holds with the step-1 target
     /// in [`Refused::recovery`], or a step after its acknowledged bump, which holds with the bumped target there. No
-    /// later device command follows (RECORDED-HOLDER-HOLD).
+    /// later device command follows (RECORDED-HOLDER-HOLD). The arm's two turn-downs of a volume record read again
+    /// under another layout request the flip of the bumped tenure instead (LAYOUT-ADMITTED).
     Lineage(Lineage),
     /// NO-HOLDER-HOLD: `unheld_among_recorded` accepts the Report over the pairs of the volume record reread after
     /// it: nobody holds on a conclusive count, at most one record carries the own host ID, under the own key, and every other
@@ -530,7 +539,9 @@ pub enum Check {
     Confirm(StoreError),
 }
 
-/// The step of the lineage arm that refused. Each one holds with `flip` `None`. `Full` refuses before the arm's bump
+/// The step of the lineage arm that refused. Each one holds with `flip` `None`, but the two turn-downs of a volume
+/// record read again under another layout (LAYOUT-ADMITTED), which request the flip. `Full` refuses before the
+/// arm's bump
 /// and [`Refused::recovery`] names the step-1 target; every other one follows the arm's acknowledged bump and names
 /// the bumped target.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1554,12 +1565,13 @@ fn parse_first<'e>(
 /// What a restart refusal asks of the records. One classifier keeps the flip request and the recovery hint disjoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Disposition {
-    /// The refusal rests on observed evidence or exhausted counters, so it requests the flip.
+    /// The refusal rests on observed evidence or exhausted counters, so it requests the flip. A volume record
+    /// read again under another layout than step 1 admitted requests it as well, in each of its three forms
+    /// (LAYOUT-ADMITTED).
     Flip,
     /// DEVICE-FAILURE-HOLD: none of these refusals shows volume loss, so each keeps the retained volume with a
     /// recovery hint and no flip, a deposing status included (STATUS-IS-DEPOSITION). The rerun's Report #1 judges the
-    /// holder. A volume reread of another layout than step 1 admitted holds so as well (LAYOUT-ADMITTED), the one
-    /// `Check::Records` that does.
+    /// holder.
     Hold,
     /// HOST-LOSS-KEEPS-VOLUME: host-local state, a failed read, a deposition, or a step-1 record this host starts no
     /// tenure from (`E = 0`, a suffix-only history, a checkpoint the layout cannot hold) requests nothing and
@@ -1569,13 +1581,13 @@ pub(crate) enum Disposition {
 
 pub(crate) fn disposition(check: &Check) -> Disposition {
     match check {
+        check if relaid(check) => Disposition::Flip,
         Check::Volume(_) | Check::Exhausted(_) | Check::Local(Local::Retained) => Disposition::Flip,
         Check::NotHolding(refusal) | Check::NotSole(refusal) if refusal.observed() => {
             Disposition::Flip
         }
         Check::NotHolding(_)
         | Check::NotSole(_)
-        | Check::Records(StoreError::Successor(SuccessorRule::Layout))
         | Check::RecordedHolder
         | Check::Lineage(_)
         | Check::Unheld

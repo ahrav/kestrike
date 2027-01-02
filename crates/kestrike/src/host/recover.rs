@@ -2261,7 +2261,8 @@ pub(super) fn restart_exit(refused: &restart::Refused) -> Exit {
     let parked = |check: &Check| Exit::Refused(Refusal::Restart(check.clone()));
     match &refused.check {
         Check::Deposed => Exit::Deposed,
-        // LAYOUT-ADMITTED in `failover::restart`: a reread of another layout is no failed read, and it holds.
+        // LAYOUT-ADMITTED in `failover::restart`: a reread of another layout is no failed read. It asks for the
+        // flip, and the split parks it as a retirement.
         Check::Records(StoreError::Successor(SuccessorRule::Layout)) => split(refused),
         Check::Records(_) | Check::Fresh | Check::Reach(_) | Check::Local(Local::Unreadable) => {
             Exit::Rerun(Rerun::Records)

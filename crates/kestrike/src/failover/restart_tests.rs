@@ -3251,9 +3251,10 @@ fn restarted_under(
 /// judges against them. A writer outside the product replaces the volume record during a Report with one of
 /// three slots, which the layout's floor admits as well. A volume record keeps its layout
 /// (`SuccessorRule::Layout`), so no writer of the product writes that record. The reread behind the Report turns
-/// the restart down `Records` of `Successor(Layout)` and holds with no flip. Behind Report #1 it stands ahead of
+/// the restart down `Records` of `Successor(Layout)` and asks for the flip with no recovery hint. Behind Report #1
+/// it stands ahead of
 /// the bump and the preempt: the store receives no write but that writer's, the shard record keeps its `E`, and
-/// the recovery hint names the tenure that step 1 read. Behind Report #2 it stands behind both and names the
+/// the flip names the tenure that step 1 read. Behind Report #2 it stands behind both and names the
 /// bumped tenure. Neither fences a coverage page. Beside the refusal the restart hands its caller what a keep
 /// needs: the four slots step 1 admitted, with the record step 1 read ahead of the bump and the record the bump
 /// committed behind it.
@@ -3292,7 +3293,7 @@ fn a_restart_refuses_a_volume_record_of_another_layout_read_behind_either_report
         } else {
             (&FULL[..], named.attempts + 1, 2)
         };
-        let held = Target {
+        let asked = Target {
             attempts,
             ..Target::of(&named)
         };
@@ -3300,8 +3301,8 @@ fn a_restart_refuses_a_volume_record_of_another_layout_read_behind_either_report
             (&refused.check, refused.flip, refused.recovery),
             (
                 &Check::Records(StoreError::Successor(SuccessorRule::Layout)),
-                None,
-                Some(held)
+                Some(asked),
+                None
             ),
             "Report #{at}"
         );
@@ -3346,6 +3347,54 @@ fn control_a_restart_completes_over_a_volume_record_replaced_with_its_layout_kep
             .read::<VolumeRecord>(Key::Volume(volume_id()))
             .unwrap();
         assert_ne!(held.value().fence, 0, "Report #{at}: the replaced record");
+    }
+}
+
+/// NOT KEPT: the restart's turn-down over another layout holds no later start of its host. Step 1 admits four
+/// checkpoint slots with the shard record's checkpoint in slot 2, and a writer outside the product replaces the
+/// volume record during a Report with one of three slots. The restart turns the reread down and asks for the
+/// flip. It writes no marker, and this tree keeps the turn-down for no later process: the park that carries the
+/// request ends with its process. The host's next process starts a restart over the same two records with the
+/// same local record. Its first read of the volume record admits the three slots by the layout's floor, the
+/// checkpoint in slot 2 fits them, its own pair holds, and it bumps and reaches its fencing boundary under the
+/// replaced layout, with a warm source of slot 2 under a layout that no writer of the product wrote.
+///
+/// The case states what no start keeps: the four slots that the turn-down hands its caller (`Kept`) reach no
+/// later process, so the second start is held to nothing that the first one admitted.
+#[test]
+fn not_kept_a_restart_behind_a_turn_down_over_another_layout_completes_under_that_layout() {
+    for at in [1, 2] {
+        let (result, kept, _, store, _) = restarted_under((2, 4), at, 3);
+        let refused = result.expect_err("the reread's layout is not the one step 1 admitted");
+        let turned = shard_now(&store);
+        assert_eq!(
+            (refused.flip, refused.recovery),
+            (Some(Target::of(&turned)), None),
+            "Report #{at}: the turn-down asks for the flip of the tenure the record holds"
+        );
+        assert_eq!(
+            kept.map(|kept| kept.layout.slots),
+            Some(4),
+            "Report #{at}: what a keep would hold the next start to"
+        );
+        // The host's next process: the same local record, no marker beside it, and the own pair still holding.
+        let mut card = Card::new();
+        let restarted = restart()
+            .run(&mut client(&store), &sample(), &mut card)
+            .expect("nothing holds the second start to the admitted layout");
+        assert_eq!(card.log, FULL, "Report #{at}: the second start");
+        assert_eq!(
+            restarted.layout().slots,
+            3,
+            "Report #{at}: the second start's tenure binds the replaced layout"
+        );
+        let slot = restarted.warm().map(|source| source.named().slot);
+        assert_eq!(slot, Some(2), "Report #{at}: the warm source");
+        assert_eq!(
+            shard_now(&store).attempts,
+            turned.attempts + 1,
+            "Report #{at}: the second start's own bump"
+        );
     }
 }
 

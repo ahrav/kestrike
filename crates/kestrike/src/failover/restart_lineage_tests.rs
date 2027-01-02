@@ -708,7 +708,7 @@ fn a_lineage_restart_refuses_a_record_with_a_page_fewer_put_behind_its_bump() {
 /// it once the arm's Register completes, so the arm's volume reread ahead of its preempt returns it: the arm
 /// refuses `Lineage::Reread` of `Successor(Layout)` and issues no preempt. Row 1 replaces it once the lineage
 /// preempt completes, so the reread behind Report #2 returns it: the arm refuses `Lineage::Confirm` of `Records`
-/// of `Successor(Layout)` with no further command. Both hold with no flip and the bumped tenure as the recovery
+/// of `Successor(Layout)` with no further command. Both ask for the flip of the bumped tenure with no recovery
 /// hint, fence no coverage page, and hand the caller what a keep needs: the record the bump committed and the
 /// layout step 1 admitted.
 ///
@@ -752,12 +752,12 @@ fn a_lineage_restart_refuses_a_volume_record_of_another_layout_read_behind_its_b
     for (at, ((check, log), (result, kept, card, store))) in rows.into_iter().zip(runs).enumerate()
     {
         let refused = result.expect_err("the reread's layout is not the one step 1 admitted");
-        let held = Refused {
+        let asked = Refused {
             check,
-            flip: None,
-            recovery: Some(Target::of(&shard_record(6))),
+            flip: Some(Target::of(&shard_record(6))),
+            recovery: None,
         };
-        assert_eq!(refused, held, "row {at}");
+        assert_eq!(refused, asked, "row {at}");
         let keep = Kept {
             record: shard_record(6),
             layout: handed().layout,
