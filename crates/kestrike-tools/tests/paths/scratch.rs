@@ -12,6 +12,19 @@
 //! and is to go hands its value to [`Scratch::removed`]. A type of a suite that removes its
 //! directory itself takes the path through `released` at the making.
 //!
+//! Ahead of a removal, on the drop and in [`Scratch::removed`], the helper reads the mount table
+//! of the removing thread once, whole, and removes nothing where the table names a mount point at
+//! the directory or below it: a recursive removal enters a mounted directory and unlinks what
+//! stands behind it, a bound directory of another tree among it. The drop then leaves the tree in
+//! place and says nothing, and `removed` returns an error that names the mount point. A table that
+//! does not read, that holds no line, or that holds a line whose mount point does not decode to an
+//! absolute path counts as a mount found. The refusal is every value's whose directory encloses
+//! the mount point: a suite's value leaves its tree while a mount stands below a row's directory
+//! inside it, whether the row's value still holds its path or gave it up. The table is a
+//! snapshot: the look does not show a mount made between the read and the removal, as another
+//! thread of the process can make one. On a host that is not Linux, which serves no such table
+//! and on which no case mounts, a removal is the removal by name.
+//!
 //! The entries `new` and `within` check the lineage of the parent they make the directory in. The
 //! check is a reading of each member's reported owner id and mode bits, as this process sees
 //! them, from the root down to the parent: it reads a directory only behind every directory above
@@ -52,9 +65,10 @@
 //! The library's unit tests add `Scratch::made` and `Scratch::under` in `src/paths_tests.rs`, which
 //! check no lineage and trust the parent their caller passes.
 
+use std::ffi::OsString;
 use std::fs::{self, DirBuilder};
 use std::io;
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -71,6 +85,10 @@ use super::SHARED;
 /// was made until [`Scratch::disowned`] takes it, called by a case or through one of the two
 /// consuming entries. On drop a value removes by that path, whatever a holder writes into `.0`,
 /// and a value whose path was taken removes nothing.
+///
+/// A removal, on the drop and through [`Scratch::removed`], is [`removed_under`] of the removing
+/// thread's mount table: it unlinks nothing where the table names a mount point at the directory
+/// or below it, or does not read or parse. The drop then leaves the tree in place, silently.
 ///
 /// The rule for a holder: one that acts on its directory by hand under a live value gives the
 /// path up ahead of its first act, through [`Scratch::released`], which consumes the value, or
@@ -366,14 +384,17 @@ impl Scratch {
     ///
     /// # Errors
     ///
-    /// `removed` returns the error of the tree's removal, of the kind `NotFound` where no entry
+    /// `removed` returns the refusal of [`removed_under`], which names the mount point, where the
+    /// removing thread's mount table names one at the made path or below it, and that entry's
+    /// refusal of a table that does not read or parse: behind either the tree stands whole. It
+    /// returns the error of the tree's removal otherwise, of the kind `NotFound` where no entry
     /// stands at the path.
     ///
     /// # Panics
     ///
     /// `removed` panics where [`Scratch::disowned`] took the path ahead of it.
     pub(crate) fn removed(self) -> io::Result<()> {
-        fs::remove_dir_all(self.released())
+        removed_under(&self.released(), mounts())
     }
 
     /// `released` gives the directory up with no removal and returns the path it was made at. It
@@ -407,11 +428,130 @@ impl Scratch {
 }
 
 impl Drop for Scratch {
+    /// The drop removes by the made path through [`removed_under`] of the removing thread's
+    /// mount table and ignores the result: a tree that the entry refuses stays whole.
     fn drop(&mut self) {
         if let Some(made) = self.1.take() {
-            let _ = fs::remove_dir_all(made);
+            let _ = removed_under(&made, mounts());
         }
     }
+}
+
+/// The mount table of the thread that reads it, one line a mount of the thread's mount
+/// namespace. A removal resolves its path in the namespace of the thread that runs it, so this
+/// is the table that names the mount points the removal would cross.
+const MOUNTS: &str = "/proc/thread-self/mountinfo";
+
+/// `mounts` reads [`MOUNTS`] whole, once.
+#[cfg(target_os = "linux")]
+fn mounts() -> io::Result<Vec<u8>> {
+    fs::read(MOUNTS)
+}
+
+/// A host that is not Linux serves no mount table this text knows, and no case mounts there.
+/// Its table is one line, the root mount's, which names no mount point at a directory below the
+/// root, so a removal there is the removal by name.
+#[cfg(not(target_os = "linux"))]
+fn mounts() -> io::Result<Vec<u8>> {
+    Ok(b"1 0 0:0 / / rw - rootfs rootfs rw\n".to_vec())
+}
+
+/// `removed_under` removes the tree at `made`, the path a scratch was made at, where `table`, the
+/// bytes of [`MOUNTS`] as [`mounts`] read them, names no mount point at that directory or below
+/// it ([`mount_free`]). It judges the table against the directory's resolved path, since the
+/// table names each mount point with its links resolved. Where it refuses, it has unlinked
+/// nothing. An entry at `made` that is no directory, as a link a holder put there, is removed as
+/// it stands, with no look: the removal enters no directory through it.
+///
+/// # Errors
+///
+/// `removed_under` returns the error of the entry's status or of the directory's resolution, of
+/// the kind `NotFound` where no entry stands at `made`; the error in `table`, with the table's
+/// name ahead of it; the refusal of [`mount_free`]; and otherwise the error of the tree's removal.
+pub(super) fn removed_under(made: &Path, table: io::Result<Vec<u8>>) -> io::Result<()> {
+    if fs::symlink_metadata(made)?.is_dir() {
+        let root = made.canonicalize()?;
+        let table = table.map_err(|error| {
+            let said = format!(
+                "{MOUNTS}: {error}; {} is not removed behind a mount table that does not read",
+                root.display()
+            );
+            io::Error::new(error.kind(), said)
+        })?;
+        mount_free(&root, &table)?;
+    }
+    fs::remove_dir_all(made)
+}
+
+/// `mount_free` passes `table`, a mount table in the form of [`MOUNTS`], where it holds a line,
+/// parses whole and names no mount point at `root` or below it. A thread always has its root
+/// mount, so a table of no line is no table read whole. A line parses where its fifth field, the
+/// mount point, decodes ([`unescaped`]) to an absolute path. The mount point is compared with
+/// `root` by path components, each as its bytes, so a sibling whose name begins with the root's
+/// name is no mount below the root, and the root itself as a mount point is one.
+///
+/// # Errors
+///
+/// `mount_free` returns an error of the kind `ResourceBusy` that names the first mount point it
+/// finds at `root` or below it, and one of the kind `InvalidData` for a table of no line and at
+/// the first line that does not parse.
+fn mount_free(root: &Path, table: &[u8]) -> io::Result<()> {
+    let unparsed = || {
+        let said = format!(
+            "{MOUNTS} holds no line, or a line whose mount point does not decode to an absolute \
+             path; {} is not removed behind such a table",
+            root.display()
+        );
+        io::Error::new(io::ErrorKind::InvalidData, said)
+    };
+    let mut lines = table
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .peekable();
+    if lines.peek().is_none() {
+        return Err(unparsed());
+    }
+    for line in lines {
+        let point = line
+            .split(|byte| *byte == b' ')
+            .nth(4)
+            .and_then(unescaped)
+            .filter(|point| point.is_absolute())
+            .ok_or_else(unparsed)?;
+        if point.starts_with(root) {
+            let said = format!(
+                "{} holds the mount point {}; nothing of it is removed",
+                root.display(),
+                point.display()
+            );
+            return Err(io::Error::new(io::ErrorKind::ResourceBusy, said));
+        }
+    }
+    Ok(())
+}
+
+/// `unescaped` returns the path a field of the mount table names. The table writes a space, a
+/// tab, a line feed and a backslash of a path as a backslash and the byte's three octal digits.
+/// It returns `None` where a backslash stands ahead of anything but three octal digits of one
+/// byte's value. The path holds the field's other bytes as they stand, so a name that is no
+/// UTF-8 text compares as its bytes.
+fn unescaped(field: &[u8]) -> Option<PathBuf> {
+    let mut path = Vec::with_capacity(field.len());
+    let mut rest = field;
+    while let Some((&byte, behind)) = rest.split_first() {
+        if byte != b'\\' {
+            path.push(byte);
+            rest = behind;
+            continue;
+        }
+        let (digits, behind) = behind.split_at_checked(3)?;
+        let value = digits.iter().try_fold(0_u32, |value, &digit| {
+            matches!(digit, b'0'..=b'7').then(|| value * 8 + u32::from(digit - b'0'))
+        })?;
+        path.push(u8::try_from(value).ok()?);
+        rest = behind;
+    }
+    Some(PathBuf::from(OsString::from_vec(path)))
 }
 
 /// `private_dir` creates the directory `path` and then sets its mode to 0700 by `fchmodat` with

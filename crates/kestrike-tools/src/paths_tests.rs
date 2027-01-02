@@ -49,7 +49,8 @@ mod scratch;
 
 pub(crate) use scratch::{Scratch, private_dir};
 use scratch::{
-    exposed, exposes, foreign, kernel_owner, made_private, on_procfs, one_user, root_id,
+    exposed, exposes, foreign, kernel_owner, made_private, on_procfs, one_user, removed_under,
+    root_id,
 };
 
 impl Scratch {
@@ -1474,6 +1475,152 @@ fn a_scratch_given_up_through_disowned_removes_nothing_where_a_panic_unwinds_pas
     });
     assert!(unwound.is_err(), "the panic is caught");
     assert_eq!(names_in(&path), ["kept"]);
+}
+
+/// `spelled` writes `path` as the kernel writes a mount point into its mount table: a space, a
+/// tab, a line feed and a backslash each as a backslash and the byte's three octal digits, and
+/// every other byte as it stands.
+fn spelled(path: &Path) -> Vec<u8> {
+    let mut field = Vec::new();
+    for &byte in path.as_os_str().as_bytes() {
+        match byte {
+            b' ' => field.extend(b"\\040"),
+            b'\t' => field.extend(b"\\011"),
+            b'\n' => field.extend(b"\\012"),
+            b'\\' => field.extend(b"\\134"),
+            _ => field.push(byte),
+        }
+    }
+    field
+}
+
+/// `mounts` is a mount table in the form of `/proc/self/mountinfo`: the root mount, and one
+/// mount at each of `points`, each a fifth field as the table spells it.
+fn mounts(points: &[&[u8]]) -> Vec<u8> {
+    let mut table = b"21 1 259:1 / / rw,relatime shared:1 - xfs /dev/root rw\n".to_vec();
+    for point in points {
+        table.extend(b"36 21 0:31 / ");
+        table.extend(*point);
+        table.extend(b" rw,nosuid shared:7 - tmpfs tmpfs rw,mode=700\n");
+    }
+    table
+}
+
+/// `planted` is the path of a scratch made in `parent` that holds one file, `own`, with its value
+/// released: the case removes it through `removed_under` alone.
+fn planted(parent: &Path) -> PathBuf {
+    let made = Scratch::under(parent, "made").released();
+    fs::File::create_new(made.join("own")).expect("a file is made");
+    made
+}
+
+/// A removal under a mount table that names a mount point at the scratch's directory or below
+/// it unlinks nothing and returns an error that names the mount point. Each row makes the
+/// scratch in a directory of the row's name and gives the table's spelling of that name, worked
+/// by hand, with the mount point's place below the scratch: the scratch's own directory, a
+/// directory in it and one two levels down. Five names hold the four bytes the table escapes
+/// and a byte that is no UTF-8 text, which compares as it stands: a helper that compares the
+/// escaped field misses the mount below such a name and removes the tree, as does one that
+/// removes ahead of the look.
+#[test]
+fn a_removal_leaves_a_tree_whose_directory_or_one_below_it_the_mount_table_names() {
+    let outer = Scratch::new("paths-mounted");
+    let rows: [(&[u8], &[u8], &[u8]); 8] = [
+        (b"plain", b"plain", b""),
+        (b"plain", b"plain", b"/bound"),
+        (b"plain", b"plain", b"/deep/bound"),
+        (b"a b", b"a\\040b", b"/bound"),
+        (b"a\tb", b"a\\011b", b"/bound"),
+        (b"a\nb", b"a\\012b", b"/bound"),
+        (b"a\\b", b"a\\134b", b"/bound"),
+        (b"a\xffb", b"a\xffb", b"/bound"),
+    ];
+    for (name, field, below) in rows {
+        let parent = outer.0.join(OsStr::from_bytes(name));
+        if !parent.exists() {
+            private(&parent);
+        }
+        let made = planted(&parent);
+        let point = [made.as_os_str().as_bytes(), below].concat();
+        let point = PathBuf::from(OsStr::from_bytes(&point));
+        let own = made.file_name().expect("a scratch has a name").as_bytes();
+        let field = [&spelled(&outer.0), &b"/"[..], field, b"/", own, below].concat();
+        let table = mounts(&[b"/proc", &field]);
+        let refused = removed_under(&made, Ok(table)).map_err(|error| {
+            assert_eq!(error.kind(), io::ErrorKind::ResourceBusy, "{error}");
+            error.to_string()
+        });
+        let named = format!("the mount point {};", point.display());
+        assert!(
+            refused.as_ref().is_err_and(|said| said.contains(&named)),
+            "{refused:?}"
+        );
+        assert_eq!(names_in(&made), ["own"], "{}", point.display());
+    }
+}
+
+/// A removal under a mount table that names no mount point at the scratch's directory or below
+/// it removes the tree, as a removal by name does. The table names the root, the scratch's
+/// parent, a sibling whose name begins with the scratch's name and a mount point below that
+/// sibling: none lies at the scratch's directory or below it, so a helper that compares the
+/// paths as text and not by their components leaves the tree. An entry that is no directory, as
+/// a link a holder put at the made path, is removed as it stands under any table: the removal
+/// enters no directory through it, and the link's target stays.
+#[test]
+fn a_removal_takes_a_tree_that_lies_beside_or_below_the_mount_points_the_table_names() {
+    let outer = Scratch::new("paths-unmounted");
+    let made = planted(&outer.0);
+    let root = spelled(&made);
+    let sibling = [root.as_slice(), b"-2"].concat();
+    let below_sibling = [root.as_slice(), b"-2/bound"].concat();
+    let table = mounts(&[b"/proc", &spelled(&outer.0), &sibling, &below_sibling]);
+    removed_under(&made, Ok(table)).expect("a tree that holds no mount point is removed");
+    assert_eq!(names_in(&outer.0), [""; 0]);
+    let (link, target) = (outer.0.join("link"), outer.0.join("target"));
+    private(&target);
+    symlink(&target, &link).expect("a link is made");
+    removed_under(&link, Ok(Vec::new())).expect("a link is removed as a link");
+    assert_eq!(names_in(&outer.0), ["target"]);
+}
+
+/// A mount table that does not read, that holds no line, or that holds a line whose mount point
+/// does not decode to an absolute path counts as a mount found: the removal unlinks nothing and
+/// returns an error. The rows are a read that failed, an empty table and one of blank lines, a
+/// line of four fields, a relative mount point, an escape cut short, one of a digit that is no
+/// octal digit, one past a byte's value, a lone backslash, and a whole table with one such line
+/// behind its good ones. A helper that passes over a line it cannot read removes the tree.
+#[test]
+fn a_removal_leaves_a_tree_under_a_mount_table_that_does_not_read_or_parse() {
+    let outer = Scratch::new("paths-no-table");
+    let made = planted(&outer.0);
+    let denied = io::Error::new(io::ErrorKind::PermissionDenied, "the read is refused");
+    let unread = removed_under(&made, Err(denied)).expect_err("the tree is removed");
+    assert_eq!(unread.kind(), io::ErrorKind::PermissionDenied, "{unread}");
+    let said = unread.to_string();
+    assert!(said.contains("mountinfo: the read is refused;"), "{said}");
+    assert_eq!(names_in(&made), ["own"]);
+    let behind = [
+        mounts(&[b"/proc"]).as_slice(),
+        b"37 21 0:32 / /mnt\\x40 rw - tmpfs tmpfs rw\n",
+    ]
+    .concat();
+    let tables: [&[u8]; 9] = [
+        b"",
+        b"\n\n",
+        b"21 1 259:1 /\n",
+        b"21 1 259:1 / relative rw - xfs /dev/root rw\n",
+        b"21 1 259:1 / /a\\04 rw - xfs /dev/root rw\n",
+        b"21 1 259:1 / /a\\048 rw - xfs /dev/root rw\n",
+        b"21 1 259:1 / /a\\777 rw - xfs /dev/root rw\n",
+        b"21 1 259:1 / /a\\ rw - xfs /dev/root rw\n",
+        &behind,
+    ];
+    for table in tables {
+        let shown = String::from_utf8_lossy(table);
+        let refused = removed_under(&made, Ok(table.to_vec())).map_err(|error| error.kind());
+        assert_eq!(refused, Err(io::ErrorKind::InvalidData), "{shown:?}");
+        assert_eq!(names_in(&made), ["own"], "{shown:?}");
+    }
 }
 
 const TAKEN: &str = "KESTRIKE_PATHS_TAKEN_ROLE";

@@ -386,9 +386,17 @@ row to [Rules held twice](#rules-held-twice).
    The helper's value tries to remove its directory when it drops, so a case keeps the value for
    as long as the directory is used; a type that removes the directory itself takes the path
    through `released()` at the making, and a copy of the value's `.0` hands nothing over.
-   The helper's removal, on the value's drop and through `removed`, does not stop at a mount point
-   that the process sees below the directory: a case that mounts there unmounts ahead of the
-   removal, on an unwinding too, and gives the path up with `disowned` where the unmount fails.
+   The helper's removal, on the value's drop and through `removed`, reads the removing thread's
+   mount table first and unlinks nothing where the table names a mount point at the directory or
+   below it, or does not read or parse: the drop leaves the tree in place and says nothing, and
+   `removed` returns an error that names the mount point. Every value whose directory encloses
+   the mount point refuses alike, as a suite's value does around a row's directory. A case that
+   mounts below a scratch still unmounts ahead of the removal, on an unwinding too, and gives
+   the path up with `disowned` where the unmount fails: the refusal is a guard and no cleanup,
+   so a refused tree stays on the disk until the mount is gone and the tree is removed, and the
+   look is one read ahead of the removal, which does not show a mount made behind it. A type
+   that took the path through `released()` and removes the tree itself has no such look from
+   the helper and makes its own.
    A case of
    `crates/kestrike-tools/tests/scratch_support.rs` fails where another file names
    `CARGO_TARGET_TMPDIR` in a string. The first call of
