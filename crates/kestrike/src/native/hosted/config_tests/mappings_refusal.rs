@@ -1,6 +1,6 @@
 //! The printed forms of a refused mappings path, and the kind of the one refusal the configuration's own check makes.
 //!
-//! A [`MappingsRefusal`] stands where a `String` stood in [`ConfigError::Mappings`], so its `Display` form and the error's `Debug` form are held to the ones the standard library gives that string and a variant that holds it, under a width and a precision as well as without.
+//! The `Display` form of a [`MappingsRefusal`] and the `Debug` form of the [`ConfigError::Mappings`] that holds it are held to the ones the standard library gives the sentence as a string and a variant that holds that string, under a width and a precision as well as without.
 
 use std::path::PathBuf;
 
@@ -12,7 +12,7 @@ use super::config;
 /// The case rejects a `Display` that writes the sentence past the formatter's width and precision, and a `Debug` that names the kind or writes the sentence unquoted.
 #[test]
 fn a_refused_mappings_path_prints_as_its_sentence_prints_under_a_width_and_a_precision() {
-    /// The variant as a string held it: its derived `Debug` form is the one the error's is held to.
+    /// A variant that holds the sentence as a string: its derived `Debug` form is the one the error's is held to.
     #[derive(Debug)]
     enum Held {
         Mappings(String),

@@ -412,7 +412,7 @@ pub enum MappingsKind {
     OtherFunction,
     /// The claim of the recorded network function is refused: the function does not stand on `vfio-pci`, shows another device than an ENA by its PCI id, or refuses the open of its `config`.
     Claim,
-    /// A mark of the boot stands in the mappings' directory and refuses the start: it holds the running boot's ID or no boot's ID, or it stands and the host's boot ID is malformed or cannot be read.
+    /// A mark of the boot stands in the mappings' directory and refuses the start: it holds the running boot's ID or no boot's ID, or it stands and the host's boot ID is malformed.
     Marked,
     /// The mark of the boot could not be read, listed for, removed or laid, as at the process's file size limit.
     MarkStep,
@@ -420,7 +420,7 @@ pub enum MappingsKind {
     LockStep,
 }
 
-/// A refused mappings path: the kind of the check whose error the start returns, and the sentence that states what the check met. It prints as the sentence prints, under a caller's width and precision as well, and [`ConfigError`]'s line writes the sentence behind the field. Its `Debug` form is the sentence's own, as the variant's `String` printed it, so a line that holds the error's `Debug` form, as the client program's line of a refused start does, reads as it read; [`kind`](Self::kind) alone gives the kind.
+/// A refused mappings path: the kind of the check whose error the start returns, and the sentence that states what the check met. It prints as the sentence prints, under a caller's width and precision as well, and [`ConfigError`]'s line writes the sentence behind the field. Its `Debug` form is the sentence's own, a quoted string, so a line that holds the error's `Debug` form, as the client program's line of a refused start does, names no kind; [`kind`](Self::kind) alone gives the kind.
 #[derive(Clone, PartialEq, Eq)]
 pub struct MappingsRefusal {
     kind: MappingsKind,
