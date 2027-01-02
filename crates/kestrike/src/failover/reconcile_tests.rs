@@ -644,11 +644,11 @@ fn create_shard_adopts_only_its_own_records() {
     for page in [
         CoveragePage {
             fence: 1,
-            ..CoveragePage::default()
+            ..CoveragePage::empty(record().pages)
         },
         CoveragePage {
             entries: vec![1],
-            ..CoveragePage::default()
+            ..CoveragePage::empty(record().pages)
         },
     ] {
         let store = Shared::new();
@@ -664,9 +664,10 @@ fn create_shard_adopts_only_its_own_records() {
     let store = Shared::new();
     let mut host = client(&store);
     let read = host
-        .create(Key::Page(sid(), 1), CoveragePage::default())
+        .create(Key::Page(sid(), 1), CoveragePage::empty(record().pages))
         .unwrap();
-    host.replace(&read, CoveragePage::default()).unwrap();
+    host.replace(&read, CoveragePage::empty(record().pages))
+        .unwrap();
     assert_eq!(
         self::provisioner(&store)
             .create_shard_witnessed(empty())
@@ -2531,18 +2532,18 @@ fn principal_restrictions() {
     let mut principal = Client::open(AsReconciler(store.clone()), MemLog::default()).unwrap();
     let absent = Key::Page(sid(), record().pages.get());
     for page in [
-        CoveragePage::default(),
+        CoveragePage::empty(record().pages),
         CoveragePage {
             entries: vec![1],
-            ..CoveragePage::default()
+            ..CoveragePage::empty(record().pages)
         },
         CoveragePage {
             fence: 1,
-            ..CoveragePage::default()
+            ..CoveragePage::empty(record().pages)
         },
         CoveragePage {
             saturated: true,
-            ..CoveragePage::default()
+            ..CoveragePage::empty(record().pages)
         },
     ] {
         assert_eq!(
@@ -2556,17 +2557,17 @@ fn principal_restrictions() {
     for next in [
         CoveragePage {
             entries: vec![1, 2, 3],
-            ..CoveragePage::default()
+            ..CoveragePage::empty(record().pages)
         },
         CoveragePage {
             fence: (3 << 32) | 2,
-            ..CoveragePage::default()
+            ..CoveragePage::empty(record().pages)
         },
         CoveragePage {
             saturated: true,
-            ..CoveragePage::default()
+            ..CoveragePage::empty(record().pages)
         },
-        CoveragePage::default(),
+        CoveragePage::empty(record().pages),
     ] {
         assert_eq!(
             principal.replace(&read, next),
@@ -2578,7 +2579,7 @@ fn principal_restrictions() {
     let read = host.read::<CoveragePage>(key).unwrap();
     let fenced = CoveragePage {
         fence: (3 << 32) | 2,
-        ..CoveragePage::default()
+        ..CoveragePage::empty(record().pages)
     };
     assert_eq!(
         host.replace(&read, fenced.clone()).unwrap().value(),

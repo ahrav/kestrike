@@ -31,7 +31,9 @@ enum Ground {
 impl Ground {
     /// The exit of a restart refused on this ground, which parks.
     fn exit(self) -> Exit {
-        let page_cap = FenceRefused::Fencing(FencingRefusal::PageCap);
+        let page_cap = FenceRefused::Fencing(FencingRefusal::PageCap(
+            crate::storage::page_coverage::SHORT_BY_ONE,
+        ));
         Exit::Refused(Refusal::Restart(match self {
             Self::Named => restart::Check::Named,
             Self::PageCap => restart::Check::Coverage(page_cap),

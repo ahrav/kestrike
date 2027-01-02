@@ -46,13 +46,15 @@
 //!   write once more, as [`Ask::Rest`]. After a silent ask, the call returns the second ask's acknowledged
 //!   commit, and [`StoreError::Unknown`] for every other reply, because the silent ask may have moved the
 //!   version. Both asks expect one version, so at most one of them commits.
-//! - PAGE-WRITES: every coverage page the client writes names [`PageFormat::Hashed`], the one format this build
-//!   writes, and the client sends no request for a page that names another: where no earlier check of the call
-//!   refuses it, a create or a replacement of such a page returns [`StoreError::Codec`] with `CodecError::Version`.
-//!   A replacement names the format of the page it replaces, or it breaks the page's successor rule and returns
-//!   [`StoreError::Successor`] before any request. So a page read in format 1 is stored in format 2 by one write
-//!   alone, a tenure's fence write ([`Client::fence_within`]), which holds its pages to the rule without that
-//!   clause, and no caller of another write changes a stored page's format.
+//! - PAGE-WRITES: every coverage page the client writes names [`PageFormat::Counted`], format 3, the one format
+//!   this build writes, and the client sends no request for a page that names another: where no earlier check of
+//!   the call refuses it, a create or a replacement of such a page returns [`StoreError::Codec`] with
+//!   `CodecError::Version`. A replacement names the format of the page it replaces, and with it the page count
+//!   that page names, or it breaks the page's successor rule and returns [`StoreError::Successor`] before any
+//!   request. So a page read in format 1 or 2, or under another count, is stored in format 3 under its shard
+//!   record's count by one write alone, a tenure's fence write ([`Client::fence_within`]), which holds its pages
+//!   to the rule without that clause, and no caller of another write changes a stored page's format or the count
+//!   it names. [`Client::create_shard`] creates each page empty under the count of the record it creates.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -795,7 +797,7 @@ impl Tracked for CoveragePage {
     /// encodes a page that names `key` once. A page that names another format than the one this build writes
     /// returns `Version` (PAGE-WRITES).
     fn encoded(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
-        if self.format != PageFormat::Hashed {
+        if !matches!(self.format, PageFormat::Counted(_)) {
             return Err(CodecError::Version);
         }
         u32::try_from(self.entries.len()).map_err(|_| CodecError::Length)?;
@@ -1443,10 +1445,12 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.settle_one(created)
     }
 
-    /// Creates the shard's `B` empty coverage pages, each by conditional create, and then its shard record. A page
+    /// Creates the shard's `B` empty coverage pages, each by conditional create under the count `B`, and then its
+    /// shard record. A page
     /// create refused on its condition passes only when the page it finds is empty at [`Version::FIRST`], in the
-    /// format this build writes or the one before it, so a call
-    /// that ended with an unknown outcome or a crash can be repeated and a page another writer changed refuses. The
+    /// format this build writes or an earlier one and under any count it names, so a call
+    /// that ended with an unknown outcome or a crash can be repeated, also for a record of another page count, and
+    /// a page another writer changed refuses. The
     /// check reads the page through the store directly, outside [`Client::read`], because the client adopts no page
     /// state from it and keeps no watermark mark for a page it creates. It judges the page it finds against a mark
     /// the client already holds for that page, as a read does, and raises no mark.
@@ -1464,7 +1468,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// The record's page cap must fit within the smallest [`Store::limit`] among the shard's page keys.
     pub fn create_shard(&mut self, record: ShardRecord) -> Result<Read<ShardRecord>, StoreError> {
         self.check_shard(&record)?;
-        let empty = Write::Create(CoveragePage::default().encode());
+        let empty = Write::Create(CoveragePage::empty(record.pages).encode());
         for page in 0..record.pages.get() {
             let key = Key::Page(record.shard, page);
             match self.submit(&key, &empty) {
@@ -1511,8 +1515,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.mark
             .check(key, (version, (page.fence, 0)))
             .map_err(|regression| self.regress(regression))?;
-        // The empty page a build of the earlier format created blocks nothing under either format, so it counts as
-        // unwritten as this build's does.
+        // The empty page a build of an earlier format created, and the one a creation under another page count
+        // left, block nothing under any format or count, so each counts as unwritten as this call's own does.
         Ok(version == Version::FIRST && page.blank())
     }
 
@@ -1560,8 +1564,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
 
     /// A tenure's fence writes of `pages`: [`Client::replace_all`] with store calls sized for pages of at most
     /// `bytes` bytes, and with each page held to [`CoveragePage::fences`] in place of its successor rule. So it is
-    /// the one write that stores in format 2 a page read in format 1 (PAGE-WRITES); its caller has asked the table
-    /// of the formats for each page it read.
+    /// the one write that stores in format 3, under the record's page count, a page read otherwise (PAGE-WRITES);
+    /// its caller has asked the table of the formats for each page it read.
     pub(in crate::storage) fn fence_within<'r>(
         &mut self,
         bytes: usize,

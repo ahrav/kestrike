@@ -90,7 +90,9 @@ fn coverage() -> Vec<(String, FenceRefused)> {
         ),
         (
             "fencing.page-cap".to_owned(),
-            FenceRefused::Fencing(FencingRefusal::PageCap),
+            FenceRefused::Fencing(FencingRefusal::PageCap(
+                crate::storage::page_coverage::SHORT_BY_ONE,
+            )),
         ),
         (
             "newer-fence.activated".to_owned(),

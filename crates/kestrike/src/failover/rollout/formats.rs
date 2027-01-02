@@ -348,12 +348,15 @@ impl FormatSet {
     ///
     /// The receipt's write range names the formats this build may introduce.
     ///
-    /// The coverage page's row reads formats 1 and 2 and writes format 2, the format that places a key's page by a
-    /// hash of the whole key. The two formats hold one layout, so only the version tells them apart, and
-    /// [`compatible`] refuses this build beside a build that reads format 1 alone, in both directions. The read
-    /// of format 1 is narrower than the row states: a tenure takes a format-1 page of a one-page shard and an
-    /// empty unsaturated one, and refuses the shard for any other (PLACEMENT in `storage::cache::coverage`), so
-    /// the row admits a writer of format 1 whose pages on a shard of two or more pages this build would refuse.
+    /// The coverage page's row reads formats 1 to 3 and writes format 3, the format that places a key's page by a
+    /// hash of the whole key and holds the shard's page count behind its version. Formats 1 and 2 hold one layout
+    /// and format 3 two bytes more, and the version tells the three apart, so [`compatible`] refuses this build
+    /// beside a build that reads formats 1 and 2 alone, and beside one that reads format 1 alone, in both
+    /// directions. The read of formats 1 and 3 is narrower than the row states: a tenure takes a format-1 page of
+    /// a one-page shard and an empty unsaturated one, and a format-3 page that names its shard record's page
+    /// count or is the empty page no tenure fenced, and refuses the shard for any other (PLACEMENT in
+    /// `storage::cache::coverage`), so the row admits a writer of format 1 whose pages on a shard of two or more
+    /// pages this build would refuse.
     pub fn current() -> Self {
         let version = u32::from;
         Self(Family::ALL.map(|family| match family {

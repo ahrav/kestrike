@@ -84,7 +84,7 @@ fn creates_in_the_act_s_order(create: Create) {
         let page = |page| {
             create(
                 Key::Page(record.shard, page),
-                CoveragePage::default().encode(),
+                CoveragePage::empty(record.pages).encode(),
             )
         };
         let requests = [
@@ -231,7 +231,7 @@ fn each_record_the_store_would_refuse_is_refused_before_any_request() {
             "the ceiling's five pages, each above the store's limit",
             paged(Reach::Shared, 5, 734_003),
             layout(),
-            past(35_232_163).into(),
+            past(35_232_165).into(),
         ),
         (
             "a page cap one byte above the store's limit",
@@ -321,14 +321,14 @@ fn a_single_reach_creation_that_names_no_instance_is_refused_conflict_before_any
 }
 
 #[test]
-fn a_page_under_20467_bytes_is_refused_ahead_of_any_request_where_the_shard_has_two_pages_or_more()
+fn a_page_under_20469_bytes_is_refused_ahead_of_any_request_where_the_shard_has_two_pages_or_more()
 {
     let sized = |pages, cap| ShardRecord {
         pages: NonZeroU16::new(pages).unwrap(),
         page_cap: NonZeroU32::new(cap).unwrap(),
         ..creation(Reach::Shared)
     };
-    for (pages, cap, entries) in [(2, 3_091, 64), (2, 20_466, 425), (2_400, 20_466, 425)] {
+    for (pages, cap, entries) in [(2, 3_093, 64), (2, 20_468, 425), (2_400, 20_468, 425)] {
         let small = SmallPages {
             pages: NonZeroU16::new(pages).unwrap(),
             entries,
@@ -346,13 +346,14 @@ fn a_page_under_20467_bytes_is_refused_ahead_of_any_request_where_the_shard_has_
         assert_eq!(shard.map(drop), Err(refusal.into()));
         assert_eq!(store.0.borrow().asked(), 0, "{pages} pages of {cap} bytes");
     }
-    for (pages, cap) in [(1, 211), (2, 20_467), (2_400, 20_467)] {
+    for (pages, cap) in [(1, 211), (2, 20_469), (2_400, 20_469)] {
         let record = sized(pages, cap);
         assert_eq!(act(&Shared::new(), record), Ok(record), "{pages} of {cap}");
     }
 }
 
-/// An empty page encodes to 19 bytes: a magic of 4, a version of 2, a fence of 8, a flag of 1 and a count of 4.
+/// An empty page encodes to 21 bytes: a magic of 4, a version of 2, a page count of 2, a fence of 8, a flag of 1
+/// and a length of 4.
 #[test]
 fn a_shard_of_one_page_that_holds_no_empty_page_is_refused_ahead_of_any_request() {
     let sized = |cap| ShardRecord {
@@ -360,7 +361,7 @@ fn a_shard_of_one_page_that_holds_no_empty_page_is_refused_ahead_of_any_request(
         ..paged(Reach::Shared, 1, 0)
     };
     let refusal = Err(StoreError::Codec(CodecError::Field).into());
-    for (cap, expected) in [(1, refusal), (18, refusal), (19, Ok(sized(19)))] {
+    for (cap, expected) in [(1, refusal), (20, refusal), (21, Ok(sized(21)))] {
         let stores = [Shared::new(), Shared::new()];
         let first = act(&stores[0], sized(cap));
         let shard = provisioner(stores[1].clone()).create_shard_witnessed(sized(cap));

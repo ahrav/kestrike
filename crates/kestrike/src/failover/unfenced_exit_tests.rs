@@ -95,7 +95,7 @@ fn completed() -> Shared {
         fence: EARLIER,
         saturated: false,
         entries: encode_entries(&[entry(OLD)]),
-        ..CoveragePage::default()
+        ..page.value().clone()
     };
     seed.replace(&page, served).unwrap();
     let made = Receipt {

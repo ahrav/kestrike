@@ -75,7 +75,7 @@ fn membership_over_intervals_hulls_and_saturation() {
         let first = interval(low, low + rng.below(16));
         let gap = first.high().0 + 2 + rng.below(16);
         let second = interval(gap, gap + rng.below(16));
-        let one = merged(&CoveragePage::default(), (covered, first), limits).unwrap();
+        let one = merged(&CoveragePage::empty(PAGES), (covered, first), limits).unwrap();
         let page = merged(&one, (covered, second), limits).unwrap();
         assert!(coverage.absorb(0, &page), "case {case}");
         for version in [first.low(), first.high(), second.low(), second.high()] {
@@ -1098,14 +1098,14 @@ fn decoded_merge(page: &CoveragePage, entry: Entry, limits: Limits) -> Option<Co
         fence: page.fence,
         saturated: false,
         entries: encode_entries(&entries),
-        ..CoveragePage::default()
+        format: page.format,
     };
     Some(if next.encoded_len() > limits.page_bytes {
         CoveragePage {
             fence: page.fence,
             saturated: true,
             entries: Vec::new(),
-            ..CoveragePage::default()
+            format: page.format,
         }
     } else {
         next
@@ -1136,7 +1136,7 @@ fn merged_writes_the_bytes_of_the_decoded_merge() {
             fence: rng.below(4),
             saturated: rng.below(10) == 0,
             entries: encode_entries(&entries),
-            ..CoveragePage::default()
+            ..CoveragePage::empty(PAGES)
         };
         if rng.below(10) == 0 && !page.entries.is_empty() {
             page.entries[32..40].copy_from_slice(&u64::MAX.to_le_bytes());
@@ -1334,7 +1334,7 @@ fn a_page_write_that_unblocks_a_version_reaches_no_request_and_one_that_blocks_t
                 .map(|&(key, low, high)| (key, interval(low, high)))
                 .collect::<Vec<_>>(),
         ),
-        ..CoveragePage::default()
+        ..CoveragePage::empty(record().pages)
     };
     let saturates = ("saturates", true, page(2, true, &[]));
     let rows = rows.map(|(row, fence, admitted, entries)| {
@@ -1375,7 +1375,7 @@ fn a_batch_of_pages_refuses_the_one_that_unblocks_a_version_and_commits_the_page
         fence,
         saturated: false,
         entries: encode_entries(&[(keys[at], interval(low, 6))]),
-        ..CoveragePage::default()
+        ..CoveragePage::empty(NonZeroU16::new(3).unwrap())
     };
     let shard = ShardRecord {
         pages: NonZeroU16::new(3).unwrap(),

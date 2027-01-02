@@ -175,8 +175,9 @@ pub enum Check {
     /// The record checks: the shard record's `C_page` lies below the encoded empty page, by the judgment the fence
     /// makes of it (`Fencing::page_bytes`). The refusal precedes the local record, the enrollment, the bump and
     /// every device command, requests no flip and leaves `E = 0`. [`Check::Fencing`] is the fence's own refusal
-    /// behind the bump; the two stay apart because a refusal's phase tells the bump's state.
-    PageCap,
+    /// behind the bump; the two stay apart because a refusal's phase tells the bump's state. It holds the fence's
+    /// refusal, which names the cap and the least cap a start serves under.
+    PageCap(FencingRefusal),
     Persist(AdmissionError),
     /// The enrollment write of the volume record failed or returned no acknowledgment.
     EnrollWrite(StoreError),
@@ -265,7 +266,7 @@ impl Check {
             | Check::Volume(_)
             | Check::Origin
             | Check::Exhausted(_)
-            | Check::PageCap
+            | Check::PageCap(_)
             | Check::Persist(_)
             | Check::EnrollWrite(_)
             | Check::EnrollRefused(_)
@@ -796,8 +797,8 @@ impl Fresh {
         }
         exhausted(record).map_err(|refusal| refuse(Check::Exhausted(refusal)))?;
         // The one refusal of `Fencing::page_bytes` is the page cap, which the fence would find behind the bump.
-        if Fencing::page_bytes(record).is_err() {
-            return Err(quiet(Check::PageCap));
+        if let Err(refusal) = Fencing::page_bytes(record) {
+            return Err(quiet(Check::PageCap(refusal)));
         }
         Ok(())
     }

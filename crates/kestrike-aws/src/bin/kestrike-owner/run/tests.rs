@@ -2868,7 +2868,9 @@ fn no_lane_starts_behind_a_client_whose_own_tally_names_an_end_of_the_cycle() {
     assert!(unread.read_volume(volume).is_err(), "no read is answered");
     let mut unknown = opened();
     let page = Key::Page(Shard::new(7).expect("a shard"), 0);
-    let created = unknown.create(page, CoveragePage::default()).map(drop);
+    let created = unknown
+        .create(page, CoveragePage::empty(std::num::NonZeroU16::MIN))
+        .map(drop);
     assert_eq!(created, Err(StoreError::Unknown), "the write ends unknown");
     let rows = [
         (

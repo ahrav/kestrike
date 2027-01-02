@@ -40,7 +40,7 @@ use crate::storage::gate_fixture::{
     Control, GEOMETRY_UNWINDS, LIMITS_UNWIND_BEHIND, Reserving, ZeroClock, arena_with, foreign,
 };
 use crate::storage::gate_fixture::{Ticking, limits};
-use crate::storage::page_coverage::{FenceRefused, FencingRefusal, Withdraw};
+use crate::storage::page_coverage::{Counts, FenceRefused, FencingRefusal, Withdraw};
 use crate::storage::store::sim::{Arm, MemLog, Recorder, Shared};
 use crate::storage::store::{Client, Key, StoreError};
 use crate::storage::store_tests::{client, shard};
@@ -1655,7 +1655,14 @@ fn a_fresh_page_cap_refused_at_the_record_checks_parks_ahead_of_its_bump() {
         _ => panic!("a page cap below the empty page ends the recovery"),
     };
     let (exit, device) = ended(recovery);
-    assert_eq!(exit, Exit::Refused(Refusal::Fresh(fresh::Check::PageCap)));
+    assert_eq!(
+        exit,
+        Exit::Refused(Refusal::Fresh(fresh::Check::PageCap(
+            crate::storage::page_coverage::FencingRefusal::PageCap(
+                crate::storage::page_coverage::SHORT_BY_ONE
+            )
+        )))
+    );
     assert!(exit.parks());
     assert!(!bumped, "the refusal stands ahead of the bump");
     assert!(matches!(device, Release::Unconnected));
@@ -1792,8 +1799,8 @@ fn a_restart_admits_the_attach_of_each_peer_it_is_given() {
 
 /// Each refusal class maps to the one exit the host's table names, independently of the sequence's own split: a
 /// later tenure's page fence deposes, a failed read and an unreadable host-local record rerun, a page whose record
-/// or entries do not decode, a page of format 1 that the tenure's placement would give another meaning and a
-/// `C_page` below the encoded empty page park, the latter also where the fresh path's
+/// or entries do not decode, a page of format 1 that the tenure's placement would give another meaning, a page of format 3 under
+/// another page count than the record's and a `C_page` below the encoded empty page park, the latter also where the fresh path's
 /// record checks refuse it ahead of the bump, a restart's named checkpoint that the layout cannot hold parks with no
 /// recovery target, an unresolved page and a failed page read hold or rerun, and a fresh refusal whose retention
 /// failed takes the exit of the refusal it wraps. Of the restart's refusals that park, the park of a record
@@ -1804,7 +1811,17 @@ fn a_restart_admits_the_attach_of_each_peer_it_is_given() {
 fn each_refusal_maps_to_the_one_exit_its_class_names() {
     let at = Target::of(&shard_record(4));
     let malformed = Withdraw::Malformed { page: 0 };
-    let placed = Withdraw::Placement { page: 1 };
+    let placed = Withdraw::Placement {
+        page: 1,
+        counts: None,
+    };
+    let recounted = Withdraw::Placement {
+        page: 0,
+        counts: Some(Counts {
+            page: std::num::NonZeroU16::new(4).unwrap(),
+            record: std::num::NonZeroU16::new(3).unwrap(),
+        }),
+    };
     let undecodable = Withdraw::Store(StoreError::Codec(CodecError::Length));
     let generation = shard_record(4).generation.get() as u32;
     let newer = Withdraw::NewerFence {
@@ -1822,7 +1839,7 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
     };
     let absent = Withdraw::Store(StoreError::Absent);
     let unavailable = Withdraw::Store(StoreError::Unavailable);
-    let page_cap = FencingRefusal::PageCap;
+    let page_cap = FencingRefusal::PageCap(crate::storage::page_coverage::SHORT_BY_ONE);
     let held = Exit::Held { recovery: at };
     let records = Exit::Rerun(Rerun::Records);
     let parked = |check: &Check| Exit::Refused(Refusal::Restart(check.clone()));
@@ -1884,6 +1901,7 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
         Check::Local(Local::Ended),
         Check::Coverage(FenceRefused::Fence(malformed)),
         Check::Coverage(FenceRefused::Fence(placed)),
+        Check::Coverage(FenceRefused::Fence(recounted)),
         Check::Coverage(FenceRefused::Fence(undecodable)),
         Check::Coverage(FenceRefused::Fence(impossible)),
         Check::Coverage(FenceRefused::Fence(exhausted)),
@@ -1945,7 +1963,11 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
             "{check:?}: whether the park publishes the status of such a record and ends on a repaired one"
         );
     }
-    let fresh_cap = Exit::Refused(Refusal::Fresh(fresh::Check::PageCap));
+    let fresh_cap = Exit::Refused(Refusal::Fresh(fresh::Check::PageCap(
+        crate::storage::page_coverage::FencingRefusal::PageCap(
+            crate::storage::page_coverage::SHORT_BY_ONE,
+        ),
+    )));
     assert!(
         !uncompletable(&fresh_cap),
         "the fresh path's refusal parks in the fresh role"
@@ -2012,13 +2034,16 @@ fn each_refusal_maps_to_the_one_exit_its_class_names() {
     let fresh_parks = [
         fresh::Check::Fence(malformed),
         fresh::Check::Fence(placed),
+        fresh::Check::Fence(recounted),
         fresh::Check::Fence(undecodable),
         fresh::Check::Fence(impossible),
         fresh::Check::Fence(exhausted),
         fresh::Check::Fence(absent),
         wrapped(wrapped(fresh::Check::Fence(malformed))),
         fresh::Check::Fencing(page_cap),
-        fresh::Check::PageCap,
+        fresh::Check::PageCap(crate::storage::page_coverage::FencingRefusal::PageCap(
+            crate::storage::page_coverage::SHORT_BY_ONE,
+        )),
         wrapped(fresh::Check::Fence(malformed)),
         wrapped(fresh::Check::Fencing(page_cap)),
         fresh::Check::PastLimit(crate::failover::restart::tests::past_limit(0)),
@@ -2104,7 +2129,10 @@ fn a_reports_next_step_keeps_its_sequences_rule_where_the_host_parks_or_deposes(
         (Check::Unheld, true),
         (Check::Coverage(FenceRefused::Fence(malformed)), true),
         (
-            Check::Coverage(FenceRefused::Fence(Withdraw::Placement { page: 1 })),
+            Check::Coverage(FenceRefused::Fence(Withdraw::Placement {
+                page: 1,
+                counts: None,
+            })),
             true,
         ),
         (Check::Coverage(FenceRefused::Fence(newer)), false),
@@ -2777,7 +2805,11 @@ fn a_fresh_acquisition_s_refusals_give_the_retirement_parked_fresh_and_fresh_ref
     };
     let narrow = fresh_tests::store(capped, fresh_tests::volume_record());
     let (ending, ahead) = acquires(&narrow);
-    let capped = Exit::Refused(Refusal::Fresh(fresh::Check::PageCap));
+    let capped = Exit::Refused(Refusal::Fresh(fresh::Check::PageCap(
+        crate::storage::page_coverage::FencingRefusal::PageCap(
+            crate::storage::page_coverage::ShortCap { cap: 1, least: 21 },
+        ),
+    )));
     assert_eq!(
         ending,
         Ending::Exit(capped.clone()),

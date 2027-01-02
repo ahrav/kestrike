@@ -554,7 +554,7 @@ fn fresh_check(check: &fresh::Check) -> (RecoveryCheck, Option<&StoreError>) {
         C::Superseded => (R::Superseded, None),
         C::Named => (R::Named, None),
         // The page cap refused at the record checks reads the label of the fence's refusal of it.
-        C::PageCap | C::Fencing(_) => (R::Fencing, None),
+        C::PageCap(_) | C::Fencing(_) => (R::Fencing, None),
         C::Fence(withdraw) => (R::Fence, withdraw_store(withdraw)),
         C::UnresolvedPage { .. } => (R::UnresolvedPage, None),
         C::Retention { original, .. } => (R::Retention, fresh_check(original).1),

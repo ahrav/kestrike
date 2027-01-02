@@ -304,7 +304,10 @@ pub(crate) fn preloaded<S: super::Store, L: WatermarkLog>(
     store.schedule(Arm::Timeout { commit: false });
     assert_eq!(
         client
-            .create(Key::Page(unrelated, 0), CoveragePage::default())
+            .create(
+                Key::Page(unrelated, 0),
+                CoveragePage::empty(crate::storage::store_tests::record().pages)
+            )
             .map(drop),
         Err(StoreError::Unknown)
     );
@@ -315,7 +318,10 @@ pub(crate) fn preloaded<S: super::Store, L: WatermarkLog>(
     );
     assert_eq!(
         client
-            .create(Key::Page(shard(), 0), CoveragePage::default())
+            .create(
+                Key::Page(shard(), 0),
+                CoveragePage::empty(crate::storage::store_tests::record().pages)
+            )
             .map(drop),
         Err(StoreError::Refused(super::Refusal::Condition))
     );

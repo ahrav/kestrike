@@ -430,10 +430,10 @@ fn the_page_census_counts_saturated_pages_and_the_largest_page() {
             FENCE_ROUNDS,
         )
         .unwrap();
-        let empty = CoveragePage::default().encoded_len();
+        let empty = CoveragePage::empty(record.pages).encoded_len();
         let largest = CoveragePage {
             entries: grown.clone(),
-            ..CoveragePage::default()
+            ..CoveragePage::empty(record.pages)
         }
         .encoded_len();
         assert!(largest > empty, "the interval grows the page");
@@ -1543,11 +1543,16 @@ fn a_fence_reaches_its_store_class_in_calls_of_the_requests_the_class_holds_in_f
     }
 }
 
-/// A store of one empty page for each of `formats`, each committed once in the format it names.
+/// A store of one empty page for each of `formats`, each committed once in the format it names. A page of format 3
+/// names the count of the pages, as this build's creation of that shard leaves it.
 fn blank_in(formats: &[u16]) -> Shared {
+    use crate::storage::store_tests::{counted_page, stored_page};
     let store = Shared::new();
     for (page, &format) in (0..).zip(formats) {
-        let blank = crate::storage::store_tests::stored_page(format, 0, false, &[]);
+        let blank = match format {
+            3 => counted_page(formats.len() as u16, 0, false, &[]),
+            _ => stored_page(format, 0, false, &[]),
+        };
         let created = store
             .clone()
             .write(&Key::Page(shard(), page), &Write::Create(blank));
@@ -1576,7 +1581,8 @@ fn in_sixteens(pages: usize) -> Vec<usize> {
 /// A start over a shard of four empty format-1 pages, one of which reads no value in each of the first two passes.
 /// Each pass reads all four pages and the first two write nothing, since the page that was not read could still refuse
 /// the shard; the third reads every page and fences them all. A loop that carried fewer pages behind an unread one, as
-/// it does over format-2 pages, would read one page next, and no pass over part of such a shard can write.
+/// it does over pages that this build wrote, would read one page next, and no pass over part of such a shard can
+/// write.
 #[test]
 fn a_start_over_format_1_pages_reads_every_page_again_behind_one_that_was_not_read() {
     let record = record_of(4);
@@ -1593,7 +1599,8 @@ fn a_start_over_format_1_pages_reads_every_page_again_behind_one_that_was_not_re
 }
 
 /// A start over a shard of four empty format-1 pages whose store throttles the four page writes of the first pass.
-/// None of them answered, so the loop narrows to one page, as it does behind throttled writes over format-2 pages,
+/// None of them answered, so the loop narrows to one page, as it does behind throttled writes over pages that this
+/// build wrote,
 /// and over this shard the one page is the width of the next pass's writes alone: that pass reads all four pages
 /// and fences the first, and the passes behind it read the pages that are left and fence two and one as the width
 /// doubles. A loop that read one page behind the throttled writes would write nothing for it, since the three
@@ -1621,7 +1628,7 @@ fn a_start_over_format_1_pages_reads_every_unfenced_page_and_writes_one_behind_t
 /// page and takes a call of one. The first pass reads all forty and sends them all, and each write is throttled.
 /// Every pass behind it reads each unfenced page again and sends the first one or two of them: one commits and two
 /// are throttled, as the width narrows to one and doubles. The start ends fenced inside the time it waits for a
-/// page, with every page stored in format 2 under its session. No write call left a pass that had not read every
+/// page, with every page stored in format 3, under the record's count of forty and its session. No write call left a pass that had not read every
 /// page then unfenced (PLACEMENT), and no pass is charged to the start's store calls, of which it makes many times
 /// what `FENCE_ROUNDS` passes of the shard hold. A loop with one width for a pass's reads and its writes carries one
 /// page behind the throttled call, writes nothing for it, carries all forty again, and repeats that pair until
@@ -1646,7 +1653,8 @@ fn a_start_over_format_1_pages_at_a_store_that_takes_single_writes_alone_narrows
     writes.extend([1, 2].repeat(usize::from(PAGES) - 2));
     writes.extend([1, 1]);
     assert_eq!(run.held(), Ok(all_fenced(run.session, PAGES.into())));
-    assert_eq!(formats, vec![PageFormat::Hashed; PAGES.into()]);
+    let counted = PageFormat::Counted(NonZeroU16::new(PAGES).unwrap());
+    assert_eq!(formats, vec![counted; PAGES.into()]);
     assert_eq!(commits(&store, PAGES), vec![2; PAGES.into()]);
     assert_eq!(run.writes, writes);
     let mut unfenced = usize::from(PAGES);
@@ -1702,7 +1710,7 @@ fn a_start_with_no_clock_behind_a_held_format_1_pass_spends_a_round_and_goes_aga
 /// seconds have passed with no page gained, unresolved at the lowest unfenced page, with every page as it was
 /// created. The reads of two passes do not add up, so a store that never answers every page in one pass holds such
 /// a start to that end (PLACEMENT). A hold that gave way when the time ran out, or at any pass, would store a part
-/// of the shard in format 2 beside a page that can still refuse it, and a start that charged each held pass would
+/// of the shard in format 3 beside a page that can still refuse it, and a start that charged each held pass would
 /// end behind `FENCE_ROUNDS` passes.
 #[test]
 fn a_start_over_format_1_pages_with_a_page_unread_in_every_pass_writes_none_and_ends_unresolved() {
@@ -1729,16 +1737,23 @@ fn a_start_over_format_1_pages_with_a_page_unread_in_every_pass_writes_none_and_
     assert!(run.elapsed_us < end, "{} us", run.elapsed_us);
 }
 
-/// A start over four empty pages of which page 0 alone stands in format 1. The first pass reads all four and its one
+/// A start over four empty pages of which page 0 alone stands in format 1, beside three that this build created.
+/// The first pass reads all four and its one
 /// write call commits page 0 and throttles the three others; from then on the store answers no read call of more
-/// than two keys. The pass that fenced page 0 read every unfenced page and left none of format 1, so the passes
+/// than two keys. The pass that fenced page 0 read every unfenced page and left none to convert, so the passes
 /// carry by the page limit again: one page, which commits, then two. A loop whose whole read stands once a pass
 /// has read a format-1 page asks the three unfenced pages in every pass, is answered none, and ends unresolved at
 /// page 1 when the span has passed.
+///
+/// The older fixture stands beside it: the three other pages in format 2, which a fence write converts as it
+/// converts format 1. The whole read then stands while one of them is unfenced, so the start is the loop of the
+/// last sentence: it ends unresolved at page 1, with page 0 fenced and the three others as they were created.
+/// The next start under the same rule is held the same way: it fences page 0 once more and ends unresolved at
+/// page 1, so the rule holds the shard for as long as it stands, and no count of starts ends that. The start
+/// behind it, whose store answers a read of the three pages, converts them in one pass and ends fenced.
 #[test]
 fn a_start_that_fenced_the_last_format_1_page_of_its_shard_carries_by_its_page_limit_again() {
-    let store = blank_in(&[1, 2, 2, 2]);
-    let run = started_ruled(&store, 4, |asked| {
+    fn rule(asked: Asked) -> Vec<Say> {
         let narrow = !asked.write && asked.earlier > 0 && asked.pages.len() > 2;
         let pages = asked.pages.iter();
         pages
@@ -1748,13 +1763,41 @@ fn a_start_that_fenced_the_last_format_1_page_of_its_shard_carries_by_its_page_l
                 _ => Say::Table,
             })
             .collect()
-    });
+    }
+    let store = blank_in(&[1, 3, 3, 3]);
+    let run = started_ruled(&store, 4, rule);
     assert_eq!(run.held(), Ok(all_fenced(run.session, 4)));
     assert_eq!((run.reads, run.writes), (vec![4, 1, 2], vec![4, 1, 2]));
     assert_eq!(run.ahead, [4, 1, 2]);
     assert_eq!(run.waits, [FENCE_PACE_US as usize]);
     assert_eq!(run.elapsed_us, 6 * WIDE_CALL_US + FENCE_PACE_US);
     assert_eq!(commits(&store, 4), [2; 4]);
+
+    let older = blank_in(&[1, 2, 2, 2]);
+    let run = started_ruled(&older, 4, rule);
+    assert_eq!(run.held(), Err(FenceRefused::Unresolved { page: 1 }));
+    assert_eq!(
+        run.writes,
+        [4],
+        "the first pass's call is the one write call"
+    );
+    assert!(
+        run.reads.iter().skip(1).all(|&read| read == 3),
+        "{:?}",
+        run.reads
+    );
+    assert_eq!(commits(&older, 4), [2, 1, 1, 1]);
+
+    let held = started_over(Wide::ruled(&older, rule), &record_of(4), 1);
+    assert_eq!(held.held(), Err(FenceRefused::Unresolved { page: 1 }));
+    assert_eq!(held.writes, [4]);
+    assert_eq!(commits(&older, 4), [3, 1, 1, 1]);
+
+    let answered = |asked: Asked| asked.pages.iter().map(|_| Say::Table).collect();
+    let last = started_over(Wide::ruled(&older, answered), &record_of(4), 2);
+    assert_eq!(last.held(), Ok(all_fenced(last.session, 4)));
+    assert_eq!((last.reads, last.writes), (vec![4], vec![4]));
+    assert_eq!(commits(&older, 4), [4, 2, 2, 2]);
 }
 
 /// A start over four empty format-1 pages whose first four reads return no value. Failed reads narrow the page
@@ -1971,21 +2014,32 @@ fn a_pass_under_the_whole_read_is_charged_its_read_calls_and_the_write_calls_it_
 /// through ten passes more, each a read of the whole shard, and return fenced thirteen seconds behind the limit
 /// the host holds its progress window to.
 ///
-/// The second row holds the same history over a shard whose pages 0 to 40 alone stand in format 1. The passes are
+/// The second row holds the same history over a shard whose pages 0 to 40 alone stand in format 1, beside pages
+/// that this build created. The passes are
 /// the same, since each writes the format-1 pages it read first, and the call of two at 600.789 s fences the last
-/// two of them: that pass read every unfenced page and left none of format 1, so the whole read ends with it. It
+/// two of them: that pass read every unfenced page and left none to convert, so the whole read ends with it. It
 /// began under the whole read and paid its price, so the limit is tested behind it all the same, and the start
 /// ends unresolved at page 41. A loop that tested the limit only where the whole read still holds behind the
 /// pass would carry on by its page limit through ten passes begun behind the limit.
+///
+/// The third row is the older fixture of the second: the pages behind page 40 stand in format 2, which a fence
+/// write converts as it converts format 1, so every page of the shard is one to convert and the history is the
+/// first row's.
 #[test]
 fn a_start_under_the_whole_read_begins_no_pass_behind_its_limit() {
     const PAGES: u16 = 2_400;
     const SINGLE_UNTIL_US: u64 = 599_000_000;
-    let mut mixed = vec![2; usize::from(PAGES)];
+    let mut mixed = vec![3; usize::from(PAGES)];
     mixed[..41].fill(1);
+    let mut older = vec![2; usize::from(PAGES)];
+    older[..41].fill(1);
     let rows = [
         ("every page in format 1", blank_in_format_1(PAGES)),
         ("pages 0 to 40 in format 1", blank_in(&mixed)),
+        (
+            "pages 0 to 40 in format 1 beside pages of format 2",
+            blank_in(&older),
+        ),
     ];
     for (row, store) in rows {
         let single_until = |asked: Asked| {
@@ -2025,19 +2079,24 @@ fn a_start_under_the_whole_read_begins_no_pass_behind_its_limit() {
 }
 
 /// A pass that its width cuts writes the format-1 pages it read ahead of the others. The shard holds five empty
-/// pages, the last alone in format 1, at a store that takes single writes alone. The first pass reads five and its
+/// pages, the last alone in format 1 beside four that this build created, at a store that takes single writes
+/// alone. The first pass reads five and its
 /// call of five is throttled, so the width goes to one. The second reads five and writes page 4, which commits:
-/// no format-1 page is left, and the passes carry by the page limit again, two pages, whose call is throttled, then
-/// one, which commits. A pass that wrote the first page it read in page order would fence page 0 there and read
+/// no page to convert is left, and the passes carry by the page limit again, two pages, whose call is throttled,
+/// then one, which commits. A pass that wrote the first page it read in page order would fence page 0 there and read
 /// every unfenced page in each pass until page 4's turn: reads of 5, 5, 4, 4, 3, 3, 2, 2 and 1.
+///
+/// The older fixture stands beside it: the four other pages in format 2, which a fence write converts as it
+/// converts format 1. Every page is then one to convert, the pass that its width cuts writes them in page order,
+/// and each pass reads every unfenced page until the last is fenced: the reads of the last sentence.
 #[test]
 fn a_pass_that_its_width_cuts_writes_the_format_1_pages_it_read_ahead_of_the_others() {
-    let store = blank_in(&[2, 2, 2, 2, 1]);
-    let wide = Wide {
+    let single = |store: &Shared| Wide {
         single: true,
-        ..Wide::over(&store, 16, 5)
+        ..Wide::over(store, 16, 5)
     };
-    let run = started_over(wide, &record_of(5), 0);
+    let store = blank_in(&[3, 3, 3, 3, 1]);
+    let run = started_over(single(&store), &record_of(5), 0);
     assert_eq!(run.held(), Ok(all_fenced(run.session, 5)));
     assert_eq!(
         (run.reads, run.writes),
@@ -2048,20 +2107,37 @@ fn a_pass_that_its_width_cuts_writes_the_format_1_pages_it_read_ahead_of_the_oth
     );
     assert_eq!(run.waits, vec![FENCE_PACE_US as usize; 4]);
     assert_eq!(commits(&store, 5), [2; 5]);
+
+    let older = blank_in(&[2, 2, 2, 2, 1]);
+    let run = started_over(single(&older), &record_of(5), 0);
+    assert_eq!(run.held(), Ok(all_fenced(run.session, 5)));
+    assert_eq!(
+        (run.reads, run.writes),
+        (
+            vec![5, 5, 4, 4, 3, 3, 2, 2, 1],
+            vec![5, 1, 2, 1, 2, 1, 2, 1, 1]
+        )
+    );
+    assert_eq!(commits(&older, 5), [2; 5]);
 }
 
 /// The whole read stands while a format-1 page that a pass read is unfenced, and ends at a pass that read every
-/// unfenced page and left none. The shard holds five empty pages, page 0 alone in format 1, at a store that takes
+/// unfenced page and left none. The shard holds five empty pages, page 0 alone in format 1 beside four that this
+/// build created, at a store that takes
 /// single writes alone, and page 0 reads no value in the second pass. The first pass reads five and is throttled
-/// whole. The second reads the four format-2 pages and fences page 1; it read no format-1 page and not every
+/// whole. The second reads the four pages of format 3 and fences page 1; it read no page to convert and not every
 /// unfenced page, so the third reads all four that are left and writes page 0, which ends the whole read: the
 /// passes behind it carry two pages and one. Three loops read otherwise. One whose whole read never ends reads
 /// three pages in the fourth pass. One that takes the whole read from the format of the last pass's reads, and one
 /// that ends it at any pass that left no format-1 page it read, read one page in the third pass.
+///
+/// The older fixture stands beside it: the four other pages in format 2, which a fence write converts as it
+/// converts format 1. The second pass then read pages to convert beside the unread page 0 and is held, with no
+/// write, and each pass behind it reads every unfenced page and writes by its width, in page order, until the
+/// last page is fenced.
 #[test]
 fn the_whole_read_ends_only_at_a_pass_that_read_every_unfenced_page_and_left_none_of_format_1() {
-    let store = blank_in(&[1, 2, 2, 2, 2]);
-    let unread = |asked: Asked| {
+    fn unread(asked: Asked) -> Vec<Say> {
         let pages = asked.pages.iter();
         pages
             .map(|&page| match (asked.write, asked.earlier, page) {
@@ -2069,12 +2145,13 @@ fn the_whole_read_ends_only_at_a_pass_that_read_every_unfenced_page_and_left_non
                 _ => Say::Table,
             })
             .collect()
-    };
-    let wide = Wide {
+    }
+    let single = |store: &Shared| Wide {
         single: true,
-        ..Wide::ruled(&store, unread)
+        ..Wide::ruled(store, unread)
     };
-    let run = started_over(wide, &record_of(5), 0);
+    let store = blank_in(&[1, 3, 3, 3, 3]);
+    let run = started_over(single(&store), &record_of(5), 0);
     assert_eq!(run.held(), Ok(all_fenced(run.session, 5)));
     assert_eq!(
         (run.reads, run.writes),
@@ -2084,6 +2161,18 @@ fn the_whole_read_ends_only_at_a_pass_that_read_every_unfenced_page_and_left_non
     let (pace, wait) = (FENCE_PACE_US as usize, FENCE_WAIT_US as usize);
     assert_eq!(run.waits, [pace, wait, pace, pace]);
     assert_eq!(commits(&store, 5), [2; 5]);
+
+    let older = blank_in(&[1, 2, 2, 2, 2]);
+    let run = started_over(single(&older), &record_of(5), 0);
+    assert_eq!(run.held(), Ok(all_fenced(run.session, 5)));
+    assert_eq!(
+        (run.reads, run.writes),
+        (
+            vec![5, 5, 5, 4, 4, 3, 3, 2, 2, 1],
+            vec![5, 1, 2, 1, 2, 1, 2, 1, 1]
+        )
+    );
+    assert_eq!(commits(&older, 5), [2; 5]);
 }
 
 /// A narrowed width and the hold together. The first pass over four empty format-1 pages is throttled whole, so

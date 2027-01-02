@@ -355,7 +355,7 @@ pub(crate) fn coverage_saturated() -> Twin<Gauge> {
 }
 
 pub(crate) const NEAR_CAP_ENTRIES: usize = 36;
-pub(crate) const NEAR_CAP_BYTES: u32 = 1_941;
+pub(crate) const NEAR_CAP_BYTES: u32 = 1_943;
 
 pub(crate) fn coverage_page_near_cap() -> Twin<Gauge> {
     let used = crate::storage::page_coverage::page_len(NEAR_CAP_ENTRIES) as u64;

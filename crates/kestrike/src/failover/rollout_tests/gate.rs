@@ -683,18 +683,21 @@ fn a_build_that_reads_volume_formats_2_to_3_is_refused_beside_this_build() {
     }
 }
 
-/// This build places a key's coverage page by format 2, writes that format alone and reads format 1 beside it, so
-/// its table declares page reads of 1 to 2 over writes of 2. The gate refuses it beside a build that reads and
-/// writes page format 1 alone, which cannot read a format-2 page: as the target of a release over that build, and
-/// as the present build where the older binary returns. Its range rule admits it, in both directions, beside a
-/// build that reads both formats and writes format 1. Those two rows state what the comparison of ranges answers
+/// This build places a key's coverage page by a hash of the whole key, writes format 3 alone, which holds the
+/// shard's page count behind its version, and reads formats 1 and 2 beside it, so its table declares page reads
+/// of 1 to 3 over writes of 3. The gate refuses it beside a build that reads and writes page format 2 and reads
+/// format 1, the build before it, and beside one that reads and writes page format 1 alone: neither reads a
+/// format-3 page. It refuses each as the present build of a release whose target is this build, and as the
+/// target where the older binary returns. Its range rule admits it, in both directions, beside a build that
+/// reads the three formats and writes an earlier one. Those rows state what the comparison of ranges answers
 /// and not that the pair serves: a tenure of this build takes a format-1 page only where the page keeps its
-/// meaning, and refuses the shard for any other (PLACEMENT in `storage::cache::coverage`), so the tenure's check
-/// and not the gate is what refuses the pages such a writer leaves with an entry or a saturation in a shard of
-/// several pages. No build of this tree is that writer, and the staged way across the page's format step needs a
-/// gate rule of its own from the work on format-step migrations.
+/// meaning and a format-3 page only under its record's page count, and refuses the shard for any other
+/// (PLACEMENT in `storage::cache::coverage`), so the tenure's check and not the gate is what refuses the pages
+/// such a writer leaves with an entry or a saturation in a shard of several pages. No build of this tree is that
+/// writer, and the staged way across a step of the page's format needs a gate rule of its own from the work on
+/// format-step migrations.
 #[test]
-fn a_build_that_reads_page_format_1_alone_is_refused_beside_this_build() {
+fn a_build_that_reads_no_page_of_format_3_is_refused_beside_this_build() {
     let current = FormatSet::current();
     let with_page = |reads, writes| {
         let mut rows = Family::ALL.map(|family| current.versions(family));
@@ -704,41 +707,46 @@ fn a_build_that_reads_page_format_1_alone_is_refused_beside_this_build() {
     assert_eq!(
         current.versions(Family::CoveragePage),
         Versions {
-            reads: (1, 2),
-            writes: (2, 2)
+            reads: (1, 3),
+            writes: (3, 3)
         },
-        "this build declares page reads of 1 to 2 over writes of 2"
+        "this build declares page reads of 1 to 3 over writes of 3"
     );
-    let older = with_page((1, 1), (1, 1));
-    let reader = with_page((1, 2), (1, 1));
+    let hashed = with_page((1, 2), (2, 2));
+    let prefixed = with_page((1, 1), (1, 1));
     let unread = Family::CoveragePage;
-    let cases = [
-        (
-            "this build over a build that reads page format 1 alone",
+    let mut cases = Vec::new();
+    for (name, older) in [("formats 1 and 2", hashed), ("format 1 alone", prefixed)] {
+        cases.push((
+            format!("this build over a build that reads page {name}"),
             older,
             current,
             Err(FormatRefusal::PresentReads(unread)),
-        ),
-        (
-            "the older binary returning over this build",
+        ));
+        cases.push((
+            format!("the binary that reads page {name} returning over this build"),
             current,
             older,
             Err(FormatRefusal::TargetReads(unread)),
-        ),
-        (
-            "this build over a reader of both formats",
-            reader,
+        ));
+    }
+    for writes in [(1, 1), (2, 2)] {
+        let reader = with_page((1, 3), writes);
+        let what = format!("a reader of the three formats that writes {}", writes.0);
+        cases.push((format!("this build over {what}"), reader, current, Ok(())));
+        cases.push((
+            format!("this build rolled back to {what}"),
             current,
-            Ok(()),
-        ),
-        (
-            "this build rolled back to that reader",
-            current,
             reader,
             Ok(()),
-        ),
-        ("this build beside itself", current, current, Ok(())),
-    ];
+        ));
+    }
+    cases.push((
+        "this build beside itself".to_owned(),
+        current,
+        current,
+        Ok(()),
+    ));
     for (id, (what, present, target, expected)) in cases.into_iter().enumerate() {
         assert_eq!(compatible(&present, &target, false), expected, "{what}");
         let mut world = solo();

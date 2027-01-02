@@ -3691,7 +3691,9 @@ pub(crate) fn single_exit_samples() -> Vec<(SingleReachCheck, &'static str)> {
             "deposed",
         ),
         (
-            SingleReachCheck::Coverage(FenceRefused::Fencing(FencingRefusal::PageCap)),
+            SingleReachCheck::Coverage(FenceRefused::Fencing(FencingRefusal::PageCap(
+                crate::storage::page_coverage::SHORT_BY_ONE,
+            ))),
             "parks",
         ),
         (
@@ -4309,7 +4311,9 @@ fn a_page_cap_below_the_empty_page_refuses_in_each_record_step_before_any_write_
         page_cap: std::num::NonZeroU32::new(cap).unwrap(),
         ..record
     };
-    let refusal = SingleReachCheck::Coverage(FenceRefused::Fencing(FencingRefusal::PageCap));
+    let refusal = SingleReachCheck::Coverage(FenceRefused::Fencing(FencingRefusal::PageCap(
+        crate::storage::page_coverage::SHORT_BY_ONE,
+    )));
     let parks = |check: &SingleReachCheck, role, attempts| {
         let record = capped(restart_fixture::shard_record(attempts), empty - 1);
         let refused = Refused {

@@ -1860,7 +1860,9 @@ fn a_restart_s_park_on_a_record_no_host_can_complete_on_pages_record_uncompletab
     use crate::failover::restart::Check;
     use crate::storage::page_coverage::{FenceRefused, FencingRefusal};
     let read = crate::host::agent::tests::record(1, crate::host::agent::tests::OWN, None);
-    let page_cap = Check::Coverage(FenceRefused::Fencing(FencingRefusal::PageCap));
+    let page_cap = Check::Coverage(FenceRefused::Fencing(FencingRefusal::PageCap(
+        crate::storage::page_coverage::SHORT_BY_ONE,
+    )));
     for check in [Check::Named, page_cap] {
         let run = crate::host::link::tests::run(7);
         let parked = crate::host::agent::tests::parked_uncompletable(&read, check.clone(), run);

@@ -841,8 +841,21 @@ fn fence_refusing_an_undecodable_misplaced_or_oversized_page_writes_nothing() {
             pages: NonZeroU16::new(AT_ONCE as u16 + 1).unwrap(),
             ..capped
         };
+        // A page names the count of its shard's record: the planted page is stored again under the wide record's
+        // count, and the pages above the fixture's two are created under it. Page 1 stands empty and unfenced,
+        // which passes under any count.
+        let widened = CoveragePage {
+            format: PageFormat::Counted(wide.pages),
+            ..planted.clone()
+        };
+        let again = Write::Exact {
+            expect: version,
+            value: widened.encode(),
+        };
+        let again = store.clone().write(&key, &again);
+        assert!(matches!(again, Outcome::Committed(_)), "{again:?}");
         for at in capped.pages.get()..wide.pages.get() {
-            let empty = Write::Create(CoveragePage::default().encode());
+            let empty = Write::Create(CoveragePage::empty(wide.pages).encode());
             let created = store.clone().write(&Key::Page(shard(), at), &empty);
             assert!(matches!(created, Outcome::Committed(_)), "{created:?}");
         }
@@ -905,7 +918,7 @@ fn fence_refusing_a_saturated_page_that_holds_entries_writes_nothing() {
             fence,
             saturated,
             entries: super::encode_entries(entries),
-            ..CoveragePage::default()
+            ..CoveragePage::empty(record().pages)
         };
         let basis = writer.known(0).unwrap();
         client.replace(basis, planted.clone()).unwrap();
@@ -1103,7 +1116,7 @@ fn fence_unavailable_reads_adopt_nothing() {
 
 #[test]
 fn fencing_refuses_a_page_cap_below_the_empty_page() {
-    let empty = CoveragePage::default().encode().len();
+    let empty = CoveragePage::empty(record().pages).encode().len();
     for (cap, admitted) in [(empty - 1, false), (empty, true)] {
         let capped = ShardRecord {
             page_cap: NonZeroU32::new(cap as u32).unwrap(),
@@ -1111,7 +1124,9 @@ fn fencing_refuses_a_page_cap_below_the_empty_page() {
         };
         assert_eq!(
             Fencing::new(&capped, &earlier(), INTERVALS).err(),
-            (!admitted).then_some(FencingRefusal::PageCap)
+            (!admitted).then_some(FencingRefusal::PageCap(
+                crate::storage::page_coverage::SHORT_BY_ONE
+            ))
         );
     }
 }
@@ -1324,7 +1339,7 @@ fn fence_all_holds_each_page_to_the_page_bound_as_its_read_returns() {
                 fence,
                 saturated: false,
                 entries: super::encode_entries(&[entry(at, 1, 1), sibling]),
-                ..CoveragePage::default()
+                ..CoveragePage::empty(record().pages)
             };
             client
                 .replace(writer.known(at).unwrap(), planted.clone())
@@ -1402,7 +1417,7 @@ fn fence_all_reads_on_behind_a_read_that_returns_no_value_and_ends_at_a_store_er
         };
         (Client::open(counting, MemLog::default()).unwrap(), requests)
     };
-    let empty = CoveragePage::default();
+    let empty = CoveragePage::empty(record().pages);
 
     let store = seeded();
     let (mut client, requests) = counted(&store);
@@ -1534,7 +1549,7 @@ fn a_page_above_the_page_bound_is_refused_ahead_of_the_key_sort_and_of_the_rerea
             fence: earlier().get(),
             saturated: false,
             entries: super::encode_entries(&[first, sibling]),
-            ..CoveragePage::default()
+            ..CoveragePage::empty(record().pages)
         };
         assert_eq!(planted.encoded_len(), page_len(2), "{row}");
         let stored = stored_version(&store);
@@ -1802,7 +1817,10 @@ fn a_reread_of_a_format_1_page_under_the_own_fence_is_refused_by_the_table_or_as
         (
             "refused by the table",
             true,
-            Withdraw::Placement { page: 0 },
+            Withdraw::Placement {
+                page: 0,
+                counts: None,
+            },
         ),
         ("taken by the table", false, regressed()),
     ];
@@ -1835,7 +1853,7 @@ fn with_an_entry(fence: u64) -> CoveragePage {
         fence,
         saturated: false,
         entries: super::encode_entries(&[entry(0, 12, 13)]),
-        ..CoveragePage::default()
+        ..CoveragePage::empty(record().pages)
     }
 }
 
@@ -1996,7 +2014,7 @@ fn a_reread_of_an_oversized_page_below_the_fence_withdraws_as_a_regression() {
         fence: below(),
         saturated: false,
         entries: super::encode_entries(&[entry(0, 1, 1), sibling]),
-        ..CoveragePage::default()
+        ..CoveragePage::empty(record().pages)
     };
     reread_of_a_planted_page_withdraws("oversized", &capped, None, planted, regressed());
 }
@@ -2018,7 +2036,7 @@ fn a_reread_of_an_undecodable_or_misplaced_page_below_the_fence_withdraws_as_a_r
             fence: below(),
             saturated: false,
             entries,
-            ..CoveragePage::default()
+            ..CoveragePage::empty(record().pages)
         };
         reread_of_a_planted_page_withdraws(row, &record(), None, planted, regressed());
     }
@@ -2036,7 +2054,7 @@ fn a_reread_of_a_page_past_the_interval_bound_below_the_fence_withdraws_as_a_reg
         fence: below(),
         saturated: false,
         entries: super::encode_entries(&intervals),
-        ..CoveragePage::default()
+        ..CoveragePage::empty(record().pages)
     };
     reread_of_a_planted_page_withdraws("past the bound", &record(), None, planted, regressed());
 }
@@ -2476,7 +2494,7 @@ fn a_reread_of_a_saturated_page_below_the_known_version_withdraws_as_a_regressio
         fence: earlier().get(),
         saturated: true,
         entries: Vec::new(),
-        ..CoveragePage::default()
+        ..CoveragePage::empty(record().pages)
     };
     for (road, limit) in roads() {
         let store = seeded();
@@ -2504,7 +2522,7 @@ fn stored_by_earlier(entries: &[Entry]) -> Shared {
         fence: earlier().get(),
         saturated: false,
         entries: super::encode_entries(entries),
-        ..CoveragePage::default()
+        ..CoveragePage::empty(record().pages)
     };
     client.replace(writer.known(0).unwrap(), planted).unwrap();
     store

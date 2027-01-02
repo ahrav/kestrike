@@ -85,16 +85,16 @@ fn a_page_of_thirty_six_entries_reads_the_near_cap_control_s_fault_gauge() {
             .map(|n| invalidated(&mut scene, &mut client, pages, (1, n), now))
             .map(|entry| entry.coverage.largest)
             .collect();
-        assert_eq!((NEAR_CAP_ENTRIES, NEAR_CAP_BYTES), (36, 1_941));
+        assert_eq!((NEAR_CAP_ENTRIES, NEAR_CAP_BYTES), (36, 1_943));
         let twin = controls::coverage_page_near_cap();
         assert_eq!(
             (largest[35], twin.fault),
-            (Gauge::known(1_747, 1_941), Gauge::known(1_747, 1_941)),
-            "19 bytes and 36 entries of 48 bytes"
+            (Gauge::known(1_749, 1_943), Gauge::known(1_749, 1_943)),
+            "21 bytes and 36 entries of 48 bytes"
         );
         assert_eq!(
             (largest[34], twin.clean),
-            (Gauge::known(1_699, 1_941), Gauge::known(1_746, 1_941)),
+            (Gauge::known(1_701, 1_943), Gauge::known(1_748, 1_943)),
             "35 entries, and one byte below the fault gauge, which no page length equals"
         );
     });
@@ -119,7 +119,7 @@ fn a_stream_of_new_keys_fires_the_near_cap_row_ahead_of_each_saturated_page_and_
             (coverage.saturated, coverage.largest)
         };
         let saturated = |pages: u64| Gauge::known(pages, 8);
-        let page_of_entries = |entries: u64| Gauge::known(19 + 48 * entries, 1_941);
+        let page_of_entries = |entries: u64| Gauge::known(21 + 48 * entries, 1_943);
         assert_eq!(
             read(79),
             (saturated(0), page_of_entries(10)),

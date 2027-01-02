@@ -869,7 +869,7 @@ fn a_resume_keeps_the_invalidations_an_earlier_generation_acknowledged() {
                 1 => Vec::new(),
                 _ => encode_entries(&[(key, interval)]),
             },
-            ..CoveragePage::default()
+            ..CoveragePage::empty(pages)
         };
         let held = original.clone();
         edited(

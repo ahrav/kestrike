@@ -3007,7 +3007,7 @@ fn a_takeover_refuses_the_stored_record_of_another_attachment_whatever_refusal_m
                 ..healthy
             },
             Some(Check::Coverage(FenceRefused::Fencing(
-                FencingRefusal::PageCap,
+                FencingRefusal::PageCap(crate::storage::page_coverage::SHORT_BY_ONE),
             ))),
         ),
         (

@@ -4730,9 +4730,12 @@ fn a_held_invalidate_settles_by_the_warm_loaders_exclusion_rule_on_each_directed
         let page = cell.world.page_key(1);
         let mut client = crate::storage::store_tests::client(&cell.world.records);
         let read = client.read::<CoveragePage>(page).expect("a seeded page");
-        client
-            .replace(&read, value(&cell))
-            .expect("the page commits");
+        // The row's page stands under the count that the seeded page names.
+        let value = CoveragePage {
+            format: read.value().format,
+            ..value(&cell)
+        };
+        client.replace(&read, value).expect("the page commits");
         cell.unsettled.push((1, page, held_by));
         let events = cell.world.events.len();
         cell.settle_held(T);
@@ -4835,7 +4838,7 @@ fn a_saturated_page_excludes_a_captured_object_at_every_version() {
             fence: super::degraded::fence_of(T),
             saturated,
             entries,
-            ..CoveragePage::default()
+            format: read.value().format,
         };
         client.replace(&read, value).expect("the page commits");
         cell.unsettled.push((1, page, T));

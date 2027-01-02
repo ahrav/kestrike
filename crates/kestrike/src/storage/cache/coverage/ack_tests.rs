@@ -5,8 +5,9 @@
 use super::{
     Cover, Entry, Fencing, Interval, Progress, Withdraw, decode_entries, page_len, page_of,
 };
+use crate::failover::records::{CoveragePage, PageFormat, Record};
 use crate::storage::store::sim::{Arm, MemLog, Shared};
-use crate::storage::store::{Client, Key, Outcome, Refusal};
+use crate::storage::store::{Client, Key, Outcome, Refusal, Store, Write};
 use crate::storage::store_tests::{client, page, record, seeded, shard};
 use crate::storage::{CacheVersion, session_at};
 
@@ -20,18 +21,20 @@ fn one_dense_page_reserves_only_its_observed_entries() {
     let entries: Vec<_> = (0..64)
         .map(|nth| (super::key_on(0, settings.pages, nth), interval(5, 9)))
         .collect();
-    let read = client
-        .read::<crate::failover::records::CoveragePage>(Key::Page(shard(), 0))
-        .unwrap();
-    client
-        .replace(
-            &read,
-            crate::failover::records::CoveragePage {
-                entries: super::encode_entries(&entries),
-                ..read.value().clone()
-            },
-        )
-        .unwrap();
+    let read = client.read::<CoveragePage>(Key::Page(shard(), 0)).unwrap();
+    // The page stands under the count of the record that the fencing below is built from, which the store
+    // double's own write plants: a client's replacement keeps the count of the page it replaces.
+    let dense = CoveragePage {
+        entries: super::encode_entries(&entries),
+        format: PageFormat::Counted(settings.pages),
+        ..read.value().clone()
+    };
+    let planted = Write::Exact {
+        expect: read.version(),
+        value: dense.encode(),
+    };
+    let planted = store.clone().write(&Key::Page(shard(), 0), &planted);
+    assert!(matches!(planted, Outcome::Committed(_)), "{planted:?}");
     let mut fencing = Fencing::new(&settings, &session_at(3, 1), 4).unwrap();
     assert_eq!(fencing.fence(&mut client, 0), Ok(Progress::Done));
     assert_eq!(fencing.coverage.full, entries.len());
@@ -788,7 +791,8 @@ fn a_page_saturated_in_memory_answers_from_its_acknowledged_value() {
         fencing.hold((beside.next().unwrap(), interval(1, 1)));
         held += 1;
     }
-    assert!(page_len(1 + held) > 20_467 && page_len(held) <= 20_467);
+    let cap = record().page_cap.get() as usize;
+    assert!(page_len(1 + held) > cap && page_len(held) <= cap);
     assert!(!fencing.known(at).unwrap().value().saturated);
     assert!(fencing.acknowledged_blocks(entry));
     assert!(!fencing.acknowledged_blocks(absent));

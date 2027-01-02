@@ -1846,7 +1846,7 @@ pub(super) fn uncompletable(exit: &Exit) -> bool {
     };
     matches!(
         check,
-        Check::Named | Check::Coverage(Fenced(FencingRefusal::PageCap))
+        Check::Named | Check::Coverage(Fenced(FencingRefusal::PageCap(_)))
     )
 }
 
@@ -2218,7 +2218,8 @@ enum Coverage {
 /// The class of a coverage refusal. A fence that is no activated session shows no later tenure, and parks with the
 /// damaged pages: a page whose record or entries fail the fencing checks, a page the store holds no record of, and a
 /// `C_page` below the encoded empty page. A page stored in format 1 that the tenure's placement would give another
-/// meaning parks with them: the stored page stands until the shard is made again.
+/// meaning parks with them: the stored page stands until the shard is made again. A page of format 3 that names
+/// another page count than the record's parks with them too: it stands until the record's count is put back.
 fn coverage(refused: &FenceRefused) -> Coverage {
     match refused {
         FenceRefused::Fence(Withdraw::NewerFence { fence, .. })
@@ -2232,7 +2233,7 @@ fn coverage(refused: &FenceRefused) -> Coverage {
             | Withdraw::Placement { .. }
             | Withdraw::Store(StoreError::Codec(_) | StoreError::Absent),
         )
-        | FenceRefused::Fencing(FencingRefusal::PageCap) => Coverage::Parks,
+        | FenceRefused::Fencing(FencingRefusal::PageCap(_)) => Coverage::Parks,
         FenceRefused::Fence(Withdraw::Store(_) | Withdraw::NoPage { .. } | Withdraw::Unpaired)
         | FenceRefused::Fencing(FencingRefusal::Shard | FencingRefusal::Generation)
         | FenceRefused::Unresolved { .. } => Coverage::Sequence,
@@ -2306,7 +2307,7 @@ fn fresh_class(check: &fresh::Check, outer: &fresh::Check) -> Exit {
         F::Fence(withdraw) => fenced(FenceRefused::Fence(*withdraw)),
         F::Fencing(refusal) => fenced(FenceRefused::Fencing(*refusal)),
         // The page cap the record checks refused is the fence's `PageCap` ahead of the bump, and parks as it does.
-        F::PageCap => fenced(FenceRefused::Fencing(FencingRefusal::PageCap)),
+        F::PageCap(refusal) => fenced(FenceRefused::Fencing(*refusal)),
         F::UnresolvedPage { page } => fenced(FenceRefused::Unresolved { page: *page }),
         F::Unobserved
         | F::Volume(_)

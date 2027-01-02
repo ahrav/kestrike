@@ -59,7 +59,12 @@ fn a_write_of_unknown_outcome_ends_the_cycle_as_unknown() {
     let page = Key::Page(Shard::new(shard().get() + 1).unwrap(), 0);
     for count in [1, 2] {
         store.schedule(Arm::Timeout { commit: false });
-        let created = owner.create(page, CoveragePage::default()).map(drop);
+        let created = owner
+            .create(
+                page,
+                CoveragePage::empty(crate::storage::store_tests::record().pages),
+            )
+            .map(drop);
         assert_eq!(created, Err(StoreError::Unknown));
         let cell = (RecordClass::Page, Tallied::Unknown, count);
         assert_eq!(nonzero(owner.outcomes()), [cell]);
@@ -164,7 +169,12 @@ fn each_tallied_outcome_ends_the_cycle_exactly_where_it_is_unknown_or_unavailabl
     unavailable::<VolumeRecord>(&mut owner, &store, volume, 2);
     store.schedule(Arm::Timeout { commit: false });
     let page = Key::Page(Shard::new(shard().get() + 1).unwrap(), 0);
-    let created = owner.create(page, CoveragePage::default()).map(drop);
+    let created = owner
+        .create(
+            page,
+            CoveragePage::empty(crate::storage::store_tests::record().pages),
+        )
+        .map(drop);
     assert_eq!(created, Err(StoreError::Unknown));
     let cells = [
         (RecordClass::Volume, Tallied::Unavailable, 2),

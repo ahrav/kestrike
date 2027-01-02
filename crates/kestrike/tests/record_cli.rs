@@ -136,20 +136,19 @@ fn each_record_kind_prints_under_its_key_with_its_format_line() {
          event: seq 2 ended host 12 era 2 instance i-0a1b2c3d\n"
     );
     assert_prints("volume#vol-0a", &volume_record().encode(), &volume_lines);
-    let page_lines = "key: page#7#1\nformat: 2\nfence: 9 generation 0 epoch 9\nsaturated: false\nentries: 40 bytes\n\
+    let page_lines = "key: page#7#1\nformat: 3\npages: 4\nfence: 9 generation 0 epoch 9\nsaturated: false\n\
+         entries: 40 bytes\n\
          bytes: 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f\n\
          bytes: 2021222324252627\n";
     assert_prints("page#7#1", &page().encode(), page_lines);
-    // A page stored in format 1 prints that format on its first line and the same fields.
-    let stored_earlier = CoveragePage {
-        format: PageFormat::Prefix,
-        ..page()
-    };
-    assert_prints(
-        "page#7#1",
-        &stored_earlier.encode(),
-        &page_lines.replace("format: 2", "format: 1"),
-    );
+    // A page stored in format 1 or 2 prints that format on its first line and the same fields but the page
+    // count, which a page of those formats does not name.
+    for (format, number) in [(PageFormat::Prefix, 1), (PageFormat::Hashed, 2)] {
+        let stored_earlier = CoveragePage { format, ..page() };
+        let lines = page_lines.replace("format: 3\npages: 4\n", &format!("format: {number}\n"));
+        assert_ne!(lines, page_lines, "format {number}");
+        assert_prints("page#7#1", &stored_earlier.encode(), &lines);
+    }
     let census_lines = "key: standbys#3\nformat: 1\nzone: 3\nslots: 2\n\
          slot: shard 7 generation 3 owner 11 attempts 4 host 12\n\
          slot: shard 9 generation 5 owner 21 attempts 2 host 22\n";
@@ -865,7 +864,7 @@ fn the_decoder_takes_the_written_versions_that_lie_inside_the_read_range_version
         [
             (Family::ShardRecord, vec![2, 3, 4, 5, 6, 7]),
             (Family::VolumeRecord, vec![2, 3, 4, 5]),
-            (Family::CoveragePage, vec![2]),
+            (Family::CoveragePage, vec![3]),
             (Family::Census, vec![1]),
             (Family::Receipt, vec![1, 3]),
             (Family::AttachmentEra, vec![1, 2, 3, u32::MAX]),

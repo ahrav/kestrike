@@ -1433,7 +1433,9 @@ fn each_parked_refusal_of_a_single_reach_sequence_reads_its_entry_in_the_host_s_
         raced(&store);
         (store, local)
     };
-    let page_cap = FenceRefused::Fencing(FencingRefusal::PageCap);
+    let page_cap = FenceRefused::Fencing(FencingRefusal::PageCap(
+        crate::storage::page_coverage::SHORT_BY_ONE,
+    ));
     let past = crate::failover::records::PastLimit {
         version: 7,
         ..crate::failover::restart::tests::past_limit(3)

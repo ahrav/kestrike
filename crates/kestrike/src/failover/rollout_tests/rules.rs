@@ -2909,7 +2909,9 @@ fn the_park_of_a_restart_refused_on_a_record_no_host_can_complete_on_grades_as_a
     use crate::failover::restart::Check;
     use crate::host::agent::tests::parked_uncompletable;
     use crate::storage::page_coverage::{FenceRefused, FencingRefusal};
-    let page_cap = Check::Coverage(FenceRefused::Fencing(FencingRefusal::PageCap));
+    let page_cap = Check::Coverage(FenceRefused::Fencing(FencingRefusal::PageCap(
+        crate::storage::page_coverage::SHORT_BY_ONE,
+    )));
     for check in [Check::Named, page_cap] {
         let mut world = solo();
         let mut gate = super::gate();

@@ -23,7 +23,7 @@ use kestrike::failover::identity::Key as ReservationKey;
 use kestrike::failover::loss::{Cause, FenceMark, JudgedTenure, Phase, Receipt, Request};
 use kestrike::failover::records::{
     AttachmentEvent, CodecError, CoveragePage, CreationSource, EventKind, Label, LabelState,
-    Layout, Lineage, Modification, NamedCheckpoint, Record, RecordedPair, ShardRecord,
+    Layout, Lineage, Modification, NamedCheckpoint, PageFormat, Record, RecordedPair, ShardRecord,
     StatedLimits, Suffix, TenureBinding, VolumeId, VolumeRecord, VolumeState,
 };
 use kestrike::failover::retire::Target;
@@ -483,14 +483,19 @@ fn volume_lines(out: &mut String, record: &VolumeRecord) {
     }
 }
 
-/// The page's fields behind the `format:` line of [`decoded`], which reports the page's format from its bytes.
+/// The page's fields behind the `format:` line of [`decoded`], which reports the page's format from its bytes. A
+/// page of format 3 prints the page count it names as `pages:`, the name the shard record's count prints under; a
+/// page of format 1 or 2 names none and prints no such line.
 fn page_lines(out: &mut String, page: &CoveragePage) {
     let CoveragePage {
         fence,
         saturated,
         entries,
-        format: _,
+        format,
     } = page;
+    if let PageFormat::Counted(pages) = format {
+        line(out, "pages", pages);
+    }
     line(out, "fence", parts(*fence));
     line(out, "saturated", saturated);
     line(out, "entries", format!("{} bytes", entries.len()));

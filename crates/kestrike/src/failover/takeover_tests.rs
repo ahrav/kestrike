@@ -4407,7 +4407,9 @@ fn a_takeover_fences_the_coverage_pages_before_its_capability_and_a_fencing_refu
         (refused.check.clone(), refused.recovery),
         (
             Check::Coverage(crate::storage::page_coverage::FenceRefused::Fencing(
-                crate::storage::page_coverage::FencingRefusal::PageCap
+                crate::storage::page_coverage::FencingRefusal::PageCap(
+                    crate::storage::page_coverage::SHORT_BY_ONE
+                )
             )),
             None
         )
@@ -4767,7 +4769,9 @@ fn a_takeover_refuses_a_record_replaced_behind_its_compare_and_swap_ahead_of_its
         ..record
     };
     let page_cap = Check::Coverage(FenceRefused::Fencing(
-        crate::storage::page_coverage::FencingRefusal::PageCap,
+        crate::storage::page_coverage::FencingRefusal::PageCap(
+            crate::storage::page_coverage::SHORT_BY_ONE,
+        ),
     ));
     let unfenced = restart_tests::fences(&restart_tests::store(shard_record(), with_c()));
     let path = takeover(Target::of(&shard_record()), c_host());
@@ -6465,5 +6469,86 @@ fn a_registrant_under_a_removed_mark_s_number_reads_ended_and_the_takeover_preem
             left,
             "the preempt names A's key alone"
         );
+    }
+}
+
+/// A takeover on another host: a writer outside the product lowered the record's page count behind the owner's
+/// whole fence of four pages, by one and to one. C's takeover runs every device step and is refused at the
+/// fencing of page 0, whose refusal names the four pages the stored page was written under and the record's
+/// count, and every page stands as it stood, the invalidation on the last page among them. A takeover that
+/// fenced the pages below the lowered count would serve the version that invalidation covers.
+#[test]
+fn a_takeover_over_a_page_count_lowered_behind_the_owner_s_whole_fence_is_turned_away_with_no_page_written()
+ {
+    use crate::storage::page_coverage::{FenceRefused, Withdraw};
+    use crate::storage::store_tests::{pages_of, recounted_behind_a_fence};
+    let four = ShardRecord {
+        pages: std::num::NonZeroU16::new(4).unwrap(),
+        ..shard_record()
+    };
+    let tenure = crate::net::ownership::session_of(four.generation.get() as u32, 8);
+    for count in [3, 1] {
+        let store = restart_tests::store(four, with_c());
+        let (counts, stood) = recounted_behind_a_fence(&store, tenure, count);
+        fence_owner(&store);
+        let mut card = Card::new(c_pair(), &a_holds_c_registered());
+        let refused = takeover_of(&store, c_host())
+            .run(&mut client(&store), &stored_c(), &mut card)
+            .unwrap_err();
+        let placement = Withdraw::Placement {
+            page: 0,
+            counts: Some(counts),
+        };
+        assert_eq!(
+            refused.check,
+            Check::Coverage(FenceRefused::Fence(placement)),
+            "{count} pages"
+        );
+        assert_eq!(pages_of(&store, four.pages), stood, "{count} pages");
+    }
+}
+
+/// A takeover over a page of an earlier format that fills its cap. The one page of the shard stands in format 1
+/// or 2 with two acknowledged invalidations, 115 bytes, under the owner's fence. Under a cap of 117 bytes C's
+/// fence stores it in format 3 with both entries, and under 116 it stores it saturated. Either way the tenure
+/// that took over admits no version that the two invalidations cover. A fence that stored the entries above the
+/// cap would leave a page that the next start refuses, and one that dropped an entry would serve its version.
+#[test]
+fn a_takeover_over_a_page_of_an_earlier_format_that_fills_its_cap_keeps_what_the_page_blocked() {
+    use crate::failover::records::CoveragePage;
+    use crate::storage::CacheVersion;
+    use crate::storage::store_tests::{full_page_of_an_earlier_format, pages_of};
+    let tenure = crate::net::ownership::session_of(shard_record().generation.get() as u32, 8);
+    for (format, cap, saturated) in [
+        (1, 116, true),
+        (1, 117, false),
+        (2, 116, true),
+        (2, 117, false),
+    ] {
+        let row = format!("format {format} under a cap of {cap} bytes");
+        let one = ShardRecord {
+            pages: std::num::NonZeroU16::MIN,
+            page_cap: std::num::NonZeroU32::new(cap).unwrap(),
+            ..shard_record()
+        };
+        let store = restart_tests::store(one, with_c());
+        let keys = full_page_of_an_earlier_format(&store, format, tenure);
+        fence_owner(&store);
+        let mut card = Card::new(c_pair(), &a_holds_c_registered());
+        let taken = takeover_of(&store, c_host())
+            .run(&mut client(&store), &stored_c(), &mut card)
+            .unwrap();
+        for key in keys {
+            let admits = |version| taken.fencing().admits(&key, CacheVersion(version));
+            assert!(!admits(5) && !admits(9), "{row}");
+            assert_eq!(admits(10), !saturated, "{row}");
+        }
+        let stored = CoveragePage::decode(&pages_of(&store, one.pages)[0].value).unwrap();
+        assert_eq!(
+            (stored.saturated, stored.entries.is_empty()),
+            (saturated, saturated),
+            "{row}"
+        );
+        assert!(stored.encoded_len() <= cap as usize, "{row}");
     }
 }

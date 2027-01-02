@@ -965,7 +965,7 @@ fn fresh_activation_preserves_inherited_coverage_and_saturation() {
                         Interval::new(CacheVersion(5), CacheVersion(9)).unwrap(),
                     )])
                 },
-                ..CoveragePage::default()
+                ..CoveragePage::empty(pages)
             };
             let mut client = client(&store);
             let read = client
@@ -1482,7 +1482,14 @@ fn cases() -> Vec<Case> {
                 page_cap: restart::tests::below_the_empty_page(),
                 ..shard_record(0)
             },
-            ..case("page cap", Check::PageCap, Flip::None, 0)
+            ..case(
+                "page cap",
+                Check::PageCap(crate::storage::page_coverage::FencingRefusal::PageCap(
+                    crate::storage::page_coverage::SHORT_BY_ONE,
+                )),
+                Flip::None,
+                0,
+            )
         },
         // The page cap's check stands behind the last standing record check, whose refusal requests the flip.
         Case {
@@ -3934,6 +3941,39 @@ fn no_sequence_of_starts_of_two_shards_of_one_host_leaves_both_a_right_to_serve_
         }
     }
     assert_eq!((sequences, both, first), (5_460, 0, 4_368));
+}
+
+/// A first start that kept nothing: a writer outside the product lowered the record's page count behind the
+/// whole fence that the generation before left on four pages, by one and to one. The start is refused at the
+/// fencing of page 0, whose refusal names the four pages the stored page was written under and the record's
+/// count, with no flip, and every page stands as it stood, the invalidation on the last page among them. A start
+/// that fenced the pages below the lowered count would serve the version that invalidation covers.
+#[test]
+fn a_first_start_over_a_page_count_lowered_behind_a_whole_fence_is_turned_away_with_no_page_written()
+ {
+    use crate::storage::store_tests::{pages_of, recounted_behind_a_fence};
+    let inherited = crate::storage::session_at(2, 0).get();
+    let four = ShardRecord {
+        pages: std::num::NonZeroU16::new(4).unwrap(),
+        ..shard_record(0)
+    };
+    for count in [3, 1] {
+        let store = store(four, volume_record());
+        let (counts, stood) = recounted_behind_a_fence(&store, inherited, count);
+        let log = Log::default();
+        let (mut card, mut local) = (Card::new(&log), records(&log));
+        let refused = run(&store, &mut plane(), &mut local, &mut card).unwrap_err();
+        let placement = Withdraw::Placement {
+            page: 0,
+            counts: Some(counts),
+        };
+        assert_eq!(
+            (refused.check.clone(), refused.flip),
+            (Check::Fence(placement), None),
+            "{count} pages"
+        );
+        assert_eq!(pages_of(&store, four.pages), stood, "{count} pages");
+    }
 }
 
 #[path = "fresh_resume_tests.rs"]

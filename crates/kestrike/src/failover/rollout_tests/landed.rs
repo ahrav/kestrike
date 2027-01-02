@@ -45,7 +45,7 @@ const LANDED: &[Row] = &[
     ("TakeoverFence", (2, u32::MAX), (2, 2)),
     ("WaveGrade", (3, u32::MAX), (3, 3)),
     ("GenerationWait", (1, 1), (1, 1)),
-    ("SuffixRun", (0, 7), (2, 3)),
+    ("SuffixRun", (0, 7), (2, 7)),
     ("SuffixBound", (1, 2), (2, 2)),
 ];
 
@@ -56,7 +56,7 @@ const ENTERED: &[Row] = &[];
 const TABLE: &[Row] = &[
     ("ShardRecord", (2, 7), (2, 7)),
     ("VolumeRecord", (2, 5), (2, 5)),
-    ("CoveragePage", (1, 2), (2, 2)),
+    ("CoveragePage", (1, 3), (3, 3)),
     ("Census", (1, 1), (1, 1)),
     ("Receipt", (1, 4), (1, 1)),
     ("HostRecord", (2, 2), (2, 2)),
@@ -175,7 +175,7 @@ const MAPPINGS_WRITER: Versions = Versions {
     writes: (5, 5),
 };
 
-const BREAKS: [Break; 47] = [
+const BREAKS: [Break; 48] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -682,6 +682,21 @@ const BREAKS: [Break; 47] = [
             after: Versions {
                 reads: (9, 16),
                 writes: (16, 16),
+            },
+            work: "format-step-migrations",
+        },
+    },
+    Break {
+        family: "CoveragePage",
+        change: "coverage-page-names-its-page-count",
+        migration: Migration::Owed {
+            before: Versions {
+                reads: (1, 2),
+                writes: (2, 2),
+            },
+            after: Versions {
+                reads: (1, 3),
+                writes: (3, 3),
             },
             work: "format-step-migrations",
         },

@@ -9668,7 +9668,11 @@ fn a_park_of_a_fresh_or_a_retired_role_takes_its_status_at_its_first_read_of_ano
             Unserved::Reach => Exit::Refused(Refusal::SingleReach(SingleReachCheck::Reach(
                 Reach::Attached,
             ))),
-            Unserved::PageCap => Exit::Refused(Refusal::Fresh(fresh::Check::PageCap)),
+            Unserved::PageCap => Exit::Refused(Refusal::Fresh(fresh::Check::PageCap(
+                crate::storage::page_coverage::FencingRefusal::PageCap(
+                    crate::storage::page_coverage::SHORT_BY_ONE,
+                ),
+            ))),
             Unserved::Retired => Exit::Retired,
         };
         assert_eq!(ending.exit, exit, "{row:?}");

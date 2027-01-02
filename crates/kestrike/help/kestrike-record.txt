@@ -198,7 +198,9 @@ Compound values can share a line. Collections print a count and item lines:
   sealed, largest_units and admitted, true or false) and `events` with
   one `event` line for each
   attachment event (its number, kind, host, era and instance).
-- a coverage page: `fence`, `saturated` and `entries`, the count of entry
+- a coverage page: `pages`, the page count that a page of format 3 names
+  (a page of format 1 or 2 names none and prints no such line), `fence`,
+  `saturated` and `entries`, the count of entry
   bytes, with up to 32 bytes in hexadecimal on each `bytes` line.
 - a census: `zone` and `slots` with one `slot` line for each reserved
   slot: its shard, the generation, owner and attempt counter it was

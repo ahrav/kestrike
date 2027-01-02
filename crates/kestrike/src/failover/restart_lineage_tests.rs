@@ -605,7 +605,9 @@ fn a_lineage_restart_refuses_a_record_replaced_behind_its_bump_ahead_of_its_comp
     };
     let confirmed = Check::Lineage(Lineage::Confirm(Box::new(Check::Named)));
     let page_cap = Check::Coverage(FenceRefused::Fencing(
-        crate::storage::page_coverage::FencingRefusal::PageCap,
+        crate::storage::page_coverage::FencingRefusal::PageCap(
+            crate::storage::page_coverage::SHORT_BY_ONE,
+        ),
     ));
     let unfenced = fences(&seeded(named(), handed()));
     let rows = [

@@ -9189,7 +9189,7 @@ fn full_pages(record: &ShardRecord) -> Vec<Vec<u8>> {
     let encoded = |(page, entries): (usize, Vec<u8>)| {
         let value = CoveragePage {
             entries,
-            ..CoveragePage::default()
+            ..CoveragePage::empty(record.pages)
         };
         let encoded = value.encode();
         assert_eq!(encoded.len(), cap, "page {page} is full");
@@ -12069,7 +12069,7 @@ fn the_start_s_budget_holds_a_coverage_of_the_stated_entries_beside_a_plan_at_th
     let empty = crate::storage::volume_fixture::fenced(&[]);
     let copy = |entries| empty.successor_bytes(entries, false);
     let page_len = crate::storage::page_coverage::page_len;
-    assert_eq!(page_len(0), 19);
+    assert_eq!(page_len(0), 21);
     assert!(page_len(1_364) <= 65_536 && 65_536 < page_len(1_365));
     for (volume, object, keys) in largest {
         let plan = sized(volume, object, keys).expect("the sizing plans");

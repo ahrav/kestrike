@@ -1011,7 +1011,7 @@ fn a_create_at_a_version_the_watermark_holds_regresses_and_withdraws_the_client(
     let page = Key::Page(shard(), 1);
     let log = Log::default();
     logged(&FakeTable::new(), &log)
-        .create(page, CoveragePage::default())
+        .create(page, CoveragePage::empty(std::num::NonZeroU16::MIN))
         .unwrap();
     // The log holds a mark for the page and this table holds no item, so the
     // page's create commits at version 1, which the watermark already holds.

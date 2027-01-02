@@ -1502,7 +1502,9 @@ fn a_restart_flips_only_on_observed_evidence() {
         Check::PastLimit(past_limit(2)),
         Check::SuffixOnly,
         Check::Named,
-        Check::Coverage(FenceRefused::Fencing(FencingRefusal::PageCap)),
+        Check::Coverage(FenceRefused::Fencing(FencingRefusal::PageCap(
+            crate::storage::page_coverage::SHORT_BY_ONE,
+        ))),
         Check::Coverage(FenceRefused::Fence(Withdraw::NewerFence {
             page: 0,
             fence: 9,
@@ -3557,7 +3559,9 @@ fn a_page_cap_below_the_empty_page_refuses_before_any_command() {
     assert_eq!(
         refused.check,
         Check::Coverage(crate::storage::page_coverage::FenceRefused::Fencing(
-            crate::storage::page_coverage::FencingRefusal::PageCap
+            crate::storage::page_coverage::FencingRefusal::PageCap(
+                crate::storage::page_coverage::SHORT_BY_ONE
+            )
         ))
     );
     assert_eq!(
@@ -5256,4 +5260,80 @@ fn a_served_poll_reads_no_own_entry_from_a_key_after_a_legacy_prefix_left() {
         Ok(())
     );
     assert_eq!(served_poll(admitted, &later, None), Verdict::Unobserved);
+}
+
+/// A restart on the host that served: a writer outside the product lowered the record's page count behind the
+/// tenure's whole fence of four pages, by one and to one. The restart is refused at the fencing of page 0, whose
+/// refusal names the four pages the stored page was written under and the record's count, with no flip, and
+/// every page stands as it stood, the invalidation on the last page among them. A restart that fenced the pages
+/// below the lowered count would hold a coverage with no entry of that key and serve the version it covers.
+#[test]
+fn a_restart_over_a_page_count_lowered_behind_its_whole_fence_is_turned_away_with_no_page_written()
+{
+    use crate::storage::page_coverage::{FenceRefused, Withdraw};
+    use crate::storage::store_tests::{pages_of, recounted_behind_a_fence};
+    let four = ShardRecord {
+        pages: std::num::NonZeroU16::new(4).unwrap(),
+        ..shard_record(2)
+    };
+    let tenure = crate::net::ownership::session_of(four.generation.get() as u32, 4);
+    for count in [3, 1] {
+        let store = store(four, volume_record());
+        let (counts, stood) = recounted_behind_a_fence(&store, tenure, count);
+        let mut card = Card::new();
+        let refused = restart()
+            .run(&mut client(&store), &sample(), &mut card)
+            .unwrap_err();
+        let placement = Withdraw::Placement {
+            page: 0,
+            counts: Some(counts),
+        };
+        assert_eq!(
+            (refused.check, refused.flip),
+            (Check::Coverage(FenceRefused::Fence(placement)), None),
+            "{count} pages"
+        );
+        assert_eq!(pages_of(&store, four.pages), stood, "{count} pages");
+    }
+}
+
+/// A restart over a page of an earlier format that fills its cap. The one page of the shard stands in format 1 or
+/// 2 with two acknowledged invalidations, 115 bytes, under the tenure's fence. Under a cap of 117 bytes the
+/// restart's fence stores it in format 3 with both entries, and under 116 it stores it saturated. Either way the
+/// restarted tenure admits no version that the two invalidations cover. A fence that stored the entries above the
+/// cap would leave a page that the next start refuses, and one that dropped an entry would serve its version.
+#[test]
+fn a_restart_over_a_page_of_an_earlier_format_that_fills_its_cap_keeps_what_the_page_blocked() {
+    use crate::failover::records::{CoveragePage, Record};
+    use crate::storage::CacheVersion;
+    use crate::storage::store_tests::{full_page_of_an_earlier_format, pages_of};
+    let tenure = crate::net::ownership::session_of(shard_of().generation.get() as u32, 4);
+    for (format, cap, saturated) in [
+        (1, 116, true),
+        (1, 117, false),
+        (2, 116, true),
+        (2, 117, false),
+    ] {
+        let row = format!("format {format} under a cap of {cap} bytes");
+        let one = ShardRecord {
+            pages: std::num::NonZeroU16::MIN,
+            page_cap: std::num::NonZeroU32::new(cap).unwrap(),
+            ..shard_record(2)
+        };
+        let store = store(one, volume_record());
+        let keys = full_page_of_an_earlier_format(&store, format, tenure);
+        let restarted = reach_fb(&store, &mut Card::new(), &sample());
+        for key in keys {
+            let admits = |version| restarted.fencing().admits(&key, CacheVersion(version));
+            assert!(!admits(5) && !admits(9), "{row}");
+            assert_eq!(admits(10), !saturated, "{row}");
+        }
+        let stored = CoveragePage::decode(&pages_of(&store, one.pages)[0].value).unwrap();
+        assert_eq!(
+            (stored.saturated, stored.entries.is_empty()),
+            (saturated, saturated),
+            "{row}"
+        );
+        assert!(stored.encoded_len() <= cap as usize, "{row}");
+    }
 }

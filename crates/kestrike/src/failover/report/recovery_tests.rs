@@ -403,9 +403,16 @@ fn fresh_refusals_read_their_check_store_class_and_next_step() {
             Some(StoreClass::Refused)
         )
     );
-    let page_cap = crate::storage::page_coverage::FencingRefusal::PageCap;
+    let page_cap = crate::storage::page_coverage::FencingRefusal::PageCap(
+        crate::storage::page_coverage::SHORT_BY_ONE,
+    );
     for (check, next) in [
-        (fresh::Check::PageCap, RecoveryNext::Stop),
+        (
+            fresh::Check::PageCap(crate::storage::page_coverage::FencingRefusal::PageCap(
+                crate::storage::page_coverage::SHORT_BY_ONE,
+            )),
+            RecoveryNext::Stop,
+        ),
         (fresh::Check::Fencing(page_cap), RecoveryNext::Restart),
     ] {
         let refused = fresh::Refused { check, flip: None };
@@ -738,7 +745,10 @@ fn restart_checks(
             None,
         ),
         (
-            restart::Check::Coverage(FenceRefused::Fence(Withdraw::Placement { page: 0 })),
+            restart::Check::Coverage(FenceRefused::Fence(Withdraw::Placement {
+                page: 0,
+                counts: None,
+            })),
             None,
         ),
         (
@@ -865,7 +875,13 @@ fn fresh_checks(
         (fresh::Check::Fence(Withdraw::Store(fence)), Some(fenced)),
         (fresh::Check::Fence(Withdraw::NoPage { page: 0 }), None),
         (fresh::Check::Fence(Withdraw::Malformed { page: 0 }), None),
-        (fresh::Check::Fence(Withdraw::Placement { page: 0 }), None),
+        (
+            fresh::Check::Fence(Withdraw::Placement {
+                page: 0,
+                counts: None,
+            }),
+            None,
+        ),
         (fresh::Check::Fence(Withdraw::Unpaired), None),
         (fresh::Check::UnresolvedPage { page: 0 }, None),
         (
