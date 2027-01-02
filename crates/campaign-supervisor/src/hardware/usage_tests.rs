@@ -68,7 +68,8 @@ fn a_completed_run_alone_exits_0_and_a_held_run_alone_exits_4() {
 
 /// The README's example builds the tools and the library's tests ahead of its first run. The two
 /// commands are the launcher's and Cargo's words, of which the reader takes none: the usage holds
-/// each as the example gives it, and every other word of the usage is held to the reader's options.
+/// each once, whole between two backquotes, and every other word of it is held to the reader's
+/// options.
 #[test]
 fn the_usage_names_the_options_the_reader_admits_and_no_other() {
     let example = readme_example().lines();
@@ -79,8 +80,10 @@ fn the_usage_names_the_options_the_reader_admits_and_no_other() {
     assert_eq!(builds.len(), 2, "{builds:?}");
     let mut usage = text();
     for build in builds {
-        assert!(usage.contains(build), "the usage lacks `{build}`");
-        usage = usage.replace(build, "");
+        let whole = format!("`{build}`");
+        let found = usage.matches(&whole).count();
+        assert_eq!(found, 1, "the usage holds {whole} {found} times");
+        usage = usage.replacen(&whole, "", 1);
     }
     let named: BTreeSet<&str> = usage
         .split(|byte: char| !(byte.is_ascii_lowercase() || byte == '-'))
@@ -190,9 +193,18 @@ fn the_readme_table_gives_each_class_of_the_list_its_exit() {
 /// The lane's custody text of a group that it stopped and sent no SIGKILL, with `N` for the group.
 const STOPPED: &str = "held: process group N stopped until an operator contains it";
 
+/// What each text says behind [`STOPPED`], in this order: the prohibition, directly behind it, that
+/// the line's absence clears nothing, the stop of the host, and last the clearing.
+const BEHIND: [&str; 4] = [
+    "`, end no process of group N",
+    "The absence of that line clears nothing",
+    "take the host out of use and stop it",
+    "Clear the custody directory",
+];
+
 /// The end of a process frees its memory, and a device of a stopped case may still write into it.
 /// So behind its opening on a held run each text quotes the lane's words on a stopped group ahead
-/// of its first word on ending anything.
+/// of its first word on ending anything, and holds [`BEHIND`] behind them.
 #[test]
 fn each_text_names_a_group_the_lane_stopped_ahead_of_ending_anything() {
     let readme = ("the README", readme_section().to_owned());
@@ -206,9 +218,12 @@ fn each_text_names_a_group_the_lane_stopped_ahead_of_ending_anything() {
             .unwrap_or_else(|| panic!("{name} lacks `{opening}`"));
         let steps = steps.to_lowercase();
         let (named, ends) = (steps.find(&STOPPED.to_lowercase()), steps.find(" end "));
+        let behind = BEHIND.map(|words| steps.find(&words.to_lowercase()));
+        let directly = named.map(|at| at + STOPPED.len()) == behind[0];
         assert!(
-            named.is_some() && named < ends,
-            "{name} names `{STOPPED}` at {named:?} and ends something at {ends:?}"
+            named.is_some() && named < ends && directly && behind.is_sorted(),
+            "{name} names `{STOPPED}` at {named:?}, ends something at {ends:?} and holds \
+             {BEHIND:?} at {behind:?}"
         );
     }
 }
@@ -217,8 +232,9 @@ fn each_text_names_a_group_the_lane_stopped_ahead_of_ending_anything() {
 /// grace to a case's grace. The rows of `--wall` and `--grace` therefore add seconds to each, ten
 /// minutes or more and a minute or more, and the sweep of the README's example follows both rows:
 /// over the number that the example names for the lane, and over the longest grace of the profile's
-/// cases. The example's number of the lane is held from below alone, to the deadlines and graces
-/// that the default manifest states for a role.
+/// cases. Both texts promise each addition in the same words, the wall's `or more`. The example's
+/// number of the lane is held from below alone: it is more than the deadlines and graces that the
+/// default manifest states for a role, since the lane counts each case's close as well.
 #[test]
 fn the_readme_s_sweep_gives_the_lane_s_number_ten_minutes_and_a_case_s_grace_a_minute() {
     let example = readme_example().replace("\\\n", " ");
@@ -261,18 +277,23 @@ fn the_readme_s_sweep_gives_the_lane_s_number_ten_minutes_and_a_case_s_grace_a_m
             .lines()
             .find(|line| line.starts_with(&row))?;
         let (_, seconds) = row.trim_end_matches(" |").rsplit_once("plus ")?;
-        seconds.parse::<f64>().ok()
+        seconds.split(' ').next()?.parse::<f64>().ok()
     };
     let (over_wall, over_grace) = (added("--wall"), added("--grace"));
-    let wall_follows = named
-        .zip(over_wall)
-        .is_some_and(|(named, over)| over >= 600.0 && named >= stated && wall >= named + over);
-    let grace_follows = over_grace.is_some_and(|over| over >= 60.0 && grace >= longest + over);
+    let section = readme_section().replace('\n', " ");
+    let promise = |over: f64, more: &str| {
+        let words = format!("plus {over} seconds{more}");
+        over >= 60.0 && section.contains(&words) && text().contains(&words)
+    };
+    let wall_follows = named.zip(over_wall).is_some_and(|(named, over)| {
+        over >= 600.0 && promise(over, " or more") && named > stated && wall >= named + over
+    });
+    let grace_follows = over_grace.is_some_and(|over| promise(over, "") && grace >= longest + over);
     assert!(
         wall_follows && grace_follows,
         "the sweep of {profile} gives `--wall {wall}` and `--grace {grace}`, where the rows add \
          {over_wall:?} and {over_grace:?} s, the example names {named:?} s for the lane, a role's \
          cases state {stated} s of deadlines and graces, and the longest grace of a case is \
-         {longest} s"
+         {longest} s; each text is to promise both as `plus N seconds`, the wall's `or more`"
     );
 }

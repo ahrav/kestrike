@@ -2701,7 +2701,7 @@ for the profile's roles. With it, `run` starts
 | --- | --- | --- | --- |
 | `--state` | directory | required | the state directory |
 | `--profile` | name | required | a profile of `--manifest` for a sweep, of `--fis-manifest` for an episode |
-| `--wall` | seconds | required | the time the child may run before `run` sends it SIGTERM; for a sweep, the number its lane names plus 600 |
+| `--wall` | seconds | required | the time the child may run before `run` sends it SIGTERM; for a sweep, the number its lane names plus 600 or more |
 | `--grace` | seconds | required for a sweep, 900 for an episode | the time the child has to end behind that signal; for a sweep, the longest `grace` of the profile's cases plus 120 |
 | `--operator` | file | none | the FIS operator contract; its presence makes the run an episode |
 | `--platform` | row | `KESTRIKE_HARDWARE_PLATFORM` | the manifest's platform row for this host |
@@ -2717,11 +2717,14 @@ for the profile's roles. With it, `run` starts
 A sweep's lane refuses a `--wall` below what its longest role may take,
 the deadlines, graces and closes of that role's cases. It names that
 number in the refusal, `the provisioned roles need up to N s`, which a
-`rejected` run keeps in its `stdout`. The number stands behind the build
+`rejected` run keeps in its `stdout`. A run whose `--wall` passes ahead of
+that refusal is held and names none. The number stands behind the build
 and counts none of it: the build of the tools and of the library's tests
 runs inside the wall, ahead of the first case. So build first, with the
 two commands of the example, and give `--wall` the number the lane names
-plus 600 seconds. A wall that passes inside a case's deadline stops the
+plus 600 seconds or more, since behind a build the calls of Cargo, each
+role's probes, each case's listings and the receipt still run inside
+the wall. A wall that passes inside a case's deadline stops the
 case half way, and a case that does not close on SIGTERM can then leave
 the host held. No check holds `--grace` to a case's grace: give it the
 longest `grace` of the profile's cases in the manifest plus 120 seconds.
@@ -2753,19 +2756,29 @@ names the held run and the `dispose` command on standard error. A
 disposition records its text and changes nothing on the host, so release
 the host first:
 
-1. Read `stdout` and `stderr` under the held run's directory.
+1. Read `stdout` and `stderr` under the held run's directory, each marker
+   in the custody directory and, for an episode, the `.case.log` under the
+   run's `artifacts/` and the receipt that `stderr` names.
 2. Where they read `held: process group N stopped until an operator
    contains it`, end no process of group N, and none of a group that
    another `custody` line names. The lane stopped that group and sent it no
    SIGKILL: the end of a process frees its memory, and a device of its case
-   may still write into it. This repository names no way to show such a
-   device stopped, so take the host out of use and stop it. The group ends
-   with the host, and steps 4 and 5 wait for its next start.
-3. End the child where it still runs, with SIGTERM, which a lane answers
-   by closing its cases. A child that had not ended at the grace still
-   runs, and so does the child of a supervisor that was killed; the
-   record's `argv` is its command line. A lane that is still closing ends
-   by itself; read what it writes then as step 2 says.
+   may still write into it. The absence of that line clears nothing. Where
+   what you read leaves the state of a device unknown, end no process of a
+   case, clear nothing and dispose of nothing. This repository names no way
+   to show such a device stopped, so take the host out of use and stop it.
+   The custody directory and the state directory have to outlive the stop.
+   The marker of an episode's fault holds across boots only on storage that
+   survives one, so where it is gone behind a new boot, that is no release.
+   Steps 4 and 5 wait for the host's next start. Leave alone the lock
+   `fis.lock` and any marker that another run holds.
+3. The child may still run where it had not ended at the grace or its
+   supervisor was killed. The record's `argv` can match another process:
+   send SIGTERM to the one process that you have identified as this run's
+   own sweep or controller, never to a group, and where you cannot
+   identify it, the run stays held. When the child has ended, read again
+   as step 1 says. A lane that makes no progress is a host to stop as
+   step 2 says, and no reason for a stronger signal.
 4. Clear the custody directory as the child's text says.
 5. Run `campaign hardware dispose` with the run's number and what you
    confirmed.
