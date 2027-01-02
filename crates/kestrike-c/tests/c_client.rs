@@ -35,7 +35,8 @@
 //! makes a directory so, and with no link in its path: the programs hold a
 //! key file and a state directory to that rule.
 //! They have no skip. The start's answer also needs a host where the start
-//! reaches the mappings' read, as the `header` target's first program does:
+//! reaches the admission of the mappings, as the `header` target's first
+//! program does:
 //! a start answers the thread's stage ahead of it where the operating
 //! system refuses its polling thread, or refuses that thread the block of
 //! its three write signals, or the thread's CPU mask is read and needs a
@@ -943,16 +944,16 @@ mod program {
     /// socket refuses the start and stays with them. The reload host reads
     /// the number through both its loads and asks no stop. The line with one
     /// word's value changed reads the header's number for the member that
-    /// value fails, the budget's being the last check a start makes of its
-    /// record, and the whole line's record passes every check. Of the nine
+    /// value fails, the budget's being the last check of the load, and the
+    /// whole line's record passes every check of the load. Of the nine
     /// rows that fail, eight fail the member their word states, a count of
     /// zero slots among them, which no client's caps take; the ninth, 14
     /// slots, passes the slots' own member and fails the client's fetch
     /// boxes, which the program derives from the slots: 448 boxes are more
     /// than the 424 receive buffers the reserve leaves. A tenth row holds
     /// the other side of that bound: the 416 boxes of 13 slots fit the 424,
-    /// so that record passes every check as well and reads the mappings'
-    /// number. Where a service is up, the hosted
+    /// so that record passes every check of the load as well and reads the
+    /// mappings' number. Where a service is up, the hosted
     /// program's by its lock or this program's by its own, the start is
     /// refused with every entry as it stood, and so it is with a lock's
     /// entry that is open to others or has a second name, with a state

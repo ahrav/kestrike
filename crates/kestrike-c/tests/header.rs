@@ -10,7 +10,7 @@
 //! `header/first.c`, a caller's first program, whose one line is the answer
 //! of a start from a whole record, and with a copy of that program whose
 //! one defect is a budget of zero, whose answer shows that the record
-//! passed every check a start makes ahead of its last. The slot case runs
+//! passed every check of the load ahead of its last. The slot case runs
 //! the first program from a copy whose record names two endpoints in its
 //! one slot, an owner and its standby.
 //! The scripted case links that program
@@ -36,7 +36,8 @@
 //! The cases need `cc` and `c++` beside the native install, and have no
 //! skip: a host without one of them fails the case that starts it, with
 //! that compiler's name in the failure. The probe case also needs a host
-//! where the first program's start reaches the mappings' read: the start
+//! where the first program's start reaches the admission of the mappings:
+//! the start
 //! answers the thread's stage ahead of it where the operating system
 //! refuses its polling thread, or refuses that thread the block of its
 //! three write signals, or the thread's CPU mask is read and needs a move,
@@ -207,8 +208,8 @@ fn program(name: &str) -> PathBuf {
 /// `first`, the text of the first program, with its engine's budget at zero
 /// and the budget's start error as the number it prints beside its start's
 /// answer. The budget's check, which holds the whole of the start's charges
-/// against it, is the last check a start makes ahead of a native step,
-/// behind the path's form and every other check of the record, so the
+/// against it, is the last check of the load,
+/// behind the path's form and every other check of the record there, so the
 /// copy's start answers the budget's number only where the record passed
 /// each of those.
 fn unbudgeted(first: &str) -> String {
@@ -564,9 +565,9 @@ mod interface {
     /// also the answer to a path of another form, ahead of the record's
     /// later checks, so the program runs a second time from a copy whose
     /// one defect is a budget of zero: its start answers the header's number
-    /// of a refused `engine_bytes`, the last check a start makes ahead of a
-    /// native step, which says that the record, its path's form among the
-    /// rest, passed every check ahead of that one.
+    /// of a refused `engine_bytes`, the last check of the load, which says
+    /// that the record, its path's form among the rest, passed every check
+    /// of the load ahead of that one.
     #[test]
     fn a_c_and_a_cpp_program_link_the_shipped_library_and_read_the_header_s_numbers_back() {
         let library = shipped::library();
@@ -603,9 +604,9 @@ mod interface {
     /// one slot, an owner and its standby, is built as C and as C++ against
     /// the shipped library. Its start answers the header's number of a
     /// refused `mappings`, the first program's own answer: the record of two
-    /// endpoints loaded, past every check a start makes ahead of a native
-    /// step, those of its lists and of each client among them, and the start
-    /// turned it down where it admits the mappings, whose path cannot stand
+    /// endpoints loaded, past the load's checks of its lists and of each
+    /// client, and the start reached the admission of the mappings, which
+    /// turned it down: their path cannot stand
     /// on a host. The copy keeps
     /// the first program's path, whose form the first program's own run with
     /// no budget shows to pass. A library that takes one endpoint alone
@@ -613,7 +614,7 @@ mod interface {
     /// started runtime are read on the lab's host pair alone; the cases of
     /// the boundary hold the rows' call over a record of two endpoints.
     #[test]
-    fn a_first_program_of_two_endpoints_in_one_slot_passes_each_check_ahead_of_a_native_step() {
+    fn a_first_program_of_two_endpoints_in_one_slot_loads_and_reaches_the_mappings_admission() {
         let library = shipped::library();
         let paired = paired(&first());
         for (compiler, language) in LANGUAGES {

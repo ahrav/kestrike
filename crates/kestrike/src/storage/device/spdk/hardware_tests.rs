@@ -137,8 +137,9 @@ fn entered<A: Iterator<Item = std::ffi::OsString>>(arguments: impl Fn() -> A) ->
 }
 
 /// The program `kestrike-measure`. Run with no subcommand it names each word it enters in one line on standard
-/// error and exits 2. Of those words `siblings` and `siblings-acts` are the two readers: each reads the one
-/// saved file that its variable names, and neither needs a device.
+/// error and exits 2. Of those words `siblings` and `siblings-acts` are readers: each reads the one saved file
+/// that its variable names, and neither needs a device. Of the cell's words `merge` needs none either: it
+/// combines the saved files of one run's units.
 #[cfg(all(feature = "measure", not(test)))]
 pub fn measure() -> ! {
     match entered(std::env::args_os) {

@@ -302,11 +302,13 @@ extern "C" {
 #define KESTRIKE_START_CONFIG_CLIENTS_FETCH_BOXES 126
 /*
  * The polling thread: the operating system refused it, or refused it the
- * block of its three write signals, its core is unreadable, it is allowed
- * a CPU at or above the native environment's limit on a core's number and
- * none below it, or the bring-up's own check refused a `descriptors` or a
- * `batch` of zero ahead of its first stage. Also a host whose posture
- * `no_iommu` does not admit, as the start reads it ahead of its arena: a
+ * block of its three write signals, its core is unreadable, its CPU mask
+ * is read and needs a move, since it allows a CPU at or above the native
+ * environment's limit on a core's number, and the choice of a CPU below
+ * the limit or the move to it fails, or the bring-up's own check refused
+ * a `descriptors` or a `batch` of zero ahead of its first stage. Also a
+ * host whose posture `no_iommu` does not admit, as the start reads it
+ * ahead of its arena: a
  * start admits a guest IOMMU with VFIO out of no-IOMMU mode and, under
  * KESTRIKE_NO_IOMMU_ALLOWED, no guest IOMMU with VFIO in no-IOMMU mode where
  * the kernel moves no huge page by itself: CmaTotal of /proc/meminfo and

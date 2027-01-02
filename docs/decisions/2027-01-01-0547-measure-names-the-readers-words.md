@@ -3,10 +3,12 @@
 Run with no subcommand, or with a word it does not enter,
 `kestrike-measure` prints one line on standard error and exits 2. That
 line now names every word the program enters: the cell's twelve
-subcommands and, behind them, `siblings` and `siblings-acts`, the two
-readers of saved files that the program enters ahead of the cell. The
-line read the cell's own table alone, so a reader with no device found
-no word for the two that need none.
+subcommands and, behind them, `siblings` and `siblings-acts`, the
+readers that the program enters ahead of the cell: each reads one saved
+file, and neither needs a device. The line read the cell's own table
+alone, so a reader with no device found neither reader's word in it.
+Of the cell's words `merge` needs no device either, and the line named
+it already.
 
 `measure` of `crates/kestrike/src/storage/device/spdk/hardware_tests.rs`
 puts the two words behind the cell's list (`line`), and `entered` beside
@@ -26,8 +28,9 @@ Two places stay as they were, each for a reason:
 - `crates/kestrike/src/bin/kestrike-measure.rs` keeps its text, so its
   digest stays the one that the workload files under
   `verification/measurement/targets/` state for it. The sentence on the
-  program's words, and on the two that need no device, stands in the
-  doc comment of `measure`, the function that file calls.
+  program's words, on the readers, each of one saved file and neither
+  needing a device, and on `merge`, which needs none either, stands in
+  the doc comment of `measure`, the function that file calls.
 
 Reason: the front page sends a reader to this line for the program's
 words, and a word that the program enters and the line leaves out is
