@@ -26,7 +26,8 @@
 //!
 //! A bucket that a cancelled pending pair left linked and empty goes back at a later removal from
 //! the chain, wherever it stands there. Those tests start from 29 or 30 keys with one overflow
-//! bucket or both emptied that way, and the last of them from a fill's own place.
+//! bucket or both emptied that way, and the last two of them from a fill's own place. The last of all
+//! fills three chains of one shard, one after the other.
 
 use std::cell::Cell;
 use std::ops::Range;
@@ -35,11 +36,11 @@ use super::allocation::RetireOutcome;
 use super::attempt_tests::{invalidate, service, shard_control};
 use super::owner::Storage;
 use super::publication_tests::{
-    BUCKET, chain_keys, chain_storage, chain_words, fill_base, free_stack, publish, reserved,
+    BUCKET, chain_keys, chain_storage, chain_words, drain, fill_base, free_stack, publish, reserved,
 };
 use super::publish_tests::{
-    TRIES, budget, candidates, completed, index_config, install_seam, key, one_chain, report,
-    storage,
+    PAGE, TRIES, budget, candidates, completed, index_config, install_seam, key, one_chain, report,
+    storage, storage_config, storage_from,
 };
 use super::remove::RemoveError;
 use super::tables::SlotIndex;
@@ -47,8 +48,8 @@ use super::test_platform::TestPlatform;
 use super::volume_fixture::{Device, arena_with};
 use super::{AllocationId, PublishError, ShardReport};
 use crate::index::{
-    Bucket, BucketView, Identity, Key, OverflowLink, PAIRS, ScanWork, ShardIndex, read_stable,
-    scan_chain, still,
+    Bucket, BucketView, Identity, IndexConfig, Key, OverflowLink, PAIRS, ScanWork, ShardIndex,
+    read_stable, scan_chain, still,
 };
 
 /// The overflow buckets of the scene's shard.
@@ -533,6 +534,53 @@ fn a_bucket_that_an_invalidation_s_refund_emptied_goes_back_at_the_chain_s_next_
     drop(open);
     service(&storage);
     assert_eq!(state(), (BUCKET - 1, 0, whole, None));
+}
+
+/// A replacement in a chain whose base bucket is full pops an overflow bucket
+/// for its place, publishes over the incumbent's pair and leaves the bucket
+/// linked and empty; the chain's next removal returns it to the stack. In a
+/// shard of 28 keys and two overflow buckets, two chains that were each
+/// filled, replaced once and then invalidated whole leave a third chain both
+/// buckets: with 14 visible keys, a replacement and a fifteenth key are both
+/// admitted, 16 places of the 28.
+#[test]
+fn a_replacement_that_popped_a_bucket_leaves_it_for_another_chain() {
+    let index = IndexConfig {
+        fills: &[16],
+        ..index_config(&[2 * BUCKET], (1, 1), 1)
+    };
+    let mut storage = storage_from(&storage_config(48), &index, TestPlatform::heap(PAGE));
+    storage.platform.ticks(&[Some(1)]);
+    install_seam(&mut storage, one_chain);
+    let buffers = arena_with(4, 17);
+    let mut dev = Device::new(&storage, &buffers);
+    let chain =
+        |high: u8| -> [Key; BUCKET + 1] { std::array::from_fn(|n| key((high << 4) + 1 + n as u8)) };
+    assert_eq!(report(&storage, 0).free_overflow, 2, "premise: two buckets");
+    for high in [1, 2] {
+        let keys = chain(high);
+        fill_base(&storage, &mut dev, &keys, 0);
+        drop(publish(&storage, &mut dev, &keys[0], &[high; 20]).unwrap());
+        for k in &keys[..BUCKET] {
+            assert!(invalidate(&storage, k).unwrap().removed.is_some());
+        }
+        drain(&storage);
+    }
+    let idle = report(&storage, 0);
+    assert_eq!(
+        (idle.visible, idle.reserved),
+        (0, 0),
+        "premise: the shard holds no key and no claim"
+    );
+    let keys = chain(3);
+    fill_base(&storage, &mut dev, &keys, 0);
+    let replacement = reserved(&storage, &keys[0], &[3; 20]);
+    let fifteenth = reserved(&storage, &keys[BUCKET], &[3; 20]);
+    assert_eq!(
+        (replacement.err(), fifteenth.err()),
+        (None, None),
+        "a shard with 14 of its 28 keys refused a place"
+    );
 }
 
 #[test]
