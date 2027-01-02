@@ -881,8 +881,8 @@ fn an_outage_counts_real_commits_and_closes_when_the_whole_zone_runs_again() {
     // A create before the outage is the down zone's baseline, and zone 2's creates are another zone's: zone 1's
     // count reads its one create of the outage.
     create(&mut fleet, 1);
-    for member in 0..6 {
-        fleet.hosts[member].up = hosts::Up::Down;
+    for host in &mut fleet.hosts[..6] {
+        host.up = hosts::Up::Down;
     }
     fleet.zone_down(&live);
     assert_eq!(fleet.zone_log.down, DOWN);
@@ -912,8 +912,8 @@ fn an_outage_counts_real_commits_and_closes_when_the_whole_zone_runs_again() {
     );
     assert!(!fleet.zone_log.returned);
     rewrite(&fleet, Key::Volume(down.volume));
-    for member in 1..6 {
-        fleet.hosts[member].up = hosts::Up::Running;
+    for host in &mut fleet.hosts[1..6] {
+        host.up = hosts::Up::Running;
     }
     assert!(fleet.zone_returned(&live));
     let log = &fleet.zone_log;
@@ -943,14 +943,14 @@ fn an_outage_reads_an_ended_tenure_of_another_zone_as_changed() {
     let booted = fleet.recover(&mut live, (&grounds, &pools), (6, false), &mut draws);
     assert_eq!(booted, Ok(()));
     fleet.start_hosts();
-    for member in 0..6 {
-        fleet.hosts[member].up = hosts::Up::Down;
+    for host in &mut fleet.hosts[..6] {
+        host.up = hosts::Up::Down;
     }
     fleet.zone_down(&live);
     let serving = live[6].take().expect("s7's boot tenure");
     fleet.cells[6].close(&serving, true);
-    for member in 0..6 {
-        fleet.hosts[member].up = hosts::Up::Running;
+    for host in &mut fleet.hosts[..6] {
+        host.up = hosts::Up::Running;
     }
     assert!(fleet.zone_returned(&live));
     let log = &fleet.zone_log;
