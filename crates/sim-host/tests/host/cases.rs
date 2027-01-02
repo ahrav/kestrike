@@ -626,6 +626,14 @@ pub const CASES: &[(&str, fn())] = &[
         two_runs_alive_at_once_each_keep_the_directory_of_their_case,
     ),
     (
+        "no_variable_of_the_environment_chooses_the_second_of_two_runs",
+        no_variable_of_the_environment_chooses_the_second_of_two_runs,
+    ),
+    (
+        "the_sweep_removes_the_base_of_an_ended_run_and_no_entry_of_a_near_name",
+        the_sweep_removes_the_base_of_an_ended_run_and_no_entry_of_a_near_name,
+    ),
+    (
         "a_cut_after_the_commit_record_is_repaired_without_a_rebuild",
         a_cut_after_the_commit_record_is_repaired_without_a_rebuild,
     ),
@@ -927,6 +935,61 @@ static BASE: std::sync::OnceLock<(PathBuf, fs::File)> = std::sync::OnceLock::new
 /// What the name of each run's base starts with.
 const RUN: &str = "run-";
 
+/// The hexadecimal digits that [`sim_host::file::fresh_dir`] sets behind
+/// [`RUN`] in the name of a base.
+const RUN_DIGITS: usize = 32;
+
+/// Removes each base under `bases` whose lock is free, the base of a run
+/// that has ended, and returns one line for each base that it could not
+/// remove, or could not lock for another reason than a holder. A base is
+/// an entry whose whole name is one that [`sim_host::file::fresh_dir`]
+/// makes for a run: [`RUN`] and [`RUN_DIGITS`] lowercase hexadecimal
+/// digits. Every other entry stays, a directory of a run that a reader
+/// renamed to keep, as `run-saved`, among them. The caller holds the lock
+/// of `bases`.
+fn sweep(bases: &Path) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for entry in fs::read_dir(bases).expect("the bases") {
+        let entry = entry.expect("an entry beside the bases");
+        if !entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.strip_prefix(RUN))
+            .is_some_and(|digits| sim_host::file::is_hex(digits, RUN_DIGITS))
+        {
+            continue;
+        }
+        let other = entry.path();
+        match sim_host::file::lock_dir(&other) {
+            Ok(Some(_lock)) => {
+                if let Err(error) = sim_host::file::remove_entry(&other) {
+                    warnings.push(format!(
+                        "the base {} of an ended run could not be removed: {error}",
+                        other.display()
+                    ));
+                }
+            }
+            Ok(None) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error) => warnings.push(format!(
+                "the base {} could not be locked: {error}",
+                other.display()
+            )),
+        }
+    }
+    warnings
+}
+
+/// Writes each line to standard error and drops a write that fails: a
+/// warning of the cleanup that standard error refuses fails no case and
+/// changes no exit.
+fn warn(lines: &[String]) {
+    let mut errors = std::io::stderr().lock();
+    for line in lines {
+        let _ = writeln!(errors, "{line}");
+    }
+}
+
 /// The base directory of this run's cases, in which no other run builds a
 /// case: a directory under the target's temporary directory that the
 /// first call makes by an exclusive create and locks until the process
@@ -943,12 +1006,13 @@ const RUN: &str = "run-";
 /// first case therefore removes a kept base, and the second run that
 /// [`two_runs_alive_at_once_each_keep_the_directory_of_their_case`] starts
 /// is such a run. A live run holds the lock of its base, so its base
-/// stays, and an entry that is not named as a base stays too. A base that
-/// cannot be locked for another reason than a holder, or cannot be
-/// removed, stays as well and is named on standard error. The call holds
-/// the lock of the directory of the bases from that removal until its own
-/// base is locked, so another run's first call meets no base between the
-/// create and the lock.
+/// stays, and an entry that is not named as a base stays too, as
+/// [`sweep`] states. A base that cannot be locked for another reason than
+/// a holder, or cannot be removed, stays as well and is named on standard
+/// error once the lock of the directory of the bases is released. The
+/// call holds that lock from the removal until its own base is locked, so
+/// another run's first call meets no base between the create and the
+/// lock.
 fn scratch() -> &'static Path {
     let (base, _held) = BASE.get_or_init(|| {
         let bases = fs::canonicalize(env!("CARGO_TARGET_TMPDIR"))
@@ -957,36 +1021,13 @@ fn scratch() -> &'static Path {
         sim_host::file::private_dir(&bases).expect("the directory of the bases");
         let gate = fs::File::open(&bases).expect("the directory of the bases opens");
         gate.lock().expect("the directory of the bases is locked");
-        for entry in fs::read_dir(&bases).expect("the bases") {
-            let entry = entry.expect("an entry beside the bases");
-            if !entry
-                .file_name()
-                .as_encoded_bytes()
-                .starts_with(RUN.as_bytes())
-            {
-                continue;
-            }
-            let other = entry.path();
-            match sim_host::file::lock_dir(&other) {
-                Ok(Some(_lock)) => {
-                    if let Err(error) = sim_host::file::remove_entry(&other) {
-                        eprintln!(
-                            "the base {} of an ended run could not be removed: {error}",
-                            other.display()
-                        );
-                    }
-                }
-                Ok(None) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(error) => {
-                    eprintln!("the base {} could not be locked: {error}", other.display());
-                }
-            }
-        }
+        let warnings = sweep(&bases);
         let base = sim_host::file::fresh_dir(&bases, RUN).expect("this run's base");
         let held = sim_host::file::lock_dir(&base)
             .expect("this run's base is locked")
             .expect("this run's base stands");
+        drop(gate);
+        warn(&warnings);
         (base, held)
     });
     base
@@ -998,7 +1039,8 @@ pub fn base() -> Option<&'static Path> {
 }
 
 /// Removes this run's base, where a case made one, and names a base that
-/// it could not remove on standard error. The runner calls it when every
+/// it could not remove on standard error, by a write whose failure it
+/// drops. The runner calls it when every
 /// case has passed. A run with a failed case keeps its base to be read,
 /// at the path the runner prints, until a later run's first case removes
 /// it; the second run that
@@ -1008,10 +1050,10 @@ pub fn remove_base() {
     if let Some(base) = base()
         && let Err(error) = sim_host::file::remove_entry(base)
     {
-        eprintln!(
+        warn(&[format!(
             "this run's base {} could not be removed: {error}",
             base.display()
-        );
+        )]);
     }
 }
 
@@ -7709,9 +7751,12 @@ fn the_harness_waits_for_a_child_it_started() {
     assert!(status.success(), "{status}");
 }
 
-/// Set for the second run that
-/// [`two_runs_alive_at_once_each_keep_the_directory_of_their_case`] starts.
-const SECOND_RUN: &str = "SIM_HOST_SECOND_RUN";
+/// The first run's bound on the second run of
+/// [`two_runs_alive_at_once_each_keep_the_directory_of_their_case`]. It is
+/// shorter than [`WAIT`], the bound of a case that waits for the first run,
+/// so a first run whose second run does not end fails by its own words
+/// ahead of that case's bound.
+const SECOND_RUN_WAIT: Duration = Duration::from_secs(WAIT.as_secs() / 2);
 
 /// Two runs of this target over one target directory, alive at once, each
 /// keep the directory of a case of one name: the object a run stored in
@@ -7720,34 +7765,190 @@ const SECOND_RUN: &str = "SIM_HOST_SECOND_RUN";
 ///
 /// Each run builds the case `two-runs`, stores its process ID as an object
 /// and holds at its end that the object is that ID. Between the two, the
-/// run started without [`SECOND_RUN`] runs the harness a second time, on
-/// this case alone and to its end. A harness that builds the case in a
-/// directory both runs name fails in the first run, which reads the
-/// second run's ID, and so does one whose second run removes the
-/// directories of a live run, where the first run reads no object.
+/// first run runs the harness a second time, on this case alone, on one
+/// test thread and to its end, within [`SECOND_RUN_WAIT`]: a second run
+/// that has not ended by then fails the first run, which kills and reaps
+/// it. The runner's word
+/// [`super::runner::SECOND_RUN`] chooses the second run, and no variable of
+/// the environment does. The second run leaves its process ID in the file
+/// that [`super::runner::SECOND_RUN_RECORD`] names, and the first run,
+/// behind the second run's end, holds that the file names the process it
+/// started. A harness that builds the case in a directory both runs name
+/// fails in the first run, which reads the second run's ID, and so does
+/// one whose second run removes the directories of a live run, where the
+/// first run reads no object.
 fn two_runs_alive_at_once_each_keep_the_directory_of_their_case() {
     const NAME: &str = "two_runs_alive_at_once_each_keep_the_directory_of_their_case";
     let case = Case::new("two-runs");
     let id = std::process::id().to_string();
     case.put("owner", id.as_bytes());
-    if std::env::var_os(SECOND_RUN).is_none() {
-        let second = Command::new(std::env::current_exe().expect("this executable"))
-            .args(["--exact", NAME])
+    let record = super::runner::second_run_record()
+        .map_or_else(|| case.dir.join("second"), Path::to_path_buf);
+    if super::runner::second_run() {
+        fs::write(&record, &id).unwrap_or_else(|error| {
+            panic!(
+                "the second run could not leave its process ID in {}: {error}",
+                record.display()
+            )
+        });
+    } else {
+        let mut second = Command::new(std::env::current_exe().expect("this executable"));
+        second
+            .args([
+                "--exact",
+                NAME,
+                "--test-threads=1",
+                super::runner::SECOND_RUN,
+            ])
+            .arg(format!(
+                "{}{}",
+                super::runner::SECOND_RUN_RECORD,
+                record.to_str().expect("a text path")
+            ))
             .env_remove(fake::CASE)
-            .env(SECOND_RUN, "")
             .stdin(Stdio::null())
-            .output()
-            .expect("the second run");
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut second = Running(Some(second.spawn().expect("the second run starts")));
+        let started = second.id().to_string();
+        let until = Instant::now() + SECOND_RUN_WAIT;
+        // A panic of this wait drops `second`, which kills and reaps the run.
+        while second
+            .0
+            .as_mut()
+            .expect("the second run")
+            .try_wait()
+            .expect("the second run's status")
+            .is_none()
+        {
+            assert!(
+                Instant::now() < until,
+                "the second run did not end within {SECOND_RUN_WAIT:?}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let second = second
+            .take()
+            .wait_with_output()
+            .expect("the second run's output");
         assert!(
             second.status.success()
                 && String::from_utf8_lossy(&second.stdout).contains(&format!("test {NAME} ... ok")),
             "{second:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(&record).ok(),
+            Some(started),
+            "the process ID that the second run left in {}",
+            record.display()
         );
     }
     assert_eq!(
         case.object("owner").map(String::from_utf8),
         Some(Ok(id)),
         "the object this run stored in its case's bucket"
+    );
+}
+
+/// No variable of the environment chooses the second run of
+/// [`two_runs_alive_at_once_each_keep_the_directory_of_their_case`]: a run
+/// of that case whose environment holds `SIM_HOST_SECOND_RUN`, as an empty
+/// word and as a word, starts its second run all the same. The file that
+/// the case names with [`super::runner::SECOND_RUN_RECORD`] then holds the
+/// process ID of another process than the run the case started, which a
+/// second run alone leaves: a run that took the variable for the runner's
+/// word would leave its own ID there and start no run.
+fn no_variable_of_the_environment_chooses_the_second_of_two_runs() {
+    const NAME: &str = "two_runs_alive_at_once_each_keep_the_directory_of_their_case";
+    let case = Case::new("second-run-made");
+    for (place, word) in ["", "second"].into_iter().enumerate() {
+        let record = case.dir.join(format!("second-{place}"));
+        let mut first = Command::new(std::env::current_exe().expect("this executable"));
+        first
+            .args(["--exact", NAME, "--test-threads=1"])
+            .arg(format!(
+                "{}{}",
+                super::runner::SECOND_RUN_RECORD,
+                record.to_str().expect("a text path")
+            ))
+            .env_remove(fake::CASE)
+            .env("SIM_HOST_SECOND_RUN", word)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let first = Running(Some(first.spawn().expect("the first run starts")));
+        let started = first.id();
+        let (output, _) = exited(first);
+        assert!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains(&format!("test {NAME} ... ok")),
+            "with SIM_HOST_SECOND_RUN as {word:?}: {output:?}"
+        );
+        let left = fs::read_to_string(&record).ok();
+        assert!(
+            left.as_deref()
+                .and_then(|left| left.parse::<u32>().ok())
+                .is_some_and(|second| second != started),
+            "with SIM_HOST_SECOND_RUN as {word:?}, a second run leaves its own process ID, and \
+             the record holds {left:?} behind the run {started}"
+        );
+    }
+}
+
+/// The sweep removes the base of an ended run, and leaves the base of a
+/// live run and each entry whose name is not a base's whole name: a
+/// directory that a reader renamed to keep, a name one digit short or one
+/// digit long, and a name whose last digit is no lowercase hexadecimal
+/// digit. Each entry it leaves keeps its file. A sweep that asks the
+/// prefix alone removes every one of them but the live run's base.
+fn the_sweep_removes_the_base_of_an_ended_run_and_no_entry_of_a_near_name() {
+    let case = Case::new("sweep-names");
+    let bases = case.dir.join("bases");
+    fs::create_dir(&bases).expect("a directory of bases");
+    let name_of = |base: &Path| {
+        let name = base.file_name().and_then(|name| name.to_str());
+        name.expect("a text name").to_owned()
+    };
+    let ended = sim_host::file::fresh_dir(&bases, RUN).expect("the base of an ended run");
+    let live = sim_host::file::fresh_dir(&bases, RUN).expect("the base of a live run");
+    let _held = sim_host::file::lock_dir(&live)
+        .expect("the live run's base is locked")
+        .expect("the live run's base stands");
+    let near = [
+        "run-saved".to_owned(),
+        format!("run-{}", "0".repeat(31)),
+        format!("run-{}", "0".repeat(33)),
+        format!("run-{}g", "0".repeat(31)),
+        format!("run-{}A", "0".repeat(31)),
+    ];
+    for name in &near {
+        fs::create_dir(bases.join(name)).expect("an entry of a near name");
+    }
+    for name in near
+        .iter()
+        .cloned()
+        .chain([name_of(&ended), name_of(&live)])
+    {
+        fs::write(bases.join(&name).join("kept"), &name).expect("a file in the entry");
+    }
+    assert_eq!(sweep(&bases), Vec::<String>::new(), "the sweep's warnings");
+    let left: BTreeSet<String> = fs::read_dir(&bases)
+        .expect("the bases")
+        .map(|entry| {
+            let entry = entry.expect("an entry");
+            let name = entry.file_name().into_string().expect("a text name");
+            assert_eq!(
+                fs::read_to_string(entry.path().join("kept")).ok(),
+                Some(name.clone()),
+                "the file of an entry that the sweep left"
+            );
+            name
+        })
+        .collect();
+    assert_eq!(
+        left,
+        near.into_iter().chain([name_of(&live)]).collect(),
+        "the entries behind the sweep"
     );
 }
 
