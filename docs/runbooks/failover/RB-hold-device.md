@@ -1293,12 +1293,16 @@ between those two writes out of it first, by a write of 0 and a bounded wait unt
 reads back the reset seen on and then off, the three admin queue
 addresses at 0, bus mastering clear and Transactions Pending clear. A function that shows no function-level
 reset, one that another process holds open, and one whose reset at the open did not work are refused ahead
-of every write. So is a function whose capability list does not read as the proof reads it: a status word
-or Device Capabilities that read all ones, a PCI Express capability whose
-registers would lie past the first 256 bytes or under another entry of the list, a second such capability,
-and a list that does not read to its end. The refusal says what was read. Each wait of the proof for
-Transactions Pending reads that list ahead of its reads and behind them and asks for the capability and the
-reset bit that the first reading gave; a list that reads otherwise ends the proof at that wait.
+of every write. So is a function whose capability list does not read, at the proof's shape step, as the
+proof reads it: a status word or Device Capabilities that read all ones, a PCI Express capability whose
+registers would lie past the first 256 bytes or under another entry of the list, an entry ahead of that
+capability that reaches into it, a second such capability, a list that does not read to its end, and
+readings of the list that differ. The refusal says what was read. What is refused ahead of every write is
+that first shape: a later refusal can stand behind the reset's two writes. Each wait of the proof for
+Transactions Pending walks the list again, first as the proof walked it before and then by the whole
+reading, and asks for the capability and the reset bit that the shape step gave, and for Transactions
+Pending clear once more at the end; a list that leads to another place, or a reset bit that reads
+otherwise, ends the proof at that wait, and the mark stays.
 The mark is removed behind one certificate for each function that the mappings record and
 behind nothing else. A start whose mappings record a network function therefore ends refused, with the mark
 standing, wherever that function's claim or its proof is refused: the line names

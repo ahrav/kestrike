@@ -676,8 +676,9 @@ fn absent(config: &Path) -> bool {
 /// refuses unless the clear reads back and the function then shows no request pending, and a function
 /// with none is read and not written, and passes only where its bus mastering reads off and it then
 /// shows no request pending ([`Command::no_request_pending_shown`]). Each clear is one write of the function's command register between two reads of
-/// it, and the wait behind it is reads of the function's Device Status between two readings of its
-/// capability list, which have to agree; each is a configuration
+/// it, and the wait behind it is the walk of the function's capability list that ends at its PCI Express
+/// capability and the reads of Device Status there, then one reading of the whole list, which has to
+/// give that place, and one read of Device Status more; each is a configuration
 /// access, and the stop waits on no thread of this process. The wait is bounded by its reads, about a
 /// second where the bit stays set, and no access has a deadline: a configuration access can wait
 /// while the kernel holds the function's configuration access locked, as during a reset, and the stop

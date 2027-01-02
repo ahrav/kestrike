@@ -1,67 +1,112 @@
-# 2027-01-02. Every reader of a function's capability list takes one strict reading, and every read of Device Status stands between two of them
+# 2027-01-02. Every reader of a function's capability list makes first what `main` made there, and one strict reading and one read more stand behind it and can only refuse
 
-`crates/kestrike/src/native/pci.rs` holds one rule for a function's
-capability list, `Command::shape`: one sample of the status word that is not
-all ones, the list read to its end with each place read once, one PCI Express
-capability in it and no second, its Device Capabilities (offset plus 4 to 7)
-and its Device Status (plus `0x0a` to `0x0b`) whole below `0x100`, no other
-entry of the list beginning in the span from plus 2 to plus `0x0b`, no entry
-ahead of the capability declaring a length that runs into that span, and
-Device Capabilities that are not all ones. The walk that ended at the first
-PCI Express entry is gone.
+One rule holds every reader of a function's PCI Express capability in
+`crates/kestrike/src/native/pci.rs`: what the reader made on `main` comes
+first, unchanged and at its own moment, and every further read stands behind
+it and can only refuse. So each answer "nothing pending", and each reset bit
+that admits a reset or an open, is one that `main` gives at the same moment.
 
-Every reader answers for a function which that reading turns away as it
-answered for one that shows no PCI Express capability. A port's open
-(`Function::over`) keeps no reset bit, so `Function::reset` refuses. The wait
-for Transactions Pending (`Command::no_request_pending`) ends `Unsupported`, in
-words that say what was read: that kind says that nothing was shown, never
-that nothing is pending, and each caller holds what it held on a wait that
-ran out. Both proofs (`storage/device/spdk/quiet.rs`, `quiet_port.rs`) end at
-their shape step, in those words.
+The orders, with O for the older act (`Command::no_request_pending`: the
+walk that ends at the first PCI Express entry and, at once behind it, the
+wait on Device Status there), S for the strict reading of the whole list
+(`Command::shape`), W for the wait at the place a proof judged, L for one
+last read of Device Status, and J for the place that a proof's shape step
+judged:
 
-Every read of Device Status stands between two readings (`Command::between`).
-The wait makes the reading, polls Device Status of the capability that the
-reading gave, and makes the reading again, which has to give the same
-capability with the same reset bit. Where the caller judged the function's
-shape earlier and acted on it, as each proof does at its shape step, both
-readings have to give that answer: both proofs read through `Shown`, which
-keeps the place and the bit of its shape step, the bit clear for the
-controller's proof and set for the network function's.
+- A clear of bus mastering, a stop that only reads and a reset's read-back
+  (`Command::no_request_pending_shown`): O, S, L. S has to give the place at
+  which O polled, and L has to read clear.
+- Each wait of the proof that resets a network function
+  (`Command::no_request_pending_as`): O, whose walk has to give J ahead of
+  its first poll; then S, W, S, each S with the judged answer; then L.
+- Step 7 of the proof of a quiet controller: S, W, S first, as `main` makes
+  them; then O at J, S and L.
+- The reset bit at a port's open and at the network proof's shape step: the
+  older reading (the walk and the read of Device Capabilities behind it),
+  then S twice. At the controller's shape step: S, and S once more. All of
+  them have to give one place and one bit.
 
-Reason: a word of all ones, a word past the 256 bytes a capability list
-spans, a word that the list gives to another entry and a word at a place the
-list has left are no answer of the function. The walk that ended at the first
-PCI Express entry took each for one: a port's stop, the stop of a refused
-start and the reset of a network function then read "no request pending"
-there and gave the function's memory back, and the network function's proof
-read "can be reset" there and opened the device file.
+O stands as `main` has it, and `Command::older` alone calls it. The place at
+which it polls, and the place a proof judged, pass between that caller and
+O's wait through one cell of `Command`, so that O takes no argument and
+gives no value, as before. The cases' own reader, `Function::request_pending`,
+makes its older walk and one read, then S and L; it is the one reader of
+Device Status that does not go through `Command::older`.
 
-This replaces, in the entry of 2027-01-02 on two rules for a function's shape
-([the file](2027-01-02-0315-two-rules-for-a-function-s-shape.md)), the
-sentence that `pci.rs` holds two rules and the paragraph that leaves the
-other readers their answers: that question is decided here. The strict rule
-of that entry stands, with two refusals more, and the controller's proof
-keeps every refusal it had; Device Capabilities of all ones, which it refused
-as a set bit, it now refuses in words of their own. The entries of
-[Decisions](../DECISIONS.md) of 2026-12-29 that opens "A sequence of nine
-steps resets an ENA network function" and of 2026-12-26 that opens "A stop of
-a network function counts as shown only where" stand: where they say that a
-function which lists no PCI Express capability is held as one whose request
-stays pending, a function that the reading turns away is held so too.
+S refuses what it refused, and more. An entry ahead of the capability may
+reach none of the capability's bytes from its first on, header and pointer
+among them. A length that the list declares has to hold the three bytes that
+declare it. Power management (8 bytes), MSI (10, 14, 20 or 24 by its control
+word) and MSI-X (12) have the length that their layout gives. A place the
+reading has read is refused ahead of a second read of its header. The length
+of an entry of any other id is not judged: AGP (`0x02`, `0x0e`), vital
+product data (`0x03`), slot identification (`0x04`), CompactPCI (`0x06`,
+`0x0b`), PCI-X (`0x07`), HyperTransport (`0x08`), the debug port (`0x0a`),
+hot-plug (`0x0c`), the bridge subsystem id (`0x0d`), the secure device
+(`0x0f`), SATA (`0x12`), Enhanced Allocation (`0x14`) and the flattening
+portal bridge (`0x15`). No device at rest whose list the new lengths turn
+away is known to this change; the repository keeps no list read from a
+device, and the fixtures' lists pass.
 
-Choices made with it:
+Only a wait whose polls ran out says that Transactions Pending stayed set
+through it. A read of `config` that failed says which read it was and keeps
+its kind; a list that leads elsewhere says so, with both places; a last read
+that shows the bit set says that.
 
-- A port keeps the reset bit of its open and no place. Its waits make both
-  readings themselves, and `Function::reset` writes the kernel's `reset`
-  file, which names no place. A port's later waits are not held to the shape
-  its open read: a function that did not answer at the open and reads whole
-  at the stop is shown stopped by the stop's own readings.
-- A neighbour's length is judged where the list declares it: a
-  vendor-specific capability and Advanced Features hold it in the byte behind
-  their header. An entry of another id declares no length in the list, and
-  how far it runs is not judged.
+Reason: a change that put a reading of the list ahead of the older poll
+moved that poll, and a history that the older code refused then passed. New
+reads that stand behind the older act cannot do that.
 
-Limits: these are separate reads of a live function. A list that changes and
-changes back between two readings, around one read of Device Status, is seen
-by neither, and no read of these registers shows it. The claim is no wider
-than that the function's list led to the word on both sides of the read.
+At step 7 no order of reads keeps both the moment of the code ahead of the
+strict reading and the moment of today's `main`. On one clock, a read one
+tick and the list two fixed images, the older code polls at tick 4, while
+`main`'s first reading still reads at ticks 4 and 5 and its wait's first
+poll stands at tick 6; one read stands at one tick, so an order makes the
+older poll at its moment or the rest of `main`'s reading at its moment, not
+both. The order here keeps `main`'s: everything behind the three can only
+refuse, so each history that step 7 passes is one that `main` passes today.
+Its price, in a model of two fixed images and none to three moves of the
+list: 708 histories of three moves in which the code ahead of the strict
+reading refused at its own moment and step 7 passes. `main` passes each of
+them today. For the shared readers, the two waits of the network proof and
+the reset bit, no history exists in which `main` refuses and the reader
+passes: their first act is `main`'s own. For the controller that holds from
+this order on.
+
+Limits, by the moves of the list that a wrong answer takes, a move being one
+stretch in which the list leads elsewhere, with the function's bit set
+throughout, in the same model: `main` takes one; a shared reader two; a wait
+of the network proof and step 7 three; the reset bit at a port's open and at
+the network proof's shape step three, at the controller's two. The model
+also holds 15 histories of one move in which the older reading of the reset
+bit reads the function's own bit and a strict reading made in its place
+reads another's; that is why the older reading stands first there. Two
+inputs no count of that model covers. A list that is rewritten while a
+reading walks it can lead the walk over an entry that no longer belongs to
+it: the reading reads the pointer to an entry X on the way to the capability
+at K, the list then takes another way to K, and X, no longer linked, points
+to J; the reading follows the pointer it read, finds the capability's id,
+its end and its bits at J, and gives J, though the list never led there
+again. No read here sees that. And a move that begins and ends inside a
+pause of one act: the model of step 7's orders plays it; for the other
+readers it needs no count, since their first act is `main`'s own and a move
+that no read of theirs meets changes no answer of theirs.
+
+A proof ends where the older walk gives another place than J, ahead of that
+walk's first poll. A list that moved for good is so refused once: the start
+ends with the mark standing, and the next start's proof reads the shape
+anew and holds its waits to what it reads then.
+
+This is the successor of the entry of 2027-01-02 on two rules for a
+function's shape
+([the file](2027-01-02-0315-two-rules-for-a-function-s-shape.md)), which
+stands as it was written. Of it these end: the sentence that `pci.rs` holds
+two rules, since every reader takes the strict one behind its older act; the
+paragraph that leaves the other readers their answers; step 7's order as the
+whole of the step, since the older act, a reading and a last read now stand
+behind its three; and its limit, in whose place the counts above stand. The
+entries of [Decisions](../DECISIONS.md) of 2026-12-29 that opens "A sequence
+of nine steps resets an ENA network function" and of 2026-12-26 that opens
+"A stop of a network function counts as shown only where" stand: Transactions
+Pending is read last again, and a function that the reading turns away is
+held as one whose request stays pending.
