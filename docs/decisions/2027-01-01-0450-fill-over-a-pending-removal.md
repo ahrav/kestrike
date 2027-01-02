@@ -39,6 +39,7 @@ fill that finds the key free appends its own record behind it.
 **What the preservation model does not cover.** `quint/preserve.qnt` as a whole
 covers no schedule with such a fill, since its `fill` refuses there. The last
 clause of its `NoResurrection`, that recovery loads no entry a later fill of its
-key superseded, is no property of the code, and no claim carries it to the code.
+key superseded, is no property of the code as it stands, and the change that gives
+the code that refusal carries it, and no claim carries it to the code.
 The mutant `preserve-mutant-replace-before-tombstone` takes the refusal out of
 that model and fails `NoResurrection`.

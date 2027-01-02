@@ -750,8 +750,9 @@ generation is atomic with the issue. The recovered incarnation reuses an
 extent only once the dead incarnation's outstanding writes are proven
 stopped, after which none of them lands (not kept behind a takeover of a lost
 host: no proof stands there; the change by which the load behind such a takeover
-keeps back each unit that a write of the lost host can still reach carries it,
-and a step whose effect is proven would). That
+keeps back every unit that it does not hold for an entry, and gives none of them
+out while nothing shows that the lost host's writes have ended, carries it, and a
+step whose effect is proven would). That
 no proof stands there is read in the source, where `hold` of
 `crates/kestrike/src/storage/volume/warm.rs` leaves free every unit that the
 load does not keep and asks for no write of that host, and in the assumption

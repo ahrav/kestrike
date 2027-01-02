@@ -484,7 +484,7 @@ written again once no right is left on it and its removal lies below the acknowl
 (EXCLUSION-BEFORE-REUSE of `crates/kestrike/src/storage/mod.rs`). Of the slot that held the place the rule asks,
 while admission is open: a slot with no right on it that waits on a record comes back once the last block of the
 newest removal recorded at its retirement lies below both the durable prefix and the certified end that the store
-acknowledged; one that waits on no record needs neither end. The code returns the place earlier in one case: where
+acknowledged; one that waits on no record needs neither end. The code returns the slot earlier in one case: where
 the record that the store acknowledged names a cut past that block, the cut can meet the test of the certified end
 in that end's place, also where the certified end of the tenure's own first suffix in that record does not pass the
 block or the record names no such suffix (`certain_end` of `crates/kestrike/src/storage/checkpoint.rs`). The other
