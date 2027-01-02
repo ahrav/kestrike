@@ -3061,6 +3061,173 @@ fn an_admitted_put_due_ahead_of_its_first_frame_ends_expired_with_or_without_a_c
     }
 }
 
+/// The time at which the put of [`a_put_the_link_holds`] leaves, on both clocks.
+const LEAVES_US: u64 = 100_000_000;
+
+/// The caller's deadline of that put, one second behind its leaving.
+const DEADLINE_US: u64 = LEAVES_US + 1_000_000;
+
+/// The life of that put.
+const LIFE_MS: u32 = 10_000;
+
+/// Moves both clocks of `scene` to `time_us`: the next round runs at the first round time at or after it, and the storage clock reads it until the next step.
+fn step(scene: &mut Scene<'_, '_>, time_us: u64) {
+    scene.turn_at(time_us);
+    set_clock(scene.storage, &[Some(time_us * 1_000)]);
+}
+
+/// What [`a_put_the_link_holds`] left.
+#[derive(Debug, PartialEq, Eq)]
+struct HeldPut {
+    /// The put's outcome and the time of the turn that wrote it.
+    ended: (Outcome, u64),
+    /// The time of the round in which the owner first received a datagram behind the put's submit.
+    arrived_us: Option<u64>,
+    /// Whether the get ended `Complete` with the put's bytes.
+    served: bool,
+    /// The objects the storage counts as expired with its clock one nanosecond ahead of the named end and at it.
+    expired: [Option<usize>; 2],
+}
+
+/// A put of one fragment whose every datagram toward the owner the link delivers `held_us` late, in the order it left, on a round clock and a storage clock that the case steps together ([`step`]): both read [`LEAVES_US`] where the put is submitted with its deadline at [`DEADLINE_US`] and a life of [`LIFE_MS`], then the time of the frames' arrival and the deadline, in their order, with fifty rounds behind each, then `get_us`, where a get asks for the put's key; the storage clock stands at a step's time while the rounds behind it run. The owner takes a lone fragment ahead of PUT READY, so the put's BEGIN, PREPARE and DATA leave in one turn with no reply between them (a case of [`put_ahead_boots`] holds that turn), and the upload's retry interval stands at three times the caller's wait, past the deadline and past every hold a case names, so no resend follows them and the upload ends at its deadline, which sends no PUT CANCEL; the session policy's silence floor stands at that interval, the least the driver's build admits beside it. The object's stored end is read on the storage's own count of expired objects, which holds the clock against the whole seconds each object stores: zero one nanosecond ahead of `end_s` seconds and one at them says that the object's stored end is `end_s`.
+fn a_put_the_link_holds(held_us: u64, (get_us, end_s): (u64, u64)) -> HeldPut {
+    const NANOS: u64 = 1_000_000_000;
+    let sent = payload(1_000, 5);
+    let put = Request::Put {
+        version: CacheVersion(1),
+        metadata_len: 0,
+        body_len: sent.len() as u32,
+        ttl_ms: LIFE_MS,
+    };
+    let sizes = Sizes {
+        owner: put_ahead_boots::taking(1),
+        shape: Some(Shape {
+            units: 512,
+            slots: 16,
+        }),
+        retries: Some((3_000, 3 * (DEADLINE_US - LEAVES_US))),
+        policy: SessionPolicy {
+            silence_floor_us: 3 * (DEADLINE_US - LEAVES_US),
+            ..POLICY
+        },
+        ..SIZES
+    };
+    let mut left = None;
+    scene_sized(0x1A7E, slot_zero, &[], sizes, |mut scene| {
+        scene.open(1);
+        step(&mut scene, LEAVES_US);
+        let hold = Rule::new(Selector::Toward(1), Effect::Delay(held_us / ROUND_US));
+        let chain = Chain::new(vec![hold], &[1], &MANIFEST).expect("a chain within the manifest");
+        scene.net.borrow_mut().set_rules(chain);
+        let received = |scene: &Scene<'_, '_>| {
+            let owner = scene.owner.as_ref().expect("an owner stands");
+            (owner.report().received, owner.put_report().published)
+        };
+        let before = received(&scene).0;
+        let id = scene.submit(key(1), put, &sent, DEADLINE_US - LEAVES_US);
+        let mut stations = [LEAVES_US, LEAVES_US + held_us, DEADLINE_US];
+        stations.sort_unstable();
+        let (mut ended, mut arrived_us) = (None, None);
+        for station_us in stations {
+            step(&mut scene, station_us);
+            for _ in 0..50 {
+                let now = scene.now();
+                scene.round();
+                if arrived_us.is_none() && received(&scene).0 > before {
+                    arrived_us = Some(now);
+                }
+                if let Taken::Done(terminal) = scene.take(id) {
+                    ended = Some((terminal.outcome, terminal.decided_us));
+                }
+            }
+        }
+        let carried: Vec<_> = {
+            let net = scene.net.borrow();
+            let seen = net.rules().captures().iter();
+            seen.map(|seen| (seen.toward, seen.kind)).collect()
+        };
+        assert_eq!(
+            carried,
+            [
+                (1, Some(Kind::PutBegin)),
+                (1, Some(Kind::PutPrepare)),
+                (1, Some(Kind::PutData)),
+                (0, Some(Kind::PutResult)),
+            ],
+            "premise: BEGIN, PREPARE and DATA left with no reply between them, no resend and no PUT CANCEL left behind them, and the owner's one reply is its PUT RESULT"
+        );
+        assert_eq!(
+            received(&scene).1,
+            1,
+            "premise: the owner published the put"
+        );
+        let open = Chain::new(Vec::new(), &[], &MANIFEST).expect("an empty chain");
+        scene.net.borrow_mut().set_rules(open);
+        step(&mut scene, get_us);
+        // A put that ended with no reply opens a session anew, and the get is asked under the one that stands.
+        for _ in 0..5_000 {
+            scene.round();
+            if matches!(scene.driver.record().standing, Standing::Up { .. }) {
+                break;
+            }
+        }
+        let get = scene.submit(key(1), Request::Get, &[], 400_000);
+        let read = scene.end(get, 4_000);
+        let served = read.outcome == Outcome::Complete && read.bytes() == &sent[..];
+        let expired = [end_s * NANOS - 1, end_s * NANOS].map(|ticks| {
+            set_clock(scene.storage, &[Some(ticks)]);
+            scene.storage.expired_in_place()
+        });
+        scene.drain();
+        left = Some(HeldPut {
+            ended: ended.expect("the put ends by the rounds behind its deadline"),
+            arrived_us,
+            served,
+            expired,
+        });
+    });
+    left.expect("the scene ran")
+}
+
+/// A promise that the build does not keep. The hosted client's guide says of a put's life, in `docs/agents/hosted-client.md` under "A put's life": "The words promise no ceiling counted from the call or the lend and state no bound on the excess beyond this: it lies within the put's deadline." Here an object is served past the caller's deadline plus its whole life, so the excess does not lie within that deadline. BEGIN carries the time the caller had left when the client sent the frame, the owner counts that time from its receipt of the frame, and it counts the life from its storage clock at the PREPARE: the time the frames spend on their way is added to both, and nothing bounds it. The history ([`a_put_the_link_holds`]): the put leaves at 100 s with a deadline of 101 s and a life of 10 s; the link holds its BEGIN, PREPARE and DATA for two seconds; the caller reads `Expired` at 101 s; the three frames arrive in order one round behind 102 s, nothing cancels the put, and the owner publishes it. Worked by hand: the caller's deadline plus the life is 101 s + 10 s = 111 s, and the end the build stores is the storage clock at the PREPARE plus the life, 102 s + 10 s = 112 s, with nothing to round down. The case asserts what the build does and demands none of it. Its last assertion, that the get at 111.5 s is served and that the stored end is 112 s, holds only while the promise is not kept: under a build that keeps it, that get misses and no object of the put ends past 111 s. Two twins are other cases. The same put whose frames arrive at once ends within the promise ([`a_put_whose_frames_arrive_at_once_ends_within_its_deadline_plus_its_life`]). A put whose frames reach the owner with its cancel behind them and ahead of its publication is not published: `net::driver_tests::waits::a_put_cancelled_between_two_pieces_copies_no_more_and_publishes_nothing` holds it for fragments that stood on the link at the caller's cancel, and `net::put_ahead_tests::a_cancel_returns_the_held_fragment_and_a_fragment_behind_it_finds_no_upload` for the BEGIN, PREPARE and lone fragment of a put sent ahead.
+#[test]
+fn a_promise_not_kept_a_put_whose_frames_arrive_late_is_served_past_its_deadline_plus_its_life() {
+    const PROMISED_END_US: u64 = 111_000_000;
+    const BUILD_END_S: u64 = 112;
+    const GET_US: u64 = 111_500_000;
+    const { assert!(PROMISED_END_US < GET_US && GET_US < BUILD_END_S * 1_000_000) };
+    let left = a_put_the_link_holds(2_000_000, (GET_US, BUILD_END_S));
+    assert_eq!(
+        (left.ended, left.arrived_us),
+        ((Outcome::Expired, 101_000_000), Some(102_000_100)),
+        "premise: the caller read `Expired` at its deadline, and the frames reached the owner a second behind it"
+    );
+    assert_eq!(
+        (left.served, left.expired),
+        (true, [Some(0), Some(1)]),
+        "not kept: a get half a second past the caller's deadline plus the life is served, and the object's stored end stands a second past them"
+    );
+}
+
+/// The twin of the late put: the same put whose frames the link delivers at once is published ahead of the caller's deadline, and its object ends within that deadline plus its life. Worked by hand: the frames arrive one round behind 100 s, so the stored end is 100 s + 10 s = 110 s, a second ahead of 101 s + 10 s = 111 s; a get at 109.5 s is served.
+#[test]
+fn a_put_whose_frames_arrive_at_once_ends_within_its_deadline_plus_its_life() {
+    const PROMISED_END_US: u64 = 111_000_000;
+    const END_S: u64 = 110;
+    const { assert!(END_S * 1_000_000 <= PROMISED_END_US) };
+    let left = a_put_the_link_holds(0, (109_500_000, END_S));
+    assert_eq!(left.ended.0, Outcome::Published);
+    assert!(
+        left.ended.1 < DEADLINE_US && left.arrived_us == Some(100_000_100),
+        "premise: the frames reached the owner in the round behind their send, and the put ended ahead of its deadline: {left:?}"
+    );
+    assert_eq!(
+        (left.served, left.expired),
+        (true, [Some(0), Some(1)]),
+        "the object is served ahead of its end, which stands at 110 s"
+    );
+}
+
 /// An invalidate that no send call was offered a frame of at its deadline ends `Expired`, never admitted and by no endpoint: the deadline's `NotStarted` is a put's alone. Under a silent owner the first invalidate of a key and an interval is sent and stays pending; a second of that key and interval waits unoffered behind it to its deadline five rounds out, and the driver sends no datagram for it.
 #[test]
 fn an_invalidate_held_unoffered_to_its_deadline_ends_expired() {
