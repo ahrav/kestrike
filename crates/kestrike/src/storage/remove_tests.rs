@@ -12,6 +12,7 @@ use super::allocation::RetireOutcome;
 use super::budget::WorkBudget;
 use super::gate::{Gate, GateError};
 use super::owner::Storage;
+use super::publication_tests::free_stack;
 use super::publish_tests::{
     PAGE, RESERVED_BIT, RETRIES, TRIES, budget, by_first_byte, candidates, completed, discard,
     index_config, install_seam, key, one_chain, refs, report, resolved, spread, storage,
@@ -1230,6 +1231,79 @@ fn removal_refuses_to_recycle_an_overflow_bucket_its_carried_chain_returns_to() 
         storage.invalidate(&key(28), TRIES, &mut budget()),
         Err(InvalidateError::Contended)
     );
+}
+
+/// Behind the overflow bucket that a removal empties, a link that names the
+/// bucket again refuses `Corrupt` and poisons the gate ahead of the visit
+/// that the link asks for, so a budget that ends there reports the malformed
+/// chain and not its own end. In each scene the depth bound admits the link,
+/// so its return to the bucket is all that refuses it: the bucket links
+/// itself under a bound of two, or links a second bucket that links back
+/// under a bound of three. The first scene has no such link and shows that
+/// the budget pays the walk to the pair and nothing behind it.
+#[test]
+fn a_link_back_to_the_emptied_bucket_is_corrupt_ahead_of_its_visit() {
+    // The hash pass, the gate attempt, two visits, and two comparisons for
+    // each of the fifteen pairs the two buckets hold: the lane's and the
+    // identity's.
+    const WALK: usize = HASH_CHARGE + 1 + 2 + 2 * (PAIRS + 1);
+    let link = |overflow: usize| OverflowLink::encode(overflow).unwrap().raw();
+    // The depth bound, and the links planted from one overflow bucket to another.
+    let scenes: [(usize, &[(usize, usize)]); 3] =
+        [(2, &[]), (2, &[(0, 0)]), (3, &[(0, 1), (1, 0)])];
+    for (depth, planted) in scenes {
+        let mut storage = storage(24, &index_config(&[16], (1, 1), depth));
+        install_seam(&mut storage, one_chain);
+        // Fourteen keys fill the base bucket; the last one is alone in
+        // overflow bucket zero.
+        let ids: Vec<AllocationId> = (1..=15u8)
+            .map(|n| {
+                completed(&storage, key(n))
+                    .publish(TRIES, &mut budget())
+                    .unwrap()
+            })
+            .collect();
+        let index = storage.index.as_ref().unwrap();
+        let shard = index.image.shard(ShardIndex(0)).unwrap();
+        // SAFETY: the index mapping is live.
+        let buckets = unsafe { shard.buckets(&index.mapping) };
+        let overflow = &buckets[index.geometry.shards()[0].base..];
+        for &(from, to) in planted {
+            overflow[from].corrupt(overflow[from].control(), link(to));
+        }
+        let state = || {
+            (
+                report(&storage, 0),
+                free_stack(&storage),
+                (buckets[0].next(), overflow[0].next()),
+                (overflow[0].control(), overflow[0].identity(0)),
+            )
+        };
+        let before = state();
+        assert_eq!(before.2.0, link(0), "premise: overflow bucket 0 is linked");
+        // One visit more for the bucket between the emptied one and the link back.
+        let mut paid = WorkBudget::new(WALK + planted.len().saturating_sub(1));
+        let ended = storage.remove(&key(15), ids[14], TRIES, &mut paid);
+        if planted.is_empty() {
+            assert_eq!(
+                (ended, paid.remaining()),
+                (Ok(RetireOutcome::Recorded), 0),
+                "premise: the budget pays the walk to the pair and nothing behind it"
+            );
+            continue;
+        }
+        assert_eq!(
+            ended,
+            Err(RemoveError::Corrupt),
+            "depth {depth}, links {planted:?}"
+        );
+        assert_eq!(state(), before, "depth {depth}, links {planted:?}");
+        assert_eq!(
+            storage.remove(&key(1), ids[0], TRIES, &mut budget()),
+            Err(RemoveError::Poisoned),
+            "depth {depth}, links {planted:?}"
+        );
+    }
 }
 
 /// The walk charges every occupied pair of a bucket before it loads a

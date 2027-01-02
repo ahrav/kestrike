@@ -947,21 +947,25 @@ fn revoke(hold: &Hold<'_>, control: &ShardControl, joint: Option<Joint<'_>>) -> 
 ///
 /// The walk reached the found pair after `found.followed` links and stopped
 /// there, so this is the only check of the rest: the chain must end within
-/// the `hold.depth` links of the depth bound, each below the overflow count.
-/// The unlink shortens the chain by one link, so a chain one link past the
-/// bound would become one every reader accepts; a chain that returned to the
-/// unlinked bucket, which has no end, would link it from the predecessor
-/// once it is on the free stack.
+/// the `hold.depth` links of the depth bound, each below the overflow count,
+/// and where the found pair's own bucket is the one that empties, no link
+/// behind it may name it again. The unlink shortens the chain by one link,
+/// so a chain one link past the bound would become one every reader accepts;
+/// a chain that returned to the unlinked bucket, which has no end, would
+/// link it from the predecessor once it is on the free stack.
 ///
 /// Each bucket behind the found pair's debits one visit from `budget` before
-/// it is read, and the walk paid for the others. A removal therefore pays
-/// for at most the `1 + D` buckets of a whole chain, and one from a chain
-/// with no link pays nothing here.
+/// it is read and after the link to it is checked, so a link back to the
+/// pair's emptied bucket is `Corrupt` even where the budget cannot pay that
+/// visit. The walk paid for the other buckets. A removal therefore pays for
+/// at most the `1 + D` buckets of a whole chain, and one from a chain with
+/// no link pays nothing here.
 ///
 /// # Errors
 ///
 /// `Corrupt` on a link out of range or a chain past the depth bound, whether
-/// or not a bucket is empty; `BudgetExhausted` when a visit cannot be paid.
+/// or not a bucket is empty, and on a link back to the found pair's own
+/// emptied bucket; `BudgetExhausted` when a visit cannot be paid.
 #[inline(always)]
 fn emptied(
     shard: &ShardImage,
@@ -982,13 +986,18 @@ fn emptied(
         }
         _ => None,
     };
+    let own = recycle.map(|(_, overflow, _)| overflow);
     let mut prev = chain;
     let mut followed = 0;
     while let Some(overflow) = OverflowLink::decode(hold.buckets[prev].next()) {
-        if overflow >= shard.geometry.overflow || followed >= hold.depth {
+        let behind = followed >= found.followed;
+        if overflow >= shard.geometry.overflow
+            || followed >= hold.depth
+            || (behind && own == Some(overflow))
+        {
             return Err(Refusal::Corrupt);
         }
-        if followed >= found.followed {
+        if behind {
             budget.debit(WorkKind::Visit)?;
         }
         let bucket = shard.geometry.base + overflow;
