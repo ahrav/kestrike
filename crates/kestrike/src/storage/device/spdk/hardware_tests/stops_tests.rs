@@ -37,7 +37,7 @@ fn round(depth: u32, ends: Option<u32>) -> Stopped {
     };
     let now_us = || now.get();
     let authority = ServingAuthority::fixture();
-    let (stopped, _disk) = stopped_with_writes_open(
+    let round = stopped_with_writes_open(
         &storage,
         &arena,
         (disk, authority),
@@ -46,6 +46,8 @@ fn round(depth: u32, ends: Option<u32>) -> Stopped {
         step,
         10_000_000,
     );
+    let (stopped, _disk) =
+        round.unwrap_or_else(|(refusal, _)| panic!("the round's volume attaches: {refusal:?}"));
     stopped
 }
 
@@ -124,4 +126,54 @@ fn the_rounds_are_the_variable_s_count_and_twelve_where_the_variable_is_unset() 
         let refusal = stated(refused).expect_err(refused);
         assert!(refusal.contains("KESTRIKE_FENCE_TRIALS"), "{refusal}");
     }
+}
+
+/// A volume whose attach is refused hands its driver back, and the device case's round ends that driver with
+/// its registration through the shared proven stop before it fails. The round runs over the scripted driver,
+/// leased from a registration, with a table of no slot, which `Volume::attach` refuses ahead of any command
+/// table. The refusal returns with the driver, the case's step behind the round
+/// ([`volume_of`](super::super::volume_of)) disables the controller, proves it, unregisters and detaches, and
+/// the case then fails by an unwind that names the attach's refusal. A round that threw the driver away would
+/// unwind at the refusal with the controller still attached.
+/// The case runs in a child of its own: a controller that stays attached stays so for the process's life.
+#[test]
+fn a_round_whose_volume_attach_is_refused_ends_its_driver_through_the_proven_stop() {
+    use super::super::{CONFIG, arena_on, volume_of};
+    use crate::native::{Environment, registration_tests};
+    use crate::storage::device::spdk::disk::{SpdkDisk, attached};
+    use crate::storage::device::spdk::disk_tests::{SCRIPT, Scripted, limits};
+    use crate::storage::owner_fixture::TestPlatform;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let tests = "storage::device::spdk::hardware_tests::stops::tests";
+    let name = "a_round_whose_volume_attach_is_refused_ends_its_driver_through_the_proven_stop";
+    let deadline = std::time::Duration::from_secs(120);
+    crate::exact_child::run(&format!("{tests}::{name}"), deadline, || {
+        const ADDRESS: &str = "scripted:stops-refused-attach";
+        let depth = 8;
+        let (env, arena) = (
+            Environment::detached(),
+            arena_on(TestPlatform::heap(4096), 16, depth + 8),
+        );
+        let mut registration = registration_tests::ready(&env, &arena);
+        SCRIPT.take();
+        let queue = limits(CONFIG.queue_depth);
+        let disk = SpdkDisk::<Scripted>::scripted_leased(ADDRESS, queue, &mut registration);
+        assert!(
+            attached().contains(ADDRESS),
+            "the premise: the driver is attached"
+        );
+        let storage = storage_for(depth);
+        let held = (disk, ServingAuthority::fixture());
+        let round = stopped_with_writes_open(&storage, &arena, held, (depth, 0), || 0, || {}, 1);
+        let ended = catch_unwind(AssertUnwindSafe(|| drop(volume_of(round, registration))));
+        let ended = ended.expect_err("a refused attach fails the case");
+        let words = ended.downcast_ref::<String>().map(String::as_str);
+        // A table of no slot: the attach refuses it as the command table would, ahead of any table.
+        let failure = "the case's bring-up failed: the volume's attach: Table(ZeroDepth)";
+        assert_eq!(words, Some(failure));
+        assert!(
+            !attached().contains(ADDRESS),
+            "the proven stop detached the controller"
+        );
+    });
 }

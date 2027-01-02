@@ -19,19 +19,23 @@
 //! of every stop, so a run of N rounds times N - 1 attaches behind a stop. The case without a device runs the
 //! round's body over the simulated device.
 //!
-//! A round that panics unwinds with its controller enabled and its arena dropped. The case therefore runs on a
-//! host that holds nothing else, and that host boots anew behind a failed case.
+//! A volume whose attach is refused hands its driver back, and the device case ends that driver with its
+//! registration through the shared proven stop before it fails. A round that panics behind its attach still
+//! unwinds with its controller enabled and its arena dropped: an open that is refused or outlasts the patience,
+//! a fill that is refused or does not take its payload, fills that hold another count of commands than the
+//! round's depth, a stop that does not quiesce inside the patience and a quiesced volume that keeps its driver.
+//! The case therefore runs on a host that holds nothing else, and that host boots anew behind such a failure.
 
 use std::time::{Duration, Instant};
 
-use super::{CONFIG, PATIENCE, Unreachable, bound, start_under, stop, teardown};
+use super::{CONFIG, PATIENCE, Unreachable, bound, start_under, stop, teardown, volume_of};
 use crate::host::serve::STOP_WAIT_US;
 use crate::native::{DmaPolicy, Watchdog};
 use crate::storage::owner_fixture::{HARDWARE_UNIT, TestPlatform, hardware_storage_filling};
 use crate::storage::volume_fixture::open_stepping;
 use crate::storage::{
-    BufferArena, CacheVersion, Decision, Disk, EngineBudget, QuiesceProgress, Quiesced,
-    ServingAuthority, Storage, TickConfig, Volume, WorkBudget,
+    AttachError, BufferArena, CacheVersion, Decision, Disk, EngineBudget, QuiesceProgress,
+    Quiesced, ServingAuthority, Storage, TickConfig, Volume, WorkBudget,
 };
 
 /// The table slots a round's volume holds beside its writes: the storage's read commands, its metadata command
@@ -107,9 +111,14 @@ pub(super) fn rounds_of(value: Option<std::ffi::OsString>) -> Result<u32, String
 /// [`PER_FILL`] write commands until `depth` commands stand at the device, and stops the volume as a served
 /// owner's stop does. `now_us` reads the stop's clock and `step` lets the device move between two polls.
 ///
+/// # Errors
+///
+/// The attach's refusal, with the driver the attach handed back: nothing of the round ran over that driver,
+/// and the caller ends it with the registration it leased.
+///
 /// # Panics
 ///
-/// Where the attach or the open refuses, where a fill is refused or the fills hold another count than `depth`
+/// Where the open refuses, where a fill is refused or the fills hold another count than `depth`
 /// commands open, and where the stop is not quiesced inside `patience_us`.
 pub(super) fn stopped_with_writes_open<D: Disk>(
     storage: &Storage<TestPlatform>,
@@ -119,7 +128,7 @@ pub(super) fn stopped_with_writes_open<D: Disk>(
     mut now_us: impl FnMut() -> u64,
     mut step: impl FnMut(),
     patience_us: u64,
-) -> (Stopped, D) {
+) -> Result<(Stopped, D), (AttachError, D)> {
     let mut volume = Volume::attach(
         storage,
         arena,
@@ -129,9 +138,7 @@ pub(super) fn stopped_with_writes_open<D: Disk>(
         table,
         TICK,
         &mut EngineBudget::new(1 << 26),
-    )
-    .map_err(|(error, _)| error)
-    .expect("the round's volume attaches");
+    )?;
     let mut out = Vec::with_capacity(16);
     let opened = now_us();
     open_stepping(
@@ -243,7 +250,7 @@ pub(super) fn stopped_with_writes_open<D: Disk>(
         waited_us,
         proof,
     };
-    (stopped, disk)
+    Ok((stopped, disk))
 }
 
 /// The stops of an owner's volume on the bound volume. Each round attaches under the soak store's next session,
@@ -284,8 +291,11 @@ pub(super) fn stops() {
         let now_us = || clock.elapsed().as_micros() as u64;
         let held = (disk, authority);
         let counts = (depth, table);
-        let (stopped, mut disk) =
+        let attached =
             stopped_with_writes_open(&storage, &arena, held, counts, now_us, || {}, patience);
+        // A refused attach hands its driver back: it ends with its registration through the shared proven
+        // stop, and the case then fails.
+        let (registration, (stopped, mut disk)) = volume_of(attached, registration);
         stop(&mut disk);
         teardown(registration, disk);
         let behind = match round {
