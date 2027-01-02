@@ -1813,10 +1813,9 @@ fn a_parent_that_the_kernel_resolves_to_another_directory_is_no_file_s() {
     assert_eq!(loaded, Err(FileError::Open));
 }
 
-/// A load wants no more descriptors at once than it did when the loader opened the whole path. Under a bound
-/// that leaves two descriptor numbers free, the fewest with which that loader read a plain private file, the
-/// file loads. A loader that kept the walk's descriptor beside a duplicate of it, or held the file's
-/// directory through the open that reads, would find no number free for that open.
+/// A load wants two descriptors at once and no more: under a bound that leaves two descriptor numbers free, a
+/// plain private file loads. A loader that kept the walk's descriptor beside a duplicate of it, or held the
+/// file's directory through the open that reads, would find no number free for that open.
 #[test]
 fn a_load_under_a_bound_of_two_free_descriptors_reads_its_file() {
     let id = "host::config::tests::a_load_under_a_bound_of_two_free_descriptors_reads_its_file";

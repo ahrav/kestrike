@@ -411,8 +411,8 @@ fn state_dir_slip(state_dir: &Path, release: bool, error: &io::Error) -> Option<
             planted("another user"),
         ),
         StateDirFault::Untrusted(fault @ (PathFault::FileSystem(_) | PathFault::Proc)) => {
-            // The walk refuses a process file system as such, ahead of its type, and its cause stands where
-            // the type's cause stood.
+            // The walk refuses a process file system as such, ahead of its type, and it is a refused file
+            // system as a type outside the list is, with the same remedy.
             let cause = match fault {
                 PathFault::FileSystem(kind) => refused_type(&at, *kind),
                 _ => format!(

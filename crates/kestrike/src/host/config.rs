@@ -145,7 +145,7 @@ pub enum FileError {
 /// kernel resolves the parent's spelling to the directory the walk ended at
 /// ([`reached`](crate::bind::reached)): the walk reads each link's text itself, so it passes a parent that the
 /// kernel declines, as one through a link on a mount with `nosymfollow`, and one that the kernel resolves to
-/// another directory by then, and both are refused as `Open`, as the failed open of the whole path was. The
+/// another directory by then, and both are refused as `Open`. The
 /// kernel resolves the whole path once as well, with no link followed at its end
 /// ([`followed`](crate::bind::followed)), and that answer refuses alone: a path the kernel declines, as one
 /// longer than the kernel takes, is refused as `Open`, and the file is named below the held directory, not by
@@ -199,7 +199,7 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, FileError> {
     };
     let named = named_in(&above, name)?;
     // The open that reads finds no directory held: behind its walk a load holds two descriptors at its
-    // fullest, as it did when it opened the whole path.
+    // fullest, the held name and the open that reads.
     drop(above);
     read_named(&named, user)
 }
