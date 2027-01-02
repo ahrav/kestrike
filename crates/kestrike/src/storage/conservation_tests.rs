@@ -547,7 +547,11 @@ fn each_bit_past_the_last_slot_fails_at_the_bit(
 /// The copy reaches a third level-0 word: a 129-slot set copies 192
 /// flags, its last slot's among them, a slot of the second word taken out
 /// of the set fails the rule at that slot, and a bit set past the last
-/// slot fails the rule at the bit.
+/// slot fails the rule at the bit. With that slot taken out the copy
+/// still holds all 192 flags, set below 129 and not at the slot: the judge
+/// reads an absent flag of a free slot as a clear one, so a copy that
+/// ended at the first clear flag of a slot would fail the rule at the same
+/// slot.
 #[test]
 fn the_free_slot_copy_covers_the_third_level_0_word_of_a_129_slot_set() {
     let wide = sized(129);
@@ -558,6 +562,11 @@ fn the_free_slot_copy_covers_the_third_level_0_word_of_a_129_slot_set() {
     assert!(holdings.free_slots[128], "the last slot is free");
     edit_tables(&wide, |tables| tables.free_slots().take(70));
     wide.holdings_into(&mut holdings);
+    let expected: Vec<bool> = (0..192).map(|flag| flag < 129 && flag != 70).collect();
+    assert_eq!(
+        holdings.free_slots, expected,
+        "the copy with slot 70 taken out: 192 flags, set below 129 and not at 70"
+    );
     assert_eq!(
         holdings.judge(&[]),
         Err(Fault::FreeSlots { slot: 70 }),
