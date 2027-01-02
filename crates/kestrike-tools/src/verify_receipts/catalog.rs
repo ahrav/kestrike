@@ -50,10 +50,20 @@ pub(super) const MIRI_SELECTIONS: [(&str, &str); 2] = [("miri", "miri"), ("sweep
 /// The text a workflow line holds where its step credits the lane through this tool.
 const CREDIT_STEP: &str = "verify-receipts credit";
 
+/// What opens a step's first line, and the indent of its further keys.
+const STEP: (&str, &str) = ("      - ", "        ");
+
+/// What opens a `run` value that is no text: an anchor, an alias, a tag, a flow value, a
+/// reserved sign and a block header of another form than [`BLOCK`].
+const NO_TEXT: &str = "&*!{[%@`|>";
+
 static JOB_LINE: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\A  (?:{WORD}|-)+:\z")));
 static NEEDS: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A    needs: \[?([^\]]+)\]?\z"));
 static TIMEOUT: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A    timeout-minutes: (\d+)\z"));
 static BUDGET: LazyLock<Regex> = LazyLock::new(|| compiled(r"timeout --kill-after=\d+s (\d+)m"));
+/// The header of a literal or a folded block: its sign, at most one of `+` and `-`, and nothing
+/// more but a comment.
+static BLOCK: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A[|>][+-]?(?:[ \t]+#.*)?\z"));
 /// A job's `runs-on` line; group 1 holds the runner's labels as the line writes them.
 static RUNS_ON: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A    runs-on: (.+)\z"));
 
@@ -68,9 +78,12 @@ pub(super) struct WorkflowJob {
     pub upload: bool,
     pub credit: bool,
     /// Whether a step of the job starts the credit command, whatever the step's condition
-    /// and its spelling. `credit` asks the condition `if: always()` in that one spelling as
-    /// well, for the gate's structure; the check of an uncovered lane reads this member, so
-    /// that a condition the reader does not recognize hides no credit command from it.
+    /// and its spelling: a line of the step holds the credit words, or the lines of its `run`
+    /// hold them as the one text of [`Run::starts`]. `credit` asks the condition
+    /// `if: always()` in that one spelling as well, and the words in one line of the step's
+    /// `run` by [`Run::credits`], for the gate's structure; the check of an uncovered lane reads
+    /// this member, so that neither a condition the reader does not recognize nor a command
+    /// written over two lines hides a credit command from it.
     pub starts_credit: bool,
     /// The architecture of the hosts the job runs on, where its `runs-on` line names one.
     pub arch: Option<Arch>,
@@ -93,6 +106,136 @@ struct Step {
     upload: bool,
     strict: bool,
     credit: bool,
+    run: Run,
+}
+
+/// The form of a `run` value whose lines [`Run::read`] is reading.
+#[derive(Clone, Copy)]
+enum Form {
+    /// A text on the key's line that no deeper line has followed.
+    Line,
+    /// A literal or a folded block, with the indent of its first line once that line is read.
+    Block(Option<usize>),
+    /// A block that a line less deep than its first line has ended.
+    Ended,
+    /// Every other form.
+    Other,
+}
+
+/// What a step's `run` holds of the credit words, read line by line and judged once the step
+/// is read whole.
+#[derive(Default)]
+struct Run {
+    /// The form of the value whose lines are being read; `None` outside every `run`.
+    form: Option<Form>,
+    /// Whether one line of that value holds [`CREDIT_STEP`].
+    shown: bool,
+    /// Whether a value that has ended held the words in one line, in a form that credits.
+    credited: bool,
+    /// The words of the step's `run`, each behind one blank, or behind a line end where the
+    /// line end ahead of it ends a command.
+    text: String,
+    /// Whether the value whose lines are being read is a literal block: one that `|` opens.
+    literal: bool,
+    /// Whether the line end ahead of the next line of the `run` ends a command.
+    ended: bool,
+}
+
+impl Run {
+    /// `read` takes one line of the step. The `run` key stands behind the step's opening or
+    /// at the indent of the step's keys, with blanks or none ahead of its colon. What stands
+    /// behind the colon and each deeper line that follows are the lines of the `run`; a line
+    /// no deeper than the step's keys ends them.
+    fn read(&mut self, line: &str) {
+        let (first, keys) = STEP;
+        let below = line.strip_prefix(keys);
+        if let Some(deeper) = below.filter(|rest| rest.starts_with(' ')) {
+            let Some(form) = self.form else { return };
+            self.join(deeper);
+            let depth = deeper.len() - deeper.trim_start_matches(' ').len();
+            self.form = Some(match form {
+                Form::Block(indent) if depth >= indent.unwrap_or(depth) => {
+                    self.shown |= deeper.contains(CREDIT_STEP);
+                    Form::Block(Some(indent.unwrap_or(depth)))
+                }
+                Form::Block(_) | Form::Ended => Form::Ended,
+                Form::Line | Form::Other => Form::Other,
+            });
+            return;
+        }
+        (self.credited, self.form, self.shown) = (self.credits(), None, false);
+        let value = line
+            .strip_prefix(first)
+            .or(below)
+            .and_then(|key| key.strip_prefix("run"))
+            .and_then(|rest| rest.trim_start_matches([' ', '\t']).strip_prefix(':'))
+            .filter(|value| value.is_empty() || value.starts_with([' ', '\t']));
+        let Some(value) = value.map(|value| value.trim_matches([' ', '\t'])) else {
+            return;
+        };
+        (self.literal, self.ended) = (value.starts_with('|'), true);
+        self.join(value);
+        let mut notes = value.match_indices('#');
+        let note = notes.find(|(at, _)| *at == 0 || value[..*at].ends_with([' ', '\t']));
+        let text = &value[..note.map_or(value.len(), |(at, _)| at)];
+        self.form = Some(if BLOCK.is_match(value) {
+            Form::Block(None)
+        } else if text.is_empty() || text.starts_with(|sign| NO_TEXT.contains(sign)) {
+            Form::Other
+        } else {
+            self.shown = text.contains(CREDIT_STEP);
+            Form::Line
+        });
+    }
+
+    /// `join` adds the words of `line` to the one text of the step's `run`, each behind one
+    /// blank: a run of blanks, a line end and a shell continuation, the `\` that ends a line,
+    /// are one blank there. Two line ends are none: the one ahead of a value's first line, and
+    /// in a literal block each that no shell continuation stands ahead of, since a shell ends
+    /// a command there. The first word behind such a line end stands behind a line end in the
+    /// text, which no search for [`CREDIT_STEP`] crosses.
+    fn join(&mut self, line: &str) {
+        let line = line.trim_end_matches([' ', '\t']);
+        let whole = line.strip_suffix('\\');
+        let mut gap = if self.ended { '\n' } else { ' ' };
+        let words = whole.unwrap_or(line).split([' ', '\t']);
+        for word in words.filter(|word| !word.is_empty()) {
+            self.text.push(gap);
+            self.text.push_str(word);
+            gap = ' ';
+        }
+        self.ended = gap == '\n' || self.literal && whole.is_none();
+    }
+
+    /// `credits` holds where one line of the value of the step's `run` holds [`CREDIT_STEP`]
+    /// and the value stands in one of three forms: a text that stands whole on the key's line,
+    /// less a comment behind a blank and `#`; a literal block; and a folded block. A block's
+    /// first line gives its indent, and a line less deep than that ends the block and is none
+    /// of it. A text that goes on over deeper lines and every other form credits nothing: a
+    /// value that a sign of [`NO_TEXT`] opens and one that opens behind its key's line, as
+    /// behind a comment alone. So
+    /// the step's name, a comment of the workflow and another key's value credit nothing. The
+    /// reader reads lines and no shell: a line of a `run` that prints the words, or that
+    /// holds them behind a `#` of the script, counts.
+    fn credits(&self) -> bool {
+        let known = matches!(self.form, Some(Form::Line | Form::Block(_) | Form::Ended));
+        self.credited || self.shown && known
+    }
+
+    /// `starts` holds where the lines of the step's `run`, as the one text of [`Run::join`],
+    /// hold [`CREDIT_STEP`]: a command whose two words stand on two lines, behind a shell
+    /// continuation or two blanks apart. Of a value's forms it knows the literal block alone,
+    /// by its `|`, and it searches once, so its work grows with the text. A quote around the
+    /// whole value hides nothing from a search for a part of it. A form that hides the words
+    /// altogether, as an alias, an expression, a quote inside the command or a script of its
+    /// own, is not seen here, as it is not seen by a search of each line. Two kinds of text
+    /// read as a started command though a shell starts none, and a search of each line
+    /// admits both: a folded block's two lines that keep their line end, the second one
+    /// deeper or behind an empty line; and two words that a continuation joins with no
+    /// blank, in a literal block and between double quotes.
+    fn starts(&self) -> bool {
+        self.text.contains(CREDIT_STEP)
+    }
 }
 
 fn decimal(digits: &str) -> Result<Integer, Fault> {
@@ -106,9 +249,10 @@ fn decimal(digits: &str) -> Result<Integer, Fault> {
 /// timeout, and every `timeout --kill-after=Ns Mm` of its lines adds `M` to its budget. A job's
 /// last `runs-on:` line at an indent of four sets its architecture by [`runner_arch`]. A job
 /// uploads where one step holds `uses: actions/upload-artifact`, `if: always()` and
-/// `if-no-files-found: error`, and credits where one step holds [`CREDIT_STEP`] and `if: always()`.
+/// `if-no-files-found: error`, and credits where one step holds [`CREDIT_STEP`] and `if: always()`
+/// and one line of that step's `run` holds the words, by [`Run::credits`].
 /// It starts the credit command where one step holds [`CREDIT_STEP`], under any condition or
-/// none.
+/// none, and where the lines of a step's `run` hold the words as one text, by [`Run::starts`].
 ///
 /// # Errors
 ///
@@ -155,8 +299,10 @@ pub(super) fn workflow_jobs(text: &str) -> Result<Vec<(Text, WorkflowJob)>, Faul
         .into_iter()
         .map(|(name, mut job, steps)| {
             job.upload = steps.iter().any(|s| s.upload && s.always && s.strict);
-            job.credit = steps.iter().any(|s| s.credit && s.always);
-            job.starts_credit = steps.iter().any(|s| s.credit);
+            job.credit = steps
+                .iter()
+                .any(|s| s.credit && s.always && s.run.credits());
+            job.starts_credit = steps.iter().any(|s| s.credit || s.run.starts());
             (name, job)
         })
         .collect())
@@ -168,7 +314,7 @@ fn read_line(
     steps: &mut Vec<Step>,
     open: &mut bool,
 ) -> Result<(), Fault> {
-    if line.starts_with("      - ") {
+    if line.starts_with(STEP.0) {
         steps.push(Step::default());
         *open = true;
     }
@@ -177,6 +323,7 @@ fn read_line(
         step.upload |= line.contains("uses: actions/upload-artifact");
         step.strict |= line.contains("if-no-files-found: error");
         step.credit |= line.contains(CREDIT_STEP);
+        step.run.read(line);
     }
     if let Some(found) = NEEDS.captures(line) {
         job.needs = found[1]
@@ -1079,7 +1226,8 @@ fn unmet(written: &Text, test: &Text, stands: bool, expected: ExpectedPanic) -> 
 impl Catalog<'_> {
     /// `refusals` reports `baseline-mismatch` first when the catalog and inventory baselines
     /// differ. It then reports refusals in record order, followed by those for lanes whose job
-    /// starts the credit command and that no record names, then those of the enveloped domains.
+    /// starts the credit command and that no record names, or that declare no module for a
+    /// record to name, then those of the enveloped domains.
     ///
     /// # Errors
     ///
@@ -1124,7 +1272,19 @@ impl Catalog<'_> {
             if !workflow.starts_credit || ENVELOPED.contains(&name.to_str().unwrap_or_default()) {
                 continue;
             }
-            for module in self.modules_of(name.to_str().unwrap_or_default())? {
+            let modules = self.modules_of(name.to_str().unwrap_or_default())?;
+            // A keyed job whose declaration names no module has no lane for a record to name,
+            // so the loop below would check nothing of a job that starts the credit command.
+            if modules.is_empty() {
+                let reason = text!(
+                    "the credited lane ",
+                    name,
+                    " declares no module for a record to name; its credit step would credit nothing"
+                );
+                let lane = Value::String(name.clone());
+                refusals.push(refusal("uncovered-lane", lane, reason));
+            }
+            for module in modules {
                 if !marks.covered.contains(&(name.clone(), module.clone())) {
                     let lane = lane_name(name, module.as_ref());
                     let reason = text!(

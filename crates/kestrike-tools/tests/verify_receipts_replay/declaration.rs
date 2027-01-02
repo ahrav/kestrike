@@ -310,6 +310,19 @@ fn placed(place: Place<'_>, listed: bool, record: bool) -> (u8, Vec<String>) {
 /// lines of its standard error that [`said`] keeps. The declaration that a link leads to is
 /// the fixture's own, which the admission passes.
 fn placed_under(place: Place<'_>, unlisted: Option<&[&str]>, record: bool) -> (u8, Vec<String>) {
+    let (code, _, said) = reported_under(place, unlisted, record);
+    (code, said)
+}
+
+/// `reported_under` is [`placed_under`] with, between the exit status and the lines, the
+/// member `saved-join-only` of the report that the run prints on standard output, as one line
+/// of JSON, and `None` where standard output holds no report with that member, by
+/// [`report`]: a run that ends at exit 0 is held to its report as well as to its lines.
+fn reported_under(
+    place: Place<'_>,
+    unlisted: Option<&[&str]>,
+    record: bool,
+) -> (u8, Option<String>, Vec<String>) {
     let (scratch, _removed) = CommandLine.scratch();
     let top = checkout(&scratch, unlisted);
     if !record {
@@ -340,8 +353,20 @@ fn placed_under(place: Place<'_>, unlisted: Option<&[&str]>, record: bool) -> (u
     };
     made.expect("the declaration's place is made");
     let environ = [("PATH".into(), "/usr/bin:/bin".into())];
-    let (code, _, stderr) = CommandLine.run(&top, &["admit".into()], &environ);
-    (code, said(&top, stderr))
+    let (code, stdout, stderr) = CommandLine.run(&top, &["admit".into()], &environ);
+    let listed = match report(&stdout) {
+        Some(Value::Object(report)) => report.get("saved-join-only").map(json::line),
+        _ => None,
+    };
+    (code, listed, said(&top, stderr))
+}
+
+/// `report` is the report on a run's standard output, and `None` where that output is no
+/// UTF-8 text or no JSON document. Its reader refuses a document that names a member twice,
+/// so a report whose last `saved-join-only` is the expected one beside another is no report.
+fn report(stdout: &[u8]) -> Option<Value> {
+    let text = std::str::from_utf8(stdout).ok()?;
+    json::parse_unique(text).ok()
 }
 
 /// `unreadable` holds for a run that ended at exit 2 in the one crash of a declaration that
@@ -441,7 +466,8 @@ fn a_fifo_where_the_declaration_stands_is_an_unreadable_declaration_and_holds_no
 
 /// An entry that is absent stays an absent declaration: with no entry at the file, or none at
 /// its directory, a checkout with no Quint record and no workflow credit for the lane is
-/// admitted, under an upload that lists the directory of the shard runs and under one that
+/// admitted, with a report that lists no record under `saved-join-only`, under an upload that
+/// lists the directory of the shard runs and under one that
 /// lists the five saved files in its place. The one use that needs the file ends in the crash
 /// of an absent file: the catalog's lookup over a Quint record, under both answers. An
 /// admission that required the declaration wherever the upload's list names no shards
@@ -455,8 +481,9 @@ fn an_absent_declaration_stays_absent_and_a_use_that_needs_the_file_ends_in_its_
     let asks = "a Quint record stands in the catalog of a checkout that holds no declaration";
     for place in [Place::NoFile, Place::NoDirectory] {
         for listed in [true, false] {
-            let admitted = placed(place, listed, false);
-            assert_eq!(admitted, (0, Vec::new()), "{place:?}, listed {listed}");
+            let admitted = reported_under(place, saved(listed), false);
+            let none = (0, Some("[]".to_owned()), Vec::new());
+            assert_eq!(admitted, none, "{place:?}, listed {listed}");
             let crash = (2, vec![absent.clone()]);
             let ended = placed(place, listed, true);
             assert_eq!(ended, crash, "{asks}: {place:?}, listed {listed}");
@@ -466,10 +493,12 @@ fn an_absent_declaration_stays_absent_and_a_use_that_needs_the_file_ends_in_its_
 
 /// A run with no Quint record and no declaration ends with no error under a glob spelling of
 /// the directory of the shard runs, `shards/**`, with no entry at the file and with none at
-/// its directory. The admission expands no glob, so that list names no shards directory: over
+/// its directory, and its report lists no record under `saved-join-only`. The admission
+/// expands no glob, so that list names no shards directory: over
 /// the fixture's one Quint record, which the emptied `blocked` mapping of a declaration that
 /// stands does not withhold, it ends at the same exit status with the one `saved-join-only`
-/// notice. A declaration that stands is held to the lane's validation also where no Quint
+/// notice and with that record under `saved-join-only` in its report. A declaration that
+/// stands is held to the lane's validation also where no Quint
 /// record asks for it: an empty gate ends the run over no record in that validation's crash.
 /// An admission that required the declaration under such a list whatever the count of Quint
 /// records would end the first two runs in the crash of an absent file, one that took the
@@ -478,12 +507,14 @@ fn an_absent_declaration_stays_absent_and_a_use_that_needs_the_file_ends_in_its_
 #[test]
 fn a_run_with_no_quint_record_and_no_declaration_ends_with_no_error_under_a_glob_spelling() {
     for place in [Place::NoFile, Place::NoDirectory] {
-        let admitted = placed_under(place, Some(&GLOB), false);
-        assert_eq!(admitted, (0, Vec::new()), "{place:?}");
+        let admitted = reported_under(place, Some(&GLOB), false);
+        let none = (0, Some("[]".to_owned()), Vec::new());
+        assert_eq!(admitted, none, "{place:?}");
     }
     let unblocked = declaration(&[("blocked", "{}")]);
-    let noticed = placed_under(Place::Text(&unblocked), Some(&GLOB), true);
-    assert_eq!(noticed, (0, vec![super::noticed()]));
+    let noticed = reported_under(Place::Text(&unblocked), Some(&GLOB), true);
+    let listed = format!(r#"["{}"]"#, pointer::RECORD);
+    assert_eq!(noticed, (0, Some(listed), vec![super::noticed()]));
     let gate = (2, vec![format!("{CRASH}{EMPTY_GATE}")]);
     let judged = placed_under(Place::Text(&refused()), Some(&GLOB), false);
     assert_eq!(
@@ -496,11 +527,10 @@ fn a_run_with_no_quint_record_and_no_declaration_ends_with_no_error_under_a_glob
 /// [`pointer::QUINT_JOB`] spells it.
 const CREDIT_STEP: &str = "      - name: Credit the lane\n        if: always()\n";
 
-/// `refusals` is the refusals of the report on a run's standard output, each by its code, its
-/// record and its reason, in the report's order.
+/// `refusals` is the refusals of the report on a run's standard output, by [`report`], each by
+/// its code, its record and its reason, in the report's order.
 fn refusals(stdout: &[u8]) -> Vec<(String, String, String)> {
-    let report = std::str::from_utf8(stdout).expect("the report is UTF-8");
-    let report = json::parse(report).expect("the report is JSON");
+    let report = report(stdout).expect("the run prints one report");
     let Value::Array(refusals) = member(&report, "refusals") else {
         panic!("the report holds its refusals");
     };
@@ -600,8 +630,34 @@ fn a_malformed_quint_record_over_no_declaration_ends_in_its_refusals_and_no_cras
         refused[0].2.contains("needs a test or a control"),
         "{refused:?}"
     );
-    let report = std::str::from_utf8(&stdout).expect("the report is UTF-8");
-    let report = json::parse(report).expect("the report is JSON");
+    let report = report(&stdout).expect("the run prints one report");
+    assert_eq!(
+        member(&report, "saved-join-only"),
+        &Value::Array(Vec::new())
+    );
+}
+
+/// A `quint` job whose one step runs `true` between quotes starts no credit command: over
+/// the checkout with no Quint record and no declaration the run ends at exit 0 with no
+/// refusal, no crash and no record under `saved-join-only`, as it does over the job with no
+/// step. An admission that took a `run` in a form it does not know for a credit command
+/// would refuse the lane as uncovered, at exit 1.
+#[test]
+fn a_quint_job_whose_step_runs_true_between_quotes_starts_no_credit_command() {
+    let (scratch, _removed) = CommandLine.scratch();
+    let top = checkout(&scratch, None);
+    unrecorded(&top);
+    fs::remove_file(top.join(EXPECTED)).expect("the declaration is removed");
+    let workflow = fs::read_to_string(top.join(WORKFLOW)).expect("the workflow reads");
+    let steps = "  quint:\n    steps:\n";
+    assert_eq!(workflow.matches(steps).count(), 1);
+    let quoted = format!("{steps}      - run: 'true'\n");
+    pointer::write(&top, WORKFLOW, &workflow.replace(steps, &quoted));
+    let environ = [("PATH".into(), "/usr/bin:/bin".into())];
+    let (code, stdout, stderr) = CommandLine.run(&top, &["admit".into()], &environ);
+    let ended = (code, refusals(&stdout), said(&top, stderr));
+    assert_eq!(ended, (0, Vec::new(), Vec::new()));
+    let report = report(&stdout).expect("the run prints one report");
     assert_eq!(
         member(&report, "saved-join-only"),
         &Value::Array(Vec::new())
