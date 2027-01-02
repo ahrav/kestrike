@@ -502,6 +502,13 @@ fn trees_digests_the_node_tree_then_the_modules_tree_each_once_behind_both_decla
         (declared("other", "m"), vec!["node"]),
         (declared("n", "other"), vec!["node", "modules"]),
         (declared("n", "m"), vec!["node", "modules"]),
+        (
+            format!(
+                r#"{{"node": {{"install": "other", "{}": {{"install": "n"}}}}, "quint": {{"install": "m"}}}}"#,
+                std::env::consts::ARCH
+            ),
+            vec!["node", "modules"],
+        ),
     ];
     for (registry, wanted) in cases {
         let scratch = Scratch::new("judge-quint-installation");

@@ -13,7 +13,7 @@ use std::time::Duration;
 use kestrike_tools::json::{self, Object, Value};
 use kestrike_tools::python::hexdigest;
 
-use crate::quint_check::{Outcome, ended, scratch, start, tool, tree};
+use crate::quint_check::{Outcome, checkout, declares_jar, ended, scratch, start, tool, tree};
 use crate::quint_endbind_cli::listed_as_registered;
 use crate::quint_family_cli::member;
 use crate::restart::{bounded, executable};
@@ -33,7 +33,7 @@ const GIT: &str =
 pub(super) fn run(quint: &str, case: &str) -> (Outcome, Option<Vec<String>>) {
     let dir = scratch(quint);
     executable(&dir.0.join("bin/git"), GIT);
-    let mut command = tool(&tree());
+    let mut command = tool(&checkout(&dir.0));
     command
         .env("LC_ALL", "C.UTF-8")
         .env_remove("GITHUB_RUN_ID")
@@ -47,6 +47,56 @@ pub(super) fn run(quint: &str, case: &str) -> (Outcome, Option<Vec<String>>) {
         words.map(|word| stated(&word, place)).collect()
     };
     (outcome, argv.as_deref().map(words))
+}
+
+#[test]
+fn a_run_that_selects_a_temporal_case_refuses_another_jar_ahead_of_its_first_case() {
+    let dir = scratch(SILENT);
+    executable(&dir.0.join("bin/git"), GIT);
+    let registry = fs::read_to_string(tree().join("verification/tlc/expected.json"));
+    let Ok(Value::Object(registry)) = json::parse_unique(&registry.expect("the registry reads"))
+    else {
+        panic!("the registry is an object");
+    };
+    let Value::Object(jar) = member(&registry, "jar") else {
+        panic!("the registry declares its jar");
+    };
+    let mut command = tool(&tree());
+    command.args(["--case", "starting-typecheck"]);
+    let outcome = ended(start(command, &dir.0, "1", "following-progress"), &dir.0);
+    assert_eq!(outcome.code, Some(1), "{outcome:?}");
+    let refused = format!(
+        "quint-check: the jar {{dir}}/tla2tools.jar digests to {}, declared {}\n",
+        hexdigest(b""),
+        json::text(member(jar, "sha256")).trim_matches('"')
+    );
+    assert_eq!(outcome.err, refused);
+    assert!(outcome.files.is_empty(), "{:?}", outcome.files);
+}
+
+/// The Quint stand-in replaces the jar that the environment names and starts the checker as Quint does. The
+/// `java` stand-in keeps the class path it was given and the bytes of that path's first entry.
+#[test]
+fn a_temporal_case_s_java_loads_the_bytes_that_the_run_checked_after_the_named_jar_is_replaced() {
+    let dir = scratch(
+        "#!/bin/sh\n[ \"$1\" != --version ] || exec echo 0.33.0\nprintf other > \"${0%/*}/tla2tools.jar\"\n\
+         exec java -cp apalache.jar tlc2.TLC\n",
+    );
+    let place = dir.0.to_str().expect("the scratch path is text");
+    executable(&dir.0.join("bin/git"), GIT);
+    fs::remove_file(dir.0.join("bin/java")).expect("the stand-in leaves");
+    let java = "#!/bin/sh\n[ \"$1\" = -cp ] || exec echo stub\nprintf %s \"$2\" > \"$QUINT_HOME/given\"\n\
+                cat \"${2%%:*}\" > \"$QUINT_HOME/loaded\"\n";
+    executable(&dir.0.join("bin/java"), java);
+    fs::write(dir.0.join("tla2tools.jar"), "checked").expect("the named jar is written");
+    let top = checkout(&dir.0);
+    declares_jar(&top, b"checked");
+    let command = tool(&top);
+    let outcome = ended(start(command, &dir.0, "1", "following-progress"), &dir.0);
+    let read = |name: &str| fs::read_to_string(dir.0.join(name)).expect(name);
+    assert_eq!(read("tla2tools.jar"), "other", "{outcome:?}");
+    let given = format!("{place}/out/tla2tools.jar:apalache.jar");
+    assert_eq!((read("given"), read("loaded")), (given, "checked".into()));
 }
 
 /// The arguments of one recorded command: each ends in a NUL byte, so an argument keeps its spaces and two

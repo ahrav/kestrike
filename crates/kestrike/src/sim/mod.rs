@@ -107,6 +107,9 @@ pub(crate) mod round;
 pub(crate) mod round_tests;
 
 #[cfg(test)]
+mod shipped_guard_tests;
+
+#[cfg(test)]
 pub(crate) mod trace;
 
 #[cfg(test)]
