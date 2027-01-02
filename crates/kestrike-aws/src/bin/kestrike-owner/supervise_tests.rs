@@ -2534,9 +2534,9 @@ fn stop_proven_ends_at_0_with_the_proof_alone_and_at_6_with_what_it_read_and_not
         ..BOUND
     };
     let unread = self::stood(&files, &record, &unread, &words);
-    let read =
+    let no_boot =
         "stands and the host's boot id cannot be read; reboot the host before the next start";
-    unproven(unread, &stands(BOOT_MARK_NAME, read));
+    unproven(unread, &stands(BOOT_MARK_NAME, no_boot));
     std::fs::remove_file(state.join(BOOT_MARK_NAME)).expect("the mark's removal");
     let holder = OwnerLock::acquire(&state).expect("the owner lock");
     let locked = run(&shown, STOPPED_END, &stopping, "", usize::MAX);
