@@ -8,6 +8,14 @@
 //! `contained <id>`. An endpoint id is a nonempty single line short enough
 //! for both frames, so a request is always one line and an acknowledgement
 //! can always match.
+//!
+//! ONE CHANNEL, ONE SUPERVISOR: an acknowledgement names the endpoint and no
+//! request, so the supervisor cannot tell an answer to its own request from
+//! one that an earlier request over the same channel was still owed. Its
+//! caller gives it a channel made for it, over which no other supervisor of
+//! this or of an earlier process has asked, and the controller answers each
+//! request over the channel that brought it.
+//!
 //! A frame that reaches the limit without a line break, or an unterminated
 //! frame at the end of the stream, ends the exchange: the supervisor reads
 //! nothing more and keeps the caller parked instead of buffering an
@@ -97,7 +105,8 @@ pub struct ControllerSupervisor<W, R> {
 
 impl<W: Write + Send, R: BufRead + Send> ControllerSupervisor<W, R> {
     /// A supervisor over the endpoint `id`, requesting on `controller` and
-    /// reading `acknowledgements`.
+    /// reading `acknowledgements`, a channel that no other supervisor has
+    /// asked over: ONE CHANNEL, ONE SUPERVISOR.
     ///
     /// # Errors
     ///

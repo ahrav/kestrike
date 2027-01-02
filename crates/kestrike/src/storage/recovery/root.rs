@@ -475,6 +475,43 @@ pub(crate) fn beside(
         .unwrap_or(MetadataOutcome::FormatMismatch)
 }
 
+/// The highest valid root of the pair under `label`, with its slot and format ID. `None` for a pair with no valid root, and for one whose valid roots carry two format IDs, unless a committed label names the higher (STALE-LOWER-ROOT): such a pair leaves open which root this volume's tenures wrote.
+pub(crate) fn highest<'p>(
+    a: &'p Probed,
+    b: &'p Probed,
+    label: Labeled,
+) -> Option<(Slot, FormatId, &'p Root)> {
+    let (a, b) = under(a, b, label, None);
+    let slot = match (valid(a), valid(b)) {
+        (Some((f, _)), Some((g, _))) if f != g => return None,
+        (x, y) => first_slot(ordinal(x.map(|(_, x)| x)), ordinal(y.map(|(_, y)| y))).other(),
+    };
+    let (format, root) = valid(match slot {
+        Slot::A => a,
+        Slot::B => b,
+    })?;
+    Some((slot, *format, root))
+}
+
+/// The continuation root of the tenure of `session` over the pair, under the clock and feed contract bytes: the slot beside the [`highest`] root, that root's format ID, history generation and content incarnation, and the empty journal range. `None` where the pair shows no such root, where its generation is at or above `session`, and over a pair that [`validate`] refuses under `label`: a slot that was not read or shows another encoding version or layout, and two roots that tie and differ, whose contradiction the write would destroy.
+pub(crate) fn continued(
+    a: &Probed,
+    b: &Probed,
+    label: Labeled,
+    session: u64,
+    (clock, feed): ([u8; CONTRACT_LEN], [u8; FEED_LEN]),
+) -> Option<(Slot, FormatId, Root)> {
+    let (kept, format, top) = highest(a, b, label)?;
+    let (a, b) = under(a, b, label, None);
+    let writes = top.generation < session && validate(a, b).is_ok();
+    let root = Root {
+        history: top.history,
+        incarnation: top.incarnation,
+        ..Root::reset(session, clock, feed)
+    };
+    writes.then_some((kept.other(), format, root))
+}
+
 /// The attach's bootstrap after both root slots were probed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Decision {

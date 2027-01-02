@@ -787,8 +787,8 @@ where
             }
             // The sequence's check is the cause. The attach error the fencer kept stands in its place only behind
             // the checks that refuse behind a failed connect and name no cause of their own: a sequence's ready
-            // step, and its host ID step, which a restart and a takeover reach behind an install that could not
-            // confirm the host identifier.
+            // step, and the host ID step. A restart and a takeover reach the host ID step when attach or install
+            // fails to confirm the host identifier.
             let unnamed = matches!(
                 check,
                 Some(

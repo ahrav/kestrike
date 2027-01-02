@@ -355,5 +355,21 @@ fn a_poll_names_the_last_owner_datagram_of_another_version_at_either_place_of_a_
         }),
         "the owner's last such datagram, the partner of the accepted frame, and no stranger's"
     );
+    for at in 0..2 {
+        let (other, good) = (versioned(scene.error(), 3), scene.error());
+        let mut pair = [(&good[..], Label::Owner); 2];
+        pair[at].0 = &other;
+        let report = scene.poll_labelled(&pair);
+        assert_eq!(
+            (
+                report.received,
+                report.accepted,
+                report.dropped,
+                report.other_version.map(|version| version.found)
+            ),
+            (2, 1, 1, Some(3)),
+            "the one datagram of another version at place {at} of its pair"
+        );
+    }
     assert_eq!(scene.poll_labelled(&[]).other_version, None);
 }

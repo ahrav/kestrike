@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 45 |
+| Revision | 46 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write and the mark of a lost disk that one host reaches while the hold is set, and its deploy gate admits no planned restart, handoff or host move; once it is cleared the hold stops none of them. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -79,8 +79,9 @@ The hold also bounds how far a build comes whose owners end some time behind the
 `owner-ended` at the second such end that it sees, so a wave that runs on restarts more shards the longer an
 owner lives: in simulated waves of 24 shards at a host cap of one it reached 7 shards at a life of 100 seconds and
 13 at 300. The gate counts ends under the hold as well. With the hold set once the release's first restart
-serves on the target, and kept for twice the life that the rollout wants to have seen, the same builds halted with
-one shard on them
+has gone out, and kept for twice the life that the rollout wants to have seen, twice the time that an ended owner is
+out and two ticks of the loop, the same builds halted with one shard on them: the hold has to stand until the gate
+has seen the second end, and a hold of two lives alone can lie ahead of it
 (`failover::rollout::tests::bad_build::a_zone_hold_of_two_lives_behind_the_first_restart_bounds_a_build_whose_owners_end_to_one_shard`).
 `wave-held` rises at its bound meanwhile and names this hold. Mint the wave's authorization to outlast it.
 

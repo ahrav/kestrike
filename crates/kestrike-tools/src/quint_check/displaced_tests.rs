@@ -92,7 +92,7 @@ fn a_case_binds_each_switch_and_bound_that_its_row_states() {
         (
             "displaced-payload-no-end",
             "END_FOREIGN = false, DETACH = false, DISABLE = false, STAYS_LANDED = false",
-            "TENURES = 2, BLOCKS = 2, FILLS = 2, STAGES = 1, INVALIDATES = 0, BAD_ENDS = 1, HIDDEN = 1, QUEUE = 1, \
+            "TENURES = 2, BLOCKS = 2, FILLS = 2, STAGES = 1, INVALIDATES = 0, BAD_ENDS = 2, HIDDEN = 1, QUEUE = 1, \
              RETRIES = 0, SPLIT = true, HOLDS_GRANTED = false, EARLY_CUTS = false, COUNTED = false",
         ),
         (

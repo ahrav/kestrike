@@ -2232,6 +2232,8 @@ fn a_second_table_over_a_released_driver_sees_no_terminal_of_the_first() {
 /// the step-1 target as its recovery and
 /// no flip, and issues no reservation command. A driver condition refuses every later start too, and the connect
 /// closure runs once. `release` returns no driver where the connect produced none, and the driver otherwise.
+/// The fencer refuses the restart at `Check::HostId` on a Host Identifier timeout or mismatch during attach or
+/// install: the attach returns the error and no driver, and the install hands its attached driver back.
 #[test]
 fn connect_and_submit_failures_hold() {
     type Connect = Box<dyn FnOnce(Reserving) -> Connected<Reserving>>;
@@ -2242,7 +2244,8 @@ fn connect_and_submit_failures_hold() {
         })
     };
     let timeout = SpdkAttachError::HostIdUnconfirmed(crate::storage::HostIdFailure::Timeout);
-    let cases: [(&str, Connect, Check, bool); 8] = [
+    let unconfirmed = timeout.clone();
+    let cases: [(&str, Connect, Check, bool); 10] = [
         (
             "kernel binding",
             Box::new(|_| Err(ConnectError::Attach(SpdkAttachError::KernelBinding))),
@@ -2288,6 +2291,18 @@ fn connect_and_submit_failures_hold() {
             unready(SpdkAttachError::HostIdMismatch),
             Check::HostId(Failed(None)),
             true,
+        ),
+        (
+            "host ID command past its limit in the attach",
+            Box::new(move |_| Err(ConnectError::Attach(unconfirmed))),
+            Check::HostId(Failed(None)),
+            false,
+        ),
+        (
+            "host ID read back as another in the attach",
+            Box::new(|_| Err(ConnectError::Attach(SpdkAttachError::HostIdMismatch))),
+            Check::HostId(Failed(None)),
+            false,
         ),
         (
             "install refused on its geometry",

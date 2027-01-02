@@ -4,7 +4,7 @@ use crate::failover::fresh::tests::registrant;
 use crate::failover::restart::tests::Stored;
 use crate::failover::takeover::Check;
 
-struct Drive {
+pub(super) struct Drive {
     table: RefCell<Table>,
     local: Stored,
     standby: Host,
@@ -12,7 +12,7 @@ struct Drive {
 }
 
 impl Drive {
-    fn of(cell: &Cell, (owner, standby): (Host, Host)) -> Self {
+    pub(super) fn of(cell: &Cell, (owner, standby): (Host, Host)) -> Self {
         let held = cell.volume(1);
         let mut recorded = held.pairs.iter();
         let holder = recorded.find(|pair| pair.host == owner).unwrap().pair;
@@ -27,11 +27,15 @@ impl Drive {
     }
 
     fn refuses(&self, cell: &Cell, row: &str) {
-        let before = (cell.shard(1), cell.volume(1));
         assert!(
-            before.1.fenced_beside(self.standby).is_ok(),
+            cell.volume(1).fenced_beside(self.standby).is_ok(),
             "{row}: the marks refuse, not the listing"
         );
+        self.waits(cell, row);
+    }
+
+    pub(super) fn waits(&self, cell: &Cell, row: &str) {
+        let before = (cell.shard(1), cell.volume(1));
         let refused = take_over(cell, &self.table, (self.standby, self.pair), &self.local);
         let refused = refused.expect_err(row);
         assert_eq!(

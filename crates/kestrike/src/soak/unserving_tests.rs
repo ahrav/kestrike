@@ -42,9 +42,10 @@ impl ServingClock for Stepped {
 }
 
 /// The soak stops at the first failure or after `STEPS` steps. From step `PROMPT_STEPS` on, the double holds
-/// each Report pending until the stepped clock has advanced `report` microseconds. The returned count is the
-/// number of held Reports the double released.
-fn run(bounds: Bounds, report: u64) -> (Option<SoakFailure>, u32) {
+/// each Report pending until the stepped clock has advanced `report` microseconds. The first returned count is
+/// the number of held Reports the double released. The second counts those whose release found the window of the
+/// certificate before theirs open, with its end past the stepped clock and no close recorded.
+fn run(bounds: Bounds, report: u64) -> (Option<SoakFailure>, u32, u32) {
     let limits = ReservationLimits::new(3, 2, bounds.report_deadline(), 1_000_000).unwrap();
     let validated =
         storage_config(&SMOKE, &SMOKE_BOUND, test_recovery(), &SHAPE).expect("smoke config");
@@ -93,7 +94,7 @@ fn run(bounds: Bounds, report: u64) -> (Option<SoakFailure>, u32) {
     let reader = storage.register().unwrap();
     let mut soak = Soak::new(&storage, volume, reader, SMOKE, Vec::new());
     soak.device = Some(control);
-    let (mut seen, mut pending_since, mut held) = (0, None, 0);
+    let (mut seen, mut pending_since, mut held, mut open) = (0, None, 0, 0);
     for step in 0..STEPS {
         let _ = soak.step_with(None);
         if soak.failure().is_some() {
@@ -107,13 +108,16 @@ fn run(bounds: Bounds, report: u64) -> (Option<SoakFailure>, u32) {
         seen = reports;
         clock.0.set(clock.0.get() + STEP);
         if pending_since.is_some_and(|since| clock.0.get() - since >= report) {
+            let (_, end, closed) = soak.volume.serving_window();
+            let stands = closed.is_none() && end.is_some_and(|end| clock.0.get() < end);
+            open += u32::from(stands);
             registry.borrow_mut().budget = None;
             pending_since = None;
             held += 1;
         }
     }
     registry.borrow_mut().budget = None;
-    (soak.close().failure, held)
+    (soak.close().failure, held, open)
 }
 
 /// From step `PROMPT_STEPS` on the double holds Reports for 1.95 ms, inside the 2 ms deadline and past the 1 ms
@@ -134,7 +138,11 @@ fn a_window_that_closes_between_two_reports_inside_their_deadline_is_refused_at_
         .find_map(|window| bounds(window).ok())
         .expect("a window the bounds admit");
     assert_eq!(least.window(), 4_002);
-    let (failure, held) = run(least, 1_950);
+    let (failure, held, open) = run(least, 1_950);
+    assert_eq!(
+        open, held,
+        "each held Report's release found the window of the certificate before it open"
+    );
     assert_eq!(failure, None);
     assert!(held >= 2, "the double held {held} Reports for 1.95 ms each");
 }

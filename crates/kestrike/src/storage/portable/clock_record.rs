@@ -174,6 +174,10 @@ fn look(proc: &Path, process: &File, pid: u32, segment: &Path) -> Result<WriterR
             Ok(_) => Err(retry(format!(
                 "process {pid} maps no shared writable mapping of the segment {segment:?}"
             ))),
+            // `open_input` names a file of another type by the kind alone, and the system's own errors carry their number.
+            Err(error) if error.raw_os_error().is_none() => Err(retry(format!(
+                "the segment {segment:?} is not read: the file is of another type than its reader takes"
+            ))),
             Err(error) => Err(retry(format!(
                 "the segment {segment:?} is not read: {error}"
             ))),

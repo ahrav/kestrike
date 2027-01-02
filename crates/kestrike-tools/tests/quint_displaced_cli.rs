@@ -4,7 +4,7 @@ use crate::quint_endbind_cli::listed_as_registered;
 use crate::quint_starting_cli::{SILENT, run};
 
 #[rustfmt::skip]
-const CASES: [(&str, &str); 105] = [
+const CASES: [(&str, &str); 106] = [
     ("displaced-typecheck", "ok"),
     ("displaced-slot-across", "ok safety"),
     ("displaced-slot-across-no-end", "ok checksHold"),
@@ -50,6 +50,7 @@ const CASES: [(&str, &str); 105] = [
     ("displaced-reach-late-return", "violation unreached"),
     ("displaced-reach-late-return-misses", "violation unreached"),
     ("displaced-reach-payload-refused-hit", "violation unreached"),
+    ("displaced-reach-second-fill-beside-an-error-of-the-first", "violation unreached"),
     ("displaced-reach-damaged-unit-left-out", "violation unreached"),
     ("displaced-reach-clear-refused-then-taken", "violation unreached"),
     ("displaced-reach-hole-ahead-of-a-whole-block", "violation unreached"),

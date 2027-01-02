@@ -323,6 +323,131 @@ fn a_sealed_edit_that_the_decoder_accepts_encodes_back() {
     }
 }
 
+/// The bytes of a run of `records` in a block of session `SESSION` that opens at sequence `seq`.
+fn run_part(
+    seq: u64,
+    (second, lifetime_ms, tail): (u64, u32, u16),
+    records: &[Vec<u8>],
+) -> Vec<u8> {
+    let mut body = SESSION.to_le_bytes().to_vec();
+    body.extend(lifetime_ms.to_le_bytes());
+    body.extend([tail, 0, 1].into_iter().flat_map(u16::to_le_bytes));
+    body.extend(second.to_le_bytes());
+    body.extend(records.concat());
+    let mut part = part(9, seq, (0, records.len() as u16), &body);
+    part[1] = 0b0111_1001;
+    part
+}
+
+/// A record of tag `tag`: the words of its removal, then the row of `new` with its own expiry or a place behind it.
+fn run_record(tag: u8, gone: &[u64], new: Option<(&CaptureEntry, &[u8])>) -> Vec<u8> {
+    let mut record = vec![tag];
+    record.extend(gone.iter().copied().flat_map(u64::to_le_bytes));
+    if let Some((new, behind)) = new {
+        let words = [new.allocation, new.extents[0], new.version, new.deadline_ns];
+        record.extend(new.key);
+        record.extend(words.into_iter().flat_map(u64::to_le_bytes));
+        record.extend(behind);
+    }
+    record
+}
+
+/// A block of a long record between two runs and a block of two runs side by side load what they state, encode back,
+/// and encode back with any one byte changed under checksums that hold wherever the decoder accepts the change.
+#[test]
+fn blocks_of_runs_encode_back_from_their_records_with_each_byte_edited_alone() {
+    let sealed_block = |write: BlockWrite, lsn: u64, parts: &[Vec<u8>], first: u64| {
+        let parts: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+        let head = [&first.to_le_bytes()[..], &[parts.len() as u8, 0]].concat();
+        let mut bytes = [&head[..], &parts.concat()].concat();
+        bytes.resize(delta::room_under(write), 0);
+        let block = Block {
+            shard: Shard::new(SHARD).unwrap(),
+            session: SESSION,
+            lsn,
+        };
+        let mut unit = [0; UNIT_LEN];
+        delta::seal_under(Crc32c::detect(), write, block, &bytes, &mut unit);
+        unit
+    };
+    let entry = |slot, lifetime_ms, tail| CaptureEntry {
+        lifetime_ms,
+        deadline_ns: u64::from(lifetime_ms) << 30,
+        tail,
+        ..numbered(slot, 9, 8 * slot, 1)
+    };
+    let (one, two) = (entry(1, 60_000, 1_200), entry(2, 300_000, 800));
+    let (three, four) = (entry(3, 0, 0), entry(4, 60_000, 1_200));
+    let own = [&two.lifetime_ms.to_le_bytes()[..], &two.tail.to_le_bytes()].concat();
+    let (second, third) = (SESSION - 2, SESSION - 4);
+    let long = {
+        let mut body = leading(&three);
+        body.extend(1_u16.to_le_bytes());
+        body.extend(three.extents[0].to_le_bytes());
+        part(1, 5, (0, 1), &body)
+    };
+    let first = [
+        run_part(
+            0,
+            (second, one.lifetime_ms, one.tail),
+            &[
+                run_record(0, &[], Some((&one, &[]))),
+                run_record(1, &[0x21 << 32 | 2], None),
+                run_record(2 | 1 << 3, &[0x22 << 32 | 2], None),
+                run_record(3 | 2 << 3, &[0x23 << 32 | 2, third], None),
+                run_record(4 | 1 << 6, &[0x24 << 32 | 2], Some((&two, &own))),
+            ],
+        ),
+        long,
+        run_part(6, (0, 0, 0), &[run_record(1, &[0x25 << 32 | 2], None)]),
+    ];
+    let last = [
+        run_part(
+            7,
+            (second, 0, 0),
+            &[run_record(3 | 1 << 3, &[0x26 << 32 | 2], None)],
+        ),
+        run_part(
+            8,
+            (0, four.lifetime_ms, four.tail),
+            &[run_record(0, &[], Some((&four, &[])))],
+        ),
+    ];
+    for write in [BlockWrite::Atomic, BlockWrite::Sealed] {
+        let units = [
+            sealed_block(write, 0x21, &first, 0),
+            sealed_block(write, 0x22, &last, 7),
+        ];
+        let stored = Generation {
+            bytes: Vec::leak(units.concat()),
+            write,
+            format: Format::Blocks(Block {
+                shard: Shard::new(SHARD).unwrap(),
+                session: SESSION,
+                lsn: 0x21,
+            }),
+            entries: vec![one.clone(), two.clone(), three.clone(), four.clone()],
+        };
+        loads_whole(&stored, stored.bytes, &stored.entries);
+        assert_eq!(stored.encodes_back(stored.bytes), Ok(()), "{write:?}");
+        let mut accepted = 0;
+        for at in 0..stored.bytes.len() {
+            if at % UNIT_LEN < HEADER || at % UNIT_LEN > HEADER + 600 {
+                continue;
+            }
+            for bit in [0x01, 0x10, 0x80] {
+                let mut image = stored.bytes.to_vec();
+                image[at] ^= bit;
+                let copy = stored.resealed(&image, &[at / UNIT_LEN]);
+                let back = stored.encodes_back(&copy);
+                assert_eq!(back, Ok(()), "{write:?}: byte {at}, bit {bit:#x}");
+                accepted += usize::from(!stored.installs(&copy).is_empty());
+            }
+        }
+        assert!(accepted > 300, "premise: {accepted} edits load");
+    }
+}
+
 /// A block with an edited insert under two checksums computed again and one left as it was is damaged, whichever of
 /// the three fails, and no load installs. A reader that passes over the context's or the header's checksum installs
 /// the edited insert; the context's covers the stored checksum of the chunk.

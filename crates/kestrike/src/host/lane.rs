@@ -8,8 +8,8 @@
 //!   [`Lane::submit`] and [`Lane::poll`] wait for no store request: `submit` takes the queue lock, which the lane
 //!   thread holds only to pick a job, and `poll` reads the count of completions the thread sent and, when one
 //!   landed or the thread ended, the completion channel once. The inline lane of test builds runs each job on its
-//!   caller's thread inside `submit`. After `Inline::defer` enables queuing, `submit` queues each job and each
-//!   `Inline::release_deferred` call runs the oldest queued job, if any.
+//!   caller's thread inside `submit`. After `Inline::defer` enables queuing, `submit` queues each job that it takes
+//!   and each `Inline::release_deferred` call runs the oldest queued job, if any.
 //! - ONE-ISSUER: one thread holds the client and runs one job at a time, to its end. A request of unknown outcome may
 //!   still commit after the next request issues (SERIAL-ISSUE of `storage::store::client`).
 //! - BOUNDED: at most [`DEPTH`] jobs are outstanding, from their submit to the adoption of their completion, and at
@@ -401,7 +401,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             reached(|| Some(Point::PublishSubmitted));
             let published = match loss.as_ref().is_some_and(crate::storage::LossWord::is_lost) {
                 true => Err(WriteRefused::Lost),
-                false => client.again(holds, |client| {
+                false => client.again_until_lost(holds, loss, |client| {
                     checkpoint::publish(
                         client,
                         &mut possible,
@@ -588,7 +588,7 @@ pub struct Publish {
     pub epoch: CaptureEpoch,
     pub staged: StagedCheckpoint,
     pub holds: (u64, u64),
-    /// `loss` carries `owner.loss_word()` to the lane thread. If `LossWord::is_lost` returns `true`, the lane sets `published` to `Err(WriteRefused::Lost)` and returns `possible` and `staged` unchanged.
+    /// `loss` carries `owner.loss_word()` to the lane thread. If `LossWord::is_lost` returns `true` ahead of the first ask, the lane sets `published` to `Err(WriteRefused::Lost)` and returns `possible` and `staged` unchanged. The lane looks again ahead of each further ask of a throttled write, and a loss there ends the job with [`StoreError::Unknown`](crate::storage::store::StoreError::Unknown), the stage's reservation consumed and its slot in `possible`. A loss that is told behind a look lets that one ask go out; it does no harm, as [`WriteRefused::Lost`] states.
     pub loss: Option<crate::storage::LossWord>,
 }
 
@@ -860,7 +860,7 @@ enum Mode<'scope, S, L, P: Platform> {
     Inline(Box<Inline<'scope, S, L, P>>),
 }
 
-/// After [`Inline::defer`], `submit` queues each job.
+/// After [`Inline::defer`], `submit` queues each job that it takes.
 #[cfg(test)]
 pub(crate) struct Inline<'scope, S, L, P: Platform> {
     client: Option<Client<S, L>>,

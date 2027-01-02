@@ -666,6 +666,8 @@ thread_local! {
     pub(crate) static VERDICT_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     pub(super) static VERDICTS_A_TURN: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
     pub(super) static HAND_OVER_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(HAND_OVER) };
+    /// The fragments that [`Owner::short_bodies_first`] moved ahead on this thread.
+    pub(super) static SHORT_MOVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -2115,7 +2117,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 work: config.lookup_work,
                 fragments,
                 write_cap,
-                lends: config.put.lends(receive.data_cap(), shape.chunk_len),
+                // A volume that lists no record's packets, whatever its units, copies each lent piece, which no turn's copy budget pays for.
+                lends: config.put.lends(receive.data_cap(), shape.chunk_len)
+                    && bundle.volume.lists(u32::MAX),
             };
             let put = PutCore::new(config.put, &limits, resend_key, &requests, &mut staged)?;
             let checks = Checker::<NicHold<'a>, Place>::charge(
@@ -3479,6 +3483,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             grown_bytes: device.notes.grown.map(|grown| grown.now),
             unanswered: observed.unanswered,
             get_refusals: GetRefusals::of(&self.serve.report(), &self.parked.report()),
+            thread_busy_us: None,
+            thread_wall_us: None,
         })
     }
 
@@ -4534,7 +4540,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 continue;
             };
             if !is_offered_data(lease.bytes())
-                || self.ages_deferred(lease.bytes(), meta)
+                || self.ages_waiting(0..self.deferred, lease.bytes(), meta)
                 || self.prepare_waits(0..self.deferred, lease.bytes(), meta)
             {
                 self.scratch[self.deferred] = Some(lease);
@@ -4555,6 +4561,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.end_takes(now_us);
     }
 
+    /// Moves the PUT DATA of uploads of at most [`SHORT_BODY`] fragments ahead of the batch from its first PUT DATA of a longer one on. A moved frame passes neither its own upload's PREPARE nor a frame it would age out, so the session admits every frame that it admits in the order of arrival.
     fn short_bodies_first(&mut self, end: usize) {
         let mut front = None;
         for at in 0..end {
@@ -4568,11 +4575,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                     if count <= SHORT_BODY
                         && !lease.is_some_and(|lease| {
                             self.prepare_waits(*front..at, lease.bytes(), self.meta[at])
+                                || self.ages_waiting(*front..at, lease.bytes(), self.meta[at])
                         }) =>
                 {
                     self.scratch[*front..=at].rotate_right(1);
                     self.meta[*front..=at].rotate_right(1);
                     *front += 1;
+                    #[cfg(test)]
+                    SHORT_MOVED.set(SHORT_MOVED.get() + 1);
                 }
                 _ => {}
             }
@@ -4589,16 +4599,27 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         })
     }
 
-    fn ages_deferred(&self, bytes: &[u8], meta: Received) -> bool {
+    /// Whether the frame `bytes`, taken ahead of the frames in the slots `waiting`, would make one of its own peer's stale in that peer's replay window. The owner answers no stale frame. Each GET of a packed datagram is asked by its own sequence, since nothing orders the sequences of one datagram.
+    fn ages_waiting(
+        &self,
+        mut waiting: std::ops::Range<usize>,
+        bytes: &[u8],
+        meta: Received,
+    ) -> bool {
         let Some(later) = meta.peer.and(raw_sequence(bytes)) else {
             return false;
         };
-        (0..self.deferred).any(|before| {
-            self.meta[before].peer == meta.peer
-                && self.scratch[before]
-                    .as_ref()
-                    .and_then(|pending| raw_sequence(pending.bytes()))
-                    .is_some_and(|earlier| self.sessions.ages_out(earlier, later))
+        waiting.any(|before| {
+            let pending = self.scratch[before].as_ref().map(PacketLease::bytes);
+            let pending = pending.filter(|_| self.meta[before].peer == meta.peer);
+            pending.is_some_and(|pending| {
+                let frames = if is_get(pending) { MAX_PACKED_GETS } else { 1 };
+                let mut sequences = pending.chunks(HEADER_LEN).take(frames);
+                sequences.any(|frame| {
+                    raw_sequence(frame)
+                        .is_some_and(|earlier| self.sessions.ages_out(earlier, later))
+                })
+            })
         })
     }
 
@@ -4672,7 +4693,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             self.take_group(group, now_us);
             *count = 0;
         }
-        if self.set_aside > 0 && self.ages_deferred(bytes, meta) {
+        if self.set_aside > 0 && self.ages_waiting(0..self.deferred, bytes, meta) {
             self.take_set_aside(group, count, now_us);
         }
     }
@@ -5470,6 +5491,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 let open = self.fill_open();
                 if header.kind == Kind::PutBegin {
                     let wire = RequestId::from_wire(header.request);
+                    // The namespace knows no waiting GET. An older BEGIN that is settled here draws `UnknownOutcome` from `take`, as one behind an admitted newer GET does, and starts no upload.
+                    if self.serve.newer_waits(session.peer, wire) {
+                        self.requests.settle(session.peer, wire, None);
+                    }
                     let ended =
                         self.serve
                             .supersede(&mut self.requests, session.peer, wire, now_us);
@@ -6393,7 +6418,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             return ReplyRound::Left(budget, 0);
         }
         let peers = replies.len();
-        let mut unvisited = *waiting;
+        let (mut unvisited, mut first) = (*waiting, None);
         for step in 0..peers {
             if control == 0 || unvisited == 0 {
                 break;
@@ -6403,6 +6428,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 continue;
             };
             unvisited -= 1;
+            first.get_or_insert(at);
             let Some(principal) = ring.principal(reply.peer) else {
                 replies[at] = None;
                 *waiting -= 1;
@@ -6497,7 +6523,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             control -= 1;
             budget -= 1;
         }
-        *reply_cursor = ((usize::from(*reply_cursor) + 1) % peers.max(1)) as u16;
+        // The next round starts behind the first reply this one visited, so a link that takes no frame costs the reply behind it one round, whatever places stand empty ahead of both.
+        let start = first.unwrap_or(usize::from(*reply_cursor));
+        *reply_cursor = ((start + 1) % peers.max(1)) as u16;
         ReplyRound::Left(budget, control)
     }
 
@@ -6785,6 +6813,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     /// Streams `input` into the local fill `fill` through the owner's volume, returning the bytes it took; later polls drive its writes.
     ///
+    /// A fill takes its buffers from the receive-write pool, unless its whole record fits a receive-small buffer and the volume has that pool: one for its first segment, which it keeps until its last byte came, and another for each later segment. The start sizes that pool for the PUT caps ([`PutConfig::small_puts`](super::put::PutConfig::small_puts)) and counts no local fill, so the caller keeps every local fill that takes such a buffer, one of a single segment too, with the large PUTs in flight, below the count of receive-write buffers. Where fills hold every buffer, a call still takes bytes into a buffer that its fill has, and a fill that needs another gets `ReceiveError::PoolExhausted` until one of them gives its buffer back: behind its last byte, or where the caller aborts it. Where each of them needs another, none comes to its last byte.
+    ///
     /// # Errors
     ///
     /// `receive_fill` returns `ReceiveError::Revoked` before consuming input when the installed fencing's `Fencing::admits` returns `false` for `fill`. At a nonzero `write_join` it returns `ReceiveError::TableFull` before consuming input after a turn in which a remote PUT below its peer's share recorded a wait for a write command or for room in the turn. A remote PUT's wait for a receive-write buffer refuses no call. Otherwise, it follows [`WritableFill::receive`].
@@ -6869,6 +6899,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     /// When both `coverage` and `interval` are present, `remove` preserves any resident or fill whose cache version [`Fencing::spares`] accepts for `(key, interval)`.
+    /// Invariant: `remove` is the one place of the owner that revokes another's attempt, and each call that did so tells the PUT core ([`PutCore::revoked`]). The core looks for the uploads that wait with a revoked attempt behind that word alone, and no progress pass asks for them, so a second place that revokes owes the core the same word.
     fn remove(
         &mut self,
         key: &[u8; 32],
@@ -7663,6 +7694,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.fills_held()
     }
 
+    /// How many uploads wait for room in the storage, and when the one that has waited longest began to wait. Once that one has ended, its time stands until the next pass over the uploads, at the latest that of the next turn that runs its stages, and is older than each wait that lives.
     pub fn fills_waiting(&self) -> Option<(u32, u64)> {
         self.put.room_waiting()
     }
@@ -7834,6 +7866,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     #[cfg(any(test, feature = "measure"))]
     pub(crate) fn volume_disk(&self) -> Option<&D> {
         self.volume.disk_reached()
+    }
+
+    /// The owner's volume, for a case that reads an object or moves a count beside the owner's own turns.
+    #[cfg(test)]
+    pub(crate) fn volume_mut(&mut self) -> &mut Volume<'s, 'a, P, D> {
+        &mut self.volume
     }
 
     pub(crate) fn volume_label(&self) -> crate::storage::Labeled {

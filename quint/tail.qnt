@@ -689,7 +689,8 @@ module tail {
   /// A start loads what the shard record names. The checkpoint's units with the rows of `damaged` fail their read, and
   /// the start does not know whom they name, so no count of a page holds these owners. It ends the first two tenures'
   /// suffixes at `one` and `two`, and cannot read the tail pages of `unread` or reads them damaged. A
-  /// later start can read all of it whole. A lost page takes its owners out of the index. The start omits each version
+  /// later start can read all of it whole. A lost page takes its owners out of the index. An object with no row has no
+  /// tail page to read, and no failed read takes it out. The start omits each version
   /// of the key that a later entry supersedes or that an acknowledged INVALIDATE covers, and the entries of `omitted`
   /// for a reason of its own. Each of them keeps its units until the rule on units lets them go. The start serves ahead
   /// of every store write of its own.
@@ -706,8 +707,9 @@ module tail {
     val later = now + 1
     val more = later < TENURES
     val unseen = logged.filter(i => i >= ends.get(suffixOf(i))).map(i => blockAt(i).remove)
+    val onUnits = unread.subseteq(UNITS)
     all {
-      tick, st.phase == "ceased", unread.forall(t => listed.exists(o => places.get(o).tail == t)),
+      tick, st.phase == "ceased", onUnits, unread.forall(t => listed.exists(o => places.get(o).tail == t)),
       omitted.subseteq(listed.exclude(lost)),
       index.forall(o => index.forall(v => v == o or not(clash(places.get(v), places.get(o))))),
       st' = noted(noted(tabled({...st, phase: "serving", tenure: later, replaced: st.replaced.exclude(index),
@@ -716,7 +718,7 @@ module tail {
         starts: st.starts.set(later, logEnd), loads: if (more) ends else NOWHERE,
         holed: more and damaged != Set()}, found, index, lost),
         "loss", listed.forall(o =>
-          if (unread.contains(places.get(o).tail)) lost.contains(o) and not(index.contains(o))
+          if (unread.intersect(UNITS).contains(places.get(o).tail)) lost.contains(o) and not(index.contains(o))
           else index.contains(o) != omitted.contains(o) and not(lost.contains(o)))),
         "older", index.intersect(st.replaced).subseteq(unseen))
     }
@@ -807,7 +809,8 @@ module tail {
     val x = tailAt(t)
     if (Set("none", "open").contains(x.step)) x.sends == 0 else x.sends == 1 and x.rows == x.sent
   })
-  /// A start reports each owner of a tail page that it cannot read, takes it out of the index and takes out no other.
+  /// A start reports each owner of a tail page that it cannot read, takes it out of the index and takes out no other,
+  /// an object with no tail page among them.
   val LostPageLosesItsOwnersAlone = unbroken("loss")
   /// While a later load can still name a lost owner, neither the lost page nor that owner's first page is in a hand.
   val LostPageIsHeld = st.lost.filter(o => nameable(o)).forall(o => clear(o))

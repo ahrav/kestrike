@@ -1,7 +1,9 @@
 use std::fs;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::Path;
+use std::io::Write;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 
+use kestrike::bind::prepare_state_dir;
 use kestrike::failover::arbiter::Partition;
 use kestrike::failover::bounds::BoundsError;
 use kestrike::failover::records::Host;
@@ -12,12 +14,14 @@ use kestrike::failover::zone_loop::config::{
 use kestrike::failover::zone_loop::directory::{
     Color, DirectoryRefusal, DirectoryState, Placement,
 };
+use kestrike::host::config as owner_config;
 use serde_json::json;
 
 use super::{ConfigError, load, target};
 use crate::directory::DirectoryError;
 use crate::file::FileError;
 use crate::fixture::Scratch;
+use crate::scratch::own_dir;
 
 /// One edit of a fixture file's JSON.
 type Edit<'a> = Box<dyn Fn(&mut serde_json::Value) + 'a>;
@@ -166,7 +170,7 @@ fn a_debt_bound_the_file_gives_is_validated_as_given() {
 }
 
 #[test]
-fn a_file_whose_owner_window_reaches_its_settle_time_is_refused_and_one_microsecond_less_loads() {
+fn a_file_whose_owner_window_reaches_the_settle_floor_is_refused_and_one_below_it_loads() {
     let scratch = Scratch::new("window-settle");
     let given = |window: u64| {
         scratch.config(|config| {
@@ -174,21 +178,143 @@ fn a_file_whose_owner_window_reaches_its_settle_time_is_refused_and_one_microsec
             config["detach_settle_us"] = json!(306_500_000);
         })
     };
-    let service = load(&given(193_499_999)).unwrap();
-    assert_eq!(service.bounds.config().owner.window, 193_499_999);
-    let error = load(&given(193_500_000))
-        .err()
-        .map(|error| error.to_string());
+    let service = load(&given(75_758_564)).unwrap();
+    assert_eq!(service.bounds.config().owner.window, 75_758_564);
+    for window in [193_499_999, 193_500_000] {
+        let error = load(&given(window)).err().map(|error| error.to_string());
+        assert_eq!(
+            error.as_deref(),
+            Some(
+                "zone configuration refused: WindowFloor: `owner.window` times 1226000 must be below 120000000 \
+                 times 774000: lower each owner's window and `owner.window` with it, and keep it above the \
+                 larger of `owner.report_period` and `owner.report_deadline`, plus `owner.report_deadline` plus \
+                 `owner.clock_error`; where no window holds both, first lower the larger of \
+                 `owner.report_deadline` and `owner.report_period`, the deadline where they are equal, and \
+                 `owner.clock_error` where the sum still leaves no window, at each owner as well"
+            ),
+            "{window} us times 1,226,000 is above 120,000,000 times 774,000, which is 92,880,000,000,000"
+        );
+    }
+}
+
+/// One owner's file and its zone's file that state the same six serving bounds, each read by its own program's
+/// loader, with a zone settle time of 306.5 s. The last window both programs take is 75,758,564 us: it times
+/// 1,226,000 is 92,879,999,464,000, and 120,000,000 times 774,000, the two sides of the least settle time of a
+/// detached volume, is 92,880,000,000,000. One microsecond more is 92,880,000,690,000, and both refuse it, so no
+/// zone configuration loads whose matching owner's file ends that owner's start.
+#[test]
+fn a_matching_pair_of_files_loads_in_both_programs_or_in_neither_at_the_owner_s_window_bound() {
+    let scratch = Scratch::new("owner-window");
+    let user = fs::metadata("/proc/self").unwrap().uid();
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    let base = home.join(".tmp/kestrike-reconciler-owner-files");
+    prepare_state_dir(&base, user).unwrap();
+    let owners = own_dir(&base, "owner-window", 0o700);
+    let owner = |window: u64| {
+        let path = owners.join(format!("owner-{window}"));
+        let text = format!(
+            "format=1\nstate=/var/lib/kestrike/owner-1\nkeys=/etc/kestrike/owner-1.keys\nendpoint=7\nport=4000\n\
+             client.0=11@10.0.0.11:4100\nput=11\nhugepages=/dev/hugepages\nno_iommu=0\nregistrant_max=8\n\
+             retry_max=3\nwindow_us={window}\nreport_deadline_us=100000\nreport_period_us=90000\n\
+             clock_error_us=1000\npreempt_deadline_us=200000\nview_us=50000\nlisting_us=1000000\n\
+             store_deadline_us=5000\nlisting_deadline_us=6000\nvolume_bytes=1073741824\nkeys_max=1024\n\
+             object_bytes=1048576\nattachment=i-0123456789abcdef0\n"
+        );
+        let mut options = fs::OpenOptions::new();
+        let mut file = (options.write(true).create_new(true).mode(0o600))
+            .open(&path)
+            .unwrap();
+        file.write_all(text.as_bytes()).unwrap();
+        owner_config::Config::load(&path).map(|_| ())
+    };
+    let zone = |window: u64| {
+        let path = scratch.config(|config| {
+            config["detach_settle_us"] = json!(306_500_000);
+            config["owner"] = json!({
+                "registrant_max": 8,
+                "retry_max": 3,
+                "window": window,
+                "report_deadline": 100_000,
+                "report_period": 90_000,
+                "clock_error": 1_000,
+            });
+        });
+        load(&path).map(|_| ()).map_err(|error| error.to_string())
+    };
+    let (below, at) = (75_758_564, 75_758_565);
+    let read = [below, at].map(|window| (owner(window), zone(window)));
+    fs::remove_dir_all(&owners).unwrap();
+    let window = owner_config::Key::Field("window_us");
+    let refused = "zone configuration refused: WindowFloor: `owner.window` times 1226000 must be below \
+                   120000000 times 774000: lower each owner's window and `owner.window` with it, and keep it above the \
+                   larger of `owner.report_period` and `owner.report_deadline`, plus `owner.report_deadline` plus \
+                   `owner.clock_error`; where no window holds both, first lower the larger of \
+                   `owner.report_deadline` and `owner.report_period`, the deadline where they are equal, and \
+                   `owner.clock_error` where the sum still leaves no window, at each owner as well";
     assert_eq!(
-        error.as_deref(),
-        Some(
-            "zone configuration refused: WindowSettle: `owner.window` times 1226000 must be below \
-             `detach_settle_us` times 774000: raise `detach_settle_us`, or lower each owner's window and \
-             `owner.window` with it"
-        ),
-        "both fields in microseconds: 193,500,000 times 1,226,000 and 306,500,000 times 774,000 are \
-         237,231,000,000,000 each"
+        read,
+        [
+            (Ok(()), Ok(())),
+            (
+                Err(owner_config::ConfigError::WindowSettle(window)),
+                Err(refused.to_owned())
+            ),
+        ]
     );
+}
+
+/// The ways out that `WindowFloor` names, taken from files that no lower window alone mends: the settle floor asks for
+/// a window of 75,758,564 us at the most, and each file's two Report times and clock error for one above the sum beside
+/// them. A deadline of 40 s counts twice beside a shorter period, so a lower period leaves its sum as it was and a
+/// deadline of 30 s, whose sum is 60,001,000 us, loads. A period of 60 s beside a deadline of 20 s counts once: at 30 s
+/// it loads. A clock error of 75,758,564 us leaves no window beside any Report times, and one of 1,000 us does.
+#[test]
+fn a_file_that_leaves_no_window_loads_behind_the_acts_that_the_settle_floor_s_line_names_and_no_other()
+ {
+    let scratch = Scratch::new("window-way-out");
+    let told = |window: u64, (report_deadline, report_period, clock_error): (u64, u64, u64)| {
+        let path = scratch.config(|config| {
+            config["owner"] = json!({
+                "registrant_max": 8,
+                "retry_max": 3,
+                "window": window,
+                "report_deadline": report_deadline,
+                "report_period": report_period,
+                "clock_error": clock_error,
+            });
+        });
+        load(&path).map(|_| ()).map_err(|error| error.to_string())
+    };
+    let floor = "zone configuration refused: WindowFloor: `owner.window` times 1226000 must be below 120000000 \
+                 times 774000: lower each owner's window and `owner.window` with it, and keep it above the \
+                 larger of `owner.report_period` and `owner.report_deadline`, plus `owner.report_deadline` plus \
+                 `owner.clock_error`; where no window holds both, first lower the larger of \
+                 `owner.report_deadline` and `owner.report_period`, the deadline where they are equal, and \
+                 `owner.clock_error` where the sum still leaves no window, at each owner as well";
+    let short = "zone configuration refused: Bounds(WindowTooShort): `owner.window` must be above the larger of \
+                 `owner.report_period` and `owner.report_deadline`, plus `owner.report_deadline` plus \
+                 `owner.clock_error`";
+    let most = 75_758_564;
+    for (file, sum) in [
+        ((40_000_000, 1_000_000, 1_000), 80_001_000),
+        ((40_000_000, 500_000, 1_000), 80_001_000),
+        ((20_000_000, 60_000_000, 1_000), 80_001_000),
+        ((100_000, 90_000, most), 75_958_564),
+        ((50_000, 90_000, most), 75_898_564),
+    ] {
+        assert_eq!(told(sum + 1, file), Err(floor.to_owned()), "{file:?}");
+        for window in [sum, most] {
+            let read = told(window, file);
+            assert_eq!(read, Err(short.to_owned()), "{file:?} at {window} us");
+        }
+    }
+    for file in [
+        (30_000_000, 1_000_000, 1_000),
+        (20_000_000, 30_000_000, 1_000),
+        (100_000, 90_000, 1_000),
+    ] {
+        assert_eq!(told(most, file), Ok(()), "{file:?}");
+    }
 }
 
 #[test]
@@ -636,20 +762,19 @@ fn a_file_that_is_no_object_is_refused_at_the_format_probe_by_its_kind_and_the_e
 }
 
 /// NO-FILE-VALUE for three refusals whose refused fields hold the planted number: a `format` of that number, a
-/// window too short, where the owners' window and report deadline hold it, and a window that reaches its
-/// settle time, where the owners' window and `detach_settle_us` hold it. The format's line is the fixed
+/// window too short, where the owners' window and report deadline hold it, and a window that reaches the
+/// settle floor, where the owners' window and `detach_settle_us` hold it. The format's line is the fixed
 /// sentence `configuration file: a format other than 2`, from `load` and from `target`, and holds no number of
 /// the file. Each window's line is the name of its check and the requirement of that check by the fields'
 /// names. The line of the short window holds neither the planted number nor the bound summed from it, twice
-/// that number plus the fixture's clock error of 5. The line of the settle time holds the build's two factors,
-/// 1226000 and 774000, and not the planted number.
+/// that number plus the fixture's clock error of 5. The line of the settle floor holds the build's own
+/// 1226000, 120000000 and 774000, and not the planted number.
 ///
 /// Each row matches the typed error ahead of its text, so a loader that keeps the lines and loses the
 /// variant's values fails. `Format` holds the planted number. The windows' values are written out by hand:
 /// `WindowTooShort` holds the planted window, 3,062,911,577, and the bound 6,125,823,159, which is
 /// 3,062,911,577 + 3,062,911,577 + 5: the planted deadline, the larger beside the fixture's report period of
-/// 20, plus that deadline, plus the fixture's clock error. `WindowSettle` holds the planted window and the
-/// planted settle time.
+/// 20, plus that deadline, plus the fixture's clock error. `WindowFloor` holds no value.
 #[test]
 fn a_refused_format_and_a_refused_window_print_no_number_of_the_file() {
     let scratch = Scratch::new("no-value-numbers");
@@ -682,18 +807,13 @@ fn a_refused_format_and_a_refused_window_print_no_number_of_the_file() {
             }),
         ),
         (
-            "zone configuration refused: WindowSettle: `owner.window` times 1226000 must be below \
-             `detach_settle_us` times 774000: raise `detach_settle_us`, or lower each owner's window and \
-             `owner.window` with it",
-            |error| {
-                matches!(
-                    error,
-                    ConfigError::Zone(ConfigRefusal::WindowSettle {
-                        window: 3_062_911_577,
-                        detach_settle_us: 3_062_911_577,
-                    })
-                )
-            },
+            "zone configuration refused: WindowFloor: `owner.window` times 1226000 must be below 120000000 \
+             times 774000: lower each owner's window and `owner.window` with it, and keep it above the \
+             larger of `owner.report_period` and `owner.report_deadline`, plus `owner.report_deadline` plus \
+             `owner.clock_error`; where no window holds both, first lower the larger of `owner.report_deadline` \
+             and `owner.report_period`, the deadline where they are equal, and `owner.clock_error` where the sum \
+             still leaves no window, at each owner as well",
+            |error| matches!(error, ConfigError::Zone(ConfigRefusal::WindowFloor)),
             &[number],
             Box::new(|c| {
                 c["owner"]["window"] = json!(number);

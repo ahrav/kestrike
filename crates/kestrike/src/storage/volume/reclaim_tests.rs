@@ -1018,6 +1018,27 @@ fn a_loss_query_that_unwinds_behind_an_accepted_preempt_keeps_its_token_and_lose
     run(Some(asked));
 }
 
+/// The end of a preempt makes the next Report due at once, so a volume whose Reports ended with a preempt out would go on
+/// renewing its window. The call panics there and changes nothing, in every build. Behind the preempt's end it is taken,
+/// and no Report is due.
+#[test]
+fn the_end_of_the_reports_is_refused_by_a_panic_while_a_preempt_is_out() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let (storage, arena) = (super::gate_fixture::storage(), arena());
+    let record = with_ended(&[1]);
+    let (mut dev, control, _registry, time) = serving_owner(&storage, &arena, &[ended_pair(1)]);
+    let _ = poll_and_reclaim(&mut dev, &record);
+    let next = dev.authority.next_report;
+    assert!(dev.authority.preempt.is_some(), "premise: a preempt is out");
+    let ended = catch_unwind(AssertUnwindSafe(|| dev.end_reports()));
+    assert_eq!((ended.is_err(), dev.authority.next_report), (true, next));
+    ticks(&mut dev, &control, 4);
+    assert_eq!(dev.authority.preempt, None, "premise: the preempt ended");
+    dev.end_reports();
+    time.set(1_100);
+    assert!(!dev.authority_report_due());
+}
+
 #[test]
 fn a_close_behind_a_loss_latched_through_the_service_closes_ahead_of_any_loss_query() {
     use crate::storage::{Admission, QuiesceProgress};

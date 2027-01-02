@@ -2655,7 +2655,9 @@ impl Host {
 /// entry is `STALE`, `DELAY`, `PROBE`, `FAILED`, `INCOMPLETE` or in the
 /// kernel's state zero, `NONE`, for which `ip` prints no `state` member. A
 /// proxy entry returns `Neighbor` for its hop whether or not the hop holds
-/// a MAC. An ordinary entry of a hop that holds a MAC from an earlier read
+/// a MAC. A `REACHABLE` or `PERMANENT` entry gives its hop the MAC it
+/// holds, in the place of one from an earlier read. Every other ordinary
+/// entry of a hop that holds a MAC from an earlier read
 /// is passed over as it is, and one of a hop without a MAC returns
 /// `Neighbor` where the bind refuses it: one with a
 /// `state` of another count of words than one, or of a word outside the
@@ -2737,7 +2739,9 @@ fn read_neighbors(
         if entry.proxy {
             return Err(refused());
         }
-        if hop.mac.is_some() {
+        // An entry that resolves is the newest word on its hop, whatever MAC an earlier read gave it.
+        let resolves = matches!(entry.states.as_deref(), Some(["REACHABLE" | "PERMANENT"]));
+        if hop.mac.is_some() && !resolves {
             continue;
         }
         let mac = match entry.link_address {

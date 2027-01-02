@@ -838,15 +838,30 @@ fn stated_hand(first: &[u8; UNIT_LEN]) -> Option<(u32, u64)> {
     (word(STATED) & STATES_HAND != 0).then(|| (word(HAND_SLOT) as u32, word(HAND_SESSION.start)))
 }
 
+/// The bytes ahead of a part's body.
+const PART_HEADER: usize = 16;
+
 /// The payload that holds `parts`: the first part's sequence, the count, then each part's header and body. The body of
-/// a part that is one whole record is the encoding of what it decodes to; every other body is its own bytes.
+/// a part that is one whole record is the encoding of what it decodes to; every other body is its own bytes. The
+/// decoder gives one part for each record of a run. Those of one run lie byte to byte in the block, and a part header
+/// parts them from every other.
 fn packed(parts: &[Part]) -> Vec<u8> {
+    let joins = |(ahead, one): &Part, (head, next): &Part| {
+        let adjoin = one.as_ptr_range().end == next.as_ptr_range().start;
+        ahead.run.is_some() && head.run.is_some() && adjoin
+    };
+    let parts_of_block = || parts.chunk_by(joins);
     let mut payload = match parts.first() {
         Some((head, _)) => head.seq.to_le_bytes().to_vec(),
         None => delta::PAD_MARK.to_vec(),
     };
-    payload.extend_from_slice(&(parts.len() as u16).to_le_bytes());
-    for (head, body) in parts {
+    payload.extend_from_slice(&(parts_of_block().count() as u16).to_le_bytes());
+    for part in parts_of_block() {
+        let (head, body) = &part[0];
+        if let Some(run) = &head.run {
+            put_run(run.values(), part, &mut payload);
+            continue;
+        }
         payload.extend_from_slice(&[head.kind, 0]);
         payload.extend_from_slice(&(body.len() as u16).to_le_bytes());
         payload.extend_from_slice(&head.seq.to_le_bytes());
@@ -876,6 +891,71 @@ fn packed(parts: &[Part]) -> Vec<u8> {
         }
     }
     payload
+}
+
+/// Appends the run that states `values` and holds the records of `parts`: a part of kind 9 under the one mask, the
+/// stated part, and each record as the encoding of what it decodes to.
+fn put_run(
+    (session, second, expiry): (u64, u64, (u32, u16)),
+    parts: &[Part],
+    payload: &mut Vec<u8>,
+) {
+    let at = payload.len();
+    payload.extend_from_slice(&[9, 0b0111_1001, 0, 0]);
+    payload.extend_from_slice(&parts[0].0.seq.to_le_bytes());
+    payload.extend_from_slice(&[0, 0]);
+    payload.extend_from_slice(&(parts.len() as u16).to_le_bytes());
+    payload.extend_from_slice(&session.to_le_bytes());
+    payload.extend_from_slice(&expiry.0.to_le_bytes());
+    for field in [expiry.1, 0, 1] {
+        payload.extend_from_slice(&field.to_le_bytes());
+    }
+    payload.extend_from_slice(&second.to_le_bytes());
+    for (head, body) in parts {
+        let record = match Record::read(head, body) {
+            Some((Record::Insert(new), place)) => Some((None, Some(new), place)),
+            Some((Record::Short { old, cause, new }, place)) => {
+                Some((Some((old, cause)), new, place))
+            }
+            _ => None,
+        };
+        let Some((old, new, place)) = record else {
+            payload.extend_from_slice(body);
+            continue;
+        };
+        let tag_at = payload.len();
+        payload.push(0);
+        let mut tag = 0;
+        if let Some((old, cause)) = old {
+            tag = 1 + cause as u8 + if new.is_some() { 3 } else { 0 };
+            payload.extend_from_slice(&old.allocation.to_le_bytes());
+            match old.session {
+                None => {}
+                Some(other) if other == second => tag |= 1 << 3,
+                Some(other) => {
+                    tag |= 2 << 3;
+                    payload.extend_from_slice(&other.to_le_bytes());
+                }
+            }
+        }
+        if let Some(new) = new {
+            let words = [new.allocation, new.extents[0], new.version, new.deadline_ns];
+            payload.extend_from_slice(&new.key);
+            payload.extend(words.into_iter().flat_map(u64::to_le_bytes));
+            if (new.lifetime_ms, new.tail) != expiry {
+                tag |= 1 << 6;
+                payload.extend_from_slice(&new.lifetime_ms.to_le_bytes());
+                payload.extend_from_slice(&new.tail.to_le_bytes());
+            }
+        }
+        if let Some(place) = place {
+            tag |= 1 << 5;
+            payload.extend_from_slice(&place.to_le_bytes());
+        }
+        payload[tag_at] = tag;
+    }
+    let len = (payload.len() - at - PART_HEADER) as u16;
+    payload[at + 2..at + 4].copy_from_slice(&len.to_le_bytes());
 }
 
 fn changed(record: &Record) -> Change<'_> {

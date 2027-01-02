@@ -164,7 +164,7 @@ pub struct ServingAuthority {
     pub(super) expired: Option<(ReportSubmission, bool)>,
     pub(super) reports: ReportCounts,
     pub(super) next_report: u64,
-    /// `refused` counts the periodic Report refusals that `tick::for_good` selects since the last accepted periodic Report submit. The count saturates at `u32::MAX`.
+    /// `refused` counts the periodic Reports that failed for good since the last one that gave its bytes: a submit refusal that `tick::for_good` selects, and a completion whose status is [`DeviceStatus::for_good`](super::super::device::DeviceStatus::for_good). The count saturates at `u32::MAX`.
     pub(super) refused: u32,
     pub(super) ordinal: u64,
     pub(super) entries: Box<[Registrant]>,
@@ -1060,9 +1060,6 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
             return 0;
         }
         let submitted = self.submit_report();
-        if submitted.is_ok() {
-            self.authority.refused = 0;
-        }
         if let Err(Unsent::Refused(refusal)) = submitted
             && !super::tick::busy(refusal)
             && !lost(refusal)
@@ -1232,6 +1229,13 @@ impl<P: Platform, D: Disk> Volume<'_, '_, P, D> {
                 Err(error) => Err(error.map_or(NotSole::Unreadable, |error| error.refusal())),
             },
         ));
+        match &parsed {
+            Ok(_) => self.authority.refused = 0,
+            Err(_) if current && status(terminal).is_some_and(|status| status.for_good()) => {
+                self.authority.refused = self.authority.refused.saturating_add(1);
+            }
+            Err(_) => {}
+        }
         let own = token.map(|token| crate::failover::evidence::Pair {
             exhid: token.exhid,
             key: token.key,

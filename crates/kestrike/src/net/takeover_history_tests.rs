@@ -70,6 +70,8 @@ mod join_replay;
 mod preserve_replay;
 #[cfg(test)]
 test_module! { mod purge_above; }
+#[cfg(test)]
+test_module! { mod purge_replaced; }
 mod readmitted;
 mod report_match;
 mod second_load;
@@ -1956,6 +1958,39 @@ impl World {
             self.guarded
         );
         Ok(total)
+    }
+
+    /// `every_judgment` returns one line per failed judgment in check order. It checks ownership, the loads'
+    /// reports and the write guard even when `judged_group` returns `Err`.
+    fn every_judgment(&self) -> Vec<String> {
+        self.only_missed_or_refused_reads_name_unlisted_objects();
+        self.damage_outside_reads();
+        let line = |judgment: &str, verdict: Verdict| match verdict.violated() {
+            Some((obligation, rule)) => format!("{judgment}: {obligation:?}: {rule}"),
+            None => format!("{judgment}: {verdict:?}"),
+        };
+        let mut failed = Vec::new();
+        if let Err(verdict) = check_clients(&self.history(None)) {
+            failed.push(line("the client judgment", verdict));
+        }
+        for group in self.key_groups() {
+            if let Err(verdict) = self.judged_group(&group) {
+                failed.push(line(&format!("the rows of objects {group:?}"), verdict));
+            }
+        }
+        if let Err(verdict) = self.ownership() {
+            failed.push(line("the ownership monitor", verdict));
+        }
+        if let Err(verdict) = report_match::judge(&self.events, &self.loads) {
+            failed.push(line("the loads' reports", verdict));
+        }
+        if write_guard::armed() {
+            failed.push("a write guard is still armed".to_string());
+        }
+        if !self.guarded.clean() {
+            failed.push(format!("the write guard's record: {:?}", self.guarded));
+        }
+        failed
     }
 
     /// The key groups of the whole-history judgment: the objects the world lists, in listed order, at most

@@ -169,17 +169,45 @@ impl Provider for Refusing {
     }
 }
 
+/// A provider that keeps both defaults of the trait, `admits` and `settle`, and panics on a create.
+struct Defaults;
+
+impl Provider for Defaults {
+    fn create(&mut self, token: &str, _: Layout) -> Result<VolumeId, CreateError> {
+        panic!("a create of {token} under a layout that the created rule refuses")
+    }
+}
+
 /// The trait's default `settle` returns `Unread`, so the create step returns `Settle(Unread)` and leaves the
-/// issued receipt as it stood; `Refusing::create` panics if the step reaches it.
+/// issued receipt as it stood, where the provider refuses the layout and where `Layout::check_created` alone does.
+/// Each provider panics if the step reaches its create.
 #[test]
 fn a_provider_with_the_default_settle_leaves_a_refused_issue_unread() {
+    let unread = Err(ReconcileError::Settle(SettleError::Unread));
     let (store, issued) = issued_world(false);
-    assert_eq!(
-        create(&store, &mut Refusing),
-        Err(ReconcileError::Settle(SettleError::Unread))
-    );
+    assert_eq!(create(&store, &mut Refusing), unread);
     assert_eq!(stored_receipt(&store), issued);
     assert_eq!(commits(&store, Key::Replacement(sid())), 1);
+
+    let held = layout();
+    let floor = crate::failover::records::prefix_floor(held.slots.into(), held.entries.into());
+    let narrow = Layout {
+        units: floor.unwrap() + 5,
+        ..held
+    };
+    let issued = Receipt {
+        layout: narrow,
+        phase: Phase::Issued,
+        ..crate::failover::loss::tests::receipt()
+    };
+    let store = world();
+    bump(&store);
+    let key = Key::Replacement(sid());
+    client(&store).create(key, issued.clone()).unwrap();
+    assert_eq!(Defaults.admits(&narrow), Ok(()), "the provider's own rule");
+    assert_eq!(create(&store, &mut Defaults), unread);
+    assert_eq!(stored_receipt(&store), issued);
+    assert_eq!(commits(&store, key), 1);
 }
 
 /// The settling read takes the create's place behind the same checks. A held receipt, and one this step latches

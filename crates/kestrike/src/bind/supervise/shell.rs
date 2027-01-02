@@ -33,7 +33,8 @@
 //!   child's descriptor is opened, polled, signalled, waited through and closed on the thread of that call,
 //!   which is what `descriptor`'s rule on the calling thread's descriptor table asks of its caller.
 //! - FAILURE-ENDS-THE-SHELL: a child the shell holds no descriptor of, a refused `poll` and a refused wait
-//!   each end the supervision with an error, and the shell signals nothing on that way out. A child that
+//!   each end the supervision with an error (behind a last end a refused `poll` ends the turns of
+//!   LAST-REPORT alone), and the shell signals nothing on that way out. A child that
 //!   still stands then takes the signal its launch asked the kernel for at its starter's end, and the unit's
 //!   control group ends what remains ahead of the unit's next start. A wait that an interruption cut short
 //!   is no refusal: the shell waits again. The error's return drops the child's descriptor and the lock of
@@ -42,6 +43,13 @@
 //!   supervisor, the shell gives the core that end as every other and then asks it to stop, once no
 //!   hand-over is pending, so no child starts behind it. A last end wins over a stop: where a stop was
 //!   asked and the child it reached exits with such a code, the supervision ends as by that last end.
+//! - LAST-REPORT: behind a last end the shell gives its agent the turns of two report periods more, with no
+//!   child, and then returns ([`LAST_TURNS`]). A seal falls due one period behind the one before it, so a
+//!   report sealed and installed in those turns counts the volume as one whose supervisor starts no child
+//!   until a person acts. The turns are an attempt: a refused install is said and tried again in the turns
+//!   that are left, and where each is refused the report of ahead of the end stays. No turn begins behind a stop request, so a
+//!   stop waits for at most the turn that runs, and the count can then be missing. A supervision with no
+//!   agent returns at once.
 //! - STATUSES-OF-THE-RUNNING-CHILD: a frame of the child's status pipe counts where it reads as a status
 //!   (`frames`) that names the supervision's volume and the incarnation the child was started as. The shell
 //!   publishes that status to the volume's cell, writes the record's `status` line for the child's first
@@ -174,6 +182,7 @@ use crate::failover::attachments::InstanceId;
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase};
 use crate::host::agent::RESTART_GRACE_US;
+use crate::host::duties::STATUS_US;
 use crate::host::incarnation::OPEN;
 use crate::host::link::{Incarnation, LinkError, Status, StatusCell};
 use crate::host::supervise::{
@@ -214,6 +223,9 @@ pub const POLICY: Policy = {
 /// The timeout of one `poll` of the loop. A turn reads the stop flag once, so the flag is read again behind
 /// a turn's `poll` and what the turn then reads and writes: this bounds the sleep, and no write of a turn.
 const TURN: Duration = Duration::from_millis(50);
+/// The most turns behind a last end, one each [`TURN`] (LAST-REPORT): those of two report periods, since an
+/// interrupted `poll` ends ahead of its timeout.
+const LAST_TURNS: u128 = 2 * STATUS_US as u128 / TURN.as_micros();
 /// The pause behind a descriptor that reads ended while the wait reports no exit, as a traced child's does.
 const PAUSE: Duration = Duration::from_millis(1);
 /// The bound on a start's wait for the digest of its child's image: 1 s on the monotonic clock from the
@@ -559,7 +571,11 @@ impl Shell<'_> {
                         None
                     }
                     Output::Exit => {
-                        return Ok(self.last.map_or(Stopped::Requested, Stopped::Last));
+                        let Some(code) = self.last else {
+                            return Ok(Stopped::Requested);
+                        };
+                        self.reported(stop);
+                        return Ok(Stopped::Last(code));
                     }
                 };
             }
@@ -595,7 +611,7 @@ impl Shell<'_> {
     /// One turn of the supervision's agent, where it built one (AGENT-TURN): the cell's statuses, the
     /// agent's question to the record whether a reset emptied it (ERASED-ON-RESET of `agent`), the agent's
     /// turn at a reading of the clock and the install of a sealed report. What the turn returns as
-    /// left undone is said and changes nothing else.
+    /// left undone is said.
     fn turn(&mut self) {
         if self.sealer.is_none() {
             return;
@@ -605,6 +621,27 @@ impl Shell<'_> {
         let turned = (self.sealer.as_mut()).map(|sealer| sealer.turn(&cells, record, now_us));
         if let Some(Err(unsealed)) = turned {
             self.say(unsealed);
+        }
+    }
+
+    /// The agent's turns behind the volume's last end: two report periods of them, whatever each leaves undone, since
+    /// a turn that says nothing can be one at which no seal was due (LAST-REPORT). A stop request ends them ahead of
+    /// the next turn, and so does a refused `poll`, which is said. The caller still returns the last end.
+    fn reported(&mut self, stop: &AtomicBool) {
+        if self.sealer.is_none() {
+            return;
+        }
+        for _ in 0..LAST_TURNS {
+            if stop.load(Ordering::Acquire) {
+                return;
+            }
+            self.turn();
+            if let Err(error) = descriptor::poll::<0>([], TURN) {
+                self.say(format_args!(
+                    "the turns behind the last end stopped short: {error}"
+                ));
+                return;
+            }
         }
     }
 
@@ -798,7 +835,11 @@ impl Shell<'_> {
                 // An interrupted wait that does not block read nothing: the turn pauses and waits again.
                 Err(interrupted) if interrupted.kind() == io::ErrorKind::Interrupted => None,
                 // Any other error ends the supervision, behind the agent's turn over this turn's frames.
-                waited => waited.inspect_err(|_| self.turn()).map_err(Failed::Wait)?,
+                waited => waited
+                    .inspect_err(|_| {
+                        self.turn();
+                    })
+                    .map_err(Failed::Wait)?,
             },
             false => None,
         };

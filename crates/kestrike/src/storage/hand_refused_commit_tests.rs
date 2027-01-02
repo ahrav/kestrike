@@ -5,10 +5,12 @@ use super::allocation::AllocationId;
 use super::evict::{Commit, EvictReport};
 use super::evict_tests::{generous, ready};
 use super::lookup_tests::{body, key, lookup, publish, replace};
+use super::maintain_tests::{maintain, storage_arena, watermarks};
 use super::owner::Storage;
 use super::policy::POLICY_NONE;
 use super::publish_tests::RETRIES;
 use super::test_platform::TestPlatform;
+use crate::index::ShardIndex;
 use std::sync::atomic::Ordering;
 
 /// Objects each run publishes, under keys 1 to `OBJECTS`, oldest first.
@@ -459,4 +461,48 @@ fn a_victim_left_for_the_next_selection_is_its_first_candidate_under_the_same_in
         (Outcome::Evicted(slots[0]), super::evict::NO_HAND_BACK),
         "a word of another incarnation moves no hand"
     );
+}
+
+/// The limit that the head of `evict` states: while another thread holds the shard of the oldest member, twelve
+/// maintenance calls of a short volume evict no member, though the next two old ones are of a free shard. Expiry has
+/// a place of its own, so where the second of the two has expired it goes meanwhile. With both shards free the three
+/// go.
+#[test]
+fn a_held_shard_s_old_member_keeps_the_hand_from_the_members_of_a_free_shard() {
+    for (held, expired, goes) in [
+        (true, false, [false; 3]),
+        (true, true, [false, false, true]),
+        (false, false, [true; 3]),
+    ] {
+        let storage = storage_arena(16, Some(watermarks(6, 1)), 200, 2, 0, 40);
+        // The storage draws its hash keys, so the route alone tells a key's shard.
+        let on = |shard: usize| {
+            let storage = &storage;
+            (1..=u8::MAX)
+                .filter(move |&n| storage.route(&key(n)).unwrap().shard() == ShardIndex(shard))
+        };
+        let (mut first, second) = (on(0), on(1));
+        let keys: Vec<u8> = (first.next().into_iter())
+            .chain(second.take(2))
+            .chain(first)
+            .take(15)
+            .collect();
+        let ends = |at| if expired && at == 2 { 10 } else { u64::MAX };
+        let slots: Vec<usize> = (keys.iter().enumerate())
+            .map(|(at, &n)| publish(&storage, key(n), ends(at), &[n; 100]).slot_index())
+            .collect();
+        storage.platform.ticks(&[Some(10)]);
+        let guard = held.then(|| super::attempt_tests::gate(&storage).try_lock().unwrap());
+        for _ in 0..12 {
+            maintain(&storage);
+        }
+        drop(guard);
+        let (members, _) = domain(&storage);
+        let gone = [0, 1, 2].map(|at| !members.contains(&slots[at]));
+        let row = format!("held {held}, expired {expired}");
+        assert_eq!(gone, goes, "{row}: {members:?} of {slots:?}");
+        if held {
+            assert_eq!(members.len(), slots.len() - usize::from(expired), "{row}");
+        }
+    }
 }

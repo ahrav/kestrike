@@ -14,7 +14,7 @@ use super::super::tail_page::ReadPlaces;
 use super::capture::CaptureEntry;
 use super::delta::{
     Assembler, Block, BlockHole, INSERT_FIXED, Identity, PART_HEADER, Part, Record, Removed,
-    UNIT_LEN, command, identity_of, open, place_of, room, span, verifies,
+    UNIT_LEN, command, identity_of, open, room, span, verifies,
 };
 use super::delta_replay::{
     Bucketed, Checked, Exclusions, Fate, Hole, PLANT, PROBES, Patch, Plant, Seek, SuffixReport,
@@ -23,6 +23,7 @@ use super::delta_replay::{
 use super::load_guard::{
     LoadCause, LoadLimits, LoadRefusal, checked, end_fits, extent_range, fingerprint, sort_high,
 };
+use super::packed;
 
 #[must_use]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -394,9 +395,9 @@ const WIDE_EXTENT: usize = size_of::<u64>()
     + 2 * size_of::<(u64, u64)>()
     + 2 * (size_of::<u64>() + 8)
     + size_of::<(u64, usize)>().div_ceil(3);
-/// The bytes of one block's decoded parts: a part takes at least its header of the block's payload, and the bound
+/// The bytes of one block's decoded parts: a block holds the most records in runs of the least REMOVE, and the bound
 /// budgets twice the parts' storage.
-const PARTS: usize = 2 * room().div_ceil(PART_HEADER) * size_of::<Part>();
+const PARTS: usize = 2 * packed::most_records() * size_of::<Part>();
 
 // `EXTENT / LOCATOR >= RECORD / (PART_HEADER + INSERT_FIXED)`, so the bytes held for each payload byte of an INSERT,
 // `(RECORD + e * EXTENT) / (PART_HEADER + INSERT_FIXED + e * LOCATOR)`, stay constant or increase with the extent
@@ -410,7 +411,8 @@ const _: () = assert!(
 
 /// The replay bound of `blocks` suffix blocks for a reader that keeps an INSERT of at most `extents` extents
 /// ([`LoadLimits::extents`]). The bound counts each block's unit, [`PARTS`] once, and every payload byte of every
-/// block at the rate of a single-part INSERT with `extents` extents. A REMOVE body packs denser, but a REMOVE holds
+/// block at the dearer of two rates: that of a single-part INSERT with `extents` extents, and that of a record in the
+/// bytes of a run's least REMOVE. A REMOVE body packs denser than the first, but a REMOVE holds
 /// only its excluded identity in the
 /// report, the patch and a key run, its sort words and one filter word, which a record's share over the bytes of a
 /// REMOVE's part covers with the two ends of its identity's bucket. `None` when the bound overflows `usize`.
@@ -424,6 +426,10 @@ pub fn bytes(blocks: u64, extents: usize) -> Option<usize> {
         return Some(0);
     }
     let payload = blocks.checked_mul(room())?;
+    let (held, taken) = match held.checked_mul(packed::REMOVE_LEN)? > RECORD.checked_mul(taken)? {
+        true => (held, taken),
+        false => (RECORD, packed::REMOVE_LEN),
+    };
     let records = (payload as u128)
         .checked_mul(held as u128)?
         .div_ceil(taken as u128);
@@ -529,8 +535,7 @@ fn records(
             for (at, &part) in decoded.iter().flatten().enumerate() {
                 let start = began.filter(|_| at == 0).unwrap_or(lsn);
                 let record = match assembler.feed(part) {
-                    Ok(Some(body)) => Record::decode(part.0.kind, &body)
-                        .map(|record| (record, place_of(part.0.kind, &body))),
+                    Ok(Some(body)) => Record::read(&part.0, &body),
                     Ok(None) => continue,
                     Err(_) => None,
                 };

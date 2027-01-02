@@ -1315,7 +1315,8 @@ pub struct Serving {
     pub periods: Periods,
     /// The capture policy's configuration, the capture's own headroom (`Duties::capturing`) and the shape of the
     /// tenure's passes. The policy's side list is charged to the engine budget ([`Composition::budget`]), and its
-    /// time ceiling starts at the turn clock's reading behind the lane's start.
+    /// time ceiling starts at the turn clock's reading behind the lane's start. A tenure with `None` publishes no
+    /// checkpoint, so the units of the objects that a warm start left out stay out of its fills' reach to its end.
     pub capture: Option<(CaptureConfig, EngineBudget, PassShape)>,
     /// The cap of a roll at the tenure's bound (`Duties::rolling`).
     ///

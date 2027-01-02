@@ -58,7 +58,12 @@ fn page_of(cc: u32) -> u32 {
 /// a completion poll, an admin poll, a qpair free, which completes every
 /// outstanding command with an abort status, or a detach; and the register
 /// reads report the controller's live CC and CSTS values, or all ones when a
-/// read failed.
+/// read failed. A connect, a disconnect, a completion poll and a detach may
+/// unwind ahead of their first callback and of any effect of their own.
+/// Every other call returns or ends the process. A later healthy poll would
+/// certify what a callback of an unwound call staged, and a driver whose
+/// qpair free unwound would free its earlier pairs again. [`Spdk`] unwinds
+/// out of no call, since its functions and callbacks are `extern "C"`.
 pub unsafe trait Native {
     /// `spdk_nvme_ctrlr_get_default_ctrlr_opts` fills defaults, then [`set_host_id`] writes `exhid`.
     ///
@@ -220,7 +225,10 @@ pub unsafe trait Native {
         opts: &mut sys::spdk_nvme_io_qpair_opts,
     ) -> NamespaceFacts;
 
-    /// `spdk_nvme_ctrlr_alloc_io_qpair`.
+    /// `spdk_nvme_ctrlr_alloc_io_qpair`. The driver assumes that the call takes admin completions for its own commands
+    /// and leaves the library's copy of each namespace as it was, so that a namespace notice that arrives inside it
+    /// waits for the next [`process_admin_completions`](Self::process_admin_completions). No check holds the library to
+    /// that.
     ///
     /// # Safety
     ///

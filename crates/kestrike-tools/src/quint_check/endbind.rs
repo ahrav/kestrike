@@ -112,7 +112,7 @@ static WITNESSES: LazyLock<Witnesses> = LazyLock::new(|| {
             r#"{ending}st.entries.indices().exists(e => {BOUND_NOW} and st.entries[e].kind == "ended")"#)),
         ("EndReturned", ends("write", "end", "ended")),
         ("WriteBackRefused", ends("write", "end", "conflict")),
-        ("WriteBackUnknownCommitted", r#"st.ev.act == "commit" and st.ev.key == "shard""#.into()),
+        ("WriteBackUnknownCommitted", format!(r#"st.ev.act == "commit" and {SHARD} and st.shard == st.swas + 1"#)),
         ("HeldWriteBackCommitted", format!("{} and {SHARD}", ends("deliver", "end", "committed"))),
         ("HeldWriteBackRefused", format!("{} and {SHARD}", ends("deliver", "end", "refused"))),
         ("EndRefusedWithNoRow", ends("read", "end", "norow")),

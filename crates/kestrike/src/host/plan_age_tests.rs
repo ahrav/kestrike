@@ -15,13 +15,15 @@ use crate::net::owner_tests::OWNER;
 use crate::storage::checkpoint::SuffixLimits;
 use crate::storage::device::Operation;
 use crate::storage::device::sim::Captured;
-use crate::storage::test_platform::journal_holes;
+use crate::storage::test_platform::{journal_holes, journal_inserts};
 use crate::storage::{IO_UNIT, SuffixLog, SuffixRefusal};
 
 /// The interval of the claim on a volume, in microseconds.
 const INTERVAL_US: u64 = 2_000;
 const STALL_US: u64 = 3_000;
 const CUTS: u64 = 40;
+/// The blocks below the log's durable end that a cut's replay reads as well: four commands of 16.
+const BEHIND: u64 = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Beside {
@@ -178,7 +180,10 @@ fn cut(arm: Arm, at: u64) -> Lost {
             .storage
             .with_suffix(|log| (log.head(), log.durable(), log.capacity()))
             .expect("the capture mutex is free ahead of the poll");
-        while acked.front().is_some_and(|(block, _)| *block < durable) {
+        while acked
+            .front()
+            .is_some_and(|(block, _)| *block + BEHIND < durable)
+        {
             acked.pop_front();
         }
         let wrapped = durable / region != head / region && !head.is_multiple_of(region);
@@ -201,11 +206,21 @@ fn cut(arm: Arm, at: u64) -> Lost {
             round.control.cut(at + 1);
             let medium = round.control.shared_media();
             let record = volume.shard();
-            let first = starts.iter().rev().find(|start| **start <= durable);
+            let behind = |start: &&u64| **start + BEHIND <= durable;
+            let first = starts.iter().rev().find(behind).or(starts.first());
             let first = *first.expect("the log's first block");
-            let (tails, damage) = journal_holes(&medium.borrow()[..], &record, &layout, first);
+            let (tails, damage) = journal_holes(
+                &medium.borrow()[..],
+                &record,
+                (&layout, plan.storage.volume().slot_count),
+                first,
+            );
             (lost.tails, lost.damage) = (tails.len(), damage.len());
             let hole = tails.iter().chain(&damage).copied().min().unwrap_or(head);
+            assert!(
+                hole >= durable,
+                "the log names every block below {durable} durable, and the medium's first hole is block {hole}"
+            );
             let gone = || acked.iter().filter(|(block, _)| *block >= hole);
             lost.oldest_us = gone()
                 .map(|(_, since)| round.now - since)
@@ -347,6 +362,18 @@ fn an_owner_sends_16_blocks_a_command_where_its_volume_states_both_rates_and_one
 }
 
 const SMALL_KEYS: u64 = 6;
+/// Two writes outlast the open block's flush interval, so the command behind them carries the block.
+const WRITE_US: u64 = 1_200;
+
+/// Where a block of the journal stands at a power cut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Block {
+    /// The device holds a write that carries it and the block ahead of it.
+    Out,
+    /// The log counts it as durable and the medium holds it, so a restart replays its records.
+    Landed,
+    Neither,
+}
 
 fn object_key(n: u64) -> [u8; 32] {
     let mut key = [0x4B_u8; 32];
@@ -363,9 +390,9 @@ fn object_of(n: u64, version: u64) -> Vec<u8> {
 
 /// A client's PUT of key 0 is published into the open block behind 18 sealed blocks, so the second command behind it
 /// takes the block along, and the client's INVALIDATE of that version is acknowledged. The power is cut `after_us`
-/// behind the acknowledgment, and the owner restarts. Returns whether a command carried the open block ahead of the cut,
-/// the records of the tail, and what each key answers.
-fn invalidated_in_an_open_block(after_us: u64) -> (bool, u64, Vec<Option<u64>>) {
+/// behind the acknowledgment, and the owner restarts. Returns where the PUT's block stood at the cut, and what each key
+/// answers.
+fn invalidated_in_an_open_block(after_us: u64) -> (Block, Vec<Option<u64>>) {
     use super::{get, put};
     use crate::net::{Outcome as Fetched, UploadOutcome};
     let config = Config {
@@ -381,17 +408,38 @@ fn invalidated_in_an_open_block(after_us: u64) -> (bool, u64, Vec<Option<u64>>) 
     LIMITS.set(Some(config.limits));
     let (mut upload, mut sent, mut open) = (None, 1_u64, false);
     let (mut asked, mut acked, mut cut) = (false, None::<u64>, None::<Volume>);
-    let (mut block, mut carried, mut tail) = (None::<u64>, false, 0_u64);
+    let (mut begun, mut block, mut stood) = (None::<u64>, None::<u64>, Block::Neither);
+    let layout = plan.layout();
+    let region = delta_blocks(&layout);
+    let journal = layout.units - region;
+    let mut writes = Vec::new();
     let script = &mut |round: &mut Round<'_, '_>| {
         if cut.is_some() {
             return;
         }
         round.control.advance_to(round.now);
+        writes.extend(round.control.capture().events.iter().filter_map(|event| {
+            let Captured::Submitted {
+                token,
+                operation: Operation::Write,
+                device,
+                ..
+            } = event
+            else {
+                return None;
+            };
+            let first = (device.start() / IO_UNIT as u64).checked_sub(journal)?;
+            let blocks = u64::from(device.byte_len()) / IO_UNIT as u64;
+            Some((*token, first..first + blocks))
+        }));
+        round.control.clear_capture();
         for token in round
             .control
             .ready(crate::storage::device::sim::Stage::Post)
         {
-            let _ = round.control.try_delay(token, round.now + 1_000 - ROUND_US);
+            let _ = round
+                .control
+                .try_delay(token, round.now + WRITE_US - ROUND_US);
         }
         open = open || opened(&volume);
         if !open {
@@ -399,17 +447,38 @@ fn invalidated_in_an_open_block(after_us: u64) -> (bool, u64, Vec<Option<u64>>) 
         }
         let read = round
             .storage
-            .with_suffix(|log| (log.head(), log.durable(), log.last_block()));
-        let (head, durable, last) = read.expect("the capture mutex is free ahead of the poll");
-        carried |= block.is_some_and(|block| head > block && durable <= block);
+            .with_suffix(|log| (log.durable(), log.last_block()));
+        let (durable, last) = read.expect("the capture mutex is free ahead of the poll");
         let client = &mut round.clients[0];
         while let Some(done) = client.take_invalidated() {
             assert_eq!((done.key, done.high), (object_key(0), 1));
             acked = Some(round.now);
         }
         if acked.is_some_and(|acked| round.now >= acked + after_us) {
-            tail = head - durable;
+            let block = block.expect("the PUT was published into a block");
+            let at = block % region;
+            let out = writes.iter().any(|(token, blocks)| {
+                let carries = blocks.contains(&at) && blocks.start < at;
+                carries && round.control.try_hold(*token).is_ok()
+            });
+            stood = match (durable > block, out) {
+                (true, _) => Block::Landed,
+                (false, true) => Block::Out,
+                (false, false) => Block::Neither,
+            };
             round.control.cut(after_us + 1);
+            let medium = round.control.shared_media();
+            let record = volume.shard();
+            let shape = (&layout, plan.storage.volume().slot_count);
+            let (tails, damage) = journal_holes(&medium.borrow()[..], &record, shape, 0);
+            let hole = tails.iter().chain(&damage).copied().min();
+            let holds = journal_inserts(&medium.borrow()[..], &record, &layout, block);
+            assert!(
+                stood != Block::Landed
+                    || hole.is_none_or(|hole| hole > block) && holds.contains(&(object_key(0), 1)),
+                "premise: where the log counts block {block} durable, the medium holds the PUT's record in it: \
+                 {hole:?} {holds:?}"
+            );
             cut = Some(volume.copied());
             round.stop.store(true, Ordering::Relaxed);
             return;
@@ -418,9 +487,13 @@ fn invalidated_in_an_open_block(after_us: u64) -> (bool, u64, Vec<Option<u64>>) 
         let n = sent % SMALL_KEYS;
         if sent <= SMALL_KEYS {
             if sent == SMALL_KEYS && upload.is_some() && block.is_none() {
+                // Of the first 18 blocks one command takes 16 and the next one two, and 18 stand behind that one when
+                // the PUT is published.
+                let first = *begun.get_or_insert(durable) == durable;
+                let pending = if first { 18 } else { 20 };
                 while round
                     .storage
-                    .with_suffix(|log| log.head() < log.durable() + 18)
+                    .with_suffix(|log| log.head() < log.durable() + pending)
                     == Ok(true)
                 {
                     let taken = round.storage.probe_append(round.now * 1_000);
@@ -464,7 +537,7 @@ fn invalidated_in_an_open_block(after_us: u64) -> (bool, u64, Vec<Option<u64>>) 
         (crate::host::Exit::Stopped, true),
         "the restart loads warm"
     );
-    (carried, tail, answers)
+    (stood, answers)
 }
 
 #[test]
@@ -481,16 +554,14 @@ fn no_cut_brings_back_a_version_whose_invalidate_was_acknowledged_behind_an_open
     });
     let served = [None, Some(1), Some(1), Some(1), Some(1), Some(1)];
     assert!(
-        cuts.iter().all(|(_, _, answers)| answers[..] == served),
+        cuts.iter().all(|(_, answers)| answers[..] == served),
         "{cuts:?}"
     );
-    let taken = cuts
-        .iter()
-        .filter(|(carried, tail, _)| *carried && *tail > 0)
-        .count();
+    let met = |stood: Block| cuts.iter().filter(|(block, _)| *block == stood).count();
     assert!(
-        taken >= 4,
-        "premise: cuts with the command out that took the open block along: {cuts:?}"
+        met(Block::Out) >= 4 && met(Block::Landed) >= 4,
+        "premise: cuts with the command out that took the open block along, and cuts behind it, where the PUT's \
+         record replays and the INVALIDATE alone keeps its version out: {cuts:?}"
     );
 }
 

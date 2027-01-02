@@ -248,6 +248,10 @@ impl CapturePolicy {
     pub fn presses(&self) -> bool {
         self.config.fast_unit_ns < self.config.paced_unit_ns
     }
+    /// Whether a pass that nothing waits for keeps the interval of [`spreading`](Self::spreading).
+    pub fn spreads(&self) -> bool {
+        self.spread_unit_ns > 0
+    }
     pub fn pressed(&self) -> bool {
         self.in_flight && self.boosted
     }

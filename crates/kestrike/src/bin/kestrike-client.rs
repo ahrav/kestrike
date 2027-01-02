@@ -55,8 +55,9 @@
 //! is no socket, with exit 1, and leaves it and the records as they
 //! stand. While it binds its socket a served start makes and removes the
 //! directory `requests.new` there. A start removes what an earlier start
-//! left of that directory, one that holds nothing or its socket alone, and
-//! refuses any other entry `requests.new`, with exit 1, as it stands. A start
+//! left of that directory, one of its own user's or root's that its group and
+//! others can neither read, write nor enter and that holds nothing or its
+//! socket alone, and refuses any other entry `requests.new`, with exit 1, as it stands. A start
 //! reads the `end` record under its locks, ahead of its removal of the two
 //! records and of their staging names, and refuses, with exit 1 and one
 //! line that names the record's `run` and the stage, a state directory
@@ -359,6 +360,7 @@
 //!
 //! `start-fail` is a start one of whose peers has no recorded next hop, and its second count is read where the release begins.
 //! It takes the words of a `serve`, reads the same key file and builds the same clients, and fails ahead of the transport's first use: it opens no session, sends no datagram and binds no socket.
+//! Where the host does hold a next hop for each peer, nothing fails: the start comes up, its driver can send an owner the opening of a session until the stop that follows, and the step exits with status 1. Run it under an endpoint that no other client uses.
 //! `start-fail` exits with status 0 only if startup fails at the stations stage, release completes, the count behind the arena's stage is the first count less the arena's backing pages, the second count is below the level, and the third count is at or above the level.
 //! Its status of 0 holds its pages to the level alone: the environment's
 //! share comes back when the process exits, which a `check` behind that
@@ -433,7 +435,9 @@
 //! The word `put` is beside that a caller that puts again, by its own
 //! decision and as a new write, which its entry below states.
 //! A step whose asker has closed its end, as a word that ended for want of
-//! its reply, is not run. A reply holds at most 4,096 bytes with its line
+//! its reply, is not run. The service looks once, ahead of the step: where a
+//! word gives up behind that look, its step runs all the same, a loaded
+//! stop among them. A reply holds at most 4,096 bytes with its line
 //! feed; one that would pass them is answered `failed code=check:frame`,
 //! which a status reaches near the 34th put of a start whose `get` read
 //! each of them, with the owners of its last two puts stated beside its
@@ -448,7 +452,14 @@
 //! `end` record is published, the start ends at 1 with a record that
 //! keeps `ready=true` and whose `failed` reads `Service`; where the
 //! port's stop stays unproven it parks, as behind any stop; and where
-//! the record's publication fails it ends at 1 with no record.
+//! the record's publication fails it ends at 1 with no record, or, where
+//! what failed stands behind the record's rename, the look at its name or
+//! the sync of the state directory, with no answer for what stands at
+//! that name: this start's record, which then reads whole, its `ok` among
+//! its pairs, and which a power loss can take where the sync failed, or,
+//! behind a refused look, another file or none. `check` judges what a record and the host's
+//! count say and nothing of that publication: the start's status says that
+//! the start failed, and its error stream names the step.
 //! `--seed` gives every key and every byte, through the content generator
 //! of `kestrike::soak`: object `n` of the fill set is the generator's
 //! number `n`, from 1, at the seed's generation; the object of a `put` is
@@ -532,8 +543,11 @@
 //! - `concurrent-gets` makes `--gets` gets of the fill set from `--threads`
 //!   threads, each with a clone of the handle, and passes where every get
 //!   returned its object's exact bytes. A get the owner refused under
-//!   pressure fails the step and stands in its reply; the step submits it
-//!   no second time. `--gets` is no fewer than `--threads`, so each thread
+//!   pressure fails the step; the step submits it no second time. The reply
+//!   counts the gets by how each ended: it names 16 distinct endings, and
+//!   a thread names 16 of its own ahead of that, and counts the gets of
+//!   every further ending under `others`, so a named count can be short of
+//!   the gets that ended so. `--gets` is no fewer than `--threads`, so each thread
 //!   makes a get, and a thread makes no get at or behind the step's
 //!   deadline: a step cut there fails. So does a step for one of whose
 //!   threads the system has no thread: that worker makes no get, the
@@ -593,7 +607,10 @@
 //!   share of no page. A stop
 //!   that came at `--limit-ms` with a get's first frame not yet taken by
 //!   the transport fails with `check:sent`, though that get reads
-//!   `Stopped` with its admission: it met no stop under load. Where the port's
+//!   `Stopped` with its admission: it met no stop under load. A first frame
+//!   that the port posted without learning whether the device took it
+//!   counts as taken: the reply does not tell it apart, and the port
+//!   begins a recovery or ends behind it. Where the port's
 //!   stop stays unproven the start parks, no reply is sent, and the word
 //!   ends at 1 once its wait has passed. The start's own status and its
 //!   `end` record keep the rule of a `serve`. An order that runs `check`

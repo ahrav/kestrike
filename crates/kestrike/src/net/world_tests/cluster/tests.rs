@@ -3300,12 +3300,32 @@ fn cluster_turns_record_the_results_their_reads_and_outcomes_collected() {
         "records a GET its owner refused",
         refused,
     );
-    let pressed = traced(
-        admit(&manifest("cluster-pressure", root)).unwrap(),
-        Vec::new(),
-    );
-    assert!(pressed.terminal.counts(), "{:?}", pressed.terminal);
+    assert!(witnesses_pressure("cluster-pressure", root), "root {root}");
 }
+
+/// Whether the bundle of `profile` at `root` witnesses pressure: its owner refused a GET for it, and the run is a
+/// counted pass.
+fn witnesses_pressure(profile: &str, root: u64) -> bool {
+    let closed = traced(admit(&manifest(profile, root)).unwrap(), Vec::new());
+    cluster_observations(profile, root)[3] > 0 && closed.terminal.counts()
+}
+
+/// A run that refused a GET for pressure and ended on a wrong body witnesses nothing. The control's plant changes
+/// the bytes of a complete read, and its run fails the check of the bytes.
+#[test]
+fn a_refused_get_beside_a_wrong_body_is_no_witness_of_pressure() {
+    let wrong = rule!("a GET returned bytes no upload of its key wrote");
+    let fails = |root| {
+        let refused = cluster_observations(MISREAD, root)[3] > 0;
+        let shape = super::swarm::planted(MISREAD, root).expect("a swarm control");
+        let failed = refused.then(|| whole(shape, root).failure).flatten();
+        (failed == Some(super::Failure::Violation(Obligation::Bytes, wrong))).then_some(())
+    };
+    let (root, ()) = first_root(200, "refuses a GET and reads a wrong body", fails);
+    assert!(!witnesses_pressure(MISREAD, root), "root {root}");
+}
+
+const MISREAD: &str = "cluster-swarm-misread";
 
 /// The count of each observation variant the turns of `profile`'s run at
 /// `root` record, after checking each turn's observation against its

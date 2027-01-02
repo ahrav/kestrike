@@ -483,9 +483,9 @@ suffixCase_attempt_attempt_S_UNCERTIFIED == 4
 (*
   @type: ((Seq({ certified: Int, end: Int, session: Int, start: Int })) => { certified: Int, end: Int, session: Int, start: Int });
 *)
-suffixCase_attempt_attempt_S_last(suffixCase_attempt_attempt_S_sfxs_2779) ==
-  suffixCase_attempt_attempt_S_sfxs_2779[
-    (Len(suffixCase_attempt_attempt_S_sfxs_2779) - 1 + 1)
+suffixCase_attempt_attempt_S_last(suffixCase_attempt_attempt_S_sfxs_2786) ==
+  suffixCase_attempt_attempt_S_sfxs_2786[
+    (Len(suffixCase_attempt_attempt_S_sfxs_2786) - 1 + 1)
   ]
 
 (*
@@ -508,10 +508,10 @@ suffixCase_attempt_attempt_S_RUN == 2
 (*
   @type: ((Int, Int) => Int);
 *)
-suffixCase_attempt_attempt_S_lower(suffixCase_attempt_attempt_S_a_4309, suffixCase_attempt_attempt_S_b_4309) ==
-  IF suffixCase_attempt_attempt_S_a_4309 < suffixCase_attempt_attempt_S_b_4309
-  THEN suffixCase_attempt_attempt_S_a_4309
-  ELSE suffixCase_attempt_attempt_S_b_4309
+suffixCase_attempt_attempt_S_lower(suffixCase_attempt_attempt_S_a_4316, suffixCase_attempt_attempt_S_b_4316) ==
+  IF suffixCase_attempt_attempt_S_a_4316 < suffixCase_attempt_attempt_S_b_4316
+  THEN suffixCase_attempt_attempt_S_a_4316
+  ELSE suffixCase_attempt_attempt_S_b_4316
 
 (*
   @type: (() => Bool);
@@ -738,17 +738,17 @@ suffixCase_attempt_attempt_S_appending ==
 (*
   @type: (({ id: Int, key: Int, kind: Str, old: Int, oldUnit: Int, split: Bool, unit: Int }) => Bool);
 *)
-suffixCase_attempt_attempt_S_fits(suffixCase_attempt_attempt_S_r_3179) ==
+suffixCase_attempt_attempt_S_fits(suffixCase_attempt_attempt_S_r_3186) ==
   LET (*
     @type: (() => Int);
   *)
-  suffixCase_attempt_attempt_S_last_3178 ==
-    IF suffixCase_attempt_attempt_S_r_3179["split"]
+  suffixCase_attempt_attempt_S_last_3185 ==
+    IF suffixCase_attempt_attempt_S_r_3186["split"]
     THEN suffixCase_attempt_attempt_S_lsnHead + 1
     ELSE suffixCase_attempt_attempt_S_lsnHead
   IN
-  suffixCase_attempt_attempt_S_last_3178 < suffixCase_attempt_attempt_S_reserved
-    /\ suffixCase_attempt_attempt_S_last_3178
+  suffixCase_attempt_attempt_S_last_3185 < suffixCase_attempt_attempt_S_reserved
+    /\ suffixCase_attempt_attempt_S_last_3185
       < suffixCase_attempt_attempt_S_certified
         + suffixCase_attempt_attempt_S_UNCERTIFIED
 
@@ -771,11 +771,19 @@ suffixCase_attempt_attempt_S_recorded ==
   suffixCase_attempt_attempt_S_start < suffixCase_attempt_attempt_S_reserved
 
 (*
+  @type: (() => Int);
+*)
+suffixCase_attempt_attempt_S_storedEnd ==
+  IF suffixCase_attempt_attempt_S_certified > suffixCase_attempt_attempt_S_start
+  THEN suffixCase_attempt_attempt_S_certified
+  ELSE suffixCase_attempt_attempt_S_start
+
+(*
   @type: ((Int) => { command: Int, damaged: Bool, lsn: Int, recs: Seq({ id: Int, key: Int, kind: Str, old: Int, oldUnit: Int, split: Bool, unit: Int }), session: Int });
 *)
-suffixCase_attempt_attempt_S_blockAt(suffixCase_attempt_attempt_S_l_2850) ==
+suffixCase_attempt_attempt_S_blockAt(suffixCase_attempt_attempt_S_l_2857) ==
   suffixCase_attempt_attempt_S_region[
-    (suffixCase_attempt_attempt_S_l_2850 % suffixCase_attempt_attempt_S_J)
+    (suffixCase_attempt_attempt_S_l_2857 % suffixCase_attempt_attempt_S_J)
   ]
 
 (*
@@ -813,46 +821,46 @@ suffixCase_attempt_headerOf(suffixCase_attempt_key_74, suffixCase_attempt_id_74)
 *)
 suffixCase_attempt_attempt_S_owned ==
   {
-    suffixCase_attempt_attempt_S_r_3044["unit"]:
-      suffixCase_attempt_attempt_S_r_3044 \in suffixCase_attempt_attempt_S_live
+    suffixCase_attempt_attempt_S_r_3051["unit"]:
+      suffixCase_attempt_attempt_S_r_3051 \in suffixCase_attempt_attempt_S_live
   }
     \union suffixCase_attempt_attempt_S_held
 
 (*
   @type: (({ command: Int, damaged: Bool, lsn: Int, recs: Seq({ id: Int, key: Int, kind: Str, old: Int, oldUnit: Int, split: Bool, unit: Int }), session: Int }) => Bool);
 *)
-suffixCase_attempt_attempt_S_outstanding(suffixCase_attempt_attempt_S_b_3717) ==
-  suffixCase_attempt_attempt_S_b_3717["lsn"]
+suffixCase_attempt_attempt_S_outstanding(suffixCase_attempt_attempt_S_b_3724) ==
+  suffixCase_attempt_attempt_S_b_3724["lsn"]
     < suffixCase_attempt_attempt_S_durable + suffixCase_attempt_attempt_S_RUN
 
 (*
   @type: (({ command: Int, damaged: Bool, lsn: Int, recs: Seq({ id: Int, key: Int, kind: Str, old: Int, oldUnit: Int, split: Bool, unit: Int }), session: Int }) => { command: Int, damaged: Bool, lsn: Int, recs: Seq({ id: Int, key: Int, kind: Str, old: Int, oldUnit: Int, split: Bool, unit: Int }), session: Int });
 *)
-suffixCase_attempt_attempt_S_sent(suffixCase_attempt_attempt_S_b_3733) ==
-  IF suffixCase_attempt_attempt_S_b_3733["command"] >= 0
-  THEN suffixCase_attempt_attempt_S_b_3733
+suffixCase_attempt_attempt_S_sent(suffixCase_attempt_attempt_S_b_3740) ==
+  IF suffixCase_attempt_attempt_S_b_3740["command"] >= 0
+  THEN suffixCase_attempt_attempt_S_b_3740
   ELSE [
-    suffixCase_attempt_attempt_S_b_3733 EXCEPT
+    suffixCase_attempt_attempt_S_b_3740 EXCEPT
       !["command"] = suffixCase_attempt_attempt_S_durable
   ]
 
 (*
   @type: ((Int, Int) => Int);
 *)
-suffixCase_attempt_attempt_S_room(suffixCase_attempt_attempt_S_f_4337, suffixCase_attempt_attempt_S_done_4337) ==
+suffixCase_attempt_attempt_S_room(suffixCase_attempt_attempt_S_f_4344, suffixCase_attempt_attempt_S_done_4344) ==
   LET (*
     @type: (() => Int);
   *)
   suffixCase_attempt_attempt_S_bound ==
     IF suffixCase_attempt_attempt_S_ring = "turns"
-    THEN suffixCase_attempt_attempt_S_done_4337
+    THEN suffixCase_attempt_attempt_S_done_4344
     ELSE suffixCase_attempt_attempt_S_origin
   IN
   LET (*
     @type: (() => Int);
   *)
   suffixCase_attempt_attempt_S_end ==
-    suffixCase_attempt_attempt_S_lower(suffixCase_attempt_attempt_S_f_4337, (suffixCase_attempt_attempt_S_bound))
+    suffixCase_attempt_attempt_S_lower(suffixCase_attempt_attempt_S_f_4344, (suffixCase_attempt_attempt_S_bound))
       + suffixCase_attempt_attempt_S_J
   IN
   IF suffixCase_attempt_attempt_S_end > suffixCase_attempt_attempt_S_capacity
@@ -862,16 +870,16 @@ suffixCase_attempt_attempt_S_room(suffixCase_attempt_attempt_S_f_4337, suffixCas
 (*
   @type: (({ command: Int, damaged: Bool, lsn: Int, recs: Seq({ id: Int, key: Int, kind: Str, old: Int, oldUnit: Int, split: Bool, unit: Int }), session: Int }) => Int);
 *)
-suffixCase_attempt_attempt_S_displaced(suffixCase_attempt_attempt_S_b_3705) ==
+suffixCase_attempt_attempt_S_displaced(suffixCase_attempt_attempt_S_b_3712) ==
   IF suffixCase_attempt_attempt_S_region[
-    (suffixCase_attempt_attempt_S_b_3705["lsn"] % suffixCase_attempt_attempt_S_J)
+    (suffixCase_attempt_attempt_S_b_3712["lsn"] % suffixCase_attempt_attempt_S_J)
   ][
     "lsn"
   ]
-    = suffixCase_attempt_attempt_S_b_3705["lsn"]
+    = suffixCase_attempt_attempt_S_b_3712["lsn"]
   THEN suffixCase_attempt_attempt_S_replaced
   ELSE suffixCase_attempt_attempt_S_region[
-    (suffixCase_attempt_attempt_S_b_3705["lsn"] % suffixCase_attempt_attempt_S_J)
+    (suffixCase_attempt_attempt_S_b_3712["lsn"] % suffixCase_attempt_attempt_S_J)
   ][
     "lsn"
   ]
@@ -879,13 +887,13 @@ suffixCase_attempt_attempt_S_displaced(suffixCase_attempt_attempt_S_b_3705) ==
 (*
   @type: (({ command: Int, damaged: Bool, lsn: Int, recs: Seq({ id: Int, key: Int, kind: Str, old: Int, oldUnit: Int, split: Bool, unit: Int }), session: Int }) => Set(Int));
 *)
-suffixCase_attempt_attempt_S_releases(suffixCase_attempt_attempt_S_b_3138) ==
+suffixCase_attempt_attempt_S_releases(suffixCase_attempt_attempt_S_b_3145) ==
   LET (*
     @type: (() => { command: Int, damaged: Bool, lsn: Int, recs: Seq({ id: Int, key: Int, kind: Str, old: Int, oldUnit: Int, split: Bool, unit: Int }), session: Int });
   *)
-  suffixCase_attempt_attempt_S_prior_3137 ==
+  suffixCase_attempt_attempt_S_prior_3144 ==
     suffixCase_attempt_attempt_S_region[
-      (((suffixCase_attempt_attempt_S_b_3138["lsn"]
+      (((suffixCase_attempt_attempt_S_b_3145["lsn"]
         + suffixCase_attempt_attempt_S_J)
         - 1)
         % suffixCase_attempt_attempt_S_J)
@@ -898,32 +906,32 @@ suffixCase_attempt_attempt_S_releases(suffixCase_attempt_attempt_S_b_3138) ==
     LET (*
       @type: ((Set(Int), { id: Int, key: Int, kind: Str, old: Int, oldUnit: Int, split: Bool, unit: Int }) => Set(Int));
     *)
-    __QUINT_LAMBDA2(suffixCase_attempt_attempt_S_acc_3089, suffixCase_attempt_attempt_S_r_3089) ==
-      IF suffixCase_attempt_attempt_S_r_3089["kind"] /= "ins"
-        /\ ~(suffixCase_attempt_attempt_S_r_3089["split"])
-      THEN suffixCase_attempt_attempt_S_acc_3089
-        \union {suffixCase_attempt_attempt_S_r_3089["oldUnit"]}
-      ELSE suffixCase_attempt_attempt_S_acc_3089
+    __QUINT_LAMBDA2(suffixCase_attempt_attempt_S_acc_3096, suffixCase_attempt_attempt_S_r_3096) ==
+      IF suffixCase_attempt_attempt_S_r_3096["kind"] /= "ins"
+        /\ ~(suffixCase_attempt_attempt_S_r_3096["split"])
+      THEN suffixCase_attempt_attempt_S_acc_3096
+        \union {suffixCase_attempt_attempt_S_r_3096["oldUnit"]}
+      ELSE suffixCase_attempt_attempt_S_acc_3096
     IN
-    ApaFoldSeqLeft(__QUINT_LAMBDA2, {}, suffixCase_attempt_attempt_S_b_3138[
+    ApaFoldSeqLeft(__QUINT_LAMBDA2, {}, suffixCase_attempt_attempt_S_b_3145[
       "recs"
     ])
   IN
-  IF suffixCase_attempt_attempt_S_b_3138["lsn"] > 0
-    /\ (suffixCase_attempt_attempt_S_prior_3137)["lsn"]
-      = suffixCase_attempt_attempt_S_b_3138["lsn"] - 1
+  IF suffixCase_attempt_attempt_S_b_3145["lsn"] > 0
+    /\ (suffixCase_attempt_attempt_S_prior_3144)["lsn"]
+      = suffixCase_attempt_attempt_S_b_3145["lsn"] - 1
   THEN suffixCase_attempt_attempt_S_own
     \union LET (*
       @type: ((Set(Int), { id: Int, key: Int, kind: Str, old: Int, oldUnit: Int, split: Bool, unit: Int }) => Set(Int));
     *)
-    __QUINT_LAMBDA3(suffixCase_attempt_attempt_S_acc_3131, suffixCase_attempt_attempt_S_r_3131) ==
-      IF suffixCase_attempt_attempt_S_r_3131["kind"] /= "ins"
-        /\ suffixCase_attempt_attempt_S_r_3131["split"]
-      THEN suffixCase_attempt_attempt_S_acc_3131
-        \union {suffixCase_attempt_attempt_S_r_3131["oldUnit"]}
-      ELSE suffixCase_attempt_attempt_S_acc_3131
+    __QUINT_LAMBDA3(suffixCase_attempt_attempt_S_acc_3138, suffixCase_attempt_attempt_S_r_3138) ==
+      IF suffixCase_attempt_attempt_S_r_3138["kind"] /= "ins"
+        /\ suffixCase_attempt_attempt_S_r_3138["split"]
+      THEN suffixCase_attempt_attempt_S_acc_3138
+        \union {suffixCase_attempt_attempt_S_r_3138["oldUnit"]}
+      ELSE suffixCase_attempt_attempt_S_acc_3138
     IN
-    ApaFoldSeqLeft(__QUINT_LAMBDA3, {}, (suffixCase_attempt_attempt_S_prior_3137)[
+    ApaFoldSeqLeft(__QUINT_LAMBDA3, {}, (suffixCase_attempt_attempt_S_prior_3144)[
       "recs"
     ])
   ELSE suffixCase_attempt_attempt_S_own
@@ -931,23 +939,23 @@ suffixCase_attempt_attempt_S_releases(suffixCase_attempt_attempt_S_b_3138) ==
 (*
   @type: ((Int, Bool) => Int);
 *)
-suffixCase_attempt_attempt_S_raisedStart(suffixCase_attempt_attempt_S_c_4296, suffixCase_attempt_attempt_S_raises_4296) ==
-  IF suffixCase_attempt_attempt_S_raises_4296
-    /\ suffixCase_attempt_attempt_S_c_4296 > suffixCase_attempt_attempt_S_start
-  THEN suffixCase_attempt_attempt_S_c_4296
+suffixCase_attempt_attempt_S_raisedStart(suffixCase_attempt_attempt_S_c_4303, suffixCase_attempt_attempt_S_raises_4303) ==
+  IF suffixCase_attempt_attempt_S_raises_4303
+    /\ suffixCase_attempt_attempt_S_c_4303 > suffixCase_attempt_attempt_S_start
+  THEN suffixCase_attempt_attempt_S_c_4303
   ELSE suffixCase_attempt_attempt_S_start
 
 (*
   @type: ((Int) => Bool);
 *)
-suffixCase_attempt_attempt_S_tombDamaged(suffixCase_attempt_attempt_S_id_6923) ==
-  suffixCase_attempt_attempt_S_id_6923
+suffixCase_attempt_attempt_S_tombDamaged(suffixCase_attempt_attempt_S_id_6944) ==
+  suffixCase_attempt_attempt_S_id_6944
       \in DOMAIN suffixCase_attempt_attempt_S_tombAt
     /\ (LET (*
       @type: (() => <<Int, Int>>);
     *)
     suffixCase_attempt_attempt_S_t ==
-      suffixCase_attempt_attempt_S_tombAt[suffixCase_attempt_attempt_S_id_6923]
+      suffixCase_attempt_attempt_S_tombAt[suffixCase_attempt_attempt_S_id_6944]
     IN
     (suffixCase_attempt_attempt_S_t)[1]
         \in suffixCase_attempt_attempt_S_damagedLsns
@@ -968,14 +976,14 @@ suffixCase_attempt_forget ==
 (*
   @type: ((Seq({ certified: Int, end: Int, session: Int, start: Int }), Int) => Seq({ certified: Int, end: Int, session: Int, start: Int }));
 *)
-suffixCase_attempt_attempt_S_raised(suffixCase_attempt_attempt_S_sfxs_2799, suffixCase_attempt_attempt_S_end_2799) ==
+suffixCase_attempt_attempt_S_raised(suffixCase_attempt_attempt_S_sfxs_2806, suffixCase_attempt_attempt_S_end_2806) ==
   [
-    suffixCase_attempt_attempt_S_sfxs_2799 EXCEPT
-      ![Len(suffixCase_attempt_attempt_S_sfxs_2799) - 1 + 1] =
+    suffixCase_attempt_attempt_S_sfxs_2806 EXCEPT
+      ![Len(suffixCase_attempt_attempt_S_sfxs_2806) - 1 + 1] =
         [
-          (suffixCase_attempt_attempt_S_last(suffixCase_attempt_attempt_S_sfxs_2799))
+          (suffixCase_attempt_attempt_S_last(suffixCase_attempt_attempt_S_sfxs_2806))
             EXCEPT
-            !["certified"] = suffixCase_attempt_attempt_S_end_2799
+            !["certified"] = suffixCase_attempt_attempt_S_end_2806
         ]
   ]
 
@@ -1088,22 +1096,22 @@ suffixCase_attempt_attempt_S_suffixes ==
   ELSE Append(suffixCase_attempt_attempt_S_chain, [session |->
       suffixCase_attempt_attempt_S_session,
     start |-> suffixCase_attempt_attempt_S_start,
-    certified |-> suffixCase_attempt_attempt_S_certified,
+    certified |-> suffixCase_attempt_attempt_S_storedEnd,
     end |-> suffixCase_attempt_attempt_S_reserved])
 
 (*
   @type: (({ certified: Int, end: Int, session: Int, start: Int }, Int) => Bool);
 *)
-suffixCase_attempt_attempt_S_valid(suffixCase_attempt_attempt_S_sfx_2878, suffixCase_attempt_attempt_S_l_2878) ==
-  ((suffixCase_attempt_attempt_S_blockAt(suffixCase_attempt_attempt_S_l_2878))[
+suffixCase_attempt_attempt_S_valid(suffixCase_attempt_attempt_S_sfx_2885, suffixCase_attempt_attempt_S_l_2885) ==
+  ((suffixCase_attempt_attempt_S_blockAt(suffixCase_attempt_attempt_S_l_2885))[
         "lsn"
       ]
-        = suffixCase_attempt_attempt_S_l_2878
-      /\ (suffixCase_attempt_attempt_S_blockAt(suffixCase_attempt_attempt_S_l_2878))[
+        = suffixCase_attempt_attempt_S_l_2885
+      /\ (suffixCase_attempt_attempt_S_blockAt(suffixCase_attempt_attempt_S_l_2885))[
         "session"
       ]
-        = suffixCase_attempt_attempt_S_sfx_2878["session"])
-    /\ ~((suffixCase_attempt_attempt_S_blockAt(suffixCase_attempt_attempt_S_l_2878))[
+        = suffixCase_attempt_attempt_S_sfx_2885["session"])
+    /\ ~((suffixCase_attempt_attempt_S_blockAt(suffixCase_attempt_attempt_S_l_2885))[
       "damaged"
     ])
 
@@ -1154,23 +1162,23 @@ suffixCase_attempt_ofSuffix ==
 (*
   @type: ((Int) => Bool);
 *)
-suffixCase_attempt_attempt_S_floorSettles(suffixCase_attempt_attempt_S_c_5045) ==
+suffixCase_attempt_attempt_S_floorSettles(suffixCase_attempt_attempt_S_c_5054) ==
   LET (*
     @type: (() => Int);
   *)
   suffixCase_attempt_attempt_S_moved ==
-    suffixCase_attempt_attempt_S_raisedStart(suffixCase_attempt_attempt_S_c_5045,
+    suffixCase_attempt_attempt_S_raisedStart(suffixCase_attempt_attempt_S_c_5054,
     (suffixCase_attempt_attempt_S_ring = "turns"))
   IN
   suffixCase_attempt_attempt_S_start' := (suffixCase_attempt_attempt_S_moved)
     /\ suffixCase_attempt_attempt_S_capacity'
-      := (suffixCase_attempt_attempt_S_room((suffixCase_attempt_attempt_S_lower(suffixCase_attempt_attempt_S_c_5045,
+      := (suffixCase_attempt_attempt_S_room((suffixCase_attempt_attempt_S_lower(suffixCase_attempt_attempt_S_c_5054,
       (suffixCase_attempt_attempt_S_moved))), suffixCase_attempt_attempt_S_durable))
     /\ suffixCase_attempt_attempt_S_origin'
       := suffixCase_attempt_attempt_S_origin
     /\ suffixCase_attempt_attempt_S_ring' := suffixCase_attempt_attempt_S_ring
     /\ suffixCase_attempt_attempt_S_seenFloor'
-      := (suffixCase_attempt_attempt_S_lower(suffixCase_attempt_attempt_S_c_5045,
+      := (suffixCase_attempt_attempt_S_lower(suffixCase_attempt_attempt_S_c_5054,
       (suffixCase_attempt_attempt_S_moved)))
 
 (*
@@ -1219,13 +1227,13 @@ suffixCase_attempt_attempt_S_sameMedia ==
 (*
   @type: (({ certified: Int, end: Int, session: Int, start: Int }) => Int);
 *)
-suffixCase_attempt_attempt_S_readEnd(suffixCase_attempt_attempt_S_sfx_2819) ==
-  IF suffixCase_attempt_attempt_S_sfx_2819["session"]
+suffixCase_attempt_attempt_S_readEnd(suffixCase_attempt_attempt_S_sfx_2826) ==
+  IF suffixCase_attempt_attempt_S_sfx_2826["session"]
     = (suffixCase_attempt_attempt_S_last((suffixCase_attempt_attempt_S_suffixes)))[
       "session"
     ]
-  THEN suffixCase_attempt_attempt_S_sfx_2819["end"]
-  ELSE suffixCase_attempt_attempt_S_sfx_2819["certified"]
+  THEN suffixCase_attempt_attempt_S_sfx_2826["end"]
+  ELSE suffixCase_attempt_attempt_S_sfx_2826["certified"]
 
 (*
   @type: (() => Bool);
@@ -1309,12 +1317,12 @@ suffixCase_attempt_beside ==
 (*
   @type: (({ certified: Int, end: Int, session: Int, start: Int }) => Set(Int));
 *)
-suffixCase_attempt_attempt_S_lsns(suffixCase_attempt_attempt_S_sfx_2840) ==
-  (IF suffixCase_attempt_attempt_S_sfx_2840["start"]
+suffixCase_attempt_attempt_S_lsns(suffixCase_attempt_attempt_S_sfx_2847) ==
+  (IF suffixCase_attempt_attempt_S_sfx_2847["start"]
     > suffixCase_attempt_attempt_S_cut
-  THEN suffixCase_attempt_attempt_S_sfx_2840["start"]
+  THEN suffixCase_attempt_attempt_S_sfx_2847["start"]
   ELSE suffixCase_attempt_attempt_S_cut)
-    .. suffixCase_attempt_attempt_S_readEnd(suffixCase_attempt_attempt_S_sfx_2840)
+    .. suffixCase_attempt_attempt_S_readEnd(suffixCase_attempt_attempt_S_sfx_2847)
       - 1
 
 (*
@@ -1335,19 +1343,19 @@ suffixCase_attempt_still ==
 (*
   @type: (({ certified: Int, end: Int, session: Int, start: Int }) => Int);
 *)
-suffixCase_attempt_attempt_S_firstInvalid(suffixCase_attempt_attempt_S_sfx_2941) ==
+suffixCase_attempt_attempt_S_firstInvalid(suffixCase_attempt_attempt_S_sfx_2948) ==
   LET (*
     @type: ((Int, Int) => Int);
   *)
-  __QUINT_LAMBDA0(suffixCase_attempt_attempt_S_h_2939, suffixCase_attempt_attempt_S_l_2939) ==
-    IF suffixCase_attempt_attempt_S_l_2939 < suffixCase_attempt_attempt_S_h_2939
-      /\ ~(suffixCase_attempt_attempt_S_valid(suffixCase_attempt_attempt_S_sfx_2941,
-      suffixCase_attempt_attempt_S_l_2939))
-    THEN suffixCase_attempt_attempt_S_l_2939
-    ELSE suffixCase_attempt_attempt_S_h_2939
+  __QUINT_LAMBDA0(suffixCase_attempt_attempt_S_h_2946, suffixCase_attempt_attempt_S_l_2946) ==
+    IF suffixCase_attempt_attempt_S_l_2946 < suffixCase_attempt_attempt_S_h_2946
+      /\ ~(suffixCase_attempt_attempt_S_valid(suffixCase_attempt_attempt_S_sfx_2948,
+      suffixCase_attempt_attempt_S_l_2946))
+    THEN suffixCase_attempt_attempt_S_l_2946
+    ELSE suffixCase_attempt_attempt_S_h_2946
   IN
-  ApaFoldSet(__QUINT_LAMBDA0, (suffixCase_attempt_attempt_S_readEnd(suffixCase_attempt_attempt_S_sfx_2941)),
-  (suffixCase_attempt_attempt_S_lsns(suffixCase_attempt_attempt_S_sfx_2941)))
+  ApaFoldSet(__QUINT_LAMBDA0, (suffixCase_attempt_attempt_S_readEnd(suffixCase_attempt_attempt_S_sfx_2948)),
+  (suffixCase_attempt_attempt_S_lsns(suffixCase_attempt_attempt_S_sfx_2948)))
 
 (*
   @type: (() => Bool);
@@ -1373,20 +1381,20 @@ suffixCase_attempt_abort ==
 (*
   @type: (({ certified: Int, end: Int, session: Int, start: Int }, Int) => Bool);
 *)
-suffixCase_attempt_attempt_S_whole(suffixCase_attempt_attempt_S_sfx_2917, suffixCase_attempt_attempt_S_l_2917) ==
-  suffixCase_attempt_attempt_S_valid(suffixCase_attempt_attempt_S_sfx_2917, suffixCase_attempt_attempt_S_l_2917)
+suffixCase_attempt_attempt_S_whole(suffixCase_attempt_attempt_S_sfx_2924, suffixCase_attempt_attempt_S_l_2924) ==
+  suffixCase_attempt_attempt_S_valid(suffixCase_attempt_attempt_S_sfx_2924, suffixCase_attempt_attempt_S_l_2924)
     /\ LET (*
       @type: ((Bool, { id: Int, key: Int, kind: Str, old: Int, oldUnit: Int, split: Bool, unit: Int }) => Bool);
     *)
-    __QUINT_LAMBDA5(suffixCase_attempt_attempt_S_ok_2914, suffixCase_attempt_attempt_S_r_2914) ==
-      suffixCase_attempt_attempt_S_ok_2914
-        /\ (~(suffixCase_attempt_attempt_S_r_2914["split"])
-          \/ (suffixCase_attempt_attempt_S_l_2917 + 1
-              \in suffixCase_attempt_attempt_S_lsns(suffixCase_attempt_attempt_S_sfx_2917)
-            /\ suffixCase_attempt_attempt_S_valid(suffixCase_attempt_attempt_S_sfx_2917,
-            (suffixCase_attempt_attempt_S_l_2917 + 1))))
+    __QUINT_LAMBDA5(suffixCase_attempt_attempt_S_ok_2921, suffixCase_attempt_attempt_S_r_2921) ==
+      suffixCase_attempt_attempt_S_ok_2921
+        /\ (~(suffixCase_attempt_attempt_S_r_2921["split"])
+          \/ (suffixCase_attempt_attempt_S_l_2924 + 1
+              \in suffixCase_attempt_attempt_S_lsns(suffixCase_attempt_attempt_S_sfx_2924)
+            /\ suffixCase_attempt_attempt_S_valid(suffixCase_attempt_attempt_S_sfx_2924,
+            (suffixCase_attempt_attempt_S_l_2924 + 1))))
     IN
-    ApaFoldSeqLeft(__QUINT_LAMBDA5, TRUE, (suffixCase_attempt_attempt_S_blockAt(suffixCase_attempt_attempt_S_l_2917))[
+    ApaFoldSeqLeft(__QUINT_LAMBDA5, TRUE, (suffixCase_attempt_attempt_S_blockAt(suffixCase_attempt_attempt_S_l_2924))[
       "recs"
     ])
 
@@ -1418,20 +1426,20 @@ suffixCase_attempt_begin(suffixCase_attempt_k_427, suffixCase_attempt_u_427) ==
 (*
   @type: (({ certified: Int, end: Int, session: Int, start: Int }) => Bool);
 *)
-suffixCase_attempt_attempt_S_damagedAt(suffixCase_attempt_attempt_S_sfx_3011) ==
+suffixCase_attempt_attempt_S_damagedAt(suffixCase_attempt_attempt_S_sfx_3018) ==
   LET (*
     @type: (() => Int);
   *)
   suffixCase_attempt_attempt_S_hole ==
-    suffixCase_attempt_attempt_S_firstInvalid(suffixCase_attempt_attempt_S_sfx_3011)
+    suffixCase_attempt_attempt_S_firstInvalid(suffixCase_attempt_attempt_S_sfx_3018)
   IN
   suffixCase_attempt_attempt_S_hole
-      < suffixCase_attempt_attempt_S_sfx_3011["certified"]
-    \/ (\E suffixCase_attempt_attempt_S_l_3007 \in suffixCase_attempt_attempt_S_lsns(suffixCase_attempt_attempt_S_sfx_3011):
-      (suffixCase_attempt_attempt_S_l_3007 > suffixCase_attempt_attempt_S_hole
-          /\ suffixCase_attempt_attempt_S_valid(suffixCase_attempt_attempt_S_sfx_3011,
-          suffixCase_attempt_attempt_S_l_3007))
-        /\ (suffixCase_attempt_attempt_S_blockAt(suffixCase_attempt_attempt_S_l_3007))[
+      < suffixCase_attempt_attempt_S_sfx_3018["certified"]
+    \/ (\E suffixCase_attempt_attempt_S_l_3014 \in suffixCase_attempt_attempt_S_lsns(suffixCase_attempt_attempt_S_sfx_3018):
+      (suffixCase_attempt_attempt_S_l_3014 > suffixCase_attempt_attempt_S_hole
+          /\ suffixCase_attempt_attempt_S_valid(suffixCase_attempt_attempt_S_sfx_3018,
+          suffixCase_attempt_attempt_S_l_3014))
+        /\ (suffixCase_attempt_attempt_S_blockAt(suffixCase_attempt_attempt_S_l_3014))[
           "command"
         ]
           > suffixCase_attempt_attempt_S_hole)
@@ -1567,26 +1575,26 @@ suffixCase_attempt_sendHeader ==
 (*
   @type: (({ certified: Int, end: Int, session: Int, start: Int }, Set(Int)) => Set({ id: Int, key: Int, kind: Str, old: Int, oldUnit: Int, split: Bool, unit: Int }));
 *)
-suffixCase_attempt_attempt_S_recordsOf(suffixCase_attempt_attempt_S_sfx_2977, suffixCase_attempt_attempt_S_ls_2977) ==
+suffixCase_attempt_attempt_S_recordsOf(suffixCase_attempt_attempt_S_sfx_2984, suffixCase_attempt_attempt_S_ls_2984) ==
   LET (*
     @type: ((Set({ id: Int, key: Int, kind: Str, old: Int, oldUnit: Int, split: Bool, unit: Int }), Int) => Set({ id: Int, key: Int, kind: Str, old: Int, oldUnit: Int, split: Bool, unit: Int }));
   *)
-  __QUINT_LAMBDA7(suffixCase_attempt_attempt_S_acc_2975, suffixCase_attempt_attempt_S_l_2975) ==
-    suffixCase_attempt_attempt_S_acc_2975
+  __QUINT_LAMBDA7(suffixCase_attempt_attempt_S_acc_2982, suffixCase_attempt_attempt_S_l_2982) ==
+    suffixCase_attempt_attempt_S_acc_2982
       \union LET (*
         @type: ((Set({ id: Int, key: Int, kind: Str, old: Int, oldUnit: Int, split: Bool, unit: Int }), { id: Int, key: Int, kind: Str, old: Int, oldUnit: Int, split: Bool, unit: Int }) => Set({ id: Int, key: Int, kind: Str, old: Int, oldUnit: Int, split: Bool, unit: Int }));
       *)
-      __QUINT_LAMBDA6(suffixCase_attempt_attempt_S_t_2972, suffixCase_attempt_attempt_S_r_2972) ==
-        suffixCase_attempt_attempt_S_t_2972
-          \union {suffixCase_attempt_attempt_S_r_2972}
+      __QUINT_LAMBDA6(suffixCase_attempt_attempt_S_t_2979, suffixCase_attempt_attempt_S_r_2979) ==
+        suffixCase_attempt_attempt_S_t_2979
+          \union {suffixCase_attempt_attempt_S_r_2979}
       IN
-      ApaFoldSeqLeft(__QUINT_LAMBDA6, {}, (suffixCase_attempt_attempt_S_blockAt(suffixCase_attempt_attempt_S_l_2975))[
+      ApaFoldSeqLeft(__QUINT_LAMBDA6, {}, (suffixCase_attempt_attempt_S_blockAt(suffixCase_attempt_attempt_S_l_2982))[
         "recs"
       ])
   IN
   ApaFoldSet(__QUINT_LAMBDA7, {}, {
-    suffixCase_attempt_attempt_S_l_2955 \in suffixCase_attempt_attempt_S_ls_2977:
-      suffixCase_attempt_attempt_S_whole(suffixCase_attempt_attempt_S_sfx_2977, suffixCase_attempt_attempt_S_l_2955)
+    suffixCase_attempt_attempt_S_l_2962 \in suffixCase_attempt_attempt_S_ls_2984:
+      suffixCase_attempt_attempt_S_whole(suffixCase_attempt_attempt_S_sfx_2984, suffixCase_attempt_attempt_S_l_2962)
   })
 
 (*
@@ -1613,9 +1621,9 @@ suffixCase_attempt_attempt_S_damaged ==
   LET (*
     @type: ((Bool, { certified: Int, end: Int, session: Int, start: Int }) => Bool);
   *)
-  __QUINT_LAMBDA1(suffixCase_attempt_attempt_S_d_3021, suffixCase_attempt_attempt_S_sfx_3021) ==
-    suffixCase_attempt_attempt_S_d_3021
-      \/ suffixCase_attempt_attempt_S_damagedAt(suffixCase_attempt_attempt_S_sfx_3021)
+  __QUINT_LAMBDA1(suffixCase_attempt_attempt_S_d_3028, suffixCase_attempt_attempt_S_sfx_3028) ==
+    suffixCase_attempt_attempt_S_d_3028
+      \/ suffixCase_attempt_attempt_S_damagedAt(suffixCase_attempt_attempt_S_sfx_3028)
   IN
   ApaFoldSeqLeft(__QUINT_LAMBDA1, FALSE, (suffixCase_attempt_attempt_S_suffixes))
 
@@ -1666,8 +1674,8 @@ suffixCase_attempt_attempt_S_tick(suffixCase_attempt_attempt_S_act_2473) ==
 (*
   @type: ((Str) => Bool);
 *)
-suffixCase_attempt_attempt_S_refuse(suffixCase_attempt_attempt_S_act_3037) ==
-  suffixCase_attempt_attempt_S_tick(suffixCase_attempt_attempt_S_act_3037)
+suffixCase_attempt_attempt_S_refuse(suffixCase_attempt_attempt_S_act_3044) ==
+  suffixCase_attempt_attempt_S_tick(suffixCase_attempt_attempt_S_act_3044)
     /\ suffixCase_attempt_attempt_S_sameLog
     /\ suffixCase_attempt_attempt_S_sameMedia
     /\ suffixCase_attempt_attempt_S_sameRecord
@@ -1677,15 +1685,15 @@ suffixCase_attempt_attempt_S_refuse(suffixCase_attempt_attempt_S_act_3037) ==
 (*
   @type: (({ id: Int, key: Int, kind: Str, old: Int, oldUnit: Int, split: Bool, unit: Int }, Str) => Bool);
 *)
-suffixCase_attempt_attempt_S_stage(suffixCase_attempt_attempt_S_r_3215, suffixCase_attempt_attempt_S_act_3215) ==
+suffixCase_attempt_attempt_S_stage(suffixCase_attempt_attempt_S_r_3222, suffixCase_attempt_attempt_S_act_3222) ==
   suffixCase_attempt_attempt_S_appending
     /\ Len(suffixCase_attempt_attempt_S_open) = 0
-    /\ suffixCase_attempt_attempt_S_tick(suffixCase_attempt_attempt_S_act_3215)
+    /\ suffixCase_attempt_attempt_S_tick(suffixCase_attempt_attempt_S_act_3222)
     /\ suffixCase_attempt_attempt_S_phase' := suffixCase_attempt_attempt_S_phase
     /\ suffixCase_attempt_attempt_S_sameMedia
     /\ suffixCase_attempt_attempt_S_sameRecord
     /\ suffixCase_attempt_attempt_S_open'
-      := <<suffixCase_attempt_attempt_S_r_3215>>
+      := <<suffixCase_attempt_attempt_S_r_3222>>
     /\ suffixCase_attempt_attempt_S_lsnHead'
       := suffixCase_attempt_attempt_S_lsnHead
     /\ suffixCase_attempt_attempt_S_reserved'
@@ -1818,16 +1826,16 @@ suffixCase_attempt_attempt_S_seal ==
 (*
   @type: (({ command: Int, damaged: Bool, lsn: Int, recs: Seq({ id: Int, key: Int, kind: Str, old: Int, oldUnit: Int, split: Bool, unit: Int }), session: Int }) => Bool);
 *)
-suffixCase_attempt_attempt_S_land(suffixCase_attempt_attempt_S_b_3809) ==
-  suffixCase_attempt_attempt_S_b_3809 \in suffixCase_attempt_attempt_S_pending
-    /\ suffixCase_attempt_attempt_S_outstanding(suffixCase_attempt_attempt_S_b_3809)
+suffixCase_attempt_attempt_S_land(suffixCase_attempt_attempt_S_b_3816) ==
+  suffixCase_attempt_attempt_S_b_3816 \in suffixCase_attempt_attempt_S_pending
+    /\ suffixCase_attempt_attempt_S_outstanding(suffixCase_attempt_attempt_S_b_3816)
     /\ suffixCase_attempt_attempt_S_region[
-      (suffixCase_attempt_attempt_S_b_3809["lsn"]
+      (suffixCase_attempt_attempt_S_b_3816["lsn"]
         % suffixCase_attempt_attempt_S_J)
     ][
       "lsn"
     ]
-      < suffixCase_attempt_attempt_S_b_3809["lsn"]
+      < suffixCase_attempt_attempt_S_b_3816["lsn"]
     /\ suffixCase_attempt_attempt_S_tick("land")
     /\ suffixCase_attempt_attempt_S_phase' := suffixCase_attempt_attempt_S_phase
     /\ suffixCase_attempt_attempt_S_sameLog
@@ -1837,20 +1845,20 @@ suffixCase_attempt_attempt_S_land(suffixCase_attempt_attempt_S_b_3809) ==
     /\ suffixCase_attempt_attempt_S_region'
       := [
         suffixCase_attempt_attempt_S_region EXCEPT
-          ![suffixCase_attempt_attempt_S_b_3809["lsn"]
+          ![suffixCase_attempt_attempt_S_b_3816["lsn"]
             % suffixCase_attempt_attempt_S_J] =
-            suffixCase_attempt_attempt_S_sent(suffixCase_attempt_attempt_S_b_3809)
+            suffixCase_attempt_attempt_S_sent(suffixCase_attempt_attempt_S_b_3816)
       ]
     /\ suffixCase_attempt_attempt_S_replaced'
       := suffixCase_attempt_attempt_S_region[
-        (suffixCase_attempt_attempt_S_b_3809["lsn"]
+        (suffixCase_attempt_attempt_S_b_3816["lsn"]
           % suffixCase_attempt_attempt_S_J)
       ][
         "lsn"
       ]
     /\ suffixCase_attempt_attempt_S_pending'
       := (suffixCase_attempt_attempt_S_pending
-        \ {suffixCase_attempt_attempt_S_b_3809})
+        \ {suffixCase_attempt_attempt_S_b_3816})
     /\ suffixCase_attempt_attempt_S_durable'
       := suffixCase_attempt_attempt_S_durable
     /\ suffixCase_attempt_attempt_S_certified'
@@ -1865,11 +1873,11 @@ suffixCase_attempt_attempt_S_land(suffixCase_attempt_attempt_S_b_3809) ==
 (*
   @type: (({ command: Int, damaged: Bool, lsn: Int, recs: Seq({ id: Int, key: Int, kind: Str, old: Int, oldUnit: Int, split: Bool, unit: Int }), session: Int }) => Bool);
 *)
-suffixCase_attempt_attempt_S_complete(suffixCase_attempt_attempt_S_b_3936) ==
+suffixCase_attempt_attempt_S_complete(suffixCase_attempt_attempt_S_b_3943) ==
   suffixCase_attempt_attempt_S_tenureOpen
-    /\ suffixCase_attempt_attempt_S_b_3936
+    /\ suffixCase_attempt_attempt_S_b_3943
       \in suffixCase_attempt_attempt_S_pending
-    /\ suffixCase_attempt_attempt_S_b_3936["lsn"]
+    /\ suffixCase_attempt_attempt_S_b_3943["lsn"]
       = suffixCase_attempt_attempt_S_durable
     /\ suffixCase_attempt_attempt_S_tick("complete")
     /\ suffixCase_attempt_attempt_S_phase' := suffixCase_attempt_attempt_S_phase
@@ -1888,23 +1896,23 @@ suffixCase_attempt_attempt_S_complete(suffixCase_attempt_attempt_S_b_3936) ==
     /\ suffixCase_attempt_attempt_S_stray' := suffixCase_attempt_attempt_S_stray
     /\ suffixCase_attempt_attempt_S_hidden'
       := {
-        suffixCase_attempt_attempt_S_h_3862 \in
+        suffixCase_attempt_attempt_S_h_3869 \in
           suffixCase_attempt_attempt_S_hidden:
-          suffixCase_attempt_attempt_S_h_3862["lsn"]
-            /= suffixCase_attempt_attempt_S_b_3936["lsn"]
+          suffixCase_attempt_attempt_S_h_3869["lsn"]
+            /= suffixCase_attempt_attempt_S_b_3943["lsn"]
       }
     /\ suffixCase_attempt_attempt_S_region'
       := [
         suffixCase_attempt_attempt_S_region EXCEPT
-          ![suffixCase_attempt_attempt_S_b_3936["lsn"]
+          ![suffixCase_attempt_attempt_S_b_3943["lsn"]
             % suffixCase_attempt_attempt_S_J] =
-            suffixCase_attempt_attempt_S_sent(suffixCase_attempt_attempt_S_b_3936)
+            suffixCase_attempt_attempt_S_sent(suffixCase_attempt_attempt_S_b_3943)
       ]
     /\ suffixCase_attempt_attempt_S_replaced'
-      := (suffixCase_attempt_attempt_S_displaced(suffixCase_attempt_attempt_S_b_3936))
+      := (suffixCase_attempt_attempt_S_displaced(suffixCase_attempt_attempt_S_b_3943))
     /\ suffixCase_attempt_attempt_S_pending'
       := (suffixCase_attempt_attempt_S_pending
-        \ {suffixCase_attempt_attempt_S_b_3936})
+        \ {suffixCase_attempt_attempt_S_b_3943})
     /\ suffixCase_attempt_attempt_S_durable'
       := (suffixCase_attempt_attempt_S_durable + 1)
     /\ suffixCase_attempt_attempt_S_certified'
@@ -1914,10 +1922,10 @@ suffixCase_attempt_attempt_S_complete(suffixCase_attempt_attempt_S_b_3936) ==
     /\ suffixCase_attempt_attempt_S_before'
       := suffixCase_attempt_attempt_S_before
     /\ suffixCase_attempt_attempt_S_durableLive'
-      := (IF suffixCase_attempt_attempt_S_b_3936["lsn"]
+      := (IF suffixCase_attempt_attempt_S_b_3943["lsn"]
         \in DOMAIN suffixCase_attempt_attempt_S_liveAt
       THEN suffixCase_attempt_attempt_S_liveAt[
-        suffixCase_attempt_attempt_S_b_3936["lsn"]
+        suffixCase_attempt_attempt_S_b_3943["lsn"]
       ]
       ELSE suffixCase_attempt_attempt_S_durableLive)
     /\ suffixCase_attempt_attempt_S_live' := suffixCase_attempt_attempt_S_live
@@ -1929,7 +1937,7 @@ suffixCase_attempt_attempt_S_complete(suffixCase_attempt_attempt_S_b_3936) ==
     /\ suffixCase_attempt_attempt_S_sameGhost
     /\ suffixCase_attempt_attempt_S_held'
       := (suffixCase_attempt_attempt_S_held
-        \ suffixCase_attempt_attempt_S_releases(suffixCase_attempt_attempt_S_b_3936))
+        \ suffixCase_attempt_attempt_S_releases(suffixCase_attempt_attempt_S_b_3943))
 
 (*
   @type: (() => Bool);
@@ -1965,15 +1973,15 @@ suffixCase_attempt_attempt_S_publish ==
       := suffixCase_attempt_attempt_S_certified
     /\ suffixCase_attempt_attempt_S_liveAt'
       := [
-        suffixCase_attempt_attempt_S_l_5116 \in
+        suffixCase_attempt_attempt_S_l_5125 \in
           {
-            suffixCase_attempt_attempt_S_l_5110 \in
+            suffixCase_attempt_attempt_S_l_5119 \in
               DOMAIN suffixCase_attempt_attempt_S_liveAt:
-              suffixCase_attempt_attempt_S_l_5110
+              suffixCase_attempt_attempt_S_l_5119
                 >= suffixCase_attempt_attempt_S_lsnHead
           } |->
           suffixCase_attempt_attempt_S_liveAt[
-            suffixCase_attempt_attempt_S_l_5116
+            suffixCase_attempt_attempt_S_l_5125
           ]
       ]
     /\ suffixCase_attempt_attempt_S_durableLive'
@@ -2010,11 +2018,11 @@ suffixCase_attempt_attempt_S_publish ==
       := (LET (*
         @type: ((Seq({ certified: Int, end: Int, session: Int, start: Int }), { certified: Int, end: Int, session: Int, start: Int }) => Seq({ certified: Int, end: Int, session: Int, start: Int }));
       *)
-      __QUINT_LAMBDA4(suffixCase_attempt_attempt_S_kept_5185, suffixCase_attempt_attempt_S_sfx_5185) ==
-        IF suffixCase_attempt_attempt_S_sfx_5185["end"]
+      __QUINT_LAMBDA4(suffixCase_attempt_attempt_S_kept_5194, suffixCase_attempt_attempt_S_sfx_5194) ==
+        IF suffixCase_attempt_attempt_S_sfx_5194["end"]
           <= suffixCase_attempt_attempt_S_lsnHead
-        THEN suffixCase_attempt_attempt_S_kept_5185
-        ELSE Append(suffixCase_attempt_attempt_S_kept_5185, suffixCase_attempt_attempt_S_sfx_5185)
+        THEN suffixCase_attempt_attempt_S_kept_5194
+        ELSE Append(suffixCase_attempt_attempt_S_kept_5194, suffixCase_attempt_attempt_S_sfx_5194)
       IN
       ApaFoldSeqLeft(__QUINT_LAMBDA4, <<>>, suffixCase_attempt_attempt_S_chain))
     /\ suffixCase_attempt_attempt_S_drainPublished'
@@ -2058,8 +2066,8 @@ suffixCase_attempt_attempt_S_lose ==
 (*
   @type: ((Set({ command: Int, damaged: Bool, lsn: Int, recs: Seq({ id: Int, key: Int, kind: Str, old: Int, oldUnit: Int, split: Bool, unit: Int }), session: Int }), Bool, Str) => Bool);
 *)
-suffixCase_attempt_attempt_S_replay(suffixCase_attempt_attempt_S_late_6576, suffixCase_attempt_attempt_S_writes_6576,
-suffixCase_attempt_attempt_S_act_6576) ==
+suffixCase_attempt_attempt_S_replay(suffixCase_attempt_attempt_S_late_6591, suffixCase_attempt_attempt_S_writes_6591,
+suffixCase_attempt_attempt_S_act_6591) ==
   LET (*
     @type: (() => Bool);
   *)
@@ -2068,19 +2076,19 @@ suffixCase_attempt_attempt_S_act_6576) ==
   LET (*
     @type: (({ certified: Int, end: Int, session: Int, start: Int }) => Int);
   *)
-  suffixCase_attempt_attempt_S_firstHole(suffixCase_attempt_attempt_S_sfx_5812) ==
+  suffixCase_attempt_attempt_S_firstHole(suffixCase_attempt_attempt_S_sfx_5827) ==
     LET (*
       @type: ((Int, Int) => Int);
     *)
-    __QUINT_LAMBDA8(suffixCase_attempt_attempt_S_h_5810, suffixCase_attempt_attempt_S_l_5810) ==
-      IF suffixCase_attempt_attempt_S_l_5810
-          < suffixCase_attempt_attempt_S_h_5810
-        /\ ~(suffixCase_attempt_attempt_S_whole(suffixCase_attempt_attempt_S_sfx_5812,
-        suffixCase_attempt_attempt_S_l_5810))
-      THEN suffixCase_attempt_attempt_S_l_5810
-      ELSE suffixCase_attempt_attempt_S_h_5810
+    __QUINT_LAMBDA8(suffixCase_attempt_attempt_S_h_5825, suffixCase_attempt_attempt_S_l_5825) ==
+      IF suffixCase_attempt_attempt_S_l_5825
+          < suffixCase_attempt_attempt_S_h_5825
+        /\ ~(suffixCase_attempt_attempt_S_whole(suffixCase_attempt_attempt_S_sfx_5827,
+        suffixCase_attempt_attempt_S_l_5825))
+      THEN suffixCase_attempt_attempt_S_l_5825
+      ELSE suffixCase_attempt_attempt_S_h_5825
     IN
-    ApaFoldSet(__QUINT_LAMBDA8, suffixCase_attempt_attempt_S_sfx_5812["end"], (suffixCase_attempt_attempt_S_lsns(suffixCase_attempt_attempt_S_sfx_5812)))
+    ApaFoldSet(__QUINT_LAMBDA8, suffixCase_attempt_attempt_S_sfx_5827["end"], (suffixCase_attempt_attempt_S_lsns(suffixCase_attempt_attempt_S_sfx_5827)))
   IN
   LET (*
     @type: (() => Set(<<Int, { certified: Int, end: Int, session: Int, start: Int }>>));
@@ -2088,11 +2096,11 @@ suffixCase_attempt_attempt_S_act_6576) ==
   suffixCase_attempt_attempt_S_levels ==
     {
       <<
-        suffixCase_attempt_attempt_S_k_5826, (suffixCase_attempt_attempt_S_suffixes)[
-          (suffixCase_attempt_attempt_S_k_5826 - 1 + 1)
+        suffixCase_attempt_attempt_S_k_5841, (suffixCase_attempt_attempt_S_suffixes)[
+          (suffixCase_attempt_attempt_S_k_5841 - 1 + 1)
         ]
       >>:
-        suffixCase_attempt_attempt_S_k_5826 \in
+        suffixCase_attempt_attempt_S_k_5841 \in
           1 .. Len((suffixCase_attempt_attempt_S_suffixes))
     }
   IN
@@ -2103,23 +2111,23 @@ suffixCase_attempt_attempt_S_act_6576) ==
     LET (*
       @type: ((Set(<<Int, Int>>), <<Int, { certified: Int, end: Int, session: Int, start: Int }>>) => Set(<<Int, Int>>));
     *)
-    __QUINT_LAMBDA9(suffixCase_attempt_attempt_S_acc_5865, suffixCase_attempt_attempt_S_ks_5865) ==
-      suffixCase_attempt_attempt_S_acc_5865
+    __QUINT_LAMBDA9(suffixCase_attempt_attempt_S_acc_5880, suffixCase_attempt_attempt_S_ks_5880) ==
+      suffixCase_attempt_attempt_S_acc_5880
         \union {
           <<
-            suffixCase_attempt_attempt_S_ks_5865[1], suffixCase_attempt_attempt_S_r_5862[
+            suffixCase_attempt_attempt_S_ks_5880[1], suffixCase_attempt_attempt_S_r_5877[
               "old"
             ]
           >>:
-            suffixCase_attempt_attempt_S_r_5862 \in
+            suffixCase_attempt_attempt_S_r_5877 \in
               {
-                suffixCase_attempt_attempt_S_r_5852 \in
-                  suffixCase_attempt_attempt_S_recordsOf(suffixCase_attempt_attempt_S_ks_5865[
+                suffixCase_attempt_attempt_S_r_5867 \in
+                  suffixCase_attempt_attempt_S_recordsOf(suffixCase_attempt_attempt_S_ks_5880[
                     2
-                  ], (suffixCase_attempt_attempt_S_lsns(suffixCase_attempt_attempt_S_ks_5865[
+                  ], (suffixCase_attempt_attempt_S_lsns(suffixCase_attempt_attempt_S_ks_5880[
                     2
                   ]))):
-                  suffixCase_attempt_attempt_S_r_5852["kind"] /= "ins"
+                  suffixCase_attempt_attempt_S_r_5867["kind"] /= "ins"
               }
         }
     IN
@@ -2128,13 +2136,13 @@ suffixCase_attempt_attempt_S_act_6576) ==
   LET (*
     @type: (({ certified: Int, end: Int, session: Int, start: Int }) => Set(Int));
   *)
-  suffixCase_attempt_attempt_S_counted(suffixCase_attempt_attempt_S_sfx_5884) ==
+  suffixCase_attempt_attempt_S_counted(suffixCase_attempt_attempt_S_sfx_5899) ==
     {
-      suffixCase_attempt_attempt_S_l_5882 \in
-        suffixCase_attempt_attempt_S_lsns(suffixCase_attempt_attempt_S_sfx_5884):
-        suffixCase_attempt_attempt_S_l_5882
-            < suffixCase_attempt_attempt_S_firstInvalid(suffixCase_attempt_attempt_S_sfx_5884)
-          \/ suffixCase_attempt_attempt_S_damagedAt(suffixCase_attempt_attempt_S_sfx_5884)
+      suffixCase_attempt_attempt_S_l_5897 \in
+        suffixCase_attempt_attempt_S_lsns(suffixCase_attempt_attempt_S_sfx_5899):
+        suffixCase_attempt_attempt_S_l_5897
+            < suffixCase_attempt_attempt_S_firstInvalid(suffixCase_attempt_attempt_S_sfx_5899)
+          \/ suffixCase_attempt_attempt_S_damagedAt(suffixCase_attempt_attempt_S_sfx_5899)
     }
   IN
   LET (*
@@ -2145,18 +2153,18 @@ suffixCase_attempt_attempt_S_act_6576) ==
       \intersect LET (*
         @type: ((Set(<<Int, Int>>), <<Int, { certified: Int, end: Int, session: Int, start: Int }>>) => Set(<<Int, Int>>));
       *)
-      __QUINT_LAMBDA10(suffixCase_attempt_attempt_S_acc_5911, suffixCase_attempt_attempt_S_ks_5911) ==
-        suffixCase_attempt_attempt_S_acc_5911
+      __QUINT_LAMBDA10(suffixCase_attempt_attempt_S_acc_5926, suffixCase_attempt_attempt_S_ks_5926) ==
+        suffixCase_attempt_attempt_S_acc_5926
           \union {
             <<
-              suffixCase_attempt_attempt_S_ks_5911[1], suffixCase_attempt_attempt_S_r_5908[
+              suffixCase_attempt_attempt_S_ks_5926[1], suffixCase_attempt_attempt_S_r_5923[
                 "old"
               ]
             >>:
-              suffixCase_attempt_attempt_S_r_5908 \in
-                suffixCase_attempt_attempt_S_recordsOf(suffixCase_attempt_attempt_S_ks_5911[
+              suffixCase_attempt_attempt_S_r_5923 \in
+                suffixCase_attempt_attempt_S_recordsOf(suffixCase_attempt_attempt_S_ks_5926[
                   2
-                ], (suffixCase_attempt_attempt_S_counted(suffixCase_attempt_attempt_S_ks_5911[
+                ], (suffixCase_attempt_attempt_S_counted(suffixCase_attempt_attempt_S_ks_5926[
                   2
                 ])))
           }
@@ -2170,28 +2178,28 @@ suffixCase_attempt_attempt_S_act_6576) ==
     LET (*
       @type: ((Set(<<Int, { id: Int, key: Int, kind: Str, old: Int, oldUnit: Int, split: Bool, unit: Int }>>), <<Int, { certified: Int, end: Int, session: Int, start: Int }>>) => Set(<<Int, { id: Int, key: Int, kind: Str, old: Int, oldUnit: Int, split: Bool, unit: Int }>>));
     *)
-    __QUINT_LAMBDA11(suffixCase_attempt_attempt_S_acc_5954, suffixCase_attempt_attempt_S_ks_5954) ==
-      suffixCase_attempt_attempt_S_acc_5954
+    __QUINT_LAMBDA11(suffixCase_attempt_attempt_S_acc_5969, suffixCase_attempt_attempt_S_ks_5969) ==
+      suffixCase_attempt_attempt_S_acc_5969
         \union {
           <<
-            suffixCase_attempt_attempt_S_ks_5954[1], suffixCase_attempt_attempt_S_r_5951
+            suffixCase_attempt_attempt_S_ks_5969[1], suffixCase_attempt_attempt_S_r_5966
           >>:
-            suffixCase_attempt_attempt_S_r_5951 \in
+            suffixCase_attempt_attempt_S_r_5966 \in
               {
-                suffixCase_attempt_attempt_S_r_5943 \in
-                  suffixCase_attempt_attempt_S_recordsOf(suffixCase_attempt_attempt_S_ks_5954[
+                suffixCase_attempt_attempt_S_r_5958 \in
+                  suffixCase_attempt_attempt_S_recordsOf(suffixCase_attempt_attempt_S_ks_5969[
                     2
                   ], {
-                    suffixCase_attempt_attempt_S_l_5934 \in
-                      suffixCase_attempt_attempt_S_lsns(suffixCase_attempt_attempt_S_ks_5954[
+                    suffixCase_attempt_attempt_S_l_5949 \in
+                      suffixCase_attempt_attempt_S_lsns(suffixCase_attempt_attempt_S_ks_5969[
                         2
                       ]):
-                      suffixCase_attempt_attempt_S_l_5934
-                        < suffixCase_attempt_attempt_S_firstHole(suffixCase_attempt_attempt_S_ks_5954[
+                      suffixCase_attempt_attempt_S_l_5949
+                        < suffixCase_attempt_attempt_S_firstHole(suffixCase_attempt_attempt_S_ks_5969[
                           2
                         ])
                   }):
-                  suffixCase_attempt_attempt_S_r_5943["kind"] /= "rem"
+                  suffixCase_attempt_attempt_S_r_5958["kind"] /= "rem"
               }
         }
     IN
@@ -2204,29 +2212,29 @@ suffixCase_attempt_attempt_S_act_6576) ==
     LET (*
       @type: ((Set(Int), <<Int, { certified: Int, end: Int, session: Int, start: Int }>>) => Set(Int));
     *)
-    __QUINT_LAMBDA12(suffixCase_attempt_attempt_S_acc_5999, suffixCase_attempt_attempt_S_ks_5999) ==
-      suffixCase_attempt_attempt_S_acc_5999
+    __QUINT_LAMBDA12(suffixCase_attempt_attempt_S_acc_6014, suffixCase_attempt_attempt_S_ks_6014) ==
+      suffixCase_attempt_attempt_S_acc_6014
         \union {
-          suffixCase_attempt_attempt_S_r_5996["id"]:
-            suffixCase_attempt_attempt_S_r_5996 \in
+          suffixCase_attempt_attempt_S_r_6011["id"]:
+            suffixCase_attempt_attempt_S_r_6011 \in
               {
-                suffixCase_attempt_attempt_S_r_5990 \in
-                  suffixCase_attempt_attempt_S_recordsOf(suffixCase_attempt_attempt_S_ks_5999[
+                suffixCase_attempt_attempt_S_r_6005 \in
+                  suffixCase_attempt_attempt_S_recordsOf(suffixCase_attempt_attempt_S_ks_6014[
                     2
                   ], {
-                    suffixCase_attempt_attempt_S_l_5981 \in
-                      suffixCase_attempt_attempt_S_lsns(suffixCase_attempt_attempt_S_ks_5999[
+                    suffixCase_attempt_attempt_S_l_5996 \in
+                      suffixCase_attempt_attempt_S_lsns(suffixCase_attempt_attempt_S_ks_6014[
                         2
                       ]):
-                      suffixCase_attempt_attempt_S_l_5981
-                          >= suffixCase_attempt_attempt_S_firstHole(suffixCase_attempt_attempt_S_ks_5999[
+                      suffixCase_attempt_attempt_S_l_5996
+                          >= suffixCase_attempt_attempt_S_firstHole(suffixCase_attempt_attempt_S_ks_6014[
                             2
                           ])
-                        /\ suffixCase_attempt_attempt_S_damagedAt(suffixCase_attempt_attempt_S_ks_5999[
+                        /\ suffixCase_attempt_attempt_S_damagedAt(suffixCase_attempt_attempt_S_ks_6014[
                           2
                         ])
                   }):
-                  suffixCase_attempt_attempt_S_r_5990["kind"] /= "rem"
+                  suffixCase_attempt_attempt_S_r_6005["kind"] /= "rem"
               }
         }
     IN
@@ -2235,27 +2243,27 @@ suffixCase_attempt_attempt_S_act_6576) ==
   LET (*
     @type: ((Int) => { ins: Set(Int), rem: Set(Int) });
   *)
-  suffixCase_attempt_attempt_S_took(suffixCase_attempt_attempt_S_k_6040) ==
+  suffixCase_attempt_attempt_S_took(suffixCase_attempt_attempt_S_k_6055) ==
     [ins |->
         {
-          suffixCase_attempt_attempt_S_p_6020[2]["id"]:
-            suffixCase_attempt_attempt_S_p_6020 \in
+          suffixCase_attempt_attempt_S_p_6035[2]["id"]:
+            suffixCase_attempt_attempt_S_p_6035 \in
               {
-                suffixCase_attempt_attempt_S_p_6012 \in
+                suffixCase_attempt_attempt_S_p_6027 \in
                   suffixCase_attempt_attempt_S_inserted:
-                  suffixCase_attempt_attempt_S_p_6012[1]
-                    = suffixCase_attempt_attempt_S_k_6040
+                  suffixCase_attempt_attempt_S_p_6027[1]
+                    = suffixCase_attempt_attempt_S_k_6055
               }
         },
       rem |->
         {
-          suffixCase_attempt_attempt_S_p_6036[2]:
-            suffixCase_attempt_attempt_S_p_6036 \in
+          suffixCase_attempt_attempt_S_p_6051[2]:
+            suffixCase_attempt_attempt_S_p_6051 \in
               {
-                suffixCase_attempt_attempt_S_p_6030 \in
+                suffixCase_attempt_attempt_S_p_6045 \in
                   suffixCase_attempt_attempt_S_excluded:
-                  suffixCase_attempt_attempt_S_p_6030[1]
-                    = suffixCase_attempt_attempt_S_k_6040
+                  suffixCase_attempt_attempt_S_p_6045[1]
+                    = suffixCase_attempt_attempt_S_k_6055
               }
         }]
   IN
@@ -2264,16 +2272,16 @@ suffixCase_attempt_attempt_S_act_6576) ==
   *)
   suffixCase_attempt_attempt_S_eligible ==
     {
-      suffixCase_attempt_attempt_S_p_6066 \in
+      suffixCase_attempt_attempt_S_p_6081 \in
         {
-          <<0, suffixCase_attempt_attempt_S_r_6047>>:
-            suffixCase_attempt_attempt_S_r_6047 \in
+          <<0, suffixCase_attempt_attempt_S_r_6062>>:
+            suffixCase_attempt_attempt_S_r_6062 \in
               suffixCase_attempt_attempt_S_base
         }
           \union suffixCase_attempt_attempt_S_inserted:
-        ~(\E suffixCase_attempt_attempt_S_x_6063 \in suffixCase_attempt_attempt_S_excluded:
-          suffixCase_attempt_attempt_S_x_6063[2]
-            = suffixCase_attempt_attempt_S_p_6066[2]["id"])
+        ~(\E suffixCase_attempt_attempt_S_x_6078 \in suffixCase_attempt_attempt_S_excluded:
+          suffixCase_attempt_attempt_S_x_6078[2]
+            = suffixCase_attempt_attempt_S_p_6081[2]["id"])
     }
   IN
   LET (*
@@ -2281,13 +2289,13 @@ suffixCase_attempt_attempt_S_act_6576) ==
   *)
   suffixCase_attempt_attempt_S_candidates ==
     {
-      suffixCase_attempt_attempt_S_p_6098 \in
+      suffixCase_attempt_attempt_S_p_6113 \in
         suffixCase_attempt_attempt_S_eligible:
-        \A suffixCase_attempt_attempt_S_q_6096 \in suffixCase_attempt_attempt_S_eligible:
-          suffixCase_attempt_attempt_S_q_6096[2]["key"]
-              /= suffixCase_attempt_attempt_S_p_6098[2]["key"]
-            \/ suffixCase_attempt_attempt_S_q_6096[2]["id"]
-              <= suffixCase_attempt_attempt_S_p_6098[2]["id"]
+        \A suffixCase_attempt_attempt_S_q_6111 \in suffixCase_attempt_attempt_S_eligible:
+          suffixCase_attempt_attempt_S_q_6111[2]["key"]
+              /= suffixCase_attempt_attempt_S_p_6113[2]["key"]
+            \/ suffixCase_attempt_attempt_S_q_6111[2]["id"]
+              <= suffixCase_attempt_attempt_S_p_6113[2]["id"]
     }
   IN
   LET (*
@@ -2295,15 +2303,15 @@ suffixCase_attempt_attempt_S_act_6576) ==
   *)
   suffixCase_attempt_attempt_S_loaded ==
     {
-      suffixCase_attempt_attempt_S_p_6130 \in
+      suffixCase_attempt_attempt_S_p_6145 \in
         suffixCase_attempt_attempt_S_candidates:
-        \A suffixCase_attempt_attempt_S_q_6128 \in suffixCase_attempt_attempt_S_candidates:
-          (suffixCase_attempt_attempt_S_q_6128
-                = suffixCase_attempt_attempt_S_p_6130
-              \/ suffixCase_attempt_attempt_S_q_6128[2]["unit"]
-                /= suffixCase_attempt_attempt_S_p_6130[2]["unit"])
-            \/ suffixCase_attempt_attempt_S_q_6128[1]
-              < suffixCase_attempt_attempt_S_p_6130[1]
+        \A suffixCase_attempt_attempt_S_q_6143 \in suffixCase_attempt_attempt_S_candidates:
+          (suffixCase_attempt_attempt_S_q_6143
+                = suffixCase_attempt_attempt_S_p_6145
+              \/ suffixCase_attempt_attempt_S_q_6143[2]["unit"]
+                /= suffixCase_attempt_attempt_S_p_6145[2]["unit"])
+            \/ suffixCase_attempt_attempt_S_q_6143[1]
+              < suffixCase_attempt_attempt_S_p_6145[1]
     }
   IN
   LET (*
@@ -2311,15 +2319,15 @@ suffixCase_attempt_attempt_S_act_6576) ==
   *)
   suffixCase_attempt_attempt_S_superseded ==
     {
-      suffixCase_attempt_attempt_S_p_6163 \in
+      suffixCase_attempt_attempt_S_p_6178 \in
         suffixCase_attempt_attempt_S_eligible:
-        ~(suffixCase_attempt_attempt_S_p_6163
+        ~(suffixCase_attempt_attempt_S_p_6178
             \in suffixCase_attempt_attempt_S_candidates)
-          \/ (\E suffixCase_attempt_attempt_S_q_6160 \in suffixCase_attempt_attempt_S_candidates:
-            suffixCase_attempt_attempt_S_q_6160[2]["unit"]
-                = suffixCase_attempt_attempt_S_p_6163[2]["unit"]
-              /\ suffixCase_attempt_attempt_S_q_6160[1]
-                > suffixCase_attempt_attempt_S_p_6163[1])
+          \/ (\E suffixCase_attempt_attempt_S_q_6175 \in suffixCase_attempt_attempt_S_candidates:
+            suffixCase_attempt_attempt_S_q_6175[2]["unit"]
+                = suffixCase_attempt_attempt_S_p_6178[2]["unit"]
+              /\ suffixCase_attempt_attempt_S_q_6175[1]
+                > suffixCase_attempt_attempt_S_p_6178[1])
     }
   IN
   LET (*
@@ -2368,7 +2376,7 @@ suffixCase_attempt_attempt_S_act_6576) ==
   *)
   suffixCase_attempt_attempt_S_opens ==
     suffixCase_attempt_attempt_S_cold
-      \/ (suffixCase_attempt_attempt_S_writes_6576
+      \/ (suffixCase_attempt_attempt_S_writes_6591
         /\ ~suffixCase_attempt_attempt_S_refused)
   IN
   LET (*
@@ -2378,8 +2386,8 @@ suffixCase_attempt_attempt_S_act_6576) ==
     IF suffixCase_attempt_attempt_S_refused
     THEN {}
     ELSE {
-      suffixCase_attempt_attempt_S_p_6217[2]:
-        suffixCase_attempt_attempt_S_p_6217 \in
+      suffixCase_attempt_attempt_S_p_6232[2]:
+        suffixCase_attempt_attempt_S_p_6232 \in
           suffixCase_attempt_attempt_S_loaded
     }
   IN
@@ -2388,11 +2396,11 @@ suffixCase_attempt_attempt_S_act_6576) ==
   *)
   suffixCase_attempt_attempt_S_unloaded ==
     {
-      suffixCase_attempt_attempt_S_id_6237 \in
+      suffixCase_attempt_attempt_S_id_6252 \in
         1 .. suffixCase_attempt_attempt_S_nextId - 1:
-        ~(\E suffixCase_attempt_attempt_S_r_6234 \in suffixCase_attempt_attempt_S_installed:
-          suffixCase_attempt_attempt_S_r_6234["id"]
-            = suffixCase_attempt_attempt_S_id_6237)
+        ~(\E suffixCase_attempt_attempt_S_r_6249 \in suffixCase_attempt_attempt_S_installed:
+          suffixCase_attempt_attempt_S_r_6249["id"]
+            = suffixCase_attempt_attempt_S_id_6252)
     }
   IN
   suffixCase_attempt_attempt_S_phase \in { "lost", "transferred", "dropped" }
@@ -2400,16 +2408,16 @@ suffixCase_attempt_attempt_S_act_6576) ==
     THEN "coldOpen"
     ELSE IF suffixCase_attempt_attempt_S_phase = "transferred"
     THEN "handoffRecover"
-    ELSE suffixCase_attempt_attempt_S_act_6576))
+    ELSE suffixCase_attempt_attempt_S_act_6591))
     /\ suffixCase_attempt_attempt_S_phase'
       := (IF suffixCase_attempt_attempt_S_opens
       THEN "serving"
       ELSE IF suffixCase_attempt_attempt_S_refused THEN "refused" ELSE "loaded")
     /\ suffixCase_attempt_attempt_S_pending'
       := {
-        suffixCase_attempt_attempt_S_sent(suffixCase_attempt_attempt_S_b_6269):
-          suffixCase_attempt_attempt_S_b_6269 \in
-            suffixCase_attempt_attempt_S_late_6576
+        suffixCase_attempt_attempt_S_sent(suffixCase_attempt_attempt_S_b_6284):
+          suffixCase_attempt_attempt_S_b_6284 \in
+            suffixCase_attempt_attempt_S_late_6591
       }
     /\ suffixCase_attempt_attempt_S_region'
       := suffixCase_attempt_attempt_S_region
@@ -2461,18 +2469,18 @@ suffixCase_attempt_attempt_S_act_6576) ==
       ])
     /\ suffixCase_attempt_attempt_S_departed'
       := {
-        suffixCase_attempt_attempt_S_ks_6360[2]["session"]:
-          suffixCase_attempt_attempt_S_ks_6360 \in
+        suffixCase_attempt_attempt_S_ks_6375[2]["session"]:
+          suffixCase_attempt_attempt_S_ks_6375 \in
             {
-              suffixCase_attempt_attempt_S_ks_6352 \in
+              suffixCase_attempt_attempt_S_ks_6367 \in
                 suffixCase_attempt_attempt_S_levels:
-                suffixCase_attempt_attempt_S_ks_6352[1]
+                suffixCase_attempt_attempt_S_ks_6367[1]
                     < Len((suffixCase_attempt_attempt_S_suffixes))
-                  /\ suffixCase_attempt_attempt_S_took(suffixCase_attempt_attempt_S_ks_6352[
+                  /\ suffixCase_attempt_attempt_S_took(suffixCase_attempt_attempt_S_ks_6367[
                     1
                   ])
                     /= suffixCase_attempt_attempt_S_applied[
-                      suffixCase_attempt_attempt_S_ks_6352[2]["session"]
+                      suffixCase_attempt_attempt_S_ks_6367[2]["session"]
                     ]
             }
       }
@@ -2483,8 +2491,8 @@ suffixCase_attempt_attempt_S_act_6576) ==
     /\ suffixCase_attempt_attempt_S_passBase' := {}
     /\ suffixCase_attempt_attempt_S_recovered'
       := {
-        suffixCase_attempt_attempt_S_p_6385[2]:
-          suffixCase_attempt_attempt_S_p_6385 \in
+        suffixCase_attempt_attempt_S_p_6400[2]:
+          suffixCase_attempt_attempt_S_p_6400 \in
             suffixCase_attempt_attempt_S_loaded
       }
     /\ suffixCase_attempt_attempt_S_damage'
@@ -2495,14 +2503,14 @@ suffixCase_attempt_attempt_S_act_6576) ==
         /= Cardinality((suffixCase_attempt_attempt_S_eligible)))
     /\ suffixCase_attempt_attempt_S_excludedIds'
       := {
-        suffixCase_attempt_attempt_S_p_6407[2]:
-          suffixCase_attempt_attempt_S_p_6407 \in
+        suffixCase_attempt_attempt_S_p_6422[2]:
+          suffixCase_attempt_attempt_S_p_6422 \in
             suffixCase_attempt_attempt_S_excluded
       }
     /\ suffixCase_attempt_attempt_S_supersededIds'
       := {
-        suffixCase_attempt_attempt_S_p_6418[2]["id"]:
-          suffixCase_attempt_attempt_S_p_6418 \in
+        suffixCase_attempt_attempt_S_p_6433[2]["id"]:
+          suffixCase_attempt_attempt_S_p_6433 \in
             suffixCase_attempt_attempt_S_superseded
       }
     /\ suffixCase_attempt_attempt_S_droppedIds'
@@ -2577,28 +2585,28 @@ suffixCase_attempt_attempt_S_act_6576) ==
 (*
   @type: (({ id: Int, key: Int, kind: Str, old: Int, oldUnit: Int, split: Bool, unit: Int }) => Bool);
 *)
-suffixCase_attempt_attempt_S_evict(suffixCase_attempt_attempt_S_r_3391) ==
+suffixCase_attempt_attempt_S_evict(suffixCase_attempt_attempt_S_r_3398) ==
   LET (*
     @type: (() => { id: Int, key: Int, kind: Str, old: Int, oldUnit: Int, split: Bool, unit: Int });
   *)
   suffixCase_attempt_attempt_S_t ==
     [kind |-> "rem",
-      key |-> suffixCase_attempt_attempt_S_r_3391["key"],
-      unit |-> suffixCase_attempt_attempt_S_r_3391["unit"],
+      key |-> suffixCase_attempt_attempt_S_r_3398["key"],
+      unit |-> suffixCase_attempt_attempt_S_r_3398["unit"],
       id |-> 0,
-      old |-> suffixCase_attempt_attempt_S_r_3391["id"],
-      oldUnit |-> suffixCase_attempt_attempt_S_r_3391["unit"],
+      old |-> suffixCase_attempt_attempt_S_r_3398["id"],
+      oldUnit |-> suffixCase_attempt_attempt_S_r_3398["unit"],
       split |-> FALSE]
   IN
   suffixCase_attempt_attempt_S_appending
     /\ Len(suffixCase_attempt_attempt_S_open) = 0
-    /\ suffixCase_attempt_attempt_S_r_3391 \in suffixCase_attempt_attempt_S_live
+    /\ suffixCase_attempt_attempt_S_r_3398 \in suffixCase_attempt_attempt_S_live
     /\ (IF ~(suffixCase_attempt_attempt_S_fits((suffixCase_attempt_attempt_S_t)))
     THEN suffixCase_attempt_attempt_S_refuse("refusedRange")
     ELSE suffixCase_attempt_attempt_S_stage((suffixCase_attempt_attempt_S_t), "evict")
       /\ suffixCase_attempt_attempt_S_live'
         := (suffixCase_attempt_attempt_S_live
-          \ {suffixCase_attempt_attempt_S_r_3391})
+          \ {suffixCase_attempt_attempt_S_r_3398})
       /\ suffixCase_attempt_attempt_S_ever' := suffixCase_attempt_attempt_S_ever
       /\ suffixCase_attempt_attempt_S_nextId'
         := suffixCase_attempt_attempt_S_nextId
@@ -2606,10 +2614,10 @@ suffixCase_attempt_attempt_S_evict(suffixCase_attempt_attempt_S_r_3391) ==
         := suffixCase_attempt_attempt_S_payload
       /\ suffixCase_attempt_attempt_S_held'
         := (suffixCase_attempt_attempt_S_held
-          \union {suffixCase_attempt_attempt_S_r_3391["unit"]})
+          \union {suffixCase_attempt_attempt_S_r_3398["unit"]})
       /\ suffixCase_attempt_attempt_S_removedIds'
         := (suffixCase_attempt_attempt_S_removedIds
-          \union {suffixCase_attempt_attempt_S_r_3391["id"]})
+          \union {suffixCase_attempt_attempt_S_r_3398["id"]})
       /\ suffixCase_attempt_attempt_S_tombAt'
         := suffixCase_attempt_attempt_S_tombAt
       /\ suffixCase_attempt_attempt_S_insAt'
@@ -2621,27 +2629,27 @@ suffixCase_attempt_attempt_S_evict(suffixCase_attempt_attempt_S_r_3391) ==
 (*
   @type: ((Int, Int, Bool) => Bool);
 *)
-suffixCase_attempt_attempt_S_fill(suffixCase_attempt_attempt_S_k_3301, suffixCase_attempt_attempt_S_u_3301,
-suffixCase_attempt_attempt_S_split_3301) ==
+suffixCase_attempt_attempt_S_fill(suffixCase_attempt_attempt_S_k_3308, suffixCase_attempt_attempt_S_u_3308,
+suffixCase_attempt_attempt_S_split_3308) ==
   LET (*
     @type: (() => { id: Int, key: Int, kind: Str, old: Int, oldUnit: Int, split: Bool, unit: Int });
   *)
   suffixCase_attempt_attempt_S_r ==
     [kind |-> "ins",
-      key |-> suffixCase_attempt_attempt_S_k_3301,
-      unit |-> suffixCase_attempt_attempt_S_u_3301,
+      key |-> suffixCase_attempt_attempt_S_k_3308,
+      unit |-> suffixCase_attempt_attempt_S_u_3308,
       id |-> suffixCase_attempt_attempt_S_nextId,
       old |-> 0,
       oldUnit |-> 0,
-      split |-> suffixCase_attempt_attempt_S_split_3301]
+      split |-> suffixCase_attempt_attempt_S_split_3308]
   IN
   suffixCase_attempt_attempt_S_phase = "serving"
     /\ Len(suffixCase_attempt_attempt_S_open) = 0
-    /\ ~(suffixCase_attempt_attempt_S_u_3301
+    /\ ~(suffixCase_attempt_attempt_S_u_3308
       \in suffixCase_attempt_attempt_S_owned)
-    /\ (\A suffixCase_attempt_attempt_S_x_3258 \in suffixCase_attempt_attempt_S_live:
-      suffixCase_attempt_attempt_S_x_3258["key"]
-        /= suffixCase_attempt_attempt_S_k_3301)
+    /\ (\A suffixCase_attempt_attempt_S_x_3265 \in suffixCase_attempt_attempt_S_live:
+      suffixCase_attempt_attempt_S_x_3265["key"]
+        /= suffixCase_attempt_attempt_S_k_3308)
     /\ (IF ~(suffixCase_attempt_attempt_S_fits((suffixCase_attempt_attempt_S_r)))
     THEN suffixCase_attempt_attempt_S_refuse("refusedRange")
     ELSE suffixCase_attempt_attempt_S_stage((suffixCase_attempt_attempt_S_r), "fill")
@@ -2658,7 +2666,7 @@ suffixCase_attempt_attempt_S_split_3301) ==
       /\ suffixCase_attempt_attempt_S_payload'
         := [
           suffixCase_attempt_attempt_S_payload EXCEPT
-            ![suffixCase_attempt_attempt_S_u_3301] =
+            ![suffixCase_attempt_attempt_S_u_3308] =
               (suffixCase_attempt_attempt_S_r)["id"]
         ])
 

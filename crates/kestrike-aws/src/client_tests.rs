@@ -576,7 +576,13 @@ fn a_fault_measures_its_elapsed_time_from_the_given_start() {
 #[test]
 fn a_call_of_a_group_that_cannot_be_signed_is_not_sent_and_the_others_keep_their_positions() {
     let metadata = fresh_metadata();
-    let service = serve(|_| Answer::Reply(reply("200 OK", b"{}")));
+    let service = serve(|head| {
+        let body: &[u8] = match head.contains("DynamoDB_20120810.PutItem") {
+            true => b"the put's",
+            false => b"the get's",
+        };
+        Answer::Reply(reply("200 OK", body))
+    });
     let mut client = client(
         Https::plain(),
         service.host(),
@@ -589,20 +595,25 @@ fn a_call_of_a_group_that_cannot_be_signed_is_not_sent_and_the_others_keep_their
         headers: &[("Authorization", "forged")],
         body: b"{}",
     };
-    let sent = client.send_all(&[call(), colliding, call()]);
+    let put = Call {
+        action: "PutItem",
+        headers: &[("x-amz-target", "DynamoDB_20120810.PutItem")],
+        body: b"{}",
+    };
+    let sent = client.send_all(&[call(), colliding, put]);
     let read: Vec<_> = sent
         .iter()
         .map(|sent| match sent {
-            Ok(reply) => Ok(reply.status),
+            Ok(reply) => Ok((reply.status, &reply.body[..])),
             Err(fault) => Err((fault.stage, fault.kind)),
         })
         .collect();
     assert_eq!(
         read,
         [
-            Ok(200),
+            Ok((200, &b"the get's"[..])),
             Err((Stage::Connect, ErrorKind::InvalidInput)),
-            Ok(200)
+            Ok((200, &b"the put's"[..]))
         ]
     );
     assert_eq!(service.served.requests(), 2);

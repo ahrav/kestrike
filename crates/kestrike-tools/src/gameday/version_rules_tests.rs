@@ -222,6 +222,59 @@ const CONTROL_SAID: &[(&str, &[(&str, &str)])] = &[
 
 const STATES: &[State] = &[
     State {
+        label: "a standby on the target that ends ahead of its stop",
+        edits: &[
+            Edit::Insert(
+                "records/s5.jsonl",
+                "",
+                1,
+                r#"{"time": 108, "owner": "h3", "standby": "h1", "generation": 5, "volume": "vol-s5", "attempts": 1}"#,
+            ),
+            Edit::Insert(
+                "records/s5.jsonl",
+                "",
+                2,
+                r#"{"time": 109, "owner": "h3", "standby": "h4", "generation": 5, "volume": "vol-s5", "attempts": 1}"#,
+            ),
+        ],
+        said: &[],
+    },
+    State {
+        label: "a standby on the target whose next version lies within the clock error of its stop",
+        edits: &[
+            Edit::Set("package.json", "clock_error_seconds", "15"),
+            Edit::Insert(
+                "records/s5.jsonl",
+                "",
+                1,
+                r#"{"time": 104, "owner": "h3", "standby": "h1", "generation": 5, "volume": "vol-s5", "attempts": 1}"#,
+            ),
+            Edit::Insert(
+                "records/s5.jsonl",
+                "",
+                2,
+                r#"{"time": 109, "owner": "h3", "standby": "h4", "generation": 5, "volume": "vol-s5", "attempts": 1}"#,
+            ),
+        ],
+        said: &[(
+            "others-keep-owner",
+            "('disproven', ['s5 names standby h1 at 104, the stopped host, not h4'], False)",
+        )],
+    },
+    State {
+        label: "a standby on the target that is named ahead of its stop and stays",
+        edits: &[Edit::Insert(
+            "records/s5.jsonl",
+            "",
+            1,
+            r#"{"time": 108, "owner": "h3", "standby": "h1", "generation": 5, "volume": "vol-s5", "attempts": 1}"#,
+        )],
+        said: &[(
+            "others-keep-owner",
+            "('disproven', ['s5 names standby h1 at 108, the stopped host, not h4'], False)",
+        )],
+    },
+    State {
         label: "observation ends on a restoration before any takeover",
         edits: &[Edit::Set("injection/restoration.json", "time", "120")],
         said: &[],

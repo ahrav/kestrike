@@ -211,6 +211,10 @@ pub(crate) struct ReconcilerActor {
     pub(crate) waits: u64,
     pub(crate) log: MemLog,
     pub(crate) deadlines: super::degraded::Deadlines,
+    pub(crate) confirmed: super::degraded::Confirmed,
+    /// What [`Confirmed::owed`](super::degraded::Confirmed::owed) returned for the last logged actuation, until the
+    /// log of its tick takes it.
+    pub(crate) owed: super::degraded::Owed,
 }
 
 impl ReconcilerActor {
@@ -232,20 +236,26 @@ impl ReconcilerActor {
             waits: 0,
             log: MemLog::default(),
             deadlines: super::degraded::Deadlines::default(),
+            confirmed: super::degraded::Confirmed::default(),
+            owed: super::degraded::Owed::default(),
         }
     }
 
     /// The next incarnation over the same watermark. A stale read aimed at the loop's store is the store's fault and
-    /// stays aimed across the restart.
-    fn restart(&mut self) {
+    /// stays aimed across the restart, and the write-backs of the earlier incarnations' ends stay in the record.
+    pub(super) fn restart(&mut self) {
         let cap = self.cap;
-        let stale = self.effects.borrow().stale;
+        let (stale, backs) = {
+            let mut effects = self.effects.borrow_mut();
+            (effects.stale, std::mem::take(&mut effects.backs))
+        };
         *self = Self {
             incarnation: self.incarnation + 1,
             log: self.log.clone(),
             ..Self::new(self.index, self.zone, cap)
         };
-        self.effects.borrow_mut().stale = stale;
+        let mut effects = self.effects.borrow_mut();
+        (effects.stale, effects.backs) = (stale, backs);
     }
 
     pub(crate) fn actor_id(&self, members: usize) -> u32 {
@@ -671,11 +681,13 @@ fn designates(before: Option<&Item>, write: &Write, shard: crate::net::ownership
     after.standby.is_some() && after.standby != earlier
 }
 
+/// The entries the volume record `after` holds at `kind` and `before` held at another kind, each with its volume, its
+/// number and its host.
 fn moved_to(
     before: Option<&Item>,
     after: &[u8],
     kind: crate::failover::records::EventKind,
-) -> Vec<(VolumeId, Host)> {
+) -> Vec<(VolumeId, u32, Host)> {
     let (Some(before), Ok(after)) = (before, VolumeRecord::decode(after)) else {
         return Vec::new();
     };
@@ -685,7 +697,7 @@ fn moved_to(
     let was = |seq: u32| (earlier.events.iter()).find(|event| event.seq == seq);
     (after.events.iter())
         .filter(|event| event.kind == kind && was(event.seq).is_some_and(|e| e.kind != kind))
-        .map(|event| (after.volume, event.host))
+        .map(|event| (after.volume, event.seq, event.host))
         .collect()
 }
 
@@ -694,6 +706,62 @@ fn tally(shared: &Shared) -> (usize, usize) {
     let store = shared.0.borrow();
     let commits = store.keys().map(|key| store.commit_count(key)).sum();
     (commits, store.drained.len())
+}
+
+/// A case's change of a survey, or its look at one.
+pub(crate) type Edit = Box<dyn FnOnce(&mut Survey)>;
+
+/// One request of a loop incarnation: an answered listing of a volume's attachments, a read of a store record, or a
+/// write of one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Asked {
+    Listing(VolumeId),
+    Read(Key),
+    Write,
+}
+
+/// The attach entry an end ends: its shard, the shard's active volume, its number in the volume's record and its host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Ended {
+    pub(crate) shard: crate::net::ownership::Shard,
+    pub(crate) volume: VolumeId,
+    pub(crate) seq: u32,
+    pub(crate) host: Host,
+}
+
+/// The ends `survey`'s plan asks for, each with the entry its survey read.
+fn planned_ends(survey: &Survey) -> Vec<Ended> {
+    let view = survey.observation().zone.as_ref().ok();
+    let ended = |step: &Step| {
+        let Step::End { shard, host, .. } = *step else {
+            return None;
+        };
+        let held = view?.shards.iter().find(|held| held.shard == shard)?;
+        let active = &held.records.as_ref().ok()?.as_ref()?.active;
+        let (seq, _) = active.latest_entry(host)?;
+        let volume = active.volume;
+        Some(Ended {
+            shard,
+            volume,
+            seq,
+            host,
+        })
+    };
+    survey.plan().steps.iter().filter_map(ended).collect()
+}
+
+/// The releases `survey`'s plan asks for of an entry of the surveyed record's standby, by shard and active volume.
+fn planned_releases(survey: &Survey) -> Vec<(crate::net::ownership::Shard, VolumeId)> {
+    let view = survey.observation().zone.as_ref().ok();
+    let named = |step: &Step| {
+        let Step::ReleaseAttach { shard, host } = *step else {
+            return None;
+        };
+        let held = view?.shards.iter().find(|held| held.shard == shard)?;
+        let record = &held.records.as_ref().ok()?.as_ref()?.record;
+        (record.standby == Some(host)).then_some((shard, record.active))
+    };
+    survey.plan().steps.iter().filter_map(named).collect()
 }
 
 /// The effect state of one loop incarnation. `writes` and `calls` count its store writes and its attach, detach and
@@ -720,6 +788,27 @@ pub(crate) struct Effected {
     /// with an unknown reply included, each read against the version the commit replaced. A write the store holds
     /// and applies inside a later request lists nothing, whichever client sent it.
     pub(crate) ended: Vec<(VolumeId, Host)>,
+    /// The incarnation's last four requests, the newest last. An attach, detach or create call clears them.
+    pub(crate) asked: [Option<Asked>; 4],
+    /// The ends the actuated plan asks for and whose write-back `backs` does not hold yet.
+    pub(crate) ends: Vec<Ended>,
+    /// The shard and the active volume of each release the actuated plan asks for of an entry of the record's own
+    /// standby. Such a release can open with a write-back.
+    pub(crate) releases: Vec<(crate::net::ownership::Shard, VolumeId)>,
+    /// The entry the incarnation's last request ended by a write the store acknowledged. An end that got another
+    /// reply to that write returns there and writes no shard record.
+    pub(crate) ending: Option<(VolumeId, u32, Host)>,
+    /// The shard write-backs the actor's own ends sent, each with its entry and its serial in the store
+    /// (`SimStore::writer`), whatever the reply: a write-back the store parks or holds commits behind other
+    /// requests, or after a restart, under the same serial. An end sends its write-back directly behind the write
+    /// that ended its entry or, over an entry it finds ended, directly behind its reads of the volume record and the
+    /// shard record. A confirmation ahead of a detach lists the volume's attachments between those two reads.
+    pub(crate) backs: Vec<(Ended, u64)>,
+    /// The confirmations the incarnation wrote since the last logged actuation: the shard and the volume of each, and
+    /// whether the store acknowledged it. Each is a write of a shard record directly behind a read of it. Ahead of a
+    /// detach, a listing of the active volume precedes that read. Behind a refused end, the end's reread of the shard
+    /// record and a read of the volume record do. At the opening of a release of `releases`, any request does.
+    pub(crate) confirmations: Vec<(crate::net::ownership::Shard, VolumeId, bool)>,
     /// The attach entries this incarnation's committed writes moved to `Gone`, under the rule of `ended`.
     pub(crate) gone: Vec<(VolumeId, Host)>,
     pub(crate) hook: Option<(Key, Box<dyn FnOnce()>)>,
@@ -734,12 +823,83 @@ pub(crate) struct Effected {
     /// `listings` holds a snapshot of the zone double's attachment listings.
     pub(crate) listings: Option<Listings>,
     pub(crate) stall: Option<Option<VolumeId>>,
+    /// The clock of the incarnation's next actuation reads a tick later behind its entry, so the actuation overruns
+    /// at its first call.
+    pub(crate) overruns: bool,
+    /// Runs once on the survey of the incarnation's next turn, ahead of its actuation.
+    pub(crate) edit: Option<Edit>,
     pub(crate) stalled: Option<(VolumeId, InstanceId)>,
 }
 
 /// `Listings` captures the double's next attachment listing result for each listed or scripted volume.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Listings(BTreeMap<VolumeId, Result<Vec<String>, Unlisted>>);
+
+impl Effected {
+    fn ask(&mut self, asked: Asked) {
+        self.asked.rotate_left(1);
+        self.asked[3] = Some(asked);
+    }
+
+    /// Logs the write the incarnation sent on `shard`'s record, its serial in the store, its value and whether the
+    /// store acknowledged it, by the requests ahead of it: as an end's write-back in `backs`, as a confirmation in
+    /// `confirmations`, as both where the end writes the record back a second time, or not at all. `ended` tells whether the stored volume record shows an entry
+    /// ended.
+    fn shard_written(
+        &mut self,
+        (shard, serial): (crate::net::ownership::Shard, u64),
+        (value, acknowledged): (&[u8], bool),
+        ended: impl Fn(&Ended) -> bool,
+    ) {
+        let Ok(record) = ShardRecord::decode(value) else {
+            return;
+        };
+        let (key, volume) = (Key::Shard(shard), record.active);
+        let of = |end: &Ended| (end.shard, end.volume) == (shard, volume);
+        let [first, second, ahead, Some(last)] = self.asked else {
+            return;
+        };
+        // An end whose own write was refused rereads the shard record, and then the volume record.
+        let reread = (first, second) == (Some(Asked::Write), Some(Asked::Read(key)));
+        let end = match (ahead, last) {
+            (_, Asked::Write) => {
+                (self.ending)
+                    .filter(|(of, ..)| *of == volume)
+                    .map(|(volume, seq, host)| Ended {
+                        shard,
+                        volume,
+                        seq,
+                        host,
+                    })
+            }
+            (Some(Asked::Read(read)), Asked::Read(at))
+                if reread && (read, at) == (Key::Volume(volume), key) =>
+            {
+                self.confirmations.push((shard, volume, acknowledged));
+                let sent = self.backs.last().map(|(end, _)| *end);
+                sent.filter(|end| of(end) && ended(end))
+            }
+            (Some(Asked::Read(read)), Asked::Read(at))
+                if (read, at) == (Key::Volume(volume), key) =>
+            {
+                self.ends.iter().find(|end| of(end) && ended(end)).copied()
+            }
+            (Some(Asked::Listing(listed)), Asked::Read(at)) if (listed, at) == (volume, key) => {
+                self.confirmations.push((shard, volume, acknowledged));
+                None
+            }
+            (_, Asked::Read(at)) if at == key && self.releases.contains(&(shard, volume)) => {
+                self.confirmations.push((shard, volume, acknowledged));
+                None
+            }
+            _ => None,
+        };
+        if let Some(end) = end {
+            self.ends.retain(|planned| *planned != end);
+            self.backs.push((end, serial));
+        }
+    }
+}
 
 impl Listings {
     pub(crate) fn of(double: &ZoneDouble) -> Self {
@@ -833,7 +993,11 @@ impl Store for Crashing {
                 .is_none_or(|after| effects.read == Some(after));
             follows && matches!(&effects.hook, Some((at, _)) if at == key)
         };
-        self.effects.borrow_mut().read = Some(*key);
+        {
+            let mut effects = self.effects.borrow_mut();
+            effects.read = Some(*key);
+            effects.ask(Asked::Read(*key));
+        }
         let hook = match due {
             true => self.effects.borrow_mut().hook.take(),
             false => None,
@@ -857,8 +1021,8 @@ impl Store for Crashing {
             then();
         }
         let shared = &self.store.inner;
-        let current = |store: &Shared| store.0.borrow().current(key).cloned();
-        let before = current(shared);
+        let current = |store: &Shared, key: &Key| store.0.borrow().current(key).cloned();
+        let before = current(shared, key);
         let added = match (self.effects.borrow().aim, key) {
             (Some((Aim::Attach(_), _)), Key::Volume(volume)) => {
                 recorded_attach(before.as_ref(), write, *volume).map(|instance| (*volume, instance))
@@ -941,6 +1105,20 @@ impl Store for Crashing {
                 .count()
         };
         let committed = tally(shared).0 - stored > held;
+        let acknowledged = matches!(outcome, Written::Committed(_));
+        if let Key::Shard(shard) = key {
+            let serial = shared.0.borrow().received();
+            let ended = |end: &Ended| {
+                use crate::failover::records::EventKind;
+                let volume = current(shared, &Key::Volume(end.volume));
+                let volume = volume.and_then(|item| VolumeRecord::decode(&item.value).ok());
+                let event = volume.and_then(|volume| volume.event(end.seq).cloned());
+                event.is_some_and(|event| event.kind != EventKind::Attach)
+            };
+            effects.shard_written((*shard, serial), (written(write), acknowledged), ended);
+        }
+        effects.ending = None;
+        effects.ask(Asked::Write);
         if committed && matches!(key, Key::Volume(_)) {
             use crate::failover::records::EventKind;
             // The write's commit is the key's last, after the held writes of its request, and it replaced the
@@ -948,8 +1126,14 @@ impl Store for Crashing {
             let store = shared.0.borrow();
             let replaced = store.versions(key).iter().rev().nth(1);
             let moved = |kind| moved_to(replaced, written(write), kind);
-            effects.ended.extend(moved(EventKind::Ended));
-            effects.gone.extend(moved(EventKind::Gone));
+            let named = |(volume, _, host)| (volume, host);
+            let ended = moved(EventKind::Ended);
+            if acknowledged && let Some(&(volume, seq, host)) = ended.first() {
+                effects.ending = Some((volume, seq, host));
+            }
+            effects.ended.extend(ended.into_iter().map(named));
+            let gone = moved(EventKind::Gone);
+            effects.gone.extend(gone.into_iter().map(named));
         }
         outcome
     }
@@ -999,6 +1183,7 @@ impl Effects<'_> {
             return None;
         }
         effects.calls += 1;
+        effects.asked = [None; 4];
         if self.down {
             self.refused += 1;
             return None;
@@ -1034,6 +1219,9 @@ impl ControlPlane for Effects<'_> {
         }
         let listed = ControlPlane::attachments(self.zone, volume);
         self.relist();
+        if listed.is_ok() {
+            self.effects.borrow_mut().ask(Asked::Listing(*volume));
+        }
         listed
     }
 }
@@ -1198,7 +1386,11 @@ impl ControlPlane for RaceCalls {
         let zone = self.zone.borrow();
         let listings = zone.listings.as_ref();
         let listings = listings.expect("the zone double's listings, held while the race is armed");
-        listings.of_volume(volume)
+        let listed = listings.of_volume(volume);
+        if listed.is_ok() {
+            self.own.borrow_mut().ask(Asked::Listing(*volume));
+        }
+        listed
     }
 }
 
@@ -1919,10 +2111,7 @@ impl Fleet<'_> {
         if let Some(before) = queued {
             match self.race_queue.take() {
                 Some(survey) => self.turn_of(1, survey, before),
-                None => {
-                    let logged = self.race_logged.take();
-                    self.ticked(1, before, logged.as_ref());
-                }
+                None => self.raced_tick(before),
             }
         }
         self.unnamed_waits();
@@ -1947,8 +2136,26 @@ impl Fleet<'_> {
         self.recon.paused_ticks += u32::from(silent);
     }
 
+    /// Logs the tick of reconciler 1 whose actuation ran inside reconciler 0's ([`Fleet::race`]).
+    pub(super) fn raced_tick(&mut self, before: Option<Vec<(Key, Sent)>>) {
+        let mut logged = self.race_logged.take();
+        if let Some(logged) = &mut logged {
+            logged.owed = std::mem::take(&mut self.reconcilers[1].owed);
+        }
+        self.ticked(1, before, logged.as_ref());
+    }
+
     /// Reconciler `r`'s actuation of its tick's `survey`, or its hold of that survey.
-    fn turn_of(&mut self, r: usize, survey: Survey, before: Option<Vec<(Key, Sent)>>) {
+    pub(super) fn turn_of(
+        &mut self,
+        r: usize,
+        mut survey: Survey,
+        before: Option<Vec<(Key, Sent)>>,
+    ) {
+        let edit = self.reconcilers[r].effects.borrow_mut().edit.take();
+        if let Some(edit) = edit {
+            edit(&mut survey);
+        }
         if self.reconcilers[r].status != Status::Running {
             self.ticked(r, before, None);
             return;
@@ -1962,7 +2169,6 @@ impl Fleet<'_> {
         self.plant_storm(r);
         let rows = self.recon.outcomes.len();
         self.actuate_turn(r, survey.clone());
-        let planned = (rows + logged.planned()).min(self.recon.outcomes.len());
         let zone = self.reconcilers[r].zone;
         let config = zone_config(zone, self.zone_cells(zone).len(), self.reconcilers[r].cap);
         let bounds = config.validate_under_settle_floor(SETTLE_FLOOR_US);
@@ -1972,9 +2178,12 @@ impl Fleet<'_> {
             bounds.fence_us(),
             bounds.silent_us(),
         );
-        let rows = &self.recon.outcomes[rows..planned];
+        let actor = self.reconcilers[r].actor_id(self.topology.members.len());
+        let own = (self.recon.outcomes[rows..].iter()).filter(|row| row.actor == actor);
+        let rows: Vec<Stepped> = own.take(logged.planned()).copied().collect();
         let deadlines = &mut self.reconcilers[r].deadlines;
-        logged.overdue = deadlines.overdue(&survey, rows, loop_now(self.round), periods);
+        logged.overdue = deadlines.overdue(&survey, &rows, loop_now(self.round), periods);
+        logged.owed = std::mem::take(&mut self.reconcilers[r].owed);
         self.check_census(r);
         self.ticked(r, before, Some(&logged));
     }
@@ -2099,8 +2308,13 @@ impl Fleet<'_> {
         let gate = StandbyGate::qualified();
         let effects = self.reconcilers[r].effects.clone();
         let stalls = self.stall_armed(r);
-        effects.borrow_mut().stall = stalls;
-        let stopped = stalls.is_some_and(|only| self.stall_planned(&survey, only));
+        {
+            let mut effects = effects.borrow_mut();
+            (effects.stall, effects.ends) = (stalls, planned_ends(&survey));
+            effects.releases = planned_releases(&survey);
+        }
+        let stopped = stalls.is_some_and(|only| self.stall_planned(&survey, only))
+            | std::mem::take(&mut effects.borrow_mut().overruns);
         let later = now + u64::from(stopped) * TICK_ROUNDS * ROUND_US;
         let clock = || Stopped {
             entry: Some(now),
@@ -2913,13 +3127,16 @@ impl Fleet<'_> {
         self.recon.cap_below_by(r, status);
         self.recon.held_by(r, status, round);
         super::topology::log_tick(round, r, status);
-        let (ended, gone) = {
+        let (ended, gone, confirmations) = {
             let mut effects = self.reconcilers[r].effects.borrow_mut();
             (
                 std::mem::take(&mut effects.ended),
                 std::mem::take(&mut effects.gone),
+                std::mem::take(&mut effects.confirmations),
             )
         };
+        let own = &mut self.reconcilers[r];
+        own.owed = (own.confirmed).owed(survey, outcomes, confirmations);
         let surveyed = |shard| {
             let view = survey.observation().zone.as_ref().ok()?;
             let held = view.shards.iter().find(|held| held.shard == shard)?;

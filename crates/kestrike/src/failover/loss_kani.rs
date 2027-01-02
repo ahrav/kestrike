@@ -236,7 +236,7 @@ mod verification {
     fn outcome() -> MetadataOutcome {
         let slot = if kani::any() { Slot::A } else { Slot::B };
         let version: u16 = kani::any();
-        let outcome = match kani::any::<u8>() % 16 {
+        let outcome = match kani::any::<u8>() % 17 {
             0 => MetadataOutcome::Bootstrapping,
             1 => MetadataOutcome::Unformatted,
             2 => MetadataOutcome::Open,
@@ -252,6 +252,7 @@ mod verification {
             12 => MetadataOutcome::ForeignFormat { slot, version },
             13 => MetadataOutcome::Unloadable(load_refusal()),
             14 => MetadataOutcome::OtherDevice,
+            15 => MetadataOutcome::RecordBehind,
             _ => MetadataOutcome::BlankDevice,
         };
         match outcome {
@@ -263,6 +264,7 @@ mod verification {
             | MetadataOutcome::FormatMismatch
             | MetadataOutcome::TiedRoots
             | MetadataOutcome::StaleSession
+            | MetadataOutcome::RecordBehind
             | MetadataOutcome::Unfenced(_)
             | MetadataOutcome::EntropyUnavailable
             | MetadataOutcome::MetadataFailed
