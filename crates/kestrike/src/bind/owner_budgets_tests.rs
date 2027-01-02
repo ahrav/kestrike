@@ -1658,6 +1658,58 @@ fn a_start_that_can_take_one_processor_alone_is_refused_where_a_running_owner_po
     }
 }
 
+/// Rejects a spread that leaves the ended entries out of the bytes and not out of the processors: the running
+/// owner's byte then counts for the node of the entry ahead of its own. An ended owner's entry on node 1 stands first
+/// and a running owner's on node 0 behind it, so the next start belongs on node 1, which is not its controller's.
+#[test]
+fn a_running_owner_s_bytes_count_for_its_own_node_behind_an_ended_entry_of_the_other_node() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    topology(host, &[(0, &[0, 1]), (1, &[2, 3])]);
+    controller(host, Some("0\n"));
+    drop(seated(host, &locks, A, &[2, 3], Some(CONTROLLER)).expect("the owner that ends"));
+    fs::write(locks.join("budgets.0.held"), b"/pool/\xff/0\n").unwrap();
+    let _running = seated(host, &locks, B, &[0, 1], Some(CONTROLLER)).expect("two processors");
+    let counted = OwnerBudgets::counted(&locks).unwrap();
+    let counted: Vec<_> = (counted.iter())
+        .map(|entry| (entry.processor, entry.ended))
+        .collect();
+    assert_eq!(counted, [(Some(3), true), (Some(1), false)]);
+    let next = seated(host, &locks, C, &[0, 1, 2, 3], Some(CONTROLLER));
+    assert_eq!(
+        next.expect("three free processors").seat().node(),
+        Some(1),
+        "the running owner holds one byte on node 0, and no running owner holds one on node 1"
+    );
+}
+
+/// Rejects a start that calls an ended owner a running one because its entry names no processor, and one that says
+/// nothing of a running owner whose entry names none. The ended owner's entry stands first.
+#[test]
+fn a_start_says_of_running_owners_alone_that_their_entries_name_no_processor() {
+    let (fixture, locks) = host("MemTotal: 8 kB\n");
+    let host = &fixture.host;
+    drop(enter(host, &locks, A, 1).expect("the start that makes the directory"));
+    fs::write(locks.join("budgets.0"), format!("1 {A}\n")).unwrap();
+    fs::write(locks.join("budgets.0.held"), b"/pool/\xff/0\n").unwrap();
+    let running = enter(host, &locks, B, 1).expect("the running owner");
+    fs::write(locks.join("budgets.1"), format!("1 {B}\n")).unwrap();
+    let counted = OwnerBudgets::counted(&locks).unwrap();
+    let counted: Vec<_> = (counted.iter())
+        .map(|entry| (entry.processor, entry.ended))
+        .collect();
+    assert_eq!(counted, [(None, true), (None, false)]);
+    let next = seated(host, &locks, C, &[0, 1, 2], None).expect("three free processors");
+    assert_eq!(
+        next.seat().said()[1..],
+        [format!(
+            "the running owner {B} holds a processor its entry does not name: this start knows the named \
+             processors alone and can take that one"
+        )]
+    );
+    drop(running);
+}
+
 /// Rejects a start that fails on a file beside another owner's entry whose bytes are no UTF-8: the scan
 /// counts that entry as one that names no held directory, so the file names no start's number either.
 #[test]
@@ -1888,7 +1940,8 @@ fn a_process_of_several_owners_takes_the_processor_of_an_ended_owner_whose_files
 /// both nodes, and owner 1 has processors of node 1 alone. B runs on node 1 with one byte. A runs on node 0 with
 /// two and is then killed with its files standing. Beside both, node 1 is the lighter node: owner 0's arena goes
 /// there, and owner 1's finds no room. Behind A's end no running owner holds a byte on node 0, so owner 0's arena
-/// goes there and owner 1's fits on node 1.
+/// goes there and owner 1's fits on node 1. The last turn states node 1 for the controller, which decides at a tie
+/// alone, and so rejects an admission that weighs the ended entry with as many bytes as B's.
 #[test]
 fn a_process_of_several_owners_weighs_no_node_by_an_ended_owner_s_entry_whose_files_stand() {
     let (fixture, locks) = host("MemTotal: 8 kB\n");
@@ -1930,6 +1983,17 @@ fn a_process_of_several_owners_weighs_no_node_by_an_ended_owner_s_entry_whose_fi
         judged(),
         Ok(()),
         "one running owner: no byte on node 0 and one on node 1"
+    );
+    controller(host, Some("1\n"));
+    let near = Seating {
+        controller: Some(CONTROLLER),
+        ..process(&ten)
+    };
+    let near = OwnerBudgets::admits(host, &locks, 2, 1, &near);
+    assert_eq!(
+        near.map_err(|refused| refused.to_string()),
+        Ok(()),
+        "no tie: a byte of the ended owner on node 0 makes one, and the controller's node 1 wins it"
     );
 }
 

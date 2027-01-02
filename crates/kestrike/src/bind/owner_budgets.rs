@@ -1216,8 +1216,8 @@ fn seat(
              over a node with no free processor or with fewer free 2 MiB hugepages than its arena maps"
         ));
     }
-    for ((name, _), processor) in owners.iter().zip(processors) {
-        if processor.is_none() {
+    for (((name, _), processor), ended) in owners.iter().zip(processors).zip(ended) {
+        if processor.is_none() && !ended {
             said.push(format!(
                 "the running owner {name} holds a processor its entry does not name: this start knows the \
                  named processors alone and can take that one"
