@@ -50,7 +50,11 @@
 //!   older than they are, the safe side. A frame that stood in the pipe across that turn, as behind a turn
 //!   that took its bounded reads, reads younger. No heartbeat leaves this agent (LOCAL-ALONE).
 //! - LATEST-INSTALLED: a turn that sealed a report installs its bytes as the report file of the state
-//!   directory the supervisor's record holds (`report::install`). The period is the status period, one
+//!   directory the supervisor's record holds (`report::install`). NOT KEPT on the input that
+//!   `bind::supervise::tests::a_first_install_keeps_a_key_file_that_stands_under_the_report_s_name` plays:
+//!   until one install of the supervision has succeeded, a turn installs behind a look at what stands
+//!   under the report's name and keeps an entry that no install can have left (FIRST-KEEPS of `report`),
+//!   which the turn returns as an install that failed. The period is the status period, one
 //!   second, a lab host's working value. The file holds the latest seal alone, and no seal is made for a
 //!   status's sake: an entry stands in it only where a seal was due while the agent held the entry's status
 //!   fresh and unreplaced, held it latched, kept it as the final status of an incarnation that ended held
@@ -141,7 +145,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::keyed::Refused;
 use super::record::Record;
-use super::report::install;
+use super::report::{first, install};
 use crate::entropy::{nonce_from, os_entropy};
 use crate::failover::arbiter::{ArbiterBounds, QUORUM_MIN};
 use crate::failover::assignment::AuthenticatedAssignment;
@@ -268,6 +272,9 @@ pub(super) struct Sealer {
     due_us: Option<u64>,
     /// Whether the last seal that fell due was refused or its report not installed (LATEST-INSTALLED).
     failed: bool,
+    /// Whether an install of this supervision has succeeded, behind which a turn installs with no look at
+    /// what stands under the report's name (FIRST-KEEPS of `report`).
+    installed: bool,
     /// The supervised volume with the running child's incarnation, from the shell's first refusal of a frame
     /// of that child for its link version until a turn of the agent took it.
     unread: Vec<(VolumeId, Incarnation)>,
@@ -318,6 +325,7 @@ impl Sealer {
                 attempts: Vec::new(),
                 due_us: None,
                 failed: false,
+                installed: false,
                 unread: Vec::new(),
             }),
             Err(Unbuilt::TimeNamespace(_)) => Err(Refused::TimeNamespace),
@@ -389,7 +397,15 @@ impl Sealer {
         self.due_us = turned.deadline;
         let sealed = match (turned.seal_refused, turned.report) {
             (Some(refused), _) => Err(Unsealed::Seal(refused)),
-            (None, Some(report)) => install(record.state(), &report).map_err(Unsealed::Install),
+            (None, Some(report)) => {
+                let state = record.state();
+                let placed = match self.installed {
+                    true => install(state, &report),
+                    false => first(state, &report),
+                };
+                self.installed |= placed.is_ok();
+                placed.map_err(Unsealed::Install)
+            }
             (None, None) => return Ok(()),
         };
         let repeated = std::mem::replace(&mut self.failed, sealed.is_err());

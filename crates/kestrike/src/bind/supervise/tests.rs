@@ -5229,7 +5229,12 @@ fn a_reset_s_emptied_record_ends_each_entry_the_agent_held_of_the_volume() {
 /// Foreign bytes left at the report file's name ahead of a supervision change no line of the supervisor's
 /// record and no start: over a state directory whose report file holds bytes of another writer, the shell
 /// says nothing, its record and the labels of its starts are those of a supervision over a directory with
-/// no report file, and behind it the file holds a seal the report's reader accepts. A shell that read the
+/// no report file, and behind it the file holds a seal the report's reader accepts. NOT KEPT on the input
+/// that `bind::supervise::tests::a_first_install_keeps_a_key_file_that_stands_under_the_report_s_name`
+/// plays, which is this case's second input as well: over bytes that no install can have left the shell
+/// says once that the report file was not replaced, and the file keeps those bytes (FIRST-KEEPS of
+/// `report`), while the record and the labels are those of the clean directory all the same. Over bytes
+/// that begin as a seal does, this case's first input, the sentence holds as it stands. A shell that read the
 /// file ahead of a start, to refuse it or to resume from it, would say a line or change a start.
 #[test]
 fn foreign_bytes_in_the_report_file_change_no_line_of_the_record_and_no_start() {
@@ -5239,24 +5244,36 @@ fn foreign_bytes_in_the_report_file_change_no_line_of_the_record_and_no_start() 
         || {
             let supervised_over = |foreign: Option<&[u8]>| {
                 let stage = Stage::keyed("supervise-foreign");
+                let named = stage.state.join(REPORT_NAME);
                 if let Some(bytes) = foreign {
-                    fs::write(stage.state.join(REPORT_NAME), bytes).unwrap();
+                    fs::write(&named, bytes).unwrap();
                 }
                 let (ended, said) = supervised(&stage, &["exit-1", "serve"], |stage| {
                     until("the second start", || stage.starts().get(1).cloned());
                 });
                 assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
-                assert_eq!(said, "");
                 let labels: Vec<String> = (stage.starts().iter())
                     .map(|began| began.label.clone())
                     .collect();
-                let report = sealed(&stage).expect("a report file behind the supervision");
-                (stage.told(), labels, report.entries)
+                // What the file holds behind the supervision: a seal's entries, or the bytes the shell
+                // said it kept.
+                let stands = match said.as_str() {
+                    "" => {
+                        let report = sealed(&stage).expect("a report file behind the supervision");
+                        Ok(report.entries)
+                    }
+                    KEPT_UNKNOWN => Err(fs::read(&named).unwrap()),
+                    said => panic!("the shell said {said:?}"),
+                };
+                (stage.told(), labels, stands)
             };
             let clean = supervised_over(None);
-            let foreign =
-                supervised_over(Some(b"bytes of another writer, and no seal of a report"));
-            assert_eq!(foreign, clean);
+            let left = supervised_over(Some(b"HRPT, and a seal that a crash cut short"));
+            assert_eq!(left, clean);
+            let other: &[u8] = b"bytes of another writer, and no seal of a report";
+            let foreign = supervised_over(Some(other));
+            assert_eq!((&foreign.0, &foreign.1), (&clean.0, &clean.1));
+            assert_eq!(foreign.2, Err(other.to_vec()));
             let told = [
                 "start 1",
                 "counts 1 reports_late=none",
@@ -5270,7 +5287,7 @@ fn foreign_bytes_in_the_report_file_change_no_line_of_the_record_and_no_start() 
                 (
                     told.map(str::to_owned).to_vec(),
                     vec!["none".to_owned(); 2],
-                    vec![]
+                    Ok(vec![])
                 )
             );
         },
@@ -7533,6 +7550,51 @@ fn the_process_s_backoff_starts_over_behind_each_child_of_which_a_range_served()
                 let backoff = BACKOFF_US << nth;
                 assert!(next.incarnation >= end + backoff, "{nth}: {record:#?}");
             }
+        },
+    );
+}
+
+/// The line the shell says once where its agent's install finds a file under the report's name that is no
+/// report by its first bytes.
+const KEPT_UNKNOWN: &str = "kestrike-owner: supervise: the report file was not replaced: the entry \
+                            \"report\" of the state directory is no host report by its first bytes, and it \
+                            is kept; a seal is installed once the entry is moved away\n";
+
+/// A supervision's first install keeps a file it does not know. A principal key file stands under the
+/// report's name of a keyed stage, as a configuration admitted ahead of the reserved names could have laid
+/// one there. The agent's first seal falls due ahead of the first start: at that start the file holds the
+/// key file's bytes, the shell has said once that the report file was not replaced, and the supervision
+/// goes on: it starts its child. The script then moves the file away, and a later seal is installed under
+/// the name, which the report's reader accepts; the moved file holds the key file's bytes still. An
+/// install that renamed its seal over whatever stood there would leave a report under the name at the
+/// first start, and the key file's bytes would stand nowhere.
+#[test]
+fn a_first_install_keeps_a_key_file_that_stands_under_the_report_s_name() {
+    exact_child::run(
+        "bind::supervise::tests::a_first_install_keeps_a_key_file_that_stands_under_the_report_s_name",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::keyed("supervise-first-install");
+            let keys = b"7=00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff\n";
+            let named = stage.state.join(REPORT_NAME);
+            private(&named, keys);
+            let moved = stage.dir.join("moved");
+            let at_start = OnceLock::new();
+            let (ended, said) = supervised(&stage, &["serve"], |stage| {
+                until("the first start", || stage.starts().first().cloned());
+                at_start.set(fs::read(&named).unwrap()).unwrap();
+                fs::rename(&named, &moved).unwrap();
+                until("a report under the name behind the move", || sealed(stage));
+            });
+            assert_eq!(
+                at_start.into_inner().as_deref(),
+                Some(&keys[..]),
+                "the key file under the report's name holds its bytes behind the first seal"
+            );
+            assert_eq!(fs::read(&moved).unwrap(), keys);
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, KEPT_UNKNOWN);
+            assert_eq!(no_child_stands(&stage), Ok(()));
         },
     );
 }

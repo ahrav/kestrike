@@ -3,7 +3,9 @@
 //! - RECEIPT-NOT-A-RECORD: the soak refuses a receipt that aliases the mappings, an authority file, a retained
 //!   refusal record, a single-reach hold file, their staging files, the mark of the boot, an entry that a removal
 //!   of the mark set aside or a soak-store entry before it truncates or
-//!   writes the receipt.
+//!   writes the receipt. It refuses one that aliases an entry of a supervised host as well, the supervisor's
+//!   record, the open file, the report file, the kill file or one of their staging files, and one under
+//!   such a name, or under the name of the page exchange's directory, in a state directory.
 //!   `open_receipt` preserves the contents of an existing regular file.
 //!   A run refused before its first receipt write therefore keeps the receipt of an earlier run.
 //! - STATE-PATH-AT-THE-OPEN: the soak refuses a receipt, ahead of its create or truncation, where the state
@@ -1368,11 +1370,30 @@ fn unlisted(directory: &HeldDirectory, spelling: &OsStr, error: io::Error) -> St
     }
 }
 
-const FIXED: [&str; 4] = [
+/// The names a supervised host's programs give entries of the state directory: the supervisor's record, the
+/// open file, the report file, the kill file and the directory of the page exchange (`RECORD_NAME`,
+/// `OPEN_NAME`, `REPORT_NAME` and `KILL_NAME` of `bind::supervise` and `DIRECTORY_NAME` of its `page`). No
+/// list of the tree holds the five: each writer names its own, and their module compiles for tests and a
+/// lab build alone while a soak of every build opens receipts, so the receipt's admission holds the names
+/// by this copy, which a case holds to the writers' constants. A supervisor and its child replace the open
+/// file, the report file and the kill file through their staging names, by a rename and under no owner
+/// lock, so a receipt under such a name would take the file's place or lose its own. A scan that lists a
+/// staging entry and finds it renamed away at its lookup refuses the receipt with the lookup's error, as
+/// for every listed name.
+const SUPERVISED: [&str; 5] = ["supervisor", "open", "report", "kill", "page-requests"];
+
+/// The names the alias scan looks up whether the state directory's listing shows them or not, each with its
+/// staging name: the four fixed records and the names of a supervised host ([`SUPERVISED`]).
+const FIXED: [&str; 9] = [
     MAPPINGS_NAME,
     HOST_KEY_NAME,
     ASSIGNMENT_NAME,
     AUTHORITY_NAME,
+    SUPERVISED[0],
+    SUPERVISED[1],
+    SUPERVISED[2],
+    SUPERVISED[3],
+    SUPERVISED[4],
 ];
 /// The names told by how they open: a retained record's two prefixes, and the name of the mark of the boot, which
 /// the entry that a removal of the mark sets aside opens with as well.

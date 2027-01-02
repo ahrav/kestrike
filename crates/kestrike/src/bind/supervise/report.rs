@@ -22,14 +22,27 @@
 //! - NAME-APART: the report's name is no record's name and no staging name, and its staging name is the name
 //!   with the record writer's staging suffix, which is the staging name of no record of the owner lock. An
 //!   acquisition of that lock, which sweeps the staging entries of its records, passes over both.
+//! - FIRST-KEEPS: until an install of its supervision has succeeded, the supervisor's agent looks at what
+//!   stands under the report's name ahead of each install ([`first`]), and installs over no entry but one an
+//!   install can have left: no entry, or a regular file that holds no byte, that begins with a report's
+//!   magic or that begins with zero bytes, by its first four bytes or by all the bytes of a shorter file,
+//!   which are what LATEST-ALONE says a crash can leave of a seal. Every other entry is kept as it stands, a
+//!   link, a directory and a file of other bytes among them: a principal key file that a configuration
+//!   placed under the name, ahead of the admission that reserves it in every state directory, begins with
+//!   the digits of a principal. The install is declined with words that name the entry, the supervision
+//!   goes on, and the next seal that falls due is installed once the entry is moved away. Behind one
+//!   install that succeeded the agent looks no more: the file is then an install's. The look and the
+//!   rename are two steps, so an entry laid under the name between them is replaced, and a file of another
+//!   writer that begins as a report or with zero bytes is replaced as a report is.
 
 use std::ffi::OsStr;
 use std::fs::Permissions;
 use std::io::{self, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileExt, PermissionsExt};
 
 use super::super::held_directory::HeldDirectory;
 use super::super::mappings::STAGING_SUFFIX;
+use crate::failover::report::MAGIC;
 
 /// The name of the report file in the state directory.
 pub const REPORT_NAME: &str = "report";
@@ -67,4 +80,40 @@ pub(super) fn install(state: &HeldDirectory, report: &[u8]) -> io::Result<()> {
         let _ = state.unlink(&staging);
     }
     installed
+}
+
+/// [`install`] behind the look of FIRST-KEEPS: the report file of `state` is replaced with `report` only
+/// where what stands under its name is what an install can have left. The agent calls it until one call
+/// has returned `Ok`, and [`install`] from then on.
+///
+/// # Errors
+///
+/// With nothing written and the entry as it stood: `InvalidData`, in words that name the entry, for a
+/// regular file whose first bytes are neither a report's magic nor zero bytes; the error of the entry's
+/// pin or open, in such words, as for a link, a directory or a FIFO under the name; and the error of the
+/// read of the file's first bytes. Behind the look, as [`install`].
+pub(super) fn first(state: &HeldDirectory, report: &[u8]) -> io::Result<()> {
+    let kept = "and it is kept; a seal is installed once the entry is moved away";
+    let mut head = [0; MAGIC.len()];
+    let read = match state.regular(OsStr::new(REPORT_NAME), false) {
+        Ok(stands) => stands.read_at(&mut head, 0)?,
+        Err(absent) if absent.kind() == io::ErrorKind::NotFound => 0,
+        Err(error) => {
+            let unopened = format!(
+                "the entry {REPORT_NAME:?} of the state directory does not open as a regular file \
+                 ({error}), {kept}"
+            );
+            return Err(io::Error::new(error.kind(), unopened));
+        }
+    };
+    // A read of a regular file is short only at the file's end, so a file of fewer bytes is judged by all
+    // of them, and one of none is an install's.
+    let head = &head[..read];
+    if !MAGIC.starts_with(head) && head.iter().any(|byte| *byte != 0) {
+        let unknown = format!(
+            "the entry {REPORT_NAME:?} of the state directory is no host report by its first bytes, {kept}"
+        );
+        return Err(io::Error::new(io::ErrorKind::InvalidData, unknown));
+    }
+    install(state, report)
 }

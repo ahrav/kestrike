@@ -6059,3 +6059,95 @@ fn the_pool_s_test_of_a_receipt_reads_the_file_system_of_the_opened_file() {
     }
     remove(&state);
 }
+
+/// A receipt and an entry of a supervised host cannot take each other's names. The supervisor's record, the
+/// open file, the report file, the kill file and the directory of the page exchange stand in a state
+/// directory under the names their writers give them, which the receipt's admission holds by a copy since
+/// the writers' module compiles for tests and a lab build alone, and a supervisor replaces the report file
+/// each second through its staging name. A receipt named there under one of the five, under the staging
+/// name of the report file or of the open file, or under the report's name in another ASCII case is
+/// refused as a record's name is, and so is a second name of the report's file outside the state
+/// directory: the file under the name keeps its bytes, where a run's conclusion publishes its lines over
+/// them. The same names in a directory that is no state directory open. An admission that reserved the
+/// records' names alone opens every row, and each file under a supervised name holds a receipt's lines.
+#[test]
+fn a_receipt_under_a_supervised_host_s_name_is_refused_and_the_file_there_keeps_its_bytes() {
+    use super::super::bound::Concluding;
+    use super::super::inputs::{Given, InForce};
+    use crate::bind::supervise::{KILL_NAME, OPEN_NAME, RECORD_NAME, REPORT_NAME, page};
+    let written = [
+        RECORD_NAME,
+        OPEN_NAME,
+        REPORT_NAME,
+        KILL_NAME,
+        page::DIRECTORY_NAME,
+    ];
+    let state = state("receipt-supervised-names");
+    let outside = state.with_extension("receipts");
+    fs::create_dir(&outside).unwrap();
+    let lock = OwnerLock::acquire(&state).unwrap();
+    let stood = b"HRPT, and the bytes that stood under the name";
+    let inputs = InForce::acceptance(Given {
+        value: false,
+        given: false,
+    });
+    // A run's lines go to its partial file, and its conclusion publishes them under the receipt's name.
+    let run = |path: &Path| match Locked::under(&lock).open_receipt(path, &inputs) {
+        Err(refused) => Some(refused),
+        Ok(mut receipt) => {
+            put(&mut receipt, b"the run line\n").unwrap();
+            let concluded = receipt.conclude("the concluded line", Duration::from_secs(20));
+            concluded.unwrap();
+            None
+        }
+    };
+    let staged = [REPORT_NAME, OPEN_NAME].map(|name| format!("{name}{STAGING_SUFFIX}"));
+    let names = (written.iter().copied())
+        .chain(staged.iter().map(String::as_str))
+        .chain(["Report"]);
+    let mut results = Vec::new();
+    for name in names {
+        let (inside, beside) = (state.join(name), outside.join(name));
+        fs::write(&inside, stood).unwrap();
+        fs::write(&beside, stood).unwrap();
+        let refused = run(&inside);
+        let kept = fs::read(&inside).ok();
+        let opened = run(&beside);
+        fs::remove_file(&inside).unwrap();
+        fs::remove_file(&beside).unwrap();
+        results.push((name.to_owned(), name.to_owned(), refused, kept, opened));
+    }
+    let (report, second) = (state.join(REPORT_NAME), outside.join("receipt"));
+    fs::write(&report, stood).unwrap();
+    fs::hard_link(&report, &second).unwrap();
+    let refused = run(&second);
+    let kept = fs::read(&report).ok();
+    fs::remove_file(&second).unwrap();
+    fs::remove_file(&report).unwrap();
+    let shown = "a second name of the report's file".to_owned();
+    results.push((shown, REPORT_NAME.to_owned(), refused, kept, None));
+    drop(lock);
+    fs::remove_dir_all(&outside).unwrap();
+    remove(&state);
+    let lost = (results.iter()).filter(|row| row.3.as_deref() != Some(&stood[..]));
+    let lost: Vec<&str> = lost.map(|row| row.0.as_str()).collect();
+    assert!(
+        lost.is_empty(),
+        "the files under these supervised names hold other bytes than stood there: {lost:?}"
+    );
+    for (shown, name, refused, _, opened) in results {
+        assert_eq!(
+            refused,
+            Some(format!("KESTRIKE_SOAK_RECEIPT names the {name} record")),
+            "{shown}: a receipt under a supervised name in the locked directory"
+        );
+        assert_eq!(
+            opened, None,
+            "{shown}: the same name outside the state opens"
+        );
+    }
+    assert_eq!(
+        SUPERVISED, written,
+        "the receipt's copy of the writers' names"
+    );
+}

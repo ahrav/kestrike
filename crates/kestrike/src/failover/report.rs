@@ -238,7 +238,8 @@ pub const MAX_LEN: usize = match report_len(MAX_ENTRIES, READS.1) {
 };
 /// The boots per host a [`Reader`] keeps a high-water for.
 pub const BOOTS: usize = 4;
-const MAGIC: &[u8; 4] = b"HRPT";
+/// The four bytes each sealed host report begins with.
+pub(crate) const MAGIC: &[u8; 4] = b"HRPT";
 const DOMAIN: &[u8; 16] = b"ebs-host-report1";
 const KEY_DOMAIN: &[u8] = b"ebs-host-report-key";
 
