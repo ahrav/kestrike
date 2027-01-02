@@ -643,9 +643,10 @@ impl<'a> Tree<'a> {
     /// Starts `record` over the install at `prefix` and holds that the script takes it: it ends at 0
     /// and leaves the record as `stood`, the three lines the case wrote, with the install's lineage
     /// behind them and no line more. The lineage is the one the install's build record held ahead of
-    /// the call, and behind the call that file holds the bytes it held.
+    /// the call, and behind the call that file holds the bytes it held. Returns the record's text as
+    /// the call left it.
     #[track_caller]
-    fn record_takes(&self, prefix: &Path, stood: &str) {
+    fn record_takes(&self, prefix: &Path, stood: &str) -> String {
         let held = build_record(prefix);
         let lines = std::str::from_utf8(&held).expect("the install's build record is UTF-8");
         let expected = format!("{stood}{}", lineage(lines));
@@ -673,6 +674,7 @@ impl<'a> Tree<'a> {
                 prefix.display()
             ),
         );
+        expected
     }
 
     /// Starts `record` over the install at `prefix` and holds that the script turns it down: it exits
@@ -761,24 +763,35 @@ fn lineage(build: &str) -> String {
 /// The digest `record` takes is the one with the prefix replaced, and the digest of the raw bytes is
 /// none it takes beside it. Against a record at the first install's include root that holds the
 /// digest of the second install's raw bytes, which is another than the first install's, `record`
-/// turns the second install down: it names that digest and the one it computed, which is the first
-/// install's, and leaves the record as it stood.
+/// turns the second install down: it gives that digest to the record and the one it computed, which
+/// is the first install's, to the install, and leaves the record as it stood. Both digests are
+/// taken ahead of every `record`.
+///
+/// The record's prefix is the one its include root spells, whether a directory stands there or not:
+/// with the first install's directory moved aside and its spelling kept in the record, the second
+/// install is taken and turned down as before.
 #[test]
 fn record_takes_an_install_at_another_prefix_than_its_record_s() {
     let scratch = case_scratch();
     let tree = Tree::new(&scratch);
     let first = tree.install("first", 128);
     let second = tree.install("second", 128);
-    let recorded = digest(&scratch, &first.join("include"), None);
+    let root = first.join("include");
+    let recorded = digest(&scratch, &root, None);
+    let raw = digest(&scratch, &second.join("include"), None);
 
-    let stood = tree.write_record(&first.join("include"), &recorded);
+    let stood = tree.write_record(&root, &recorded);
     tree.record_takes(&first, &stood);
 
-    let stood = tree.write_record(&first.join("include"), &recorded);
+    let stood = tree.write_record(&root, &recorded);
     tree.record_takes(&second, &stood);
+    let stood = tree.write_record(&root, &raw);
+    tree.record_refuses(&second, &stood, &raw, &recorded);
 
-    let raw = digest(&scratch, &second.join("include"), None);
-    let stood = tree.write_record(&first.join("include"), &raw);
+    fs::rename(&first, scratch.0.join("aside")).expect("the first install moves aside");
+    let stood = tree.write_record(&root, &recorded);
+    tree.record_takes(&second, &stood);
+    let stood = tree.write_record(&root, &raw);
     tree.record_refuses(&second, &stood, &raw, &recorded);
 }
 
@@ -787,6 +800,10 @@ fn record_takes_an_install_at_another_prefix_than_its_record_s() {
 /// install's with its prefix replaced by the record's. The second is the raw digest of a twin, which
 /// holds each header that the install holds with the record's prefix on the line that names it, and
 /// it is another than the record's.
+///
+/// A record that holds a lineage is turned down the same way. The record as a taken call left it,
+/// its three lines and the lineage, meets its own install with one header changed behind that call:
+/// `record` gives the two digests their roles and leaves the record with its lineage.
 #[test]
 fn record_refuses_an_install_with_one_further_define_changed_and_names_both_digests() {
     let scratch = case_scratch();
@@ -800,6 +817,14 @@ fn record_refuses_an_install_with_one_further_define_changed_and_names_both_dige
     let changed = digest(&scratch, &twin, None);
 
     tree.record_refuses(&third, &stood, &recorded, &changed);
+
+    let taken = tree.record_takes(&first, &stood);
+    write(
+        &first.join("include/rte_eal.h"),
+        "#define STAND_IN_LATER 1\n",
+    );
+    let later = digest(&scratch, &first.join("include"), None);
+    tree.record_refuses(&first, &taken, &recorded, &later);
 }
 
 /// Where an include root gives no prefix, `record` compares the digest of the raw bytes and guesses
