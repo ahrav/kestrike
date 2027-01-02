@@ -58,6 +58,12 @@ impl Scratch {
         Self(super::device_tests::BuildScratch::made(root, "cell"))
     }
 
+    /// `built` makes the directory as [`BuildScratch::new`](super::device_tests::BuildScratch::new) does: beside the test
+    /// executable where the state path's rule admits that directory on a disk, and under a temporary base only elsewhere.
+    pub(crate) fn built() -> Self {
+        Self(super::device_tests::BuildScratch::new())
+    }
+
     pub(crate) fn path(&self) -> &std::path::Path {
         self.0.path()
     }

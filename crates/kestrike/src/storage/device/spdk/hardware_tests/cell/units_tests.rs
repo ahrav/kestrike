@@ -19,7 +19,7 @@ use super::tools::Watched;
 use super::units::{
     LISTING_BYTES, Listing, Live, OWNER_CASE, POLL, Ran, Runner, Stopped, Systemd, TOOL_PATH,
     Units, Unlaunched, Waited, awaited, awaited_by, census, closed, ended, ended_by, jobs_words,
-    launched, list_words, live_units, named, none_above, over_budget, own_unit,
+    launched, list_words, live_units, named, none_above, over_budget, own_start, own_unit,
     pending_ready_record, queued_units, ran, ready_digest, ready_record, reaped, run_words,
     show_words, stated_over, stop_exit, stop_exit_by, stop_status, stop_timeout_ms, stop_words,
     system_tool, unit_name, waited,
@@ -39,6 +39,10 @@ struct Fake {
     recorded: Rc<RefCell<Vec<&'static str>>>,
     unnamed: Vec<String>,
     listings: u32,
+    /// The units that a queued job alone names.
+    queued: Vec<String>,
+    /// Whether the live units' environment is another launch's.
+    foreign: bool,
 }
 
 impl Units for Fake {
@@ -65,6 +69,11 @@ impl Units for Fake {
             named: false,
         };
         let rows = self.unnamed.iter().map(unnamed);
+        let queued = |unit: &String| Live {
+            state: Some("start waiting job".to_owned()),
+            ..live(unit)
+        };
+        let rows = rows.chain(self.queued.iter().map(queued));
         Ok(rows.chain(self.live.iter().map(live)).collect())
     }
 
@@ -86,6 +95,15 @@ impl Units for Fake {
     fn launched_over(&mut self, _: &str, state: (u64, u64), _: u64) -> Result<(), String> {
         assert_eq!(state, STATE);
         Ok(())
+    }
+
+    fn launched_as(
+        &mut self,
+        _: &str,
+        _: (u64, Option<&super::inputs::Launch>),
+        _: u64,
+    ) -> Result<bool, String> {
+        Ok(!self.foreign)
     }
 }
 
@@ -450,6 +468,17 @@ fn a_shown_unit_is_a_start_s_own_only_where_it_states_the_start_s_launch() {
         assert!(!own_unit(&environment, state, 3, Some(&launch)), "{what}");
     }
     assert!(own_unit(stated, state, 3, None), "a start with no launch");
+    let elsewhere = own.replace("/var/lib/cell", "/proc/self/fd/9");
+    assert!(
+        !own_unit(&elsewhere, state, 3, Some(&launch)),
+        "another path"
+    );
+    assert!(
+        own_start(&elsewhere, 3, Some(&launch)),
+        "the path is not asked"
+    );
+    assert!(!own_start(&elsewhere, 4, Some(&launch)), "another ordinal");
+    assert!(!own_start("", 3, None), "a unit with no environment");
     assert!(!own_unit(&own, state, 3, None), "a unit of some launch");
 }
 
@@ -963,9 +992,10 @@ fn the_waits_on_a_unit_end_with_the_record_the_units_end_or_the_limit() {
     let [waited, gone] = [&mut units, ended_unit]
         .map(|units| awaited((dir, &base, 1), SNAPSHOT, units, (&mut clock(), u64::MAX)));
     assert_eq!(waited.unwrap().unwrap().0.open, Opened::Warm);
+    let unborne = "the owner of start 1 ended: a ready line stands, and no clean end of this launch bears it out";
     assert_eq!(
         gone,
-        Err(unready),
+        Err(unborne.to_owned()),
         "a ready record and a gone unit with no end"
     );
 
@@ -1249,8 +1279,10 @@ fn awaited_takes_a_ready_line_over_a_gone_unit_behind_that_start_s_clean_end_alo
     publish(&scratch.anchored(), "ready", 1, &ready);
     let (mut another, mut unnamed) = (base.clone(), base.clone());
     (another.launch, unnamed.launch) = (launch("2"), None);
-    let unready =
-        Err("the owner of start 1 ended and left no ready record behind its open".to_owned());
+    let unready = Err(
+        "the owner of start 1 ended: a ready line stands, and no clean end of this launch bears it out"
+            .to_owned(),
+    );
     let taken = Ok(Some(Opened::Warm));
     for (what, end, expected) in [
         ("no end", None, unready.clone()),
@@ -1289,13 +1321,73 @@ fn awaited_takes_a_ready_line_over_a_gone_unit_behind_that_start_s_clean_end_alo
         assert_eq!(waited, expected, "{what}");
         assert!(gone.stopped.is_empty(), "{what}: the wait stops no unit");
     }
-    let mut unnamed = Fake {
-        unnamed: vec!["a row of no unit".to_owned()],
+}
+
+/// A unit's name holds no launch and no directory. A row under the name of start 1 bears out its ready line only where
+/// the unit is active under this start's environment. Another launch's unit, a queued job alone and a row that names no
+/// unit each leave the wait going, to its limit or to this launch's clean end. Rejects a wait that takes a row by its
+/// name, and one that asks the environment of a unit that a job alone names.
+#[test]
+fn awaited_takes_a_listed_unit_by_its_launch_and_no_row_by_its_name_alone() {
+    let scratch = Scratch::new();
+    let (dir, mut base) = (scratch.path(), base(scratch.path()));
+    base.launch = Some(super::inputs::Launch {
+        id: "1".repeat(32),
+        state: STATE,
+    });
+    let warm = open_record(&base, 1, &record(Opened::Warm));
+    publish(&scratch.anchored(), "open", 1, &warm);
+    let ready = ready_record(&base, 1, SNAPSHOT);
+    publish(&scratch.anchored(), "ready", 1, &ready);
+    let unit = vec![unit_name(&base, 1)];
+    let rows = || {
+        let (live, queued) = (unit.clone(), unit.clone());
+        let unnamed = vec!["a row of no unit".to_owned()];
+        [
+            (
+                "another launch's unit",
+                Fake {
+                    live,
+                    foreign: true,
+                    ..Fake::default()
+                },
+            ),
+            (
+                "a job alone",
+                Fake {
+                    queued,
+                    ..Fake::default()
+                },
+            ),
+            (
+                "a row that names no unit",
+                Fake {
+                    unnamed,
+                    ..Fake::default()
+                },
+            ),
+        ]
+    };
+    let wait = |units: &mut Fake| {
+        let waited = awaited((dir, &base, 1), SNAPSHOT, units, (&mut clock(), 3));
+        assert!(units.stopped.is_empty(), "the wait stops no unit");
+        waited.map(|found| found.map(|(opening, _)| opening.open))
+    };
+    let mut own = Fake {
+        live: unit.clone(),
         ..Fake::default()
     };
-    let waited = awaited((dir, &base, 1), SNAPSHOT, &mut unnamed, (&mut clock(), 3));
+    assert_eq!(wait(&mut own), Ok(Some(Opened::Warm)), "this start's unit");
     let late = Err("the open record did not stand inside the limit".to_owned());
-    assert_eq!(waited, late, "a row that names no unit shows no live one");
+    for (what, mut units) in rows() {
+        assert_eq!(wait(&mut units), late, "{what}");
+    }
+    let clean = end_record(&base, 1, Ended::Clean);
+    publish(&scratch.anchored(), "end", 1, &clean);
+    for (what, mut units) in rows() {
+        let waited = wait(&mut units);
+        assert_eq!(waited, Ok(Some(Opened::Warm)), "{what}, and the clean end");
+    }
 }
 
 #[test]
@@ -4078,6 +4170,15 @@ fn the_units_of_systemd_read_a_unit_s_launch_from_the_environment_systemctl_show
     assert_eq!(tokens(raw), body);
     let literals: Vec<&str> = raw.split('"').skip(1).step_by(2).collect();
     assert_eq!(literals, ["systemctl", "systemctl show {unit}: {status}"]);
+    let from = &units[units.find("\n    fn launched_as(").unwrap()..];
+    let raw = &from[..from.find("\n    }\n").unwrap()];
+    let body = concat!(
+        "fnlaunched_as(&mutself,unit:&str,(ordinal,launch):(u64,Option<&Launch>),limit_us:u64,)->Result<bool,String>{",
+        "matchself.ran(\"\",&show_words(unit),(true,limit_us))?{",
+        "(status,text)ifstatus.success()=>Ok(own_start(&text,ordinal,launch)),",
+        "(status,_)=>Err(format!(\"\")),}",
+    );
+    assert_eq!(tokens(raw), body);
     let ended = &source[source.find("\npub(crate) fn ended_by(").unwrap()..];
     let ended = &ended[..ended.find("\n}\n").unwrap()];
     let read = ended.find("units.launched_over(&live.unit, state, limit_us)");

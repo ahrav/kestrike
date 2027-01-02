@@ -890,9 +890,9 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ["STORE_DIR", "SoakFailure"].map(str::to_owned).into();
     assert!(named.is_subset(&held), "{named:?}");
     let expected: std::collections::BTreeMap<String, usize> = [
-        ("binding_tests.rs".to_owned(), 2),
+        ("binding_tests.rs".to_owned(), 3),
         ("clocked_tests.rs".to_owned(), 1),
-        ("commands_tests.rs".to_owned(), 2),
+        ("commands_tests.rs".to_owned(), 3),
         ("commands_tests/replaced.rs".to_owned(), 1),
         ("counted.rs".to_owned(), 1),
         ("counted/sealed.rs".to_owned(), 1),
@@ -2151,7 +2151,7 @@ const FIXTURE_START: &str = concat!(
 );
 
 /// Each `(category, head_text, start_text)` entry replaces one or more complete lines of `binding.rs` with `start_text` to produce `binding_start.rs`. Entries follow file order. `adapter` covers `bind` API differences; `attach` covers driver attachment and detachment; `verdict` covers block-write verdicts in checkpoint seals, metadata areas, and their tests; `forward` covers the capped driver's forwards of `single_reach`, `drained`, `lost` and `loss_word`, its forwards of `long_write`, `submit_write_list`, `service_waits`, `statistics_handle`, `ring` and `write_lane` in a macro of their own, its forward of `pick_arrived` in a macro of its own, and the `mod` line of the file `binding/forward_tests.rs`, which holds the cases of the first four and of the write list; `dry` covers the dry driver's `ring`, which the start form leaves out; `install` covers the install of a thread's seccomp filter; `fixture` covers the fixture volume built on a given CPU set, whose fixture entry the start commit lacks; `soak` covers the soak items the start commit lacks and the head form's macro; `refusal` covers the macro around the cases that arm the test allocator's refusal; `run` covers the checkpoint-unit write join, run and run staging, which the start commit's volume lacks, and at the list's end the count of the runs that wait for a flush, which the start form answers with 0; `held` covers the hold on the lines SPDK and DPDK log, which the start form declares as a type with no value, and the owner's SIGTERM guard and banner, which the start form takes from `Serving::start`; `tenure` covers the layout a cold open's authority carries to its attach, the settled try of the capture mutex, the wait of an authority's generation and the reading of an authority's warm source, none of which the start commit's crate holds under the head's name; `record` covers the shard record and the session the cell plans with, which the start form takes from the start commit's store and recovery fixtures; `peak` covers the most slot and suffix reads a warm open held outstanding at once, which the start form reads as `None`; `patches` covers the native library's two patch sets, which the start form states as the word `start-form`; `budget` covers the attach budget of the kind `nvme`, which the start form gives as the storage's budget for every kind; `clock` covers the measure's clock word, the shipped provider's open, the clock report's reading, an open's label and the selected attach shape, which the start form answers with the scripted word, an error, `unread`, `shared` and no selection; `quiet` covers the read of the stop mark ahead of an environment, which the head form takes from `binding/proof.rs` beside the `mod` line of its cases' file `binding/quiet_tests.rs`, and which the start form holds as the standing read; `bounded` covers the measure command's draw and its limits, the look of a turn at the serving window and the record's member `serving`, which the head form takes from `binding/bounded.rs` and which the start form holds as the fixture's draw and limits and two functions that return `None`; `queue` covers the config the bind step is asked, at its call and for a count of queue pairs, and the queue grant an attach states, which the start form answers with a config of the queue depth alone, no grant and a null `queue` member; `program` covers the lock of the program's pages, which the start form leaves out; `once-free` covers the two helpers by which a case asks a busy owner lock or lifecycle lock again, which the head form takes from the module `io2` and the start form holds as a retry of its own; `frames` covers the words by which a start refuses a host for its DMA posture, which the head form takes from the crate's admission, the rule of held frames within it, and the start form from a read of its own of the two roads under the caller's allowance; `suffix` covers the limits of a suffix log that a case opens, to which the head form gives a pacing deadline that the start commit's type does not hold; `fit` covers the volume config's two switches of joined writes, the parts of its payload and the attach shape's row of the switches and of the bytes of a kept tail, none of which the start form sets or states; `kept` covers the tails the host's plan keeps, which the start form answers with the validated config as given.
-const REPLACEMENTS: [(&str, &str, &str); 101] = [
+const REPLACEMENTS: [(&str, &str, &str); 102] = [
     (
         ADAPTER,
         "//! Cell commands check the recorded EBS volume against the admitted serial through the owner lock, and name an EBS volume in each resolution and bind request.\n",
@@ -3297,6 +3297,15 @@ const REPLACEMENTS: [(&str, &str, &str); 101] = [
             "            && self.0.sector_size == expected.nvme.sector_size\n",
             "            && self.0.capacity == expected.nvme.capacity\n",
         ),
+    ),
+    (
+        ADAPTER,
+        concat!(
+            "#[cfg(test)]\n",
+            "pub(crate) use crate::",
+            "bind::UNLOCK_ERRNO;\n"
+        ),
+        "",
     ),
     (
         ADAPTER,
@@ -15326,8 +15335,17 @@ fn namespaced(mut probe: std::process::Command, limit: std::time::Duration) -> R
     }
 }
 
-/// `unshare` starts a child for case `id` in its own user and mount namespaces. The child runs `body`. If the `unshare` probe fails or `body` returns `Err(premise)`, the parent prints `skipped: <what>: <premise>` to stderr and the test passes. The crate's rule admits no scratch base inside the user namespace, so the parent makes a root of its own once the probe has passed and lends it to the child, which reads its path from `LENT` once and hands it to `body`. The parent keeps the root until `in_namespaces` returns or panics, behind the return of `finish` where the child was started. In the head's tree the parent panics with the selection's refusal where `Scratch::new` finds no base, and a child with no `LENT` panics ahead of `body`.
+/// `unshare` starts a child for case `id` in its own user and mount namespaces. The child runs `body`. If the `unshare` probe fails or `body` returns `Err(premise)`, the parent prints `skipped: <what>: <premise>` to stderr and the test passes. The crate's rule admits no scratch base inside the user namespace, so the parent makes a root of its own once the probe has passed and lends it to the child, which reads its path from `LENT` once and hands it to `body`. The parent keeps the root until `in_namespaces` returns or panics, behind the return of `finish` where the child was started. The root stands beside the test executable where that directory is admitted ([`Scratch::built`]), so the case asks for no temporary disk there. A child with no `LENT` panics ahead of `body`.
 pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce(&Path) -> Result<(), String>) {
+    in_namespaces_of((id, what), Scratch::built, body);
+}
+
+/// [`in_namespaces`] for the case `id` under the root that `lend` makes in the parent, which panics as `lend` does.
+fn in_namespaces_of(
+    (id, what): (&str, &str),
+    lend: fn() -> Scratch,
+    body: impl FnOnce(&Path) -> Result<(), String>,
+) {
     use crate::exact_child::{Outcome, entered, is_child, report};
     let caller = std::thread::current();
     assert_eq!(
@@ -15352,7 +15370,7 @@ pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce(&Path) -> Re
         return skipped(&premise);
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
-    let lent = Scratch::new();
+    let lent = lend();
     let env = super::tools_tests::child_env(&[(LENT, lent.path().as_os_str())]);
     let child =
         crate::exact_child::ExactChild::spawn_under("unshare", &UNSHARE, id, env.as_slice());
@@ -15388,6 +15406,70 @@ fn lent_to(
 #[should_panic(expected = "the parent lends its namespace child a root")]
 fn a_namespace_child_that_was_lent_no_root_panics_ahead_of_its_body() {
     let _ = lent_to(None, |_| panic!("the body ran"));
+}
+
+/// The four cases whose root stood beside the test executable before a parent lent it ask for no temporary disk where
+/// that directory is admitted. Each runs alone in a process with a temporary directory in memory and no home directory,
+/// through a stand-in for `unshare` that makes no namespace, so its child meets a refused bind mount and is skipped
+/// there, behind the loan. The handoff's case, which selects a temporary base, fails in the same process and shows that
+/// none is to be had. Rejects a loan to the four through that selection.
+#[test]
+fn the_cases_that_stood_beside_the_executable_need_no_temporary_disk_for_their_loan() {
+    super::binding::head_form! {
+        use super::device_tests::BuildScratch;
+        use std::os::unix::fs::FileExt;
+        let cell = "storage::device::spdk::hardware_tests::cell";
+        let skipped = |why: &str| eprintln!("skipped: a loan with no temporary disk: {why}");
+        if super::commands_tests::euid() == 0 {
+            return skipped("root's own bind mounts would stand in this namespace");
+        }
+        assert_eq!(super::tools::children_awaited(), Ok(()));
+        let beside = std::env::current_exe().unwrap().parent().unwrap().to_owned();
+        let refused = std::cell::Cell::new(false);
+        BuildScratch::chosen(beside, || {
+            refused.set(true);
+            PathBuf::new()
+        });
+        if refused.get() {
+            return skipped("the executable's directory is refused");
+        }
+        let scratch = Scratch::built();
+        executable(&scratch.path().join("unshare"), "#!/bin/sh\nshift 3\nexec \"$@\"\n");
+        let path = format!("{}:/usr/bin:/bin", scratch.path().display());
+        let alone = |id: &str| {
+            let erred = unexecutable(super::tools::anonymous).unwrap();
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args(["--exact", id, "--test-threads=1", "--nocapture"])
+                .env("PATH", &path)
+                .env("TMPDIR", "/dev/shm")
+                .env_remove("HOME")
+                .stderr(erred.try_clone().unwrap());
+            let limit = std::time::Duration::from_secs(120);
+            let ran = super::units_tests::ran_within(id, command, true, limit);
+            let (status, said) = ran.unwrap_or_else(|ran| panic!("{}", String::from(ran)));
+            let mut bytes = [0u8; 4096];
+            let read = erred.read_at(&mut bytes, 0).unwrap();
+            let told = String::from_utf8_lossy(&bytes[..read]).into_owned();
+            (status.success() && said.contains("1 passed"), format!("{status}: {said}{told}"))
+        };
+        let handoff = "binding_tests::a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_write";
+        let (selects, told) = alone(&format!("{cell}::{handoff}"));
+        if selects {
+            return skipped(&format!("a temporary base was selected: {told}"));
+        }
+        assert!(told.contains("scratch base"), "premise: {told}");
+        for case in [
+            "device_tests::a_walk_whose_root_or_admitted_descriptor_reaches_its_directory_through_another_mount_is_refused_and_keeps_its_tree",
+            "device_tests::a_walk_whose_directory_is_bound_at_its_vacated_name_behind_a_mount_read_is_refused_and_keeps_the_moved_tree",
+            "device_tests::a_file_bound_over_a_record_reads_as_a_mount_point_and_refuses_the_store_s_removal_until_it_is_unbound",
+            "commands_tests::home_base_refuses_the_home_directory_bound_at_its_own_tmp",
+        ] {
+            let (passed, told) = alone(&format!("{cell}::{case}"));
+            assert!(passed, "{case}: {told}");
+            assert!(told.contains("the namespace refuses a bind mount"), "{case}: {told}");
+        }
+    }
 }
 
 #[test]
@@ -15532,7 +15614,7 @@ fn a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_w
         "a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_write",
     );
     let what = "a handoff on another mount";
-    in_namespaces(id, what, a_mounted_handoff_is_refused);
+    in_namespaces_of((id, what), Scratch::new, a_mounted_handoff_is_refused);
 }
 
 fn a_mounted_handoff_is_refused(lent: &Path) -> Result<(), String> {

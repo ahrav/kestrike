@@ -8,6 +8,7 @@ use super::super::cell::cap::Capped;
 use super::super::cell::measure::Stopped;
 use super::super::cell::owner::{CellRig, Opened, Refused};
 use super::super::cell::sim::{CYCLE, RUN, Sim};
+use super::super::cell::tools::hex;
 use super::commands::Road;
 use super::owner::{Admitting, Attacher, Inside, Stored};
 use super::owner_tests::{Run, shape, tenured_by};
@@ -1264,6 +1265,43 @@ fn the_bar_hands_on_each_completion_once_and_in_order_where_its_observer_unwinds
         [ended(0, at(1)), ended(1, At::default()), ended(2, at(3))],
         "each Report ended with its bytes, the second at a time that the unwind left unread"
     );
+    let ended = refused_end();
+    let record = recorded(&stated_by(&ended, super::owner::limits().unwrap()), &seen);
+    let filed = record["commands"].as_array().unwrap().iter();
+    let filed = filed.map(|asked| (asked["outcome"].clone(), asked["at"]["boot_us"].clone()));
+    let end = |boot_us: Value| (json!("ended"), boot_us);
+    assert_eq!(
+        filed.collect::<Vec<_>>(),
+        [end(json!(1)), end(Value::Null), end(json!(3))],
+        "the record files each end with its instant"
+    );
+    let raw = record["report"]["raw"].as_str().unwrap();
+    assert_eq!(raw, hex(first), "the first Report's bytes");
+    let whole = record.to_string();
+    let others = [second, third].map(|bytes| whole.contains(&hex(bytes)));
+    assert_eq!(others, [false, false], "the record files no later Report's");
+}
+
+fn refused_end() -> Ended {
+    Ended {
+        open: Opened::Refused,
+        code: REFUSAL.to_owned(),
+        reason: None,
+        clean: true,
+        parted: false,
+    }
+}
+
+fn stated_by(ended: &Ended, limits: ReservationLimits) -> Stated<'_> {
+    Stated {
+        named: (RUN, CYCLE, 3),
+        instance: Some(INSTANCE),
+        own: Some(own()),
+        peer: Some(peers()),
+        tenure: (None, None),
+        ended,
+        limits,
+    }
 }
 
 /// A Report whose command the driver took in part ends as `Unsent`, here at an unread time. The judge reads the record that
@@ -1284,23 +1322,8 @@ fn a_report_that_ended_as_unsent_reads_back_from_the_record_that_states_it() {
         }],
         ..Seen::default()
     };
-    let ended = Ended {
-        open: Opened::Refused,
-        code: REFUSAL.to_owned(),
-        reason: None,
-        clean: true,
-        parted: false,
-    };
-    let stated = Stated {
-        named: (RUN, CYCLE, 3),
-        instance: Some(INSTANCE),
-        own: Some(own()),
-        peer: Some(peers()),
-        tenure: (None, None),
-        ended: &ended,
-        limits,
-    };
-    let written = recorded(&stated, &seen);
+    let ended = refused_end();
+    let written = recorded(&stated_by(&ended, limits), &seen);
     let unread = json!({"boot_us": null, "wall_us": null});
     let report = json!({
         "command": "report",

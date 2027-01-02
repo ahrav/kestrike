@@ -51,7 +51,8 @@ the ring; it was none, so a full table with a list in it read below the full
 load.
 
 The returned owner's record (`gated/returned.rs`) states a Report whose
-time is unread as ended, with its status and its bytes. Where a write is
+time is unread as ended, with its status. It files the raw bytes of a Report
+in the first place alone, where that one ended in success. Where a write is
 recorded and the boot time is the unread one, it fails on the order of the
 two. Without a write no order is judged, and the missing write fails. A
 command that did not succeed, `unsent` among them, fails separately. It

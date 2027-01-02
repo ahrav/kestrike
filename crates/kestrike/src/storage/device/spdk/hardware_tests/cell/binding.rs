@@ -1922,6 +1922,8 @@ impl Resolved {
 }
 
 #[cfg(test)]
+pub(crate) use crate::bind::UNLOCK_ERRNO;
+#[cfg(test)]
 pub(crate) use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
 
 #[cfg(test)]

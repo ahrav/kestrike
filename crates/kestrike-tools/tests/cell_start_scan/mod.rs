@@ -154,7 +154,7 @@ const CREDITED: &[&str] = &[
     "binding.rs unshared unshare _quiet",
     "binding_start.rs spawned .spawn() _quiet",
     "binding_start.rs unshared unshare _quiet",
-    "binding_tests.rs in_namespaces spawn_under crate::exact_child",
+    "binding_tests.rs in_namespaces_of spawn_under crate::exact_child",
     "device_tests.rs a_build_scratch_walk_holds_one_descriptor_a_level_of_its_tree run crate::exact_child",
     "device_tests.rs a_writer_through_with_state_whose_root_number_names_another_directory_writes_nothing run crate::exact_child",
     "device_tests.rs a_statx_answer_that_writes_no_record_reads_invalid_data_through_the_real_reader run crate::exact_child",

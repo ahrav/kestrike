@@ -575,8 +575,11 @@ start exits 1 where the test executable's path is unreadable or not UTF-8.
 start's wait for the open record fails where the owner's confirmed ready record holds another digest than the
 SHA-256 of the workload file as start read it; start then prints no OPEN line and exits 1.
 It fails the same way beside a warm or a cold open where the unit is gone and no end record of this launch
-reads status 0, whatever the ready record holds: another writer's file can spell that line. For this start lists
-the cycle's units once more behind the ready record, and a listing that fails ends it with exit 1 as well.
+reads status 0, whatever the ready record holds: another writer's file can spell that line. A unit under this
+start's name is its own only where it is active and its environment states this start's ordinal, launch and
+state directory: beside another launch's unit, or a queued job alone, the wait goes on. For this start lists
+the cycle's units once more behind the ready record and reads that unit's environment, and a listing or a
+reading that fails ends it with exit 1 as well.
 Behind a failed launch or wait, start releases the device only
 where its unit never started or is shown ended; else it releases nothing, names the unit and exits 1, and
 stop ends the unit and releases. start refuses a state directory that does not exist with exit 2

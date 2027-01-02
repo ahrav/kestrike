@@ -1904,7 +1904,8 @@ impl Mappings {
     /// the look's own error, `NotFound` for an absent name included, which carries neither cause. The look says
     /// what it read at the record's name at that moment, and not what the name holds when the call returns. The
     /// unlock of the written file follows its rename, so an unlock that fails hands the file back as well, with its
-    /// error behind each of those. The file's lock then stands until the caller closes it.
+    /// error behind each of those. Beside an open or a sync that failed it takes the cause [`Unsynced`] away and leaves
+    /// the kind: that cause says that nothing else failed. The file's lock then stands until the caller closes it.
     #[cfg(any(test, feature = "measure"))]
     pub(crate) fn write_kept_answered(
         path: &Path,
@@ -1934,7 +1935,14 @@ impl Mappings {
                 None => file.unlock(),
             };
             let installed = directory.links(name, &file);
-            (file, Self::settled(directory, installed).and(unlocked))
+            let answer = match (Self::settled(directory, installed), unlocked) {
+                (Err(unsynced), Err(locked)) if Unsynced::of(&unsynced) => {
+                    let both = format!("{unsynced}; the written file's unlock: {locked}");
+                    Err(io::Error::new(unsynced.kind(), both))
+                }
+                (settled, unlocked) => settled.and(unlocked),
+            };
+            (file, answer)
         });
         if let Some(removed) = removed {
             told(removed.located(parent, "").to_string());

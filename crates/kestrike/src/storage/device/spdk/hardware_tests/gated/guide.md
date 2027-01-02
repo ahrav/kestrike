@@ -1123,9 +1123,9 @@ under either ceiling; where the pass that served it staged a write of a checkpoi
 committed Publish, the retry is due one ceiling behind that pass's start. A restart that opens warm owes none for
 its open alone, and its first pass is due about one ceiling behind its open unless something asks for it earlier.
 It is due at the open where the journal that the store records behind the named checkpoint's cut, whichever tenure
-reserved it, is longer than the margin of the restart's bounds, 32 blocks, or 128 under the record `cell-cut`,
+reserved it, is longer than the margin of the restart's bounds, 32 blocks, or 1,024 under the record `cell-cut`,
 since that history takes room from the bound of the restart's own journal. A tenure asks for one step, 64 blocks,
-or 256 under `cell-cut`, when it opens its journal, so as a rule the first pass of a restart behind it is due at
+or 2,048 under `cell-cut`, when it opens its journal, so as a rule the first pass of a restart behind it is due at
 its open under either ceiling. A load that left entries out or met damage, and a chain of suffixes that takes no
 further one, can ask for the pass at the open too. On the simulated rig the first Publish of a restart behind such
 a journal stood about two view periods, 50 ms each, behind its start. Where nothing asks for it earlier, the first
@@ -2286,8 +2286,10 @@ reads ahead of the write's, and the write ended with the generic status 0x83; an
 checks of the line, the digest and the instants show that a record agrees with itself. `driver_stopped` is
 true where the tenure's stop reads clean and the environment's teardown succeeded.
 
-A Report whose completion the tenure took and whose time it could not read stands as `ended` with its status and
-its bytes. Where the reading unwound, both members of its `at` are null. Where one of the two clocks failed, that
+A Report whose completion the tenure took stands in `commands` as `ended` with its status and its instant, whichever
+place it holds there. The record files the raw bytes of one Report alone, in `report`: of the first command, where
+that is a Report that ended in success. Of a later Report it files no bytes.
+Where the reading of the time unwound, both members of a Report's `at` are null. Where one of the two clocks failed, that
 member alone is. Where a write is recorded, a missing `boot_us` fails the check of its order behind the Report, and
 so does a Report whose `boot_us` is later than the write's. The two faults have words of their own. Without
 a write no order is judged, and the missing write fails. A command that did not succeed, `unsent` among them, fails

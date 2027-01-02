@@ -42,7 +42,8 @@ use super::rules::{Event, Opening};
 use super::rules_tests::{KEYS, SEED, STALE, pattern};
 use super::state;
 use super::units::{
-    Live, Stopped, Units, Unlaunched, own_unit, pending_ready_record, ready_digest, ready_record,
+    Live, Stopped, Units, Unlaunched, own_start, own_unit, pending_ready_record, ready_digest,
+    ready_record,
 };
 use super::units_tests::{Listed, Unlisted};
 use super::workload::{STEPS, Step};
@@ -57,6 +58,10 @@ struct Fake {
 }
 
 impl Units for Fake {
+    fn launched_as(&mut self, _: &str, _: (u64, Option<&Launch>), _: u64) -> Result<bool, String> {
+        Ok(true)
+    }
+
     fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
         let shown = (self.live.iter())
             .map(|unit| Live {
@@ -1842,7 +1847,10 @@ fn stop_asks_a_release_only_inside_a_window_the_clock_gives_and_exits_1_without_
 }
 
 fn unstarted() -> Result<Option<(Opening, String)>, String> {
-    Err("the owner of start 1 ended and left no ready record behind its open".to_owned())
+    Err(
+        "the owner of start 1 ended: a ready line stands, and no clean end of this launch bears it out"
+            .to_owned(),
+    )
 }
 
 fn counting() -> impl FnMut() -> Option<u64> {
@@ -12092,7 +12100,10 @@ fn a_publisher_that_fails_leaves_its_own_file_to_the_cleanup_however_it_wrote() 
                     confirmed = true;
                     put(dir, name, bytes, form)?;
                 }
-                Row::Respells => put(dir, &format!("./{name}"), bytes, form)?,
+                Row::Respells => {
+                    let written = put(dir, &format!("./{name}"), bytes, form);
+                    assert!(written.is_ok(), "premise: the respelled write: {written:?}");
+                }
                 Row::Unseen => {
                     unseen();
                     let unsynced = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
@@ -12224,6 +12235,48 @@ fn published_records_leave_no_file_open(standing: &[(i32, (u64, u64))]) {
     }
 }
 
+/// The final ready line's write installs the owner's own file, and then the directory's sync fails. Alone, that leaves
+/// the line confirmed, since the owner found its own file at the name. Where the file's unlock fails as well, the owner
+/// confirms nothing and ends, as behind an unlock that failed alone, and the line stays as it stands. Rejects a write
+/// whose answer names the failed sync and keeps the failed unlock to itself.
+#[test]
+fn a_final_ready_line_whose_sync_and_unlock_both_fail_is_no_confirmation() {
+    super::binding::head_form! {
+        use super::binding::{RecordStep, Scripted, UNLOCK_ERRNO};
+        let cell = Cell::new(Opened::Warm).unannounced();
+        let (base, dir, digest) = (&cell.exercise.base, cell.dir(), loaded_digest());
+        let unsynced = (RecordStep::DirectorySync, Scripted::Errno(libc::ENOSPC));
+        for (unlock, sync, confirms) in [
+            (None, vec![unsynced], true),
+            (Some(libc::EBUSY), vec![], false),
+            (Some(libc::EBUSY), vec![unsynced], false),
+        ] {
+            let (what, mut writes) = (format!("unlock {unlock:?}, sync {sync:?}"), 0);
+            let mut publish = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
+                writes += 1;
+                let act = || put(dir, name, bytes, form);
+                if writes == 1 {
+                    return act();
+                }
+                UNLOCK_ERRNO.set(unlock);
+                super::owner_tests::scripted(sync.clone(), Box::new(|_| {}), act).0
+            };
+            let by = (
+                &mut publish as super::commands::Publish<'_>,
+                &mut (|| true) as super::commands::Admission<'_>,
+            );
+            let mut notes = Vec::new();
+            let ready = (base, 1, digest.as_str());
+            let made = super::commands::ready_confirmed(dir, ready, by, &mut notes);
+            assert_eq!(UNLOCK_ERRNO.take(), None, "premise: {what}: the unlock");
+            assert_eq!(writes, 2, "{what}: the pending line and the final one");
+            assert_eq!(made, confirms, "{what}: {notes:?}");
+            let stands = ready_digest(dir, 1, base);
+            assert_eq!(stands, Ok(Some(digest.clone())), "{what}: the line stays");
+        }
+    }
+}
+
 /// While the unit is live, `start` waits until its deadline at the pending record's directory sync and at the
 /// confirmation's rename.
 #[test]
@@ -12300,6 +12353,15 @@ fn start_waits_across_a_pending_ready_record_until_its_deadline() {
         censuses: u32,
     }
     impl Units for Confirming {
+        fn launched_as(
+            &mut self,
+            _: &str,
+            _: (u64, Option<&Launch>),
+            _: u64,
+        ) -> Result<bool, String> {
+            Ok(true)
+        }
+
         fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
             self.censuses += 1;
             if self.censuses == 2 {
@@ -12699,8 +12761,9 @@ fn a_ready_record_whose_confirmation_fails_over_another_entry_leaves_that_entry_
     let rename = RecordStep::Rename;
     let other_workload = "0".repeat(64);
     assert_ne!(other_workload, loaded_digest());
-    let (unended, unready, another) = (
+    let (unended, unborne, unready, another) = (
         "left no ready record behind its open",
+        "a ready line stands, and no clean end of this launch bears it out",
         "is no ready record",
         "the owner of start 1 loaded another workload",
     );
@@ -12711,7 +12774,7 @@ fn a_ready_record_whose_confirmation_fails_over_another_entry_leaves_that_entry_
             Plant::AnotherWorkload,
             another,
         ),
-        ("another file's final text", Plant::Final, unended),
+        ("another file's final text", Plant::Final, unborne),
         ("the owner's own pending record", Plant::Pending, unended),
     ] {
         let cell = Cell::new(Opened::Warm).unannounced();
@@ -17059,6 +17122,12 @@ fn launched_option<'r>(ran: &'r [Vec<String>], name: &str) -> Option<&'r str> {
         .find_map(|word| word.strip_prefix(name))
 }
 
+fn launched_environment(ran: &[Vec<String>]) -> String {
+    let set = (ran.iter().flatten()).filter_map(|word| word.strip_prefix("--setenv="));
+    let quoted: Vec<String> = set.map(|entry| format!("\"{entry}\"")).collect();
+    quoted.join(" ")
+}
+
 fn launched_live(ran: &[Vec<String>], stopped: &[String]) -> Vec<Live> {
     let unit =
         launched_option(ran, "--unit=").filter(|unit| stopped.iter().all(|ended| ended != unit));
@@ -17127,6 +17196,15 @@ impl Units for Recording<'_> {
 
     fn launched_over(&mut self, _: &str, _: (u64, u64), _: u64) -> Result<(), String> {
         Ok(())
+    }
+
+    fn launched_as(
+        &mut self,
+        _: &str,
+        (ordinal, launch): (u64, Option<&Launch>),
+        _: u64,
+    ) -> Result<bool, String> {
+        Ok(own_start(&launched_environment(&self.ran), ordinal, launch))
     }
 }
 
@@ -19900,6 +19978,10 @@ impl Spanned<'_> {
 }
 
 impl Units for Spanned<'_> {
+    fn launched_as(&mut self, _: &str, _: (u64, Option<&Launch>), _: u64) -> Result<bool, String> {
+        Ok(true)
+    }
+
     fn active(&mut self, _: &str, _: u64) -> Result<Vec<Live>, String> {
         self.note("active");
         Ok(match self.opens {

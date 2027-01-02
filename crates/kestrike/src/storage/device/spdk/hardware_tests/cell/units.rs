@@ -96,6 +96,18 @@ pub(crate) trait Units {
     /// accepts it for `state`. It returns the reason when the read fails or [`stated_over`] refuses.
     fn launched_over(&mut self, unit: &str, state: (u64, u64), limit_us: u64)
     -> Result<(), String>;
+
+    /// `launched_as` returns whether the unit's environment, read within `limit_us`, is that of the start `ordinal` under
+    /// `launch`, as [`own_start`] reads it. The default shows no such unit, so a wait over units that do not answer takes
+    /// none of them for its start's own.
+    fn launched_as(
+        &mut self,
+        _unit: &str,
+        (_ordinal, _launch): (u64, Option<&Launch>),
+        _limit_us: u64,
+    ) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 /// `Runner` submits the cycle owner's transient service and supplies the deadline for its open record.
@@ -338,35 +350,44 @@ pub(crate) fn shown_words(unit: &str, property: &str) -> Vec<String> {
     words
 }
 
-/// `own_unit` requires exactly one `KESTRIKE_CELL_STATE=` entry and one `KESTRIKE_CELL_ORDINAL=` entry. Their
-/// values must match the UTF-8 path `state` and the decimal string for `ordinal`, respectively. For a start with a
-/// launch it also requires exactly one entry of each of the launch's two variables, [`Launch::passed`], with the
-/// launch's values, so a unit that another launch submitted under the same path and ordinal is no unit of this
-/// start. For a start with no launch it requires that the environment holds neither variable.
+/// `own_unit` requires exactly one `KESTRIKE_CELL_STATE=` entry, whose value matches the UTF-8 path `state`, and what
+/// [`own_start`] requires of `ordinal` and `launch`.
 pub(crate) fn own_unit(
     environment: &str,
     state: &Path,
     ordinal: u64,
     launch: Option<&Launch>,
 ) -> bool {
+    let stated = |entries: &[Vec<u8>]| {
+        let state = state.to_str().map(str::as_bytes);
+        state.is_some_and(|state| assigned(entries, &Reader::name("STATE")) == [state])
+    };
+    entries(environment).is_some_and(|entries| stated(&entries))
+        && own_start(environment, ordinal, launch)
+}
+
+/// `own_start` requires exactly one `KESTRIKE_CELL_ORDINAL=` entry, with the decimal string for `ordinal`. For a start
+/// with a launch it also requires exactly one entry of each of the launch's two variables, [`Launch::passed`], with
+/// the launch's values, so a unit that another launch submitted under the same name is no unit of this
+/// start. For a start with no launch it requires that the environment holds neither variable.
+pub(crate) fn own_start(environment: &str, ordinal: u64, launch: Option<&Launch>) -> bool {
     let Some(entries) = entries(environment) else {
         return false;
     };
-    let held = |name: &str| -> Vec<&[u8]> {
-        let values = (entries.iter()).filter_map(|entry| entry.strip_prefix(name.as_bytes()));
-        values.collect()
-    };
-    let one = |name: &str, value: &str| held(name) == [value.as_bytes()];
-    let stated = (state.to_str()).is_some_and(|state| one("KESTRIKE_CELL_STATE=", state));
+    let one = |name: &str, value: &str| assigned(&entries, name) == [value.as_bytes()];
     let launched = match launch {
-        Some(launch) => {
-            (launch.passed().iter()).all(|(name, value)| one(&format!("{name}="), value))
-        }
+        Some(launch) => (launch.passed().iter()).all(|(name, value)| one(name, value)),
         None => ["LAUNCH", "STATE_ID"]
             .iter()
-            .all(|name| held(&format!("{}=", Reader::name(name))).is_empty()),
+            .all(|name| assigned(&entries, &Reader::name(name)).is_empty()),
     };
-    stated && one("KESTRIKE_CELL_ORDINAL=", &ordinal.to_string()) && launched
+    one(&Reader::name("ORDINAL"), &ordinal.to_string()) && launched
+}
+
+/// The value of each entry that assigns the variable `name`.
+fn assigned<'e>(entries: &'e [Vec<u8>], name: &str) -> Vec<&'e [u8]> {
+    let value = |entry: &'e Vec<u8>| entry.strip_prefix(name.as_bytes())?.strip_prefix(b"=");
+    entries.iter().filter_map(value).collect()
 }
 
 /// `stated_over` returns `Ok(())` when `environment` holds exactly one `KESTRIKE_CELL_STATE_ID` entry whose value
@@ -885,6 +906,18 @@ impl Units for Systemd {
             (status, _) => Err(format!("systemctl show {unit}: {status}")),
         }
     }
+
+    fn launched_as(
+        &mut self,
+        unit: &str,
+        (ordinal, launch): (u64, Option<&Launch>),
+        limit_us: u64,
+    ) -> Result<bool, String> {
+        match self.ran("systemctl", &show_words(unit), (true, limit_us))? {
+            (status, text) if status.success() => Ok(own_start(&text, ordinal, launch)),
+            (status, _) => Err(format!("systemctl show {unit}: {status}")),
+        }
+    }
 }
 
 /// `awaited` polls for start `ordinal`'s open record while its unit may run. Each poll reads the records, then the
@@ -893,15 +926,18 @@ impl Units for Systemd {
 /// reading is below `limit_us`.
 ///
 /// A ready line is no proof by itself that the owner announced its open, since another writer's file can hold the same
-/// bytes. `awaited` takes it beside a warm or a cold open only where the listing names the unit, or where the unit is
-/// gone and [`ended_clean`] finds its clean end. Limit: a unit that is still listed while its own announcement has
-/// failed is taken.
+/// bytes, and neither is a unit's name, which holds no launch and no directory. `awaited` takes the line beside a warm or
+/// a cold open only where [`ended_clean`] finds this launch's clean end, or where the listing shows the unit as active
+/// and [`Units::launched_as`] shows its environment as this start's. Beside a row that names the unit and is neither,
+/// another launch's or a queued job's, the wait goes on. Limit: a unit of this start that is still active while its own
+/// announcement has failed is taken.
 ///
 /// # Errors
 ///
-/// `awaited` returns a record or listing error before it reads the clock. It returns "the open record did not
+/// `awaited` returns a record, listing or environment error before it reads the clock. It returns "the open record did not
 /// stand inside the limit" where a reading is at or past `limit_us` or the clock cannot be read. Over a gone unit with a
-/// warm or a cold open it returns that the owner left no ready record, unless the ready line and the clean end stand.
+/// warm or a cold open and no clean end of this launch it returns that the owner left no ready record, or that a ready
+/// line stands which no such end bears out.
 pub(crate) fn awaited(
     at: (&Path, &Base, u64),
     workload_sha256: &str,
@@ -936,7 +972,14 @@ pub(crate) fn awaited_by(
             stood
         } else {
             let listed = units.active(&prefix(base), limit_us)?;
-            if listed.iter().any(|live| live.named && live.unit == unit) {
+            let active = |live: &Live| {
+                live.named && live.unit == unit && live.state.as_deref() == Some("active")
+            };
+            let started = (ordinal, base.launch.as_ref());
+            let own = stood.is_some()
+                && listed.iter().any(active)
+                && units.launched_as(&unit, started, limit_us)?;
+            if own || (stood.is_some() && ended_clean(dir, ordinal, base)?) {
                 stood
             } else if listed.iter().any(|live| live.may_be(&unit)) {
                 None
@@ -944,9 +987,14 @@ pub(crate) fn awaited_by(
                 let ended = opening(dir, ordinal, base)?;
                 let confirmed = ready()?;
                 if serves(&ended) && !(confirmed && ended_clean(dir, ordinal, base)?) {
-                    return Err(format!(
-                        "the owner of start {ordinal} ended and left no ready record behind its open"
-                    ));
+                    return Err(match confirmed {
+                        true => format!(
+                            "the owner of start {ordinal} ended: a ready line stands, and no clean end of this launch bears it out"
+                        ),
+                        false => format!(
+                            "the owner of start {ordinal} ended and left no ready record behind its open"
+                        ),
+                    });
                 }
                 Some(ended)
             }
