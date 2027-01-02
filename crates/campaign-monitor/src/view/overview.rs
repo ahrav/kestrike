@@ -258,17 +258,14 @@ pub(super) fn attempts_trend(frame: &mut Frame, area: Rect, d: &Derived, t: &The
     let samples = &d.attempts;
     if samples.len() < 2 {
         frame.render_widget(
-            Paragraph::new(format!(
-                "collecting samples ({} of 2); a snapshot with a newer observation time adds one",
-                samples.len()
-            ))
-            .style(t.muted)
-            .wrap(Wrap { trim: true })
-            .block(
-                Block::bordered()
-                    .border_style(t.border)
-                    .title(" finished attempts "),
-            ),
+            Paragraph::new("fewer than two samples were recorded at or before this observation")
+                .style(t.muted)
+                .wrap(Wrap { trim: true })
+                .block(
+                    Block::bordered()
+                        .border_style(t.border)
+                        .title(" finished attempts "),
+                ),
             area,
         );
         return;

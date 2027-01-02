@@ -31,9 +31,10 @@ campaign-monitor --file snap.json
 `--campaign` names the `campaign` binary on the host that runs it and
 defaults to `campaign` on `PATH`. The monitor polls every 15 seconds
 (`--interval`), and waits at least four times the last fetch between
-polls. Time that the machine slept during a fetch counts in the age of its
-snapshot and not in that wait. The header shows the snapshot age and turns
-`STALE` when the next snapshot is overdue. The age counts from the fetch.
+polls. That floor counts the time awake alone, of the fetch and of the
+wait; a sleep counts in the interval, and one during a fetch in the age of
+its snapshot. The header shows the snapshot age and turns `STALE` when the
+next snapshot is overdue. The age counts from the fetch.
 Where a source gives one observation several times with no other between, it
 counts from the first of them, also while the monitor is paused. For a saved
 snapshot it counts from the observation where that is longer ago, so an old
@@ -58,23 +59,24 @@ The warning that the state filesystem fills within a day needs a sample
 with free bytes that is at least an hour older than the snapshot. The
 detector sees the newest samples of a history, 10,000 at most, and the
 current observation normally takes one of the places. Where no sample is
-old enough, the monitor gives no forecast and no notice of that. A sample
-holds the free bytes and not the disk they were read on. Where the state
-directory moved to another disk, or where state directories on two disks
-share one `--history`, the warning compares two disks and is no forecast;
-its detail says so.
+old enough, the monitor gives no forecast and no notice of that. The
+forecast holds if both samples were read on one disk and its use goes on at
+that rate, as its detail says. A sample holds the free bytes and not the
+disk: where the state directory moved to another one, or where state
+directories on two disks share one `--history`, it can compare two disks.
 
 While the snapshot's clock runs with the wall clock, a watch of one poll a
 second records at most 3,600 samples an hour. Between history resets,
 watches that share a history record each stamp at most once; for three that
 each see stamps of their own, the most is 10,800. A stamp more than 15
-minutes behind the newest one resets the history, as a clock that stepped
-back needs it. From a saved snapshot (`--file`) such a stamp is not
-recorded, so reading an archive keeps the newer samples; where the clock of
-the host that writes the file stepped back, name a new `--history`. At the
-same rate of accepted samples per wall second, a slower clock leaves less
-snapshot time visible. Poll less often, or split histories with `--history`
-if the watches add different stamps.
+minutes behind the newest one starts the history over, as a clock that
+stepped back needs it. A `--history` file that is given with a saved
+snapshot (`--file`) leaves such a stamp out and keeps its newer samples;
+without one the history of a `--file` is in memory, and starts over. Where
+the clock of the host that writes the file stepped back, name a new
+`--history`. At the same rate of accepted samples per wall second, a slower
+clock leaves less snapshot time visible. Poll less often, or split histories
+with `--history` if the watches add different stamps.
 
 While a history holds a sample newer than the snapshot, as it does for an
 archive read behind later ones, no group reads `NEW`, there is no forecast,
@@ -126,11 +128,12 @@ The warning that jobs are unsettled and no controller runs reads the same
 for a queue that nobody started and for one that a limit of `dispatch`
 stopped, where a new start ends at once. The monitor does not tell the two
 apart: the warning's detail sends its reader to the report of the window
-that ended, which names the limit, and puts the start last. Where a
-controller runs, or the snapshot does not know, the warning that jobs wait
-and nothing runs comes ten minutes behind the last finish. A finish dated
-more than ten minutes past the snapshot, as a clock that stepped back can
-leave it, does not count; the ten minutes are a tolerance and prove no step.
+that ended, to its `state` first, since `paused` also keeps a limit that
+cleared, and puts the start last. Where a controller runs, or the snapshot
+does not know, the warning that jobs wait and nothing runs comes ten minutes
+behind the last finish. A finish dated more than ten minutes past the
+snapshot, as a clock that stepped back can leave it, does not count; the ten
+minutes are a tolerance and prove no step.
 
 `campaign status` joins findings that hold no failure identity into one
 failure group where their records name one build: `panic` findings at one
@@ -180,8 +183,8 @@ Press `?` for the full list on the current tab.
 | `Esc` | clear the search, then the drill-down |
 | `f` | Jobs: cycle the filter (problems, all, unsettled) |
 | `h` `l` | Profiles: older, newer runs |
-| `y` | copy to the clipboard (see below) |
-| `r` | fetch a snapshot now |
+| `y` | ask the terminal to copy (see below) |
+| `r` | ask for a snapshot; it keeps the wait of four times the last fetch, and two presses can become one fetch |
 | `p` | pause; snapshots are still fetched and shown on resume. `other held` in the header says that another observation waits |
 | `q` | quit |
 
@@ -216,7 +219,8 @@ campaign-monitor check --state /data/dst/state --json   # one JSON object
 
 A `check` that runs less often than once an hour beside an open watch can
 miss the time in which a failure group reads `NEW`, since both share one
-history. With a `--history` of its own it compares with its last run.
+history. With a `--history` of its own it compares with its own runs alone,
+by the same rule: the newest at least an hour older, else the oldest.
 
 | Exit | Meaning |
 | --- | --- |

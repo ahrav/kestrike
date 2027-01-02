@@ -726,9 +726,8 @@ fn the_fill_forecast_says_that_its_history_names_no_disk() {
     assert_eq!(forecast[0].title, "state filesystem fills in about 10h00m");
     assert_eq!(
         forecast[0].detail,
-        "100.0 GiB free, 10.0 GiB less than in the sample of 1h00m before. The history names \
-         no disk: this is no forecast where the state directory moved to another disk since, or \
-         where a state directory on another disk shares the history."
+        "100.0 GiB free, 10.0 GiB less than in the sample of 1h00m before. This holds if both \
+         were read on one disk and its use goes on at that rate; the history names no disk."
     );
 }
 
@@ -1250,12 +1249,14 @@ fn a_queue_that_dispatch_cannot_start_names_what_stops_it() {
         assert_eq!(advice[0], advice[1]);
         let places = [
             "read its report",
-            "`paused` names a limit such as `disk`",
+            "`state` says why it ended",
+            "`paused` names each limit that it met, such as `disk`",
+            "also one that it passed",
             "`refusals` one such as `backlog`",
             "`unfit` a job too large to start",
-            "lear that hold or turn that limit",
-            "then start `campaign dispatch` for jobs that have not started",
-            "`campaign calibrate` for those of a calibration",
+            "lear a hold that still applies",
+            "then start `campaign dispatch`",
+            "`campaign calibrate` for the jobs of a calibration",
         ]
         .map(|step| advice[0].find(step));
         let in_order = places.iter().all(Option::is_some) && places.is_sorted();

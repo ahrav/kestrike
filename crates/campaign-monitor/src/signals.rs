@@ -700,13 +700,15 @@ fn idle_queue(context: &Context) -> Vec<Signal> {
         // A limit also ends `dispatch` with jobs still queued, and the next
         // start meets the same limit, so the start comes last. Only the
         // report decides which limit: what a start needs of the disk turns on
-        // facts the snapshot lacks.
+        // facts the snapshot lacks. `paused` keeps a limit that cleared within
+        // the window, so `state` comes first.
         let detail = format!(
             "{lock} Where a dispatch window ended with jobs still queued, read its report first: \
-             `paused` names a limit such as `disk` or `archive`, `refusals` one such as \
-             `backlog`, and `unfit` a job too large to start. Clear that hold or turn that \
-             limit, then start `campaign dispatch` for jobs that have not started, and \
-             `campaign calibrate` for those of a calibration, which no dispatch starts."
+             `state` says why it ended, `paused` names each limit that it met, such as `disk` or \
+             `archive`, also one that it passed, `refusals` one such as `backlog`, and `unfit` a \
+             job too large to start. Clear a hold that still applies, then start `campaign \
+             dispatch`, or `campaign calibrate` for the jobs of a calibration, which no dispatch \
+             starts."
         );
         return vec![signal(
             Severity::Warning,
@@ -830,9 +832,8 @@ fn space(context: &Context) -> Vec<Signal> {
         "space",
         format!("state filesystem fills in about {}", duration(left_ms)),
         format!(
-            "{} free, {} less than in the sample of {} before. The history names no disk: this \
-             is no forecast where the state directory moved to another disk since, or where a \
-             state directory on another disk shares the history.",
+            "{} free, {} less than in the sample of {} before. This holds if both were read on one \
+             disk and its use goes on at that rate; the history names no disk.",
             bytes(free),
             bytes(used),
             duration(elapsed)

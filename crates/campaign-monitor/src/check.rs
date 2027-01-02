@@ -34,8 +34,9 @@ pub fn fail(mode: Mode, error: &str, out: &mut dyn Write, err: &mut dyn Write) {
     let _ = emit(err, &format!("campaign-monitor: {}\n", printable(error)));
 }
 
-/// Opens the history `options` names, in memory when it names none. For a
-/// `--file` source it keeps its newer samples when an older file is read.
+/// Opens the history `options` names, in memory when it names none. One that it
+/// names for a `--file` source keeps its newer samples when an older file is
+/// read; one in memory starts over.
 ///
 /// # Errors
 ///

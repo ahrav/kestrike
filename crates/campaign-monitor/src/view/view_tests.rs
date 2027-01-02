@@ -802,13 +802,16 @@ fn a_snapshot_taken_within_the_poll_schedule_is_not_stale() {
 #[test]
 fn the_trend_plots_attempt_counts_once_two_samples_exist() {
     let mut app = app(vec![job(0, "get", "pass")], json!({}));
+    let shown = screen(&app, 120, 40);
+    assert!(shown.contains("fewer than two samples"), "{shown}");
+    assert!(!shown.contains("adds one"), "{shown}");
     let next = parsed(json!({
         "format": 1, "observed_ms": 5_060_000, "state": "/state",
         "jobs": [job(0, "get", "pass"), job(1, "get", "pass")],
     }));
     app.feed(next, Duration::from_millis(3));
     let shown = screen(&app, 120, 40);
-    assert!(!shown.contains("collecting samples"), "{shown}");
+    assert!(!shown.contains("fewer than two samples"), "{shown}");
     assert!(
         shown.contains("last 2 samples · finished attempts 1-2"),
         "{shown}"

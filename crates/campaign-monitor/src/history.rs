@@ -259,7 +259,8 @@ impl History {
 
     /// This history for samples of saved snapshots. A saved snapshot older
     /// than the newest sample says nothing of a clock, so its sample is left
-    /// out and the newer ones stay.
+    /// out and the newer ones stay. This holds for a history with a file; one
+    /// in memory starts over from it.
     pub fn of_saved(self) -> Self {
         Self {
             saved: true,
