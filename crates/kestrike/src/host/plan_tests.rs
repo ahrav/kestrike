@@ -10861,6 +10861,11 @@ struct WarmOpen {
     unread: (u32, Option<u32>),
     micros: u64,
     line: String,
+    /// The first unit and the count of units of each read that the device accepted at or past the first unit of
+    /// slot 0, in the order of their submissions.
+    slot: Vec<(u64, u32)>,
+    /// The device's count of accepted writes once the load ended.
+    writes: usize,
 }
 
 fn warm_open(
@@ -10989,6 +10994,7 @@ fn warm_open_failing(
         let mut volume = attach.map_err(|(error, _)| error).expect("the attach");
         let (mut now, mut reads, mut held) = (0_u64, 0_u64, 0_usize);
         let (mut holds, mut out, mut read_end) = (Vec::new(), Vec::with_capacity(16), 0_u64);
+        let mut slot = Vec::new();
         while volume.readiness().initializing() {
             assert!(now < 60_000_000, "the load never ended");
             now += STEP_US;
@@ -11018,6 +11024,10 @@ fn warm_open_failing(
                     continue;
                 };
                 reads += 1;
+                if device.start() >= byte(0) {
+                    let unit = IO_UNIT as u64;
+                    slot.push((device.start() / unit, device.byte_len() / unit as u32));
+                }
                 let several = device.byte_len() >= least * IO_UNIT as u32;
                 if several && device.start() < unreadable.end && unreadable.start < device.end() {
                     control.fault(token, Fault::Status(UNRECOVERED_READ));
@@ -11044,6 +11054,8 @@ fn warm_open_failing(
             unread: (report.warm.unread_units, report.warm.first_unread_unit),
             micros: read_end,
             line: volume.open_reason().to_string(),
+            slot,
+            writes: control.accepted(Operation::Write),
         }
     })
 }
@@ -11087,6 +11099,20 @@ fn a_warm_start_of_the_plan_reads_its_checkpoint_slot_in_commands_of_256_kib_six
     );
     assert_eq!(one.held, (1, 1), "{one:?}");
     assert!(one.micros > 500_000, "{one:?}");
+    // Slot 0 opens at unit 9 of the prefix. Its 131,072 entries, 41 to a data unit, fill 3,197 data units behind the
+    // slot's unit 0, so the slot is the units 9 to 3,206. Cut on boundaries of 64 units, which are 256 KiB, those are
+    // 55 units up to unit 64, 49 commands of 64 units, and 7 units from unit 3,200.
+    let split = [(9, 55)].into_iter();
+    let split = split.chain((1..50).map(|window| (64 * window, 64)));
+    let split: Vec<(u64, u32)> = split.chain([(3_200, 7)]).collect();
+    for (arm, opened) in [("open", &open), ("slow", &slow), ("one", &one)] {
+        assert_eq!(
+            opened.slot, split,
+            "{arm}: the slot's commands in the order of their submissions, cut on boundaries of 64 units with both \
+             short edges"
+        );
+        assert_eq!(opened.writes, 0, "{arm}: the device accepted no write");
+    }
 }
 
 #[test]
