@@ -108,7 +108,13 @@ the loop or the standby left undone although what it waits for stood and nothing
 outside held it back is its own fault.
 The silent window and the stopped dwell count elsewhere: the loop reads a
 stopped host lost, and replaces it as a standby, only behind both. So the
-re-enrollment drain, whose budget is null today, has to hold both.
+re-enrollment drain has to hold both. It counts from the deny's end and from
+the reconciler's return, for each shard that the stopped host owned or stood by
+for. For a shard that the host owned, the fence and the takeover stand ahead of
+the repair in that time. The drain's budget is null today, and whoever sets it
+has to hold the fence, the takeover and the repair in it. The two times that the
+run records for a shard that the host owned have no bound of their own. The
+repair has one, the drain.
 
 No code changes. Each item of the two classes keeps its id, kind, source, floor
 and grade, each package keeps its count of prerequisites, and every package
@@ -146,9 +152,11 @@ the text that stands at that place now.
   denied, the stopped host's standby takes each of its shards over"
 - The same package, a clause of its `hypothesis`: "with the reconciler stopped,
   the stopped host's standby takes each of its shards over"
-- The same package, a clause of its `oracle.expected`: "each shard of the
-  stopped host is served by its standby by the window's end, a shard its standby
-  has not taken over by then being a disproof"
+- The same package, a sentence of its `oracle.expected`: "in each phase every
+  shard of a host not stopped keeps its owner, no volume is created, no
+  generation changes, and each shard of the stopped host is served by its standby
+  by the window's end, a shard its standby has not taken over by then being a
+  disproof"
 
 Two cases show them false. In the first, a host is lost inside a control-plane
 outage, and no takeover of its shards returns a session ahead of the heal. In
