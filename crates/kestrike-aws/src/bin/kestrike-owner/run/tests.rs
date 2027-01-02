@@ -28,7 +28,7 @@
 use std::cell::Cell;
 use std::ffi::OsString;
 use std::io::{self, BufRead, Read, Write};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -80,8 +80,8 @@ use super::lines::{
 };
 use super::relayed::relayed;
 use super::start::{
-    Built, INBOX, NO_INBOX, Seated, Start, Words, cleaned, closed, finished, first_records,
-    guarded, held_under, left, mapped, on, over, permits_format, settled,
+    Built, NO_INBOX, Seated, Start, Words, cleaned, closed, finished, first_records, guarded,
+    held_under, left, mapped, on, over, permits_format, settled,
 };
 use super::tenure::{Cycle, Outcome, Paging, Parking, Turns, lane_behind, park, reading};
 use crate::lab_tests::{
@@ -368,16 +368,6 @@ pub(super) const UNCONTAINED: DmaObserved = posture(Some(false), Some(true));
 const UNREAD: DmaObserved = posture(None, Some(false));
 
 fn ran_on(line: &[&str], boot: Option<&str>, observed: DmaObserved) -> Ran {
-    ran_under(line, boot, observed, None)
-}
-
-/// [`ran_on`] in a process whose environment holds `inbox` under the name of the inbox descriptor.
-fn ran_under(
-    line: &[&str],
-    boot: Option<&str>,
-    observed: DmaObserved,
-    inbox: Option<&std::ffi::OsStr>,
-) -> Ran {
     let _one = RUNS.lock().unwrap_or_else(PoisonError::into_inner);
     let run = || {
         let before = CpuSet::current().expect("the thread's affinity mask");
@@ -405,7 +395,6 @@ fn ran_under(
             rings: &|| Ok(()),
             gate: &|_| Ok(()),
         };
-        INBOX.set(Some(inbox.map(ToOwned::to_owned)));
         let status = start.run(&words(line));
         let behind = CpuSet::current().expect("the thread's affinity mask");
         let direct = unpaged(direct);
@@ -508,7 +497,12 @@ fn the_status_descriptor_s_words_read_behind_the_one_form_alone() {
 /// that says so, ahead of the configuration's load: a standard stream's number, and a number that names no
 /// open descriptor. The write end of a status pipe is taken: the run goes on to its configuration, whose
 /// refusal is then its line, it writes no frame, and its own descriptor on the pipe is closed by its
-/// return, so the pipe reads closed once the case has dropped its end. A run that judged no descriptor
+/// return, so the pipe reads closed once the case has dropped its end.
+/// NOT KEPT for the first line of one run since the inbox pipe: a run that is named a status pipe and no
+/// inbox pipe says so in one line ahead of that refusal, which is then its second line. The case
+/// `a_run_takes_its_inbox_descriptor_from_its_environment_and_half_a_pair_is_refused_by_name` holds that
+/// line for a status pipe alone and its absence for both pipes.
+/// A run that judged no descriptor
 /// would load the configuration under a number that names nothing, and one that refused every descriptor
 /// could not be supervised.
 #[test]
@@ -553,74 +547,141 @@ fn a_status_descriptor_that_is_no_status_pipe_s_write_end_ends_the_run_with_stat
     }
 }
 
-/// The rows of a run's inbox descriptor, which its supervisor names in the run's environment. A run that is
+const INBOX_CASE: &str = "run::tests::a_run_takes_its_inbox_descriptor_from_its_environment_and_half_a_pair_is_refused_by_name";
+/// The variable in which the case names its row to the process that runs it.
+const INBOX_ROW: &str = "KESTRIKE_TEST_INBOX_ROW";
+/// The number under which a row's process puts the descriptor that its environment names for the inbox.
+const INBOX_AT: RawFd = 777;
+
+/// One row of the inbox case, in a process of its own whose environment the case made: the process puts
+/// the descriptors its row names in place, runs the command line of a run whose configuration does not
+/// exist, and reports the run's status and each line of its standard error. The row's word says whether
+/// the command line names a status descriptor (`status`) and what stands under [`INBOX_AT`]: the read end
+/// of an inbox pipe (`read`), its write end (`write`), or nothing.
+fn inbox_row() {
+    let row = std::env::var(INBOX_ROW).expect("the row's word");
+    let (statuses, status) = frames::pipe().expect("a status pipe");
+    let (inbox, messages) = frames::pipe().expect("an inbox pipe");
+    let under = match row.as_str() {
+        row if row.contains("read") => Some(inbox.as_raw_fd()),
+        row if row.contains("write") => Some(messages.as_raw_fd()),
+        _ => None,
+    };
+    if let Some(under) = under {
+        // SAFETY: `fcntl` with `F_GETFD` and `dup2` take their arguments by value. The first shows that no
+        // descriptor of this fresh process stands under the number, and the second puts a copy of the
+        // row's own descriptor there.
+        let put = unsafe {
+            assert_eq!(
+                libc::fcntl(INBOX_AT, libc::F_GETFD),
+                -1,
+                "the number is free"
+            );
+            libc::dup2(under, INBOX_AT)
+        };
+        assert_eq!(put, INBOX_AT, "{}", io::Error::last_os_error());
+    }
+    let config = Path::new("/nonexistent/owner.conf");
+    let one = line(config, "1", "none");
+    let number = status.as_raw_fd().to_string();
+    let named: &[&str] = match row.contains("status") {
+        true => &["--status-fd", &number],
+        false => &[],
+    };
+    let ran = ran_on(&[&one[..], named].concat(), Some(BOOT), UNCONTAINED);
+    assert_eq!(
+        ran.out, "",
+        "a run that opens nothing writes no open's line"
+    );
+    child::report(&format!("status {}", ran.status));
+    for said in ran.err.lines() {
+        child::report(&format!("err {said}"));
+    }
+    drop((statuses, status, inbox, messages));
+}
+
+/// The status and the lines of standard error that the row `row` of the inbox case reported, run in a fresh
+/// process of this test executable whose environment holds `inbox` under the name of the inbox descriptor,
+/// or no such word.
+fn inbox_ran(row: &str, inbox: Option<&str>) -> (String, Vec<String>) {
+    use std::ffi::OsStr;
+    let mut env = vec![(INBOX_ROW, OsStr::new(row))];
+    env.extend(inbox.map(|word| (frames::INBOX_NAME, OsStr::new(word))));
+    let started = ExactChild::spawn_through(alone, INBOX_CASE, &env);
+    let child = started.unwrap_or_else(|error| panic!("spawn {row}: {error}"));
+    let outcome = child.finish(Instant::now() + Duration::from_secs(60));
+    assert!(
+        child::credited(INBOX_CASE, &outcome),
+        "{row} in a fresh child: {outcome:?}"
+    );
+    let child::Outcome::Completed { reports } = outcome else {
+        panic!("{row}: {outcome:?}");
+    };
+    let status = (reports.iter()).find_map(|said| said.strip_prefix("status "));
+    let lines = (reports.iter()).filter_map(|said| said.strip_prefix("err "));
+    (
+        status.expect("the run's status").to_owned(),
+        lines.map(str::to_owned).collect(),
+    )
+}
+
+/// The rows of a run's inbox descriptor, which its supervisor names in the run's environment. Each row is
+/// a run in a process of its own, started with the row's environment, so the word is the one the run reads
+/// from its own environment and no case gives it in another way. A run that is
 /// named a status pipe and no inbox pipe was started by a supervisor of a build that made none: it says so
 /// once, in words, and goes on to its configuration, as a run under today's supervisor does with no such
 /// line and a run that a person started, with neither descriptor, does as well. An inbox descriptor with no
 /// status descriptor, a word that is no number and a number that names the write end of a pipe each end the
 /// run with status 2 and one line that names the inbox descriptor, ahead of the configuration's load. A run
 /// that refused a status pipe alone would end an older supervisor's child with the status that ends its
-/// supervision, and one that read the word with no status pipe would start a relay with nothing to write
-/// to.
+/// supervision, one that read the word with no status pipe would start a relay with nothing to write
+/// to, and one that read no word of its environment would take a named inbox pipe for none and say the
+/// line of a status pipe alone.
 #[test]
 fn a_run_takes_its_inbox_descriptor_from_its_environment_and_half_a_pair_is_refused_by_name() {
-    use std::ffi::OsStr;
-    let config = Path::new("/nonexistent/owner.conf");
-    let one = line(config, "1", "none");
-    let ran = |status: Option<&str>, inbox: Option<&str>| {
-        let words: Vec<&str> = (one.iter().copied())
-            .chain(
-                status
-                    .into_iter()
-                    .flat_map(|number| ["--status-fd", number]),
-            )
-            .collect();
-        let ran = ran_under(&words, Some(BOOT), UNCONTAINED, inbox.map(OsStr::new));
-        assert_eq!(
-            ran.out, "",
-            "a run that opens nothing writes no open's line"
-        );
-        (ran.status, ran.err)
-    };
+    if child::is_child(INBOX_CASE) {
+        child::report(&child::entered(INBOX_CASE));
+        inbox_row();
+        return;
+    }
+    let at = INBOX_AT.to_string();
     let unloaded = "kestrike-owner: run: the configuration is refused: ";
-    let unnamed = format!("kestrike-owner: run: {NO_INBOX}\n");
-    let (statuses, status) = frames::pipe().expect("a status pipe");
-    let (inbox, messages) = frames::pipe().expect("an inbox pipe");
-    let numbers = [status.as_raw_fd(), inbox.as_raw_fd()].map(|number| number.to_string());
-
-    let (ended, lines) = ran(None, None);
+    let unnamed = format!("kestrike-owner: run: {NO_INBOX}");
+    let loads = |row: &str, inbox: Option<&str>| {
+        let (status, lines) = inbox_ran(row, inbox);
+        assert_eq!(status, "2", "{row}: {lines:?}");
+        lines
+    };
+    let lines = loads("a person's start", None);
     assert!(
-        ended == 2 && lines.starts_with(unloaded),
-        "a person's start: {lines}"
+        lines.len() == 1 && lines[0].starts_with(unloaded),
+        "a person's start: {lines:?}"
     );
-    let (ended, lines) = ran(Some(&numbers[0]), Some(&numbers[1]));
+    let lines = loads("status and read", Some(&at));
     assert!(
-        ended == 2 && lines.starts_with(unloaded),
-        "both ends: {lines}"
+        lines.len() == 1 && lines[0].starts_with(unloaded),
+        "both ends: {lines:?}"
     );
-    let (ended, lines) = ran(Some(&numbers[0]), None);
-    assert_eq!(ended, 2, "{lines}");
-    let behind = lines
-        .strip_prefix(&unnamed)
-        .expect("the line of a status pipe alone");
+    let lines = loads("status alone", None);
     assert!(
-        behind.starts_with(unloaded) && !behind.contains(NO_INBOX),
-        "{lines}"
+        lines.len() == 2 && lines[0] == unnamed && lines[1].starts_with(unloaded),
+        "a status pipe alone: {lines:?}"
     );
 
     let named = format!(
         "kestrike-owner: run: the inbox descriptor of {} is refused: ",
         frames::INBOX_NAME
     );
-    let alone = format!("{named}the command line names no status descriptor beside it\n");
-    assert_eq!(ran(None, Some(&numbers[1])), (2, alone));
-    let unread = format!("{named}\"seven\" is no descriptor's number\n");
-    assert_eq!(ran(Some(&numbers[0]), Some("seven")), (2, unread));
+    let alone = format!("{named}the command line names no status descriptor beside it");
+    assert_eq!(loads("read alone", Some(&at)), [alone]);
+    let unread = format!("{named}\"seven\" is no descriptor's number");
+    assert_eq!(
+        loads("status and a word that is no number", Some("seven")),
+        [unread]
+    );
     let no_read_end =
-        format!("{named}the inbox descriptor is no read end of a pipe that does not wait\n");
-    let writes = messages.as_raw_fd().to_string();
-    assert_eq!(ran(Some(&numbers[0]), Some(&writes)), (2, no_read_end));
-    drop((statuses, status, inbox, messages));
+        format!("{named}the inbox descriptor is no read end of a pipe that does not wait");
+    assert_eq!(loads("status and write", Some(&at)), [no_read_end]);
 }
 
 /// The lab host of one case with a key file for both of its configuration's clients: its files' directory,

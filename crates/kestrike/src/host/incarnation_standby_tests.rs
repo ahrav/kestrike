@@ -465,7 +465,7 @@ fn a_nomination_of_another_target_is_refused_and_the_standby_s_wait_goes_on_to_i
 fn a_nomination_from_the_supervisor_s_pipe_reaches_a_waiting_standby_whose_takeover_stops_at_its_fence_check()
  {
     use crate::bind::supervise::frames::{Ends, Inlet, pipe, relay, send};
-    use crate::host::link::Road;
+    use crate::host::link::{Road, VERSION};
     use crate::storage::{BootClock, ServingClock};
     let records = store(shard_record(), with_c());
     let registry = own_holds();
@@ -481,7 +481,7 @@ fn a_nomination_from_the_supervisor_s_pipe_reaches_a_waiting_standby_whose_takeo
     let (inbox, messages) = pipe().expect("an inbox pipe");
     let ends = Ends {
         statuses: std::fs::File::from(status),
-        inlet: Some(Inlet::over(inbox)),
+        inlet: Some(Inlet::unchecked(inbox)),
     };
     let mut messages = std::fs::File::from(messages);
     let left = begun(
@@ -491,10 +491,15 @@ fn a_nomination_from_the_supervisor_s_pipe_reaches_a_waiting_standby_whose_takeo
         &now,
         &mut |period, link, stop| match period {
             2 => {
-                send(&Inbound::Nominate(witness), &mut messages).expect("the pipe takes the frame");
+                send(&Inbound::Nominate(witness), VERSION, &mut messages)
+                    .expect("the pipe takes the frame");
                 let (publishing, published) = std::sync::mpsc::channel();
                 std::thread::scope(|scope| {
-                    let relaying = scope.spawn(|| relay(link, &ends, published));
+                    let relaying = scope.spawn(|| {
+                        let said =
+                            &mut |refused| panic!("the relay turned nothing down: {refused}");
+                        relay(link, &ends, published, said);
+                    });
                     let bound = std::time::Instant::now() + std::time::Duration::from_secs(30);
                     while link.inbox.hold().is_empty() {
                         assert!(

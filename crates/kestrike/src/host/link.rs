@@ -325,9 +325,7 @@ pub struct Status {
     /// carries work pending beside counts that stand still.
     pub pending: u64,
     /// `other_version_frames` counts frames the owner dropped because their version field names another wire
-    /// version. A frame that a supervised process's relay writes states the count with the frames of the
-    /// process's inbox pipe that the relay refused added to it (REFUSALS-COUNTED of
-    /// `bind::supervise::frames`).
+    /// version.
     pub other_version_frames: u64,
     pub entry: Option<VolumeEntry>,
     pub sampled_us: Option<u64>,

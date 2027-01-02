@@ -98,16 +98,23 @@
 //!   incarnation's end and the final status the incarnation returned unpublished (`tenure`). A run with no
 //!   status descriptor publishes to a cell that nothing takes from, and its tenure publishes no status.
 //! - A run that was given an inbox descriptor reads its inbox pipe on the relay's thread, which puts each
-//!   message its supervisor wrote there into the incarnation function's link, and counts each frame it
-//!   refuses in the next status frame (`kestrike::bind::supervise::frames`). The owner's thread reads nothing
-//!   of the pipe. A run of several ranges holds no inbox: its relay counts each message as refused.
+//!   message its supervisor wrote there into the incarnation function's link. What the relay turns down,
+//!   a frame it refuses and, in a run of several ranges, which holds no inbox, each message, it counts for
+//!   the process, and the run says the count on standard error: one line at the first, one each time the
+//!   count has doubled, and one at the relay's end where the count is above 0
+//!   (REFUSALS-COUNTED of `kestrike::bind::supervise::frames`). No status states that count. The owner's
+//!   thread reads nothing of the pipe.
 //! - The statuses stand in one table (`exits`), which the usage text prints.
 //!
-//! What this build leaves out: a link to a host agent of its own (the statuses go to a supervisor's pipe
-//! alone, and the link's inbox takes what that supervisor wrote to the run's inbox pipe and no other
-//! message), the standby's wait, and a retirement intake that keeps a
+//! What this build leaves out: a link to a host agent (the statuses go to a supervisor's pipe alone, and the
+//! link's inbox takes no message), the standby's wait, and a retirement intake that keeps a
 //! request: the run's intake refuses a restart's request to retire, and the run drops it with the incarnation's
-//! end. No peer of a restart is bound, since the lookup of a standby's instance answers none. The two record
+//! end.
+//! NOT KEPT for one source since the inbox pipe: the link's inbox takes each message that the run's
+//! supervisor wrote to the run's inbox pipe, which the relay puts there, and no other message. The library's
+//! case `a_message_sent_to_the_inbox_pipe_reaches_the_link_s_inbox_in_the_order_of_the_writes_by_the_pipe_s_road`
+//! holds the delivery.
+//! No peer of a restart is bound, since the lookup of a standby's instance answers none. The two record
 //! files of the state directory are the supervisor's (the module `supervise`), which takes each open's line from
 //! this run's standard output, and reads this run's status against the table of `exits` (`exits::exited`).
 

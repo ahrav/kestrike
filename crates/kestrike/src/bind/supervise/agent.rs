@@ -24,12 +24,15 @@
 //!   Its detector bounds are valid constants ([`WATCH`]) that no peer exercises, since an agent with no sync
 //!   tracks no host. So a report of this agent reads its detector 0 of 0, its producer gauge unavailable and
 //!   its health bit healthy, and none of the three judges the host. Of a turn's outputs the shell reads the
-//!   sealed report, the seal's refusal, the time of the agent's next work (DUE-TURN) and the messages for
-//!   the local processes, which it delivers to the running child of their volume
-//!   (MESSAGES-TO-THE-RUNNING-CHILD of `shell`): it delivers no heartbeat, probe or repair demand, and
-//!   the agent writes no ownership, durability or fencing state. An agent that hears no other host keeps
-//!   no nomination and no peer read time, so its turns give back no message of its own: the shell's
-//!   delivery carries what an agent with a sync gives.
+//!   sealed report, the seal's refusal and the time of the agent's next work (DUE-TURN) alone: it delivers
+//!   no heartbeat, probe, message or repair demand,
+//!   and the agent writes no ownership, durability or fencing state.
+//!   NOT KEPT for one output since the inbox pipe: the shell reads a turn's messages for the local
+//!   processes as well, and it writes each to the inbox pipe of the running child of its volume
+//!   (MESSAGES-TO-THE-RUNNING-CHILD of `shell`). The case
+//!   `a_nomination_the_agent_gave_back_reaches_the_inbox_of_the_running_child_by_the_supervisor_s_pipe`
+//!   holds it. An agent that hears no other host keeps no nomination and no peer read time, so its turns
+//!   give back no message of its own: the delivery carries what an agent with a sync gives.
 //! - TWO-TAKES: [`Sealer::turn`] takes the cell twice and stops at the first take that gives nothing, so
 //!   both slots of the cell can reach the agent in one turn (`StatusCell::take` says when they do), a status
 //!   of an incarnation ahead of the final status that follows it. The shell is the cell's one taker, and a
@@ -285,11 +288,56 @@ pub(super) struct Sealer {
 thread_local! {
     /// The restart grace a case gives the agents built on the calling thread, in the place of the product's.
     pub(super) static GRACE_US: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
-    /// The messages a case has the agents of the calling thread give back: each is given once, for the
-    /// volume of the first status in phase `Standby` that a turn of such an agent takes, as an agent with a
-    /// sync addresses a nomination to the process whose status shows it standing by.
-    pub(super) static GIVES: std::cell::RefCell<Vec<Inbound>> =
+    /// What a case has the agents of the calling thread give back, each entry once ([`Gives`]).
+    pub(super) static GIVES: std::cell::RefCell<Vec<Gives>> =
         const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The messages a case plants in a turn's own output, ahead of the step that hands a turn's messages on, and
+/// the turn that gives them.
+#[cfg(test)]
+#[derive(Debug)]
+pub(super) enum Gives {
+    /// The first turn that takes a status in phase `Standby`, for that status's volume: as an agent with a
+    /// sync addresses a nomination to the process whose status shows it standing by.
+    AtStandby(Vec<Inbound>),
+    /// The next turn, whatever it takes, for this volume: as an agent addresses a message by a row it still
+    /// holds of a process.
+    Next(VolumeId, Vec<Inbound>),
+}
+
+/// The entries of [`GIVES`] that turns of this process's agents have given, for a case's script to wait on.
+#[cfg(test)]
+pub(super) static GIVEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// `turned` with what the cases planted for a turn that took `taken` ([`Gives`]): every entry for the next
+/// turn, and the first entry for a standby status where the turn took one.
+#[cfg(test)]
+fn planted(
+    mut turned: crate::host::agent::Outputs,
+    taken: &[Status],
+) -> crate::host::agent::Outputs {
+    let standing = (taken.iter()).find(|status| status.phase == Phase::Standby);
+    let mut awaited = standing.map(|standing| standing.volume);
+    GIVES.with_borrow_mut(|gives| {
+        for entry in std::mem::take(gives) {
+            let (volume, messages) = match (entry, awaited) {
+                (Gives::Next(volume, messages), _) => (volume, messages),
+                (Gives::AtStandby(messages), Some(volume)) => {
+                    awaited = None;
+                    (volume, messages)
+                }
+                (kept, None) => {
+                    gives.push(kept);
+                    continue;
+                }
+            };
+            let messages = messages.into_iter().map(|message| (volume, message));
+            turned.messages.extend(messages);
+            GIVEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    });
+    turned
 }
 
 impl Sealer {
@@ -378,6 +426,11 @@ impl Sealer {
         };
         let takes: Vec<[Option<Status>; 2]> = cells.iter().map(twice).collect();
         let idle = takes.iter().flatten().all(Option::is_none) && self.unread.is_empty();
+        // A message a case planted for the next turn makes that turn the agent's.
+        #[cfg(test)]
+        let idle = idle
+            && GIVES
+                .with_borrow(|gives| !gives.iter().any(|entry| matches!(entry, Gives::Next(..))));
         if idle && self.due_us.is_some_and(|due_us| now_us < due_us) {
             return Ok(());
         }
@@ -407,13 +460,10 @@ impl Sealer {
             ..Inputs::NONE
         };
         let turned = self.agent.turn(now_us, inputs);
+        #[cfg(test)]
+        let turned = planted(turned, &taken);
         self.due_us = turned.deadline;
         self.given.extend(turned.messages);
-        #[cfg(test)]
-        if let Some(standing) = (taken.iter()).find(|status| status.phase == Phase::Standby) {
-            let planted = GIVES.take().into_iter();
-            (self.given).extend(planted.map(|message| (standing.volume, message)));
-        }
         let sealed = match (turned.seal_refused, turned.report) {
             (Some(refused), _) => Err(Unsealed::Seal(refused)),
             (None, Some(report)) => install(record.state(), &report).map_err(Unsealed::Install),

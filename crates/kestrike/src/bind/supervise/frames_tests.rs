@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use super::super::tests::until;
 use super::{
-    Ends, HEARD, INBOX_NAME, Inlet, Next, OFFERS, RELAY, Relayed, Untaken, finish, finish_each,
-    inbound, next, pipe, relay, relay_each, send, sink, write,
+    Ends, Heard, INBOX_NAME, Inlet, Next, OFFERS, RELAY, Refused, Relayed, Untaken, finish,
+    finish_each, inbound, next, pipe, relay, relay_each, sink, write,
 };
 use crate::exact_child;
 use crate::failover::detect::host::Revalidated;
@@ -20,8 +20,8 @@ use crate::failover::report::{ENTRY_16, ENTRY_LEN, Ended, Phase};
 use crate::failover::retire::Target;
 use crate::host::gone::{Gone, Named};
 use crate::host::link::{
-    INBOX, Inbound, Incarnation, Link, LinkError, NOMINATE_LEN, PEER_LEN, READS, Request, Road,
-    STATUS_LEN, STATUS_MOST, Status, StatusCell, VERSION, encode, encode_status,
+    INBOX, Inbound, Inbox, Incarnation, Link, LinkError, NOMINATE_LEN, PEER_LEN, READS, Request,
+    Road, STATUS_LEN, STATUS_MOST, Status, StatusCell, VERSION, encode, encode_status,
 };
 use crate::net::ownership::{Shard, ShardGeneration};
 use crate::storage::{BootClock, ServingClock};
@@ -294,7 +294,7 @@ fn the_relay_writes_each_status_of_its_cell_and_the_publisher_s_last_statuses_fo
     let (withdrawn, parked) = (status(5, Phase::Withdrawn), status(5, Phase::Parked));
     std::thread::scope(|scope| {
         let (cell, link, ends) = (&cell, &link, ends(&pipe));
-        let relayed = scope.spawn(move || relay(link, &ends, published));
+        let relayed = scope.spawn(move || relay(link, &ends, published, &mut unsaid));
         published_to(cell, starting);
         assert_eq!(*framed("the first frame"), starting);
         published_to(cell, serving);
@@ -370,7 +370,7 @@ fn the_relay_of_two_owners_offers_the_end_of_one_again_each_period_and_never_as_
     };
     std::thread::scope(|scope| {
         let (owners, ends) = (&owners, ends(&pipe));
-        let relaying = scope.spawn(move || relay_each(owners, &ends, published));
+        let relaying = scope.spawn(move || relay_each(owners, &ends, published, &mut unsaid));
         for (cell, relayed) in cells.iter().zip(owners) {
             published_to(cell, own(relayed, Phase::Serving));
             assert_eq!(framed("a first frame"), own(relayed, Phase::Serving));
@@ -460,7 +460,6 @@ fn the_last_frames_stop_at_their_bound_and_name_each_owner_whose_frame_was_not_t
         drop(kept);
     }
 }
-
 /// A nomination of shard 1 that is valid below `until_us`.
 fn nomination(until_us: u64) -> Inbound {
     Inbound::Nominate(Revalidated {
@@ -488,20 +487,69 @@ fn supervised() -> (std::io::PipeReader, File, Ends) {
     let (inbox, messages) = pipe().unwrap();
     let ends = Ends {
         statuses: File::from(status),
-        inlet: Some(Inlet::over(inbox)),
+        inlet: Some(Inlet::unchecked(inbox)),
     };
     (statuses, File::from(messages), ends)
 }
 
-/// Runs `body` beside a relay of `link` over `ends`, which ends behind it.
-fn relayed_beside(link: &Link, ends: &Ends, body: impl FnOnce()) {
-    let (publishing, published) = std::sync::mpsc::channel();
-    std::thread::scope(|scope| {
-        let relaying = scope.spawn(move || relay(link, ends, published));
-        body();
-        drop(publishing);
-        relaying.join().unwrap();
+/// What a relay with no inlet is given to say through: it turns nothing down, so it says nothing.
+fn unsaid(refused: Refused) {
+    panic!("a relay with no inbox pipe said: {refused}");
+}
+
+/// The frame of `message` in this build's link version.
+fn inbound_frame(message: &Inbound) -> Vec<u8> {
+    let mut frame = [0; STATUS_LEN];
+    let len = encode(message, VERSION, &mut frame).unwrap();
+    frame[..len].to_vec()
+}
+
+/// The relay's side of an inbox pipe, turned by the case itself: each turn is the one the relay's thread
+/// makes (`Heard::turn`), at the place the case names, so no verdict rests on when a thread runs.
+struct Stepped<'e> {
+    heard: Heard<'e>,
+    said: Vec<Refused>,
+}
+
+impl<'e> Stepped<'e> {
+    fn of(ends: &'e Ends) -> Self {
+        Self {
+            heard: Heard::of(ends.inlet.as_ref().expect("an inlet")),
+            said: Vec::new(),
+        }
+    }
+
+    /// One turn of the relay for `inbox`.
+    fn turn(&mut self, inbox: Option<&Inbox>) {
+        let said = &mut self.said;
+        self.heard.turn(inbox, &mut |refused| said.push(refused));
+    }
+
+    /// Writes `frame` to `messages`, the supervisor's end of the inbox pipe, and turns the relay where the
+    /// pipe has no room for it, so no case rests on how much a pipe takes.
+    fn fed(&mut self, inbox: Option<&Inbox>, messages: &mut File, frame: &[u8]) {
+        loop {
+            match messages.write(frame) {
+                Ok(count) => {
+                    assert_eq!(count, frame.len());
+                    return;
+                }
+                Err(full) if full.kind() == std::io::ErrorKind::WouldBlock => self.turn(inbox),
+                Err(error) => panic!("the write to the inbox pipe: {error}"),
+            }
+        }
+    }
+}
+
+/// Offers `frame` to `messages` until the pipe has room for it, beside a relay that reads the pipe on its
+/// own thread.
+fn offered(messages: &mut File, frame: &[u8]) {
+    let written = until("room in the inbox pipe", || match messages.write(frame) {
+        Ok(count) => Some(count),
+        Err(full) if full.kind() == std::io::ErrorKind::WouldBlock => None,
+        Err(error) => panic!("the write to the inbox pipe: {error}"),
     });
+    assert_eq!(written, frame.len());
 }
 
 /// What the inbox of `link` holds, taken as its owner's drain takes it.
@@ -520,168 +568,204 @@ fn next_status(statuses: &mut std::io::PipeReader) -> Status {
     })
 }
 
-/// Each message the supervisor's side writes to the inbox pipe reaches the link's inbox through the relay,
-/// in the order of the writes, and a nomination that came so is taken with the road `supervisor-pipe`. A
-/// relay that read no inbox pipe would leave the inbox empty, and one that delivered through the door of
-/// every other road would say `other`.
+/// The lines a relay's caller writes for what the relay said.
+fn lines(said: &[Refused]) -> Vec<String> {
+    said.iter().map(Refused::to_string).collect()
+}
+
+/// Each message the supervisor's side writes to the inbox pipe reaches the link's inbox through the relay's
+/// turn, in the order of the writes, and a nomination that came so leaves the inbox with the road
+/// `supervisor-pipe`, after which the inbox holds nothing of that take. A relay that read no inbox pipe
+/// would leave the inbox empty, one that read the newest frame first would turn the order, and one that
+/// delivered through the door of every other road would say `other`.
 #[test]
 fn a_message_sent_to_the_inbox_pipe_reaches_the_link_s_inbox_in_the_order_of_the_writes_by_the_pipe_s_road()
  {
     let (_statuses, mut messages, ends) = supervised();
     let link = Link::default();
+    let mut stepped = Stepped::of(&ends);
     let far = boot_us() + 600_000_000;
     let peer = Inbound::Peer { read_at: Some(9) };
     let request = Inbound::Request(Request::new(b"ask").unwrap());
-    relayed_beside(&link, &ends, || {
-        for message in [peer, request, nomination(far)] {
-            send(&message, &mut messages).unwrap();
-        }
-        until("the three messages", || {
-            (link.inbox.hold().len() == 3).then_some(())
-        });
-        assert_eq!(drained(&link), [peer, request, nomination(far)]);
-        send(&nomination(far), &mut messages).unwrap();
-        let arrived = until("the nomination", || link.inbox.arrival());
-        assert_eq!(
-            (Inbound::Nominate(arrived.witness), arrived.road),
-            (nomination(far), Road::SupervisorPipe)
-        );
-        assert_eq!(
-            link.inbox.arrival(),
-            None,
-            "the inbox keeps nothing of a take"
-        );
-    });
-    assert_eq!(ends.inlet.as_ref().map(Inlet::refused), Some(0));
+    let written = [peer, request, nomination(far)];
+    for message in &written {
+        stepped.fed(Some(&link.inbox), &mut messages, &inbound_frame(message));
+    }
+    // A turn reads each frame the pipe holds, so as many turns as frames leave none unread.
+    written.iter().for_each(|_| stepped.turn(Some(&link.inbox)));
+    assert_eq!(drained(&link), written);
+    stepped.fed(
+        Some(&link.inbox),
+        &mut messages,
+        &inbound_frame(&nomination(far)),
+    );
+    stepped.turn(Some(&link.inbox));
+    let arrival = link.inbox.arrival().expect("the nomination");
+    assert_eq!(
+        (Inbound::Nominate(arrival.witness), arrival.road),
+        (nomination(far), Road::SupervisorPipe)
+    );
+    assert_eq!(
+        link.inbox.arrival(),
+        None,
+        "the inbox keeps nothing of a take"
+    );
+    assert_eq!(
+        (ends.inlet.as_ref().map(Inlet::refused), stepped.said),
+        (Some(0), Vec::new())
+    );
 }
 
-/// The controls of the inbox pipe's reader: a frame that is cut short, one that is too long, one of a link
-/// version the decoder does not read and a status are each refused by the link's decoder alone, each is
-/// one counted refusal, the message behind them arrives, and the count stands in the next status frame the
-/// relay writes and in the last frames. A reader that ended on a refused frame would deliver nothing
-/// behind it, one that took a frame's prefix would deliver a nomination for the first two rows, and one
-/// that counted nothing would write the status as its owner published it.
-#[test]
-fn a_refused_frame_of_the_inbox_pipe_is_one_counted_refusal_that_the_next_status_frame_states() {
-    let (mut statuses, mut messages, ends) = supervised();
-    let link = Link::default();
-    let mut whole = [0; NOMINATE_LEN];
-    let far = boot_us() + 600_000_000;
-    assert_eq!(
-        encode(&nomination(far), VERSION, &mut whole),
-        Ok(NOMINATE_LEN)
-    );
-    let mut later = whole;
-    later[..2].copy_from_slice(&(READS.1 + 1).to_be_bytes());
-    let long = [&whole[..], &[0][..]].concat();
-    let standby = status(5, Phase::Standby);
-    let rows: [(&[u8], LinkError); 4] = [
-        (&whole[..NOMINATE_LEN - 1], LinkError::Length),
-        (&long, LinkError::Length),
-        (&later, LinkError::Version),
-        (&frame(&standby), LinkError::Kind),
-    ];
+/// The four frames the inbox pipe's reader refuses, each with the refusal of the link's decoder: a frame
+/// cut short, one that is too long, one of a link version the decoder does not read, and a status.
+fn refused_frames(far: u64) -> [(Vec<u8>, LinkError); 4] {
+    let whole = inbound_frame(&nomination(far));
     assert_eq!(
         inbound(&whole),
         Ok(nomination(far)),
         "premise: the whole frame reads"
     );
-    for (row, refusal) in rows {
-        assert_eq!(inbound(row), Err(refusal));
-        assert_eq!(messages.write(row).unwrap(), row.len());
+    let mut later = whole.clone();
+    later[..2].copy_from_slice(&(READS.1 + 1).to_be_bytes());
+    let long = [&whole[..], &[0][..]].concat();
+    let rows = [
+        (whole[..NOMINATE_LEN - 1].to_vec(), LinkError::Length),
+        (long, LinkError::Length),
+        (later, LinkError::Version),
+        (frame(&status(5, Phase::Standby)), LinkError::Kind),
+    ];
+    for (row, refusal) in &rows {
+        assert_eq!(inbound(row), Err(*refusal));
     }
+    rows
+}
+
+/// The relay itself, on its own thread, over an inbox pipe that is written five frames its reader refuses:
+/// one cut short, one too long, one of a link version the decoder does not read, a status, and the first
+/// again. Each is one count of the process and ends nothing: the message behind them arrives. The relay
+/// says the count at the first refusal and each time it has doubled, at 1, 2 and 4, and once more at its
+/// end, with 5. No status states it: the status the owner published reads back as it was published, from
+/// the relay and among the last frames. A relay that ended on a refused frame would deliver nothing behind
+/// it, one that took a frame's prefix would deliver a nomination, one that said each refusal would write
+/// five lines ahead of its end, and one that added its count to a status would change the frame.
+#[test]
+fn the_relay_says_what_it_turned_down_at_the_first_at_each_doubling_and_at_its_end_and_no_status_states_it()
+ {
+    let (mut statuses, mut messages, ends) = supervised();
+    let link = Link::default();
+    let far = boot_us() + 600_000_000;
+    let rows = refused_frames(far);
+    let standby = status(5, Phase::Standby);
     let peer = Inbound::Peer { read_at: Some(3) };
-    send(&peer, &mut messages).unwrap();
-    relayed_beside(&link, &ends, || {
+    let mut said = Vec::new();
+    let (publishing, published) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let (link, ends, said) = (&link, &ends, &mut said);
+        let relaying =
+            scope.spawn(move || relay(link, ends, published, &mut |refused| said.push(refused)));
+        for (row, _) in rows.iter().chain(&rows[..1]) {
+            offered(&mut messages, row);
+        }
+        offered(&mut messages, &inbound_frame(&peer));
         until("the message behind the refused frames", || {
             (link.inbox.hold().len() == 1).then_some(())
         });
-        assert_eq!(drained(&link), [peer]);
+        assert_eq!(drained(link), [peer]);
         published_to(&link.status, standby);
-        let stated = Status {
-            other_version_frames: 4,
-            ..standby
-        };
-        assert_eq!(next_status(&mut statuses), stated);
+        assert_eq!(next_status(&mut statuses), standby);
+        drop(publishing);
+        relaying.join().unwrap();
     });
-    assert_eq!(ends.inlet.as_ref().map(Inlet::refused), Some(4));
+    assert_eq!(ends.inlet.as_ref().map(Inlet::refused), Some(5));
+    let turned_down = |count: u64, ended: &str| {
+        format!(
+            "the relay turned down {count} of its inbox pipe's frames and messages since the process's \
+             start{ended}"
+        )
+    };
+    assert_eq!(
+        lines(&said),
+        [
+            turned_down(1, ""),
+            turned_down(2, ""),
+            turned_down(4, ""),
+            turned_down(5, " and has ended"),
+        ]
+    );
     let parked = status(5, Phase::Parked);
     assert!(link.status.publish(standby));
     finish(&link.status, &ends, Some(&parked));
     let last = [next_status(&mut statuses), next_status(&mut statuses)];
-    assert_eq!(last.map(|status| status.other_version_frames), [4, 4]);
-    assert_eq!(
-        last.map(|status| status.phase),
-        [Phase::Standby, Phase::Parked]
-    );
+    assert_eq!(last, [standby, parked]);
 }
 
 /// A nomination that ran out is not delivered: one whose `until_us` the boot clock passed long ago and one
-/// whose `until_us` is a reading the clock has just given are dropped at the relay, the message behind them
-/// arrives, and neither counts as a refused frame. A relay that delivered whatever decodes would leave a
-/// nomination in the inbox beside the message.
+/// whose `until_us` is a reading the clock has just given are dropped at the relay's turn, the message
+/// behind them arrives, and neither counts as turned down. A relay that delivered whatever decodes would
+/// leave a nomination in the inbox beside the message.
 #[test]
 fn a_nomination_that_ran_out_is_dropped_at_the_relay_and_is_no_refused_frame() {
     let (_statuses, mut messages, ends) = supervised();
     let link = Link::default();
+    let mut stepped = Stepped::of(&ends);
     let peer = Inbound::Peer { read_at: None };
-    for message in [nomination(1), nomination(boot_us()), peer] {
-        send(&message, &mut messages).unwrap();
+    let written = [nomination(1), nomination(boot_us()), peer];
+    for message in &written {
+        stepped.fed(Some(&link.inbox), &mut messages, &inbound_frame(message));
     }
-    relayed_beside(&link, &ends, || {
-        until("the message behind the nominations", || {
-            link.inbox.hold().back().copied()
-        });
-        assert_eq!(drained(&link), [peer]);
-    });
-    assert_eq!(ends.inlet.as_ref().map(Inlet::refused), Some(0));
+    written.iter().for_each(|_| stepped.turn(Some(&link.inbox)));
+    assert_eq!(drained(&link), [peer]);
+    assert_eq!(
+        (ends.inlet.as_ref().map(Inlet::refused), stepped.said),
+        (Some(0), Vec::new())
+    );
 }
 
-/// A full inbox loses no nomination and takes the two in their order. The inbox holds as many requests as
-/// it takes, so it refuses a nomination; the supervisor's side writes an older nomination and a newer one
-/// behind it. While the inbox is full neither is in it. Once the owner's take has emptied it, the takes
-/// give the newer nomination, alone or behind the older one, and nothing follows it: the older one never
-/// arrives behind the newer. The judge names the first of these that does not hold.
-fn full_inbox_takes() -> Result<(), String> {
-    let (_statuses, mut messages, ends) = supervised();
-    let link = Link::default();
+/// An inbox that holds as many requests as it takes, so that it refuses a nomination.
+fn full(link: &Link) {
     for nth in 0..INBOX {
         let request = Request::new(&[nth as u8 + 1]).unwrap();
         assert!(link.inbox.deliver(Inbound::Request(request)));
     }
+}
+
+/// A full inbox loses no nomination and takes the two in their order. The supervisor's side writes an older
+/// nomination, which the relay's turn offers the full inbox, and a newer one behind it. While the inbox is
+/// full neither is in it. Once the owner's take has emptied it, the relay's next turns deliver both, and
+/// the takes give the newer nomination and nothing behind it: the older one never follows the newer. The
+/// judge names the first of these that does not hold.
+fn full_inbox_takes() -> Result<(), String> {
+    let (_statuses, mut messages, ends) = supervised();
+    let link = Link::default();
+    let mut stepped = Stepped::of(&ends);
+    full(&link);
     let far = boot_us() + 600_000_000;
     let (older, newer) = (nomination(far), nomination(far + 1));
     assert!(!link.inbox.deliver(older), "premise: a full inbox refuses");
-    let mut judged = Ok(());
-    relayed_beside(&link, &ends, || {
-        send(&older, &mut messages).unwrap();
-        send(&newer, &mut messages).unwrap();
-        std::thread::sleep(8 * RELAY);
-        let held = link.inbox.hold().clone();
-        let requests = |held: &std::collections::VecDeque<Inbound>| {
-            held.iter()
-                .all(|message| matches!(message, Inbound::Request(_)))
-        };
-        assert!(held.len() == INBOX && requests(&held), "{held:?}");
-        // The owner's take of a wait empties the inbox and finds no nomination in it.
-        assert_eq!(link.inbox.nomination(), None);
-        let mut takes = Vec::new();
-        let bound = Instant::now() + 100 * RELAY;
-        while takes.last() != Some(&newer) && Instant::now() < bound {
-            takes.extend(link.inbox.nomination().map(Inbound::Nominate));
-            std::thread::sleep(RELAY / 4);
-        }
-        std::thread::sleep(8 * RELAY);
+    for message in [older, newer] {
+        stepped.fed(Some(&link.inbox), &mut messages, &inbound_frame(&message));
+        stepped.turn(Some(&link.inbox));
+    }
+    let held = link.inbox.hold().clone();
+    let requests = held
+        .iter()
+        .all(|message| matches!(message, Inbound::Request(_)));
+    assert!(held.len() == INBOX && requests, "{held:?}");
+    // The owner's take of a wait empties the inbox and finds no nomination in it.
+    assert_eq!(link.inbox.nomination(), None);
+    let mut takes = Vec::new();
+    for _ in 0..3 {
+        stepped.turn(Some(&link.inbox));
         takes.extend(link.inbox.nomination().map(Inbound::Nominate));
-        if takes != [newer] && takes != [older, newer] {
-            let gave = takes.len();
-            judged = Err(format!(
-                "the takes end at the newer nomination, alone or behind the older one: they gave {gave}"
-            ));
-        }
-    });
+    }
     assert_eq!(ends.inlet.as_ref().map(Inlet::refused), Some(0));
-    judged
+    match takes == [newer] || takes == [older, newer] {
+        true => Ok(()),
+        false => Err(format!(
+            "the takes end at the newer nomination, alone or behind the older one: they gave {}",
+            takes.len()
+        )),
+    }
 }
 
 /// A full inbox loses no nomination ([`full_inbox_takes`]). A relay that read on past a refused message
@@ -709,48 +793,125 @@ fn control_a_relay_that_drops_what_a_full_inbox_refused_fails_the_full_inbox_s_t
     );
 }
 
-/// The relay of a process of several owners, none of which has an inbox, reads its inbox pipe and counts
-/// each message as refused, a nomination among them, and the first owner's next frame states the count
-/// while the second owner's states none. A relay that left the pipe unread would state no count.
+/// A nomination the relay holds at a full inbox is judged again at each offer: once the boot clock has
+/// reached its `until_us`, the turn that finds room drops it, and it is no refusal. The case holds that the
+/// relay held the nomination while it was valid, and then reads the clock until it has run out. A relay
+/// that judged a nomination once, at its read, would deliver it behind its expiry.
 #[test]
-fn the_relay_of_several_owners_counts_each_message_of_its_inbox_pipe_in_the_first_owner_s_frames() {
+fn a_nomination_held_at_a_full_inbox_is_dropped_once_it_ran_out() {
+    let (_statuses, mut messages, ends) = supervised();
+    let link = Link::default();
+    let mut stepped = Stepped::of(&ends);
+    full(&link);
+    // The turn that reads the nomination comes ahead of its expiry, whatever the schedule: a nomination that
+    // ran out ahead of that turn is written once more, with a later expiry.
+    let until_us = until(
+        "a nomination that the relay holds while it is valid",
+        || {
+            let until_us = boot_us() + 200_000;
+            stepped.fed(
+                Some(&link.inbox),
+                &mut messages,
+                &inbound_frame(&nomination(until_us)),
+            );
+            stepped.turn(Some(&link.inbox));
+            (stepped.heard.held == Some(nomination(until_us))).then_some(until_us)
+        },
+    );
+    until("the boot clock at the nomination's expiry", || {
+        (boot_us() >= until_us).then_some(())
+    });
+    assert_eq!(
+        link.inbox.nomination(),
+        None,
+        "the full inbox held no nomination"
+    );
+    stepped.turn(Some(&link.inbox));
+    assert_eq!((stepped.heard.held, link.inbox.arrival()), (None, None));
+    assert_eq!(
+        (ends.inlet.as_ref().map(Inlet::refused), stepped.said),
+        (Some(0), Vec::new())
+    );
+}
+
+/// The relay of a process of two ranges, none of which has an inbox, on its own thread. It counts each
+/// message of its inbox pipe as turned down, a valid nomination among them, and drops a nomination that ran
+/// out ahead of the count. The count is the process's one count: it goes on across the first range's
+/// restart inside the process, under a later incarnation, and no frame of either range states it, so each
+/// status reads back as its owner published it. The lines are the count at 1 and at 2 and, at the relay's
+/// end, 3. A relay that left the pipe unread would say nothing, one that began a count with a range's new
+/// incarnation would say 1 twice, and one that stated its count in the first range's frames would change
+/// them.
+#[test]
+fn the_relay_of_two_ranges_says_its_process_s_one_count_across_a_range_that_starts_again() {
     let (mut statuses, mut messages, ends) = supervised();
     let cells = [StatusCell::default(), StatusCell::default()];
     let owners = relayed_of(&cells);
     let far = boot_us() + 600_000_000;
-    for message in [Inbound::Peer { read_at: Some(1) }, nomination(far)] {
-        send(&message, &mut messages).unwrap();
-    }
+    let counted = |count: u64| {
+        let reached = || ends.inlet.as_ref().map(Inlet::refused) == Some(count);
+        until("the relay's count", || reached().then_some(()));
+    };
+    let mut said = Vec::new();
     let (publishing, published) = std::sync::mpsc::channel();
     std::thread::scope(|scope| {
-        let (owners, ends) = (&owners, &ends);
-        let relaying = scope.spawn(move || relay_each(owners, ends, published));
-        let counted = || ends.inlet.as_ref().map(Inlet::refused) == Some(2);
-        until("the two messages' count", || counted().then_some(()));
-        for (cell, relayed) in cells.iter().zip(owners) {
-            published_to(cell, own(relayed, Phase::Serving));
+        let (owners, ends, said) = (&owners, &ends, &mut said);
+        let relaying = scope.spawn(move || {
+            relay_each(owners, ends, published, &mut |refused| said.push(refused));
+        });
+        offered(
+            &mut messages,
+            &inbound_frame(&Inbound::Peer { read_at: Some(1) }),
+        );
+        counted(1);
+        let served = [0, 1].map(|at| own(&owners[at], Phase::Serving));
+        for (cell, status) in cells.iter().zip(served) {
+            published_to(cell, status);
+            assert_eq!(next_status(&mut statuses), status);
         }
-        let frames = [next_status(&mut statuses), next_status(&mut statuses)];
-        let first = frames
-            .iter()
-            .find(|frame| frame.volume == owners[0].named.volume);
-        let second = frames
-            .iter()
-            .find(|frame| frame.volume == owners[1].named.volume);
-        let counts = [first, second].map(|frame| frame.map(|frame| frame.other_version_frames));
-        assert_eq!(counts, [Some(2), Some(0)]);
+        // The first range starts again inside the process: its next statuses are a later incarnation's.
+        let again = |phase| Status {
+            incarnation: Incarnation::new(6).unwrap(),
+            ..own(&owners[0], phase)
+        };
+        published_to(&cells[0], again(Phase::Starting));
+        assert_eq!(next_status(&mut statuses), again(Phase::Starting));
+        offered(&mut messages, &inbound_frame(&nomination(far)));
+        counted(2);
+        published_to(&cells[0], again(Phase::Serving));
+        assert_eq!(next_status(&mut statuses), again(Phase::Serving));
+        // A nomination that ran out is dropped ahead of the count, and the request behind it is counted.
+        offered(&mut messages, &inbound_frame(&nomination(1)));
+        let request = Inbound::Request(Request::new(b"ask").unwrap());
+        offered(&mut messages, &inbound_frame(&request));
+        counted(3);
         drop(publishing);
         relaying.join().unwrap();
     });
+    let turned_down = |count: u64, ended: &str| {
+        format!(
+            "the relay turned down {count} of its inbox pipe's frames and messages since the process's \
+             start{ended}"
+        )
+    };
+    assert_eq!(
+        lines(&said),
+        [
+            turned_down(1, ""),
+            turned_down(2, ""),
+            turned_down(3, " and has ended"),
+        ]
+    );
 }
 
 /// The rows of a start's two descriptors. A start that names neither has no ends, and one that names a
 /// status pipe alone has the ends of a supervisor that hands on no message: no inlet. A start that names
-/// both takes a descriptor of its own on each and marks both numbers close-on-exec. An inbox descriptor
-/// with no status descriptor is refused by name, and so is a text that is no number, a standard stream's
-/// number, a number that names no open descriptor, the write end of an inbox pipe and the read end of a
-/// pipe whose ends wait. The case clears the close-on-exec flag of descriptors, as a starter does in
-/// its forked child, so it runs in a fresh process of the test executable.
+/// both takes a descriptor of its own on each, close-on-exec as the two numbers are behind the take. An
+/// inbox descriptor with no status descriptor is refused by name, and so is a text that is no number, a
+/// standard stream's number, a number that names no open descriptor, the write end of an inbox pipe, the
+/// read end of a pipe whose ends wait, and the read end of the status pipe itself: the two numbers name two
+/// pipes. The case clears the close-on-exec flag of descriptors, as a starter does in its forked child, so
+/// it runs in a fresh process of the test executable.
 #[test]
 fn a_start_s_ends_are_taken_by_their_numbers_and_half_a_pair_or_another_descriptor_is_refused_by_name()
  {
@@ -760,7 +921,6 @@ fn a_start_s_ends_are_taken_by_their_numbers_and_half_a_pair_or_another_descript
         ends_by_number,
     );
 }
-
 /// The body of the case of a start's two descriptors.
 fn ends_by_number() {
     use std::ffi::OsStr;
@@ -787,14 +947,32 @@ fn ends_by_number() {
         .expect("both ends");
     assert!(numbers.into_iter().all(close_on_exec));
     let far = boot_us() + 600_000_000;
+    // The descriptors the start took are new ones, and each is close-on-exec as well: no process the run
+    // starts takes an end of either pipe.
+    let inlet = ends.inlet.as_ref().expect("an inlet");
+    let own = [ends.statuses.as_raw_fd(), inlet.pipe.as_raw_fd()];
+    assert!(own.iter().all(|own| !numbers.contains(own)), "{own:?}");
+    assert!(own.into_iter().all(close_on_exec));
     let link = Link::default();
-    send(&nomination(far), &mut messages).unwrap();
-    relayed_beside(&link, &ends, || {
+    let mut said = Vec::new();
+    let (publishing, published) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let (link, ends, said) = (&link, &ends, &mut said);
+        let relaying =
+            scope.spawn(move || relay(link, ends, published, &mut |refused| said.push(refused)));
+        offered(&mut messages, &inbound_frame(&nomination(far)));
         let taken = until("the nomination", || link.inbox.nomination());
         assert_eq!(Inbound::Nominate(taken), nomination(far));
         published_to(&link.status, status_of(5));
         assert_eq!(next_status(&mut statuses), status_of(5));
+        drop(publishing);
+        relaying.join().unwrap();
     });
+    assert_eq!(
+        said,
+        Vec::new(),
+        "a relay that turned nothing down says nothing"
+    );
     drop((ends, status, inbox));
 
     let said = |refused: Result<Option<Ends>, Untaken>| refused.unwrap_err().to_string();
@@ -833,6 +1011,18 @@ fn ends_by_number() {
     assert_eq!(
         row(&OwnedFd::from(plain).as_raw_fd().to_string()),
         no_read_end
+    );
+    // The two ends of one pipe pass each check of their own, and the pair is refused: a relay over it
+    // would read the statuses it wrote.
+    let (one, other) = pipe().unwrap();
+    kept_open(other.as_raw_fd());
+    let same = said(Ends::taken(
+        Some(other.as_raw_fd()),
+        Some(OsStr::new(&one.as_raw_fd().to_string())),
+    ));
+    assert_eq!(
+        same,
+        format!("{named}the inbox descriptor names the status pipe")
     );
     let unread = said(Ends::taken(
         Some(libc::STDERR_FILENO),

@@ -117,15 +117,18 @@
 //!   (LATEST-INSTALLED of `agent`). A supervision with no agent takes nothing from the cell, and its due
 //!   tick reads the clock once.
 //! - MESSAGES-TO-THE-RUNNING-CHILD: each message a turn of the agent gave back for a volume of the
-//!   supervision is the running child's: the shell takes it as owed to that child in the turn that gave it
-//!   and offers the child's inbox pipe what is owed, at that turn and at each later turn with that child
-//!   (OWED-TO-THE-RUNNING-CHILD of `child`). A message that a turn gave with no child running, in the
+//!   supervision is the running child's: the shell gives it to that child's outbox in the turn that gave
+//!   it, which writes it to the child's inbox pipe in the turn's order while the pipe takes it and keeps
+//!   only what the pipe did not take, and offers what is owed at that turn and at each later turn with
+//!   that child (OWED-TO-THE-RUNNING-CHILD of `child`), in the link version of the child's last admitted
+//!   status (READER-S-VERSION of `child`). A message that a turn gave with no child running, in the
 //!   loop's rest and ahead of a start, or in the turn that reaps the child, is dropped: the agent addressed
 //!   it to the process whose status it held, and the successor is another process with a pipe of its own.
 //!   What is owed to a child is dropped with it, and its pipe closes there with what it holds. A process
 //!   of several ranges runs no standby's wait, so the shell writes no nomination to such a child's pipe. A
 //!   nomination for a range, a message
-//!   for a volume the supervision does not supervise, a message beyond the owed ones and a write the pipe
+//!   for a volume the supervision does not supervise, a message beyond the owed ones, the first message
+//!   of a kind in a version the build does not write it in and a write the pipe
 //!   refused for another reason than want of room are each said in one line on the error stream; behind
 //!   such a write the child's pipe is closed and nothing more is written to that child. The delivery is the
 //!   shell's scheduling, as the agent's turn is: it gives the core no event and changes no start, backoff
@@ -181,7 +184,7 @@ use kept_threads::Workers;
 use super::super::descriptor;
 use super::super::walk::leader_start_tick;
 use super::agent::Sealer;
-use super::child::{Child, LINE_BYTES, Launch, image, launch};
+use super::child::{Child, LINE_BYTES, Launch, Lost, image, launch};
 use super::keyed;
 use super::record::{Record, Waited};
 use super::volumes::Volumes;
@@ -386,7 +389,15 @@ pub(super) enum Plant {
     DropsASecondRange,
     /// Reads no message of a turn of its agent, as a shell with no inbox pipe does.
     ReadsNoMessage,
+    /// Holds each turn that gave a nomination back, where an install would stand, until the boot clock has
+    /// reached that nomination's `until_us`: an install that outlasts the witness.
+    InstallOutlasts,
 }
+
+/// The agent's turns that the shells of this process have ended with a child, its offers made: a case's
+/// script waits for a further one to know that a turn it saw begin has written what it gave.
+#[cfg(test)]
+pub(super) static TURNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 #[cfg(test)]
 thread_local! {
@@ -616,8 +627,10 @@ impl Shell<'_> {
     /// agent's question to the record whether a reset emptied it (ERASED-ON-RESET of `agent`), the agent's
     /// turn at a reading of the clock and the install of a sealed report. What the turn returns as
     /// left undone is said and changes nothing else. The messages the turn gave back are `child`'s, the
-    /// running child, which is then offered what it is owed; with no child they are dropped
-    /// (MESSAGES-TO-THE-RUNNING-CHILD).
+    /// running child, which is given each in the turn's order and then offered what it is still owed; with
+    /// no child they are dropped (MESSAGES-TO-THE-RUNNING-CHILD). The child's outbox judges a nomination by
+    /// a reading of the boot clock taken here behind the agent's turn, whose seal and install can outlast a
+    /// witness, and drops it where the clock gives none (OWED-TO-THE-RUNNING-CHILD of `child`).
     fn turn(&mut self, child: Option<&mut Child>) {
         if self.sealer.is_none() {
             return;
@@ -638,7 +651,16 @@ impl Shell<'_> {
         let Some(child) = child else {
             return;
         };
+        // A case plants an install that outlasts each nomination the turn gave back.
+        #[cfg(test)]
+        if PLANT.get() == Some(Plant::InstallOutlasts) {
+            super::tests::outlasted(&given, now_us);
+        }
+        // The one reading of this turn's offers, and no repeat of an earlier one: a clock that gives none
+        // judges no witness.
+        let offered_us = self.clock.now_us();
         let several = self.volumes.several();
+        let mut lost = Vec::new();
         for (volume, message) in given {
             if !self.volumes.names().any(|supervised| supervised == volume) {
                 self.say(format_args!(
@@ -650,20 +672,29 @@ impl Shell<'_> {
                     "a nomination for range {} is dropped: a process of several ranges runs no standby's wait",
                     volume.as_str()
                 ));
-            } else if !child.outbox.owe(message) {
-                self.say(format_args!(
-                    "a message for incarnation {} is dropped: its inbox pipe takes none and as many are owed \
-                     as an inbox holds",
-                    child.incarnation.get()
-                ));
+            } else {
+                (child.outbox).give(message, offered_us, &mut |message| lost.push(message));
             }
         }
-        if let Err(error) = child.outbox.offer(now_us) {
-            self.say(format_args!(
-                "the inbox pipe of incarnation {} refused a message and is closed: {error}",
-                child.incarnation.get()
-            ));
+        (child.outbox).offer(offered_us, &mut |message| lost.push(message));
+        let running = child.incarnation.get();
+        for lost in lost {
+            match lost {
+                Lost::Full => self.say(format_args!(
+                    "a message for incarnation {running} is dropped: its inbox pipe takes none and as many are \
+                     owed as an inbox holds"
+                )),
+                Lost::Unwritten(kind, version) => self.say(format_args!(
+                    "a {kind} for incarnation {running} is not sent, and each later one of this child goes \
+                     unsaid: this build writes no {kind} of link version {version}"
+                )),
+                Lost::Closed(error) => self.say(format_args!(
+                    "the inbox pipe of incarnation {running} refused a message and is closed: {error}"
+                )),
+            }
         }
+        #[cfg(test)]
+        TURNS.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Reports a line of the record that the record refused or did not take whole.
@@ -893,8 +924,8 @@ impl Shell<'_> {
         let running = child.incarnation;
         for _ in 0..reads {
             let frame = child.frame()?;
-            let status = match frame {
-                Ok(status) => status,
+            let (version, status) = match frame {
+                Ok(stated) => stated,
                 Err(refused) => {
                     let versioned = refused == LinkError::Version;
                     if versioned {
@@ -929,6 +960,9 @@ impl Shell<'_> {
                     continue;
                 }
             };
+            // The child reads its messages in the link version of the status the shell admitted last
+            // (READER-S-VERSION of `child`).
+            child.outbox.admitted(version);
             // The cell takes the status ahead of the record's line, so a reader that finds the line knows
             // the publication was tried.
             relayed.cell.start_sent();

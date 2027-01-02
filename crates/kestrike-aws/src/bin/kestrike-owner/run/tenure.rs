@@ -890,7 +890,9 @@ where
                 let relays = applied.is_ok();
                 let _ = placed.send(applied);
                 if relays {
-                    frames::relay(link, ends, published);
+                    // The relay says what it turned down on its own thread: the handoff takes a line whole
+                    // or not at all and waits for no reader.
+                    frames::relay(link, ends, published, &mut |refused| said(err, refused));
                 }
             });
             // The handoff is this thread's own, so this thread says what the relay's start or its placement

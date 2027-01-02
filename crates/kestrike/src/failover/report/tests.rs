@@ -3799,8 +3799,7 @@ fn report_types_appear_only_in_the_allowed_readers() {
 
 /// Every non-test source that names `other_version_frames` appears in `FRAME_COUNTERS`, and every listed source
 /// names it.
-const FRAME_COUNTERS: [&str; 7] = [
-    "bind/supervise/frames.rs",
+const FRAME_COUNTERS: [&str; 6] = [
     "failover/report.rs",
     "failover/standbys/population_kani.rs",
     "host/agent.rs",

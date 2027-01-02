@@ -27,8 +27,12 @@
 //! - STATUS-END-TO-THE-CHILD: a launch makes the child's status pipe, gives the caller the number of its
 //!   write end for the child's command line, and has the hook leave that one number open across the exec.
 //!   Both ends are made close-on-exec, as each descriptor the shell opens is, so a child takes the write
-//!   end and no other descriptor of its supervisor but the read end of its inbox pipe (INBOX-END-TO-THE-CHILD):
-//!   its table holds its three standard streams and those two ends. The shell's
+//!   end and no other descriptor of its supervisor: its table holds its three standard streams and that
+//!   end.
+//!   NOT KEPT by one descriptor since the inbox pipe: the child takes the read end of its inbox pipe as
+//!   well (INBOX-END-TO-THE-CHILD), so its table holds its three standard streams and those two ends. The
+//!   case `a_child_takes_the_two_ends_of_its_pipes_and_no_other_descriptor_of_its_supervisor` reads that
+//!   table whole. The shell's
 //!   own copy of the write end closes behind the spawn, made or failed, so the read end reads closed once
 //!   the child and every process it gave the end to have ended.
 //! - INBOX-END-TO-THE-CHILD: a launch makes the child's inbox pipe by the same call and has the hook leave
@@ -39,12 +43,27 @@
 //!   spawn, made or failed, and the write end stays with the [`Child`], close-on-exec, so no other child
 //!   takes it and the pipe is that incarnation's alone: it closes where the shell drops the child, and a
 //!   message written to it reaches no successor (READ-END-BY-NUMBER of `frames`).
-//! - OWED-TO-THE-RUNNING-CHILD: a message the shell's agent gave back for the child is written to the inbox
-//!   pipe as one frame, and a write the pipe refused for want of room leaves the message owed, to be offered
-//!   again at each later turn in the order it was given ([`Outbox::offer`]). A nomination replaces an owed
-//!   nomination and a peer read time an owed one, so an older nomination never follows a newer one; a
-//!   nomination whose `until_us` the shell's clock has reached is dropped and not written; and what is owed
-//!   is dropped with the child. At most [`INBOX`] messages are owed.
+//! - OWED-TO-THE-RUNNING-CHILD: each message the shell's agent gave back for the child is written to the
+//!   inbox pipe as one frame, in the order the agent gave them and for as long as the pipe takes them
+//!   ([`Outbox::give`]). Only a message the pipe did not take is kept: one it refused for want of room, one
+//!   given behind such a one, and one given ahead of the child's first admitted status
+//!   (READER-S-VERSION). What is kept is owed and is offered again at each later turn, in its order and
+//!   ahead of every newer message ([`Outbox::offer`]). Among the owed a nomination takes the owed
+//!   nomination's place where it stands as long or longer and is dropped itself where it runs out sooner,
+//!   so the owed witness is the one that stands longest and an older nomination never follows a newer one;
+//!   a peer read time takes the owed one's place. A nomination is judged at each offer by a reading of the
+//!   shell's boot clock that the shell took behind its agent's seal and install: one whose `until_us` that
+//!   reading has reached is dropped and not written, and so is every nomination where the clock gave no
+//!   reading, since a witness counts only below one. What is owed is dropped with the child. At most
+//!   [`INBOX`] messages are owed.
+//! - READER-S-VERSION: a message goes out in the link version that its reader reads. The outbox keeps the
+//!   version word of the last status the shell admitted from its child, which the shell read from that
+//!   frame's head ahead of the decode (`frames::stated`), and writes each message in it. A new child's
+//!   outbox holds none, and until that child's first admitted status no message is written: each stays
+//!   owed. A version in which the link's encoder writes no such message leaves that message unsent, which
+//!   the shell says in one line, once for a child and a kind of message, and the pipe stays open. The codec
+//!   returns no version from its decode and the agent keeps none, so this choice is the transport's for
+//!   each process.
 
 use std::collections::VecDeque;
 use std::ffi::OsString;
@@ -61,7 +80,7 @@ use sha2::{Digest, Sha256};
 use super::super::held_directory::HeldDirectory;
 use super::super::host::Host;
 use super::super::tool::nonblocking;
-use super::frames::{self, Next};
+use super::frames::{self, Next, Unsent};
 use crate::failover::report::Ended;
 use crate::host::link::{INBOX, Inbound, Incarnation, LinkError, Status};
 use crate::host::supervise::{SPACED_NAME, SPACED_WORDS};
@@ -352,10 +371,11 @@ impl Child {
         self.statuses.as_ref().map(AsRawFd::as_raw_fd)
     }
 
-    /// Reads the next frame of the child's status pipe, without a wait: the status it holds or the refusal
-    /// of the frame, and `None` where the pipe holds no frame now. A pipe that reads closed is dropped.
-    pub(super) fn frame(&mut self) -> Option<Result<Box<Status>, LinkError>> {
-        match frames::next(self.statuses.as_mut()?) {
+    /// Reads the next frame of the child's status pipe, without a wait: the status it holds with the version
+    /// word of its frame, or the refusal of the frame, and `None` where the pipe holds no frame now. A pipe
+    /// that reads closed is dropped.
+    pub(super) fn frame(&mut self) -> Option<Result<(u16, Box<Status>), LinkError>> {
+        match frames::stated(self.statuses.as_mut()?) {
             Next::Frame(frame) => Some(frame),
             Next::Empty => None,
             Next::Closed => {
@@ -367,74 +387,135 @@ impl Child {
 }
 
 /// The shell's end of a child's inbox pipe with the messages it owes that child
-/// (INBOX-END-TO-THE-CHILD, OWED-TO-THE-RUNNING-CHILD).
+/// (INBOX-END-TO-THE-CHILD, OWED-TO-THE-RUNNING-CHILD, READER-S-VERSION).
 #[derive(Debug)]
 pub(super) struct Outbox {
     /// The write end of the child's inbox pipe, until a write to it fails for another reason than want of
     /// room.
     pipe: Option<File>,
-    /// The messages the pipe refused for want of room, in the order the agent gave them.
+    /// The version word of the last status the shell admitted from the child, and `None` until the first
+    /// (READER-S-VERSION).
+    version: Option<u16>,
+    /// The messages the pipe did not take, in the order the agent gave them.
     owed: VecDeque<Inbound>,
+    /// For a nomination, a peer read time and a request: whether the shell was told that the child's
+    /// version holds no such message, which it says once for a child and a kind (READER-S-VERSION).
+    unwritten: [bool; 3],
+}
+
+/// Why an outbox lost a message it was given: each is one line of the shell.
+#[derive(Debug)]
+pub(super) enum Lost {
+    /// As many messages are owed as an inbox holds, and the message is dropped.
+    Full,
+    /// The link's encoder writes no message of this kind in this version, the child's, and the message is
+    /// unsent. An outbox says so for the first such message of a kind, and drops each later one unsaid.
+    Unwritten(&'static str, u16),
+    /// The pipe refused a write for another reason than want of room: it is closed, and nothing more is owed
+    /// or written to this child.
+    Closed(io::Error),
 }
 
 impl Outbox {
-    /// The outbox over `pipe`, the write end of a child's inbox pipe, with nothing owed.
+    /// The outbox over `pipe`, the write end of a child's inbox pipe, with nothing owed and no version.
     pub(super) fn over(pipe: OwnedFd) -> Self {
         Self {
             pipe: Some(File::from(pipe)),
+            version: None,
             owed: VecDeque::with_capacity(INBOX),
+            unwritten: [false; 3],
         }
     }
 
-    /// Takes `message`, which the shell's agent gave back for this child, as owed to it
-    /// (OWED-TO-THE-RUNNING-CHILD): a nomination in the place of an owed nomination and a peer read time in
-    /// the place of an owed one, each at the order's end. Returns whether the message is owed: `false` for a
-    /// message beyond the [`INBOX`] owed ones, which is dropped.
-    pub(super) fn owe(&mut self, message: Inbound) -> bool {
+    /// Notes that the shell admitted a status of the child whose frame stated the link version `version`:
+    /// each later message is written in it (READER-S-VERSION).
+    pub(super) fn admitted(&mut self, version: u16) {
+        self.version = Some(version);
+    }
+
+    /// Takes `message`, which the shell's agent gave back for this child, at `now_us`, the reading of the
+    /// shell's boot clock behind the agent's turn, or `None` where the clock gave none
+    /// (OWED-TO-THE-RUNNING-CHILD): offers what is owed first and then, with nothing owed, the message
+    /// itself, and keeps as owed only what the pipe did not take. `lost` takes each message that is lost
+    /// on the way.
+    pub(super) fn give(
+        &mut self,
+        message: Inbound,
+        now_us: Option<u64>,
+        lost: &mut dyn FnMut(Lost),
+    ) {
+        self.offer(now_us, lost);
+        if self.owed.is_empty() && self.put(&message, now_us, lost) {
+            return;
+        }
         match message {
-            Inbound::Nominate(_) => {
-                (self.owed).retain(|owed| !matches!(owed, Inbound::Nominate(_)))
+            Inbound::Nominate(witness) => {
+                let longer = |owed: &Inbound| matches!(owed, Inbound::Nominate(kept) if kept.until_us > witness.until_us);
+                if self.owed.iter().any(longer) {
+                    return;
+                }
+                (self.owed).retain(|owed| !matches!(owed, Inbound::Nominate(_)));
             }
             Inbound::Peer { .. } => {
-                (self.owed).retain(|owed| !matches!(owed, Inbound::Peer { .. }))
+                (self.owed).retain(|owed| !matches!(owed, Inbound::Peer { .. }));
             }
             Inbound::Request(_) => {}
         }
-        let room = self.owed.len() < INBOX;
-        if room {
+        if self.owed.len() < INBOX {
             self.owed.push_back(message);
+        } else {
+            lost(Lost::Full);
         }
-        room
     }
 
-    /// Offers the child's inbox pipe each owed message in its order, at `now_us` of the shell's boot clock,
-    /// and stops at the first the pipe has no room for, which stays owed with those behind it
-    /// (OWED-TO-THE-RUNNING-CHILD). A nomination that ran out is dropped and not written.
-    ///
-    /// # Errors
-    ///
-    /// The error of a write the pipe refused for another reason than want of room, a message the link's
-    /// encoder refused among them: the pipe is closed, and nothing more is owed or written to this child.
-    pub(super) fn offer(&mut self, now_us: u64) -> io::Result<()> {
-        while let Some(message) = self.owed.front() {
-            let Some(pipe) = self.pipe.as_mut() else {
-                self.owed.clear();
-                return Ok(());
-            };
-            let sent = match message {
-                Inbound::Nominate(witness) if now_us >= witness.until_us => Ok(()),
-                message => frames::send(message, pipe),
-            };
-            match sent {
-                Ok(()) => drop(self.owed.pop_front()),
-                Err(full) if full.kind() == io::ErrorKind::WouldBlock => return Ok(()),
-                Err(error) => {
-                    (self.pipe, self.owed) = (None, VecDeque::new());
-                    return Err(error);
+    /// Offers the child's inbox pipe each owed message in its order, at `now_us` as [`Outbox::give`] takes
+    /// it, and stops at the first the pipe does not take, which stays owed with those behind it
+    /// (OWED-TO-THE-RUNNING-CHILD).
+    pub(super) fn offer(&mut self, now_us: Option<u64>, lost: &mut dyn FnMut(Lost)) {
+        while let Some(message) = self.owed.front().copied() {
+            if !self.put(&message, now_us, lost) {
+                return;
+            }
+            self.owed.pop_front();
+        }
+    }
+
+    /// Offers `message` to the pipe once and returns whether the outbox is done with it: written, dropped
+    /// as a nomination that ran out or that no reading judges, unsent in a version the encoder does not
+    /// write it in, or lost with a pipe that is closed. `false` for a message the pipe has no room for and
+    /// for one ahead of the child's first admitted status (READER-S-VERSION).
+    fn put(&mut self, message: &Inbound, now_us: Option<u64>, lost: &mut dyn FnMut(Lost)) -> bool {
+        if let Inbound::Nominate(witness) = message
+            && now_us.is_none_or(|now_us| now_us >= witness.until_us)
+        {
+            return true;
+        }
+        let Some(pipe) = self.pipe.as_mut() else {
+            return true;
+        };
+        let Some(version) = self.version else {
+            return false;
+        };
+        match frames::send(message, version, pipe) {
+            Ok(()) => true,
+            Err(Unsent::Refused(full)) if full.kind() == io::ErrorKind::WouldBlock => false,
+            Err(Unsent::Unwritten(_)) => {
+                let (kind, named) = match message {
+                    Inbound::Nominate(_) => (0, "nomination"),
+                    Inbound::Peer { .. } => (1, "peer read time"),
+                    Inbound::Request(_) => (2, "request"),
+                };
+                if !std::mem::replace(&mut self.unwritten[kind], true) {
+                    lost(Lost::Unwritten(named, version));
                 }
+                true
+            }
+            Err(Unsent::Refused(error)) => {
+                (self.pipe, self.owed) = (None, VecDeque::new());
+                lost(Lost::Closed(error));
+                true
             }
         }
-        Ok(())
     }
 }
 

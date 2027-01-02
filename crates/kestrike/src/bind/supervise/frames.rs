@@ -3,8 +3,8 @@
 //! from the child's end to the parent's, and a status that a later one replaced in that cell ahead of the
 //! relay's take is not written. On the inbox pipe each message the supervisor's agent gave back for the
 //! child travels the other way, as one inbound message of the same codec, one frame a write, and the child's
-//! relay puts it into its link's inbox. The supervisor's side is [`pipe`], [`next`] and [`send`]; the child's
-//! is [`Ends`], [`write`], [`relay`] and [`finish`].
+//! relay puts it into its link's inbox. The supervisor's side is [`pipe`], [`next`], [`stated`] and [`send`]; the
+//! child's is [`Ends`], [`write`], [`relay`] and [`finish`].
 //!
 //! Invariants owned by this module:
 //!
@@ -29,8 +29,11 @@
 //!   turns down: it passes the variable and the descriptor by and runs as it did. The child takes a
 //!   descriptor of its own on the read end ([`Ends::taken`]) once the number reads as the read end of a pipe
 //!   that does not wait, and marks the number close-on-exec. The kernel keeps packet mode on a pipe's write
-//!   end alone, so the child's check reads none: a frame's bounds rest on the supervisor's end, which this
-//!   module made, and a read end whose writer wrote no packets would read frames the decoder refuses. A
+//!   end alone, so the child's check reads none, and a descriptor's kind, its direction and its flags say
+//!   nothing of where it came from: a frame's bounds rest on the supervisor's end, which this module made,
+//!   and a fresh pair of pipes with one writer of packets on the inbox pipe is the starter's duty, which no
+//!   check of the child shows. The child holds the two numbers to two pipes: an inbox descriptor that names
+//!   the status pipe is refused. An inlet is made by that checked take alone. A
 //!   child that is named a status pipe and no inbox pipe was
 //!   started by a supervisor of a build that hands on no message: it relays its statuses and reads no
 //!   inbox pipe. An inbox pipe with no status pipe, and a number that is no read end of such a pipe, are a
@@ -56,9 +59,11 @@
 //! - REFUSALS-COUNTED: a frame of the inbox pipe that the reader refuses, as one that is cut short, too long,
 //!   of a link version the decoder does not read or no inbound message, is dropped and counted, and ends
 //!   nothing. A message that reaches a process whose owners hold no inbox, the owners of several ranges, is
-//!   counted the same way. The count since the process's start is added to the `other_version_frames` of
-//!   each status frame the relay and [`finish`] write, of the first range's frames where the process serves
-//!   several, so a refusal reaches the supervisor with the next status frame.
+//!   counted the same way; a nomination that ran out is dropped ahead of the count and is no refusal. The
+//!   count is the process's own, since its start, whatever the phase or the range of an owner: no status
+//!   and no report states it, and no owner of a range states another's. The relay says it to its caller,
+//!   which writes the line to the process's standard error: once at the first refusal, once each time the
+//!   count has doubled, and once at the relay's end where the count is above 0 ([`Refused`]).
 //! - LAST-FRAMES-BEHIND-THE-RELAY: the relay ends when its publisher drops the sender it holds, and takes
 //!   nothing behind that. Each status the cell holds then, and a final status the publisher kept out of the
 //!   cell, are written behind the relay's join ([`finish`]), so a run's last status rests on no ordering
@@ -67,10 +72,11 @@
 //! Packet mode needs Linux 3.4 or later (`pipe2` with `O_DIRECT`).
 
 use std::convert::Infallible;
+use std::fmt;
 use std::fs::File;
 use std::io::{self, PipeReader, Read, Write};
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
-use std::os::unix::fs::FileTypeExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -170,12 +176,12 @@ fn end(
     Ok(OwnedFd::from(pipe))
 }
 
-/// The child's end of its inbox pipe (READ-END-BY-NUMBER), with the count of the frames its process refused
-/// (REFUSALS-COUNTED). The relay reads through it, and the thread that writes the last frames reads its
-/// count.
+/// The child's end of its inbox pipe (READ-END-BY-NUMBER), with the count of the frames and messages its
+/// process turned down since its start (REFUSALS-COUNTED). The relay reads through it, and it is made by the
+/// checked take of a start's ends alone ([`Ends::taken`]).
 #[derive(Debug)]
 pub struct Inlet {
-    pipe: PipeReader,
+    pipe: File,
     refused: AtomicU64,
 }
 
@@ -229,8 +235,9 @@ impl Ends {
     ///
     /// [`Untaken::Status`] with the refusal of [`sink`]; [`Untaken::Inbox`] for a text that is no number of
     /// a descriptor's type, a number of a standard stream, a descriptor that is no read end of a pipe that
-    /// does not wait, and a refused call, `EBADF` for a number that names no open
-    /// descriptor among them; and [`Untaken::InboxAlone`] for an inbox descriptor with no status descriptor.
+    /// does not wait, a descriptor on the status pipe itself, and a refused call, `EBADF` for a number that
+    /// names no open descriptor among them; and [`Untaken::InboxAlone`] for an inbox descriptor with no
+    /// status descriptor.
     pub fn taken(
         status: Option<RawFd>,
         inbox: Option<&std::ffi::OsStr>,
@@ -253,14 +260,25 @@ impl Ends {
             number.ok_or_else(unread).and_then(Inlet::taken)
         };
         let inlet = inbox.map(numbered).transpose().map_err(Untaken::Inbox)?;
+        // The two numbers name two pipes: a relay that read its own status pipe would take each status it
+        // wrote as a refused frame.
+        let pipes = |inlet: &Inlet| Ok((identity(&statuses)?, identity(&inlet.pipe)?));
+        let named = (inlet.as_ref().map(pipes).transpose()).map_err(Untaken::Inbox)?;
+        if named.is_some_and(|(status, inbox)| status == inbox) {
+            let one = "the inbox descriptor names the status pipe";
+            return Err(Untaken::Inbox(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                one,
+            )));
+        }
         Ok(Some(Self { statuses, inlet }))
     }
+}
 
-    /// `status` as a frame of this process states it: with the count of its inlet, where it has one
-    /// (REFUSALS-COUNTED).
-    fn counted(&self, status: &Status) -> Status {
-        (self.inlet.as_ref()).map_or(*status, |inlet| inlet.counted(status))
-    }
+/// The device and the inode of the open file `pipe` stands on: for a pipe, which pipe it is.
+fn identity(pipe: &File) -> io::Result<(u64, u64)> {
+    let metadata = pipe.metadata()?;
+    Ok((metadata.dev(), metadata.ino()))
 }
 
 impl Inlet {
@@ -279,34 +297,58 @@ impl Inlet {
             "the inbox descriptor is no read end of a pipe that does not wait",
         ];
         let held = (libc::O_RDONLY, libc::O_NONBLOCK);
-        end(number, held, REFUSED).map(|own| Self::over(PipeReader::from(own)))
+        end(number, held, REFUSED).map(|own| Self::over(File::from(own)))
     }
 
-    /// The inlet over `pipe`, the read end of an inbox pipe, with no frame counted.
-    pub fn over(pipe: PipeReader) -> Self {
+    /// The inlet over `pipe`, the read end of an inbox pipe, with nothing counted. The cases of this crate
+    /// make one so, over a pipe of their own; a start makes its inlet by [`Ends::taken`] alone.
+    #[cfg(test)]
+    pub(crate) fn unchecked(pipe: PipeReader) -> Self {
+        Self::over(File::from(OwnedFd::from(pipe)))
+    }
+
+    fn over(pipe: File) -> Self {
         Self {
             pipe,
             refused: AtomicU64::new(0),
         }
     }
 
-    /// The frames and messages the process refused since its start, saturating (REFUSALS-COUNTED).
+    /// The frames and messages the process turned down since its start, saturating (REFUSALS-COUNTED).
     pub fn refused(&self) -> u64 {
         self.refused.load(Ordering::Relaxed)
     }
 
-    fn refuse(&self) {
-        let add = |count: u64| Some(count.saturating_add(1));
-        let _ = (self.refused).try_update(Ordering::Relaxed, Ordering::Relaxed, add);
+    /// Counts one frame or message as turned down and returns the count with it. The relay's thread alone
+    /// counts.
+    fn refuse(&self) -> u64 {
+        let count = self.refused().saturating_add(1);
+        self.refused.store(count, Ordering::Relaxed);
+        count
     }
+}
 
-    /// `status` as a frame states it: with this inlet's count added to its count of refused frames
-    /// (REFUSALS-COUNTED).
-    fn counted(&self, status: &Status) -> Status {
-        Status {
-            other_version_frames: status.other_version_frames.saturating_add(self.refused()),
-            ..*status
-        }
+/// What a relay says of the frames and messages its process turned down (REFUSALS-COUNTED), as the line its
+/// caller writes to the process's standard error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// The count has reached 1, or has doubled since the last line.
+    Counted(u64),
+    /// The relay has ended with a count above 0.
+    Ended(u64),
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (ended, count) = match self {
+            Self::Counted(count) => ("", count),
+            Self::Ended(count) => (" and has ended", count),
+        };
+        write!(
+            f,
+            "the relay turned down {count} of its inbox pipe's frames and messages since the process's \
+             start{ended}"
+        )
     }
 }
 
@@ -368,18 +410,30 @@ pub fn write(status: &Status, pipe: &mut impl Write) -> io::Result<()> {
     put(&frame, pipe)
 }
 
-/// Writes `message` to `pipe`, the write end of a child's inbox pipe, as one frame of the link version this
-/// build writes, in one `write` (ONE-FRAME-A-WRITE).
+/// Why a message was not sent ([`send`]).
+#[derive(Debug)]
+pub enum Unsent {
+    /// The link's encoder writes no such message in the version it was asked for, or refused the message:
+    /// nothing was offered to the pipe.
+    Unwritten(LinkError),
+    /// The error of the write, `WouldBlock` for a pipe with no room for the frame among them, and
+    /// `WriteZero` for a write that took a part of the frame, which a pipe in packet mode does not do.
+    Refused(io::Error),
+}
+
+/// Writes `message` to `pipe`, the write end of a child's inbox pipe, as one frame of the link version
+/// `version`, in one `write` (ONE-FRAME-A-WRITE). The version is the one its reader reads: the version word
+/// of the last status the supervisor admitted from that child ([`stated`]; READER-S-VERSION of `child`).
 ///
 /// # Errors
 ///
-/// `InvalidInput` for a message the link's encoder refuses, and the errors [`write`] states for its write.
-pub fn send(message: &Inbound, pipe: &mut impl Write) -> io::Result<()> {
+/// [`Unsent::Unwritten`] for a version the link's encoder writes no such message in, and
+/// [`Unsent::Refused`] with the error of the write.
+pub fn send(message: &Inbound, version: u16, pipe: &mut impl Write) -> Result<(), Unsent> {
     // The link holds every inbound message below a status's length.
     let mut frame = [0; STATUS_LEN];
-    let len = link::encode(message, link::VERSION, &mut frame)
-        .map_err(|refused| io::Error::new(io::ErrorKind::InvalidInput, format!("{refused:?}")))?;
-    put(&frame[..len], pipe)
+    let len = link::encode(message, version, &mut frame).map_err(Unsent::Unwritten)?;
+    put(&frame[..len], pipe).map_err(Unsent::Refused)
 }
 
 /// What the relay keeps of its inbox pipe between two of its turns (INBOX-IN-ORDER).
@@ -413,8 +467,16 @@ impl<'i> Heard<'i> {
 
     /// One turn of the relay for its inbox pipe (INBOX-IN-ORDER, REFUSALS-COUNTED): offers `inbox` the held
     /// message and then each frame the pipe holds, [`HEARD`] in all at the most, and stops at the first
-    /// message the inbox refuses, which it holds. A process with no inbox counts each message as refused.
-    fn turn(&mut self, inbox: Option<&Inbox>) {
+    /// message the inbox refuses, which it holds. A process with no inbox counts each message as turned
+    /// down, behind the drop of a nomination that ran out. `said` takes the count where it reached 1 or has
+    /// doubled.
+    fn turn(&mut self, inbox: Option<&Inbox>, said: &mut dyn FnMut(Refused)) {
+        let mut refuse = |inlet: &Inlet| {
+            let count = inlet.refuse();
+            if count.is_power_of_two() {
+                said(Refused::Counted(count));
+            }
+        };
         for _ in 0..HEARD {
             let message = match self.held.take() {
                 Some(held) => held,
@@ -422,7 +484,7 @@ impl<'i> Heard<'i> {
                 None => match read(&self.inlet.pipe, inbound) {
                     Next::Frame(Ok(message)) => message,
                     Next::Frame(Err(_)) => {
-                        self.inlet.refuse();
+                        refuse(self.inlet);
                         continue;
                     }
                     Next::Empty => return,
@@ -446,8 +508,16 @@ impl<'i> Heard<'i> {
                     self.held = Some(message);
                     return;
                 }
-                None => self.inlet.refuse(),
+                None => refuse(self.inlet),
             }
+        }
+    }
+
+    /// Says the count at the relay's end, where it is above 0 (REFUSALS-COUNTED).
+    fn ended(&self, said: &mut dyn FnMut(Refused)) {
+        match self.inlet.refused() {
+            0 => {}
+            count => said(Refused::Ended(count)),
         }
     }
 }
@@ -457,24 +527,28 @@ impl<'i> Heard<'i> {
 /// [`RELAY`], until the sender of `ended` is
 /// dropped: the publisher of the cell holds that sender for as long as it publishes, so it ends the relay by
 /// its own end, an unwind among them. A frame the pipe refuses is dropped (ONE-FRAME-A-WRITE). What the cell
-/// holds at the relay's return is its caller's to write ([`finish`]).
-pub fn relay(link: &Link, ends: &Ends, ended: Receiver<Infallible>) {
+/// holds at the relay's return is its caller's to write ([`finish`]). `said` takes what the relay says of
+/// the frames it turned down, on the relay's thread (REFUSALS-COUNTED): its caller offers each to the
+/// process's standard error as one line and does not wait there.
+pub fn relay(link: &Link, ends: &Ends, ended: Receiver<Infallible>, said: &mut dyn FnMut(Refused)) {
     let mut heard = ends.inlet.as_ref().map(Heard::of);
     let mut pipe = &ends.statuses;
     while ended.recv_timeout(RELAY) == Err(RecvTimeoutError::Timeout) {
         if let Some(heard) = &mut heard {
-            heard.turn(Some(&link.inbox));
+            heard.turn(Some(&link.inbox), said);
         }
         if let Some(status) = link.status.take() {
-            let _ = write(&ends.counted(&status), &mut pipe);
+            let _ = write(&status, &mut pipe);
         }
+    }
+    if let Some(heard) = &heard {
+        heard.ended(said);
     }
 }
 
 /// Writes the last frames of a publisher that has ended and whose relay has returned: each status `cell`
 /// still holds, in the order of its takes, and behind them `unpublished`, the final status the publisher
-/// kept out of the cell, each with the count of the inlet of `ends` as the relay's frames state it
-/// (REFUSALS-COUNTED).
+/// kept out of the cell.
 /// The cell holds a final status that follows its incarnation's statuses beside a
 /// status of the incarnation (`StatusCell` of `host::link`), that of a bring-up held on a load that ended
 /// `collided` or `metadata-failed` among them, so two takes leave it empty. A frame the pipe refuses is
@@ -483,7 +557,7 @@ pub fn finish(cell: &StatusCell, ends: &Ends, unpublished: Option<&Status>) {
     let left = [cell.take(), cell.take()];
     let mut pipe = &ends.statuses;
     for status in left.iter().flatten().chain(unpublished) {
-        let _ = write(&ends.counted(status), &mut pipe);
+        let _ = write(status, &mut pipe);
     }
 }
 
@@ -501,21 +575,12 @@ struct Told {
     next: Instant,
 }
 
-/// `status` as a frame of the owner at `owner` states it: the first owner's with the count of the inlet of
-/// `ends` (REFUSALS-COUNTED), and every other owner's as it is.
-fn stated(owner: usize, ends: &Ends, status: &Status) -> Status {
-    match owner {
-        0 => ends.counted(status),
-        _ => *status,
-    }
-}
-
-fn each_taken((owner, relayed): (usize, &Relayed<'_>), told: &mut Told, ends: &Ends) {
+fn each_taken(relayed: &Relayed<'_>, told: &mut Told, ends: &Ends) {
     for status in [relayed.cell.take(), relayed.cell.take()]
         .into_iter()
         .flatten()
     {
-        let _ = write(&stated(owner, ends, &status), &mut &ends.statuses);
+        let _ = write(&status, &mut &ends.statuses);
         *told = Told {
             last: Some(status),
             next: Instant::now() + FIRST,
@@ -525,17 +590,23 @@ fn each_taken((owner, relayed): (usize, &Relayed<'_>), told: &mut Told, ends: &E
 
 /// The relay of a process of several owners, each with a cell and none with an inbox: it writes each
 /// owner's statuses as [`relay`] does, and reads the inbox pipe of `ends`, where it has one, with no inbox
-/// to give a message to, so each message counts as refused (REFUSALS-COUNTED).
-pub fn relay_each(owners: &[Relayed<'_>], ends: &Ends, ended: Receiver<Infallible>) {
+/// to give a message to, so each message counts as turned down, whatever range stands or starts again
+/// meanwhile, and `said` takes the count as [`relay`] gives it (REFUSALS-COUNTED).
+pub fn relay_each(
+    owners: &[Relayed<'_>],
+    ends: &Ends,
+    ended: Receiver<Infallible>,
+    said: &mut dyn FnMut(Refused),
+) {
     let next = Instant::now() + FIRST;
     let mut told: Vec<Told> = owners.iter().map(|_| Told { last: None, next }).collect();
     let mut heard = ends.inlet.as_ref().map(Heard::of);
     while ended.recv_timeout(RELAY) == Err(RecvTimeoutError::Timeout) {
         if let Some(heard) = &mut heard {
-            heard.turn(None);
+            heard.turn(None, said);
         }
-        for ((owner, relayed), told) in owners.iter().enumerate().zip(&mut told) {
-            each_taken((owner, relayed), told, ends);
+        for (relayed, told) in owners.iter().zip(&mut told) {
+            each_taken(relayed, told, ends);
             let now = Instant::now();
             if now < told.next {
                 continue;
@@ -544,10 +615,13 @@ pub fn relay_each(owners: &[Relayed<'_>], ends: &Ends, ended: Receiver<Infallibl
             if let Some(status) =
                 gone.and_then(|gone| gone.status(told.last.as_ref(), relayed.named))
             {
-                let _ = write(&stated(owner, ends, &status), &mut &ends.statuses);
+                let _ = write(&status, &mut &ends.statuses);
                 told.next = now + AGAIN;
             }
         }
+    }
+    if let Some(heard) = &heard {
+        heard.ended(said);
     }
 }
 
@@ -560,9 +634,8 @@ pub fn finish_each(owners: &[Relayed<'_>], ends: &Ends) -> Vec<(usize, io::Error
     for (owner, relayed) in owners.iter().enumerate() {
         let left = [relayed.cell.take(), relayed.cell.take()];
         let written = left.iter().flatten().try_for_each(|status| {
-            let status = stated(owner, ends, status);
             loop {
-                match write(&status, &mut pipe) {
+                match write(status, &mut pipe) {
                     Err(full) if full.kind() == io::ErrorKind::WouldBlock && offers > 0 => {
                         offers -= 1;
                         std::thread::sleep(RELAY);
@@ -609,6 +682,15 @@ fn read<T>(mut pipe: impl Read, decoded: impl Fn(&[u8]) -> Result<T, LinkError>)
 /// Reads the next frame of `pipe`, the read end of a status pipe, without a wait ([`read`]).
 pub fn next(pipe: &mut PipeReader) -> Next {
     read(pipe, decode)
+}
+
+/// [`next`] with the version word the frame's head states beside its status, read ahead of the decode: the
+/// link version its writer reads its own messages in (READER-S-VERSION of `child`).
+pub fn stated(pipe: &mut PipeReader) -> Next<(u16, Box<Status>)> {
+    read(pipe, |frame| {
+        let version = link::version_of(frame);
+        decode(frame).and_then(|status| Ok((version?, status)))
+    })
 }
 
 #[cfg(test)]

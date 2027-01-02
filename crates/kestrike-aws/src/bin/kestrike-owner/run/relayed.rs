@@ -18,7 +18,7 @@ pub(crate) fn relayed<T>(
         let (publishing, published) = mpsc::channel();
         let relay = std::thread::Builder::new().name("owner-statuses".to_owned());
         let started = relay.spawn_scoped(scope, move || {
-            relay_each(owners, ends, published);
+            relay_each(owners, ends, published, &mut |refused| said(err, refused));
         });
         if let Err(error) = started {
             said(

@@ -215,24 +215,6 @@ pub(crate) type Built = dyn Fn(&Host) -> Result<BuiltHere, BuiltElsewhere>;
 pub(crate) const NO_INBOX: &str = "this run was started by a supervisor that hands on no nominations: it named \
                                    a status descriptor and no inbox descriptor, and the run reads no inbox pipe";
 
-#[cfg(test)]
-thread_local! {
-    /// The word a case gives the next run of the calling thread in the place of what the process's
-    /// environment holds for the inbox descriptor: `Some(None)` for an environment with no such word.
-    pub(crate) static INBOX: std::cell::Cell<Option<Option<OsString>>> =
-        const { std::cell::Cell::new(None) };
-}
-
-/// The word the process's environment holds under `frames::INBOX_NAME`: the number under which the run's
-/// supervisor left the read end of its inbox pipe open.
-fn inbox_word() -> Option<OsString> {
-    #[cfg(test)]
-    if let Some(given) = INBOX.take() {
-        return given;
-    }
-    std::env::var_os(frames::INBOX_NAME)
-}
-
 pub(crate) type Entered<'a> =
     dyn Fn(&Config, &Path, (u64, u64, usize), (CpuSet, u32)) -> Result<Seated, String> + 'a;
 
@@ -848,13 +830,15 @@ impl Start<'_> {
 
     /// Runs the command line `words` to the run's status (REFUSE-BEFORE-ACCESS, DRAINED), with the inbox
     /// descriptor the process's environment names under `frames::INBOX_NAME`, where it names one
-    /// ([`inbox_word`]).
+    /// (`std::env::var_os`): the run reads that word itself, inside this function, and no caller hands it one.
     pub(crate) fn run(mut self, words: &[OsString]) -> u8 {
         let Some((words, status)) = Words::relayed(words) else {
             let _ = writeln!(self.err, "kestrike-owner: {}", usage());
             return End::Refused.status();
         };
-        let inbox = inbox_word();
+        // The word the process's own environment holds for the inbox descriptor: the number under which
+        // the run's supervisor left the read end of its inbox pipe open. No case gives it in another way.
+        let inbox = std::env::var_os(frames::INBOX_NAME);
         // The two descriptors are the supervisor's words, as the command line is: a number that names no
         // write end of a status pipe, one that names no read end of an inbox pipe and an inbox pipe with no
         // status pipe each refuse the run.
