@@ -2,8 +2,10 @@
 //! traces that `quint run --mbt` writes, and the check of the model's `step` declaration.
 //! [`fixtures!`] builds a replay's table of embedded traces, [`plain`] reads each number of a trace
 //! as one integer type, [`opened`] checks a trace's model digest and length ahead of its first
-//! state, and [`step_line`] holds a model's text to the choices that its replay drives. Each replay
-//! interprets its own model's steps.
+//! state, and [`step_line`] holds a model's text to the choices that its replay drives. [`Unique`]
+//! reads a JSON value and refuses an object that names a member twice; the replay of TLC's
+//! behaviors in `storage::recovery_replay_tests` takes it too. Each replay interprets its own
+//! model's steps.
 //!
 //! A trace's number is a single-member `#bigint` object whose text parses as the replay's integer
 //! type, or a JSON integer that type represents; [`plain`] refuses every other number as
@@ -580,7 +582,8 @@ fn parsed(json: &str) -> Result<Value, String> {
 }
 
 /// Each object in the JSON value has distinct member names.
-struct Unique(Value);
+#[derive(PartialEq)]
+pub(super) struct Unique(pub(super) Value);
 
 impl<'de> serde::Deserialize<'de> for Unique {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
