@@ -772,31 +772,18 @@ pub(crate) fn only(signal: libc::c_int) -> libc::sigset_t {
     }
 }
 
-/// Whether a containment set the terminal's signals ignored for good: a hosted runtime ahead of its telling
-/// of a containment, a thread ahead of its park, or a
-/// controller supervisor ahead of its exchange. The value stays `true` also where no thread is parked, as behind an
-/// exchange that the controller acknowledged; no program of this repository
-/// that installs the guard starts a controller supervisor. Who installs or restores the action of SIGINT or SIGHUP holds
-/// the lock over it, and leaves the action as it is while the value is `true`.
+/// Whether a park set the terminal's signals ignored for good. Who installs or restores the action of SIGINT or SIGHUP
+/// holds the lock over it, and leaves the action as it is while the value is `true`.
 static PARKED: Mutex<bool> = Mutex::new(false);
 
-/// Locks [`PARKED`]. NO HOLDER WAITS UNDER THE LOCK: each holder outside the cases makes calls that set or read a signal's action or the
-/// calling thread's mask and nothing else, so what stands behind [`ignore_terminal_signals`], a hosted runtime's telling
-/// of a containment among it, stands behind no wait on a thread, a file or a clock. A caller that installs or restores
-/// the action of SIGINT or SIGHUP holds the returned lock across
+/// Locks [`PARKED`]. A caller that installs or restores the action of SIGINT or SIGHUP holds the returned lock across
 /// the change, and makes none while the value is `true`.
 pub(crate) fn signals_ignored() -> MutexGuard<'static, bool> {
     PARKED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Sets SIGINT, SIGHUP and SIGQUIT ignored for the process, ahead of a hosted runtime's telling of a
-/// containment, of a park or of a controller supervisor's
-/// exchange, and sets [`PARKED`]. It reads no result of the three `signal` calls: the call has no failure for one of
-/// these three numbers with `SIG_IGN`. The serving guard's
-/// install and its drop change neither SIGINT's action nor SIGHUP's while the latch reads `true`. This function, which
-/// reads the latch as well, sets all three again at each call, also where the latch reads `true`. The call
-/// allocates nothing: it takes the lock of [`PARKED`], a static's, makes three `signal` calls and returns the lock, so a
-/// caller that takes a lock of its own behind the call holds neither under the other.
+/// Sets SIGINT, SIGHUP and SIGQUIT ignored for the process, ahead of a park. SIGINT and SIGHUP stay so, since each caller
+/// of [`signals_ignored`] leaves their actions alone behind it.
 pub(crate) fn ignore_terminal_signals() {
     let mut parked = signals_ignored();
     *parked = true;

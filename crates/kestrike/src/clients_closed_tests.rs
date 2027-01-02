@@ -170,9 +170,14 @@
 //! end. So do the cases of `gates_closed_tests`, of
 //! `sequences_closed_tests` and of `sim::chaos_guard_tests` that hold such
 //! a copy, each case of the library's test target that holds a crate's
-//! whole `src` tree at once by a reader of its own, and each case of that
-//! target that calls [`reached`], whose first call reads such a map. The
-//! lock bounds how many of those copies stand at once in the test process,
+//! whole `src` tree at once by a reader of its own, but for two, and each
+//! case of that target that calls [`reached`], whose first call reads such
+//! a map. The two are `the_catalog_and_the_call_sites_agree` and
+//! `each_fixture_fails_its_own_rule` of `sim::chaos_guard_tests`, whose
+//! file a verification ledger freezes: each holds its copy of this crate's
+//! `src` tree with no lock, and so can stand beside one holder of it. The
+//! lock bounds how many of the other copies stand at once in the test
+//! process,
 //! whose peak resident memory the workspace lane holds to
 //! `LIBRARY_PEAK_MIB` of `scripts/rust-lane.sh`, to the copies of one case.
 //! A new case that holds such a copy takes the lock.
@@ -237,7 +242,8 @@ pub(crate) type Files = BTreeMap<String, String>;
 
 /// Held from its first statement to its end by each case of the library's
 /// test target that holds a copy of the workspace's sources of its own, a
-/// crate's whole `src` tree among them, or that calls [`reached`]. libtest
+/// crate's whole `src` tree among them, or that calls [`reached`], but for
+/// the two cases of `sim::chaos_guard_tests` that this module's text names. libtest
 /// runs the cases on threads of one process, so without the lock the copies
 /// of every such case in flight stand in that process at once. No helper
 /// takes the lock: a case that held it and called such a helper would wait

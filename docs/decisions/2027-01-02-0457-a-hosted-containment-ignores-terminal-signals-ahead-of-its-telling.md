@@ -31,8 +31,12 @@ the signals' latch, makes three `signal` calls and allocates nothing.
 That lock has three holders, that function and the install and the drop
 of the serving guard (`crates/kestrike/src/net/serving.rs`), and each
 makes calls that set or read a signal's action or the calling thread's
-mask and nothing else. The lock's text states that as its rule, NO
-HOLDER WAITS UNDER THE LOCK.
+mask and nothing else. The module text of `contained.rs` states that as
+its rule, NO HOLDER WAITS UNDER THE LATCH'S LOCK: the latch's own file
+stands under a path that the ledger of recovery and handoff freezes
+(`frozen_paths` of `verification/recovery-and-handoff/project.yaml`) and
+keeps the text it has, which says that a park sets the three and does
+not name the controller's exchange or the runtime's telling.
 
 What a caller sees: behind a `kestrike_start` that returned
 `KESTRIKE_START_CONTAINED`, and behind a `kestrike_stop` that returned

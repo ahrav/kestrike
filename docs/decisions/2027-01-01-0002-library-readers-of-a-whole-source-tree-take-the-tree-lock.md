@@ -41,6 +41,14 @@ holder that took none:
   of `native/dma.rs`. Read alone, each of the five holds about one
   tree more than a case that reads nothing, the last two as the first
   three. Each now takes `ONE_TREE` as its first statement.
+  Of 2027-01-02: the two of `sim/chaos_guard_tests.rs` take no lock in
+  the change that lands. Their file stands under a path that the ledger
+  of recovery and handoff froze behind this decision (`frozen_paths` of
+  `verification/recovery-and-handoff/project.yaml`), so their lock is a
+  change of that file's own. Until it lands each of the two can hold its
+  copy of this crate's `src` tree beside one holder of the lock, as on
+  the main branch ahead of this decision, and the first row under the
+  limits below was read with all five under the lock.
 - The first call of `clients_closed_tests::reached` in a process holds
   the adapter rule's whole map of the workspace while `reached_outside`
   computes its result, and keeps that result alone: the few files a
