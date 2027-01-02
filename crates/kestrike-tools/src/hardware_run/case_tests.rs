@@ -694,8 +694,12 @@ fn an_input_that_differs_from_the_role_s_declared_value_fails_the_case_unstarted
 /// The recorded row's case writes its environment to a file, and the script's lane gave it four
 /// lines. The tool's case holds those four and one line more, under the head's mark `ready-file`:
 /// [`READY_FILE`], set once, to `<stem>.ready` of the run's directory, where the lane has made
-/// no file. A lane that names the file only to some cases, one that names another path than the
-/// one beside the case's transcripts, and one that makes the file itself each fail here.
+/// no file. The stand-in looks at that path itself, ahead of the row's own lines: its `ls` of
+/// the entry fails by the system's words for an entry that is not found, so nothing stood there
+/// at the case's start. A lane that names the file only to some cases, one that names another
+/// path than the one beside the case's transcripts, and one that makes the file itself each fail
+/// here, the last also where it removes the file behind the case; a look that fails by another
+/// error shows no absence.
 #[test]
 fn a_case_s_environment_holds_its_inputs_the_episode_its_readiness_file_and_no_other_lane_variable()
 {
@@ -703,6 +707,12 @@ fn a_case_s_environment_holds_its_inputs_the_episode_its_readiness_file_and_no_o
     assert!(matches!(output(&row, "seen"), Value::Array(lines) if lines.len() == 4));
     assert!(!mark(&document(), "ready-file").is_empty());
     let bench = laid(&row);
+    let then = fs::read_to_string(bench.at("then")).expect("the row's stand-in reads");
+    let looks = format!(
+        "LC_ALL=C /usr/bin/ls -d \"${READY_FILE}\" > '{}/looked' 2>&1\n",
+        bench.root()
+    );
+    bench.set("then", &format!("{looks}{then}"));
     held_to_row(&row, &bench);
     let seen = fs::read_to_string(bench.at("seen")).expect("the case wrote its environment");
     let name = format!("{READY_FILE}=");
@@ -712,8 +722,12 @@ fn a_case_s_environment_holds_its_inputs_the_episode_its_readiness_file_and_no_o
         .collect();
     let path = format!("{}/the-case.ready", RUN.replace("{root}", bench.root()));
     assert_eq!(named, [path.as_str()]);
-    let stands = fs::symlink_metadata(&path);
-    assert!(stands.is_err(), "the lane makes no file: {stands:?}");
+    let looked = fs::read_to_string(bench.at("looked")).expect("the stand-in looked");
+    let none = format!("'{path}': No such file or directory\n");
+    assert!(
+        looked.ends_with(&none) && looked.lines().count() == 1,
+        "the lane makes no file: {looked:?}"
+    );
 }
 
 /// `publish` appends an event of `kind` for `role` to the bench's observer log using profile
