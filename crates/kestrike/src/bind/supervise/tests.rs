@@ -5350,6 +5350,51 @@ fn the_shell_says_once_that_its_record_reads_emptied_and_what_its_agent_still_ho
     );
 }
 
+/// The shell says which entry of an erased cycle its agent still holds, in the turn that reads the emptying
+/// and in no later one. A supervision stands over a keyed stage whose child writes a setup fault's final
+/// status and stays. Once a report carries that status's entry, the record's file is cut to no byte in
+/// place, as a reset leaves it, and the script waits for two more reports, so the turn that read the
+/// emptying has returned and a turn behind it has run. What the shell said is one line, with the count 1
+/// and the stage's volume. A shell that dropped what the turn returned would say nothing, one that said
+/// the count alone would name no volume, and one that said the line at each turn behind the emptying
+/// would say it twice.
+#[test]
+fn the_shell_says_once_which_entry_of_an_erased_cycle_its_agent_still_holds() {
+    exact_child::run(
+        "bind::supervise::tests::the_shell_says_once_which_entry_of_an_erased_cycle_its_agent_still_holds",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::keyed("supervise-reset-held");
+            let cell = StatusCell::default();
+            let laid = |incarnation: Incarnation, _: Option<Ended>| {
+                vec![("fault", attempted(&stage, incarnation))]
+            };
+            let (ended, said) = staged(&stage, &["t,f=fault,b,i"], &cell, &laid, |stage| {
+                let carries = |report: &HostReport| !report.entries.is_empty();
+                let ahead = until("a report that carries the entry", || {
+                    sealed(stage).filter(carries)
+                });
+                let named = stage.state.join(RECORD_NAME);
+                let record = fs::OpenOptions::new().write(true).open(&named).unwrap();
+                record.set_len(0).unwrap();
+                drop(record);
+                until("two reports behind the emptying", || {
+                    sealed(stage).filter(|report| report.sequence >= ahead.sequence + 2)
+                });
+            });
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            let line = format!(
+                "kestrike-owner: supervise: the record reads emptied, as a reset leaves it; entries of \
+                 the erased cycle still held: 1, of volume {}; a report carries such an entry for at \
+                 most three status periods behind its status, and it says nothing of the store behind \
+                 the reset\n",
+                stage.volume().as_str()
+            );
+            assert_eq!(said, line);
+        },
+    );
+}
+
 /// Foreign bytes left at the report file's name ahead of a supervision change no line of the supervisor's
 /// record and no start: over a state directory whose report file holds bytes of another writer, the shell
 /// says nothing, its record and the labels of its starts are those of a supervision over a directory with

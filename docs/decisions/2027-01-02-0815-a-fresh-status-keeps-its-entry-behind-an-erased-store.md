@@ -105,15 +105,19 @@ of `crates/kestrike/src/host/agent_tests.rs` hold the function at the agent.
 of `crates/kestrike/src/bind/supervise/volumes_tests.rs` holds it over two
 ranges of a shared drive.
 `the_shell_says_once_that_its_record_reads_emptied_and_what_its_agent_still_holds`
-of the supervisor's cases runs a supervision through the line.
+and `the_shell_says_once_which_entry_of_an_erased_cycle_its_agent_still_holds`
+of the supervisor's cases run a supervision through the line, over an agent
+that holds no entry and over one that holds the entry of its child's status.
+`a_full_report_seals_the_fresh_rows_entries_ahead_of_a_status_that_stays_behind_erased`
+fills a report to the entry cap behind the word: the status that stays
+stands behind the fresh rows of its pass, whose order stands, and is the one
+that gives way.
 `RB-blocker.md` says what ends at the emptying, what stays and what the line
 reads, and `RB-activation.md` orders the wait behind a `reset`.
 
 Limits: the statuses of the cases are the cases' own, and no owner, no store
-and no reset command runs in them. The case that runs a shell through the line
-runs it over an agent that holds no entry, and the line that names a volume is
-held as the sealer's return and as words.
+and no reset command runs in them. In the two cases that run a shell through
+the line the emptying is the case's cut of the record's file.
 Under a sync, which no caller of the word
 gives, the health bit and a heartbeat read no row of the volume while the seal
-still carries the entry. At the entry cap the status that stays stands behind
-the fresh rows of its pass. No shipped build runs a supervisor's host agent.
+still carries the entry. No shipped build runs a supervisor's host agent.

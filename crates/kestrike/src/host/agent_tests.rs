@@ -6205,6 +6205,44 @@ fn erased_leaves_host_health_no_row_of_its_volume_under_a_sync() {
     assert_eq!(shards, [3], "the status that stays keeps its entry");
 }
 
+/// In a full report a status that stays behind [`Agent::erased`] stands behind the fresh rows, whose order
+/// stands. An agent with no sync takes serving statuses of [`MAX_ENTRIES`] + 1 volumes: its report holds the
+/// entries of the first [`MAX_ENTRIES`] rows, in the rows' order. Told that the first volume's store was
+/// erased, the agent seals the entries of the rows of shards 2 to [`MAX_ENTRIES`] + 1, in that order, and
+/// leaves the first volume's out: the status that stays is the one that gives way. Told the same of the
+/// second volume, it seals the entries of the rows that are left, in their order, and behind them the first
+/// volume's, in the one place the rows leave. An agent that kept a status that stays at its row's place
+/// would seal shard 1's entry ahead of the rows in the second report, and one that sealed no such status
+/// in a full report would leave the last place of the third empty.
+#[test]
+fn a_full_report_seals_the_fresh_rows_entries_ahead_of_a_status_that_stays_behind_erased() {
+    let cap = MAX_ENTRIES as u32;
+    let all: Vec<Status> = (1..=cap + 1).map(reporting_status).collect();
+    let mut agent = agent();
+    let shards = |agent: &mut Agent, now: u64, statuses: &[Status]| -> Vec<u32> {
+        let entries = sealed_entries(agent, now, statuses, None);
+        entries.iter().map(|entry| entry.shard.get()).collect()
+    };
+    assert_eq!(
+        shards(&mut agent, 0, &all),
+        (1..=cap).collect::<Vec<_>>(),
+        "the cap leaves the last row's entry out"
+    );
+    agent.erased(all[0].volume);
+    assert_eq!(
+        shards(&mut agent, REPORT_US, &[]),
+        (2..=cap + 1).collect::<Vec<_>>(),
+        "the status that stays gives way to the fresh rows"
+    );
+    agent.erased(all[1].volume);
+    let behind: Vec<u32> = (3..=cap + 1).chain([1]).collect();
+    assert_eq!(
+        shards(&mut agent, 2 * REPORT_US, &[]),
+        behind,
+        "the first status that stays takes the place the rows leave"
+    );
+}
+
 /// A final held status is judged against the last sync alone. After a sync whose record moved two attempts past the
 /// restart's read and then a lagging sync of a record older than the read, the restart's final held status latches,
 /// since a record older than the read supports a latch. The latch stands on a turn with no sync and clears on the
