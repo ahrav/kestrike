@@ -219,13 +219,43 @@ pub(super) fn unclaimed_above(
     })
 }
 
+/// INSIDE-NO-OTHER from above: whether the directory that `other` holds lies below that of `lock` and is no
+/// `owner.<k>` directly below it. Each step of the climb opens `..` of a held directory and compares it by device and
+/// inode, so the answer is of the directory that the caller holds, whatever a name leads to. The caller tells the
+/// directory of `lock` itself apart.
+///
+/// # Errors
+///
+/// The error of a step that does not open or read: where the directory lies is then not shown.
+pub(super) fn below(lock: &OwnerLock, other: &HeldDirectory) -> io::Result<bool> {
+    let (own, held) = (lock.directory().metadata()?, other.metadata()?);
+    let mut above = other.parent()?;
+    if above.is(&own)? {
+        let named = |owner: PathBuf| own_directory(lock.directory(), &owner);
+        let mut owners = owners(lock.state_dir()).map(named);
+        return Ok(!owners.any(|owner| owner.is_ok_and(|owner| owner.is(&held).unwrap_or(false))));
+    }
+    loop {
+        let next = above.parent()?;
+        // `..` of the root directory is the root directory.
+        if next.place()? == above.place()? {
+            return Ok(false);
+        }
+        if next.is(&own)? {
+            return Ok(true);
+        }
+        above = next;
+    }
+}
+
 /// `over` is the directory's own record of an earlier boot where the bind goes over it.
 ///
 /// A first bind asks that no directory above its own holds an entry at the record's name, but the directory of the
-/// drive that its `owner.<k>` belongs to, and that its command names no other owner's directory below its own. A
-/// bind over `over` asks less, since both records can stand by then and refusing it would leave its devices down at
-/// every boot: each record above must read and name none of the devices of `over`. Either way no device that the bind
-/// records is recorded above it as well, so no device has two owners (ONE-CLAIM-ABOVE).
+/// drive that its `owner.<k>` belongs to; its consult of the other owners' records asks that none of their directories
+/// lies below its own ([`below`]). A bind over `over` asks less, since both records can stand by then and refusing it
+/// would leave its devices down at every boot: each record above must read and name none of the devices of `over`.
+/// Either way no device that the bind records is recorded above it as well, so no device has two owners
+/// (ONE-CLAIM-ABOVE).
 ///
 /// # Errors
 ///
@@ -252,16 +282,6 @@ pub(super) fn check(
         unclaimed_above(lock, |held| held.shares_device(earlier))?;
     } else {
         outside(own, drive.as_ref().map(|place| place.root), |_| false)?;
-        for other in request.others {
-            // The consult of the other owners' records refuses a name that leads to no directory.
-            let Ok(named) = fs::canonicalize(other) else {
-                continue;
-            };
-            let owner = named.parent() == Some(own) && owner_index(&named).is_some();
-            if named != own && named.starts_with(own) && !owner {
-                return broken(other, RootRule::Above);
-            }
-        }
     }
     let Some(OwnerPlace { root, drive, .. }) = drive else {
         return Ok(());

@@ -2,7 +2,9 @@
 //! for each owner's network function.
 
 use std::fs;
+use std::io;
 use std::net::Ipv4Addr;
+use std::os::unix::fs::symlink;
 use std::panic::{AssertUnwindSafe, catch_unwind, panic_any};
 use std::path::{Path, PathBuf};
 
@@ -19,7 +21,7 @@ use super::fixture::{
     record_at,
 };
 use super::kind::DeviceRequest;
-use super::mappings::Mappings;
+use super::mappings::{Mappings, MappingsError};
 use super::replay_control::{Ahead, ahead_of};
 
 struct Function {
@@ -573,6 +575,112 @@ fn a_rebind_below_a_record_that_claims_its_device_or_does_not_read_is_refused_an
     assert!(
         passed.is_empty(),
         "no refusal by the record above: {passed:#?}"
+    );
+}
+
+/// A name can lead to no directory, or elsewhere, when the bind begins, and below the bind's own directory by the
+/// time that the bind reads the record there.
+#[test]
+fn a_first_bind_holds_the_directory_that_it_consults_to_the_rule_whatever_its_name_led_to_before() {
+    type Arranged = fn(&Root, &Path, &Path) -> Option<Ahead>;
+    type Answer = fn(&Path) -> String;
+    let above: Answer = |named| broken("Above", named);
+    let no_directory: Answer = |_| "Mappings(Format(\"state directory\"))".to_owned();
+    let absent: Answer = |_| {
+        let error = io::Error::from_raw_os_error(libc::ENOENT);
+        BindError::Mappings(MappingsError::Io(error)).to_string()
+    };
+    let bound: Answer = |_| "bound".to_owned();
+    let rows: [(&str, Arranged, Answer); 7] = [
+        (
+            "the directory below",
+            |_, below, named| {
+                symlink(below, named).unwrap();
+                None
+            },
+            above,
+        ),
+        (
+            "no entry, then the directory below",
+            |_, below, named| {
+                let (below, named) = (below.to_owned(), named.to_owned());
+                Some(ahead_of("consultRecords", move || {
+                    symlink(below, named).unwrap()
+                }))
+            },
+            above,
+        ),
+        (
+            "another directory, then the one below",
+            |root, below, named| {
+                let beside = root.fixture.root.join("beside");
+                owner_dir(&beside).unwrap();
+                symlink(beside, named).unwrap();
+                let (below, named) = (below.to_owned(), named.to_owned());
+                Some(ahead_of("consultRecords", move || {
+                    fs::remove_file(&named).unwrap();
+                    symlink(below, named).unwrap();
+                }))
+            },
+            above,
+        ),
+        (
+            "a directory two levels below",
+            |_, below, named| {
+                let deeper = below.join("owner.0");
+                owner_dir(&deeper).unwrap();
+                symlink(deeper, named).unwrap();
+                None
+            },
+            above,
+        ),
+        (
+            "a regular file below",
+            |root, _, named| {
+                let file = root.drive().join("notes");
+                fs::write(&file, "").unwrap();
+                symlink(file, named).unwrap();
+                None
+            },
+            no_directory,
+        ),
+        ("no entry", |_, _, _| None, absent),
+        (
+            "the bind's own directory, by a link inside it",
+            |root, _, named| {
+                let own = root.drive().join("own");
+                symlink(root.drive(), &own).unwrap();
+                symlink(own, named).unwrap();
+                None
+            },
+            bound,
+        ),
+    ];
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for (case, arranged, answer) in rows {
+        let root = Root::new();
+        let below = root.drive().join("shard7");
+        root.bind(below.clone(), (None, Some(0)), &[]).unwrap();
+        let named = root.fixture.root.join("named");
+        let ahead = arranged(&root, &below, &named);
+        let first = root.bind(
+            root.drive(),
+            (Some(VOLUME), None),
+            std::slice::from_ref(&named),
+        );
+        drop(ahead);
+        let bound = first.is_ok();
+        seen.push((
+            case,
+            refused(first),
+            mappings_path(&root.drive()).exists() == bound,
+        ));
+        expected.push((case, answer(&named), true));
+    }
+    assert_eq!(
+        seen, expected,
+        "(the name's directory, the answer, a record of a bind alone)"
     );
 }
 

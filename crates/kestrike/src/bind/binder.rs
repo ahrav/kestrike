@@ -335,7 +335,11 @@ struct Consulted<'a> {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Consult {
-    Bind,
+    /// A bind over no record of its own directory. Its consult also holds the directories of `others` to the place
+    /// that [`owners_root::below`] asks.
+    FirstBind,
+    /// A bind over its directory's record of an earlier boot.
+    Rebind,
     Release,
     Clear,
 }
@@ -2181,7 +2185,11 @@ impl<K: Kernel> Binder<K> {
             })
             .collect();
         checkpoint::step("consultRecords", "", || {
-            self.check_unrecorded(lock, &consulted, request.others, Consult::Bind)?;
+            let caller = match over {
+                Some(_) => Consult::Rebind,
+                None => Consult::FirstBind,
+            };
+            self.check_unrecorded(lock, &consulted, request.others, caller)?;
             over.map_or(Ok(()), |over| {
                 self.check_above(lock, &consulted, &over.record)
             })
@@ -2613,6 +2621,12 @@ impl<K: Kernel> Binder<K> {
             if !held.is(&still).map_err(io)? {
                 return Err(replaced());
             }
+            // The climb starts at the directory that the record was read through and that the name still leads to, so
+            // a name that led elsewhere before, or to no directory, excuses nothing.
+            if caller == Consult::FirstBind && owners_root::below(lock, &held).map_err(io)? {
+                let (state_dir, rule) = (state_dir.clone(), RootRule::Above);
+                return Err(BindError::Root { state_dir, rule });
+            }
             let Some(mappings) = mappings else {
                 continue;
             };
@@ -2633,9 +2647,10 @@ impl<K: Kernel> Binder<K> {
                 let running = |device: &&Consulted<'_>| {
                     there(device) && (caller != Consult::Clear || named(device))
                 };
+                let binds = matches!(caller, Consult::FirstBind | Consult::Rebind);
                 let held = match earlier {
                     true => (devices.iter())
-                        .find(|device| caller == Consult::Bind && named(device))
+                        .find(|device| binds && named(device))
                         .map(|device| {
                             let (boot, at) = (boot(), at());
                             (device, OtherRecord::Named { boot, at })
