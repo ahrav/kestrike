@@ -802,12 +802,9 @@ later record that closed either. With no such record, or where one of the reads 
     committed the bump, which left the record at `E = 1` before the own pair asked for the reservation, and the
     host's store client withdrew on it: the client refuses every later request. The park's first role read is
     refused there and ends the incarnation (`Rerun::Records` in `host/exit.rs`, `wait_with` in `host/serve.rs`),
-    and the request ends with it, at most one view period after it appeared. NOT KEPT: the park offers its
-    parked status as it begins and takes its first role read behind that, and the code names no bound of time
-    between the two. A process that stands still between them for longer than a view period, as a process that
-    gets no processor time does, leaves the entry standing longer than one view period, and no case shows that
-    history. From an entry that still stands after one view period, conclude neither that the request stands nor
-    that the host's store client is usable. The park's first role read is
+    and the request ends with it, at most one view period after it appeared. NOT KEPT on one input, which no
+    case plays: a process that stands still for longer than a view period between the park's first offer of its
+    parked status and its first role read. The park's first role read is
     refused there and ends the incarnation (`Rerun::Records` in `host/exit.rs`, `wait_with` in `host/serve.rs`),
     and the request ends with it, ahead of the park's first period: the park offered its status once, so the entry
     may reach no report (step 1). The cause is the host's watermark

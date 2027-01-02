@@ -25,7 +25,7 @@
 
 use super::super::adapters::{FRAGMENT, drive};
 use super::super::fetch::Outcome;
-use super::super::frame::{Header, Kind, Status};
+use super::super::frame::{Header, Kind, Status, parse};
 use super::super::geometry::FragmentGeometry;
 use super::super::owner::OwnerConfig;
 use super::super::owner_tests::{OWNER, PRINCIPALS, key, payload};
@@ -247,6 +247,89 @@ fn terminals(frames: &[Header]) -> Vec<Terminal> {
             (frame.kind, frame.request, frame.key, status)
         })
         .collect()
+}
+
+/// Every frame the owner sent toward `peer` since the link was last read, in send order; the link keeps none of
+/// them. A datagram that does not parse fails the case, where [`Scene::sent`] and [`Scene::replies`] pass over it.
+fn every(scene: &mut Scene<'_, '_>, peer: usize) -> Vec<Header> {
+    let crc = Crc32c::detect();
+    let (mut frames, mut unparsed) = (Vec::new(), 0_u32);
+    scene.nets[peer].borrow_mut().retain(0, |bytes| {
+        match parse(crc, bytes, false) {
+            Ok(frame) => frames.push(frame.header()),
+            Err(_) => unparsed += 1,
+        }
+        false
+    });
+    assert_eq!(
+        unparsed, 0,
+        "each datagram toward peer {peer} parses: {frames:?} beside the ones that do not"
+    );
+    frames
+}
+
+/// The request of the GET that joins the granted fill, from peer 0: another number than the PUT's, `request(1, 1)`
+/// from peer 1, so a terminal that names the other link's request fails its comparison.
+fn follower() -> u64 {
+    request(0, 1)
+}
+
+/// Begins an upload of `object` under key 21 from peer 1 as `request(1, 1)` and sends its PREPARE, whose turns
+/// run under a held capture mutex, so the reservation loses its one try, reads no log and is granted. Each phase
+/// reads every datagram that left toward either peer: the BEGIN draws its authority and the PREPARE its READY on
+/// the producer's link, and no terminal leaves on either link. Returns what [`send_prepare`] returns.
+fn granted_behind_a_lost_try(scene: &mut Scene<'_, '_>, object: &[u8]) -> (u64, u8, u64, u32) {
+    let (at, name, storage) = (request(1, 1), 21, scene.storage);
+    let lost = storage.capture_lost();
+    let _ = (every(scene, 1), every(scene, 0));
+    let begin = scene.frame(1, Kind::PutBegin, at, name, |_| {});
+    scene.inject(1, &begin);
+    scene.turns(4);
+    let (toward_put, toward_get) = (every(scene, 1), every(scene, 0));
+    let puts: Vec<_> = (toward_put.iter().filter(|frame| frame.kind.is_put())).collect();
+    assert!(
+        matches!(puts[..], [authority] if authority.kind == Kind::PutAuthority && authority.allocation != 0)
+            && terminals(&toward_get).is_empty(),
+        "premise: the BEGIN draws its authority: {toward_put:?} and {toward_get:?}"
+    );
+    let (serial, body_len) = (puts[0].allocation, object.len() as u32);
+    let header = scene.frame(
+        1,
+        Kind::PutPrepare,
+        at,
+        name,
+        prepare(serial, body_len, 60_000),
+    );
+    scene.inject(1, &header);
+    (storage.with_suffix(|_| scene.turns(4))).expect("premise: a free capture mutex");
+    let (toward_put, toward_get) = (every(scene, 1), every(scene, 0));
+    let puts: Vec<Reply> = (toward_put.iter().filter(|frame| frame.kind.is_put()))
+        .map(|frame| (frame.kind, error(frame)))
+        .collect();
+    assert_eq!(
+        (
+            puts.as_slice(),
+            terminals(&toward_put),
+            terminals(&toward_get),
+            storage.capture_lost() - lost
+        ),
+        (&[(Kind::PutReady, None)][..], vec![], vec![], 1),
+        "premise: the PUT is granted behind its one lost try, and no terminal leaves on either link"
+    );
+    (at, name, serial, body_len)
+}
+
+/// Sends the GET of key 21 from peer 0 as [`follower`] and reads every datagram that left toward either peer in
+/// the four turns behind it: the GET parks on the granted fill, and no terminal leaves on either link.
+fn joined(scene: &mut Scene<'_, '_>) {
+    let get = scene.get(0, follower(), 21);
+    scene.inject(0, &get);
+    scene.turns(4);
+    let early = (terminals(&every(scene, 1)), terminals(&every(scene, 0)));
+    assert!(
+        scene.owner.parked_count() == 1 && early == (vec![], vec![]),
+        "premise: the GET joins the granted fill and waits for it: {early:?}"
+    );
 }
 
 /// The journal's side of the owner's PUT report: the reservations refused, those of them refused for want of the
@@ -1009,37 +1092,22 @@ fn a_publication_under_a_log_at_its_bound_ends_object_pressure_behind_a_lost_try
 
 /// The terminals a PUT and a GET that joined its fill read where the publication refuses the fill: the PUT's
 /// request, then the terminals toward the PUT's peer and those toward the GET's. The PUT is granted behind a lost
-/// try of the capture mutex, a GET of its key from the other peer parks on the upload, and the publication's
-/// refusal answers both. Each link of that road is read: the READY behind the one lost try, the GET parked with no
-/// terminal ahead of the fragments, the payload written, one refused publication and no refused reservation, and
-/// the GET answered.
+/// try of the capture mutex, a GET of its key from the other peer parks on the upload under another request
+/// number, and the publication's refusal answers both. Each link of that road is read whole in each phase: the
+/// READY behind the one lost try, the GET parked with no terminal ahead of the fragments, the payload written, one
+/// refused publication and no refused reservation, and the GET answered.
 fn refused_with_a_joined_get(
     scene: &mut Scene<'_, '_>,
     object: &[u8],
 ) -> (u64, Vec<Terminal>, Vec<Terminal>) {
-    let storage = scene.storage;
-    let lost = storage.capture_lost();
     let before = (
         scene.owner.put_report(),
         scene.owner.volume_report().writes_submitted,
     );
-    let prepare = send_prepare(scene, 1, 21, object);
-    (storage.with_suffix(|_| scene.turns(4))).expect("premise: a free capture mutex");
-    assert_eq!(
-        (replies(scene).as_slice(), storage.capture_lost() - lost),
-        (&[(Kind::PutReady, None)][..], 1),
-        "premise: the PUT is granted behind its one lost try"
-    );
-    let get = scene.get(0, request(1, 1), 21);
-    scene.inject(0, &get);
-    scene.turns(4);
-    let early = terminals(&scene.sent(0));
-    assert!(
-        scene.owner.parked_count() == 1 && early.is_empty(),
-        "premise: the GET joins the granted fill and waits for it: {early:?}"
-    );
+    let prepare = granted_behind_a_lost_try(scene, object);
+    joined(scene);
     send_fragments(scene, prepare, object);
-    let (put, got) = (terminals(&scene.sent(1)), terminals(&scene.sent(0)));
+    let (put, got) = (terminals(&every(scene, 1)), terminals(&every(scene, 0)));
     let after = scene.owner.put_report();
     assert_eq!(
         (
@@ -1062,17 +1130,13 @@ fn a_get_joined_to_a_put_refused_under_a_log_that_never_opened_reads_contended_a
             let storage = scene.storage;
             (storage.with_suffix(|log| log.require())).expect("premise: a free capture mutex");
             let object = payload(1_000, 43);
-            let prepare = send_prepare(&mut scene, 1, 21, &object);
-            (storage.with_suffix(|_| scene.turns(4))).expect("premise: a free capture mutex");
-            assert_eq!(replies(&mut scene), [(Kind::PutReady, None)]);
-            let get = scene.get(0, request(1, 1), 21);
-            scene.inject(0, &get);
-            scene.turns(4);
+            let prepare = granted_behind_a_lost_try(&mut scene, &object);
+            joined(&mut scene);
             send_fragments(&mut scene, prepare, &object);
             assert_eq!(
                 (
-                    terminals(&scene.sent(1)),
-                    terminals(&scene.sent(0)),
+                    terminals(&every(&mut scene, 1)),
+                    terminals(&every(&mut scene, 0)),
                     scene.owner.parked_count(),
                     scene.owner.put_report().record_waiters
                 ),
@@ -1090,8 +1154,11 @@ fn a_get_joined_to_a_put_refused_under_a_log_that_never_opened_reads_contended_a
             };
             let named = |(kind, status): Reply, request: u64| (kind, request, key(21), status);
             assert_eq!(
-                (terminals(&scene.sent(1)), terminals(&scene.sent(0))),
-                (vec![named(put, prepare.0)], vec![named(got, request(1, 1))]),
+                (
+                    terminals(&every(&mut scene, 1)),
+                    terminals(&every(&mut scene, 0))
+                ),
+                (vec![named(put, prepare.0)], vec![named(got, follower())]),
                 "the log opens: {opens}: the PUT and the GET that joined its fill read one outcome, each under \
                  its own request and the key of both"
             );
@@ -1116,7 +1183,7 @@ fn a_get_joined_to_a_put_refused_under_a_log_at_its_bound_reads_object_pressure_
             (sent, got),
             (
                 vec![(Kind::PutError, put, key(21), refused)],
-                vec![(Kind::Error, request(1, 1), key(21), refused)]
+                vec![(Kind::Error, follower(), key(21), refused)]
             ),
             "the log is full, and the PUT and the GET that joined its fill read one status, each under its own \
              request and the key of both"
