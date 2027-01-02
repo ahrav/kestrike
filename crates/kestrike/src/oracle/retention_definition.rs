@@ -1133,7 +1133,6 @@ impl<'r> Judge<'r> {
                 || (landing.tenure < state.tenure && !restores.iter().any(restored))
         };
         self.doubt == Some(Doubt::Again)
-            && state.faults.is_empty()
             && attempts.iter().all(|row| unanswered(row))
             && state.landing(label).is_some_and(out)
     }

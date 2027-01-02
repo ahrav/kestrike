@@ -61,6 +61,24 @@ eviction. A history that breaks this rule can fail wrongly, where the second
 upload did land, and it can pass wrongly. Such a failure alone is no ground to
 change product code.
 
+**Where the rows fit a right run and a wrong one, the check says neither.** A key that
+passes is read again in each of three ways that its rows allow as well, and where it fails in
+one it has no verdict. A failure stands whatever another reading says.
+
+- An attempt of unknown outcome, behind a removal of an entry of its own label, landed after
+  all, and a capture behind it holds that landing. This is the run that breaks the
+  recorder's rule. Where an acknowledged publication of the label refuses the attempt, or the
+  capture stands ahead of it, no such run has the rows, and the key passes.
+- An end by expiry read no sample of the other key that was still open at its answer, and none
+  that no row places. It came a moment too early then.
+- A restore that can have read a damaged row unit or another one read the damaged one, whole.
+  The damage was gone then, and it excuses no loss.
+
+Reason: a pass of such a history vouches for a run that can have lost an entry, and a failure
+blames one that can have been right. The account of preservation keeps to the same: it gives no
+word on an entry that only effects of unknown outcome took out, also where another row proves
+that one of them landed.
+
 **What this does not give.**
 
 - A removal that no row records is not judged.

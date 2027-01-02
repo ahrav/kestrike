@@ -412,11 +412,11 @@ impl<'r, 'l> Orders<'r, 'l> {
 
     /// The key's state where `step`'s attempt lands though an entry of its label had landed,
     /// in the reading that allows it. That entry is out: covered, superseded, ended, or left
-    /// out by the tenure. An order that already breaks a rule is asked nothing more.
+    /// out by the tenure.
     fn again(&self, from: &Order, step: Step) -> Option<KeyState> {
         let row = self.ops[step.i];
         let asked = self.doubt == Some(Doubt::Again) && row.pending_effect();
-        let label = self.reads(row).filter(|_| asked && from.first.is_none())?;
+        let label = self.reads(row).filter(|_| asked)?;
         from.landed[label]?;
         let name = self.labels[label];
         let mut claims = self.bounds[self.index(step.at)].claims.iter();
