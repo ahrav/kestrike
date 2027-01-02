@@ -2491,37 +2491,43 @@ fn a_due_roll_with_no_reconciled_read_starts_no_roll() {
     due_roll_unreconciled(&[Unreconciled::NoRead, Unreconciled::Settling]);
 }
 
-/// VIEW-MANIFEST holds a view behind the open as it holds the open's. Each row opens a tenure, sets its roll due and
-/// then moves the stored record to a higher version. In all rows but the last the records name no checkpoint, and the
-/// later one holds a suffix of the tenure's own session, the one condition of a roll's start that the tenure lacked:
-/// its view starts no roll and no drain stage and clears the earlier view that the roll holds, the duties keep what
-/// they hold as their read, and the open stops. The rows give the duties the read of the earlier record, over which
-/// the view is judged the base, no read, and the read of the later record, over which the view is judged stale. The
-/// last row is the control, over a checkpoint that both records name: the view starts the roll.
+/// VIEW-MANIFEST holds a view behind the open as it holds the open's. Each row opens a tenure, moves the stored record
+/// to a higher version and then sets the tenure's roll due. In all rows but the last the records name no checkpoint,
+/// and the later one holds a suffix: its view starts no roll and no drain stage and clears the earlier view that the
+/// roll holds, the duties keep what they hold as their read, and the open stops. The suffix is of the tenure's own
+/// session, the one condition of a roll's start that the tenure lacked, and in the second row of an earlier session of
+/// the record's generation. The rows give the duties the read of the earlier record, over which the view is judged the
+/// base, no read, and the read of the later record, over which the view is judged stale. The last row is the control,
+/// over a checkpoint that both records name: the view starts the roll.
 #[test]
 fn a_later_view_of_a_suffix_under_no_checkpoint_starts_no_roll_and_stops_the_open() {
     use super::tests::{rewrite, unnamed_volume};
     use crate::failover::records::Ancestry;
     use crate::storage::store::Key;
     use crate::storage::store_tests::{client, shard};
+    // The session of the later record's suffix, by the tenure's own.
+    type Session = fn(u64) -> u64;
     type AtHand = fn(&mut CaptureDuties<'_>, &Shared);
     let key = Key::Shard(shard());
-    let rows: [(&str, _, bool, AtHand); 4] = [
-        ("the earlier read", unnamed_volume(), false, |_, _| {}),
-        ("no read", unnamed_volume(), false, |duties, _| {
-            duties.read = None;
+    let earlier: AtHand = |duties, _| assert!(duties.read.is_some(), "premise: the earlier read");
+    let rows: [(&str, Option<Session>, AtHand); 5] = [
+        ("the earlier read", Some(|own| own), earlier),
+        ("an earlier session's suffix", Some(|own| own - 2), earlier),
+        ("no read", Some(|own| own), |duties, _| duties.read = None),
+        ("the later read", Some(|own| own), |duties, store| {
+            let later = client(store).read(Key::Shard(shard())).unwrap();
+            let earlier = duties.read.replace(later).map(|read| read.version());
+            let later = duties.read.as_ref().map(|read| read.version());
+            assert!(earlier < later, "premise: {earlier:?} and then {later:?}");
         }),
-        (
-            "the later read",
-            unnamed_volume(),
-            false,
-            |duties, store| {
-                duties.read = client(store).read(Key::Shard(shard())).ok();
-            },
-        ),
-        ("control", warm_volume_certified(0), true, |_, _| {}),
+        ("control", None, earlier),
     ];
-    for (row, volume, named, at_hand) in rows {
+    for (row, suffix_of, at_hand) in rows {
+        let named = suffix_of.is_none();
+        let volume = match named {
+            true => warm_volume_certified(0),
+            false => unnamed_volume(),
+        };
         reset();
         staged_over(volume, |mut stage| {
             let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline(), 0);
@@ -2545,21 +2551,21 @@ fn a_later_view_of_a_suffix_under_no_checkpoint_starts_no_roll_and_stops_the_ope
                     let between = duties.viewing.is_none() && duties.read.is_some();
                     if held.is_none() && duties.open == super::Open::Opened && between {
                         let session = owner.tenure().get();
-                        let suffix = Suffix {
-                            session,
-                            start: 0,
-                            certified: 0,
-                            end: 1,
-                        };
                         rewrite::<ShardRecord>(&store, key, |mut record| {
                             assert_eq!(record.checkpoint.is_some(), named, "premise: {row}");
-                            if !named {
+                            if let Some(suffix_of) = suffix_of {
+                                let suffix = Suffix {
+                                    session: suffix_of(session),
+                                    start: 0,
+                                    certified: 0,
+                                    end: 1,
+                                };
                                 record.ancestry = Ancestry::new(&[suffix]).unwrap();
                             }
                             record
                         });
-                        duties.roll_due = true;
                         at_hand(&mut duties, &store);
+                        duties.roll_due = true;
                         let viewed = &mut duties.rolling.as_mut().unwrap().viewed;
                         match named {
                             // The earlier view of the control would start its roll by itself.
