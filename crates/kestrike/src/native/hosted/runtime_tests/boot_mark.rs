@@ -15,7 +15,7 @@ use super::super::super::hosted_tests::write_signals_masked;
 use super::super::config::{Config, ConfigError};
 use super::super::runtime::{Failure, PLANT, Plant, Runtime, Stage, StartError};
 use super::contained::{ended, on_the_notice};
-use super::{Bound, Scripted, refused_as_mappings, resumed, unwinding};
+use super::{Bound, Scripted, refused_as_mappings, stopped_contained, unwinding};
 use crate::bind::fixture::Live;
 use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted as Outcome};
 
@@ -213,7 +213,7 @@ fn a_start_whose_release_holds_or_whose_polling_thread_unwinds_keeps_its_mark() 
         assert!(bound.held(), "and the lock");
 
         let bound = Bound::new("mark-unwound");
-        resumed(unwinding(&Scripted::new(), &bound));
+        stopped_contained(unwinding(&Scripted::new(), &bound));
         assert_eq!(mark(&bound), laid(), "an unwound thread keeps the mark");
     });
 }

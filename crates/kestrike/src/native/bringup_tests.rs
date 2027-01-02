@@ -268,6 +268,8 @@ pub(super) enum Plant {
     HookUnwinds,
     /// The acquisition stage unwinds where the script records its entry, ahead of anything the stage acquires.
     Unwinds(Stage),
+    /// The environment's stage unwinds behind its taking of the start's reservation, as an initialization that unwinds behind its first native step does.
+    UnwindsEntered,
     /// The stages' answer to a hosted start that asks them to show its function stopped, its bus mastering off and no request of its own pending, unwinds, behind the count of the asking and ahead of any read or write of the register.
     ClearUnwinds,
     /// The caller's place ahead of the arena's release unwinds.
@@ -864,15 +866,18 @@ impl Stages<TestPlatform> for Scripted {
         config: &EnvConfig<'_>,
         reservation: &mut Option<Reservation<'static>>,
     ) -> Result<Environment, EnvError> {
+        // The slot goes through the custody's loan, as the process's own stage lends it, so the stages keep whether this stage took the reservation, also where it unwinds.
+        let mut lent = self.custody.lend(reservation);
         assert_eq!(config.core, CORE, "the environment's core is the caller's");
         assert_eq!(config.hugepage_dir, self::config().hugepage_dir);
         let allowed = self.script.listing.borrow().clone();
         let inventory = || allowed_devices(&mappings(self.script.volume.get()));
         assert_eq!(config.allowed, allowed.unwrap_or_else(inventory));
-        let refused = self.script.up(Stage::Environment);
+        // The register reads as the case sets it from this stage's entry on, so an unwind at that entry finds it so.
         if let Some(command) = self.script.function.get() {
             self.pci.set_command(command);
         }
+        let refused = self.script.up(Stage::Environment);
         // The stage keeps the scripted native log for its start, whatever its outcome.
         if let Some(log) = self.script.probe.get() {
             self.script.kept.keep(log.to_owned());
@@ -887,10 +892,13 @@ impl Stages<TestPlatform> for Scripted {
             return Err(EnvError::Config);
         }
         // The process latches at its first initialization past the configuration checks, whatever its outcome.
-        let reservation = reservation.take();
+        let reservation = lent.slot().take();
         reservation
             .expect("the start holds its reservation")
             .spent();
+        if self.script.plants(Plant::UnwindsEntered) {
+            panic!("the scripted environment unwinds behind its reservation's spend");
+        }
         // The native initialization maps the libraries' first pages, whatever it then returns.
         if let Some(made) = self.script.made.borrow().as_ref() {
             for page in STARTED {
@@ -1333,6 +1341,10 @@ impl Stages<TestPlatform> for Scripted {
 
     fn claims(&self) -> bool {
         self.custody.claims()
+    }
+
+    fn entered(&self) -> bool {
+        self.custody.entered()
     }
 
     fn release_pool<'a>(

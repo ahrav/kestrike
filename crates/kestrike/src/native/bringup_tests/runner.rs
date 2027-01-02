@@ -121,6 +121,8 @@ struct Scene {
     hardware: bool,
     /// The scripted host has no IOMMU and gives a physical address for every page, and the start's words allow such a host, as every role's configuration of the hardware runner does.
     physical: bool,
+    /// The scripted card answers no reset, so a stop of its port shows none.
+    deaf: bool,
 }
 
 /// The words of a row's message for its host's posture.
@@ -141,6 +143,7 @@ fn told(scene: Scene, ending: Ending) -> mpsc::Receiver<Told> {
         process.script.unwritable.set(scene.unwritable);
         process.script.unopenable.set(scene.unopenable);
         process.script.physical.set(scene.physical);
+        process.script.card.resets.set(!scene.deaf);
         let (steps, function) = (Arc::clone(&process.script.counted), process.function_dir());
         let parks = told.clone();
         crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
@@ -180,9 +183,9 @@ const SHOWN: &str = concat!(
     "the_runner_shows_its_function_stopped_ahead_of_its_panic",
 );
 
-/// A start of the runner that ends behind its environment's probe with no stop of a port proven gets one ask for the function's stop, which reads back, ahead of the runner's panic. Three rows rest on that ask for the register they leave, since no port of theirs started: a start refused at the registration, one refused at the caller's attach and one refused at the port's attach behind the driver's configure read bus mastering off by that clear alone, which their release makes at its port's stop stage under the runner's claim and the runner makes no second time. Two rows hold the runner's own ask and not the register: a served start whose release holds at the header pool, behind the port's own stop, and a start whose body unwinds, whose dropped port clears the register itself. Their register reads bus mastering off with and without the runner's clear, so the count of asks is their one witness. The panic is the runner's own for the first four rows, with the start's error or the held release, and the body's for the fifth. Two controls take no ask: a start that served and whose release ran to its end returns the body's value behind the port's own proven stop, and a start refused at the arena, ahead of the environment, leaves the register as it stood, bus mastering on. Each row's start runs on a thread of its own in a child of the case, which has [`CHILD`], 120 seconds, for its rows: the call's end is told inside [`PROMPT`], 30 seconds, and a park told in its place fails the row with the park's notice. A start whose caller's stop refuses is no row of this case: its thread parks behind the device's line, and the stage case holds it ([`stage`]).Every row runs twice: under an IOMMU, with words that refuse a host with none, and on a host with no IOMMU, in the script's physical-address posture, with words that allow it. What the rows of one host left is compared as one table.
+/// A start of the runner that returns behind its environment's probe with no stop of a port proven gets one ask for the function's stop, which reads back, ahead of the runner's panic. Three rows rest on that ask for the register they leave, since no port of theirs started: a start refused at the registration, one refused at the caller's attach and one refused at the port's attach behind the driver's configure read bus mastering off by that clear alone, which their release makes at its port's stop stage under the runner's claim, with the function's reset behind it, and the runner makes no second time. One row holds the runner's own ask and not the register: a served start whose release holds at the header pool, behind the port's own stop. Its register reads bus mastering off with and without the runner's clear, so the count of asks is its one witness. The panic is the runner's own for these rows, with the start's error or the held release. Two controls take no ask: a start that served and whose release ran to its end returns the body's value behind the port's own proven stop, and a start refused at the arena, ahead of the environment, leaves the register as it stood, bus mastering on. A last start on each host unwinds ahead of its native initialization: its environment's stage unwinds at its entry, ahead of its taking of the reservation, over a register that reads bus mastering off. The runner asks once, by a read alone, since no port holds the function there, and its call leaves the thread with the stage's panic, as before. Each row's start runs on a thread of its own in a child of the case, which has [`CHILD`], 120 seconds, for its rows: the call's end is told inside [`PROMPT`], 30 seconds, and a park told in its place fails the row with the park's notice. A start whose body unwinds is no row of this case: it unwound behind its native initialization and parks, and the case of the held thread holds it. A start whose caller's stop refuses is no row of this case: its thread parks behind the device's line, and the stage case holds it ([`stage`]). Every row runs twice: under an IOMMU, with words that refuse a host with none, and on a host with no IOMMU, in the script's physical-address posture, with words that allow it. What the rows of one host left is compared as one table.
 ///
-/// The case rejects a start that gets no stop where it ends. Under a release that makes none under the runner's claim and a runner that asks none, as one that panics ahead of its stop does, the first three rows read no ask and bus mastering on; under a runner that asks none, the next two read no ask over a register their port cleared. The first three rows reject a runner that asks again behind a release that asked: each then reads two asks. The controls reject a runner that asks at every end: the served start then reads one ask behind its port's own proven stop, and the start refused at the arena parks, since a stop writes nothing where no port shows the start to control the function, and the register reads bus mastering on. The rows on a host with no IOMMU reject a runner that asks no stop where its words allow such a host.
+/// The case rejects a start that gets no stop where it ends. Under a release that makes none under the runner's claim and a runner that asks none, as one that panics ahead of its stop does, the first three rows read no ask and bus mastering on; under a runner that asks none, the fourth reads no ask over a register its port cleared. The first three rows reject a runner that asks again behind a release that asked: each then reads two asks. The controls reject a runner that asks at every end: the served start then reads one ask behind its port's own proven stop, and the start refused at the arena parks, since a stop writes nothing where no port shows the start to control the function, and the register reads bus mastering on. The last start rejects a runner that holds every start that unwinds: it then parks a start that never entered its native initialization and whose function reads stopped. The rows on a host with no IOMMU reject a runner that asks no stop where its words allow such a host.
 #[cfg_attr(
     miri,
     ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
@@ -193,7 +196,7 @@ fn the_runner_shows_its_function_stopped_ahead_of_its_panic() {
         let behind_configure = Plant::Attach(PortError::Native("mtu", -libc::EINVAL));
         let held_pool = Plant::Refuse(ReleaseStage::HeaderPool);
         let asked = (1, Some(QUIET));
-        let rows: [(&str, Ending, Result<u8, &str>, Remains); 7] = [
+        let rows: [(&str, Ending, Result<u8, &str>, Remains); 6] = [
             (
                 "refused at the registration",
                 (Some(Stage::Registration), None, false),
@@ -216,12 +219,6 @@ fn the_runner_shows_its_function_stopped_ahead_of_its_panic() {
                 "a release held at the header pool",
                 (None, Some(held_pool), false),
                 Err("the release held: "),
-                asked,
-            ),
-            (
-                "a body that unwinds",
-                (None, None, true),
-                Err(UNWOUND),
                 asked,
             ),
             (
@@ -258,6 +255,21 @@ fn the_runner_shows_its_function_stopped_ahead_of_its_panic() {
                 rows.map(|(row, .., left)| (row, left)),
                 "{on}: each row's asks for a stop and the register its start left"
             );
+            // The unwind ahead of the initialization, which is let go as before.
+            let quiet = Scene {
+                register: Some(QUIET),
+                ..host
+            };
+            let ahead = (None, Some(Plant::Unwinds(Stage::Environment)), false);
+            let row = format!("an unwind at the environment's entry over a quiet register, {on}");
+            assert_eq!(
+                gone(&row, &told(quiet, ahead)),
+                (
+                    Err("the scripted Environment stage unwinds".to_owned()),
+                    (1, Some(QUIET))
+                ),
+                "{row}: the stage's panic behind one ask, a read that shows bus mastering off"
+            );
         }
     });
 }
@@ -267,9 +279,9 @@ const HELD: &str = concat!(
     "the_runner_holds_its_thread_where_its_function_s_stop_is_not_shown",
 );
 
-/// A start of the runner whose function's stop is not shown parks its thread for good, behind one attempt at the stop, with the notice of a hardware case's function in reach, and the runner's call neither returns nor unwinds: a start refused at the port's attach over a function whose command register reads all zeroes; one refused at the caller's attach over that register; one refused at the registration whose claimed access takes no write, so the register stays as the probe left it; one refused at the environment's initialization, where no port shows the start to control the function, nothing is written and the register reads bus mastering on; one whose body unwinds over the all-zero register; and that last one under the hardware cases' own supervisor, which panics where the started port's drop asks it to contain while the body's panic unwinds. Each row's park is told inside [`PROMPT`], 30 seconds, and no return and no unwind of the runner's call is told inside [`UNRETURNED`], 200 milliseconds, behind it. Every row runs under an IOMMU and on a host with no IOMMU that the start's words allow, as the rows of [`the_runner_shows_its_function_stopped_ahead_of_its_panic`] do, and what the rows of one host told is compared as one table. A last start is refused at the port's attach with a stop of the function that unwinds wherever it is asked: the release's ask unwinds out of the bring-up, the runner's own ask unwinds as well, and the thread parks behind those two asks with the register as the probe left it.
+/// A start of the runner whose function's stop is not shown parks its thread for good, behind one attempt at the stop, with the notice of a hardware case's function in reach, and the runner's call neither returns nor unwinds: a start refused at the port's attach over a function whose command register reads all zeroes; one refused at the caller's attach over that register; one refused at the registration whose claimed access takes no write, so the register stays as the probe left it; one refused at the environment's initialization, where no port shows the start to control the function, nothing is written and the register reads bus mastering on; one whose body unwinds over the all-zero register; and that last one under the hardware cases' own supervisor, which panics where the started port's drop asks it to contain while the body's panic unwinds. AN UNWOUND START SHOWS NO RESET: two more rows park behind a clear that reads back. A start whose body unwinds over the live register parks behind the runner's one ask, with bus mastering read off. A served start under the hardware cases' supervisor, over a card that answers no reset, has the scripted clock reach the teardown's deadline right behind the stamp of its release's begin: the release does not admit its caller's stop and holds there as expired, the started port stops as its drop stops it, its clear reads back and its reset is not shown, and the port asks the supervisor, whose panic leaves that drop and the bring-up's call. The runner's ask then reads the clear back once more, and the thread parks all the same. Each row's park is told inside [`PROMPT`], 30 seconds, and no return and no unwind of the runner's call is told inside [`UNRETURNED`], 200 milliseconds, behind it. Every row runs under an IOMMU and on a host with no IOMMU that the start's words allow, as the rows of [`the_runner_shows_its_function_stopped_ahead_of_its_panic`] do, and what the rows of one host told is compared as one table. A last start is refused at the port's attach with a stop of the function that unwinds wherever it is asked: the release's ask unwinds out of the bring-up, the runner's own ask unwinds as well, and the thread parks behind those two asks with the register as the probe left it.
 ///
-/// The case rejects a runner that asks the stop and parks nowhere, whether it drops the stop's result or reads it and skips the hold: each row's call then leaves its thread behind one ask, with the start's error or the body's unwind, and its process ends with the function in reach. The last start rejects a runner that asks the stop bare behind a bring-up that unwound: the stop's panic then leaves the runner's call ahead of its hold, in the place of the bring-up's own. The row refused at the caller's attach rejects a reading that classes a caller's refusal with the refusals behind an attached port: that reading finds no stop of a port proven behind the release held at the port's stop and asks again, so the row reads two attempts at the stop. The last row rejects a port whose drop lets its supervisor's panic out: that second panic leaves a destructor inside the body's unwind and aborts the process ahead of the runner's reading of the function, and the case's child ends by the abort with no park told. The case first holds that supervisor to its panic, outside an unwind and on a thread that unwinds: under a supervisor that returns there, the last row passes over such a port as well. The rows on a host with no IOMMU reject a runner that skips its hold where its words allow such a host: its call then leaves the thread with the function in reach.
+/// The case rejects a runner that asks the stop and parks nowhere, whether it drops the stop's result or reads it and skips the hold: each row's call then leaves its thread behind one ask, with the start's error or the body's unwind, and its process ends with the function in reach. The two rows behind a clear that reads back reject a runner that takes that clear for the function's reset behind an unwind: the body's unwind then leaves the runner's call with the body's panic, and the unwind out of the expired gate's drop with the supervisor's, each over a function whose queues stand as its probe and its driver programmed them. The last start rejects a runner that asks the stop bare behind a bring-up that unwound: the stop's panic then leaves the runner's call ahead of its hold, in the place of the bring-up's own. The row refused at the caller's attach rejects a reading that classes a caller's refusal with the refusals behind an attached port: that reading finds no stop of a port proven behind the release held at the port's stop and asks again, so the row reads two attempts at the stop. The last row rejects a port whose drop lets its supervisor's panic out: that second panic leaves a destructor inside the body's unwind and aborts the process ahead of the runner's reading of the function, and the case's child ends by the abort with no park told. The case first holds that supervisor to its panic, outside an unwind and on a thread that unwinds: under a supervisor that returns there, the last row passes over such a port as well. The rows on a host with no IOMMU reject a runner that skips its hold where its words allow such a host: its call then leaves the thread with the function in reach.
 #[cfg_attr(
     miri,
     ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
@@ -310,7 +322,13 @@ fn the_runner_holds_its_thread_where_its_function_s_stop_is_not_shown() {
             hardware: true,
             ..zeroed
         };
-        let rows: [(&str, Scene, Ending, u16); 6] = [
+        // Under the hardware cases' supervisor, over a card that answers no reset.
+        let deaf = Scene {
+            hardware: true,
+            deaf: true,
+            ..Scene::default()
+        };
+        let rows: [(&str, Scene, Ending, u16); 8] = [
             (
                 "refused at the port's attach over a register that reads all zeroes",
                 zeroed,
@@ -346,6 +364,18 @@ fn the_runner_holds_its_thread_where_its_function_s_stop_is_not_shown() {
                 hardware,
                 (None, None, true),
                 0,
+            ),
+            (
+                "a body that unwinds over a register whose clear reads back",
+                Scene::default(),
+                (None, None, true),
+                QUIET,
+            ),
+            (
+                "an unwind out of the drop of a started port behind an expired gate, over a card that answers no reset",
+                deaf,
+                (None, Some(Plant::CrossAtArm), false),
+                QUIET,
             ),
         ];
         for physical in [false, true] {
@@ -385,7 +415,7 @@ const TURNED_AWAY: &str = concat!(
 
 /// A port's stop that the teardown's deadline turned away leaves the function in reach, whatever a clear of its bus mastering would show. The start claims its function, attaches its port and is refused at the registration's verify, so the port is configured and holds no receive pool. The caller's stop is admitted and gives its proof late: the scripted clock passes the deadline inside it, with the expiry published under the first plant and with the worker left in its wait under the second. The release does not admit the port's stop and is held there as expired with the caller's stop alone as ran: the script is called for no stage behind the caller's stop, the card takes no stop of its driver and no reset, nothing is undone, the arena makes no unmap call and stays mapped, and the function's bus mastering reads as the probe left it. The reading of that start answers in reach and asks the function's stop no question: the stop would clear bus mastering and read the clear back, which resets nothing, and the card's event queue writes until its own reset. The runner then holds its thread on the same start under the hardware cases' own supervisor, which panics on the watchdog's thread: the park is told with the notice of a function in reach, behind no ask and over the register as the probe left it, and no return and no unwind of the runner's call is told behind it.
 ///
-/// The case rejects a reading that asks the function's stop behind a port's stop that was not admitted and takes its answer: the coordinator's rows then read one ask and a function out of reach, and the runner's call leaves its thread with the start's error, so a failed case unwinds and exits while the card can still write.
+/// The case rejects a reading that asks the function's stop behind a port's stop that was not admitted and takes its answer: the coordinator's rows then read one ask and a function out of reach, and the runner's call leaves its thread with the start's error, so a failed case unwinds and exits while the card can still write. The rows of the caller's gate reject a reading that holds the rule for the gate of the port's stop alone: it asks behind the caller's gate, the clear reads back, and the start is let go.
 #[cfg_attr(
     miri,
     ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
@@ -414,10 +444,15 @@ fn a_port_s_stop_that_the_deadline_turned_away_leaves_the_function_in_reach() {
                 "{plant:?}: a port with no receive pool takes no stop and no reset at its drop"
             );
             let asked = Cell::new(false);
-            let reach = in_reach(ended.body.as_ref().err(), Some(&ended.release), || {
-                asked.set(true);
-                Stages::<TestPlatform>::stop_function(&mut process.stages)
-            });
+            let reach = in_reach(
+                ended.body.as_ref().err(),
+                Some(&ended.release),
+                false,
+                || {
+                    asked.set(true);
+                    Stages::<TestPlatform>::stop_function(&mut process.stages)
+                },
+            );
             assert_eq!(
                 (reach, asked.get(), process.script.counted.clears()),
                 (true, false, 0),
@@ -707,27 +742,54 @@ fn the_runner_s_start_keeps_the_boot_mark_under_the_lock_it_is_given() {
         let base = crate::bind::fixture::disk_temp_base();
         let state = crate::scratch::own_dir(&base, "runner-mark", 0o700);
         let mark = || std::fs::read(state.join("cell-unstopped")).ok();
-        let start = |lock: OwnerLock, ending: Ending| {
+        let start = |lock: OwnerLock, ending: Ending, register: Option<u16>| {
             let mut process = Process::new();
             process.lock = Some(lock);
+            process.script.function.set(register);
             let supervisor: Arc<dyn Supervisor> = process.supervisor.clone();
             let ended = started(&mut process, supervisor, ending, false);
             let lock = process.lock.take().expect("the start's lock");
             (ended, process.script.counted.read(), lock)
         };
         let lock = OwnerLock::acquire(&state).expect("the case's own directory locks");
-        let (ended, _, lock) = start(lock, (None, None, false));
+        let (ended, _, lock) = start(lock, (None, None, false), None);
         assert_eq!((ended, mark()), (Ok(SERVED), None), "a served start");
-        let (ended, _, lock) = start(lock, (None, None, true));
-        assert_eq!(ended, Err(UNWOUND.to_owned()));
+        // An unwind that the runner lets go: the environment's stage unwinds at its entry, ahead of its taking of the reservation, over a register that reads bus mastering off. The mark was laid ahead of the arena.
+        let ahead = (None, Some(Plant::Unwinds(Stage::Environment)), false);
+        let (ended, _, lock) = start(lock, ahead, Some(QUIET));
+        let unwound = "the scripted Environment stage unwinds".to_owned();
+        assert_eq!(ended, Err(unwound));
         let laid = Some(BOOT.as_bytes().to_vec());
-        assert_eq!(mark(), laid, "an unwound body leaves the mark");
-        let (ended, steps, _lock) = start(lock, (None, None, false));
+        assert_eq!(mark(), laid, "an unwound start leaves the mark");
+        let (ended, steps, _lock) = start(lock, (None, None, false), None);
         let refused = ended.expect_err("the mark refuses the next start");
         let named = refused.starts_with("the start failed at BootMark(");
         assert!(named, "{refused}");
         assert_eq!(steps, (0, 0), "no stage is called");
         assert_eq!(mark(), laid, "the refused start leaves the mark");
+        // A body that unwinds stands behind its start's native initialization: the runner parks its thread, and the mark stands under the lock that the parked thread keeps.
+        let other = crate::scratch::own_dir(&base, "runner-mark-held", 0o700);
+        let (told, parked) = mpsc::channel();
+        let under = other.clone();
+        let held = std::thread::spawn(move || {
+            crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
+                let _ = told.send(why.to_owned());
+            })));
+            let mut process = Process::new();
+            let lock = OwnerLock::acquire(&under).expect("the row's own directory locks");
+            process.lock = Some(lock);
+            let supervisor: Arc<dyn Supervisor> = process.supervisor.clone();
+            let _ = started(&mut process, supervisor, (None, None, true), false);
+        });
+        // A parked thread stands for the life of its process.
+        std::mem::forget(held);
+        assert_eq!(
+            parked.recv_timeout(PROMPT),
+            Ok(HELD_IN_REACH.to_owned()),
+            "a body that unwinds parks its thread"
+        );
+        let mark = std::fs::read(other.join("cell-unstopped")).ok();
+        assert_eq!(mark, laid, "an unwound body leaves the mark");
         let _ = std::fs::remove_dir_all(&state);
     });
 }

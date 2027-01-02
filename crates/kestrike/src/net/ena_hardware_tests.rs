@@ -871,13 +871,20 @@ fn unstopped<E>(release: &Release<E>) -> bool {
 /// reset, so the start counts as in reach whatever a clear of the
 /// function's bus mastering would show, and the runner's thread parks.
 /// Every other end gets
-/// the stages' checked stop, once. An unwind out of the bring-up returns
-/// no release to read and tells nothing of where it began, so it is read
-/// as one behind the probe with no stop proven, and gets the stages'
-/// stop whether or not its release had asked one, through that same
-/// reading: a stop that unwinds there is caught and is a stop not shown.
+/// the stages' checked stop, once. A release that is held at the caller's
+/// stop behind an attached port, by the stage's own refusal, ran no stop
+/// of that port: the stop is asked, and the start counts as in reach
+/// whatever it answers. An unwind out of the bring-up returns
+/// no release to read, so no reset of the function is shown. It gets the
+/// stages' stop whether or not its release had asked one, through that
+/// same reading: a stop that unwinds there is caught and is a stop not
+/// shown. Where the start's environment's stage took the start's
+/// reservation, by the stages' own word ([`Stages::entered`]), the start
+/// may have entered its native initialization, and it counts as in reach
+/// whatever the stop answers; an unwind ahead of that taking is read by
+/// the stop's answer alone.
 /// Where the stop is not
-/// shown, the calling thread parks for good with [`HELD_IN_REACH`] as its
+/// shown, or the start counts as in reach, the calling thread parks for good with [`HELD_IN_REACH`] as its
 /// notice, and so keeps the process and what it holds: the device may
 /// still write memory that an exit would hand back. Where it is shown, the
 /// start ends as its own outcome says.
@@ -901,8 +908,8 @@ fn unstopped<E>(release: &Release<E>) -> bool {
 /// start that returned shows that stop in its release ([`unstopped`]). An
 /// unwind returns no release, so the runner asks the stage's stop itself,
 /// once, ahead of the function's stop, as a release orders them: a proof,
-/// or the answer of a stage that holds no device, lets the unwind resume,
-/// and a refusal or a stop that itself unwinds proves nothing. Both stops
+/// or the answer of a stage that holds no device, holds nothing for that
+/// device, and a refusal or a stop that itself unwinds proves nothing. Both stops
 /// are asked before either holds, so a held process has stopped what it
 /// could. Where the stage's device is unstopped, the calling thread parks
 /// with [`HELD_UNSTOPPED`] as its notice. Where neither stop is shown, the
@@ -923,7 +930,8 @@ fn unstopped<E>(release: &Release<E>) -> bool {
 /// refusal.
 /// Behind the two readings above: where a stage refused the start, with the
 /// start's error and the release's outcome; where the release held, with
-/// the held release; and where the bring-up unwound, with that unwind's
+/// the held release; and where the bring-up unwound ahead of its
+/// environment's taking of the start's reservation, with that unwind's
 /// own payload.
 pub(crate) fn stopped_or_held<P, S, C, R>(
     stages: &mut S,
@@ -970,9 +978,11 @@ where
             body,
         )
     }));
+    // The stages' word on whether the environment's stage took the start's reservation, which the reading takes for a start that unwound.
+    let entered = Stages::<P>::entered(stages);
     let (function, device) = match &ended {
         Ok(Ended { body, release }) => {
-            let function = in_reach(body.as_ref().err(), Some(release), || {
+            let function = in_reach(body.as_ref().err(), Some(release), entered, || {
                 Stages::<P>::stop_function(stages)
             });
             (function, unstopped(release))
@@ -980,8 +990,8 @@ where
         Err(_) => {
             let stopped = catch_unwind(AssertUnwindSafe(|| caller.stop()));
             let device = !stopped.is_ok_and(|stop| stop.is_ok());
-            // An unwind names no refusal and shows no release, so the stop is asked through the one reading, as the polling thread asks it: a stop that unwinds is a stop not shown.
-            let function = in_reach(None::<&StartError<C::Error>>, None, || {
+            // An unwind names no refusal and shows no release, so the stop is asked through the one reading, as the polling thread asks it: a stop that unwinds is a stop not shown, and behind an initialization that the start may have entered no answer of the stop shows the function's reset.
+            let function = in_reach(None::<&StartError<C::Error>>, None, entered, || {
                 Stages::<P>::stop_function(stages)
             });
             (function, device)

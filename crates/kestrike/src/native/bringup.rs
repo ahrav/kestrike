@@ -1248,6 +1248,8 @@ pub(crate) trait Stages<P: Platform> {
     /// claimed function stopped at every end that stage does not cover
     /// ([`stop_function`](Self::stop_function)).
     fn claims(&self) -> bool;
+    /// Whether the environment's stage of the start in hand took the start's reservation out of its slot, which it does ahead of the first native step of its initialization ([`Custody::lend`]): the start may then have entered that initialization, whose probe programs the function. The start's caller reads this behind an unwind of the bring-up, which names no stage and shows no release.
+    fn entered(&self) -> bool;
     fn release_pool<'a>(
         &mut self,
         pool: PacketMempool<'a>,
@@ -1318,20 +1320,55 @@ pub(crate) trait Stages<P: Platform> {
     }
 }
 
-/// The claim a start's caller made of the start's network function ahead of the bring-up, as a hosted start makes it, with what shows the start to control that function.
+/// The claim a start's caller made of the start's network function ahead of the bring-up, as a hosted start makes it, with what shows the start to control that function, and, for every start, whether its environment's stage took the start's reservation ([`lend`](Self::lend)).
 ///
 /// SHOWN CONTROL: the start writes the clear, and the reset its release asks behind the clear, only to a function it is shown to control. Control is shown once the start has read its own recorded port in this environment: a port at the claimed address that reports the ENA driver's name and the recorded MAC. It lasts until a reading shows another port there, a reading finds no port there, which is the port having left the environment, the port is closed, or the environment's finish returns `Ok`: a finished environment holds no port, also where the start attached none, and a finish that failed shows nothing of it. A reading that fails shows nothing either way, so it changes nothing. The bring-up has the port read three times: where the environment's initialization returned, again ahead of the port's attach, and by the attach itself, whose own reading it records whatever the attach then answers. So a start refused at its registration has the answer, and so has one whose attach read its port and then refused at a later step. A start that claimed nothing reads no port and is shown to control none.
 #[derive(Debug, Default)]
 pub(crate) struct Custody {
     claimed: Option<Claimed>,
     held: bool,
+    /// Whether the environment's stage of the start in hand took the start's reservation out of its slot, as [`lend`](Self::lend) reads it where that stage leaves.
+    entered: bool,
+}
+
+/// The slot of a start's reservation on loan to the environment's stage, from [`Custody::lend`]. Where it drops, by the stage's return or by an unwind out of the stage, it writes into the custody whether the stage took the reservation out of the slot.
+pub(crate) struct Lent<'a> {
+    slot: &'a mut Option<Reservation<'static>>,
+    entered: &'a mut bool,
+}
+
+impl Lent<'_> {
+    /// The slot, for the environment's stage to take the reservation out of.
+    pub(crate) fn slot(&mut self) -> &mut Option<Reservation<'static>> {
+        self.slot
+    }
+}
+
+impl Drop for Lent<'_> {
+    fn drop(&mut self) {
+        *self.entered = self.slot.is_none();
+    }
 }
 
 impl Custody {
-    /// Keeps `claimed` for the start's end, with no control shown yet.
+    /// Keeps `claimed` for the start's end, with no control shown yet and no initialization entered.
     pub(crate) fn claim(&mut self, claimed: Claimed) {
         self.claimed = Some(claimed);
         self.held = false;
+        self.entered = false;
+    }
+
+    /// Lends `slot`, the slot of the start's reservation, to the environment's stage. THE ENTRY IS WRITTEN AHEAD OF THE INITIALIZATION'S CALL: the stage takes the reservation out of the slot and spends it once its configuration checks pass, ahead of the first native step of its initialization, and leaves it there where it refuses a configuration. The loan reads the slot where the stage leaves, by a return or by an unwind, and keeps the reading here, with the stages the start's caller holds across an unwind of the bring-up: an emptied slot says that the start may have entered its native initialization, whose probe maps the function, turns its bus mastering on and lets a driver program its queues.
+    pub(crate) fn lend<'a>(&'a mut self, slot: &'a mut Option<Reservation<'static>>) -> Lent<'a> {
+        Lent {
+            slot,
+            entered: &mut self.entered,
+        }
+    }
+
+    /// Whether the environment's stage of the start in hand took the start's reservation, by the last loan of [`lend`](Self::lend): `false` for a start whose environment's stage was not called or refused its configuration.
+    pub(crate) fn entered(&self) -> bool {
+        self.entered
     }
 
     /// Records what `read` gives for the port at the claimed address, as [`record`](Self::record) judges it. `read` is not called where nothing was claimed.
@@ -1576,7 +1613,9 @@ impl<P: Platform> Stages<P> for Native {
         // The log is kept whatever the initialization returned.
         let mut kept = self.log.is_some().then(String::new);
         let held = self.held.as_deref();
-        let env = Environment::initialize_placed(config, held, reservation, kept.as_mut());
+        let mut lent = self.custody.lend(reservation);
+        let env = Environment::initialize_placed(config, held, lent.slot(), kept.as_mut());
+        drop(lent);
         if let (Some(slot), Some(log)) = (&self.log, kept) {
             slot.keep(log);
         }
@@ -1745,6 +1784,10 @@ impl<P: Platform> Stages<P> for Native {
 
     fn claims(&self) -> bool {
         self.custody.claims()
+    }
+
+    fn entered(&self) -> bool {
+        self.custody.entered()
     }
 
     fn release_pool<'a>(
@@ -2546,7 +2589,7 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
                 unrigged.error
             })
         };
-        // Every outcome behind the port's attach hands the port to the one release. THE RELEASE BEGINS WHERE THE START ENDS: its deadline is begun here, ahead of its first stage, which is the burst's hand-back where the body handed its transport back.
+        // Every outcome behind the port's attach hands the port to the one release. THE RELEASE BEGINS WHERE THE START ENDS: its deadline is begun here, ahead of its first stage, which is the burst's hand-back where the body handed its transport back, and where the body did not begin it itself ahead of a stop of its own.
         let (outcome, port, watchdog) = match started {
             Err(error) => (Err(error), port, Watch::begin(watch)),
             Ok(rig) => {
@@ -2601,8 +2644,9 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
     /// DEADLINE: a stage that refuses, the lease a failed attach of the
     /// caller's kept among them, leaves through [`behind`], behind the drop
     /// of a port the refusal left running, whose stop so stands under the
-    /// watchdog too. An unwind out of a stage is no such exit: it drops the
-    /// watchdog with no read of the deadline.
+    /// watchdog too. An unwind out of a stage drops the watchdog's value in
+    /// this frame, behind the port that the stages' frame held, and that
+    /// drop makes the same checkpoint ([`Watch`]).
     #[expect(
         clippy::too_many_arguments,
         reason = "what the release takes down, and the watchdog where the release began ahead of this call"
