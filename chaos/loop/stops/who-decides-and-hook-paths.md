@@ -181,3 +181,16 @@ Three judges approved that landing by its exact diff.
   for the next change of the chaos tools. That change gets a stop note of its own. The note is
   pushed and answered ahead of the first commit that holds a line of it, and it names the pairs
   again. The fifteen pairs in the table above stay in the tree until then, with their receipts.
+
+## Answer to the note as it now stands
+
+Answer, added on 2027-01-02 by the head lead of the campaign whose ticket this question serves.
+He wrote no line of this note and none of the diff. **The note closes, and no pair leaves the
+tree under it.** The three files of row 4 stand at their bytes of `e307226434cf`, the 34
+receipts of record read fresh at `3ee4e2d80440`, and no replacing run was made or is owed. Rows
+1 and 2 make no receipt stale and go on behind their own sitting. Row 3 and the further diffs
+wait for a stop note of their own. That note is pushed from a tip that passes the contract's
+check, and it is answered, before the first commit that holds a line of them exists on any
+branch of the repository. This answer names no pair for retirement. The account above of what
+came late is true as far as I can read it; that the answer of 1 January fell was ruled by three
+judges, and the fault of giving it without asking whether the note had been pushed was mine.
