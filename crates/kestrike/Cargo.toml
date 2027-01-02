@@ -107,3 +107,13 @@ path = "src/storage_unit.rs"
 [[test]]
 name = "cell_unit"
 path = "src/cell_unit.rs"
+
+# The built `kestrike-measure`, started as an operator starts it. The feature
+# `measure` builds that binary, so the target requires the feature: a test
+# command without it neither builds nor lists the target, and the workspace's
+# plain listing holds no target that the test inventory does not name. Run the
+# cases with `cargo test -p kestrike --features measure --test measure_cli`.
+[[test]]
+name = "measure_cli"
+path = "tests/measure_cli.rs"
+required-features = ["measure"]
