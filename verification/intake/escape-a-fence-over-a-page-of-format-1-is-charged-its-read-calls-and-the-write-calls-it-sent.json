@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-fence-over-a-page-of-format-1-is-charged-its-read-calls-and-the-write-calls-it-sent",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/storage/cache/coverage.rs",
+    "function": "Fencing::fenced"
+  },
+  "defect": "Over a shard that holds a page stored in page format 1 a pass is not charged two store calls for each sixteen pages it carries. While a page stored in that format that a pass of the fence read stands unfenced, a pass is charged one store call for each sixteen pages it carries and one for each sixteen of them that it writes, and the fence ends for its store calls only where those left pay no write call behind the read. A pass that read such a page and that a page of the shard neither fenced nor read in it kept from writing is charged none at a store class with a clock and, at a class with none, its read calls and the write calls that its page limit allowed ahead of the pass, though it sent none. The case that shows it: a fence of seventeen empty pages stored in page format 1 has sixteen store calls. Its first pass is throttled whole and is charged none. Each of the four passes behind it carries the seventeen pages in two read calls and sends one write call, of 1, 2, 4 and 8 pages, whose outcome is not known, and is charged three store calls where the property charges four. Four calls are left behind them, and the fence ends fenced in two more passes; at four calls a pass the sixteen are spent and the fence ends Unresolved. The case is failover::fencing_tests::a_pass_under_the_whole_read_is_charged_its_read_calls_and_the_write_calls_it_sent of crates/kestrike/src/failover/fencing_tests.rs, which passes on this code. The budget the property names, FENCE_ROUNDS times the store calls of one pass over every page, is kept.",
+  "property": {
+    "text": "the fence's budget is FENCE_ROUNDS times the store calls of one pass over every page, with a pass charged two store calls for each sixteen pages it carries",
+    "place": "obligation",
+    "pointer": "a-page-job-and-a-fence-reach-the-store-sixteen-requests-a-call"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The property is the record's clause as its invariant held it, with no exception, ahead of the change that brought page format 2 in. The invariant holds the same words today and makes an exception of them, behind the word \"but\", for a pass that read a page stored in page format 1: it states what a fence does over such a shard, and the record's cases hold what a fence does there. The reason is the read of every unfenced page, which the hold of such a pass asks of each pass that writes: the page limit then bounds a pass's writes alone, so a pass sends fewer write calls than read calls where the limit is narrow, and the fence charges it the calls of its reads and of its writes. docs/decisions/2027-01-02-0735-a-fence-goes-on-behind-a-pass-that-held-nothing.md names the two other forms that were played and turned away. The state ends for a shard with its first whole fence, which stores every page in page format 2. The row names no cause: the case that shows the defect is a unit case over a store double, and no sweep of a simulation profile stands behind the row. The row stays open: no build keeps the property over such a shard."
+}

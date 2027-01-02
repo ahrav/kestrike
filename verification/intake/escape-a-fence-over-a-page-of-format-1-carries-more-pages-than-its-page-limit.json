@@ -1,0 +1,19 @@
+{
+  "id": "escape-a-fence-over-a-page-of-format-1-carries-more-pages-than-its-page-limit",
+  "kind": "escape",
+  "class": "correctness bug",
+  "site": {
+    "path": "crates/kestrike/src/storage/cache/coverage.rs",
+    "function": "Fencing::fenced"
+  },
+  "defect": "Over a shard that holds a page stored in page format 1 the page limit does not bound the pages a pass carries. While a page stored in that format that a pass of the fence read stands unfenced, each pass carries every page still unfenced, whatever the page limit, and the limit bounds the pages the pass writes alone. The limit follows another rule there as well: it is every page at the first such pass where no write of the fence was throttled or failed its condition before it, doubles behind a pass with no held page, goes to one page behind a pass with a held write whose writes answered none and to every page behind one where a write answered. The case that shows it: a fence of four empty pages stored in page format 1 whose first four writes are throttled reads 4, 4, 3 and 1 pages and writes 4, 1, 2 and 1. None of the first pass's four writes committed or failed its condition, so the property gives the second pass one page, and that pass carries four. The case is failover::fencing_tests::a_start_over_format_1_pages_reads_every_unfenced_page_and_writes_one_behind_throttled_writes of crates/kestrike/src/failover/fencing_tests.rs, which passes on this code. The two waits the property names are kept.",
+  "property": {
+    "text": "behind a pass with a throttled write whose reads all returned a value the fence waits FENCE_PACE_US, 1 ms, on the store class's clock, and behind a pass with a read that returned no value FENCE_WAIT_US, the next pass carries at most as many pages as that pass had writes that committed or failed their condition where its throttled writes were at least half of its writes, and one where it had none",
+    "place": "obligation",
+    "pointer": "a-page-job-and-a-fence-reach-the-store-sixteen-requests-a-call"
+  },
+  "fix": {
+    "state": "not-delivered"
+  },
+  "note": "The property is the record's clause as its invariant held it, with no exception, ahead of the change that brought page format 2 in. The invariant holds the same words today and makes an exception of them, behind the word \"but\", for a pass that read a page stored in page format 1: it states what a fence does over such a shard, and the record's cases hold what a fence does there. The hold of such a pass is the reason: a pass that read a page of format 1 writes no page while a page of the shard is neither fenced nor read in it, so a pass that carried one page by the limit while a second stood unfenced would write nothing. docs/decisions/2027-01-02-0735-a-fence-goes-on-behind-a-pass-that-held-nothing.md names the two other forms that were played and turned away. The state ends for a shard with its first whole fence, which stores every page in page format 2. The row names no cause: the case that shows the defect is a unit case over a store double, and no sweep of a simulation profile stands behind the row. The row stays open: no build keeps the property over such a shard."
+}

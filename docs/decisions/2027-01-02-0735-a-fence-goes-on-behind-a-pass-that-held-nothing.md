@@ -50,13 +50,13 @@ rollout gate's refusal in both directions, and the remedy of a refused
 shard.
 
 **What is not kept.** Three older sentences stand whole and read NOT KEPT
-over a shard that holds a page stored in page format 1. In the record
-they are the page limit of the next pass and the charge of two store
-calls for each sixteen pages a pass carries. In
-[the reconciler guide](../agents/reconciler.md) they are the same two and
-the sentence that a table short of read capacity alone slows a start to
-the reads it admits. Each notice names the case that shows it. The record
-had made an exception of the first two behind the word "but". Reason: the
+over a shard that holds a page stored in page format 1. In
+[the reconciler guide](../agents/reconciler.md) they are the page limit
+of the next pass, the charge of two store calls for each sixteen pages a
+pass carries, and the sentence that a table short of read capacity alone
+slows a start to the reads it admits. Each notice names the case that
+shows it. The record makes an exception of the first two behind the word
+"but", as it did before this change. Reason: the
 hold stands word for word, a pass that read a page of format 1 writes no
 page until every page of the shard is fenced or was read in that pass.
 Under the hold and the older page limit a pass that may write offers
@@ -66,6 +66,21 @@ unfenced, and the start ends with no page fenced. So over such a shard
 the fence reads every unfenced page in each pass and lets the limit bound
 its writes alone, and a table that never answers every unfenced page in
 one pass ends each start.
+
+The first two sentences, as the record held them with no exception ahead
+of the change that brought page format 2 in, stand word for word in two
+open escape rows of `verification/intake/`,
+`escape-a-fence-over-a-page-of-format-1-carries-more-pages-than-its-page-limit`
+and
+`escape-a-fence-over-a-page-of-format-1-is-charged-its-read-calls-and-the-write-calls-it-sent`,
+which `verify-receipts admit` lists as open and the record's `reference`
+names. They do not stand in the record's `invariant`, since a green lane
+credits a record by its named tests and says nothing of a sentence inside
+the `invariant` that no build keeps: an `invariant` holds only what the
+build keeps, and an older promise that nobody keeps stays word for word
+where it is read as open. On the page limit and the charge the record's
+words are those it held before this change, byte for byte, so the record
+allows no state there that it forbade before.
 
 Two other forms were played and turned away. A start that remembers the
 pages it read in earlier passes keeps the older page limit and charge. It
