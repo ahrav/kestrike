@@ -1412,7 +1412,10 @@ fn killed_at_its_point(label: &str, dead: bool) -> Ran {
     let place = &bench.place;
     thread::scope(|scope| {
         scope.spawn(|| {
-            // Each answer stays until the lane's read has taken it ([`answered`]).
+            // Each answer stays until the lane's read has taken it ([`answered`]). The start
+            // reads the identity twice: for the write of its fence, and for its reading of
+            // the custody directory straight ahead of the spawn.
+            answered(writer(&boot), &line);
             answered(writer(&boot), &line);
             let marked = || {
                 let group = |name: &String| name.strip_suffix(".json")?.parse::<u32>().ok();

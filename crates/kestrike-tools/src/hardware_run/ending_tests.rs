@@ -153,7 +153,10 @@ fn a_kill_whose_event_the_log_refuses_ends_the_role_as_a_fault_with_the_group_s_
     let ran = thread::scope(|scope| {
         scope.spawn(move || {
             let line = format!("{BOOT}\n");
-            // Each answer stays until the lane's read has taken it (`answered`).
+            // Each answer stays until the lane's read has taken it (`answered`). The start
+            // reads the identity twice: for the write of its fence, and for its reading of
+            // the custody directory straight ahead of the spawn.
+            answered(writer(&boot), line.as_bytes());
             answered(writer(&boot), line.as_bytes());
             until("the lane marks the case's group", || {
                 group_marker(&place.markers()).is_some()

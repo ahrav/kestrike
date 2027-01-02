@@ -654,6 +654,11 @@ impl Custody {
                     }
                     let mut record = Object::new();
                     record.insert("pgid", Value::Integer(group));
+                    // The process that supervises the group's case: a lane of another
+                    // process takes the marker for that of a live peer by it, and the
+                    // removal of the marker asks for it.
+                    let own = u64::from(std::process::id());
+                    record.insert("supervisor", Value::Integer(Integer::from(own)));
                     record.insert("members", Value::Object(members));
                     record.insert("episode", Value::String(self.episode.clone()));
                     record.insert("profile", Value::String(self.profile.clone()));

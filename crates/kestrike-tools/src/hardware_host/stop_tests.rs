@@ -907,7 +907,11 @@ fn every_recorded_custody_row_writes_the_script_s_marker_or_its_sentences() {
             boot_text,
         );
         assert_eq!(case, recorded, "{name}");
-        assert_eq!(listing(&directory), files(&row, directory_text), "{name}");
+        assert_eq!(
+            unsupervised(&directory),
+            files(&row, directory_text),
+            "{name}"
+        );
     }
     assert_eq!(refused, 4);
 }
@@ -1132,7 +1136,25 @@ fn held_as_recorded(
             .map(|(name, body)| (masked(&name, pid, START), masked(&body, pid, START)))
             .collect()
     });
-    assert_eq!(listing(&directory), files, "the marker of {outcome}");
+    assert_eq!(unsupervised(&directory), files, "the marker of {outcome}");
+}
+
+/// The listing of the custody directory `directory` with the member `supervisor` taken out
+/// of each marker where it names this process: the recorded script wrote none, and the
+/// marker of a group names the process that supervises the group's case. A marker that
+/// names another process keeps the member and so differs from its recorded row.
+fn unsupervised(directory: &Path) -> Option<std::collections::BTreeMap<String, String>> {
+    let own = format!(", \"supervisor\": {}", std::process::id());
+    let listed = listing(directory)?.into_iter();
+    Some(
+        listed
+            .map(|(name, body)| {
+                let named = body.matches(own.as_str()).count();
+                assert!(named <= 1, "{name} names its supervisor once: {body}");
+                (name, body.replacen(own.as_str(), "", 1))
+            })
+            .collect(),
+    )
 }
 
 /// The outcomes of the `hold` rows in the document's order: three that return and three refusals.

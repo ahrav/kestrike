@@ -82,7 +82,8 @@ fn device_custody(sentence: &str) -> String {
 
 /// The bytes of the fence `starting-<supervisor>.json` of the case `the::case` as the ending
 /// step leaves them where the fence stays with the custody text `custody`, as text: these
-/// members and no other. The supervisor is this process, which runs the lane. The member
+/// members and no other. The supervisor is this process, which runs the lane, with its start
+/// time, and the record carries the word of a held end. The member
 /// `release` stands where the cause is the grace that the ready case outlived, and with no
 /// other cause.
 fn fence_record(custody: &str) -> String {
@@ -94,10 +95,22 @@ fn fence_record(custody: &str) -> String {
     };
     format!(
         "{{\"boot\": \"{BOOT}\", \"case\": \"the::case\", \"custody\": \"{custody}\", \
-         \"episode\": \"e1\", \"pgid\": null, \"profile\": \"host-pair\",{release} \"role\": \
-         \"owner\", \"supervisor\": {}}}\n",
-        std::process::id()
+         \"episode\": \"e1\", \"held\": true, \"pgid\": null, \"profile\": \"host-pair\",{release} \
+         \"role\": \"owner\", \"supervisor\": {}, \"supervisor_started\": {}}}\n",
+        std::process::id(),
+        own_start()
     )
+}
+
+/// The start time of this process, the twentieth field behind the command of its record in
+/// the kernel's process table, which a lane of this process writes into its fence.
+fn own_start() -> u64 {
+    let record = fs::read_to_string("/proc/self/stat").expect("the record reads");
+    let (_, fields) = record
+        .rsplit_once(") ")
+        .expect("the record holds a command");
+    let started = fields.split(' ').nth(19).expect("a start time");
+    started.parse().expect("the start time is a number")
 }
 
 /// The bytes of the fence of the case `the::case` as the lane's start writes them.
@@ -105,8 +118,10 @@ fn fence_of_the_start() -> String {
     format!(
         "{{\"boot\": \"{BOOT}\", \"case\": \"the::case\", \"custody\": \"unknown: the::case was \
          starting when its supervisor ended\", \"episode\": \"e1\", \"pgid\": null, \
-         \"profile\": \"host-pair\", \"role\": \"owner\", \"supervisor\": {}}}\n",
-        std::process::id()
+         \"profile\": \"host-pair\", \"role\": \"owner\", \"supervisor\": {}, \
+         \"supervisor_started\": {}}}\n",
+        std::process::id(),
+        own_start()
     )
 }
 

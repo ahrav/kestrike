@@ -24,9 +24,9 @@ use super::held::{Held, held};
 use super::lane::{Case, Error, Lane, failure, past, recorded};
 use crate::environ::Environ;
 use crate::hardware_host::{
-    Clocks, Leader, Marked, POLL, StopError, TRANSCRIPT_BYTES, create_custody_marker, dumping,
-    group_alive, held_marker, holds_with_no_group, read_made, send, unmark_sentinel,
-    with_device_stop, write_custody_marker,
+    Clocks, Holding, Leader, Marked, POLL, StopError, TRANSCRIPT_BYTES, alive_since,
+    create_custody_marker, dumping, group_alive, held_marker, holding_custody, holds_with_no_group,
+    own_start, read_made, send, unmark_sentinel, with_device_stop, write_custody_marker,
 };
 use crate::host_stop::{Delivered, Record};
 use crate::json::{Integer, Object, Value};
@@ -84,6 +84,14 @@ pub enum Ended {
     /// leader's core, and returns `Dumped` with the entry's `stop` if the leader still runs
     /// `case.grace` behind that stop.
     Dumped(Text),
+}
+
+/// Why a start made no process.
+enum Unstarted {
+    /// A file in the custody directory holds the host, by this line.
+    Held(Text),
+    /// The start failed with this error.
+    Failed(Error),
 }
 
 /// `Supervised` holds the leader unreaped for [`Lane::end`]. Dropping it before [`Lane::end`] leaves
@@ -351,11 +359,15 @@ impl<C: Clocks> Lane<'_, C> {
                 &error.sentence()
             )));
         }
-        let (child, made) = match self.start_case(case, start) {
+        let (child, made) = match self.start_case(case, start, &sentinel) {
             Ok(started) => started,
-            Err(error) => {
+            Err(unstarted) => {
+                // The fence of a start that made no process goes, by its maker.
                 unmark_sentinel(&self.directory, &sentinel);
-                return Err(error);
+                return Err(match unstarted {
+                    Unstarted::Held(held) => self.held_ahead(case, &held),
+                    Unstarted::Failed(error) => error,
+                });
             }
         };
         self.transcripts = Some(made);
@@ -412,6 +424,12 @@ impl<C: Clocks> Lane<'_, C> {
         let mut record = Object::new();
         record.insert("pgid", Value::Null);
         record.insert("supervisor", Value::Integer(Integer::from(u64::from(own))));
+        // The start time tells this process from a later one of its number: a lane that
+        // reads the file ahead of a start of its own takes its writer for a live peer only
+        // by the number and the start time together.
+        if let Some(started) = own_start() {
+            record.insert("supervisor_started", Value::Integer(started));
+        }
         record.insert("episode", Value::String(Text::from_os(&self.role.episode)));
         record.insert("profile", Value::String(self.role.profile.clone()));
         record.insert("role", Value::String(self.role.name.clone()));
@@ -458,10 +476,18 @@ impl<C: Clocks> Lane<'_, C> {
     /// `start_case` makes the case's two transcripts, standard output's first, and starts the
     /// case over them. Beside the child it returns a duplicate of each of the two descriptors,
     /// taken ahead of the spawn: while the lane holds them, the files it made keep their device
-    /// and inode numbers, whatever the case puts at their names.
-    fn start_case(&self, case: &Case, start: &Start<'_>) -> Result<(Child, [File; 2]), Error> {
+    /// and inode numbers, whatever the case puts at their names. Straight ahead of the spawn
+    /// it reads the custody directory ([`Lane::holding_ahead`]), behind the write of the
+    /// fence `own`: a file that holds the host refuses the start.
+    fn start_case(
+        &self,
+        case: &Case,
+        start: &Start<'_>,
+        own: &str,
+    ) -> Result<(Child, [File; 2]), Unstarted> {
+        let failed = Unstarted::Failed;
         if let Some(signal) = self.interrupt.recorded() {
-            return Err(Error::Refused {
+            return Err(failed(Error::Refused {
                 code: INTERRUPTED,
                 reason: text!(
                     "interrupted by signal ",
@@ -470,17 +496,76 @@ impl<C: Clocks> Lane<'_, C> {
                     &case.id,
                     " started"
                 ),
-            });
+            }));
         }
-        let out = truncated(start.stdout).map_err(Error::Start)?;
-        let err = truncated(start.stderr).map_err(Error::Start)?;
+        let out = truncated(start.stdout)
+            .map_err(Error::Start)
+            .map_err(failed)?;
+        let err = truncated(start.stderr)
+            .map_err(Error::Start)
+            .map_err(failed)?;
         let made = out.try_clone().and_then(|out| Ok([out, err.try_clone()?]));
-        let made = made.map_err(Error::Unstarted)?;
+        let made = made.map_err(Error::Unstarted).map_err(failed)?;
+        if let Some(held) = self.holding_ahead(own) {
+            return Err(Unstarted::Held(held));
+        }
         match start_leader_on(start.argv, out, err, start.cwd, start.environ) {
             Ok(Ok(child)) => Ok((child, made)),
-            Ok(Err(error)) => Err(Error::Unstarted(error)),
-            Err(stop) => Err(Error::Start(stop)),
+            Ok(Err(error)) => Err(failed(Error::Unstarted(error))),
+            Err(stop) => Err(failed(Error::Start(stop))),
         }
+    }
+
+    /// The lane's own read of the custody directory straight ahead of a case's spawn: the
+    /// line of the first file that holds the host and refuses the start, or none. The read
+    /// is that of an admission by the strict reading, and it removes nothing.
+    ///
+    /// Two kinds of file that hold do not refuse. One is the fence `own` of this start. The
+    /// other is the files of a live peer, a lane of another process that runs its case on
+    /// this host beside this one: a fence that carries no word of a held end and whose
+    /// supervisor the process table shows alive with the start time that the fence
+    /// records, and the marker of a process group that names that supervisor. Every other
+    /// file refuses: a fence whose supervisor has ended or took its number later, a fence
+    /// that its ending step left for a hold, a file with no process group and no such
+    /// supervisor, as the marker of a kill, a group's marker with no live peer, and a file
+    /// that does not read. A directory that cannot be read refuses as well.
+    ///
+    /// The read is one read: a peer whose end is still open at that moment is a live peer,
+    /// and the case starts beside it.
+    fn holding_ahead(&self, own: &str) -> Option<Text> {
+        let holding = match holding_custody(&self.directory, &self.proc, &self.boot) {
+            Ok(holding) => holding,
+            Err(error) => {
+                return Some(text!(
+                    "the custody directory ",
+                    &self.directory,
+                    " cannot be read: ",
+                    error.to_string()
+                ));
+            }
+        };
+        let own = format!("{own}.json");
+        let fence =
+            |file: &Holding| file.name.as_bytes().starts_with(b"starting-") && !file.held_end();
+        let peers: Vec<Integer> = holding
+            .iter()
+            .filter(|file| file.name != own.as_str() && fence(file))
+            .filter_map(|file| {
+                let (supervisor, started) = file.supervisor()?;
+                let alive = alive_since(&self.proc, &supervisor, &started?).ok()?;
+                alive.then_some(supervisor)
+            })
+            .collect();
+        let spared = |file: &Holding| {
+            let peer = file
+                .supervisor()
+                .is_some_and(|(supervisor, _)| peers.contains(&supervisor));
+            file.name == own.as_str() || (peer && (fence(file) || file.names_group()))
+        };
+        holding
+            .into_iter()
+            .find(|file| !spared(file))
+            .map(|file| file.line)
     }
 
     fn watch(
@@ -897,6 +982,9 @@ impl<C: Clocks> Lane<'_, C> {
             "; the host is left for an operator"
         );
         let mut record = self.fence(&supervised.case_id, custody.clone());
+        // The word of a held end: a lane of another process that reads this file ahead of a
+        // start of its own takes it for a hold, also while this process lives.
+        record.insert("held", Value::Bool(true));
         // The release by a shown stop of the device functions stands where it stood before
         // the fence, for the grace that a ready case outlived, and for no other cause: a
         // fence with another cause names none, and a reading of the custody directory gives

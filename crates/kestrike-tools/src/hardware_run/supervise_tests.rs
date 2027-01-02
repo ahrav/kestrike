@@ -1124,7 +1124,15 @@ fn left(argv: &[&str], mut entry: Object, arrange: &dyn Fn(&Place, &Interrupt)) 
             }
         }
         let own = std::process::id();
+        // The start time that a fence gives for its supervisor is this process's, which the
+        // recorded script's sentinel did not hold: the member is held to it and taken out.
+        let started = fs::read_to_string("/proc/self/stat").expect("the record reads");
+        let (_, fields) = started
+            .rsplit_once(") ")
+            .expect("the record holds a command");
+        let started = fields.split(' ').nth(19).expect("a start time");
         text.replace(&format!("starting-{own}"), "starting-<pid>")
+            .replace(&format!(", \"supervisor_started\": {started}"), "")
             .replace(&format!("\"supervisor\": {own}"), "\"supervisor\": <pid>")
     };
     let files = place.custody.is_dir().then(|| {
@@ -1334,11 +1342,16 @@ fn every_recorded_start_row_gives_the_script_s_markers_and_sentences() {
     let marker = |files: Option<Vec<(String, String)>>| {
         let files = files.expect("the custody directory stands");
         assert_eq!(files.len(), 1, "{files:?}");
-        let Value::Object(marker) = json::parse(&files[0].1.replace("<pgid>", "0")).expect("JSON")
-        else {
+        // The marker of the start names the process that supervises the case, which the
+        // recorded script's marker did not: the member is held to this process and taken out.
+        let body = files[0].1.replace("<pgid>", "0").replace("<pid>", "0");
+        let Value::Object(marker) = json::parse(&body).expect("JSON") else {
             panic!("a marker is an object");
         };
-        (files[0].0.clone(), marker.without("members"))
+        (
+            files[0].0.clone(),
+            marker.without("members").without("supervisor"),
+        )
     };
     assert_eq!(
         marker(run.files),

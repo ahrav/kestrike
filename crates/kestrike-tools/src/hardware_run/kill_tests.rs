@@ -1349,7 +1349,8 @@ fn an_entry_that_holds_a_containment_ahead_of_its_start_is_refused() {
     let cue = Cue::new(place.scratch.0.join("cue"));
     let mut lane = live(&place, &interrupt);
     let mut entry = entry();
-    let old = r#"{"requested": null, "acknowledged": true, "answer": "exit 0: contained the::case"}"#;
+    let old =
+        r#"{"requested": null, "acknowledged": true, "answer": "exit 0: contained the::case"}"#;
     entry.insert("containment", Value::Object(parsed(old)));
     let (argv, environ) = (shell("exit 0"), environ(&cue));
     let start = Start {
@@ -1371,4 +1372,170 @@ fn an_entry_that_holds_a_containment_ahead_of_its_start_is_refused() {
         Err(other) => panic!("the start is refused for the entry, not {other}"),
     }
     assert!(place.markers().is_empty(), "{:?}", place.markers());
+}
+
+/// The twentieth field behind the command of the kernel's record of `pid`: its start time.
+fn start_time(pid: u32) -> u64 {
+    let record = fs::read_to_string(format!("/proc/{pid}/stat")).expect("the record reads");
+    let (_, fields) = record
+        .rsplit_once(") ")
+        .expect("the record holds a command");
+    let started = fields.split(' ').nth(19).expect("a start time");
+    started.parse().expect("the start time is a number")
+}
+
+/// `laid` writes the file `<name>.json` into the place's custody directory: a record of the
+/// place's boot with no process group, of another episode and case, with `members` as the
+/// JSON text of its further members, each behind a comma.
+fn laid(place: &Place, name: &str, members: &str) {
+    let record = parsed(&format!(
+        r#"{{"pgid":null,"episode":"e0","profile":"host-pair","role":"owner",
+        "case":"the::earlier","custody":"unknown: laid by a case"{members}}}"#
+    ));
+    crate::hardware_host::write_custody_marker(&place.custody, name, &record, &place.boot)
+        .expect("the file is laid");
+}
+
+/// `started_beside` starts a case of a lane over `place` that writes the file `ran` into the
+/// place's scratch directory, and returns the start's result with the lane's held rows. A
+/// case that started is ended through the lane's ending step.
+fn started_beside(place: &Place) -> (Result<(), String>, Vec<(u32, Text)>) {
+    let interrupt = Interrupt::new();
+    let cue = Cue::new(place.scratch.0.join("cue"));
+    let mut lane = live(place, &interrupt);
+    let (argv, environ) = (shell("echo ran > ran"), environ(&cue));
+    let start = Start {
+        argv: &argv,
+        environ: &environ,
+        cwd: Some(&place.scratch.0),
+        stdout: place.stdout(),
+        stderr: place.stderr(),
+    };
+    let mut entry = entry();
+    let started = match lane.supervise(&the_case("20"), &mut entry, &start) {
+        Ok(mut supervised) => {
+            let pid = supervised.pid();
+            until("the case ends", || matches!(held(pid), Ok(Held::Ended(_))));
+            let ended = lane.end(&mut supervised, &mut entry);
+            assert!(ended.is_ok(), "{ended:?}");
+            Ok(())
+        }
+        Err(crate::hardware_run::Error::Refused { reason, .. }) => Err(reason.to_string()),
+        Err(other) => panic!("the start passes or is refused, not {other}"),
+    };
+    (started, lane.held().to_vec())
+}
+
+/// A file that holds the host refuses a case's start, straight ahead of the spawn. Each row
+/// lays one file into the custody directory of a lane with no case yet: a file with no
+/// process group and no supervisor; the marker of a kill; the fence of a supervisor that
+/// has ended; the fence of a live process under another start time than that process's,
+/// as of an earlier process of its number; the fence of a live process that records no
+/// start time; the fence of a live process that carries the word of a held end; and a file
+/// that does not read. The lane writes its own fence, reads the directory, and is refused:
+/// the refusal names the file, the lane takes its own fence away again and holds a row
+/// under group 0, and no process is made.
+///
+/// The case rejects a lane that asks no file at a case's start: a role that is run by hand,
+/// a role whose peer of the same batch left the host held, and a role of a sweep that was
+/// signalled behind its last check each start their case on a host that a file holds.
+#[test]
+fn a_file_that_holds_the_host_refuses_a_start_straight_ahead_of_the_spawn() {
+    let mut peer = waiting("a live peer");
+    let (live, since) = (peer.id(), start_time(peer.id()));
+    let mut ended = waiting("an ended peer");
+    let (dead, dead_since) = (ended.id(), start_time(ended.id()));
+    ended.kill().expect("the ended peer is killed");
+    ended.wait().expect("the ended peer is reaped");
+    let rows = [
+        ("stray".to_owned(), String::new()),
+        ("killed-e0".to_owned(), String::new()),
+        (
+            format!("starting-{dead}"),
+            format!(r#","supervisor":{dead},"supervisor_started":{dead_since}"#),
+        ),
+        (
+            format!("starting-{live}"),
+            format!(r#","supervisor":{live},"supervisor_started":{}"#, since + 1),
+        ),
+        (
+            format!("starting-{live}"),
+            format!(r#","supervisor":{live}"#),
+        ),
+        (
+            format!("starting-{live}"),
+            format!(r#","supervisor":{live},"supervisor_started":{since},"held":true"#),
+        ),
+        ("unread".to_owned(), "not a record".to_owned()),
+    ];
+    for (name, members) in rows {
+        let place = Place::new("kill-held-ahead");
+        if name == "unread" {
+            fs::create_dir_all(&place.custody).expect("the custody directory is made");
+            fs::write(place.custody.join("unread.json"), &members).expect("the file is laid");
+        } else {
+            laid(&place, &name, &members);
+        }
+        let (started, rows) = started_beside(&place);
+        let reason = started.expect_err(&format!("{name}{members}: the start is refused"));
+        assert!(reason.contains(&format!("{name}.json")), "{reason}");
+        assert_eq!(
+            place.markers(),
+            [format!("{name}.json")],
+            "{name}{members}: the lane took its own fence away, and the file stands"
+        );
+        assert!(
+            !place.scratch.0.join("ran").exists(),
+            "{name}{members}: no process was made"
+        );
+        let groups: Vec<u32> = rows.iter().map(|(group, _)| *group).collect();
+        assert_eq!(groups, [0], "{name}{members}: {rows:?}");
+    }
+    peer.kill().expect("the peer is killed");
+    peer.wait().expect("the peer is reaped");
+}
+
+/// The files of a live peer do not refuse a case's start: the fence of another process that
+/// lives, with the start time of that process and no word of a held end, and the marker of
+/// that process's group, which names it as its supervisor. The lane starts its case beside
+/// them, ends it, and leaves both files as they stood.
+///
+/// The case rejects a lane that takes each file that holds for a refusal: two roles of one
+/// batch, and two roles that are run by hand side by side, could then not run their cases
+/// beside each other.
+#[test]
+fn the_files_of_a_live_peer_do_not_refuse_a_start() {
+    let mut peer = waiting("a live peer");
+    let (live, since) = (peer.id(), start_time(peer.id()));
+    let place = Place::new("kill-live-peer");
+    laid(
+        &place,
+        &format!("starting-{live}"),
+        &format!(r#","supervisor":{live},"supervisor_started":{since}"#),
+    );
+    let group = parsed(&format!(
+        r#"{{"pgid":{live},"members":{{"{live}":{since}}},"supervisor":{live},"episode":"e0",
+        "profile":"host-pair","role":"owner","case":"the::earlier",
+        "custody":"running: laid by a case"}}"#
+    ));
+    crate::hardware_host::write_custody_marker(
+        &place.custody,
+        &live.to_string(),
+        &group,
+        &place.boot,
+    )
+    .expect("the peer's group marker is laid");
+    let stood = place.markers();
+    let (started, rows) = started_beside(&place);
+    assert_eq!(started, Ok(()), "the case starts beside a live peer");
+    assert!(rows.is_empty(), "{rows:?}");
+    assert!(place.scratch.0.join("ran").exists(), "the case ran");
+    let stands: Vec<String> = place
+        .markers()
+        .into_iter()
+        .filter(|name| stood.contains(name))
+        .collect();
+    assert_eq!(stands, stood, "the peer's files stand");
+    peer.kill().expect("the peer is killed");
+    peer.wait().expect("the peer is reaped");
 }
