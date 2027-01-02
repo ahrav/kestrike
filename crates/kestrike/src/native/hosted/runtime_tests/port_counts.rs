@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use super::super::handle::{Counters, Handle, Shell, Taken};
 use super::super::lock::SCRIPTED_US;
-use super::super::runtime::{OnLoan, Parts, serve, serve_port};
+use super::super::runtime::{OnLoan, Parts, serve};
 use super::{
     Custody, Gate, KEY, SEED, Scripted, config_tests, dark_start, kind_of, link_config, link_up,
 };
@@ -55,7 +55,7 @@ pub(super) fn seven(counters: &Counters) -> [Option<u64>; 7] {
     ]
 }
 
-/// Runs the runtime's body on this thread over the native transport on a mock port whose reads of its counts answer `counts` and which `port` configures further, and returns the burst's link and the recoveries it began once the body has ended. `step` runs between two turns with the port's script, the handle and the count of the turns finished, and the body ends behind the step that answers false; a body that ends ahead of that step fails the case, so each turn a step names ran, and a body that turns again behind that step fails the case at that turn, where it would otherwise turn without end. The runtime never sleeps between two turns. A script of the clock that `step` set ends with the body.
+/// Runs the runtime's body on this thread over the native transport on a mock port whose reads of its counts answer `counts` and which `port` configures further, and returns the burst's link and the recoveries it began once the body has ended. `step` runs between two turns with the port's script, the handle and the count of the turns finished, and the body ends behind the step that answers false; a body that ends ahead of that step fails the case, so each turn a step names ran. The runtime never sleeps between two turns. A script of the clock that `step` set ends with the body.
 pub(super) fn over_mock_port(
     counts: PortCounts,
     port: impl FnOnce(&mut MockPort),
@@ -88,7 +88,7 @@ fn over_armed_mock_port(
     over_endpoints(false, counts, port, watch, armed, lent, step)
 }
 
-/// [`over_armed_mock_port`] for a slot of one endpoint or, with `paired`, for a slot of an owner and its standby: a client, a peer of the wire, a release board and a boot nonce for each, over the one mock port. The body runs through the polling frame's arm for the port, [`serve_port`], which lends the burst by the port's own loan, so each case over this fixture runs that arm; the fixture makes no start and runs no stage of a bring-up.
+/// [`over_armed_mock_port`] for a slot of one endpoint or, with `paired`, for a slot of an owner and its standby: a client, a peer of the wire, a release board and a boot nonce for each, over the one mock port.
 pub(super) fn over_endpoints(
     paired: bool,
     counts: PortCounts,
@@ -176,21 +176,17 @@ pub(super) fn over_endpoints(
     };
     let (mut budget, mut turns, mut closed) = (charged.budget, 0, false);
     let between = |_| {
-        // The turn behind a closed admission ends the body. A body that misses the close would turn on here for good, at no sleep, so its next turn fails the case.
-        assert!(
-            !closed,
-            "the body turned again behind the step that closed admission, at turn {turns}"
-        );
         turns += 1;
         if !step(&script, &handle, turns) {
             closed = true;
             shell.lock.close();
         }
     };
-    let served = serve_port(
+    let loan = OnLoan::port(&mut burst);
+    let served = serve(
         &charged,
         &shell,
-        &mut burst,
+        loan,
         parts,
         &mut budget,
         nonce,

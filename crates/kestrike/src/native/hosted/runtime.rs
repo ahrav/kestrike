@@ -1241,8 +1241,15 @@ where
                         let nonce = crate::entropy::os_entropy;
                         let served = match wire {
                             Wire::Port => {
-                                let served = serve_port(
-                                    charged, shell, &mut burst, parts, budget, nonce, lent, between,
+                                let served = serve(
+                                    charged,
+                                    shell,
+                                    OnLoan::port(&mut burst),
+                                    parts,
+                                    budget,
+                                    nonce,
+                                    lent,
+                                    between,
                                 );
                                 #[cfg(test)]
                                 crossed(burst.report(), None);
@@ -1904,37 +1911,6 @@ pub(crate) fn serve<'m, D: Datagrams<'m>, P: Platform>(
     // THE STOP CLOSES THE DRIVER ONCE, AHEAD OF THE PORT'S STOP: the engine hands the transport the CANCEL of each get it had not decided, and each frame of an earlier give-up it still held due. A CANCEL the engine dropped for want of a session and a send the transport refused stay unsent, and a send it failed is lost; nothing here waits for any of them or reads the report of the sends. NO RECOVERY BEHIND A CLOSED ADMISSION: where the call behind the last turn held a due recovery back, the port's burst answers each frame of this close `RecoveryDue`, so none leaves.
     let _ = driver.close(shell.lock.now_us());
     Ok(())
-}
-
-/// The polling frame's arm for the port: [`serve`] over `burst` by the port's own loan, [`OnLoan::port`], with every other word handed on as it is. The polling frame calls it where its rig names [`Wire::Port`], and nothing else outside the cases does. The cases' fixture over a mock port calls it in the place of a loan of its own, so a loan of the port's burst that this function makes otherwise fails those cases.
-///
-/// # Errors
-///
-/// What [`serve`] refuses.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the words of `serve`, with the port's burst in the loan's place"
-)]
-pub(super) fn serve_port<'m, T: Port, P: Platform>(
-    charged: &Charged,
-    shell: &Shell,
-    burst: &mut Burst<'m, T>,
-    parts: Parts<'m, P>,
-    budget: &mut EngineBudget,
-    nonce: impl FnMut(&mut [u8; 16]) -> Result<(), EntropyError>,
-    lent: impl FnOnce(),
-    between: impl FnMut(u64),
-) -> Result<(), (Stage, Failure)> {
-    serve(
-        charged,
-        shell,
-        OnLoan::port(burst),
-        parts,
-        budget,
-        nonce,
-        lent,
-        between,
-    )
 }
 
 /// Runs `turn` and sets `unwound` where it unwinds: the mark by which the serving loop's one catch tells a turn's unwind from an unwind of the work between two turns. A turn that returns costs nothing for it: the mark is a borrow, forgotten behind the turn's return.

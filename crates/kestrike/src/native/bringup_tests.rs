@@ -1815,7 +1815,7 @@ fn bench(
             stages: process.stages,
             platform: TestPlatform::heap(4096),
             supervisor: hooks.supervisor.unwrap_or(recording),
-            // The scripted stages' port has no device behind it, and a service of it calls into native libraries that never started. Every rig over the scripted stages names this transport, in whichever helper it is built: a scripted start lends a transport no datagram crosses, which the cases of the hosted stop's close state as their limit.
+            // The scripted stages' port has no device behind it, and a service of it calls into native libraries that never started.
             wire: hosted::runtime::Wire::Silent,
             between: hooks.between,
             crossed: hooks.crossed,
@@ -2039,7 +2039,7 @@ fn scripted_rig(
             supervisor: (process.script.supervisor.take()).unwrap_or(recording),
             mappings: process.inventory,
             guard: None,
-            // The scripted stages' port has no device behind it, and a service of it calls into native libraries that never started. Every rig over the scripted stages names this transport, in whichever helper it is built: a scripted start lends a transport no datagram crosses, which the cases of the hosted stop's close state as their limit.
+            // The scripted stages' port has no device behind it, and a service of it calls into native libraries that never started.
             wire: hosted::runtime::Wire::Silent,
             observer: observer(),
             hold: None,
