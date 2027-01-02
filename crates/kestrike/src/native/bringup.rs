@@ -532,6 +532,11 @@ pub enum ReleaseStage {
     ArenaRelease,
 }
 
+impl ReleaseStage {
+    /// How many stages a release has. Each runs at most once in a release, so the list of the stages that ran holds no more.
+    const COUNT: usize = Self::ArenaRelease as usize + 1;
+}
+
 /// Why a start did not reach its body: the stage that refused, holding that
 /// stage's error. `E` is the caller's stage's error.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2132,7 +2137,7 @@ where
             ..observed
         }));
     }
-    // THE WATCHDOG'S WORKER STANDS AHEAD OF THE PROBE: the thread, its name and the state it shares are allocated here, ahead of the mark's lay, of the arena and of the environment's initialization, so a release allocates nothing while a device may write. Its deadline begins where the release begins. A refusal ends the start with no mark laid, nothing mapped, nothing probed and its reservation of the environment given back.
+    // THE WATCHDOG'S WORKER STANDS AHEAD OF THE PROBE: the thread, its name and the state it shares are allocated here, ahead of the mark's lay, of the arena and of the environment's initialization, so the release's begin of the deadline, a stamp of the clock under that state's lock, asks for no memory while a device may write. The reservation returns only once the worker stands in its first wait, so what the new thread asks for on its own thread where it starts lies ahead of the mark and of the probe as well. Its deadline begins where the release begins. A refusal ends the start with no mark laid, nothing mapped, nothing probed and its reservation of the environment given back.
     let watch = match stages.watchdog(config.teardown, Arc::clone(&supervisor)) {
         Ok(watch) => watch,
         Err(refused) => {
@@ -2178,6 +2183,7 @@ where
         allowed: &allowed,
     };
     let alone = stages.claims() && mappings.nvme.is_some();
+    // THE LIST OF THE STAGES THAT RAN HAS ITS ROOM AHEAD OF THE PROBE: it is made here, behind the arena and ahead of the environment's stage, with room for every stage of a release, so a release that notes a stage asks for no memory. With the watchdog's worker, reserved above, that is what this start moves ahead of the probe: from a release's entrance to the port's stop, neither the release's own steps nor the begin of its deadline ask for memory. The errors that a port and the stages build behind a clear or a stop that failed, and the line a port writes of a stop that is not shown, are made where they were and stand outside this.
     let mut start = Start {
         stages,
         config,
@@ -2185,7 +2191,7 @@ where
         supervisor,
         lines,
         contained: observed.contained(),
-        ran: Vec::new(),
+        ran: Vec::with_capacity(ReleaseStage::COUNT),
         platform: PhantomData,
     };
     // With the guest IOMMU disabled, devices address physical frames directly. Pinning before environment initialization keeps those addresses stable during probing.

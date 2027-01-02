@@ -21,13 +21,28 @@ const SETTLE: Duration = Duration::from_millis(300);
 const BOUND: Duration = Duration::from_secs(20);
 
 /// `Script` and `StallClock` share `Hold` for worker waits.
-#[derive(Default)]
+///
+/// THE HOLD WRITES NOTHING THAT GROWS: the list of the waits is made with its room, [`WAITS`], where the hold is made, and each wait is noted in that room, so a worker that enters a wait asks for no memory. A case that refuses every allocation of its process for a time, on every thread, can so run beside a worker whose wait falls into that time, its first wait among them.
 pub(crate) struct Hold {
     pub(crate) waits: Mutex<Vec<Duration>>,
     pub(crate) waited: Condvar,
     /// The worker counts each return from `wake.wait` while holding the watchdog's lock.
     wakes: Mutex<u32>,
     crossed: Mutex<bool>,
+}
+
+/// The waits a [`Hold`] has room for.
+const WAITS: usize = 1024;
+
+impl Default for Hold {
+    fn default() -> Self {
+        Self {
+            waits: Mutex::new(Vec::with_capacity(WAITS)),
+            waited: Condvar::new(),
+            wakes: Mutex::new(0),
+            crossed: Mutex::new(false),
+        }
+    }
 }
 
 impl Hold {
@@ -37,7 +52,13 @@ impl Hold {
         wake: &Condvar,
         timeout: Duration,
     ) -> MutexGuard<'a, State> {
-        self.waits.lock().unwrap().push(timeout);
+        let mut waits = self.waits.lock().unwrap();
+        assert!(
+            waits.len() < waits.capacity(),
+            "the hold notes each wait in the room made with it"
+        );
+        waits.push(timeout);
+        drop(waits);
         self.waited.notify_all();
         loop {
             state = wake.wait(state).unwrap_or_else(PoisonError::into_inner);

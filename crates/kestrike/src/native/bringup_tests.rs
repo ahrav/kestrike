@@ -470,7 +470,8 @@ struct Listed {
 
 impl Script {
     fn log(&self, step: Step) {
-        self.log.borrow_mut().push(step);
+        // The record is the fixture's own, kept out of the count of this thread's allocations that a case reads around a path of the code it holds. The watcher runs behind it, so it reads a count that holds no record of the fixture's.
+        crate::instrument::unmeasured(|| self.log.borrow_mut().push(step));
         if let Some(watch) = self.watch.borrow().as_ref() {
             watch(step);
         }
@@ -488,10 +489,12 @@ impl Script {
 
     /// Records the release `stage` and tells whether the script refuses it.
     fn down(&self, stage: ReleaseStage) -> bool {
-        self.card.released(stage);
-        for listed in self.listed.borrow().iter() {
-            listed.card.released(stage);
-        }
+        crate::instrument::unmeasured(|| {
+            self.card.released(stage);
+            for listed in self.listed.borrow().iter() {
+                listed.card.released(stage);
+            }
+        });
         self.log(Step::Down(stage));
         self.counted.downs.fetch_add(1, Ordering::SeqCst);
         self.plants(Plant::Refuse(stage)) || self.plants(Plant::Late(stage))
@@ -500,7 +503,7 @@ impl Script {
     /// Records `stop` with what it reads of the teardown watchdog at this call.
     fn stop(&self, stop: StopCall) {
         let watched = self.watched();
-        self.stops.borrow_mut().push((stop, watched));
+        crate::instrument::unmeasured(|| self.stops.borrow_mut().push((stop, watched)));
     }
 
     /// The teardown watchdog of the start in hand as its own state reads now. The two reads take the state's lock one after the other, in this order: a deadline that ended with no expiry decided takes none later.
@@ -5387,6 +5390,105 @@ fn a_peer_without_a_next_hop_fails_the_start_at_its_stations() {
     );
     assert_eq!(ups(&log).last(), Some(&Stage::Stations));
     assert_eq!(released(ended.release), release_of(&UP[..13]));
+}
+
+const ROOMED: &str = concat!(
+    "native::bringup_tests::",
+    "a_release_asks_for_no_memory_from_its_entrance_to_the_port_s_stop",
+);
+
+/// NOTHING OF A RELEASE ASKS FOR MEMORY AHEAD OF THE DEVICE'S STOP: from the entrance of a release to its port's stop stage, the thread that runs the release makes no allocation, by the allocator's count of that thread's calls. In the first row a served start hands its transport back: the count is taken at the body's last line and read where the script records the call of the port's stop stage, behind the begin of the teardown's deadline, the burst's hand-back with its note in the list of the stages that ran, the caller's stop with its note, and the gate of the port's stop. In the second row the registration's verify refuses, with a port attached that never started: the count is taken at the refusing stage's call and read at that same record, behind the begin of the deadline, the caller's stop with its note and the gate. Each release then runs to its end. The scripted stages keep their own records out of the count, each for its own push alone. The count of those two rows is the release's thread's own, so they hold neither worker's thread: the teardown's worker is held by the third part, and the recovery's worker, which starts on a thread of its own behind the port's attach and asks for memory there at a time that no call of the start chooses, is held by no part. The third part stands under a refusal of every allocation of every thread: the reservation of the teardown's worker, which a start takes ahead of its first stage, returns with the worker's own start behind it.
+///
+/// The body runs in a child of its own, since an allocation that meets the third part's refusal aborts its process. The case rejects a start whose list of the stages that ran is made with no room: its first note is its first allocation, the burst's hand-back in the first row and the caller's stop in the second, each ahead of the port's stop, and the row counts it. It rejects as well a reservation of the teardown's worker that returns behind its spawn: the new thread's start then falls inside the refusal of every thread, and the child ends by the abort.
+#[cfg(debug_assertions)]
+#[cfg_attr(
+    miri,
+    ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
+)]
+#[test]
+fn a_release_asks_for_no_memory_from_its_entrance_to_the_port_s_stop() {
+    use crate::instrument::{allocations, refuse_every};
+    run_in_scratch(ROOMED, CHILD, || {
+        // The count of this thread's allocations at the release's entrance, and how many it made from there to the script's record of the call of the port's stop stage: what the scripted stage does behind that record is the fixture's.
+        type Count = Rc<Cell<Option<usize>>>;
+        let counts = || -> (Count, Count) { Default::default() };
+        let watches = |entrance: &Count, made: &Count, at: Option<Step>| -> Watch {
+            let (entrance, made) = (Rc::clone(entrance), Rc::clone(made));
+            Box::new(move |step| {
+                if Some(step) == at {
+                    entrance.set(Some(allocations()));
+                }
+                if step == Step::Down(ReleaseStage::PortStop) {
+                    made.set(entrance.get().map(|entrance| allocations() - entrance));
+                }
+            })
+        };
+        let (entrance, made) = counts();
+        let mut process = Process::new();
+        *process.script.watch.borrow_mut() = Some(watches(&entrance, &made, None));
+        let (ended, log) = process.start(None, None, &config(), |dataplane, _| {
+            let transport = dataplane.transport;
+            // The release's entrance: nothing of the body stands behind this line.
+            entrance.set(Some(allocations()));
+            (Returned::Transport(transport), ())
+        });
+        assert_eq!(
+            made.get(),
+            Some(0),
+            "a returned transport: the allocations of the release's thread from its entrance to the port's stop"
+        );
+        ended.body.expect("the start reached its body");
+        let report = ended
+            .release
+            .expect("a returned transport: the release ran");
+        let every: Vec<ReleaseStage> = DOWN.iter().map(|(stage, _)| *stage).collect();
+        assert_eq!(
+            report.stages, every,
+            "a returned transport: every stage ran"
+        );
+        assert_eq!(
+            downs(&log),
+            every,
+            "a returned transport: every stage called"
+        );
+
+        // The release's entrance: the stage that refuses, behind which the start calls no stage but its release's.
+        let (entrance, made) = counts();
+        let mut process = Process::new();
+        let refusing = Some(Step::Up(Stage::Verify));
+        *process.script.watch.borrow_mut() = Some(watches(&entrance, &made, refusing));
+        let (ended, _) = process.served(Some(Stage::Verify), None);
+        assert_eq!(
+            made.get(),
+            Some(0),
+            "a port that never started: the allocations of the release's thread from its entrance to the port's stop"
+        );
+        let refused = matches!(ended.body, Err(StartError::Verify(_)));
+        assert!(refused, "a port that never started: refused at the verify");
+        let report = ended
+            .release
+            .expect("a port that never started: the release ran");
+        let ahead = [ReleaseStage::CallerStop, ReleaseStage::PortStop];
+        assert!(
+            report.stages.starts_with(&ahead),
+            "a port that never started: the caller's stop and the port's stop ran first: {:?}",
+            report.stages
+        );
+
+        // THE WORKER'S OWN START LIES BEHIND ITS RESERVATION: a thread asks for memory of its own where it starts, on the new thread and at a time that no call of its spawner chooses. Behind the return of the reservation that a start takes ahead of its first stage, every allocation of every thread of this process is refused while the deadline is begun, read and ended: the worker wakes, times its deadline and ends under the refusal. A reservation that returns behind its spawn leaves the new thread's start inside the refusal, and the child ends by the abort.
+        let supervisor = Arc::new(Recorder::new());
+        let (reserved, _clock) = reserved_for(config().teardown, supervisor.clone());
+        refuse_every(true);
+        let watchdog = reserved.begin();
+        let decided = watchdog.disarm();
+        drop(watchdog);
+        refuse_every(false);
+        assert_eq!(
+            (decided, supervisor.requests()),
+            (watchdog::Disarm::Ended, 0),
+            "the worker's own start: a deadline begun and ended in time under the refusal"
+        );
+    });
 }
 
 /// The exit deadline of the child that runs the native binding's case, from its spawn; the wait ahead of the spawn and the kill and reap behind a passed deadline come on top.
