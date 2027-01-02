@@ -504,6 +504,9 @@ fn a_standard_output_open_for_reading_alone_exits_3_and_keeps_its_file() {
     assert_eq!(read(&path), before);
 }
 
+/// `fifo` makes the entry `name` of the directory `scratch`, a FIFO, and returns its path. It asks
+/// for a free name in a directory that stands, opens nothing, and panics where the entry is not
+/// made.
 pub(crate) fn fifo(scratch: &Path, name: &str) -> PathBuf {
     let fifo = scratch.join(name);
     let name = std::ffi::CString::new(fifo.to_str().expect("UTF-8")).expect("no NUL byte");
