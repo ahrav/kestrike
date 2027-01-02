@@ -186,9 +186,11 @@ Press `?` for the full list on the current tab.
 | `q` | quit |
 
 `y` copies with OSC 52, so it works over ssh in terminals that support it.
-It copies the job id on Jobs, the profile name on Profiles, the signal's
-subjects on Signals, and the replay command for the target finding on
-Findings.
+The monitor asks and gets no answer: a terminal that ignores the request
+leaves the clipboard as it was. What it asks for is from the snapshot that
+the last frame showed, also where a newer one has come since. It copies the
+job id on Jobs, the profile name on Profiles, the signal's subjects on
+Signals, and the replay command for the target finding on Findings.
 
 ## Triage from the monitor
 

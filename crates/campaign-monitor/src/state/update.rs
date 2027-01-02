@@ -286,7 +286,7 @@ impl App {
     pub(super) fn yank(&mut self) -> Effect {
         match self.yank_text() {
             Ok((what, text)) => {
-                self.notify(Level::Info, format!("copied {what}"));
+                self.notify(Level::Info, format!("asked the terminal to copy {what}"));
                 Effect::Yank(text)
             }
             Err(reason) => {

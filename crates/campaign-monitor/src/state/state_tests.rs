@@ -2077,7 +2077,7 @@ fn y_copies_the_selected_job_id_and_flashes_when_nothing_is_selected() {
     );
     press(&mut app, KeyCode::Char('4'));
     assert_eq!(press(&mut app, KeyCode::Char('y')), Effect::Yank(id(1)));
-    assert_eq!(flashed(&app), "copied the job id");
+    assert_eq!(flashed(&app), "asked the terminal to copy the job id");
     press(&mut app, KeyCode::Char('/'));
     keys(&mut app, "nothing");
     press(&mut app, KeyCode::Enter);
