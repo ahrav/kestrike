@@ -4047,7 +4047,12 @@ second `init` or `run` on the same directory exits 4; `verdict` opens no
 state directory and takes no lock, and `check` and `install` each open it
 for one read and take no lock on it. The
 directory holds `watermark`, the store
-client's durable watermark, which only `init` creates. `init` and `run` reach
+client's durable watermark, which only `init` creates. A load of `watermark`
+also reads `watermark.turned` where the directory holds that name: it is the
+file in which a host's log keeps a turned-down shard record (TURN-DOWN-KEPT in
+`crates/kestrike/src/storage/store/watermark.rs`). The service writes none,
+and an entry of that name that is no such file of this build refuses the load
+as a `watermark` that does not decode does. `init` and `run` reach
 the files through the directory they opened and locked, so renaming the
 configured path while one of them runs leaves it working in the locked
 directory. Ahead of the lock, the open holds the path of the opened
