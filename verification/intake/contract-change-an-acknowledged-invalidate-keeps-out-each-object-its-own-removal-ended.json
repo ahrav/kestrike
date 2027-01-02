@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-an-acknowledged-invalidate-keeps-out-each-object-its-own-removal-ended",
+  "kind": "contract-change",
+  "changed": "Items that rows of verification/models/links.json cite for tla/Recovery.tla and tla/Lifecycle.tla: Owner::hold_invalidation, Owner::remove_waiting, Owner::changes_open and Owner::withdraw_coverage of crates/kestrike/src/net/owner.rs, Fencing::spares and Fencing::acknowledged_blocks of crates/kestrike/src/storage/cache/coverage.rs, and Storage::invalidate_sparing of crates/kestrike/src/storage/remove.rs. A removal hands out the stored key, the version and the position of its REMOVE record. A pair whose removal ended an object that the page value of the tenure's acknowledged write does not exclude waits, ahead of its page write, for the durable block of that record, and a block that can never become durable, or a waiting pair that is dropped, ends the tenure's INVALIDATE acknowledgments. A repeat of an acknowledged entry is answered in the call that takes its frame as before, and its removal leaves a version above its interval that the written page does not exclude, where the coverage in memory alone decided before. The rows record the items' new digests and the quotation of Fencing::spares, which gains a parameter; the notes of OInvalidate, Exclude and Ack say the wait and the repeat's rule. No invariant that stands in verification/obligations.json, no rule text and no model changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "an-acknowledged-invalidate-keeps-out-each-object-its-own-removal-ended",
+    "reason": "The record states REMOVED-STAYS-OUT: the owner answers an entry that it holds as a pair only once each object that its removal ended is kept out of a later start, by the written page or by the durable block of the removal's record, and a repeat leaves a version above its interval that the written page does not exclude. Its thirteen tests cut the power with the record's block held off the medium and with it written, behind a restart and a takeover. The model's actions stand: Exclude is durable in its one step, and the wait keeps the code's acknowledgment behind the durable removal, which is the model's order; a repeat that leaves an object in place ends no record and takes no step of Exclude."
+  }
+}

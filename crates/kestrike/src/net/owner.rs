@@ -23,8 +23,8 @@
 //! - A turn's send round stays within `batch` whatever the transport takes: the ownership reply and the bootstrap replies share the control credits, at most half of `batch`, one datagram a call, in an order of precedence that alternates from one send round to the next, and the data round stages at most what they left of `batch`. A control reply of whose send the transport takes no frame and reports no error does not end the batch: it stays whole where it waited, in its queue or its slot, and its visit is charged as a sent reply's, so it can spend a credit another peer's reply then waits a turn for. One that the transport refuses as recovery due ends the batch there, since nothing leaves ahead of the recovery, and the next round of its class starts at that reply. After a turn in which a control reply takes a send and the transport accepts zero frames of the data round's offer, the next turn's data round leads with the whole batch. A serving window that refuses the bootstrap round at the sample its precheck reads ends the turn's bootstrap replies and its data; the turn's ownership reply is still visited where the owner does not serve, so a reply bound to no tenure answers there. A bootstrap reply's own denied admission, or that of an ownership reply bound to the tenure, ends the batch there with no further visit, and the next bootstrap round resumes at the reply it denied. A data round the window denies, at its grant or ahead of a transport call, settles the frames through the last datagram a failed call was charged to, which the round's failure rule consumes, and no frame behind it, so each reply behind it stays in its ring.
 //! - Local fills, publishes and invalidations reach the volume and storage only through the owner's forwarding methods, and [`shutdown`](Owner::shutdown) releases the volume only after the owner closed, every request was released and the volume quiesced.
 //! - `NoAckBeforeAuthoritative`: [`Owner::cover_commit`] ends an INVALIDATE entry when it applies a successful reply for a write that carried the entry or committed its page as saturated. [`Owner::cover_answers`] acknowledges each ended entry by queuing INVALIDATED. When the reply ring is full, the owner retains the reply offered by [`Owner::cover_answers`] or, for a repeated INVALIDATE, by [`Owner::hold_invalidation`]. A page write carries an entry only behind its removal and, where REMOVED-STAYS-OUT makes the entry wait for that removal's record, behind the record's durable block, so the commit that ends such an entry follows both.
-//! - REMOVED-STAYS-OUT: The owner queues INVALIDATED for an entry, and appends a local entry to the acknowledged entries, only once each object that its own removal for that entry ended and recorded is kept out of a later start. An object is kept out where the page value that the tenure's acknowledged write or fence set excludes its stored key and version by the rule a warm load applies ([`Fencing::acknowledged_excludes`]), which each page value that ends the entry does for the entry's own key at version 0 and at every version inside its interval, or where the block of its REMOVE record lies below the durable end of the tenure's journal ([`Storage::recording`](crate::storage::Storage::recording)). [`Owner::awaited`] finds, at the removal, the record that an entry waits for: that of a nonzero version outside the interval or of another key's object under the same fingerprint. The entry's pair then stands with the pairs that await their removal, ahead of every page write, and a repeat of the entry joins it; [`Owner::remove_waiting`] sends the block ahead of its flush interval and hands the pair to the page writes once the block is durable. Where the block can never become durable, where a waiting pair is dropped, and where the held list has no place for the wait, the removed object is out of memory with no durable record, so a repeat would find nothing resident: the owner then acknowledges no INVALIDATE for the rest of the tenure ([`Owner::refuse_mutations`]). The rule covers the removals that an INVALIDATE runs itself, and no object that an eviction or a replacement ended ahead of it.
-//! - COMMITTED-REPEAT: [`Owner::hold_invalidation`] treats an unmatched wire INVALIDATE as a repeat when [`Fencing::acknowledged_blocks`] confirms that the tenure's acknowledged page value blocks the entry, and answers it in the call where its removal ended no object that REMOVED-STAYS-OUT makes it wait for.
+//! - REMOVED-STAYS-OUT: The owner queues INVALIDATED for an entry, and appends a local entry to the acknowledged entries, only once each object that its own removal for that entry ended and recorded is kept out of a later start. An object is kept out where the page value that the tenure's acknowledged write or fence set excludes its stored key and version by the rule a warm load applies ([`Fencing::acknowledged_excludes`]), which each page value that ends the entry does for the entry's own key at version 0 and at every version inside its interval, or where the block of its REMOVE record lies below the durable end of the tenure's journal ([`Storage::recording`](crate::storage::Storage::recording)). [`Owner::awaited`] finds, at the removal, the record that an entry waits for: that of a nonzero version outside the interval or of another key's object under the same fingerprint. The entry's pair then stands with the pairs that await their removal, ahead of every page write, and a second INVALIDATE of the entry joins it; [`Owner::remove_waiting`] sends the block ahead of its flush interval and hands the pair to the page writes once the block is durable. Where the block can never become durable and where a waiting pair is dropped, the removed object is out of memory with no durable record, so a repeat would find nothing resident: the owner then acknowledges no INVALIDATE for the rest of the tenure ([`Owner::refuse_mutations`]). The rule covers the removal of each INVALIDATE that the owner holds as a pair. It covers no object that an eviction or a replacement ended ahead of the INVALIDATE, and not the removal of a repeat that COMMITTED-REPEAT answers in its call: that removal can end a nonzero version at or below the interval's high end that was filled behind the first answer, and another key's object under the same fingerprint, and the repeat is answered with the record unwritten.
+//! - COMMITTED-REPEAT: [`Owner::hold_invalidation`] treats an unmatched wire INVALIDATE as a repeat when [`Fencing::acknowledged_blocks`] confirms that the tenure's acknowledged page value blocks the entry. The repeat's removal leaves a version above the interval that the written page does not exclude ([`Fencing::spares`]), so it ends none that only a page still unwritten excludes.
 //! - HELD-COVERED: The scan guard in [`Owner::hold_invalidation`] requires available coverage to cover every held entry at its low version.
 
 // The tests of this module and of the modules below it build in the
@@ -6865,7 +6865,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         tries: usize,
         budget: &mut WorkBudget,
     ) -> Result<Invalidation, InvalidateError> {
-        self.remove(key, None, tries, budget)
+        self.remove(key, None, false, tries, budget)
     }
 
     /// Whether the attach can still install and publish a restored binding: readiness reads `Detached` or `Loading` and the attach restores bindings through a warm bootstrap. The load publishes over an earlier removal, so the owner acknowledges none in that time.
@@ -6873,11 +6873,12 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.readiness().initializing() && self.volume.warms()
     }
 
-    /// When both `coverage` and `interval` are present, `remove` preserves any resident or fill whose cache version [`Fencing::spares`] accepts for `(key, interval)`.
+    /// When both `coverage` and `interval` are present, `remove` preserves any resident or fill whose cache version [`Fencing::spares`] accepts for `(key, interval)`. `repeat` names the removal of a repeat of an acknowledged entry, which [`Fencing::spares`] judges by the written page as well.
     fn remove(
         &mut self,
         key: &[u8; 32],
         interval: Option<Interval>,
+        repeat: bool,
         tries: usize,
         budget: &mut WorkBudget,
     ) -> Result<Invalidation, InvalidateError> {
@@ -6907,7 +6908,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
         let fencing = self.coverage.as_ref().zip(interval);
         let spares = |version| {
-            fencing.is_some_and(|(fencing, interval)| fencing.spares((*key, interval), version))
+            fencing.is_some_and(|(fencing, interval)| {
+                fencing.spares((*key, interval), repeat, version)
+            })
         };
         let removed = (self.volume.storage()).invalidate_sparing(key, spares, tries, budget);
         if matches!(
@@ -7180,7 +7183,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.warm_layout()
     }
 
-    /// INVALIDATE(`key`, `interval`) removes `key`'s object and revokes its current attempt, each unless [`Fencing::spares`] accepts its version, then holds the entry in the tenure's coverage to block FILL admission for versions in `interval`. Removal and coverage installation form one exclusive operation. [`Owner::cover_answers`] acknowledges the held entry once [`Owner::cover_commit`] ended it. Where the removal ended an object that only its record keeps out of a later start, the entry joins a page write behind that record's durable block (REMOVED-STAYS-OUT).
+    /// INVALIDATE(`key`, `interval`) removes `key`'s object and revokes its current attempt, each unless [`Fencing::spares`] accepts its version, a version above the interval's high end that the coverage with the interval held admits and, for a repeat of an acknowledged entry, the written page: one above the high end that the page value of the tenure's acknowledged write does not exclude. It then holds the entry in the tenure's coverage to block FILL admission for versions in `interval`. Removal and coverage installation form one exclusive operation. [`Owner::cover_answers`] acknowledges the held entry once [`Owner::cover_commit`] ended it. Where the removal ended an object that only its record keeps out of a later start, the entry joins a page write behind that record's durable block (REMOVED-STAYS-OUT).
     ///
     /// # Errors
     ///
@@ -7278,7 +7281,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             };
             blocked
         });
-        // A repeat needs a slot only if the asker's reply ring is full, its removal waits or the removal's record does.
+        // A repeat needs a slot only if the asker's reply ring is full or its removal waits.
         let full = self.held.len() >= INVALIDATIONS;
         if full && repeat.is_none_or(|asker| self.serve.replies_full(asker.peer)) {
             self.report.invalidations_full += 1;
@@ -7289,7 +7292,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let removal = if twin.is_some() {
             None
         } else {
-            match self.remove(&entry.0, Some(entry.1), tries, budget) {
+            match self.remove(&entry.0, Some(entry.1), repeat.is_some(), tries, budget) {
                 Ok(removed) => Some(removed),
                 Err(InvalidateError::History)
                     if asker.is_some()
@@ -7307,21 +7310,14 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 }
             }
         };
-        let awaited = (removal.as_ref()).and_then(|removal| self.awaited(&entry, removal));
-        // REMOVED-STAYS-OUT: a repeat whose removal ended an object that waits for its record is held as any other INVALIDATE; this line alone decides it.
-        let repeat = repeat.filter(|_| !waits && awaited.is_none());
-        if let Some(asker) = repeat {
+        // COMMITTED-REPEAT answers a repeat in the call that takes its frame, whatever its removal ended: REMOVED-STAYS-OUT holds the removals of every other INVALIDATE.
+        if let Some(asker) = repeat.filter(|_| !waits) {
             if !self.serve.queue_invalidated(asker, entry) {
                 self.held.keep_repeat(asker, entry);
             }
             return Ok(removal);
         }
-        if awaited.is_some() && full {
-            // No place is left to keep the wait with the entry, and an answer without it could outrun the record.
-            self.report.invalidations_unrecorded += 1;
-            self.refuse_mutations();
-            return Err(InvalidateError::History);
-        }
+        let awaited = (removal.as_ref()).and_then(|removal| self.awaited(&entry, removal));
         let fencing = (self.coverage.as_mut())
             .expect("the first guard returns Withdrawn while no fencing is installed");
         fencing.hold(entry);
@@ -7387,7 +7383,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 }
                 continue;
             }
-            match self.remove(&key, Some(interval), tries, &mut WorkBudget::new(work)) {
+            match self.remove(
+                &key,
+                Some(interval),
+                false,
+                tries,
+                &mut WorkBudget::new(work),
+            ) {
                 Ok(removed) => match self.awaited(&(key, interval), &removed) {
                     Some(position) => {
                         self.held.await_record(at, position);
@@ -7407,7 +7409,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
     }
 
-    /// The owner interprets the allocation and offset fields as the interval endpoints and declines inverted intervals. For an unmatched INVALIDATE that [`Fencing::acknowledged_blocks`] recognizes as a repeat, the owner runs the removal of [`Owner::invalidate_interval`] and queues INVALIDATED in the same call, retaining `(asker, entry)` in `kept` if the asker's reply ring is full. A repeat whose removal ended an object that REMOVED-STAYS-OUT makes the answer wait for is tracked as any other INVALIDATE; where the held pairs fill their bound it has no place, and the owner latches [`Owner::refuse_mutations`] and answers nothing. Otherwise, the owner tracks the interval as in [`Owner::invalidate_interval`]. When [`Owner::cover_answers`] acknowledges the interval, the owner queues INVALIDATED for the active session or retains the reply if the ring is full.
+    /// The owner interprets the allocation and offset fields as the interval endpoints and declines inverted intervals. For an unmatched INVALIDATE that [`Fencing::acknowledged_blocks`] recognizes as a repeat, the owner runs the removal of [`Owner::invalidate_interval`] and queues INVALIDATED in the same call, retaining `(asker, entry)` in `kept` if the asker's reply ring is full. Otherwise, the owner tracks the interval as in [`Owner::invalidate_interval`]. When [`Owner::cover_answers`] acknowledges the interval, the owner queues INVALIDATED for the active session or retains the reply if the ring is full.
     fn take_invalidate(&mut self, session: Admitted, header: &Header) -> bool {
         let (low, high) = (CacheVersion(header.allocation), CacheVersion(header.offset));
         let Some(interval) = Interval::new(low, high) else {

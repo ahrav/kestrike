@@ -43,10 +43,17 @@
 //!   answers no repeat from the page.
 //! - The common road: an INVALIDATE that ends a version inside its interval is answered with its record unwritten,
 //!   in as many rounds as one that ends nothing.
-//! - NOT KEPT, one state: a version that an eviction ended ahead of the INVALIDATE, with the eviction's record
-//!   unwritten, is served again behind the cut though the INVALIDATE was acknowledged. The removal is no part of
-//!   the INVALIDATE's own, and no lookup by key over the removals under way stands yet. The case holds the state
-//!   as it is until that lookup closes it.
+//! - The repeat above its interval: a repeat of an acknowledged entry, answered in the call that takes its frame,
+//!   leaves a version above its interval that the written page does not exclude, though the page in memory is
+//!   full, so it has no removal there to lose; once the full page is written the repeat ends the version and the
+//!   written page keeps it out; a first INVALIDATE on the page full in memory ends it as before and waits for its
+//!   record.
+//! - NOT KEPT, three states, each held by a case as it is. A version that an eviction ended ahead of the
+//!   INVALIDATE, with the eviction's record unwritten, is served again behind the cut though the INVALIDATE was
+//!   acknowledged: the removal is no part of the INVALIDATE's own, and no lookup by key over the removals under
+//!   way stands yet. A repeat of an acknowledged entry is answered in its call, and its removal can end a nonzero
+//!   version at or below its high end that was filled behind the first answer, and another key's object under
+//!   the same fingerprint: each is served again behind a cut that takes the removal's record.
 //!
 //! The histories are written by hand, draw nothing and judge through no oracle: each reads the client's inbox and
 //! the bytes the restart serves, which the world's content generator states with no part of the cache.
@@ -79,9 +86,15 @@ enum History {
     /// The victim stands at version 3 and the INVALIDATE names versions 5 to 9 of its key.
     Below,
     /// The committed page holds versions 0 to 1 of the victim's key and the victim stands at version 3. Two held
-    /// INVALIDATEs of other keys fill the page in memory, unwritten, and a repeat of the INVALIDATE of versions 0
-    /// to 1 ends version 3 and is answered from the earlier commit.
+    /// INVALIDATEs of other keys fill the page in memory, unwritten. A repeat of the INVALIDATE of versions 0 to 1
+    /// is answered from the earlier commit and leaves version 3, which the written page does not exclude.
     Above,
+    /// [`History::Above`] with the full page written and acknowledged: the repeat ends version 3, which the
+    /// written page excludes, and is answered from the earlier commit.
+    AboveWritten,
+    /// [`History::Above`] under a first INVALIDATE, of versions 0 to 2: it ends version 3, which the page in
+    /// memory excludes, and waits for the record of that removal.
+    AboveFirst,
     /// The victim stands at version 0 and the INVALIDATE names versions 0 to 9 of another key, whose fingerprint in
     /// memory is the victim's.
     Twin,
@@ -288,11 +301,15 @@ fn ready(
     let victim = object_key(VICTIM);
     let label = match history {
         History::Below | History::Inside => replace_the_victim(world, c),
-        History::Above | History::Refilled | History::TwinRefilled => {
+        History::Above
+        | History::AboveWritten
+        | History::AboveFirst
+        | History::Refilled
+        | History::TwinRefilled => {
             let (named, acknowledged) = match history {
-                History::Above => (victim, (0, 1)),
                 History::Refilled => (victim, (5, 9)),
-                _ => (object_key(STRANGER), (0, 9)),
+                History::TwinRefilled => (object_key(STRANGER), (0, 9)),
+                _ => (victim, (0, 1)),
             };
             let request = invalidate(c, named, acknowledged);
             assert!(
@@ -307,10 +324,21 @@ fn ready(
     let (key, interval) = match history {
         History::Below | History::Refilled => (victim, (5, 9)),
         History::Inside => (victim, (0, 9)),
-        History::Above => {
+        History::Above | History::AboveWritten | History::AboveFirst => {
             let [first, second, unnamed] = neighbours(c);
             for beside in [first, second] {
                 hold_locally(c, &beside, (0, 1));
+            }
+            if history == History::AboveWritten {
+                let mut written = Vec::new();
+                for _ in 0..ROUNDS {
+                    written.extend(round(c, Some(&mut *pages)).1);
+                }
+                let page = stored_page(world, c);
+                assert!(
+                    written.len() == 2 && page.saturated,
+                    "premise: the write of the two held entries commits the page full: {page:?}"
+                );
             }
             let fencing = c.owner.coverage_mut();
             let fencing = fencing.expect("premise: the tenure holds its fencing");
@@ -318,7 +346,10 @@ fn ready(
                 fencing.excludes(&unnamed, CacheVersion(LATER)),
                 "premise: the page is full in memory: it excludes a key that no INVALIDATE named"
             );
-            (victim, (0, 1))
+            match history {
+                History::AboveFirst => (victim, (0, 2)),
+                _ => (victim, (0, 1)),
+            }
         }
         History::Twin | History::TwinRefilled => (object_key(STRANGER), (0, 9)),
     };
@@ -329,7 +360,7 @@ fn ready(
         interval,
         // The history that fills the page in memory writes no page behind the fill: its repeat is answered from
         // the earlier commit, and the full page never commits.
-        writes: history != History::Above,
+        writes: !matches!(history, History::Above | History::AboveFirst),
         session,
     }
 }
@@ -393,7 +424,10 @@ fn cut_behind<R>(
     start: Start,
     body: impl FnOnce(&mut World, &mut Serving<'_>, &mut Pages, &Ready) -> R,
 ) -> (R, Behind) {
-    if history == History::Above {
+    if matches!(
+        history,
+        History::Above | History::AboveWritten | History::AboveFirst
+    ) {
         crate::storage::store_tests::PAGE_CAP.with(|cap| cap.set(TWO_ENTRIES));
     }
     let mut world = World::new(4, false);
@@ -473,7 +507,7 @@ fn run(history: History, block: Block, start: Start) -> (bool, Behind) {
                 "premise: the removal's block is durable at the cut"
             ),
         }
-        if (history, block) == (History::Above, Block::Held) {
+        if (history, block) == (History::AboveFirst, Block::Held) {
             let page = stored_page(world, c);
             assert!(
                 !page.saturated,
@@ -520,7 +554,7 @@ fn the_removed_object_stays_out_behind_an_invalidated(history: History, start: S
     );
     // The page that commits full excludes every key on it, so that history's start omits its neighbours as well.
     assert!(
-        history == History::Above || behind.kept_out(),
+        history == History::AboveFirst || behind.kept_out(),
         "behind the cut each other object reads its first publication: {name}"
     );
 }
@@ -537,8 +571,77 @@ fn a_nonzero_version_below_the_interval_stays_out_behind_a_cut_that_takes_its_re
 fn a_version_above_the_interval_that_a_full_page_ended_stays_out_behind_a_cut_that_takes_its_removal_s_record()
  {
     the_removed_object_is_served_again_only_where_no_invalidated_was_given(
-        History::Above,
+        History::AboveFirst,
         Start::Restart,
+    );
+}
+
+/// A repeat of an acknowledged entry asks the written page for a version above its interval. The page in memory is
+/// full and unwritten, so the wrong form, which asks it, ends version 3 and answers in its call, and the cut takes
+/// the removal's record.
+#[test]
+fn a_repeat_leaves_a_version_above_its_interval_that_the_written_page_does_not_exclude_and_the_start_serves_it()
+ {
+    let (shown, behind) = cut_behind(History::Above, Start::Restart, |world, c, _, ready| {
+        let victim = (c.storage.fingerprint_of(&ready.key)).expect("premise: the key routes");
+        let repeat = invalidate(c, ready.key, ready.interval);
+        // These rounds write no page, so an INVALIDATED in them rests on the earlier commit alone.
+        let answered = answered(c, None, repeat, ROUNDS);
+        let resident = c.resident().iter().any(|(of, _)| *of == victim.2);
+        let unrecorded = durable(c) == ready.lsn && suffix_idle(c.storage);
+        let page = stored_page(world, c);
+        assert!(
+            !page.saturated,
+            "premise: the full page never commits: {page:?}"
+        );
+        (answered, resident, unrecorded)
+    });
+    let (answered, resident, unrecorded) = shown;
+    assert!(
+        !(answered && !resident && behind.served()),
+        "an acknowledged INVALIDATE's removed object is served again behind the cut: answered {answered}, \
+         resident {resident}, {behind:?}"
+    );
+    assert!(
+        answered,
+        "the repeat is answered in the call that takes its frame, with no page written"
+    );
+    assert!(
+        resident && unrecorded,
+        "the repeat leaves version 3, which the written page does not exclude, and the journal takes no REMOVE: \
+         resident {resident}, no record {unrecorded}"
+    );
+    assert!(
+        behind.served(),
+        "the start serves version 3, which no INVALIDATE ended: {behind:?}"
+    );
+}
+
+#[test]
+fn a_repeat_on_a_page_written_full_ends_a_version_above_its_interval_and_the_written_page_keeps_it_out()
+ {
+    let (shown, behind) = cut_behind(
+        History::AboveWritten,
+        Start::Restart,
+        |_, c, pages, ready| {
+            let victim = (c.storage.fingerprint_of(&ready.key)).expect("premise: the key routes");
+            let repeat = invalidate(c, ready.key, ready.interval);
+            let (token, early, _) =
+                hold_the_block(c, pages, ready, (Some(repeat), "Invalidate", true));
+            let answered = early || answered(c, None, repeat, ROUNDS);
+            let resident = c.resident().iter().any(|(of, _)| *of == victim.2);
+            held_at_the_cut(c, token, ready.lsn);
+            (answered, resident)
+        },
+    );
+    assert_eq!(
+        shown,
+        (true, false),
+        "the repeat is answered in its call and ends version 3, which the written page excludes"
+    );
+    assert!(
+        behind.sweep.missed.contains(&VICTIM) && !behind.served(),
+        "the cut takes the removal's record, and the written page keeps the victim out of the start: {behind:?}"
     );
 }
 
@@ -551,22 +654,38 @@ fn another_key_s_object_under_an_equal_fingerprint_stays_out_behind_a_cut_that_t
     );
 }
 
-#[test]
-fn a_version_filled_behind_the_answer_and_ended_by_a_repeat_stays_out_behind_a_cut_that_takes_its_removal_s_record()
- {
-    the_removed_object_is_served_again_only_where_no_invalidated_was_given(
-        History::Refilled,
-        Start::Restart,
+/// A repeat of an acknowledged entry, answered in the call that takes its frame, whose removal ended the victim
+/// with the record off the medium at the cut.
+fn the_repeat_s_removed_object_is_served_again(history: History) {
+    let (answered, behind) = run(history, Block::Held, Start::Restart);
+    assert!(
+        answered,
+        "premise: the repeat is answered in the call that takes its frame, with its removal's record unwritten"
+    );
+    assert!(
+        behind.served(),
+        "NOT KEPT: the start serves the victim, which the acknowledged repeat ended: {history:?}, {behind:?}"
     );
 }
 
+/// NOT KEPT. The rule owes that the object stays invalidated behind the cut. This case holds one state in which it
+/// does not: versions 5 to 9 are acknowledged, version 3 is filled behind that answer, and a repeat of versions 5
+/// to 9 ends version 3, which lies at or below its high end, and is answered in its call (COMMITTED-REPEAT). The
+/// cut takes the removal's record, and the start serves version 3. The change that closes this state turns the
+/// case round in its last assertion alone, which then reads that the start does not serve the victim.
 #[test]
-fn another_key_s_object_filled_behind_the_answer_and_ended_by_a_repeat_stays_out_behind_a_cut_that_takes_its_removal_s_record()
+fn not_kept_a_version_filled_behind_the_answer_and_ended_by_a_repeat_is_served_again_behind_the_cut()
  {
-    the_removed_object_is_served_again_only_where_no_invalidated_was_given(
-        History::TwinRefilled,
-        Start::Restart,
-    );
+    the_repeat_s_removed_object_is_served_again(History::Refilled);
+}
+
+/// NOT KEPT, as the case above, for another key's object: versions 0 to 9 of a key with the victim's fingerprint
+/// are acknowledged, the victim is filled at version 3 behind that answer under its own key, and the repeat of the
+/// other key's INVALIDATE ends the victim.
+#[test]
+fn not_kept_another_key_s_object_filled_behind_the_answer_and_ended_by_a_repeat_is_served_again_behind_the_cut()
+ {
+    the_repeat_s_removed_object_is_served_again(History::TwinRefilled);
 }
 
 #[test]
@@ -579,13 +698,7 @@ fn a_version_below_the_interval_stays_out_behind_a_takeover_that_follows_the_cut
 
 #[test]
 fn each_removed_object_stays_out_behind_an_invalidated_whose_removal_s_block_the_device_wrote() {
-    for history in [
-        History::Below,
-        History::Above,
-        History::Twin,
-        History::Refilled,
-        History::TwinRefilled,
-    ] {
+    for history in [History::Below, History::AboveFirst, History::Twin] {
         for start in [Start::Restart, Start::Takeover] {
             the_removed_object_stays_out_behind_an_invalidated(history, start);
         }

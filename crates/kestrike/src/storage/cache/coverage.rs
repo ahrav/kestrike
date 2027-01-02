@@ -3152,10 +3152,17 @@ impl Fencing {
     /// `spares` returns `true` when `version` exceeds the high end of `entry`'s interval, [`Fencing::coverage`]
     /// returns `Some`, and the coverage with `entry` [held](Fencing::hold) admits `version` of the entry's key
     /// ([`Coverage::admits_with`]). An INVALIDATE of `entry` leaves a resident and a fill of such a version in
-    /// place.
-    pub fn spares(&self, entry: Entry, version: CacheVersion) -> bool {
+    /// place. For a repeat of an acknowledged entry, the written page: with `repeat` it returns `true` as well
+    /// where `version` exceeds the high end and the page value that the tenure's acknowledged write or fence set
+    /// does not exclude it ([`Fencing::acknowledged_excludes`]), so such a repeat ends no version above its
+    /// interval that only a page still unwritten excludes, and has no removal there that a later start could
+    /// lose.
+    pub fn spares(&self, entry: Entry, repeat: bool, version: CacheVersion) -> bool {
         version > entry.1.high()
-            && (self.coverage()).is_some_and(|coverage| coverage.admits_with(entry, version))
+            && (self.coverage()).is_some_and(|coverage| {
+                coverage.admits_with(entry, version)
+                    || (repeat && !self.acknowledged_excludes(&entry.0, version))
+            })
     }
 
     /// Whether FILL admission may admit `version` of `key`: every page is fenced, the tenure is not withdrawn, and

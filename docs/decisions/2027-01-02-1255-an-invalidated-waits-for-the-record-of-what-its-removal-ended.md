@@ -25,7 +25,7 @@ of another page, and it changes what a stored entry means for every later
 reader of the page.
 
 **The wait stands with the entry, ahead of its page write.** A pair that waits
-for a record stands where a pair stands that awaits its removal, so a repeat of
+for a record stands where a pair stands that awaits its removal, so a second INVALIDATE of
 the entry, from any session, joins it and is answered with it. Its page write
 starts behind the durable block, so the two waits run one behind the other and
 not side by side. Reason: the pairs that await their removal already have this
@@ -35,16 +35,22 @@ for an INVALIDATE of this kind, which is not the common one: an INVALIDATE
 whose removal ends its own key at version 0 or inside its interval waits for
 nothing new.
 
-**A repeat that itself ends such an object waits as well.** The owner answers a
-repeat of an acknowledged INVALIDATE in the call that takes its frame
-(COMMITTED-REPEAT of the same file), behind its removal. That removal can end
-an object that the written page does not exclude: a version above the interval
-under a page that is full in memory alone, a nonzero version below the interval
-that was filled behind the first answer, and another key's object under the
-same fingerprint. Such a repeat is held as a pair and answered behind the
-record's block and a page write. Every other repeat is answered in its call as
-before. One line of `Owner::hold_invalidation` decides which of the two a
-repeat is.
+**A repeat is answered in its call, and asks the written page above its
+interval.** The owner answers a repeat of an acknowledged INVALIDATE in the
+call that takes its frame (COMMITTED-REPEAT of the same file), behind its
+removal, and every word that says so stands. That removal could end an object
+that the written page does not exclude, and a crash could take its record.
+Above the interval the removal itself closes that: for a repeat,
+`Fencing::spares` also leaves a version above the high end that the page value
+of the tenure's acknowledged write does not exclude, so a page that is full in
+memory alone ends nothing under a repeat, and the repeat has no removal there
+to lose. Every other INVALIDATE keeps the rule of the page in memory. At or
+below the high end, and for another key's object under the same fingerprint,
+a repeat removes as before and is answered with the record unwritten: two
+states that are not kept, below. Holding such a repeat as a pair would close
+both and was not taken: the catalog's record on a repeat and three sentences of
+the store runbook say that it is answered in the call that takes its frame
+with no pair held, and no promise is made smaller inside this change.
 
 **A lost block ends the tenure's INVALIDATE acknowledgments.** Where the block
 of a waited record can never become durable, because the journal closed over
@@ -52,7 +58,7 @@ its open block, the volume's metadata halted or the storage closed, the owner
 latches `Owner::refuse_mutations`, the latch it already takes when its journal
 can record nothing more. The same latch falls where a waiting pair is dropped
 with its record still awaited, as the stop of mutations of a planned drain
-drops every held pair, and where the held list has no place left for a wait.
+drops every held pair.
 Reason: the removed object is out of memory, so a repeat of the INVALIDATE
 finds nothing resident and a committed page, and would be answered from the
 page. The latch refuses every INVALIDATE until the next start, also one that
@@ -60,7 +66,7 @@ would remove an object inside its interval. A tenure that resumes behind a
 stop of mutations which dropped such a pair therefore acknowledges no
 INVALIDATE until it restarts or hands over.
 
-**One state is not kept, and a case holds it.** An object that an eviction or a
+**Three states are not kept, and a case holds each.** An object that an eviction or a
 replacement ended ahead of the INVALIDATE, with that removal's record not yet
 durable, is no part of the INVALIDATE's own removal. The INVALIDATE finds
 nothing resident, is acknowledged on its page, and the object is served again
@@ -72,8 +78,16 @@ of `crates/kestrike/src/net/takeover_history_tests/removed_stays_out.rs` holds
 the state, and the record's row names it. A wait for the newest recorded
 removal of any key would close it with one word and was not taken: it would
 delay the common INVALIDATE whenever any removal stood in an unwritten block.
+The other two are the repeat's: a nonzero version at or below its high end that
+was filled behind the first answer, and another key's object under the same
+fingerprint. The repeat ends each and is answered in its call, and each is
+served again behind a crash that takes the removal's record. The cases
+`not_kept_a_version_filled_behind_the_answer_and_ended_by_a_repeat_is_served_again_behind_the_cut`
+and
+`not_kept_another_key_s_object_filled_behind_the_answer_and_ended_by_a_repeat_is_served_again_behind_the_cut`
+of the same file hold them.
 
-**A second state is not kept, and no case holds it.** The wait ends when the
+**A fourth state is not kept, and no case holds it.** The wait ends when the
 record's block lies below the journal's durable end. A block that the device
 loses behind its completed write, in the last completed command, reads as the
 tail at the next load, as the row of the unflushed tail in
