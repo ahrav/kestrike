@@ -90,7 +90,7 @@ pub(crate) enum Account {
 }
 
 /// The reason a row gives when the repository records none.
-const OPEN: &str = "no reason recorded; open for the owner";
+const OPEN: &str = "open: the repository records no reason, and whether a profile is to draw the kind is not known";
 
 /// The reason of a kind the fault table tags lying.
 pub(crate) const LYING: &str = "a lying kind: the device reports success over bytes other than the command's, changes media with no command, posts a completion it did not produce, or answers a stop `Stopped` while it can still execute commands or deliver completions, and the cluster checker holds no damage record that would account for the loss";
@@ -219,7 +219,7 @@ pub(crate) const CAUSES: [Cause; 39] = [
     drawn_row(
         "truncation",
         Device::Link,
-        "a datagram longer than the receive buffer it reaches: the datagram seam hands back its first `capacity` bytes flagged truncated, and the endpoint drops it. The ENA transport refuses such a frame and counts it dropped: as `Refused::Segments` in its descriptor check when it spans buffers, as `Refused::Length` in that check when its length exceeds the pool's data room, or as `Refused::Length` in its byte check when its length fields disagree with the frame, so a production endpoint meets the event as a lost datagram. Whether a drawn kind that only the seam's contract produces meets R14 of chaos-contract is open for the owner",
+        "a datagram longer than the receive buffer it reaches: the datagram seam hands back its first `capacity` bytes flagged truncated, and the endpoint drops it. The ENA transport refuses such a frame and counts it dropped: as `Refused::Segments` in its descriptor check when it spans buffers, as `Refused::Length` in that check when its length exceeds the pool's data room, or as `Refused::Length` in its byte check when its length fields disagree with the frame, so a production endpoint meets the event as a lost datagram. Whether a drawn kind that only the seam's contract produces meets R14 of chaos-contract is open",
         "the `net::datagram` module documentation and `Received::truncated`; `native::wire::Refused`; the receive of `native::burst` (its descriptor and frame checks)",
     ),
     drawn_row(

@@ -187,7 +187,9 @@ pub(crate) const OVERLAP: &str = "a held extent overlaps another or lies outside
 pub(crate) const FREE_RUNS: &str = "the free runs differ from the units no slot holds";
 
 /// Property: obligation record `conservation-holds-after-every-turn`,
-/// extending `owned-extents-disjoint-ledger-matches-census`.
+/// extending `owned-extents-disjoint-ledger-matches-census`. The text stands
+/// as well for a raw phase or waste term that differs from the charged bytes
+/// and for a shared tail unit that more slots name than it counts holds.
 pub(crate) const LEDGER: &str = "a ledger term differs from the slot words or the free units";
 
 /// Property: the index direction of the obligation record

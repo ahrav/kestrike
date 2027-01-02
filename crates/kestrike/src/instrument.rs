@@ -93,8 +93,8 @@ pub fn live_bytes() -> usize {
 /// tests' last `rebaseline`, from zero, whichever came later, or when the
 /// thread began. Live bytes compare as unsigned values, so a thread that
 /// frees another thread's allocations, or a block it took ahead of a
-/// `rebaseline`, reads a wrapped peak; the measuring thread calls
-/// `reset_peak` first.
+/// `rebaseline`, can read a wrapped peak: it does where the free is larger
+/// than the live bytes then. The measuring thread calls `reset_peak` first.
 pub fn peak_bytes() -> usize {
     PEAK_BYTES.with(Cell::get)
 }

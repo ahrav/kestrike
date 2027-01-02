@@ -371,10 +371,10 @@ fn copy_slots(
 
 impl Holdings {
     /// The first fault of this snapshot against `bindings`, in this order:
-    /// unreadable, malformed word, past the volume, overlap, free runs, slot
-    /// counts, free-slot set, raw free term, raw held terms, duplicate
-    /// binding, binding to a slot other than a live resident, unbound
-    /// resident. It sorts its own extent copy and writes its scratch.
+    /// unreadable, malformed word, past the volume, overlap, tail holds, free
+    /// runs, slot counts, free-slot set, raw free term, raw held terms,
+    /// duplicate binding, binding to a slot other than a live resident,
+    /// unbound resident. It sorts its own extent copy and writes its scratch.
     pub(crate) fn judge(&mut self, bindings: &[Binding]) -> Result<(), Fault> {
         if let Some(reason) = self.unreadable {
             return Err(Fault::Unreadable(reason));

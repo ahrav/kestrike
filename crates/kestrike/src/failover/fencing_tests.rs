@@ -963,7 +963,8 @@ fn a_fence_pass_with_a_throttled_write_and_a_read_that_returned_no_value_waits_b
 }
 
 /// Another client rewrites a page with the same value, behind the read whose version the write names, ahead of each of
-/// the first `takes` writes of a page that reach `store`. With no take left every call passes through.
+/// the first `takes` writes of a page that reach `store`. With no take left each call below passes through. The other
+/// calls of the trait keep its defaults and do not ask `store`, such as the requests a call or the limit of an item.
 struct Taken<S> {
     store: S,
     table: Shared,
