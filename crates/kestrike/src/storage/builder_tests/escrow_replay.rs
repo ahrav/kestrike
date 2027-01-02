@@ -30,8 +30,15 @@ use super::{
     Builder, EXTENT_PAYLOAD, PromiseError, ReserveError, SLOTS, TestPlatform, budget, one,
 };
 use super::{Storage, WorkBudget, counts, snapshot, storage_with};
+use crate::replay_trace;
 
 const MODEL: &[u8] = include_bytes!("../../../../../quint/escrow.qnt");
+/// The model's `step`, whose seven choices the replay drives, with the draws of their arguments.
+const STEP: &str = "  action step = {
+    nondet k = BUILDERS.oneOf()
+    nondet n = SIZES.oneOf()
+    any {promise(k, n), place(k), cancel(k), release(k), service, claim, unclaim}
+  }";
 const STATE: &str = "escrowCase::escrow::st";
 const EVENT: &str = "escrowCase::escrow::ev";
 const FIXTURES: [(&str, &str); 14] = [
@@ -391,9 +398,12 @@ fn committed_escrow_traces_replay_and_reach_every_step_choice() {
         reached.extend(events);
     }
     assert!(reached.iter().any(|ev| ev.act == "init"));
-    // Every choice of the model's step: a promise of each size by each
-    // builder, each builder's placement, cancel and drop, and the calls
-    // that name no builder.
+    // Every choice of the model's step, which the model's text holds as
+    // `STEP` pins it: a promise of each size by each builder, each
+    // builder's placement, cancel and drop, and the calls that name no
+    // builder.
+    let model = std::str::from_utf8(MODEL).unwrap();
+    assert_eq!(replay_trace::step_line(model, STEP), Ok(()));
     let choices: BTreeSet<(&str, usize, u64)> = reached
         .iter()
         .filter(|ev| ev.act != "init")
@@ -464,6 +474,13 @@ fn committed_escrow_traces_replay_and_reach_every_step_choice() {
     .into_iter()
     .collect();
     assert_eq!(edges, both);
+}
+
+/// A text of the model whose `step` holds one more choice is refused, also
+/// beside the committed declaration in a comment.
+#[test]
+fn negative_control_a_model_text_whose_step_holds_one_more_choice_is_refused() {
+    replay_trace::refuses_a_grown_step(MODEL, STEP);
 }
 
 #[test]

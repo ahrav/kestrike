@@ -24,6 +24,14 @@ use crate::replay_trace::{self, Trace};
 const MODEL: &[u8] = include_bytes!("../../../../quint/lookup.qnt");
 /// The line of the model's `step`: the nine choices that `committed_lookup_traces_replay_against_a_live_storage` lists with their outcomes. The line names the actions and no outcome.
 const STEP: &str = "  action step = any {somePublish, someReplace, someRemove, someLookup, someDrop, expire, close, certify, service}";
+/// The lines under each wrapper that `step` names, behind the wrapper's name: the draw of its argument and its call.
+const WRAPPED: [(&str, &str); 5] = [
+    ("somePublish", "    nondet k = KEYS.oneOf()\n    publish(k)"),
+    ("someReplace", "    nondet k = KEYS.oneOf()\n    replace(k)"),
+    ("someRemove", "    nondet k = KEYS.oneOf()\n    remove(k)"),
+    ("someLookup", "    nondet k = KEYS.oneOf()\n    lookup(k)"),
+    ("someDrop", "    nondet id = IDS.oneOf()\n    drop(id)"),
+];
 const STATE: &str = "lookupCase::lookup::st";
 /// Every object's deadline on the engine's nanosecond timeline.
 const DEADLINE: u64 = 100 * 1_000_000_000;
@@ -316,13 +324,18 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
     Ok(reached)
 }
 
-/// Every committed trace replays, and together the traces reach `init` and every choice of the model's `step` with each of its outcomes; the model's text holds the `step` line the list is written for.
+/// Every committed trace replays, and together the traces reach `init` and every choice of the model's `step` with each of its outcomes; the model's text holds the `step` line the list is written for, and under each wrapper that the line names the draw and the call that [`WRAPPED`] pins.
 #[test]
 fn committed_lookup_traces_replay_against_a_live_storage() {
-    assert_eq!(
-        replay_trace::step_line(std::str::from_utf8(MODEL).unwrap(), STEP),
-        Ok(())
-    );
+    let model = std::str::from_utf8(MODEL).unwrap();
+    assert_eq!(replay_trace::step_line(model, STEP), Ok(()));
+    for wrapped in WRAPPED {
+        assert_eq!(
+            replay_trace::wrapped_choice(model, wrapped),
+            Ok(()),
+            "{wrapped:?}"
+        );
+    }
     let mut reached = BTreeSet::new();
     for (name, json) in FIXTURES {
         let steps =
@@ -413,6 +426,12 @@ fn negative_control_a_relabelled_lookup_state_fails_the_replay_at_its_state() {
 #[test]
 fn negative_control_a_model_text_whose_step_holds_one_more_choice_is_refused() {
     replay_trace::refuses_a_grown_step(MODEL, STEP);
+}
+
+/// A text of the model that keeps the lines under a wrapper of `step` in a comment or in another action alone, holds them twice in that wrapper, or draws the wrapper's argument from another set, is refused.
+#[test]
+fn negative_control_a_model_text_whose_wrapper_holds_other_lines_is_refused() {
+    replay_trace::refuses_a_changed_wrapper(MODEL, &WRAPPED);
 }
 
 /// A trace that names another model text is refused before any state replays.

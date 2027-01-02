@@ -407,14 +407,24 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<(String, String)>, String> {
 
 /// The line of the model's `step`: the eight choices that `committed_reclaim_traces_replay_against_a_live_storage` lists with their outcomes. The line names the actions and no outcome.
 const STEP: &str = "  action step = any {someEnter, someExit, lease, unlease, retire, certify, service, republish}";
+/// The lines under each wrapper that `step` names, behind the wrapper's name: the draw of its argument and its call.
+const WRAPPED: [(&str, &str); 2] = [
+    ("someEnter", "    nondet r = READERS.oneOf()\n    enter(r)"),
+    ("someExit", "    nondet r = READERS.oneOf()\n    exit(r)"),
+];
 
-/// Every committed trace replays, and together the traces reach `init` and every choice of the model's `step` with each of its outcomes; the model's text holds the `step` line the list is written for.
+/// Every committed trace replays, and together the traces reach `init` and every choice of the model's `step` with each of its outcomes; the model's text holds the `step` line the list is written for, and under each wrapper that the line names the draw and the call that [`WRAPPED`] pins.
 #[test]
 fn committed_reclaim_traces_replay_against_a_live_storage() {
-    assert_eq!(
-        replay_trace::step_line(std::str::from_utf8(MODEL).unwrap(), STEP),
-        Ok(())
-    );
+    let model = std::str::from_utf8(MODEL).unwrap();
+    assert_eq!(replay_trace::step_line(model, STEP), Ok(()));
+    for wrapped in WRAPPED {
+        assert_eq!(
+            replay_trace::wrapped_choice(model, wrapped),
+            Ok(()),
+            "{wrapped:?}"
+        );
+    }
     let mut reached = BTreeSet::new();
     for (name, json) in FIXTURES {
         let steps =
@@ -749,4 +759,10 @@ fn negative_control_a_negative_smallest_pin_fails_at_its_state() {
 #[test]
 fn negative_control_a_model_text_whose_step_holds_one_more_choice_is_refused() {
     replay_trace::refuses_a_grown_step(MODEL, STEP);
+}
+
+/// A text of the model that keeps the lines under a wrapper of `step` in a comment or in another action alone, holds them twice in that wrapper, or draws the wrapper's argument from another set, is refused.
+#[test]
+fn negative_control_a_model_text_whose_wrapper_holds_other_lines_is_refused() {
+    replay_trace::refuses_a_changed_wrapper(MODEL, &WRAPPED);
 }
