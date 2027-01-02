@@ -384,38 +384,29 @@ fn a_history_that_one_place_of_its_samples_bears_out_is_undecided() {
     }
 }
 
-/// B is lost wherever the end read its second, and with five places to read one as with four.
-/// So it is where A was never published, and the end fails. In the last three histories five
-/// places are asked for, and an order bears each out with each sample read wherever the end
-/// asks for it. That proves no pass, and it proves no failure. In the second of them the
-/// restored attempt can only have landed where second 10 was read in the other tenure. In the
-/// third the attempt that the cut can lose can only have landed there.
+/// B is lost wherever the end read its second, and with seven samples to place as with four.
+/// So it is where A was never published, and the end fails. In the last three histories seven
+/// samples give more ways to place them than the check reads, and an order bears each out with
+/// each sample read wherever the end asks for it. That proves no pass, and it proves no
+/// failure. In the second of them the restored attempt can only have landed where second 10
+/// was read in the other tenure. In the third the attempt that the cut can lose can only have
+/// landed there.
 #[test]
-fn a_key_with_more_samples_to_place_than_the_check_asks_is_undecided() {
+fn a_key_with_more_samples_to_place_than_the_check_reads_is_undecided() {
     let never_held = "a removal of a label the key never held";
-    let many = " C2?~@10".repeat(5);
+    let [six, ten] = [" C2?~@6", " C3?~@10"];
+    let mixed = six.repeat(3) + &ten.repeat(4);
+    let (four, seven, behind) = (ten.repeat(4), ten.repeat(7), six.repeat(6));
     for (history, rule) in [
-        (
-            "B1 0<B T<0 A1<5 C2?~@10 C2?~@10 C2?~@10 C2?~@10 nxA",
-            Some(LOST),
-        ),
-        (&format!("B1 0<B T<0 A1<5{many} nxA"), Some(LOST)),
-        ("B1 0<B T<0 C2?~@10 nxA", Some(never_held)),
-        (&format!("B1 0<B T<0{many} nxA"), Some(never_held)),
-        (
-            "B1w 0<B (1C3?~@10 T<0 A4?<9 C2?~@6 C2?~@6 C2?~@6 C2?~@6 nxA )1",
-            None,
-        ),
-        (
-            "T B2<5 C3?~@10 C2?~@6 C2?~@6 C2?~@6 C2?~@6 nxB A4?<9 0<A T<0 rA",
-            None,
-        ),
-        (
-            "T A1<5 C3?~@10 C2?~@6 C2?~@6 C2?~@6 C2?~@6 nxA B4w? B5?<9 0<B T<0",
-            None,
-        ),
+        (format!("B1 0<B T<0 A1<5{four} nxA"), Some(LOST)),
+        (format!("B1 0<B T<0 A1<5{seven} nxA"), Some(LOST)),
+        (format!("B1 0<B T<0{ten} nxA"), Some(never_held)),
+        (format!("B1 0<B T<0{seven} nxA"), Some(never_held)),
+        (format!("B1w 0<B (1C3?~@10 T<0 A4?<9{behind} nxA )1"), None),
+        (format!("T B2<5{mixed} nxB A4?<9 0<A T<0 rA"), None),
+        (format!("T A1<5{mixed} nxA B4w? B5?<9 0<B T<0"), None),
     ] {
-        let said = check(&stored(&rows(&steps(history)).expect(history)));
+        let said = check(&stored(&rows(&steps(&history)).expect(&history)));
         let fails = match said {
             Verdict::Violation(said) => Some(said.rule.text()),
             Verdict::Inconclusive(Inconclusive::UnreadPlaces { .. }) => None,

@@ -411,6 +411,11 @@ fn an_end_that_rests_on_a_sample_of_either_tenure_proves_no_failure() {
         // same, so where the first bears the history out the check says neither.
         "B1w 0<B m@11 T<0 A1<5 C2?~@10 nxA",
         "B1w 0<B m@11 T<0 C2?~@10 A1?<5 nxA",
+        // The end needs second 10 in its own tenure. Then no clock is left that read second 8
+        // behind the end and second 6 behind that. Without second 8 the earlier one read
+        // second 6.
+        "B1w 0<B (1C3?~@10 T<0 A2<5 nxA C5?~@8 )1 C2?~@6",
+        "B1w 0<B (1C3?~@10 T<0 A2<5 nxA )1 C2?~@6",
     ] {
         let steps = steps(history);
         let defined = definition(&rows(&steps).expect(history), K);
@@ -426,33 +431,32 @@ fn an_end_that_rests_on_a_sample_of_either_tenure_proves_no_failure() {
 }
 
 /// With the sample in the later tenure only the plain attempt can have landed. It expired
-/// ahead of its capture, and the next tenure lost it. Without the sample the live-only one
-/// landed, and nothing is owed. So the key does not pass, with the sample ahead of the end
-/// and open beside it. Three controls lose the entry by a sample of one tenure: one records
+/// ahead of its capture, and the next tenure lost it. With the sample in the earlier tenure the
+/// live-only one landed. No order lands the plain attempt and loses nothing, and the cut can
+/// have captured that one. So the entry is lost wherever the sample was read, as it is for
+/// two such attempts with no sample beside them. With one attempt and a sample that alone puts
+/// the plain one past its deadline, the readings part. Three controls lose the entry by a
+/// sample of one tenure: one records
 /// its tenure, one bears it out alone, and in the second only the earlier tenure can have
 /// read it, from behind the activation, so the end that it makes legal stands behind the
 /// activation too and takes nothing out of the cut. In the next a later second of the
 /// tenure refuses the sample.
 #[test]
-fn a_landing_that_only_a_sample_of_either_tenure_admits_takes_the_pass_away() {
-    let unplaced = "T<0 A1w?<5 A2?<9 m@5 C3?~@10 nxA 1<A T<1";
-    for history in [unplaced, "T<0 A1w?<5 A2?<9 m@5 (1C3?~@10 nxA )1 1<A T<1"] {
-        let said = failure(&steps(history));
-        assert!(
-            matches!(said, Err(Inconclusive::UnplacedSample { .. })),
-            "{history}: {said:?}"
-        );
+fn a_landing_that_only_a_sample_of_either_tenure_admits_is_lost() {
+    for history in [
+        "T<0 A1w?<5 A2?<9 m@5 C3?~@10 nxA 1<A T<1",
+        "T<0 A1w?<5 A2?<9 m@5 (1C3?~@10 nxA )1 1<A T<1",
+        "T A1<5 C3?~@10 C2?~@6 nxA B4w? B5?<9 0<B T<0",
+    ] {
         let rows = rows(&steps(history)).expect(history);
         let defined = definition(&rows, K).map(|fault| fault.text);
         assert_eq!(defined, Some(LOST), "{history}");
+        assert_eq!(word(&steps(history)), Ok(Some(LOST)), "{history}");
     }
-    let account = preserved(&stored(&rows(&steps(unplaced)).expect(unplaced)));
+    let parts = failure(&steps("T A1<5 C3?~@10 nxA B4w? B5?<9 0<B T<0"));
     assert!(
-        matches!(
-            account,
-            Err(Verdict::Inconclusive(Inconclusive::UnplacedSample { .. }))
-        ),
-        "{account:?}"
+        matches!(parts, Err(Inconclusive::UnplacedSample { .. })),
+        "{parts:?}"
     );
     for placed in [
         "T<0 A1w?<5 A2?<9 m@5 C3?@10 nxA 1<A T<1",

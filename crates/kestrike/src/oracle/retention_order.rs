@@ -339,9 +339,31 @@ pub(super) struct Kept {
     /// Why the key has no pass, where it fails in a reading that its rows allow as well
     /// ([`Doubt`]).
     pub(super) doubt: Option<Inconclusive>,
+    /// The publications that landed in the orders that break no rule.
+    landed: u128,
+    /// The losses under a publication that landed in none of those, each with it.
+    lost: Vec<(u8, Failure)>,
 }
 
 impl Kept {
+    /// What the `claims` keep, with no member counted and no loss.
+    pub(super) const fn of(claims: Vec<Member>) -> Self {
+        Self {
+            members: 0,
+            claims,
+            doubt: None,
+            landed: 0,
+            lost: Vec::new(),
+        }
+    }
+
+    /// The first loss under a publication that landed in no order that breaks no rule. The cut
+    /// can have captured the entry that it landed, and no order explains that one's loss.
+    pub(super) fn loss(&self) -> Option<Failure> {
+        let lost = self.lost.iter().filter(|of| self.landed & (1 << of.0) == 0);
+        lost.map(|of| of.1).min_by_key(|failure| failure.0)
+    }
+
     /// What the key keeps where it passes in `doubt`'s reading as well: what is a member
     /// there can be one.
     pub(super) fn in_doubt(mut self, other: &Self) -> Self {
@@ -352,13 +374,26 @@ impl Kept {
     }
 
     /// What two readings of the key keep: a member of both is one in every order.
-    pub(super) fn beside(mut self, other: &Self) -> Self {
+    pub(super) fn beside(mut self, other: Self) -> Self {
         for (member, other) in self.claims.iter_mut().zip(&other.claims) {
             member.always &= other.always;
             member.ever |= other.ever;
         }
+        self.landed |= other.landed;
+        self.lost.extend(other.lost);
         self
     }
+
+    /// The row of a loss in one of the readings that [`Self::beside`] put together.
+    pub(super) fn lost_in_one(&self) -> Option<OpId> {
+        self.lost.first().map(|(_, (_, violation))| violation.op)
+    }
+}
+
+/// `ops`, and the publications that landed in `order`.
+fn landed(ops: u128, order: &Order) -> u128 {
+    let landed = order.landed.iter().flatten();
+    landed.fold(ops, |ops, op| ops | 1 << op)
 }
 
 /// A failure with the ordinal of its row.
@@ -1002,10 +1037,8 @@ impl<'r, 'l> Orders<'r, 'l> {
                 word.keep(&order, asked, spared);
             }
             let Some(first) = order.first else {
-                let landed = order.landed.iter().flatten();
                 let (clean, members) = word.clean.unwrap_or((0, order.count()));
-                let clean = landed.fold(clean, |ops, op| ops | 1 << op);
-                word.clean = Some((clean, members));
+                word.clean = Some((landed(clean, &order), members));
                 return Ok(ControlFlow::Continue(()));
             };
             if word
@@ -1030,9 +1063,8 @@ impl<'r, 'l> Orders<'r, 'l> {
     ///
     /// # Errors
     ///
-    /// A failure with the ordinal of its row: of the order that gets furthest where
-    /// each one breaks a rule, or the loss of an entry under a landing that lets no
-    /// order bear the key out.
+    /// A failure with the ordinal of its row, of the order that gets furthest where each one
+    /// breaks a rule. A key that has an order keeps its losses for [`Kept::loss`].
     pub(super) fn judge(
         &self,
         budget: &mut SearchBudget,
@@ -1050,39 +1082,40 @@ impl<'r, 'l> Orders<'r, 'l> {
                 members: found.count(),
                 claims: self.members(&found.members, &found.members),
                 doubt: None,
+                landed: landed(0, found),
+                lost: Vec::new(),
             }));
         }
-        let word = self.word(budget)?;
-        let named = |(at, op, rule): Fault| (at, op, rule.rule());
-        let failure = if let Some((clean, members)) = word.clean {
-            let asked = self.doubt != Some(Doubt::Wherever);
-            let lost = word
-                .lost
-                .iter()
-                .filter(|of| asked && clean & (1 << of.0) == 0);
-            let lost = lost.map(|of| of.1);
-            let Some(lost) = lost.min_by_key(|&fault| self.place(fault)) else {
-                let kept = word.members.unwrap_or_default();
-                let claims = self.members(&kept.always, &kept.ever);
-                return Ok(Ok(Kept {
-                    members,
-                    claims,
-                    doubt: None,
-                }));
+        let mut word = self.word(budget)?;
+        let failure = |(at, op, rule): Refusal| {
+            let violation = Violation {
+                obligation: Obligation::Restart,
+                op: self.ops[usize::from(op)].op,
+                rule,
             };
-            Some(named(lost))
-        } else {
-            word.broken.map(named).or(word.refused.map(|of| of.0))
+            (Ordinal(at), violation)
         };
-        let Some((at, op, rule)) = failure else {
-            return Ok(Err(self.no_order()));
+        let named = |(at, op, rule): Fault| failure((at, op, rule.rule()));
+        let Some((landed, members)) = word.clean else {
+            let refused = word.refused.map(|of| failure(of.0));
+            let broken = word.broken.map(named).or(refused);
+            return Ok(Err(broken.unwrap_or_else(|| self.no_order())));
         };
-        let violation = Violation {
-            obligation: Obligation::Restart,
-            op: self.ops[usize::from(op)].op,
-            rule,
-        };
-        Ok(Err((Ordinal(at), violation)))
+        word.lost.retain(|of| landed & (1 << of.0) == 0);
+        word.lost.sort_by_key(|of| self.place(of.1));
+        word.lost.dedup();
+        let kept = word.members.unwrap_or_default();
+        Ok(Ok(Kept {
+            members,
+            claims: self.members(&kept.always, &kept.ever),
+            doubt: None,
+            landed,
+            lost: word
+                .lost
+                .into_iter()
+                .map(|(op, fault)| (op, named(fault)))
+                .collect(),
+        }))
     }
 
     fn no_order(&self) -> Failure {
@@ -1157,11 +1190,7 @@ impl<'r, 'l> Orders<'r, 'l> {
                     let all = kept.always.iter_mut().zip(under);
                     all.for_each(|(all, under)| *all |= under);
                 }
-                Ok(Kept {
-                    members: 0,
-                    claims: self.members(&kept.always, &kept.ever),
-                    doubt: None,
-                })
+                Ok(Kept::of(self.members(&kept.always, &kept.ever)))
             },
         ))
     }

@@ -75,12 +75,13 @@
 //! and that it can have read in the order: where the order takes an operation behind the
 //! end, and that one comes ahead of a sample, the end has not read the sample. Where a
 //! later second rests on a sample that two tenures could hold, the key is judged once for
-//! each way to place such samples: each is read in one of the tenures that a row of the key
-//! asks it for, or in none of them. The key passes or fails where every reading does. Where
-//! they part the sample is the reason. Where more than four places are asked for, the key is
-//! read once, with each sample read wherever an end asks for it and keeping no attempt from
-//! landing. Every order that some place of the samples allows is one there, so a key with none
-//! fails, and one that has an order has no verdict. In
+//! each way to give every such sample a tenure, as if the rows recorded it. In none of them
+//! does a clock go back. The key passes or fails where every reading does, and it fails where
+//! one loses an entry under a publication that no order of any reading lands without a loss.
+//! Where the readings part otherwise the sample is the reason. Where there are more than 64
+//! ways, the key is read once, with each sample read wherever an end asks for it and keeping
+//! no attempt from landing. Every order that some place of the samples allows is one there, so
+//! a key with none fails, and one that has an order has no verdict. In
 //! `(1C3?~@10 T<0 A1<5 C2?~@6 nxA )1 B4?<9 1<B T<1 rB`, in the
 //! [notation](super::retention_notation), the end needs second 6 in the later tenure, and B
 //! can only land there if second 10 was read in the earlier one.
@@ -108,12 +109,12 @@
 //! `m@11 A1 0<A T<0 eA (1hA C3?~@9 rA )1` passes, where the hit at second 1 stands ahead of the
 //! restore and finds an evicted entry.
 //!
-//! The third is that each such sample is asked alone which tenure can have held it. Where no
-//! one clock holds two of them, as second 8 and behind its answer second 6, each tenure read
-//! one, and the check does not see it. So `B1w 0<B (1C3?~@10 T<0 )1 C2?~@6 A2<5` passes
-//! wrongly, and `B1w 0<B A5w?<9 T<0 C2?~@8 C3?~@6 A4?<5 1<A T<1` fails wrongly, where either
-//! sample keeps the second attempt from landing. And
-//! `B1w 0<B (1C3?~@10 T<0 A2<5 nxA C5?~@8 )1 C2?~@6` has no verdict, where no run has its rows.
+//! The third is that a key with no such end is judged without the samples that two tenures
+//! could hold, since each alone can have been read elsewhere. Two of them need not have been,
+//! where no one clock holds both, as second 8 and behind its answer second 6. So
+//! `B1w 0<B (1C3?~@10 T<0 )1 C2?~@6 A2<5` passes wrongly, and
+//! `B1w 0<B A5w?<9 T<0 C2?~@8 C3?~@6 A4?<5 1<A T<1` fails wrongly, where either sample keeps
+//! the second attempt from landing.
 //! No recorder of the tree writes a sample that no row places, since each files an upload as
 //! its owner's.
 //!
@@ -223,8 +224,6 @@
 //! live, so a later activation of the cut owes its restores. A refusal with no damage row on its unit excuses nothing,
 //! and damage on a unit that no refusal names excuses only the entries on that unit.
 
-use std::collections::BTreeSet;
-
 use super::action::ActionKind;
 use super::bounds::SearchBudget;
 use super::candidates::{Derived, key_ops, placements, searched_keys};
@@ -235,7 +234,7 @@ use super::obligation::Obligation;
 use super::outcome::{LoadCause, Outcome};
 use super::retention_order::{Claim, Doubt, Dropped, Failure, Kept, Member, Orders, orders};
 use super::row::Row;
-use super::tenure::{Activation, ActivationLog};
+use super::tenure::{Activation, ActivationLog, Place};
 use super::verdict::{Activations, Inconclusive, RuleText, Violation};
 
 const fn fail(op: OpId, rule: RuleText) -> Violation {
@@ -750,51 +749,88 @@ pub(super) fn dropped_count(rows: &[&Row], log: &ActivationLog, activation: &Act
 /// neither.
 type Judged = Result<Result<Kept, Failure>, Inconclusive>;
 
-/// A sample that two tenures could hold, by its effect, as read in one tenure.
-type Choice = (OpId, Option<Tenure>);
+/// The readings of one key's samples, at the most: six samples of either of two tenures.
+const MAX_READINGS: usize = 64;
 
-/// The choices that a key's readings are built of, at the most: 4 give 16 readings or fewer.
-const MAX_CHOICES: usize = 4;
-
-/// Every set of `choices` that reads no sample in two tenures, the empty one first.
-fn readings(choices: &[Choice]) -> impl Iterator<Item = Vec<Choice>> {
-    let sets = (0..1_u32 << choices.len()).map(|set| {
-        let chosen = choices.iter().enumerate();
-        let chosen = chosen.filter(|&(at, _)| set & 1 << at != 0);
-        chosen.map(|(_, &choice)| choice).collect::<Vec<_>>()
-    });
-    sets.filter(|chosen| chosen.windows(2).all(|pair| pair[0].0 != pair[1].0))
-}
-
-/// What the readings of one key say together: it passes or fails where each of them does,
-/// and where they part the sample is the reason.
-fn joined(readings: Vec<Result<Kept, Failure>>) -> Judged {
-    let failed = readings.iter().find_map(|reading| reading.as_ref().err());
-    match failed {
-        Some((_, failed)) if readings.iter().any(Result::is_ok) => {
-            Err(Inconclusive::UnplacedSample { op: failed.op })
+/// `live` with a tenure on record for each sample that no row places, once for each way to do
+/// so in which no clock goes back and no tenure published behind a sample that had reached
+/// the deadline. `None` for more ways than [`MAX_READINGS`]. The rows of `key` stay as they
+/// are, since its orders place them.
+fn placings(live: &[&Row], key: KeyId, log: &ActivationLog) -> Option<Vec<Vec<Row>>> {
+    let fits = |way: &[Row], at: usize, tenure: Tenure| {
+        let (effect, back) = (&way[at], |ahead: &Row, behind: &Row| {
+            let samples = ahead.sample().zip(behind.sample());
+            ahead.interval().1 < behind.interval().0 && samples.is_some_and(|(a, b)| a > b)
+        });
+        let lapsed = |row: &Row| {
+            matches!(row.kind, ActionKind::Publish | ActionKind::Replace)
+                && row.outcome == Some(Outcome::Acknowledged)
+                && row.interval().0 > effect.interval().1
+                && expired(row.deadline, effect.clock)
+        };
+        let mut read_there = way
+            .iter()
+            .filter(|row| log.clock_domain(row) == Some(tenure));
+        read_there.all(|row| !back(row, effect) && !back(effect, row) && !lapsed(row))
+    };
+    let mut ways = vec![live.iter().map(|&row| row.clone()).collect::<Vec<Row>>()];
+    for (at, effect) in live.iter().enumerate() {
+        let placed = log.clock_domain(effect).is_some();
+        if placed || effect.sample().is_none() || effect.key() == Some(key) {
+            continue;
         }
-        _ => {
-            let both =
-                |one: Result<Kept, Failure>, other: Result<Kept, Failure>| Ok(other?.beside(&one?));
-            Ok(readings.into_iter().reduce(both).expect("the empty set"))
+        let places = placements(live, effect, log.place(effect), log.latest(effect), log);
+        let mut longer = Vec::new();
+        for (way, place) in ways
+            .iter()
+            .flat_map(|way| places.iter().map(move |of| (way, of)))
+        {
+            let mut way = way.clone();
+            way[at].target = Some(Place::In(place.tenure));
+            if fits(&way, at, place.tenure) {
+                longer.push(way);
+            }
+        }
+        ways = longer;
+        if ways.len() > MAX_READINGS {
+            return None;
         }
     }
+    Some(ways)
+}
+
+/// What the readings of one key say together. It passes where each of them has an order that
+/// breaks no rule and none of them loses an entry, and it fails where none has such an order.
+/// A loss under a publication that no such order of any reading lands is one wherever the
+/// samples were read, and fails too. Where the readings part otherwise the sample is the
+/// reason.
+fn joined(readings: Vec<Result<Kept, Failure>>) -> Judged {
+    let failed = readings.iter().filter_map(|reading| reading.as_ref().err());
+    let failed = failed.copied().next_back();
+    let Some(kept) = readings.into_iter().flatten().reduce(Kept::beside) else {
+        return Ok(Err(failed.expect("the empty set")));
+    };
+    if let Some(loss) = kept.loss() {
+        return Ok(Err(loss));
+    }
+    let parted = failed.map(|(_, failed)| failed.op).or(kept.lost_in_one());
+    parted.map_or(Ok(Ok(kept)), |op| Err(Inconclusive::UnplacedSample { op }))
 }
 
 /// What a key that passes as `kept` keeps beside another reading of its rows. Where it fails
 /// there, the rows fit a right run and a wrong one, and the key has no pass.
-fn doubted(kept: Kept, doubt: Doubt, read: Judged) -> Judged {
-    Ok(Ok(match read? {
-        Ok(other) => kept.in_doubt(&other),
-        Err((_, Violation { op, .. })) => Kept {
-            doubt: kept.doubt.or(Some(match doubt {
+fn doubted(mut kept: Kept, doubt: Doubt, read: Judged) -> Judged {
+    match read? {
+        Ok(other) => return Ok(Ok(kept.in_doubt(&other))),
+        Err((_, Violation { op, .. })) => {
+            let reason = match doubt {
                 Doubt::Beside | Doubt::Wherever => Inconclusive::UnplacedSample { op },
                 Doubt::Again | Doubt::Read => Inconclusive::UnknownExclusion { op },
-            })),
-            ..kept
-        },
-    }))
+            };
+            kept.doubt = kept.doubt.or(Some(reason));
+        }
+    }
+    Ok(Ok(kept))
 }
 
 /// What the orders of each key say that a rule of a retained set reaches.
@@ -934,11 +970,7 @@ pub(super) fn reports(
     let mut told = false;
     let keys = each_key(rows, log, &drops(rows, log), entry.key(), |orders| {
         told |= orders.reports(entry.label, settled, end)?;
-        Ok(Ok(Kept {
-            members: 0,
-            claims: Vec::new(),
-            doubt: None,
-        }))
+        Ok(Ok(Kept::of(Vec::new())))
     });
     let stopped = keys.into_iter().find_map(|(_, judged)| judged.err());
     stopped.map_or(Ok(told), Err)
@@ -1101,47 +1133,48 @@ fn each_key(
         });
         if recovered || captured {
             // An end can rest on a sample that two tenures could hold. The key is then judged
-            // once for each way to place the samples that one of its rows can rest on, since
-            // one that explains an end in its tenure keeps a publication from landing there.
-            // With no such end the key is judged without them: they could only refuse a
-            // landing, and each can have been read elsewhere.
+            // once for each way to place such samples, as if the rows recorded the tenures.
+            // With no such end it is judged without them: they could only refuse a landing,
+            // and each can have been read elsewhere.
             let ops = key_ops(&live, &derived, key);
             let open = |effect: &&&Row, row: &Row| asks(effect, row) == (true, true);
             let mut ends = ops.iter().filter(|row| row.ends_by_expiry());
             let rests = ends.find(|end| live.iter().any(|effect| open(&effect, end)));
-            let asked = ops.iter().filter(|_| rests.is_some());
-            let choices: BTreeSet<Choice> = asked
-                .flat_map(|row| {
-                    let effects = live.iter().filter(move |effect| open(effect, row));
-                    effects.map(|effect| (effect.op, log.clock_domain(row)))
-                })
-                .collect();
-            let choices: Vec<Choice> = choices.into_iter().collect();
-            let mut judge = |chosen: Vec<Choice>, doubt| {
+            let mut judge = |live: &[&Row], doubt| {
                 let holds = |effect: &Row, row: &Row| {
                     let (here, elsewhere) = asks(effect, row);
                     let read = doubt != Some(Doubt::Beside) || !beside(effect, row);
                     let wherever = doubt == Some(Doubt::Wherever) && row.ends_by_expiry();
-                    let chosen = || chosen.contains(&(effect.op, log.clock_domain(row)));
-                    let placed = !elsewhere || wherever || chosen();
-                    here && read && placed
+                    here && read && (!elsewhere || wherever)
                 };
-                let read = (&*live, rows, &*restarts);
+                let read = (live, rows, &*restarts);
                 let mut orders = orders(read, log, key, &ops, &claims, &drops);
                 orders.doubt = doubt;
-                orders.date(&live, &holds);
+                orders.date(live, &holds);
                 orders.refuse(&|row| live.iter().any(|effect| holds(effect, row)));
                 judge(&mut orders)
             };
-            let judged = match rests {
-                Some(end) if choices.len() > MAX_CHOICES => {
-                    let judged = judge(Vec::new(), Some(Doubt::Wherever));
+            let placings = rests.map_or_else(|| Some(Vec::new()), |_| placings(&live, key, log));
+            let judged = match (rests, placings) {
+                (Some(end), None) => {
+                    let judged = judge(&live, Some(Doubt::Wherever));
                     let unread = |_| Err(Inconclusive::UnreadPlaces { op: end.op });
                     judged.and_then(|judged| judged.map_or_else(|failure| Ok(Err(failure)), unread))
                 }
-                _ => {
+                (_, placings) => {
+                    let placings = placings.unwrap_or_default();
+                    let placings = placings.iter().map(|live| live.iter().collect());
+                    let mut placings: Vec<Vec<&Row>> = placings.collect();
+                    if placings.is_empty() {
+                        placings.push(live.clone());
+                    }
                     let mut read = |doubt| {
-                        let readings = readings(&choices).map(|chosen| judge(chosen, doubt));
+                        // A sample that no row places bears out no end for certain, in whichever
+                        // tenure it was read.
+                        let alone = [live.clone()];
+                        let beside = doubt == Some(Doubt::Beside);
+                        let ways = if beside { &alone } else { &*placings };
+                        let readings = ways.iter().map(|live| judge(live, doubt));
                         readings.collect::<Result<Vec<_>, _>>().and_then(joined)
                     };
                     let judged = read(None);
