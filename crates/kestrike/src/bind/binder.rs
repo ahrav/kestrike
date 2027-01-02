@@ -3459,7 +3459,8 @@ impl<K: Kernel> Binder<K> {
     /// takes it, or an identity, as [`release_identified`](Self::release_identified) does. With `None` the release
     /// takes the record it finds, and it returns `Ok(None)` where the directory holds none. It takes no lock in a
     /// directory that holds neither a lock file nor a record, and answers `Ok(None)` for it only while the state
-    /// path still leads there ([`OwnerLock::led`]): otherwise it refuses as its lock would.
+    /// path still leads there ([`OwnerLock::led`]): otherwise it refuses as its lock would. Under the empty
+    /// spelling of the state path it takes the lock in every directory.
     ///
     /// # Errors
     ///
@@ -3471,7 +3472,10 @@ impl<K: Kernel> Binder<K> {
         others: &[PathBuf],
         named: Option<Named<'_>>,
     ) -> (Result<Option<Released>, BindError>, Vec<super::KeptStaging>) {
-        if named.is_none() && OwnerLock::vacant(admitted) {
+        // An empty spelling of the state path goes the locked road, as it does where the spelling is opened as
+        // given: the short look answers for no directory that the lock's own checks did not judge.
+        let spelled = !self.state_dir.as_os_str().is_empty();
+        if named.is_none() && spelled && OwnerLock::vacant(admitted) {
             let led = OwnerLock::led(&self.state_dir, admitted);
             return (led.map(|_| None).map_err(BindError::Lock), Vec::new());
         }

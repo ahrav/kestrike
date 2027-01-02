@@ -862,9 +862,13 @@ fn a_record_moved_back_and_synced_frees_the_device_locks_that_its_thread_kept() 
 
 /// A release whose state path is the empty spelling takes the working directory, as the owner lock does for that
 /// spelling. The thread's working directory is a state directory that holds the record of a bind, and a release
-/// that names no record restores the device and removes the record.
+/// that names no record restores the device and removes the record. The working directory is then a directory
+/// that holds neither a lock file nor a record: the release goes the locked road there as well, so the lock's own
+/// checks judge the directory, and it answers that the directory holds nothing to release behind a lock file
+/// that its lock made.
 ///
-/// A release that opens the spelling as it is given refuses at its lock.
+/// A release that opens the spelling as it is given refuses at its lock. One that answers for a vacant working
+/// directory from its short look makes no lock file, and no check of the lock has judged the directory.
 #[test]
 fn a_release_of_an_empty_state_path_takes_the_working_directory() {
     in_own_working_directory(|| {
@@ -880,6 +884,17 @@ fn a_release_of_an_empty_state_path_takes_the_working_directory() {
         );
         assert_eq!(text_at(&record), None, "the release removed the record");
         assert_eq!(observed(&fixture, ENI_BDF).0.as_deref(), Some("ena"));
+        let vacant = fixture.root.join("vacant");
+        owner_dir(&vacant).unwrap();
+        std::env::set_current_dir(&vacant).unwrap();
+        let unrecorded = here.release_found(&[]).0;
+        std::env::set_current_dir(&fixture.root).unwrap();
+        let names = entries(&vacant).into_iter().map(|(name, ..)| name);
+        assert_eq!(
+            (format!("{unrecorded:?}"), names.collect::<Vec<_>>()),
+            ("Ok(None)".to_owned(), vec![LOCK_NAME.to_owned()]),
+            "a release of a vacant working directory under the empty spelling, and the directory's entries"
+        );
     });
 }
 
