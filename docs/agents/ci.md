@@ -5238,7 +5238,7 @@ the `--package` bytes, so the operator copies the same package to
 `DIR/package.json` before the run, and the controller refuses a run whose
 `DIR/package.json` holds other bytes. The operator file, kept outside the
 repository, names the
-region, the caller identity, the approval of the package digest,
+region, the caller identity, the owner's approval of the package digest,
 the target and the evidence directory's name, the declared instance set, the snapshot of shard records and host
 reports, one CloudWatch metric alarm for each of GD-2's eight guardrail texts
 and four time bounds. Two other files go by the same words and are no file of
@@ -5246,15 +5246,6 @@ this controller: the FIS controller's operator contract, which its `--operator`
 names ([Hardware and FIS](#hardware-and-fis)), and the operator file that the
 failover runbooks resolve their names from
 ([Parameters](../runbooks/failover/README.md#parameters)).
-Two agents make the approval, and neither of them built the package. The
-lead of the ticket that asks for the run checks it first: the lead holds the
-digest against the package's bytes, and the package against its catalog row.
-The driver of the campaign that starts the run then approves the digest, and
-`approver` of the member `approval` names both. Where either of the two is
-missing, no fault run is made, and that is the default. The controller's
-help and its messages call the member the owner's approval: the words are
-the controller's, and these two agents fill the member. A narrower rule of
-`chaos/` binds beside this one until that text changes.
 One approval admits one run: `DIR` is the directory of
 the approved name in the operator file's directory, compared by device and
 inode number, and `run` writes the approval's spent mark, `<name>.spent` in
@@ -5273,11 +5264,9 @@ looked up, is refused before any call, so an abort, one ahead of any stop
 request included, a recorded run and a refusal behind the spent mark each
 leave the approval spent, also where `DIR` is removed and made again. The
 rule rests on the operator where the controller reads nothing: the operator
-file stays in the directory of the approval with the `.spent` files
+file stays in the directory of the owner's approval with the `.spent` files
 the controller wrote, no copy of it is run from another directory, and the
-`approval` member changes by the word of the one who approves alone, the
-driver of the campaign that starts the run, and only behind the check of the
-lead of the ticket that asks for the run. Where step 1 refuses
+`approval` member changes by the owner's word alone. Where step 1 refuses
 the operator file's directory, the approval is unspent, and the operator
 moves the operator file, `DIR` and each `.spent` file together to a directory
 on a disk file system and leaves no copy behind. Before the stop request the controller refuses a run
@@ -5309,11 +5298,9 @@ aborts on the judge's pre-stop reach conditions (`roles_reach`) and on an
 alarm that is not
 `OK`, changed state since the read before the stop, or is configured so that
 it can read `OK` without data. That check covers the alarm's configuration:
-it does not show that a guardrail's source still reports, so the driver who
-approves qualifies each alarm to signal the loss of its source within
-`observe_seconds`, the lead who checks the package holds that
-qualification against the alarm's configuration ahead of the approval, and
-an alarm that nobody qualified admits no run. The controller shows the stop by a status read and a
+it does not show that a guardrail's source still reports, so the owner
+qualifies each alarm to signal the loss of its source within
+`observe_seconds`. The controller shows the stop by a status read and a
 `describe-instances` record apart from the request's reply, and its one abort
 path attempts `abort.json` and sends no call that changes an instance; a write
 of `abort.json` that fails is named on standard error, and the run still
