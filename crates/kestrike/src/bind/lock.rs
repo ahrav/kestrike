@@ -684,12 +684,23 @@ impl OwnerLock {
             && absent(&removing(record))
     }
 
+    /// The spelling under which a state path is opened and looked up: `.` for the empty spelling, which
+    /// `Path::parent` returns for a bare file name and which names the working directory, and the path itself
+    /// otherwise.
+    pub(crate) fn spelled(state_dir: &Path) -> &Path {
+        match state_dir.as_os_str().is_empty() {
+            true => Path::new("."),
+            false => state_dir,
+        }
+    }
+
     /// [`acquire`](Self::acquire) in the directory that `held` holds, with no open of `state_dir`. The checks
     /// behind the lock hold `state_dir` to that directory, so a path that names another one by then is refused, and
     /// the other one gets no lock file and no sweep.
     pub(crate) fn acquire_held(held: &HeldDirectory, state_dir: &Path) -> io::Result<Self> {
-        let named = std::path::absolute(state_dir)?;
-        Self::acquire_in(held.try_clone()?, state_dir, named, None, true)
+        let given = Self::spelled(state_dir);
+        let named = std::path::absolute(given)?;
+        Self::acquire_in(held.try_clone()?, given, named, None, true)
     }
 
     /// `acquire_below` locks the directory at the last name of `state_dir` below the held `root`, as
@@ -717,13 +728,7 @@ impl OwnerLock {
     /// `NotFound` error that names the lock file. With `make = false`, a successful acquisition leaves the
     /// staging entries untouched.
     fn acquire_for(state_dir: &Path, owner: Option<u32>, make: bool) -> io::Result<Self> {
-        // `Path::parent` returns an empty path for a bare file name. `HeldDirectory::open` needs `.` to open
-        // the current directory in that case.
-        let given = if state_dir.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            state_dir
-        };
+        let given = Self::spelled(state_dir);
         let named = std::path::absolute(given)?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockOpen");
@@ -1007,6 +1012,7 @@ impl OwnerLock {
     /// each `NotFound` for a path that names no entry by then, and `Other` where the final entry of the canonical
     /// path or the directory that `given` resolves to is another one than `directory`.
     pub(crate) fn led(given: &Path, directory: &HeldDirectory) -> io::Result<PathBuf> {
+        let given = Self::spelled(given);
         let canonical = fs::canonicalize(given)?;
         #[cfg(test)]
         super::replay_control::act_ahead_of("ownerLockNames");

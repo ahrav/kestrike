@@ -22,8 +22,8 @@ use super::configfs_pin_tests::{
     MOUNT_FAILED, NO_MOUNT, in_a_copy, mount_code, own_user_namespace,
 };
 use super::fixture::{
-    BDF, BOOT, ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME, not_run, owner_dir,
-    record_at, run_body,
+    BDF, BOOT, ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME, in_own_working_directory,
+    not_run, owner_dir, record_at, run_body,
 };
 use super::held_directory::{MOUNTED, Misplaced, PINNED};
 use super::host::SysfsKernel;
@@ -858,4 +858,27 @@ fn a_record_moved_back_and_synced_frees_the_device_locks_that_its_thread_kept() 
     );
     assert_eq!([text_at(&record), text_at(&aside)], [None, None]);
     assert_eq!(observed(&fixture, ENI_BDF).0.as_deref(), Some("ena"));
+}
+
+/// A release whose state path is the empty spelling takes the working directory, as the owner lock does for that
+/// spelling. The thread's working directory is a state directory that holds the record of a bind, and a release
+/// that names no record restores the device and removes the record.
+///
+/// A release that opens the spelling as it is given refuses at its lock.
+#[test]
+fn a_release_of_an_empty_state_path_takes_the_working_directory() {
+    in_own_working_directory(|| {
+        let (fixture, _binder, record, _) = interface();
+        std::env::set_current_dir(fixture.state_dir()).unwrap();
+        let mut here = new_binder(&fixture);
+        here.state_dir = PathBuf::new();
+        let released = here.release_found(&[]).0;
+        std::env::set_current_dir(&fixture.root).unwrap();
+        assert!(
+            matches!(released, Ok(Some(Released::Restored))),
+            "a release whose state path is the empty spelling: {released:?}"
+        );
+        assert_eq!(text_at(&record), None, "the release removed the record");
+        assert_eq!(observed(&fixture, ENI_BDF).0.as_deref(), Some("ena"));
+    });
 }

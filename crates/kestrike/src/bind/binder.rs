@@ -3426,7 +3426,7 @@ impl<K: Kernel> Binder<K> {
         &self,
         others: &[PathBuf],
     ) -> (Result<Option<Released>, BindError>, Vec<super::KeptStaging>) {
-        match HeldDirectory::open(&self.state_dir) {
+        match HeldDirectory::open(OwnerLock::spelled(&self.state_dir)) {
             Ok(held) => self.release_admitted(&held, others, None),
             Err(error) => (Err(BindError::Lock(error)), Vec::new()),
         }
