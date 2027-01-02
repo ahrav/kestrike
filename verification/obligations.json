@@ -32044,6 +32044,26 @@
       "reference": "the census in sequence_tests.rs, which rebuilds each object's extents, units and payload from the setup that reserved them and checks them against the free runs and the raw-byte ledger"
     },
     {
+      "id": "smeared-pair-ends-within-its-true-life-at-publication-and-recovery",
+      "property": "P-N-10; P-N-284; P-N-286",
+      "transition": "publication of a pair on a smeared scale, and the recovery conversion of a stored pair under that scale",
+      "invariant": "on a smeared scale a publication takes one part in 86,400 of the lifetime, rounded up, off both fields of the pair that it stores, so in the worked inserted leap second the stored pair ends at or before the label at its live deadline; recovery takes the same part of the stored lifetime off the label time that is left, so in the worked removed leap second the recovered life ends within the true life, and a pair stored with its true life as labels, without the publication's part, ends within that life as well; and the seeded true-time oracle, which draws the labels' rate as the slowest, the fastest or that of true time, finds no recovered lifetime above the written lifetime less the elapsed physical time",
+      "job": "workspace",
+      "tests": [
+        "storage::portable::expiry_tests::a_smeared_pair_ends_at_or_before_the_label_at_its_live_deadline_in_an_inserted_leap_second",
+        "storage::portable::recovery_tests::a_smeared_recovery_ends_within_the_true_life_in_a_removed_leap_second",
+        "storage::portable::recovery_tests::a_smeared_pair_stored_with_its_true_life_as_labels_ends_within_that_life",
+        "storage::portable::recovery_tests::the_seeded_oracle_never_finds_a_recovered_deadline_past_the_pairs"
+      ],
+      "controls": [
+        {
+          "test": "storage::portable::recovery_tests::a_recovery_that_ignores_the_smear_fails_the_oracle",
+          "violation": "a recovered deadline outlives the pair's deadline in true time"
+        }
+      ],
+      "reference": "the cases work one inserted and one removed smeared second out by hand, and an independent u128 oracle in true time draws the labels' rate over seeded recovery scenarios; the step that takes the part off a pair, PortableExpiry::of, stands behind the proven function of portable-deadline-never-follows-the-live-deadline-verified and outside its proof, so these cases alone hold it"
+    },
+    {
       "id": "soak-cancelled-terminal-has-request",
       "property": "soak-cancelled-terminal-has-request",
       "transition": "read admission, cancellation control and Done",
