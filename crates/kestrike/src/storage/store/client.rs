@@ -14,7 +14,9 @@
 //! - ACKNOWLEDGED-ADOPTION: the client adopts a value, and creates a witness such as [`Bumped`] or [`Transferred`],
 //!   only from its own acknowledged successful write. Only [`Bumped`] activates a session.
 //! - WATERMARK: a [`Regression`] withdraws the client, and so does a failed record of the raised watermark or a
-//!   batch that unwinds before it records the marks its elements raised.
+//!   batch that unwinds before it records the marks its elements raised. Outside a batch the client calls neither
+//!   the store nor a clock between a mark's raise and the log write that records it, so a store call that unwinds
+//!   leaves no mark in memory that the log does not hold.
 //! - SERIAL-ISSUE: a request whose outcome is unknown may still commit after the client issues the next request.
 //! - NAMESPACE: a shard record that names another store instance than [`Store::namespace`] withdraws the client. A
 //!   read checks the decoded value before the watermark observes it; a create or exact-version write checks the value
@@ -1404,6 +1406,9 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             Err(error) => return Err(StoreError::Codec(error)),
         };
         self.namespaced(&value)?;
+        // WATERMARK: the instance is asked ahead of the raise, so outside a batch no call of the store stands
+        // between the raise and the log write that records it.
+        let instance = self.store.instance();
         let raised = value
             .observe(key, version, &mut self.mark)
             .map_err(|regression| self.regress(regression))?;
@@ -1413,7 +1418,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
                 version,
                 value,
                 sent_at: None,
-                instance: self.store.instance(),
+                instance,
             },
             raised,
         ))
@@ -2401,13 +2406,14 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
 
     /// Checks the value the client's own acknowledged create or exact-version write committed at `version` against
     /// the watermark, raises the mark in memory and adopts the value, returning whether the mark rose. A regression
-    /// withdraws the client.
+    /// withdraws the client. It asks the store for its instance ahead of the raise, as a read does (WATERMARK).
     fn adopt<R: Tracked>(
         &mut self,
         key: Key,
         version: Version,
         value: R,
     ) -> Result<(Read<R>, bool), StoreError> {
+        let instance = self.store.instance();
         let raised = value
             .observe(key, version, &mut self.mark)
             .map_err(|regression| self.regress(regression))?;
@@ -2418,7 +2424,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
                 version,
                 value,
                 sent_at: None,
-                instance: self.store.instance(),
+                instance,
             },
             raised,
         ))
