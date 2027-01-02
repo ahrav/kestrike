@@ -495,29 +495,31 @@ fn past_the_limit() -> u64 {
 /// holds the file `invocation` beside the receipt. The case reads the file through the bounded
 /// reader of a regular file and holds it to one line of text within the judge's 128 bytes,
 /// with no carriage return. The stand-in's first listing of a run writes down each file of a
-/// run's word that stands under the artifacts directory then, and the case holds the run's
+/// run's word that stands under the artifacts directory then, with the bytes it holds, and the
+/// case holds the run's
 /// own file to that record, for the control's run and for each unstarted case: a lane that
 /// writes the word behind a case's two listings and ahead of its read of the mappings file
-/// leaves the file at the run's end and not at its first listing.
+/// leaves the file at the run's end and not at its first listing, and one that makes the file
+/// ahead of the listing and writes the word into it behind it leaves no word in that record.
 #[test]
 fn an_oversized_mappings_file_ahead_of_a_case_leaves_the_case_unstarted_and_the_stand_in_not_run() {
     let past = past_the_limit();
     let (mut state, reset, root) = reset_role();
     let mark = state.at("ran");
     // The stand-in's first listing of a run writes down each file of a run's word that stands
-    // under the artifacts directory then.
+    // under the artifacts directory then: the file's path on a line, and its bytes behind it.
     let listed = state.at("listed");
     let stand_in = state.at("kestrike-stand-in");
     let lists = "if [ \"$1\" = --list ]; then\n";
     let records = format!(
-        "{lists}    [ -e '{root}/listed' ] ||\n        /usr/bin/ls '{root}'/artifacts/*/invocation > '{root}/listed' 2> /dev/null\n"
+        "{lists}    [ -e '{root}/listed' ] ||\n        for word in '{root}'/artifacts/*/invocation; do\n            [ -f \"$word\" ] && echo \"$word\" && /usr/bin/cat \"$word\"\n        done > '{root}/listed' 2> /dev/null\n"
     );
     let stands = fs::read_to_string(&stand_in).expect("the stand-in reads");
     assert!(
         stands.contains(lists),
         "the stand-in lists a case: {stands}"
     );
-    fs::write(&stand_in, stands.replacen(lists, &records, 1)).expect("the stand-in is written");
+    crate::restart::executable(&stand_in, &stands.replacen(lists, &records, 1));
     let worded = |ran: &fixture::Lane, named_by: &str| {
         let receipt = ran.receipt_path();
         let run = receipt.parent().expect("the receipt stands in a directory");
@@ -532,10 +534,13 @@ fn an_oversized_mappings_file_ahead_of_a_case_leaves_the_case_unstarted_and_the_
         let first = fs::read_to_string(&listed);
         let first = first.unwrap_or_else(|error| panic!("{named_by}: the first listing: {error}"));
         let own =
-            |line: &str| Path::new(line).parent().and_then(Path::file_name) == run.file_name();
-        assert!(
-            first.lines().any(own),
-            "{named_by}: the run's word stood at its first listing, which found {first:?}"
+            |line: &&str| Path::new(line).parent().and_then(Path::file_name) == run.file_name();
+        let lines: Vec<&str> = first.lines().collect();
+        let stood = lines.iter().position(own).and_then(|at| lines.get(at + 1));
+        assert_eq!(
+            stood.copied(),
+            line,
+            "{named_by}: the run's word stood whole at its first listing, which found {first:?}"
         );
         fs::remove_file(&listed).expect("the first listing's record goes");
     };
