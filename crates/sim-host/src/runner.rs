@@ -2198,6 +2198,70 @@ mod tests {
         std::fs::remove_dir_all(&dir).expect("cleanup");
     }
 
+    /// A confirm that cannot start is due again one stint behind the failure,
+    /// by the deadline that the runner keeps on its monotonic clock. A poll
+    /// ahead of the deadline starts none and a poll behind it starts one. The
+    /// failure lies inside the first poll, so the deadline lies between the
+    /// readings around that poll, each a stint later, at any speed of the
+    /// host. The case moves the deadline back and waits for none.
+    #[test]
+    fn a_confirm_that_cannot_start_is_due_again_one_stint_behind_the_failure() {
+        let stint = Duration::from_secs(3_600);
+        let dir = crate::file::scratch("confirm-deadline");
+        let mut runner = runner(&dir);
+        let campaign = unconfirmed_root(&mut runner, "00");
+        assign(&mut runner, stint.as_secs());
+        // No upload of the record is due, so a poll starts no store call.
+        runner.record_started = Some((Instant::now(), runner.stint_seconds()));
+        let build = runner.state.roots[&campaign].build.clone();
+        let (program, text) = (build::campaign(&dir, &build), "#!/bin/sh\n");
+        let commit = Commit {
+            campaign: crate::file::sha256(text.as_bytes()),
+            ..build::verify_recorded(&dir, &build).expect("the build's record")
+        };
+        std::fs::remove_file(&program).expect("the fixture's binary");
+        crate::file::script(&program, text);
+        let record = serde_json::to_vec(&commit).expect("the commit record");
+        crate::file::replace(&build::record(&dir, &build), &record).expect("the commit record");
+        crate::file::private_dir(&runner.layout.confirm).expect("the confirmation cgroups");
+        let blocked = super::logs(&dir).join("confirm.out");
+        crate::file::private_dir(&blocked).expect("a directory at the log");
+
+        let before = Instant::now();
+        runner.tick().expect("the failure is recorded");
+        let after = Instant::now();
+        assert!(
+            matches!(
+                &runner.state.roots[&campaign].confirmation,
+                Confirmation::Failed(reason) if reason.contains("did not start")
+            ),
+            "{:?}",
+            runner.state.roots[&campaign].confirmation
+        );
+        let due = runner.confirm_after[&campaign];
+        assert!(
+            (before + stint..=after + stint).contains(&due),
+            "the next start is due {:?} after the poll that failed began, which took {:?}",
+            due - before,
+            after - before
+        );
+
+        std::fs::remove_dir(&blocked).expect("the log path is restored");
+        runner.tick().expect("a poll ahead of the deadline");
+        assert!(
+            runner.confirm.is_none() && runner.confirm_after[&campaign] == due,
+            "a confirm was tried ahead of its deadline"
+        );
+        runner.confirm_after.insert(campaign, due - stint);
+        runner.tick().expect("a poll behind the deadline");
+        let mut confirming = runner
+            .confirm
+            .take()
+            .expect("a confirm starts behind its deadline");
+        confirming.child.stop();
+        std::fs::remove_dir_all(&dir).expect("cleanup");
+    }
+
     /// The health record the state directory `state` holds.
     fn health_record(state: &Path) -> Health {
         let bytes = crate::file::read(&crate::health::path(state), crate::health::BOUND)

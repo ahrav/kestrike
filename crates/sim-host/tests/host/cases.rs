@@ -2,7 +2,6 @@
 //! the fake `campaign`, a loopback metadata service and a plain directory
 //! tree for the unit's cgroup.
 
-use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};
@@ -13,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -719,8 +718,8 @@ pub const CASES: &[(&str, fn())] = &[
         an_unreadable_list_or_cursor_starts_a_confirm,
     ),
     (
-        "a_confirm_that_cannot_start_waits_and_the_sweep_continues",
-        a_confirm_that_cannot_start_waits_and_the_sweep_continues,
+        "a_confirm_that_cannot_start_leaves_the_sweep_going_and_starts_once_it_can",
+        a_confirm_that_cannot_start_leaves_the_sweep_going_and_starts_once_it_can,
     ),
     (
         "an_exhausted_stint_counter_starts_no_sweep",
@@ -6465,19 +6464,18 @@ fn an_unreadable_list_or_cursor_starts_a_confirm() {
     stop(runner);
 }
 
-/// A confirm that cannot start is started again one stint later, and the
-/// sweeps go on meanwhile. Each start makes `confirm.out` anew ahead of
-/// `confirm.err`, whose path a directory blocks here. The times of two such
-/// files are the runner's own times of two starts, so a late look never makes
-/// the wait between them read short. A look that misses a start reads it long:
-/// on a late host a runner that retries too early can pass.
-fn a_confirm_that_cannot_start_waits_and_the_sweep_continues() {
+/// A confirm that cannot start is recorded as failed, and one starts once the
+/// fault is gone. While its log path stays blocked, another sweep begins. The
+/// case times no wait: the unit case
+/// `a_confirm_that_cannot_start_is_due_again_one_stint_behind_the_failure`
+/// holds the next start to the runner's own deadline.
+fn a_confirm_that_cannot_start_leaves_the_sweep_going_and_starts_once_it_can() {
     let case = Case::new("confirm-spawn");
     let build = case.build("one");
     case.assign(&build, &["a"], 2);
     case.script("sweep.suspects", "1");
     let logs = case.state().join("logs");
-    sim_host::file::private_dir(&logs.join("confirm.err")).expect("a directory at the log");
+    sim_host::file::private_dir(&logs.join("confirm.out")).expect("a directory at the log");
     let runner = case.start();
     case.wait_for("the failed confirm start", |case| {
         let health = case.health_now();
@@ -6487,29 +6485,10 @@ fn a_confirm_that_cannot_start_waits_and_the_sweep_continues() {
                 .is_some_and(|reason| reason.contains("did not start"))
     });
     let sweeps = case.events("sweep", "start").len();
-    let failed_start = |earlier: Option<SystemTime>| {
-        let made = Cell::new(None);
-        case.wait_for("a failed confirm start", |_| {
-            let log = fs::metadata(logs.join("confirm.out"));
-            let time = log.and_then(|log| log.modified()).ok();
-            made.set(time.filter(|time| Some(*time) != earlier));
-            made.get().is_some()
-        });
-        made.get().expect("the time of a failed start")
-    };
-    let first = failed_start(None);
-    let retry = failed_start(Some(first));
-    let waited = retry.duration_since(first).expect("the retry is later");
-    // A file's time is the kernel's clock at its last tick, so the two-second
-    // wait can read a tick short.
-    assert!(
-        waited >= Duration::from_millis(1_900),
-        "the retry came {waited:?} after the failed start, inside the 2 s stint"
-    );
     case.wait_for("a sweep while the confirm waits", |case| {
         case.events("sweep", "start").len() > sweeps
     });
-    fs::remove_dir(logs.join("confirm.err")).expect("the log path is restored");
+    fs::remove_dir(logs.join("confirm.out")).expect("the log path is restored");
     case.wait_for("the confirm retry", |case| {
         !case.events("confirm", "start").is_empty()
     });
