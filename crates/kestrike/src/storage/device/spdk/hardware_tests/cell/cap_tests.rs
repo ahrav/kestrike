@@ -149,6 +149,34 @@ fn the_wrapper_forwards_the_reservation_methods_to_the_inner_driver() {
     );
 }
 
+/// A capped driver with stated limits ([`Capped::stated`]) states them for a command table's account and takes no
+/// reservation call: each of the two panics with the driver's own words, ahead of the inner driver.
+///
+/// Rejects a driver that states limits and passes a reservation call to an inner driver that takes none, whose
+/// refusal a case could read as a device's answer to a registration.
+#[test]
+fn a_reservation_call_on_a_driver_with_stated_limits_panics_with_the_driver_s_own_words() {
+    fn said(call: impl FnOnce()) -> Option<String> {
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).err()?;
+        ended.downcast_ref::<String>().cloned()
+    }
+    let (disk, _control) = attached(config_for(7));
+    let cap = disk.geometry().capacity;
+    let mut capped = Capped::new(disk, cap).map_err(|(error, _)| error).unwrap();
+    capped.stated = Some(gate_fixture::limits());
+    assert_eq!(capped.reservation_limits(), Some(gate_fixture::limits()));
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    let token = CommandToken::from_raw(1);
+    let report = ReservationCommand::Report { not_before: 0 };
+    // SAFETY: `buffer` outlives the driver, and the simulated device under it takes no reservation command, so no call reaches the memory.
+    let submitted = said(|| _ = unsafe { capped.submit_reservation(token, report, memory) });
+    let checked = said(|| _ = capped.check_reservation_report(&[]));
+    let own = Some("a capped driver with stated limits takes no reservation call".to_owned());
+    assert_eq!([submitted, checked], [own.clone(), own]);
+}
+
 /// A cap of zero, one off the unit and one above the device are refused with the driver handed back; the device's own capacity is accepted.
 #[test]
 fn a_cap_is_a_positive_multiple_of_the_unit_within_the_device() {

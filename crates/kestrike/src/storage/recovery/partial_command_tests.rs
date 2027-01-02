@@ -305,7 +305,10 @@ fn folded(base: &[CaptureEntry], suffix: Suffix, bytes: &[u8], edge: usize) -> F
     (entries, damage, tails, report.installable())
 }
 
-fn misread(sets: impl Iterator<Item = u32>, edge: impl Fn(u32) -> usize) -> Vec<u32> {
+/// The sets of `sets` that a fold of the command's blocks, cut in two windows at `edge`, reads otherwise than the rule's
+/// words give. Each stands with whether its entries, its tails or its damage differ: where none does, the fold is wrong in
+/// whether the load is installable alone.
+fn misread(sets: impl Iterator<Item = u32>, edge: impl Fn(u32) -> usize) -> Vec<(u32, bool)> {
     let base = base();
     let changes = changes(&base, RUN + 1);
     let own = sent(&mut log_of(SESSION, REGION, RUN), &changes);
@@ -325,17 +328,19 @@ fn misread(sets: impl Iterator<Item = u32>, edge: impl Fn(u32) -> usize) -> Vec<
             blocks[n] = At::Landed { start: *start };
         }
         let suffix = suffix_of(SESSION, REGION, REGION, REGION + blocks.len() as u64);
-        let (entries, damage, tails, _) = folded(&base, suffix, &bytes, edge(*landed));
-        match by_the_rule(REGION, REGION, &blocks) {
+        let (entries, damage, tails, installable) = folded(&base, suffix, &bytes, edge(*landed));
+        let (reads, installs) = match by_the_rule(REGION, REGION, &blocks) {
             Verdict::Tail(hole) => {
                 let ahead = &changes[..(hole - REGION) as usize];
-                (damage, tails) != (vec![], vec![hole]) || entries != held(&base, ahead)
+                let tail = (damage, tails) == (vec![], vec![hole]);
+                (tail && entries == held(&base, ahead), true)
             }
-            Verdict::Damage(hole) => (damage, tails) != (vec![hole], vec![]),
+            Verdict::Damage(hole) => ((damage, tails) == (vec![hole], vec![]), false),
             Verdict::Held(unread) => panic!("the device read each block: {unread:?}"),
-        }
+        };
+        (!reads || installable != installs).then_some((*landed, !reads))
     };
-    sets.filter(misreads).collect()
+    sets.filter_map(|landed| misreads(&landed)).collect()
 }
 
 fn inside(landed: u32) -> usize {
@@ -345,7 +350,7 @@ fn inside(landed: u32) -> usize {
 #[test]
 fn each_set_of_landed_blocks_of_a_command_that_straddles_two_windows_reads_as_the_rule_s_words_give()
  {
-    let none: Vec<u32> = Vec::new();
+    let none: Vec<(u32, bool)> = Vec::new();
     assert_eq!(misread(0..1 << RUN, inside), none);
 }
 
@@ -354,11 +359,11 @@ fn control_a_fold_that_forgets_a_hole_at_a_window_s_start_misreads_straddling_co
     PLANT.set(Some(Plant::ForgetHole));
     let [one, two] = [|_| 0, inside].map(|edge: fn(u32) -> usize| misread(0..1 << 12, edge));
     PLANT.set(None);
+    let differ = two.iter().filter(|(_, differs)| *differs).count();
     assert!(
-        one.is_empty() && two.len() > 1 << 10,
-        "control: a fold that forgets a hole at a window's start misreads commands that straddle two windows and none \
-         that one window holds: {} and {}",
-        two.len(),
+        one.is_empty() && differ > 1 << 10,
+        "control: a fold that forgets a hole at a window's start misreads the entries, the tails or the damage of \
+         commands that straddle two windows, and nothing of one that one window holds: {differ} and {}",
         one.len()
     );
 }
@@ -380,7 +385,7 @@ fn a_block_of_a_command_of_16_that_the_device_cannot_read_holds_the_load_whateve
             blocks[n] != At::Unread
         })
     };
-    let (mut held, mut installed) = (0, 0);
+    let mut held = 0;
     for unread in 0..RUN {
         for hole in (0..=RUN).filter(|&hole| hole != unread) {
             for (behind, followed) in [(true, false), (false, false), (true, true), (false, true)] {
@@ -399,16 +404,17 @@ fn a_block_of_a_command_of_16_that_the_device_cannot_read_holds_the_load_whateve
                 assert!(!load.installable(), "{blocks:?}: {:?}", load.report);
                 held += 1;
                 PLANT.set(Some(Plant::HideUnread));
-                installed += u32::from(read_with(&blocks).installable());
+                let hidden = read_with(&blocks).installable();
                 PLANT.set(None);
+                assert_eq!(
+                    hidden, !followed,
+                    "{blocks:?}: a reader that takes the unread block for a missing one installs each row with no \
+                     later command alone"
+                );
             }
         }
     }
-    assert_eq!(
-        (held, installed),
-        (1_024, 512),
-        "a reader that takes the unread block for a missing one installs each row with no later command"
-    );
+    assert_eq!(held, 1_024);
 }
 
 const LOST_END: u64 = 64;
@@ -478,9 +484,9 @@ fn a_displaced_owner_s_command_is_read_to_its_first_missing_block_until_a_succes
             ];
             let wanted = held(&taken.entries, &next);
             for behind in [ahead, whole] {
-                let mut read = Vec::new();
-                let mut start = || {
-                    load(SESSION + 4, &base, &ancestry, |lsn, unit| {
+                let start = || {
+                    let mut read = Vec::new();
+                    let load = load(SESSION + 4, &base, &ancestry, |lsn, unit| {
                         read.push(lsn);
                         match lsn.checked_sub(LOST_END) {
                             None => return medium(behind, lsn, unit),
@@ -488,21 +494,23 @@ fn a_displaced_owner_s_command_is_read_to_its_first_missing_block_until_a_succes
                             Some(_) => *unit = [0; UNIT_LEN],
                         }
                         true
-                    })
+                    });
+                    (load, read)
                 };
-                let second = start();
+                let (second, closed_read) = start();
                 assert!(second.installable(), "{row}: {:?}", second.report);
                 assert_eq!(second.entries, wanted, "{row}, {behind:#018b} at the end");
                 PLANT.set(Some(Plant::OpenTail));
-                let open = start();
+                let (open, open_read) = start();
                 PLANT.set(None);
                 applied_late += u32::from(behind == whole && open.entries != wanted);
-                let closed = hole as u64..LOST_END;
-                let reads = read.iter().filter(|lsn| closed.contains(lsn)).count();
+                let ends = LOST_END..LOST_END + 20;
+                let closed: Vec<u64> = (0..hole as u64).chain(ends.clone()).collect();
+                let opened: Vec<u64> = (0..LOST_END).chain(ends).collect();
                 assert_eq!(
-                    reads,
-                    LOST_END as usize - hole,
-                    "{row}: the control alone reads"
+                    (closed_read, open_read),
+                    (closed, opened),
+                    "{row}: the control alone reads from the certified end to the lost suffix's end"
                 );
             }
         }

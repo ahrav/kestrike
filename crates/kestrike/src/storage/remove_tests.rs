@@ -1078,18 +1078,6 @@ fn malformed_tables_refuse_removal_and_poison_the_gate() {
                 }
             }
         };
-    fn control(storage: &Storage<TestPlatform>) -> &super::shards::ShardControl {
-        let index = storage.index.as_ref().unwrap();
-        let shard = index.image.shard(ShardIndex(0)).unwrap();
-        // SAFETY: the index mapping is live.
-        unsafe { shard.control(&index.mapping) }
-    }
-    fn bucket(storage: &Storage<TestPlatform>, at: usize) -> &crate::index::Bucket {
-        let index = storage.index.as_ref().unwrap();
-        let shard = index.image.shard(ShardIndex(0)).unwrap();
-        // SAFETY: the index mapping is live.
-        unsafe { &shard.buckets(&index.mapping)[at] }
-    }
     let overflow_link = |storage: &Storage<TestPlatform>| {
         let shard = &storage.index.as_ref().unwrap().geometry.shards()[0];
         OverflowLink::encode(shard.overflow).unwrap().raw()
@@ -1886,7 +1874,7 @@ fn two_shards() -> (Storage<TestPlatform>, Key, AllocationId) {
 
 /// The gate of the shard at index `shard`.
 fn gate_of(storage: &Storage<TestPlatform>, shard: usize) -> &Gate {
-    let index = storage.index.as_ref().unwrap();
+    let index = storage.index().expect("a live storage with an index");
     // SAFETY: the index mapping is live.
     unsafe {
         index
@@ -1895,6 +1883,37 @@ fn gate_of(storage: &Storage<TestPlatform>, shard: usize) -> &Gate {
             .unwrap()
             .gate(&index.mapping)
     }
+}
+
+/// The control words of shard zero.
+fn control(storage: &Storage<TestPlatform>) -> &super::shards::ShardControl {
+    let index = storage.index().expect("a live storage with an index");
+    let shard = index.image.shard(ShardIndex(0)).unwrap();
+    // SAFETY: the index mapping is live.
+    unsafe { shard.control(&index.mapping) }
+}
+
+/// The bucket at index `at` of shard zero.
+fn bucket(storage: &Storage<TestPlatform>, at: usize) -> &crate::index::Bucket {
+    let index = storage.index().expect("a live storage with an index");
+    let shard = index.image.shard(ShardIndex(0)).unwrap();
+    // SAFETY: the index mapping is live.
+    unsafe { &shard.buckets(&index.mapping)[at] }
+}
+
+/// `gate_of`, `control` and `bucket` each refuse a drained storage by the index's checked accessor, ahead of any
+/// reference into the index mapping the finalization released.
+#[test]
+fn the_gate_control_and_bucket_readers_refuse_a_drained_storage_ahead_of_its_index_mapping() {
+    use super::attempt_tests::{drained, refusal};
+    let storage = drained(2);
+    let refusals = [
+        ("gate_of", refusal(|| gate_of(&storage, 0))),
+        ("control", refusal(|| control(&storage))),
+        ("bucket", refusal(|| bucket(&storage, 0))),
+    ];
+    let checked = |helper| (helper, "a live storage with an index".to_owned());
+    assert_eq!(refusals, ["gate_of", "control", "bucket"].map(checked));
 }
 
 /// Both shards' reports, the key's candidates and the published object's

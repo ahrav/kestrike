@@ -180,7 +180,7 @@ impl<'a> Bench<'a> for Meddled<'a, '_> {
         if stretch == Stretch::Hit {
             (self.between)(&mut self.sim);
         }
-        self.sim.stated = (stretch == Stretch::Zero).then(crate::storage::gate_fixture::limits);
+        self.sim.limits = (stretch == Stretch::Zero).then(crate::storage::gate_fixture::limits);
         self.queues.push(self.sim.grant);
         run.stretch(&mut self.sim, stretch)
     }
