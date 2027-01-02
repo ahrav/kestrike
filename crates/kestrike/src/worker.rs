@@ -571,9 +571,10 @@ draw was refused and one the record cap or a panic cut short included,
 operations and witnesses for a scripted history, whose steps record no
 action, and always `incarnations` and `retained_depth`. One live
 profile, `warm-covered-entry`, also runs a script that records no action,
-but prints 0 for operations and witnesses. Those zeros say nothing of its
-run; `counts` does, and is true only when every step of the script ran
-and no check failed. A cluster
+and beside a stop event naming a mixed or cluster world it prints 0 for
+operations and witnesses. Those zeros do not tell whether the run passed;
+`counts` does, and is true only when every step of the script ran and no
+check failed. A cluster
 profile's bundle adds its drawn `topology` (`owners`, `keys`, and `hot`,
 the hot key's index below `keys`), its `coverage` (what its generated
 operations reached: publications, exact reads, misses, GETs that ended
@@ -2992,8 +2993,9 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     /// events. A scripted history's steps record no action, so its
     /// operations and witnesses print `unavailable`. The profile
     /// `warm-covered-entry` also runs a script that records no action, but
-    /// is of the class `Live`, so both print 0. Those zeros say nothing of
-    /// its run; the summary's `counts` line does. The profile prints only
+    /// is of the class `Live`, so beside such a stop event both print 0.
+    /// Those zeros do not tell whether the run passed; the summary's
+    /// `counts` line does. The profile prints only
     /// as a listed name, so recorded text never forges a summary line. A
     /// listed cluster profile's summary prints `topology` and `coverage`
     /// from its coverage event beside its stop event, and `unavailable` for
