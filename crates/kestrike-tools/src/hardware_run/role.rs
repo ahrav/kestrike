@@ -492,6 +492,11 @@ impl<'a> Execution<'a> {
     /// The custody status 4, and the status 1 of an output line that cannot be written, can
     /// follow a credited receipt and an `end` event of the status 0: the role's process then
     /// exits with another status than the code `finish` decided.
+    ///
+    /// Where the lane holds a row, the status is 4 whichever line a stream refuses: `finish`
+    /// then writes each of its lines that a stream takes and returns 4, since another
+    /// program reads that status as the hold. With no row a line that cannot be written is
+    /// the error of `finish`, at that line.
     pub(super) fn finish(
         mut self,
         ended: Result<u8, Ending>,
@@ -545,10 +550,14 @@ impl<'a> Execution<'a> {
             }
             Err(_) => {}
         }
+        // Where the lane holds a row, a line that a stream refuses ends neither the writing
+        // of the other lines nor the status of a held host.
+        let held = !self.held().is_empty();
+        let kept = |written: io::Result<()>| if held { Ok(()) } else { written };
         match saved {
             Err(error) => {
                 let line = format!("rejected input: receipt.json could not be written ({error})\n");
-                out.write_all(line.as_bytes())?;
+                kept(out.write_all(line.as_bytes()))?;
                 code = REJECTED;
             }
             Ok(()) => {
@@ -561,31 +570,29 @@ impl<'a> Execution<'a> {
                     }
                 };
                 let line = text!(&self.args.profile, "/", &self.args.role, ": ", verdict);
-                answer(out, &line)?;
+                kept(answer(out, &line))?;
                 if let Some(dir) = self.prepared.run.dir() {
                     let mut line = b"receipt: ".to_vec();
                     line.extend_from_slice(dir.join("receipt.json").as_os_str().as_bytes());
                     line.push(b'\n');
-                    err.write_all(&line)?;
+                    kept(err.write_all(&line))?;
                 }
             }
         }
         for (_, custody) in self.held() {
-            answer(
-                out,
-                &text!(
-                    "custody ",
-                    custody,
-                    "; contain it before releasing its memory"
-                ),
-            )?;
+            let line = text!(
+                "custody ",
+                custody,
+                "; contain it before releasing its memory"
+            );
+            kept(answer(out, &line))?;
         }
         // A cause that the lane could not write into a fence it left standing fails nothing:
         // the file at the fence's name holds the host all the same. The error stream names the
         // file.
         let unwritten = self.lane.as_ref().map_or(&[][..], |lane| lane.unwritten());
         for line in unwritten {
-            answer(err, line)?;
+            kept(answer(err, line))?;
         }
         Ok(if self.held().is_empty() {
             code

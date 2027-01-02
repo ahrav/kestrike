@@ -1856,3 +1856,73 @@ fn a_role_that_its_deadline_stopped_ends_held_with_its_rows_where_its_stop_proof
         lines(&unread_at_the_close(root), &[&device, &custody])
     );
 }
+
+/// A stream that takes `room` whole lines and refuses each write behind them, as an error
+/// log with room for so many lines and no more.
+struct Room {
+    text: Vec<u8>,
+    room: usize,
+}
+
+impl Write for Room {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let lines = self.text.iter().filter(|byte| **byte == b'\n').count();
+        if lines >= self.room {
+            return Err(std::io::Error::from_raw_os_error(libc::ENOSPC));
+        }
+        self.text.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A role that holds the row of its fence ends with exit 4 whichever of its lines a stream
+/// refuses. The role is that of a ready case that outlived its grace with no controller and
+/// whose cause could not be written into its fence, so its end has one line more for the
+/// error stream behind the receipt's. In the first row the error stream takes the receipt's
+/// line and refuses that one line more; in the second it refuses the receipt's line; in the
+/// third standard output refuses the verdict line. The exit is 4 in each: another program
+/// reads that exit as the hold.
+///
+/// The case rejects an end that returns the write's error ahead of the status of a held
+/// host: the tool then exits 1, which a sweep and the FIS controller read as no hold.
+#[test]
+fn a_line_that_a_stream_refuses_leaves_the_exit_of_a_held_host() {
+    for (out_room, err_room) in [(usize::MAX, 1), (usize::MAX, 0), (0, usize::MAX)] {
+        let bench = outliving("ending-refused-line");
+        bench.set("fence-boot", &format!("{BOOT}\n"));
+        let host = bench.host();
+        let mut execution = bench.execution(&host, &[], Path::new("/proc"));
+        let lane = execution.lane.as_mut().expect("the bench makes the lane");
+        lane.boot = bench.at("fence-boot");
+        let unread = bench.at("fence-boot");
+        let ran = closed_behind(&mut execution, &bench, || {
+            fs::write(&unread, "no identity\n").expect("the boot identity is taken away");
+        });
+        assert_eq!(ran.held.first().map(|(group, _)| *group), Some(0));
+        let mut out = Room {
+            text: Vec::new(),
+            room: out_room,
+        };
+        let mut err = Room {
+            text: Vec::new(),
+            room: err_room,
+        };
+        let code = execution.finish(Ok(UNCREDITED), &mut out, &mut err);
+        let noted = String::from_utf8(err.text).expect("the error stream is UTF-8");
+        if (out_room, err_room) == (usize::MAX, 1) {
+            assert!(
+                noted.starts_with("receipt: ") && noted.matches('\n').count() == 1,
+                "the error stream took the receipt's line alone: {noted}"
+            );
+        }
+        assert_eq!(
+            code.ok(),
+            Some(4),
+            "room for {out_room} lines of output and {err_room} of the error stream"
+        );
+    }
+}

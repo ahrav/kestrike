@@ -111,10 +111,23 @@ pub fn run(top: &std::path::Path, args: &[std::ffi::OsString]) -> u8 {
         }
     };
     let flushed = direct.write_all(&buffered).and_then(|()| direct.flush());
-    match served.and_then(|code| flushed.map(|()| code)) {
-        Ok(code) => code,
-        Err(error) => {
-            let _ = err.write_all(format!("{NAME}: {error}\n").as_bytes());
+    let failed = |error: io::Error| {
+        let _ = io::stderr().write_all(format!("{NAME}: {error}\n").as_bytes());
+    };
+    match (served, flushed) {
+        (Ok(code), Ok(())) => code,
+        // The status of a held host stands behind a flush that failed: another program reads
+        // that status as the hold.
+        (Ok(code), Err(error)) => {
+            failed(error);
+            if code == crate::hardware_lane::HELD {
+                code
+            } else {
+                1
+            }
+        }
+        (Err(error), _) => {
+            failed(error);
             1
         }
     }
