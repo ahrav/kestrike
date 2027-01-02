@@ -1249,14 +1249,14 @@ fn negative_control_a_reading_behind_the_recorded_unmap_fails_the_reading_s_plac
 #[test]
 fn a_start_whose_release_holds_at_the_finish_or_ahead_of_it_publishes_no_view_reading() {
     crate::exact_child::run(HELD_UNREAD, DEADLINE, || {
-        // The finish holds for want of its watchdog behind a refused registration, which asks for no second count.
-        let unwatched = (Some(Stage::Registration), Some(Plant::NoWatchdog));
+        // The finish holds over a registration that its failed stage kept, which asks for no second count.
+        let kept = (None, Some(Plant::RetainedRegistration));
         let unattached = [free(10), free(9), free(9), free(10)];
         // A pool holds, ahead of the finish, behind a start refused at its stations.
         let pool = (None, Some(Plant::Refuse(ReleaseStage::HeaderPool)));
         let attached = [free(10), free(9), free(9), free(6), free(10)];
         let rows = [
-            (unwatched, &unattached[..], "EnvironmentFinish"),
+            (kept, &unattached[..], "EnvironmentFinish"),
             (pool, &attached[..], "HeaderPool"),
         ];
         for (script, counts, held) in rows {
@@ -1696,8 +1696,8 @@ fn a_serve_whose_counts_do_not_return_or_whose_release_holds_ends_at_one() {
 /// reads no release that ran to its end. One whose release holds at the
 /// port's close, behind the proven stop, makes no clear of its own. One
 /// refused at the registration, ahead of the port's attach, whose release
-/// holds at the environment's finish for want of a watchdog, stopped no
-/// port and makes the one clear.
+/// holds at the environment's finish over the registration that its failed
+/// stage kept, stopped no port and makes the one clear.
 ///
 /// The case rejects a program that parks a refused start wherever its
 /// release held with no proof the registration took, one that clears
@@ -1714,7 +1714,7 @@ fn a_refused_start_whose_release_holds_ends_at_one_where_its_function_reads_stop
         // A start refused ahead of the caller's attach reads no second count.
         let unattached = [free(10), free(9), free(9), free(10)];
         let refuse = |stage| (None, Some(Plant::Refuse(stage)));
-        let unwatched = (Some(Stage::Registration), Some(Plant::NoWatchdog));
+        let kept = (None, Some(Plant::RetainedRegistration));
         // Each row's script and counts, the stage its record names as refused and as held, and the clears the start itself makes.
         let rows = [
             (
@@ -1730,7 +1730,7 @@ fn a_refused_start_whose_release_holds_ends_at_one_where_its_function_reads_stop
                 0,
             ),
             (
-                unwatched,
+                kept,
                 &unattached[..],
                 ["Registration", "EnvironmentFinish"],
                 1,

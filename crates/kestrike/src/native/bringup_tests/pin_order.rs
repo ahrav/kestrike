@@ -372,9 +372,9 @@ const DUE: &str = concat!(
 );
 
 /// An environment that came back live and not ready, behind a page hold
-/// the pin refused, has its release's teardown watchdog due where the arm
-/// returns: the scripted clock reaches the deadline inside the release's
-/// one ask for it, under one of two plants, with the expiry published and
+/// the pin refused, has its release's teardown watchdog due from the release's
+/// begin: the scripted clock reaches the deadline right behind the stamp by
+/// which the release begins it, under one of two plants, with the expiry published and
 /// with the worker left in its wait, so that only a read of the clock
 /// finds the deadline. Under each plant the release is held at the
 /// port's stop as expired with no stage run. One comparison holds six
@@ -386,7 +386,7 @@ const DUE: &str = concat!(
 /// ends that ring itself between its two starts, so the second meets the
 /// refused hold in a ring of its own.
 ///
-/// The case rejects a release that asks for its watchdog and begins that
+/// The case rejects a release that begins its watchdog's deadline and then that
 /// stop with no read of the deadline: its script records the port's stop.
 /// Under the crossed clock it rejects as well a release whose gate reads
 /// the published expiry and not the clock.

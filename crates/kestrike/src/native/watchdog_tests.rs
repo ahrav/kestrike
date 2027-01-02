@@ -86,6 +86,18 @@ struct Script {
     now: Mutex<Duration>,
     hold: Hold,
     releasing: Mutex<Option<ThreadId>>,
+    /// What the clock does behind its first reading, where a case scripts one ([`reserved_beginning`]).
+    at_begin: Mutex<Option<AtBegin>>,
+}
+
+/// What a scripted clock does at its first reading, behind the value that reading returns. A worker that was reserved reads no clock while it idles, so the first reading is the stamp of [`Reserved::begin`], which the owner takes with the state lock held: the clock changes between the deadline's start and the owner's next look at it, with no call of the owner between the two.
+pub(crate) enum AtBegin {
+    /// The clock reaches this reading with the worker held in its wait, as under [`Scripted::cross`]: no expiry is published, and only a read of the clock finds the deadline.
+    Crosses(Duration),
+    /// The clock takes this reading, and the worker, which the begin wakes, reads it.
+    Passes(Duration),
+    /// A case's act, which takes no lock of the watchdog that begins.
+    Runs(Box<dyn FnOnce() + Send>),
 }
 
 impl Timer for Arc<Script> {
@@ -96,7 +108,18 @@ impl Timer for Arc<Script> {
             self.hold.set(false);
         }
         drop(releasing);
-        *self.now.lock().unwrap()
+        let now = *self.now.lock().unwrap();
+        let at_begin = self.at_begin.lock().unwrap().take();
+        match at_begin {
+            Some(AtBegin::Crosses(reading)) => {
+                self.hold.set(true);
+                *self.now.lock().unwrap() = reading;
+            }
+            Some(AtBegin::Passes(reading)) => *self.now.lock().unwrap() = reading,
+            Some(AtBegin::Runs(act)) => act(),
+            None => {}
+        }
+        now
     }
 
     fn wait<'a>(
@@ -293,6 +316,17 @@ pub(crate) fn reserved_for(
         shared,
         deadline,
     };
+    (reserved, scripted)
+}
+
+/// [`reserved_for`] over a clock that does `at_begin` behind its first reading, the stamp of [`Reserved::begin`].
+pub(crate) fn reserved_beginning(
+    deadline: Duration,
+    supervisor: Arc<dyn Supervisor>,
+    at_begin: AtBegin,
+) -> (Reserved, Scripted) {
+    let (reserved, scripted) = reserved_for(deadline, supervisor);
+    *scripted.script.at_begin.lock().unwrap() = Some(at_begin);
     (reserved, scripted)
 }
 

@@ -55,8 +55,8 @@ use super::registration::{
 use super::registration_tests::{
     Call, Fake, PinScript, Recorder, new_arena, ready, register, watchdog,
 };
-use super::watchdog::{self, Supervisor, Watchdog};
-use super::watchdog_tests::{self, scripted};
+use super::watchdog::{self, Reserved, Supervisor, Watchdog};
+use super::watchdog_tests::{self, AtBegin, reserved_beginning, reserved_for, scripted};
 use super::wire::{Station, Wire, WireError};
 use crate::bind::{Host, Mappings, NvmeBinding, OwnerLock, VFIO};
 use crate::net::ena_hardware_tests::{FAILED_BEHIND_ATTACH, HoldsView};
@@ -147,7 +147,7 @@ pub(super) enum StopCall {
 /// What a scripted stop reads of the teardown watchdog at its own call, from the watchdog's own state and not from what its arm returned. A stop of a release whose watchdog's thread started reads `Running` or `Expired`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Watched {
-    /// The start in hand holds no watchdog: it asked for none by then, or its arm was refused.
+    /// No deadline of the start in hand has begun: its release has begun none by then, or the reservation of its worker was refused.
     Absent,
     /// The deadline runs: neither expired nor ended.
     Running,
@@ -181,7 +181,7 @@ pub(super) enum Plant {
     /// The teardown watchdog's deadline passes inside the environment's
     /// finish, behind its first finalizer.
     ExpireInFinish,
-    /// A watchdog of the start's own expires where the release arms its own and asks the supervisor, and the release is handed another, armed and not expired, in its place: a release that goes on behind the watchdog's expiry.
+    /// A watchdog of the start's own expires where the release begins its deadline and asks the supervisor, and the release runs under another, whose clock stands still, in its place: a release that goes on behind the watchdog's expiry.
     ExpiryUnheeded,
     /// The scripted clock reaches the teardown watchdog's deadline ahead of
     /// the release stage with the worker left in its wait, so no expiry is
@@ -195,11 +195,11 @@ pub(super) enum Plant {
     /// [`Plant::Refuse`]; the environment's finish refuses a registration
     /// kept as under [`Plant::RetainedRegistration`].
     Late(ReleaseStage),
-    /// The teardown watchdog cannot start: the release's one ask for it, ahead of its first stage, is refused.
+    /// The worker of the teardown watchdog cannot start: the start's reservation of it, ahead of its first stage, is refused.
     NoWatchdog,
-    /// The scripted clock passes the teardown watchdog's deadline inside the release's one ask for it, and the expiry is published before the arm returns: the release holds a watchdog that is due from its first stage on.
+    /// The scripted clock passes the teardown watchdog's deadline right behind the stamp by which the release begins it, and the worker, which that begin wakes, publishes the expiry: it stands published by the burst's hand-back, where the release makes one. The release holds a watchdog that is due from its first stage on.
     DueAtArm,
-    /// The scripted clock reaches the teardown watchdog's deadline inside the release's one ask for it with the worker left in its wait, so no expiry is published where the arm returns: the release holds a watchdog that only a read of the clock finds due.
+    /// The scripted clock reaches the teardown watchdog's deadline right behind the stamp by which the release begins it, with the worker left in its wait, so no expiry is published: the release holds a watchdog that only a read of the clock finds due.
     CrossAtArm,
     /// The recovery watch's worker cannot start: the burst stage hands its real check a watch whose start failed.
     NoRecoveryWorker,
@@ -435,7 +435,7 @@ pub(super) struct Script {
     pub(super) kept: KeptLog,
     /// The log the scripted port's driver writes at a re-initialization, which then fails with `EIO`, where a case scripts one. A recovery reaches that step only over a function that resets.
     reset: Cell<Option<&'static str>>,
-    /// The scripted clock of the teardown watchdog under [`Plant::Expire`], [`Plant::ExpireInFinish`], [`Plant::Cross`], [`Plant::Late`], [`Plant::DueAtArm`], [`Plant::CrossAtArm`], [`Plant::StalledStop`] and [`Plant::StalledDrop`].
+    /// The scripted clock of the teardown watchdog of the start in hand. It stands still unless the start's plant moves it: under [`Plant::Expire`], [`Plant::ExpireInFinish`], [`Plant::Cross`], [`Plant::Late`], [`Plant::DueAtArm`], [`Plant::CrossAtArm`], [`Plant::StalledStop`] and [`Plant::StalledDrop`].
     deadline: RefCell<Option<watchdog_tests::Scripted>>,
     /// Whether the inventory the start is given records the volume's controller, whose address the environment's
     /// stage is then given beside the ENI's.
@@ -446,7 +446,7 @@ pub(super) struct Script {
     pub(super) at_refused_stop: RefCell<Option<Box<dyn FnMut()>>>,
     /// A case's hold of the scripted port's driver inside its stop under [`Plant::StalledStop`] and [`Plant::StalledDrop`], on the thread that stops the port: the driver answers once the hold returns.
     pub(super) in_stop: RefCell<Option<Box<dyn FnMut()>>>,
-    /// The state of the teardown watchdog the stages armed for the start in hand, which each scripted stop reads at its own call. A weak reference, so the script keeps no watchdog's state alive and counts as no holder of it. An arm that failed leaves none.
+    /// The state of the teardown watchdog whose worker the stages reserved for the start in hand, which each scripted stop reads at its own call. A weak reference, so the script keeps no watchdog's state alive and counts as no holder of it. A reservation that failed leaves none.
     watchdog: RefCell<Option<WatchdogState>>,
     /// The stops the script was called for, in order, each with what it read of the teardown watchdog at its own call.
     pub(super) stops: RefCell<Vec<(StopCall, Watched)>>,
@@ -514,6 +514,8 @@ impl Script {
             return Watched::Absent;
         };
         match state {
+            // The worker stands reserved, and the release has begun no deadline by now.
+            Some(state) if !watchdog::begun(&state) => Watched::Absent,
             Some(state) if watchdog::running(&state) => Watched::Running,
             Some(state) if watchdog::expired(&state) => Watched::Expired,
             _ => Watched::Ended,
@@ -1241,6 +1243,8 @@ impl Stages<TestPlatform> for Scripted {
     }
 
     fn port_back<'e>(&mut self, burst: Burst<'_, EnaPort<'e>>) -> EnaPort<'e> {
+        // Under the plant the clock passed the deadline behind the stamp of the release's begin, and the expiry is published by here, at the release's first stage.
+        self.expire(Plant::DueAtArm);
         self.script.stop(StopCall::Back);
         self.script.down(ReleaseStage::PortBack);
         let mut port = burst.into_port();
@@ -1358,28 +1362,28 @@ impl Stages<TestPlatform> for Scripted {
         &mut self,
         deadline: Duration,
         supervisor: Arc<dyn Supervisor>,
-    ) -> std::io::Result<Watchdog> {
+    ) -> std::io::Result<Reserved> {
         self.armed += 1;
-        let armed = match self.script.plant.get() {
-            Some(Plant::NoWatchdog) => Err(std::io::ErrorKind::WouldBlock.into()),
+        let (reserved, clock) = match self.script.plant.get() {
+            Some(Plant::NoWatchdog) => {
+                // The count above rises on a refused reservation as well, and the script then holds no watchdog's state.
+                *self.script.watchdog.borrow_mut() = None;
+                return Err(std::io::ErrorKind::WouldBlock.into());
+            }
             Some(Plant::ExpiryUnheeded) => {
                 let (expired, clock) = scripted(Arc::clone(&supervisor));
-                assert!(clock.pass(), "the deadline passed where the release armed");
                 self.unheeded = Some(expired);
-                Watchdog::arm(deadline, supervisor)
+                let expires = move || {
+                    assert!(clock.pass(), "the deadline passed where the release began");
+                };
+                reserved_beginning(deadline, supervisor, AtBegin::Runs(Box::new(expires)))
             }
             Some(Plant::DueAtArm) => {
-                let (watchdog, clock) = scripted(supervisor);
-                assert!(clock.pass(), "the deadline passed inside the arm");
-                *self.script.deadline.borrow_mut() = Some(clock);
-                Ok(watchdog)
+                let past = deadline + Duration::from_secs(1);
+                reserved_beginning(deadline, supervisor, AtBegin::Passes(past))
             }
             Some(Plant::CrossAtArm) => {
-                let (watchdog, clock) = scripted(supervisor);
-                clock.cross();
-                assert!(!watchdog.expired(), "no expiry is published at the arm");
-                *self.script.deadline.borrow_mut() = Some(clock);
-                Ok(watchdog)
+                reserved_beginning(deadline, supervisor, AtBegin::Crosses(deadline))
             }
             Some(
                 Plant::Expire(_)
@@ -1388,21 +1392,17 @@ impl Stages<TestPlatform> for Scripted {
                 | Plant::Late(_)
                 | Plant::StalledStop
                 | Plant::StalledDrop,
-            ) => {
-                let (watchdog, clock) = scripted(supervisor);
-                *self.script.deadline.borrow_mut() = Some(clock);
-                Ok(watchdog)
-            }
-            // THE TEARDOWN'S CLOCK STANDS STILL WHERE NO PLANT MOVES IT: the watchdog's clock stays at its first reading and it has no worker, so no deadline is found passed however long a thread of the case pauses, and a case that counts the askings of a port alone counts no asking of the watchdog beside them.
+            ) => reserved_for(deadline, supervisor),
+            // THE TEARDOWN'S CLOCK STANDS STILL WHERE NO PLANT MOVES IT: the scripted clock stays at its first reading, so the worker finds no deadline passed however long a thread of the case pauses, and a case that counts the askings of a port alone counts no asking of the watchdog beside them.
             _ => {
                 assert_eq!(deadline, config().teardown, "the teardown's deadline");
-                Ok(Watchdog::standing())
+                reserved_for(deadline, supervisor)
             }
         };
-        // The count above rises on a failed arm as well: what a stop reads at its call is the state of the watchdog the arm returned, where it returned one.
-        let state = armed.as_ref().ok().map(Watchdog::shared);
-        *self.script.watchdog.borrow_mut() = state.as_ref().map(Arc::downgrade);
-        armed
+        *self.script.deadline.borrow_mut() = Some(clock);
+        // What a stop reads at its call is the state of the watchdog whose worker the start reserved.
+        *self.script.watchdog.borrow_mut() = Some(Arc::downgrade(&reserved.shared()));
+        Ok(reserved)
     }
 
     fn unregister<'a>(
@@ -2340,8 +2340,11 @@ fn refused_start(
     if stage != Stage::Arena {
         assert_eq!(stages.last(), Some(&ReleaseStage::ArenaRelease));
     }
-    let watched = u32::from(at > 1);
-    assert_eq!(process.stages.armed, watched, "{stage:?}: one watchdog");
+    let reserved = process.stages.armed;
+    assert_eq!(
+        reserved, 1,
+        "{stage:?}: one watchdog, reserved ahead of the arena"
+    );
     let stopped = expected.contains(&ReleaseStage::PortStop);
     let stops = process.watched_stops();
     let staged = [StopCall::Port, StopCall::Functions];
@@ -2931,8 +2934,8 @@ fn the_caller_is_called_once_between_the_finish_and_the_arena_s_release() {
         assert_eq!(calls(Some(stage), None), (expected, true), "{stage:?}");
     }
     let held = [
-        // The finish holds for want of its watchdog, behind a refused registration.
-        (Some(Stage::Registration), Plant::NoWatchdog, vec![]),
+        // The finish holds over a registration that its failed stage kept.
+        (None, Plant::RetainedRegistration, vec![]),
         (None, Plant::Refuse(ReleaseStage::HeaderPool), vec![]),
         (None, Plant::Refuse(ReleaseStage::CallerDetach), vec![]),
         // The arena's own release holds, behind the call.
@@ -2941,6 +2944,9 @@ fn the_caller_is_called_once_between_the_finish_and_the_arena_s_release() {
     for (fail, plant, expected) in held {
         assert_eq!(calls(fail, Some(plant)), (expected, false), "{plant:?}");
     }
+    // A start that the reservation of its watchdog's worker refused maps nothing and gets no call.
+    let unwatched = calls(Some(Stage::Registration), Some(Plant::NoWatchdog));
+    assert_eq!(unwatched, (vec![], true), "a refused reservation");
 }
 
 /// A second start in a process whose environment stage ran past its
@@ -3962,12 +3968,6 @@ fn each_refused_release_stage_ends_the_release_there() {
             1,
         ),
         (
-            Plant::NoWatchdog,
-            ReleaseStage::Undo,
-            Cause::Watchdog(std::io::ErrorKind::WouldBlock),
-            0,
-        ),
-        (
             Plant::Refuse(ReleaseStage::PortClose),
             ReleaseStage::PortClose,
             Cause::Port(PortError::State),
@@ -4048,7 +4048,7 @@ fn each_refused_release_stage_ends_the_release_there() {
             .into_iter()
             .chain([ReleaseStage::PortClose, ReleaseStage::CallerDetach]);
         let ahead = ahead.flat_map(|stage| [Plant::Expire(stage), Plant::Cross(stage)]);
-        let own = plant != Plant::NoWatchdog && !ahead.into_iter().any(|held| held == plant);
+        let own = !ahead.into_iter().any(|held| held == plant);
         let expected: Vec<_> = ran.iter().copied().chain(own.then_some(stage)).collect();
         assert_eq!(
             called, expected,
@@ -4066,12 +4066,9 @@ fn each_refused_release_stage_ends_the_release_there() {
             "{plant:?}: the held arena stays mapped"
         );
         assert_eq!(process.stages.armed, 1, "{plant:?}: one watchdog");
-        // Each stop reads the watchdog's own state at its own call. On the row whose watchdog cannot start every stop reads none. On every other row a deadline runs from the hand-back on, and a stop reads it expired in one place: where the coordinator's gate held the release ahead of the caller's stop or of the port's, the port is left running and stops as its drop stops it, behind the expiry and ahead of the release's final checkpoint.
+        // Each stop reads the watchdog's own state at its own call. On every row a deadline runs from the hand-back on, and a stop reads it expired in one place: where the coordinator's gate held the release ahead of the caller's stop or of the port's, the port is left running and stops as its drop stops it, behind the expiry and ahead of the release's final checkpoint.
         let stops = process.script.stops.borrow().clone();
-        let first = match plant {
-            Plant::NoWatchdog => Watched::Absent,
-            _ => Watched::Running,
-        };
+        let first = Watched::Running;
         assert_eq!(
             stops.first(),
             Some(&(StopCall::Back, first)),
@@ -4137,11 +4134,11 @@ fn each_refused_release_stage_ends_the_release_there() {
     assert_eq!(process.stages.armed, 1, "no pool: one watchdog");
 }
 
-/// A teardown watchdog that is due where its arm returns holds the release
+/// A teardown watchdog that is due from the release's begin holds the release
 /// at its first gated stage, and that stage is not called. The scripted
-/// clock reaches the deadline inside the release's one ask for the
-/// watchdog, under one of two plants: with the expiry published before the
-/// arm returns, and with the worker left in its wait, so that nothing is
+/// clock reaches the deadline right behind the stamp by which the release
+/// begins it, under one of two plants: with the expiry published by the
+/// worker that the begin wakes, and with the worker left in its wait, so that nothing is
 /// published and only a read of the clock finds the deadline.
 ///
 /// A start whose registration refuses runs the port's stop stage alone,
@@ -4171,8 +4168,8 @@ fn each_refused_release_stage_ends_the_release_there() {
 /// driver's stop and the two writes of the reset, and the supervisor was
 /// asked once.
 ///
-/// The case rejects a release of a refused registration that asks for its
-/// watchdog and begins its stop with no read of the deadline: the stop is
+/// The case rejects a release of a refused registration that begins its
+/// watchdog's deadline and then its stop with no read of the deadline: the stop is
 /// then called, and the release is held behind it, at the environment's
 /// finish, where the case requires the hold at the port's stop with no
 /// stage run. Under the crossed clock it rejects as well a release whose
@@ -4506,17 +4503,52 @@ fn a_failed_stop_of_a_start_with_no_registration_is_contained_behind_its_deadlin
     assert_eq!(process.stages.armed, 1, "one teardown watchdog");
 }
 
+/// A start reserves the worker of its teardown watchdog ahead of its first
+/// stage, so ahead of the environment's probe, and a reservation that is
+/// refused refuses the start there: the start ends with the watchdog's
+/// refusal and a release of no stage, the script is called for no stage,
+/// up or down, the arena maps nothing, the scripted card takes no act, the
+/// function's command register reads as the fixture made it, the
+/// supervisor is asked nothing, and the process's one environment is given
+/// back, so a later start is admitted.
+///
+/// The case rejects a start that asks for its watchdog only where its
+/// release begins: the environment is then probed and the port attached
+/// ahead of the refusal, and the thread, its name and its shared state are
+/// allocated while the device may write.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_refused_reservation_of_the_watchdog_refuses_the_start_ahead_of_the_probe() {
+    let mut process = Process::new();
+    let (ended, log) = process.served(None, Some(Plant::NoWatchdog));
+    assert_eq!(ups(&log), [], "no stage is called ahead of the refusal");
+    assert_eq!(downs(&log), [], "no release stage is called");
+    let refused = StartError::Watchdog(std::io::ErrorKind::WouldBlock);
+    assert_eq!(ended.body.err(), Some(refused), "the watchdog's refusal");
+    assert_eq!(ended.release, Ok(ReleaseReport::default()), "no stage ran");
+    assert_eq!(process.stages.armed, 1, "one reservation was asked for");
+    assert_eq!(process.script.card.acts(), [], "the card takes no act");
+    let register = process.stages.pci.command();
+    assert_eq!(register, PROBED, "the function as the fixture made it");
+    assert_eq!(process.supervisor.requests(), 0, "nothing is asked");
+    assert_eq!(process.mapped(), 0, "the arena maps nothing");
+    assert!(!process.latched(), "the reservation is given back");
+}
+
 /// A failed start whose release is refused returns both: the stage's error
 /// and the held outcome. A registration whose cleanup failed keeps its hold
 /// and the environment's count, so the environment refuses to finish; a
-/// failed registration whose teardown watchdog cannot start makes its stop
-/// of the functions with no watch and holds at the environment's finish,
-/// with the arm tried once; a failed attach of
+/// start whose watchdog's worker cannot start is refused at its
+/// reservation, ahead of the registration the script would refuse, with no
+/// stage called, no stop made and no release held; a failed attach of
 /// the caller's stage and of the port each hold where a later stage of
 /// their release refuses; a port that holds no lease fails the start at the
 /// first pool and has no stop proof to give. Each start that attached
 /// no port ran the port's stop stage ahead of its hold, in a port's stop's
-/// place, behind the release's one ask for its watchdog. None
+/// place, under the release's watchdog. None
 /// unmaps the arena or asks for containment.
 #[cfg_attr(
     miri,
@@ -4553,21 +4585,22 @@ fn a_failed_start_whose_release_is_refused_returns_its_error_and_the_held_outcom
     );
     assert_eq!(process.supervisor.requests(), 0);
 
+    // The reservation stands ahead of the registration that the script would refuse: the start ends at the watchdog's refusal, and no release is held, since no stage ran.
     let mut process = Process::new();
     let (ended, log) = process.served(Some(Stage::Registration), Some(Plant::NoWatchdog));
-    assert_eq!(ended.body, Err(planted(Stage::Registration)));
-    let unwatched = Cause::Watchdog(std::io::ErrorKind::WouldBlock);
-    assert_eq!(ended.release, Err(held(finish, unwatched, &[port])));
+    let unwatched = StartError::Watchdog(std::io::ErrorKind::WouldBlock);
+    assert_eq!(ended.body, Err(unwatched));
+    assert_eq!(ended.release, Ok(ReleaseReport::default()), "no stage ran");
     assert_eq!(
-        downs(&log),
-        [port],
-        "no watched stage runs without its watchdog"
+        (ups(&log), downs(&log)),
+        (vec![], vec![]),
+        "no stage is called without the watchdog's worker"
     );
-    assert_eq!(process.stages.armed, 1, "the arm is tried once");
+    assert_eq!(process.stages.armed, 1, "the reservation is tried once");
     assert_eq!(
         *process.script.stops.borrow(),
-        [(StopCall::Functions, Watched::Absent)],
-        "the stop of the functions is made with no watch"
+        [],
+        "no stop is made with no watch"
     );
     assert_eq!(process.unmaps(), 0);
     assert_eq!(process.supervisor.requests(), 0);

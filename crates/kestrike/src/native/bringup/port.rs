@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use super::{
     Cause, Dataplane, DataplaneConfig, Pools, Refused, ReleaseStage, Returned, Stage, Stages,
-    StartError, Watch,
+    StartError,
 };
 use crate::bind::Mappings;
 use crate::native::burst::{BurstRefusal, Port, Unproven};
@@ -239,32 +239,13 @@ pub(super) fn port_of<'e, P: Platform, S: Stages<P>>(
     }
 }
 
-/// What a body's return leaves the release: the port, and what the arm of the teardown watchdog gave where the burst's hand-back was the release's first stage and asked for it.
-pub(super) struct Back<'e> {
-    pub(super) port: EnaPort<'e>,
-    pub(super) watch: Option<Watch>,
-}
+/// What [`lent`] leaves the bring-up's own release: what the body returned, or the port where a stage behind the rig refused. The release begins its teardown's deadline ahead of the hand-back, so that stage is the release's own and is not made inside [`lent`].
+pub(super) struct Left<'b, 'e>(pub(super) Returned<'b, 'e>);
 
-/// A port that reaches the release with no hand-back of a burst: the release asks for its watchdog at its next stage.
-impl<'e> From<EnaPort<'e>> for Back<'e> {
+impl<'e> From<EnaPort<'e>> for Left<'_, 'e> {
     fn from(port: EnaPort<'e>) -> Self {
-        Self { port, watch: None }
+        Self(Returned::Port(port))
     }
-}
-
-/// [`port_of`] for the bring-up's own release, whose teardown watchdog is asked for ahead of its first stage. The burst's hand-back is that stage where the body handed its transport back: `arm` runs ahead of it, once, and the hand-back is made whatever the arm gave. A port the body handed back itself passes through with no arm made.
-pub(super) fn handed_back<'e, P: Platform, S: Stages<P>>(
-    stages: &mut S,
-    ran: &mut Vec<ReleaseStage>,
-    returned: Returned<'_, 'e>,
-    arm: impl FnOnce(&mut S) -> Watch,
-) -> Back<'e> {
-    let watch = match &returned {
-        Returned::Transport(_) => Some(arm(stages)),
-        Returned::Port(_) => None,
-    };
-    let port = port_of(stages, ran, returned);
-    Back { port, watch }
 }
 
 pub(super) fn stopped<P: Platform, S: Stages<P>, E>(
