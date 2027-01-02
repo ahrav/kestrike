@@ -22,8 +22,9 @@
 //! - A frame the owner offers to a transport whose recovery is due is not consumed. Such a transport answers each send with [`DatagramError::RecoveryDue`], as the burst logic does behind a post whose frame its device may hold: it took no frame, posted none and takes none until the recovery ran, which a later turn's device returns run. The owner reads the answer as a send of which the transport took no frame and counts no failed send for it: a control reply stays in its slot, an ownership reply returns to its queue, and the data round ends there with its frames from that one on staged and none of them settled. The refusal spends no send sequence: the frames of a data round's first call and a bound ownership reply give the sequences they took back to their sessions, while a CHALLENGE, a READY and an unbound HOLDER carry the sequence they echo and take none. The owner keeps such a frame while it is still eligible and offers it again at a later poll behind the recovery, under that poll's own checks, which is no promise that it leaves: the turn whose device returns ran the recovery and left the transport open ends behind them and sends nothing, so a frame that waited leaves in a later poll at the earliest, and a spent budget, a closed serving window, a full ring, a deadline, a device loss, a retirement or an ended session can each stand before the offer. The frame of the uncertain post itself is the transport's, counted sent, and its peer's retry covers it where the device did not send it.
 //! - A turn's send round stays within `batch` whatever the transport takes: the ownership reply and the bootstrap replies share the control credits, at most half of `batch`, one datagram a call, in an order of precedence that alternates from one send round to the next, and the data round stages at most what they left of `batch`. A control reply of whose send the transport takes no frame and reports no error does not end the batch: it stays whole where it waited, in its queue or its slot, and its visit is charged as a sent reply's, so it can spend a credit another peer's reply then waits a turn for. One that the transport refuses as recovery due ends the batch there, since nothing leaves ahead of the recovery, and the next round of its class starts at that reply. After a turn in which a control reply takes a send and the transport accepts zero frames of the data round's offer, the next turn's data round leads with the whole batch. A serving window that refuses the bootstrap round at the sample its precheck reads ends the turn's bootstrap replies and its data; the turn's ownership reply is still visited where the owner does not serve, so a reply bound to no tenure answers there. A bootstrap reply's own denied admission, or that of an ownership reply bound to the tenure, ends the batch there with no further visit, and the next bootstrap round resumes at the reply it denied. A data round the window denies, at its grant or ahead of a transport call, settles the frames through the last datagram a failed call was charged to, which the round's failure rule consumes, and no frame behind it, so each reply behind it stays in its ring.
 //! - Local fills, publishes and invalidations reach the volume and storage only through the owner's forwarding methods, and [`shutdown`](Owner::shutdown) releases the volume only after the owner closed, every request was released and the volume quiesced.
-//! - `NoAckBeforeAuthoritative`: [`Owner::cover_commit`] ends an INVALIDATE entry when it applies a successful reply for a write that carried the entry or committed its page as saturated. [`Owner::cover_answers`] acknowledges each ended entry by queuing INVALIDATED. When the reply ring is full, the owner retains the reply offered by [`Owner::cover_answers`] or, for a repeated INVALIDATE, by [`Owner::hold_invalidation`].
-//! - COMMITTED-REPEAT: [`Owner::hold_invalidation`] treats an unmatched wire INVALIDATE as a repeat when [`Fencing::acknowledged_blocks`] confirms that the tenure's acknowledged page value blocks the entry.
+//! - `NoAckBeforeAuthoritative`: [`Owner::cover_commit`] ends an INVALIDATE entry when it applies a successful reply for a write that carried the entry or committed its page as saturated. [`Owner::cover_answers`] acknowledges each ended entry by queuing INVALIDATED. When the reply ring is full, the owner retains the reply offered by [`Owner::cover_answers`] or, for a repeated INVALIDATE, by [`Owner::hold_invalidation`]. A page write carries an entry only behind its removal and, where REMOVED-STAYS-OUT makes the entry wait for that removal's record, behind the record's durable block, so the commit that ends such an entry follows both.
+//! - REMOVED-STAYS-OUT: The owner queues INVALIDATED for an entry, and appends a local entry to the acknowledged entries, only once each object that its own removal for that entry ended and recorded is kept out of a later start. An object is kept out where the page value that the tenure's acknowledged write or fence set excludes its stored key and version by the rule a warm load applies ([`Fencing::acknowledged_excludes`]), which each page value that ends the entry does for the entry's own key at version 0 and at every version inside its interval, or where the block of its REMOVE record lies below the durable end of the tenure's journal ([`Storage::recording`](crate::storage::Storage::recording)). [`Owner::awaited`] finds, at the removal, the record that an entry waits for: that of a nonzero version outside the interval or of another key's object under the same fingerprint. The entry's pair then stands with the pairs that await their removal, ahead of every page write, and a repeat of the entry joins it; [`Owner::remove_waiting`] sends the block ahead of its flush interval and hands the pair to the page writes once the block is durable. Where the block can never become durable, where a waiting pair is dropped, and where the held list has no place for the wait, the removed object is out of memory with no durable record, so a repeat would find nothing resident: the owner then acknowledges no INVALIDATE for the rest of the tenure ([`Owner::refuse_mutations`]). The rule covers the removals that an INVALIDATE runs itself, and no object that an eviction or a replacement ended ahead of it.
+//! - COMMITTED-REPEAT: [`Owner::hold_invalidation`] treats an unmatched wire INVALIDATE as a repeat when [`Fencing::acknowledged_blocks`] confirms that the tenure's acknowledged page value blocks the entry, and answers it in the call where its removal ended no object that REMOVED-STAYS-OUT makes it wait for.
 //! - HELD-COVERED: The scan guard in [`Owner::hold_invalidation`] requires available coverage to cover every held entry at its low version.
 
 // The tests of this module and of the modules below it build in the
@@ -59,7 +60,7 @@ use crate::storage::{
 use crate::storage::{
     Advance, CoverageError, ExtentLease, FillFailure, FillPublishError, HeaderMismatch,
     InvalidateError, Invalidation, MaintainDue, Maintained, Quiesced, ReadShape, ReceiveError,
-    WritableFill, WriteProgress,
+    Recording, WritableFill, WriteProgress,
 };
 use crate::storage::{Encode, Encoded, NicHold, Panicked, UnitDone, UnitRefused, contain};
 
@@ -82,7 +83,7 @@ use super::geometry::{
     BUFFERS_PER_READ, FRAGMENT_LEN, FragmentGeometry, GeometryError, GeometryInputs,
     buffers_a_read, gets_backed,
 };
-use super::held::{HeldPairs, Pair};
+use super::held::{Awaits, HeldPairs, Pair};
 use super::hit_walk::Hits;
 use super::namespace::{Operation, Route};
 use super::pace::Shaper;
@@ -6926,6 +6927,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// `refuse_mutations` sets `mutations_refused` for the rest of the tenure. [`Owner::invalidate`],
     /// [`Owner::invalidate_interval`] and a wire INVALIDATE then return `History` before any key removal or coverage
     /// hold. [`Owner::invalidate`] returns `Closed` when admission is closed or the owner is draining mutations.
+    /// The serving duties latch it where the record leaves the tenure's journal no LSN, and the owner itself
+    /// where a removal that an INVALIDATE waits on has no durable record and no pair (REMOVED-STAYS-OUT).
     pub(crate) fn refuse_mutations(&mut self) {
         if !self.mutations_refused {
             self.drop_held();
@@ -7177,7 +7180,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.warm_layout()
     }
 
-    /// INVALIDATE(`key`, `interval`) removes `key`'s object and revokes its current attempt, each unless [`Fencing::spares`] accepts its version, then holds the entry in the tenure's coverage to block FILL admission for versions in `interval`. Removal and coverage installation form one exclusive operation. [`Owner::cover_answers`] acknowledges the held entry once [`Owner::cover_commit`] ended it.
+    /// INVALIDATE(`key`, `interval`) removes `key`'s object and revokes its current attempt, each unless [`Fencing::spares`] accepts its version, then holds the entry in the tenure's coverage to block FILL admission for versions in `interval`. Removal and coverage installation form one exclusive operation. [`Owner::cover_answers`] acknowledges the held entry once [`Owner::cover_commit`] ended it. Where the removal ended an object that only its record keeps out of a later start, the entry joins a page write behind that record's durable block (REMOVED-STAYS-OUT).
     ///
     /// # Errors
     ///
@@ -7275,7 +7278,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             };
             blocked
         });
-        // A repeat needs a slot only if the asker's reply ring is full or its removal waits.
+        // A repeat needs a slot only if the asker's reply ring is full, its removal waits or the removal's record does.
         let full = self.held.len() >= INVALIDATIONS;
         if full && repeat.is_none_or(|asker| self.serve.replies_full(asker.peer)) {
             self.report.invalidations_full += 1;
@@ -7304,23 +7307,61 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 }
             }
         };
-        if let Some(asker) = repeat.filter(|_| !waits) {
+        let awaited = (removal.as_ref()).and_then(|removal| self.awaited(&entry, removal));
+        // REMOVED-STAYS-OUT: a repeat whose removal ended an object that waits for its record is held as any other INVALIDATE; this line alone decides it.
+        let repeat = repeat.filter(|_| !waits && awaited.is_none());
+        if let Some(asker) = repeat {
             if !self.serve.queue_invalidated(asker, entry) {
                 self.held.keep_repeat(asker, entry);
             }
             return Ok(removal);
         }
+        if awaited.is_some() && full {
+            // No place is left to keep the wait with the entry, and an answer without it could outrun the record.
+            self.report.invalidations_unrecorded += 1;
+            self.refuse_mutations();
+            return Err(InvalidateError::History);
+        }
         let fencing = (self.coverage.as_mut())
             .expect("the first guard returns Withdrawn while no fencing is installed");
         fencing.hold(entry);
-        self.held.hold(page, entry, asker, twin, !waits);
+        let awaits = match awaited {
+            Some(position) => Awaits::Record(position),
+            None if waits => Awaits::Removal,
+            None => Awaits::Nothing,
+        };
+        self.held.hold(page, entry, asker, twin, awaits);
         Ok(removal)
     }
 
-    /// When `changes_open()` returns `true` and `storage.awaits_open()` returns `false`, `remove_waiting` calls `remove` for
-    /// up to [`ANSWERS_A_TURN`] held entries awaiting removal. If `remove` returns `Contended`, or `History` while
-    /// `storage.suffix_short()` returns `None` or `Some(Some(_))`, the pair waits for a later turn. Any other error ends the
-    /// pair unacknowledged.
+    /// REMOVED-STAYS-OUT: the position of the REMOVE record whose durable block the answer to `entry` waits for behind `removal`, the removal the owner ran for it. `None` where the removal appended no record; where the removed object has the entry's key at version 0 or at a version inside its interval, which each page value that ends the entry excludes; and where the page value that the tenure's acknowledged write or fence set already excludes the object's stored key and version ([`Fencing::acknowledged_excludes`]), the rule a warm load applies. Every other removed object is one that only its record keeps out of a later start: a nonzero version outside the interval, or the object of another key under the same fingerprint.
+    fn awaited(&self, (key, interval): &CoverageEntry, removal: &Invalidation) -> Option<u64> {
+        let left = removal.recorded?;
+        let named = left.key == *key
+            && (left.version == CacheVersion(0) || interval.contains(left.version));
+        let excluded = named
+            || (self.coverage.as_ref())
+                .is_some_and(|fencing| fencing.acknowledged_excludes(&left.key, left.version));
+        (!excluded).then_some(left.position)
+    }
+
+    /// Drops every pair held on a page, unacknowledged. A dropped pair that waited for its removal's record leaves an object out of memory that a later start can still read, and a repeat of its INVALIDATE would find nothing resident, so from then on the tenure acknowledges no INVALIDATE (REMOVED-STAYS-OUT).
+    fn drop_waiting(&mut self) {
+        if self.held.drop_waiting() {
+            self.mutations_refused = true;
+        }
+    }
+
+    /// When `changes_open()` returns `true` and `storage.awaits_open()` returns `false`, `remove_waiting` visits up to
+    /// [`ANSWERS_A_TURN`] held entries that await their removal or, behind it, the durable block of its REMOVE record
+    /// (REMOVED-STAYS-OUT). For an entry that awaits its removal it calls `remove`. If `remove` returns `Contended`,
+    /// or `History` while `storage.suffix_short()` returns `None` or `Some(Some(_))`, the pair waits for a later
+    /// turn. Any other error ends the pair unacknowledged. A removal that [`Owner::awaited`] gives a record's position
+    /// for leaves the pair waiting for that record; every other removal makes it writable. For an entry that awaits a
+    /// record it reads [`Storage::recording`](crate::storage::Storage::recording), which sends the block ahead of its
+    /// flush interval: a durable block makes the pair writable, so its page write follows the record, a pending one
+    /// leaves it for a later turn, and a block that can never become durable ends the tenure's INVALIDATE
+    /// acknowledgments through [`Owner::refuse_mutations`], which drops every held pair unacknowledged.
     #[cold]
     #[inline(never)]
     fn remove_waiting(&mut self) {
@@ -7334,8 +7375,26 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             let Some(((key, interval), count)) = self.held.unremoved_at(at) else {
                 return;
             };
+            if let Some(position) = self.held.record_at(at) {
+                match storage.recording(position) {
+                    Recording::Durable => self.held.end_unremoved((at, count), true),
+                    Recording::Pending => at += count,
+                    Recording::Lost => {
+                        self.report.invalidations_unrecorded += 1;
+                        self.refuse_mutations();
+                        return;
+                    }
+                }
+                continue;
+            }
             match self.remove(&key, Some(interval), tries, &mut WorkBudget::new(work)) {
-                Ok(_) => self.held.end_unremoved((at, count), true),
+                Ok(removed) => match self.awaited(&(key, interval), &removed) {
+                    Some(position) => {
+                        self.held.await_record(at, position);
+                        at += count;
+                    }
+                    None => self.held.end_unremoved((at, count), true),
+                },
                 Err(InvalidateError::Contended) => at += count,
                 Err(InvalidateError::History) if storage.suffix_short() != Some(None) => return,
                 Err(error) => {
@@ -7348,7 +7407,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         }
     }
 
-    /// The owner interprets the allocation and offset fields as the interval endpoints and declines inverted intervals. For an unmatched INVALIDATE that [`Fencing::acknowledged_blocks`] recognizes as a repeat, the owner runs the removal of [`Owner::invalidate_interval`] and queues INVALIDATED in the same call, retaining `(asker, entry)` in `kept` if the asker's reply ring is full. Otherwise, the owner tracks the interval as in [`Owner::invalidate_interval`]. When [`Owner::cover_answers`] acknowledges the interval, the owner queues INVALIDATED for the active session or retains the reply if the ring is full.
+    /// The owner interprets the allocation and offset fields as the interval endpoints and declines inverted intervals. For an unmatched INVALIDATE that [`Fencing::acknowledged_blocks`] recognizes as a repeat, the owner runs the removal of [`Owner::invalidate_interval`] and queues INVALIDATED in the same call, retaining `(asker, entry)` in `kept` if the asker's reply ring is full. A repeat whose removal ended an object that REMOVED-STAYS-OUT makes the answer wait for is tracked as any other INVALIDATE; where the held pairs fill their bound it has no place, and the owner latches [`Owner::refuse_mutations`] and answers nothing. Otherwise, the owner tracks the interval as in [`Owner::invalidate_interval`]. When [`Owner::cover_answers`] acknowledges the interval, the owner queues INVALIDATED for the active session or retains the reply if the ring is full.
     fn take_invalidate(&mut self, session: Admitted, header: &Header) -> bool {
         let (low, high) = (CacheVersion(header.allocation), CacheVersion(header.offset));
         let Some(interval) = Interval::new(low, high) else {
@@ -7416,7 +7475,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         match self.volume.authority_state() {
             State::Serving if open => return true,
             State::PreBoundary | State::Recovering if open => {}
-            _ => self.held.drop_waiting(),
+            _ => self.drop_waiting(),
         }
         self.held.land_all();
         false
@@ -7612,7 +7671,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     }
 
     fn withdraw_coverage(&mut self, withdraw: Withdraw, now_us: u64) -> Withdraw {
-        self.held.drop_waiting();
+        self.drop_waiting();
         self.held.land_all();
         self.withdrawal_event(withdraw, now_us);
         withdraw
@@ -8166,7 +8225,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.scratch[..deferred].fill_with(|| None);
         self.drop_as(DropReason::Declined, deferred as u64);
         self.sessions.end_sessions();
-        self.held.drop_waiting();
+        self.drop_waiting();
         for peer in 0..self.peers {
             self.retire_peer(PeerId(peer), now_us, Some(FillFailure::Closed));
         }
@@ -8239,7 +8298,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// its place, so the earlier reply refuses `Withdraw::Unpaired`. A reply that arrives first is applied by the
     /// fencing and acknowledges no entry, since its write is no longer in flight.
     fn drop_held(&mut self) {
-        self.held.drop_waiting();
+        self.drop_waiting();
         self.held.land_all();
     }
 

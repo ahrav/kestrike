@@ -1335,13 +1335,6 @@ impl<P: Platform> Storage<P> {
     /// closed, the volume's metadata halted, the capture mutex is poisoned, or the log no longer keeps the block
     /// for a write, as behind a close that dropped its open block. `Pending` is every other reading, a try that
     /// found the capture mutex held among them.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the callers that wait for a record's block come with the changes behind this one"
-        )
-    )]
     pub(crate) fn recording(&self, position: u64) -> Recording {
         let block = position >> super::recovery::LSN_SHIFT;
         let Some(pool) = self.live_pool() else {

@@ -565,7 +565,7 @@ pub(super) fn durable(serving: &Serving<'_>) -> u64 {
 }
 
 /// The device units of the layout's delta region, which hold the suffix blocks.
-fn journal_units() -> Range<u32> {
+pub(super) fn journal_units() -> Range<u32> {
     block_unit(0)..layout().units as u32
 }
 

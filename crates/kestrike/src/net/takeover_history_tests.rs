@@ -71,6 +71,7 @@ mod preserve_replay;
 #[cfg(test)]
 test_module! { mod purge_above; }
 mod readmitted;
+mod removed_stays_out;
 mod report_match;
 mod second_load;
 mod spent_page;
@@ -739,6 +740,9 @@ struct World {
     capture_bound: Option<usize>,
     /// Whether the client of each tenure [`open`] starts holds the owner's PUT grant and a buffer to upload from.
     uploads: bool,
+    /// The hash pass that the storage of each tenure [`serve_rounds`] starts takes in the place of its keyed one;
+    /// `None` leaves the fixture's.
+    seam: Option<crate::index::Seam>,
     untrusted: bool,
 }
 
@@ -1040,6 +1044,7 @@ impl World {
             image,
             capture_bound: None,
             uploads: false,
+            seam: None,
             untrusted: false,
         }
     }
@@ -3899,7 +3904,11 @@ fn serve_rounds<R>(
     mut round: impl for<'w> FnMut(&mut World, &mut Serving<'w>),
     body: impl for<'w> FnOnce(&mut World, &mut Serving<'w>, MetadataOutcome) -> R,
 ) -> R {
-    let mut grounds = Grounds::over(storage(1));
+    let mut storage = storage(1);
+    if let Some(seam) = world.seam {
+        storage.install_hasher(crate::index::KeyHasher::with_seam(seam));
+    }
+    let mut grounds = Grounds::over(storage);
     grounds.uploads = (world.uploads).then(|| crate::storage::owner_fixture::arena(1));
     let pools = Pools::new(&grounds);
     let mut serving = open(world, (&grounds, &pools), taken, source, 0);

@@ -1199,6 +1199,8 @@ pub use attempt::{
 pub use builder::{Builder, PromiseError};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 pub use cache::{Cache, CacheError};
+#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+pub(crate) use capture::Recording;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 pub(crate) use capture::{ROOM_UNASKED, SUFFIX_BUSY};
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

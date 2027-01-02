@@ -169,9 +169,9 @@ fn the_journal_reads_a_position_pending_at_the_durable_end_and_durable_strictly_
     let mut dev = cold(&storage, &buffers);
     let opened = open_under(&storage, UNREACHED);
     let published = publish(&storage, &mut dev, 1);
-    // Behind one reading the fill's block goes ahead, so the removal's block is the log's next.
+    // The fill's block goes ahead of its flush interval, so the removal's block is the log's next.
     let first = head(&storage);
-    let _ = storage.recording(first << LSN_SHIFT);
+    let sent = (storage.with_suffix(|log| log.hasten(first))).is_ok();
     let settled = settle(&storage, &mut dev);
     let lsn = head(&storage);
     let position = invalidate(&storage, 1)
@@ -191,7 +191,7 @@ fn the_journal_reads_a_position_pending_at_the_durable_end_and_durable_strictly_
     drop(storage);
 
     assert!(
-        opened && published && settled && first < lsn,
+        opened && published && sent && settled && first < lsn,
         "premise: the log opened, the key published and its INSERT's block {first} was written: {lsn}"
     );
     assert_eq!(
@@ -232,7 +232,7 @@ fn a_block_that_the_log_s_close_dropped_reads_lost_and_a_durable_one_still_reads
     let opened = open_under(&storage, UNREACHED);
     let published = publish(&storage, &mut dev, 1) && publish(&storage, &mut dev, 2);
     let first = head(&storage);
-    let _ = storage.recording(first << LSN_SHIFT);
+    let sent = (storage.with_suffix(|log| log.hasten(first))).is_ok();
     let settled = settle(&storage, &mut dev);
     let durable = invalidate(&storage, 1).and_then(|done| done.recorded);
     let hastened = durable.map(|recorded| storage.recording(recorded.position));
@@ -251,7 +251,7 @@ fn a_block_that_the_log_s_close_dropped_reads_lost_and_a_durable_one_still_reads
     drop(storage);
 
     assert!(
-        opened && published && settled && written && closed,
+        opened && published && sent && settled && written && closed,
         "premise: the log opened, both keys published, the first removal's block was written and the log closed"
     );
     assert_eq!(

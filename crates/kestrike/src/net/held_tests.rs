@@ -1,5 +1,5 @@
 use super::PeerId;
-use super::held::HeldPairs;
+use super::held::{Awaits, HeldPairs};
 use super::owner::INVALIDATIONS;
 use super::serve::Asker;
 use crate::storage::CacheVersion;
@@ -100,7 +100,11 @@ fn the_index_by_page_ends_the_pairs_that_a_walk_of_every_pair_ends() {
                     let equal = |other: &Held| other.page == page && other.entry == held.entry;
                     let first = model.on_pages.iter().find(|other| equal(other));
                     assert_eq!(twin.is_some(), first.is_some());
-                    pairs.hold(page, held.entry, Some(held.asker), twin, held.removed);
+                    let awaits = match held.removed {
+                        true => Awaits::Nothing,
+                        false => Awaits::Removal,
+                    };
+                    pairs.hold(page, held.entry, Some(held.asker), twin, awaits);
                     held.removed = first.map_or(held.removed, |first| first.removed);
                     model.on_pages.push(held);
                 }

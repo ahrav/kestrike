@@ -2,7 +2,9 @@
 //!
 //! An acknowledged one preserves the key's version 7 object across a warm restart or takeover. One whose coverage page
 //! write committed and whose owner was lost with no answer given leaves versions 3, 4 and 5 out of the next tenure,
-//! which serves version 6, the first above the range, and version 2, the last below it. Where that page write did not
+//! which serves version 6, the first above the range. Version 2, the last below it, is out as well: the range's entry
+//! does not hold it, so the owner sends the record of its removal to the media ahead of the page write, and the next
+//! tenure's load applies that record. Where that page write did not
 //! commit, the next tenure serves versions 3, 4 and 5 too.
 
 use super::hold_order::{acknowledge, covered};
@@ -155,7 +157,8 @@ struct Behind {
 ///
 /// The history records the INVALIDATE where it names the member's version, as unanswered with what its page write left
 /// of the member. It records none where the INVALIDATE names other versions, since the event stands for every label of
-/// its object.
+/// its object, save below the range: there it records the INVALIDATE as unanswered with the record of its removal,
+/// which D's load applies.
 fn lost_unanswered(row: &str, version: u64, committed: bool) -> Behind {
     let mut world = World::new(4, false);
     // The owner declines a wire INVALIDATE of a principal that may not upload.
@@ -179,6 +182,7 @@ fn lost_unanswered(row: &str, version: u64, committed: bool) -> Behind {
         assert_eq!(sweep, [1, 2, 3, 4, MEMBER], "premise, {row}: C serves it");
 
         let device_writes = c.control.accepted(Operation::Write);
+        let lsn = super::held_write::durable(c);
         let sent = (c.client).invalidate(object_key(MEMBER), NAMED.0, NAMED.1);
         assert!(
             sent.is_ok(),
@@ -209,11 +213,30 @@ fn lost_unanswered(row: &str, version: u64, committed: bool) -> Behind {
             (0, None),
             "premise, {row}: no answer reached the client"
         );
+        // The removal of a nonzero version below the range ends an object that the range's entry does not keep out,
+        // so the owner sends its record ahead of the page write (REMOVED-STAYS-OUT of `net/owner.rs`). Every other
+        // row's removal, where one runs, stays in the journal's open block.
+        let below = version != 0 && version < NAMED.0;
         assert_eq!(
             c.control.accepted(Operation::Write),
-            device_writes,
-            "premise, {row}: no record of the removal is on the media"
+            device_writes + usize::from(below),
+            "premise, {row}: a record of the removal is on the media exactly where the removal ended a version \
+             below the range"
         );
+        let frozen = below.then(|| {
+            let session = crate::net::ownership::session_of(c.tenure.g as u32, c.tenure.a as u32);
+            let media = c.control.shared_media();
+            let written =
+                crate::storage::warm_sim::range_records(&media.borrow(), session, lsn..lsn + 1);
+            match written.as_slice() {
+                [crate::storage::warm_sim::SuffixRecord::Remove { identity, .. }] => {
+                    identity.allocation
+                }
+                other => {
+                    panic!("premise, {row}: block {lsn} holds the member's REMOVE alone: {other:?}")
+                }
+            }
+        });
 
         world.designate_fresh();
         c.idle_device();
@@ -241,6 +264,14 @@ fn lost_unanswered(row: &str, version: u64, committed: bool) -> Behind {
                 label: first(MEMBER),
                 tenure: c.tenure,
                 left: Some(left),
+            });
+        }
+        if let Some(frozen) = frozen {
+            world.events.push(Event::Unanswered {
+                n: MEMBER,
+                label: first(MEMBER),
+                tenure: c.tenure,
+                left: Some(Left::Removed { frozen }),
             });
         }
         let saved = Some(world.a.named);
@@ -275,29 +306,31 @@ fn lost_unanswered(row: &str, version: u64, committed: bool) -> Behind {
 /// write did not commit. D restores and serves that version there, so the committed range alone keeps it out.
 ///
 /// C's owner removes a member at or below the top of the range as it takes the INVALIDATE, so version 2 is gone for the
-/// rest of C's tenure. No interval holds version 2 and no record of its removal reached the media, so D restores it.
+/// rest of C's tenure. No interval holds version 2, so only the record of its removal keeps it out of a later start,
+/// and the owner sends that record to the media ahead of the page write: D's load applies it, installs the four
+/// captured objects, omits none by the coverage and answers version 2 missing. An owner that answered from the page
+/// alone left that record in its open block, and D restored version 2.
 #[test]
 fn a_takeover_behind_an_unanswered_invalidate_misses_each_version_of_its_range_and_serves_the_next_above()
  {
+    let served = ((Fetched::Complete, content(MEMBER, first(MEMBER))), (5, 0));
+    let covered = ((Fetched::Missing, Vec::new()), (4, 1));
+    let removed = ((Fetched::Missing, Vec::new()), (4, 0));
     let rows = [
-        ("the low end of the range", 3, true, false),
-        ("inside the range", 4, true, false),
-        ("the top of the range", 5, true, false),
-        ("directly above the range", 6, true, true),
-        ("directly below the range", 2, true, true),
-        ("the low end, no page write committed", 3, false, true),
-        ("inside, no page write committed", 4, false, true),
-        ("the top, no page write committed", 5, false, true),
+        ("the low end of the range", 3, true, &covered),
+        ("inside the range", 4, true, &covered),
+        ("the top of the range", 5, true, &covered),
+        ("directly above the range", 6, true, &served),
+        ("directly below the range", 2, true, &removed),
+        ("the low end, no page write committed", 3, false, &served),
+        ("inside, no page write committed", 4, false, &served),
+        ("the top, no page write committed", 5, false, &served),
     ];
-    for (row, version, committed, served) in rows {
+    for (row, version, committed, (answer, loaded)) in rows {
         let behind = lost_unanswered(row, version, committed);
         println!("{row}, version {version}: {behind:?}");
-        let (answer, loaded) = match served {
-            true => ((Fetched::Complete, content(MEMBER, first(MEMBER))), (5, 0)),
-            false => ((Fetched::Missing, Vec::new()), (4, 1)),
-        };
-        assert_eq!(behind.answer, answer, "{row}: D's answer to the GET");
-        assert_eq!(behind.loaded, loaded, "{row}: D's load, {behind:?}");
+        assert_eq!(&behind.answer, answer, "{row}: D's answer to the GET");
+        assert_eq!(&behind.loaded, loaded, "{row}: D's load, {behind:?}");
         assert!(behind.judged.is_ok(), "{row}: the oracle, {behind:?}");
     }
 }

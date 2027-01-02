@@ -3207,16 +3207,53 @@ impl Fencing {
         if !self.coverage.saturated[page] && self.coverage.find(&key, hash, inside).is_none() {
             return false;
         }
-        let asked = [(key, interval)];
+        let held = self.held_in(page, known, (key, interval));
+        held.iter().any(|&(_, held)| inside(held))
+    }
+
+    /// Whether the known value of `key`'s page, where the tenure's acknowledged fence write or coverage write set
+    /// it, excludes `version` of `key` by the rule of [`Coverage::excludes`], which a warm load applies to a stored
+    /// entry: the value is saturated, or it holds an interval of `key` that contains `version`, or `version` is 0
+    /// and it holds any interval of `key`. `false` where [`Fencing::coverage`] returns `None` and where a read set
+    /// the known value. In-memory coverage includes an entry before its write (COVER-BEFORE-SUBMIT), so
+    /// `acknowledged_excludes` tests the known page value, as [`Fencing::acknowledged_blocks`] does.
+    pub fn acknowledged_excludes(&self, key: &[u8; 32], version: CacheVersion) -> bool {
+        if self.coverage().is_none() {
+            return false;
+        }
+        let page = usize::from(page_of(key, self.coverage.pages));
+        let Some(known) = self.known[page]
+            .as_deref()
+            .filter(|_| self.acknowledged[page])
+        else {
+            return false;
+        };
+        if known.value().saturated {
+            return true;
+        }
+        let one = Interval::new(version, version).expect("one version is an ordered interval");
+        let held = self.held_in(page, known, (*key, one));
+        (held.iter()).any(|&(_, held)| version == CacheVersion(0) || held.contains(version))
+    }
+
+    /// The intervals that `known`, the known value of page `page`, holds of `asked`'s key, each with its position.
+    fn held_in(
+        &self,
+        page: usize,
+        known: &Read<CoveragePage>,
+        asked: Entry,
+    ) -> Vec<(u32, Interval)> {
+        let value = known.value();
+        let asked = [asked];
         let mut held = vec![Some(Vec::new())];
         let indexed = (self.index[page].as_deref())
             .map(|index| index.found(&value.entries, known.version(), &asked, &[false], &mut held));
         match indexed {
             Some(Ok(())) => {}
-            Some(Err(Unindexed::Miss)) => return false,
+            Some(Err(Unindexed::Miss)) => return Vec::new(),
             _ => held = keyed(&value.entries, &asked, &[false], None),
         }
-        (held[0].iter().flatten()).any(|&(_, held)| inside(held))
+        held.swap_remove(0).unwrap_or_default()
     }
 
     /// Settles a coverage write of page `page`, whose value the caller covered before submitting it: adopts the

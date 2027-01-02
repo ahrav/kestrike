@@ -16,7 +16,20 @@ pub(super) struct Pair {
     pub(super) entry: Entry,
     pub(super) asker: Option<Asker>,
     pub(super) repeats: bool,
+    /// The position of the REMOVE record whose durable block an unremoved pair waits for behind its removal.
+    record: Option<u64>,
     next: u16,
+}
+
+/// What a pair waits for ahead of its page write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Awaits {
+    /// Nothing: its removal is done, and the page value that ends the pair excludes what the removal ended.
+    Nothing,
+    /// Its removal.
+    Removal,
+    /// The durable block of its removal's REMOVE record, at this position.
+    Record(u64),
 }
 
 #[derive(Clone, Copy)]
@@ -64,7 +77,8 @@ pub(super) struct HeldPairs {
     pairs: Vec<Pair>,
     free: Chain,
     /// `on_pages` stores `(page, place)` pairs in two regions: a writable prefix and a suffix of `unremoved` pairs that
-    /// await their removal. Each region groups pairs by page in held order.
+    /// await their removal or, behind it, the durable block of its REMOVE record. Each region groups pairs by page in
+    /// held order.
     on_pages: Vec<(u16, u16)>,
     unremoved: usize,
     /// `(page, count)` of each page write in flight, which carries the first `count` pairs of its page.
@@ -154,9 +168,14 @@ impl HeldPairs {
         entry: Entry,
         asker: Option<Asker>,
         twin: Option<usize>,
-        removed: bool,
+        awaits: Awaits,
     ) {
-        let place = self.place(entry, asker, twin.is_some());
+        let record = match awaits {
+            Awaits::Record(position) => Some(position),
+            Awaits::Nothing | Awaits::Removal => None,
+        };
+        let place = self.place(entry, asker, twin.is_some(), record);
+        let removed = awaits == Awaits::Nothing;
         let removed = twin.map_or(removed, |twin| twin < self.writable().len());
         let run = match removed {
             true => self.run(page),
@@ -183,12 +202,28 @@ impl HeldPairs {
         Some((pair(first).entry, 1 + repeats))
     }
 
+    /// The position of the REMOVE record whose durable block the unremoved pair at `at` waits for behind its removal;
+    /// `None` while the pair awaits the removal itself.
+    pub(super) fn record_at(&self, at: usize) -> Option<u64> {
+        let (_, place) = self.on_pages[self.writable().len() + at];
+        self.pairs[usize::from(place)].record
+    }
+
+    /// The unremoved pair at `at`, whose removal is done, waits from here on for the durable block of the REMOVE
+    /// record at `position`.
+    pub(super) fn await_record(&mut self, at: usize, position: u64) {
+        let (_, place) = self.on_pages[self.writable().len() + at];
+        self.pairs[usize::from(place)].record = Some(position);
+    }
+
     /// `end_unremoved` moves the group of `count` unremoved pairs at `at` to the writable prefix when `removed` is
-    /// `true`, and frees their places otherwise.
+    /// `true`, where it waits for no record, and frees their places otherwise.
     pub(super) fn end_unremoved(&mut self, (at, count): (usize, usize), removed: bool) {
         let from = self.writable().len() + at;
         if removed {
-            let to = self.run(self.on_pages[from].0).end;
+            let (page, place) = self.on_pages[from];
+            self.pairs[usize::from(place)].record = None;
+            let to = self.run(page).end;
             self.on_pages[to..from + count].rotate_right(count);
         } else {
             for (_, place) in self.on_pages.drain(from..from + count) {
@@ -198,11 +233,18 @@ impl HeldPairs {
         self.unremoved -= count;
     }
 
-    fn place(&mut self, entry: Entry, asker: Option<Asker>, repeats: bool) -> u16 {
+    fn place(
+        &mut self,
+        entry: Entry,
+        asker: Option<Asker>,
+        repeats: bool,
+        record: Option<u64>,
+    ) -> u16 {
         let pair = Pair {
             entry,
             asker,
             repeats,
+            record,
             next: NONE,
         };
         if let Some(place) = self.free.pop(&self.pairs) {
@@ -322,7 +364,7 @@ impl HeldPairs {
     }
 
     pub(super) fn keep_repeat(&mut self, asker: Asker, entry: Entry) {
-        let place = self.place(entry, Some(asker), true);
+        let place = self.place(entry, Some(asker), true, None);
         self.keep(place, asker.peer);
     }
 
@@ -372,11 +414,16 @@ impl HeldPairs {
         }
     }
 
-    pub(super) fn drop_waiting(&mut self) {
+    /// Frees every pair that waits on a page and returns whether one of them waited for the durable block of its
+    /// removal's REMOVE record.
+    pub(super) fn drop_waiting(&mut self) -> bool {
         self.unremoved = 0;
+        let mut recording = false;
         for (_, place) in self.on_pages.drain(..) {
+            recording |= self.pairs[usize::from(place)].record.is_some();
             self.free.push(&mut self.pairs, place);
         }
+        recording
     }
 
     #[cfg(test)]
