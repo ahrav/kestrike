@@ -1272,9 +1272,9 @@ fn of_two_overlapping_starts_one_gives_the_runtime_and_the_other_reads_started()
     }
 }
 
-/// Record `b-start-needs-no-owner-and-runs-once`: a stage that refuses returns its typed error with the stage's name behind a release that ran to its end, for each stage of the bring-up and for the runtime's own driver stage, which stands behind the burst's. A linked start that ends so behind its environment's probe with no stop of a port proven has cleared its network function's bus mastering, once, where it returns.
+/// Record `b-start-needs-no-owner-and-runs-once`: a stage that refuses returns its typed error with the stage's name behind a release that ran to its end, for each stage of the bring-up and for the runtime's own driver stage, which stands behind the burst's. A linked start that ends so behind its environment's probe with no stop of a port proven has cleared its network function's bus mastering, once, where it returns. The last row is the start whose environment's stage its native initialization refuses, over a function whose command register reads bus mastering off: it returns `Contained`, naming the arena's stage alone, behind its arena's release and one ask of its stages that wrote nothing, and the process's next start reads `Started`.
 ///
-/// The case rejects a clear that the client program's own steps make, which a linked start does not run.
+/// The case rejects a clear that the client program's own steps make, which a linked start does not run, and a contained start that gives the process's one start back, behind which a retry goes on to its stages.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1381,6 +1381,54 @@ fn a_failed_stage_returns_its_error_with_every_release_run() {
             again,
             Some(StartError::Started),
             "behind the driver's stage"
+        );
+        // The environment's stage as its native initialization refuses it, the refusal the scripted stages give where a case sets none, over a function whose register reads bus mastering off with no request pending, through an access that takes no write. No port of such a start holds the function, so the start is contained whatever the register reads, and its polling thread parks: the row stands last.
+        let scene = Scripted {
+            function: Some(QUIET),
+            unwritable: true,
+            ..Scripted::new()
+        };
+        let (told, parked) = mpsc::channel();
+        // This runs on the polling thread, where a park writes its notice.
+        let on_polling_thread = move || {
+            crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
+                let _ = told.send(why.to_owned());
+            })));
+        };
+        let environment = Some(bringup::Stage::Environment);
+        let contained = scene.start_with(config(), environment, None, on_polling_thread);
+        let held = bringup_tests::UP[..1].to_vec();
+        assert_eq!(
+            contained.err(),
+            Some(StartError::Contained { held }),
+            "the start holds its arena's stage alone and tells no stage's refusal"
+        );
+        let notice = parked.recv_timeout(PROMPT);
+        assert_eq!(
+            notice,
+            Ok(HELD_IN_REACH.to_owned()),
+            "the polling thread parks"
+        );
+        let steps = scene.steps();
+        let memory = steps.memory();
+        assert_eq!(
+            (steps.read(), memory.calls(Op::Unmap).len(), memory.live()),
+            ((2, 1), 1, 0),
+            "the arena's release is the one release step recorded, with its one unmap"
+        );
+        // A write through that access fails the ask, so an ask that showed the function stopped wrote nothing.
+        let shown = steps.answered().map(|(stopped, _)| stopped);
+        assert_eq!(
+            (steps.clears(), shown, steps.behind_asking()),
+            (1, Some(true), Some(QUIET)),
+            "one ask, which wrote nothing, and the register as it stood"
+        );
+        // The environment's stage spends the process's one start where its initialization begins, whatever that returns, so the process's next start reads `Started` behind a contained start as behind a refused one.
+        let again = scene.start(config(), None, None).err();
+        assert_eq!(
+            again,
+            Some(StartError::Started),
+            "behind the contained start"
         );
     });
 }
@@ -1720,9 +1768,9 @@ fn a_start_refused_ahead_of_its_environment_s_initialization_returns_its_refusal
 
 /// THE FUNCTION IS STOPPED WHERE A START ENDS, for a start whose native initialization was entered and failed with nothing that shows whether its probe ran: a log that lacks the line of a probe returns no such start, and neither does a command register that reads quiet. The scripted host gives a device frames, so the start pins its arena and each page its library takes, over the made kernel and library, whose journal holds each pin, each unpin and the ring's end. The first start is the control: its environment's stage refuses ahead of the initialization's call, by its pre-init hook. The second refuses as the environment's own initialization does over scripted steps that enter the native call and fail it, with a captured log of one line of another logger: the refusal reads as not probed. Each runs over a function whose register reads bus mastering off with no request pending, through an access that takes no write, and over the scripted card, which writes until its own reset.
 ///
-/// The control returns its stage's refusal with nothing asked of the function, ends the ring, gives the lock back and lifts the mark. The entered start returns `Contained`, naming the arena's stage alone, behind one ask of its stages that read the register and wrote nothing. The ring stands with a range pinned, and the lock and the mark of the boot stay, behind a release that ran to its end; its polling thread parks with the notice of a function in reach.
+/// The control returns its stage's refusal with nothing asked of the function, ends the ring, gives the lock back and lifts the mark. The entered start returns `Contained`, naming the arena's stage alone, behind one ask of its stages that read the register and wrote nothing. The ring stands with a range pinned, and the lock and the mark of the boot stay, behind a release that ran to its end, with the arena unmapped once and no mapping of the start left standing; its polling thread parks with the notice of a function in reach.
 ///
-/// The case rejects a start that takes a log with no line of a probe for proof that no probe ran, and so returns its stage's refusal, ends the ring with the library's pins, gives the lock back and lifts the mark; and a start that is contained behind a refusal ahead of the initialization's call.
+/// The case rejects a start that takes a log with no line of a probe for proof that no probe ran, and so returns its stage's refusal, ends the ring with the library's pins, gives the lock back and lifts the mark; a start that is contained behind a refusal ahead of the initialization's call; and a release that is told as run to its end over an arena whose unmap the platform refused.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1811,6 +1859,12 @@ fn a_start_whose_initialization_was_entered_and_failed_is_contained_with_its_pin
         let (bound, made, scene, ended, parked) = start("entered-silent", entered);
         let (steps, events) = (scene.steps(), made.journal.events());
         assert_eq!(steps.read(), (2, 1), "premise: the arena's release ran");
+        let memory = steps.memory();
+        assert_eq!(
+            (memory.calls(Op::Unmap).len(), memory.live()),
+            (1, 0),
+            "the arena was unmapped once, and no mapping of the start stands"
+        );
         assert_eq!(
             pins(&events),
             (3, 2),

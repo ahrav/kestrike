@@ -435,6 +435,8 @@ struct Scene {
     table: Option<Option<String>>,
     /// The receive pool's count and the reserve the scripted stages are to be given, where the case's words state another pair than [`SIZES`]: [`SIZES_OF_TWO`] for a start of two owners.
     sized: Option<(u32, u32)>,
+    /// The acquisition and release steps the scripted stages had recorded at each count the start read so far, in order. A start that returns takes them into its [`Shown`]; one that parks returns none, and its park reads them here.
+    reads: Mutex<Vec<(usize, usize)>>,
 }
 
 impl Scene {
@@ -567,14 +569,14 @@ fn run_scene(
     ready: bool,
 ) -> Shown {
     let scene = Arc::clone(scene);
-    // The scripted counts and, for each read, the steps the stages had recorded: the two threads of the start read in one order.
-    let script = Arc::new(Mutex::new((VecDeque::from(counts.to_vec()), Vec::new())));
+    // The scripted counts, and in the scene, for each read, the steps the stages had recorded: the two threads of the start read in one order.
+    let script = Arc::new(Mutex::new(VecDeque::from(counts.to_vec())));
     let read = {
         let (scene, script) = (Arc::clone(&scene), Arc::clone(&script));
         reader(move || {
             let mut script = script.lock().unwrap();
-            script.1.push(scene.steps());
-            script.0.pop_front().expect("a count the case scripted")
+            scene.reads.lock().unwrap().push(scene.steps());
+            script.pop_front().expect("a count the case scripted")
         })
     };
     let prepare = {
@@ -619,7 +621,8 @@ fn run_scene(
             .then_some(())
             .ok_or_else(|| Unserved::Unready("the case's ready step reports none".to_owned()))
     });
-    let (unread, reads) = std::mem::take(&mut *script.lock().unwrap());
+    let unread = std::mem::take(&mut *script.lock().unwrap());
+    let reads = std::mem::take(&mut *scene.reads.lock().unwrap());
     assert!(unread.is_empty(), "the start read every scripted count");
     let ran_contained = ran.is_none();
     Shown {
@@ -1497,6 +1500,8 @@ struct Parked {
     readied: bool,
     /// Whether SIGINT, SIGHUP and SIGQUIT each read ignored at the parking thread's last create step.
     ignored: Option<bool>,
+    /// The acquisition and release steps the scripted stages had recorded at each count the start had read, in order.
+    reads: Vec<(usize, usize)>,
 }
 
 /// How a start ended that a rule may park.
@@ -1572,6 +1577,7 @@ fn started_over(
                 creates: reached.iter().filter(|step| create(step)).count(),
                 readied: seen.readied.load(Ordering::SeqCst),
                 ignored: at_create.get(),
+                reads: seen.reads.lock().unwrap().clone(),
             }));
         })));
         let (start, inventory) = ((kind, &words), mappings(false));
@@ -2148,9 +2154,9 @@ const IN_REACH_LINES: &str = "kestrike: the client's network function may still 
 
 /// The client program's start whose environment's stage failed at or behind its native initialization's probe, and handed back no environment, parks behind its end record over a network function whose command register reads bus mastering off with no request pending. Each row refuses the environment's stage by one refusal that stands at or behind that call: its timers', its core's and the initialization's own. No port of the start holds the function, and the access the start claimed to its register takes no write.
 ///
-/// Each start makes its attempt at its end record, which names the environment's stage as refused, no stage as held and the verdict `false`, and then parks its starter with the notice of a function in reach, whose two lines the error stream takes whole, behind one ask of its stages and its arena's release, the one release step its script records. The register reads as it stood.
+/// Each start makes its attempt at its end record, which names the environment's stage as refused, no stage as held and the verdict `false`, and then parks its starter with the notice of a function in reach, whose two lines the error stream takes whole, behind one ask of its stages and its arena's release, the one release step its script records. The register reads as it stood. The count it read ahead of its arena's release, which the record names `noview`, stands one release step ahead of its third count by the scripted stages' own list, and the program's reader, `check`, takes the record at the park as it takes the control's.
 ///
-/// The case rejects a program that ends by its status on that reading, which its service manager takes as the process's end; one that parks ahead of its end record's attempt; and one that parks with no ask of its stages, or behind a second.
+/// The case rejects a program that ends by its status on that reading, which its service manager takes as the process's end; one that parks ahead of its end record's attempt; one that parks with no ask of its stages, or behind a second; and one that takes the count its record names `noview` behind its arena's unmap.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2183,7 +2189,8 @@ fn a_start_whose_environment_failed_behind_its_probe_parks_behind_its_end_record
                 ..Scene::default()
             };
             let script = (Some(Stage::Environment), None);
-            let counts = vec![free(10), free(9), free(9), free(10)];
+            // The count ahead of the arena's release is scripted one page below the count behind the arena's stage, so the record's `noview` holds that read's count and no other's.
+            let counts = vec![free(10), free(9), free(8), free(10)];
             // The record of a start that refuses ahead of the initialization's call, under the same counts, which returns: the entered start's record is held to it pair for pair, but for the run's own name and the stages' times.
             let returned = scratch("probed-quiet-control");
             let control = Scene {
@@ -2205,6 +2212,14 @@ fn a_start_whose_environment_failed_behind_its_probe_parks_behind_its_end_record
                 "{name}: premise: the control returns its refusal"
             );
             let expected = record(&returned, "end");
+            // The program's own reader over a record: `check` judges the start by its rule.
+            let judged = |state: &Path| check(Ok((&held(state), trusted())), &mut || free(10)).0;
+            let taken = judged(&returned);
+            let unmet = "\"reason_code\": \"check:start\"";
+            assert!(
+                taken.contains(unmet),
+                "{name}: premise: the reader takes the control's record: {taken}"
+            );
             let _ = std::fs::remove_dir_all(&returned);
             let (mut read, write) = std::io::pipe().expect("a pipe");
             let ended = crate::exact_child::on_standard_error(write.as_fd(), || {
@@ -2236,8 +2251,29 @@ fn a_start_whose_environment_failed_behind_its_probe_parks_behind_its_end_record
                 (Some(1), 1),
                 "{name}: the ask stands behind the arena's release, which ran"
             );
+            // The scripted stages' own list of the steps they had recorded at each count the start read, which is none of the record's. The start had read each scripted count where it parked, so the count ahead of the arena's release is the one scripted at eight pages: it stands one release step, the arena's, ahead of the third count.
+            assert_eq!(
+                parked.reads.len(),
+                counts.len(),
+                "{name}: each scripted count was read ahead of the park"
+            );
+            let [.., reading, third] = parked.reads[..] else {
+                panic!("{name}: the start read its counts: {:?}", parked.reads);
+            };
+            assert_eq!(
+                (reading.0, reading.1 + 1),
+                third,
+                "{name}: the reading stands one release step ahead of the third count"
+            );
             // The record whole, at the park: its pairs in the control's order, each pair that a run does not name by itself equal to the control's, and no ready.
             let end = record(&state, "end");
+            assert_eq!(
+                value(&end, "noview"),
+                "2048kB:8,1048576kB:0",
+                "{name}: the record names that reading's count `noview`"
+            );
+            // The reader takes the record at the park as it takes the control's.
+            assert_eq!(judged(&state), taken, "{name}: the reader at the park");
             let keys = |pairs: &[(String, String)]| -> Vec<String> {
                 pairs.iter().map(|(key, _)| key.clone()).collect()
             };
