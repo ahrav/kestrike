@@ -1418,12 +1418,31 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
 /// walk ended at, held open. A caller that acts through it acts in the directory that was judged, whatever
 /// directory `state_dir` names by then.
 ///
+/// Behind the walk, the kernel looks `state_dir` up whole: the walk opens one component at a time, and a
+/// spelling whose every component opens can still be one that the kernel takes as no path, as one over its
+/// bound. The lookup has to lead to a directory, and to the one that the walk holds.
+///
 /// # Errors
 ///
-/// As [`prepare_state_dir`], which this makes no directory for: `AlreadyExists` for an entry that is no directory.
+/// As [`prepare_state_dir`], which this makes no directory for: `AlreadyExists` for an entry that is no directory,
+/// and a path that did not read, with the lookup's error, or with one of kind `Other` where the lookup leads to
+/// another directory than the walk ended at.
 pub fn admit_state_dir(state_dir: &Path, owner: u32) -> io::Result<HeldDirectory> {
     let judged = Trusted::read(owner)?.judged(state_dir);
     let (_, held) = judged.map_err(level_refused)?;
+    let refused = |fault| io::Error::from(StateDirRefusal::new(state_dir.to_owned(), fault));
+    let unread = |error| refused(StateDirFault::Unexamined(PathFault::Unread, error));
+    let found = fs::metadata(state_dir).map_err(unread)?;
+    if !found.is_dir() {
+        return Err(refused(StateDirFault::Create(
+            io::ErrorKind::AlreadyExists.into(),
+        )));
+    }
+    let walked = held.metadata().map_err(unread)?;
+    if (found.dev(), found.ino()) != (walked.dev(), walked.ino()) {
+        let elsewhere = "the path leads to another directory than the one that its walk ended at";
+        return Err(unread(io::Error::other(elsewhere)));
+    }
     HeldDirectory::duplicate(held.as_fd()).map_err(|error| {
         let fault = match error.kind() {
             io::ErrorKind::NotADirectory => {

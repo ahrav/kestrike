@@ -9136,6 +9136,69 @@ fn admit_state_dir_admits_a_directory_that_stands_and_makes_none() {
     );
 }
 
+/// `admit_state_dir` looks the given path up whole behind its walk, as the kernel resolves it, and holds what
+/// that lookup reaches to the directory that the walk ended at.
+///
+/// In the first row the spelling holds more bytes than the kernel takes in one path, in `./` components that the
+/// walk passes over: every open of the walk succeeds, and the lookup of the whole fails with `ENAMETOOLONG`. In
+/// the second another directory takes the path once the walk has opened the first, so the lookup reaches a
+/// directory that the walk does not hold. Each is refused as a path that did not read, and the directory at the
+/// path holds no entry afterwards. An admission that goes by its walk alone returns a directory in both rows.
+#[test]
+fn admit_state_dir_refuses_a_path_whose_whole_lookup_does_not_reach_the_directory_of_its_walk() {
+    use super::binder::{OPENED, PathFault, StateDirFault, StateDirRefusal};
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = private_scratch("admit-whole-path");
+    let (root, owner) = (scratch.path().to_owned(), euid());
+    let [stands, other, aside] = ["stands", "other", "aside"].map(|name| root.join(name));
+    for directory in [&stands, &other] {
+        fs::DirBuilder::new().mode(0o700).create(directory).unwrap();
+    }
+    let refusal = |given: &Path| match super::binder::admit_state_dir(given, owner) {
+        Ok(_) => Ok(()),
+        Err(error) => Err(match StateDirRefusal::of(&error) {
+            Some(refused) => match refused.fault() {
+                StateDirFault::Unexamined(PathFault::Unread, cause) => {
+                    let other = cause.kind() == io::ErrorKind::Other;
+                    format!("unread: {:?}", (cause.raw_os_error(), other))
+                }
+                fault => format!("{fault:?}"),
+            },
+            None => format!("{error:?}"),
+        }),
+    };
+    let mut long = root.clone().into_os_string();
+    long.push("/.".repeat(libc::PATH_MAX as usize / 2));
+    long.push("/stands");
+    let long = std::path::PathBuf::from(long);
+    assert!(
+        long.as_os_str().len() > libc::PATH_MAX as usize
+            && long.components().eq(stands.components()),
+        "premise: a spelling over the kernel's bound whose components are the directory's"
+    );
+    let over_long = refusal(&long);
+    let (at, to, from, mut swapped) = (stands.clone(), aside.clone(), other.clone(), false);
+    OPENED.set(Some(Box::new(move |opened: &Path| {
+        if opened == at && !std::mem::replace(&mut swapped, true) {
+            fs::rename(&at, &to).unwrap();
+            fs::rename(&from, &at).unwrap();
+        }
+    })));
+    let elsewhere = refusal(&stands);
+    OPENED.set(None);
+    let entries = [&stands, &aside].map(|directory| fs::read_dir(directory).unwrap().count());
+    assert_eq!(
+        (over_long, elsewhere, entries),
+        (
+            Err(format!("unread: {:?}", (Some(libc::ENAMETOOLONG), false))),
+            Err(format!("unread: {:?}", (None::<i32>, true))),
+            [0, 0]
+        ),
+        "(a spelling over the kernel's bound, a path that another directory took behind the walk's open, the \
+         entries of [the directory at the path, the one that the walk held])"
+    );
+}
+
 pub(super) type Device = (&'static str, &'static str, &'static str);
 pub(super) const CONTROLLER: Device = (BDF, "0x8061", "nvme");
 const ENA: Device = (ENI_BDF, "0xec20", "ena");
