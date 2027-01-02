@@ -1857,7 +1857,8 @@ impl Checker {
         self.missed = None;
         self.last = self
             .judged(get, ended.into(), bytes)
-            .map(|version| (get.owner, get.key, version));
+            .zip(get.owner)
+            .map(|(version, owner)| (owner, get.key, version));
     }
 
     /// Whether `bytes` are a prefix of one upload of `key` its owner did
@@ -1892,16 +1893,16 @@ impl Checker {
     }
 
     /// The version of each upload the GET could read complete that starts
-    /// with `bytes`: one sent to the owner the GET went to and the contract
-    /// names, at or above the GET's floor, and not reported as not
-    /// published.
+    /// with `bytes`: one sent to the owner the GET is judged under, which
+    /// the contract names, at or above the GET's floor, and not reported
+    /// as not published. A GET judged under no owner could read none.
     fn readable<'b>(&'b self, get: Judged, bytes: &'b [u8]) -> impl Iterator<Item = u32> + 'b {
-        let routed = get.owner == self.route(get.key);
+        let routed = get.owner == Some(self.route(get.key));
         routed
             .then(|| self.prefixed(get.key, bytes))
             .into_iter()
             .flatten()
-            .filter(move |&(version, owner)| owner == get.owner && version >= get.floor)
+            .filter(move |&(version, owner)| Some(owner) == get.owner && version >= get.floor)
             .map(|(version, _)| version)
     }
 
@@ -1999,7 +2000,7 @@ impl Checker {
             Engine(Fetched::Missing) => {
                 self.reached.misses += u64::from(!probe);
                 if probe && endpoint.is_some() && self.routed(key, endpoint, Judgment::Miss) {
-                    self.missed = Some((owner, key));
+                    self.missed = Some((self.route(key), key));
                 }
                 return None;
             }
@@ -2034,11 +2035,15 @@ impl Checker {
         // A complete read is held to the contract's owner twice: by the
         // owner its upload was sent to, and by the endpoint its terminal
         // names, unnarrowed, with no other owner in a missing one's place.
+        // Where the driver's record of its own takes names the endpoint
+        // whose engine handed the read its bytes, that endpoint is held to
+        // the same owner: the read is judged under no owner where the two
+        // differ.
         if upload.owner != self.route(key) {
             self.unrouted(Comparison::Recorded, Judgment::Read);
             return None;
         }
-        if endpoint != Some(u32::from(upload.owner)) {
+        if endpoint != Some(u32::from(upload.owner)) || owner != Some(upload.owner) {
             self.unrouted(Comparison::Endpoint, Judgment::Read);
             return None;
         }
@@ -2054,7 +2059,7 @@ impl Checker {
         }
         self.reached.hits += 1;
         let served = &mut self.served[client];
-        served[usize::from(owner)] = true;
+        served[usize::from(upload.owner)] = true;
         if served.iter().filter(|&&at| at).count() >= 2 {
             self.reached.cross += 1;
         }
@@ -2087,16 +2092,21 @@ impl From<Fetched> for Ended {
 }
 
 /// A decided GET as the checker judges it: the logical client that issued
-/// it, the owner it went to, its key, the key's floor when it was issued,
-/// whether it was a healthy phase's probe, which reaches no coverage
-/// count, and the endpoint whose reply decided it, as its terminal names
-/// it: `None` where the terminal names none, and `owner` is then the
-/// endpoint whose engine handed the GET bytes or, with neither, the
-/// partition that tracks it.
+/// it, the owner it is judged under, its key, the key's floor when it was
+/// issued, whether it was a healthy phase's probe, which reaches no
+/// coverage count, and the endpoint whose reply decided it, as its
+/// terminal names it, at its full width: `None` where the terminal names
+/// none. `owner` is the owner of the run that the terminal names, where
+/// it names one; with none, the endpoint whose engine handed the GET
+/// bytes or, with neither, the partition that tracks it. It is `None`
+/// where the terminal names a number that no owner of the run has, and
+/// where the terminal names another endpoint than the one whose engine
+/// handed the GET its bytes, by the driver's record of its own takes: no
+/// owner served such a GET as its terminal says.
 #[derive(Clone, Copy, Debug)]
 struct Judged {
     client: usize,
-    owner: u8,
+    owner: Option<u8>,
     key: u8,
     floor: u32,
     probe: bool,
@@ -2815,10 +2825,23 @@ impl<'s, 'm> Part<'s, 'm> {
             (Ended::Driver, Outcome::Expired) => terminal.decided_us >= get.deadline_us,
             (Ended::Driver, _) => unallocated,
         };
-        let handing = exposed.as_ref().map(|exposed| exposed.endpoint as u8);
-        let owner = (terminal.endpoint.map(|endpoint| endpoint as u8))
-            .or(handing)
-            .unwrap_or(self.cell);
+        // The owner the get is judged under, with each endpoint read at its
+        // full width: the one the terminal names, where it names one; with
+        // none, the one whose engine handed the get bytes, by the driver's
+        // record of its own takes; with neither, this partition's. A
+        // number that no owner of the run has names no owner, and a
+        // terminal that names another endpoint than the one that handed
+        // the get its bytes names none that served it.
+        let named = terminal.endpoint;
+        let handing = exposed.as_ref().map(|exposed| exposed.endpoint);
+        let owners = self.clients.borrow().owners();
+        let owner = match (named, handing) {
+            (Some(named), Some(handing)) if named != handing => None,
+            (Some(endpoint), _) | (None, Some(endpoint)) => {
+                (u8::try_from(endpoint).ok()).filter(|&owner| u32::from(owner) < owners)
+            }
+            (None, None) => Some(self.cell),
+        };
         let complete = terminal.outcome == Outcome::Complete;
         // The kept-lease plant asks once, behind its arming, for the key of
         // a complete read its own owner served, at the engine that read it.
@@ -2826,7 +2849,7 @@ impl<'s, 'm> Part<'s, 'm> {
             && checker.planted
             && checker.leaked.is_none()
             && complete
-            && owner == self.cell
+            && owner == Some(self.cell)
             && (self.clients.borrow_mut()).ask(client, self.cell, key_bytes(get.key), now)
         {
             checker.leaked = Some(self.cell);
@@ -2849,8 +2872,20 @@ impl<'s, 'm> Part<'s, 'm> {
         };
         let logical = u16::try_from(client).expect("a client index");
         let observed = laid_out(&terminal, ended, handed);
+        // The turn's record names the endpoint as the terminal gives it, at
+        // the record's width, and puts no owner of the run in the place of
+        // a number that none has. Where the terminal names none, a complete
+        // get has no owner to name, and any other get keeps the endpoint
+        // that handed it bytes or, with neither, this partition, which its
+        // drivers sent it to.
+        let recorded = match (named, handing) {
+            (Some(endpoint), _) => u16::try_from(endpoint).unwrap_or(u16::MAX),
+            (None, _) if complete => u16::MAX,
+            (None, Some(endpoint)) => u16::try_from(endpoint).unwrap_or(u16::MAX),
+            (None, None) => self.cell.into(),
+        };
         self.collected
-            .add(Collected::Get(logical, owner.into(), observed));
+            .add(Collected::Get(logical, recorded, observed));
         let judged = Judged {
             client,
             owner,
@@ -2943,10 +2978,16 @@ impl<'s, 'm> Part<'s, 'm> {
             return REFUSED;
         };
         let outcome = uploaded(&terminal);
-        let owner = terminal
-            .endpoint
-            .map_or(self.cell, |endpoint| endpoint as u8);
-        self.collected.add(Collected::Put(0, owner.into(), outcome));
+        // The turn's record names the endpoint as the terminal gives it, at
+        // the record's width. Where the terminal names none, a publication
+        // has no owner to name, and any other ending, which no reply
+        // decided, keeps this partition.
+        let recorded = match terminal.endpoint {
+            Some(endpoint) => u16::try_from(endpoint).unwrap_or(u16::MAX),
+            None if outcome == UploadOutcome::Published => u16::MAX,
+            None => self.cell.into(),
+        };
+        self.collected.add(Collected::Put(0, recorded, outcome));
         put.outcome = Some(outcome);
         put.endpoint = terminal.endpoint;
         self.retiring[0].push(put.id);
@@ -2970,8 +3011,9 @@ impl<'s, 'm> Part<'s, 'm> {
                     self.late |= names(&self.unremoved, key, bound);
                 }
                 if let Some(bound) = bound
-                    && let Some((allocation, _)) = bound
-                        .filter(|&(_, named)| checker.collected(key, version, owner, Some(named)))
+                    && let Some((allocation, _)) = bound.filter(|&(_, named)| {
+                        checker.collected(key, version, checker.route(key), Some(named))
+                    })
                 {
                     let slot = allocation.slot_index();
                     if self.slots.contains(&slot) {

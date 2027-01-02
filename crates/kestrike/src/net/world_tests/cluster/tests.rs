@@ -99,7 +99,7 @@ fn world<'c>(
 fn get(client: usize, key: u8, floor: u32) -> Judged {
     Judged {
         client,
-        owner: key % 2,
+        owner: Some(key % 2),
         key,
         floor,
         probe: false,
@@ -1401,7 +1401,7 @@ fn an_incomplete_read_is_held_to_the_bytes_a_complete_read_could_return() {
     checker.invoked(1, 0, 2000);
     checker.published(1, 0, false);
     let wrong = Judged {
-        owner: 0,
+        owner: Some(0),
         endpoint: Some(0),
         ..get(0, 1, 0)
     };
@@ -2474,7 +2474,7 @@ fn a_read_served_off_the_routing_contract_fails_the_routing_check() {
     checker.invoked(1, 0, 2000);
     checker.published(1, version, false);
     let off_route = Judged {
-        owner: 0,
+        owner: Some(0),
         endpoint: Some(0),
         ..get(0, 1, 0)
     };
@@ -4973,69 +4973,86 @@ fn driven_to(
 /// Owner 1 serves the read complete with the upload's bytes, and the
 /// routing rule fails it on the serving owner alone, since the upload's
 /// recorded owner is the contract's. A checker handed the owner of the
-/// partition that holds the GET would count the read as a hit.
+/// partition that holds the GET would count the read as a hit. The second
+/// arm is the same history under a driver that names endpoint 0, the
+/// contract's, on that read: the terminal's endpoint and the recorded
+/// owner both read 0, while the driver's own record of its takes says
+/// that the engine of endpoint 1 handed the read its bytes. The read is
+/// held to the endpoint that handed them and fails the rule in both arms.
+/// A checker that compared the two reported numbers alone would count the
+/// second arm's read as a hit.
 #[test]
 fn a_read_another_owner_served_fails_the_routing_rule_by_its_deciding_endpoint() {
+    use crate::net::driver::Outcome as Ended;
     let (draws, _, setups) = drawn_at(shape("cluster-broad").unwrap(), 1);
-    let mut judged = false;
-    super::partitioned(
-        (&setups[..2], &draws, false),
-        (4096, crate::net::link::UNBOUNDED),
-        super::next_owner_for_key_zero,
-        &mut |mut cells, mut clients| {
-            let mut checker = checker(2, 1);
-            let mut now = 0;
-            driven_together(
-                (&mut cells[..], &mut *clients),
-                &mut checker,
-                &mut now,
-                |cells, _, _| cells[1].active(0) && cells[1].active(1),
-            );
-            let put = cells[1].put(0, 0, content(0, 0, 0, 2000), false, now);
-            assert_eq!(put, super::APPLIED);
-            checker.invoked(0, 0, 2000);
-            let decided = |event: &super::Candidate| {
-                event.0[0] == crate::sim::choice::Domain::Workload as u8
-                    && event.0[1] == super::OUTCOME
-                    && event.0[2] == 1
-            };
-            driven_together(
-                (&mut cells[..], &mut *clients),
-                &mut checker,
-                &mut now,
-                |_, _, runnable| runnable.iter().any(decided),
-            );
-            assert_eq!(checker.first.get(), None, "the upload through partition 1");
-            let get = cells[0].get(1, 0, (0, 0), false, now);
-            assert_eq!(get, super::APPLIED);
-            driven_together(
-                (&mut cells[..], &mut *clients),
-                &mut checker,
-                &mut now,
-                |cells, checker, _| checker.first.get().is_some() || cells[0].pending(1) == 0,
-            );
-            assert_eq!(
-                (checker.first.get(), checker.reached.hits),
-                (
-                    Some(super::Failure::Violation(
-                        Obligation::History,
-                        cataloged(
-                            "a key was served from an owner its routing contract does not name"
-                        )
-                    )),
-                    0
-                ),
-                "the read owner 1 served is judged by its deciding endpoint"
-            );
-            assert_eq!(
-                checker.raised.get(),
-                Some((super::Comparison::Endpoint, super::Judgment::Read)),
-                "the endpoint's comparison raised it, behind a recorded owner that is the contract's"
-            );
-            judged = true;
-        },
-    );
-    assert!(judged);
+    for named in [None, Some(0)] {
+        let mut judged = false;
+        super::partitioned(
+            (&setups[..2], &draws, false),
+            (4096, crate::net::link::UNBOUNDED),
+            super::next_owner_for_key_zero,
+            &mut |mut cells, mut clients| {
+                let mut checker = checker(2, 1);
+                let mut now = 0;
+                driven_together(
+                    (&mut cells[..], &mut *clients),
+                    &mut checker,
+                    &mut now,
+                    |cells, _, _| cells[1].active(0) && cells[1].active(1),
+                );
+                let put = cells[1].put(0, 0, content(0, 0, 0, 2000), false, now);
+                assert_eq!(put, super::APPLIED);
+                checker.invoked(0, 0, 2000);
+                let decided = |event: &super::Candidate| {
+                    event.0[0] == crate::sim::choice::Domain::Workload as u8
+                        && event.0[1] == super::OUTCOME
+                        && event.0[2] == 1
+                };
+                driven_together(
+                    (&mut cells[..], &mut *clients),
+                    &mut checker,
+                    &mut now,
+                    |_, _, runnable| runnable.iter().any(decided),
+                );
+                assert_eq!(checker.first.get(), None, "the upload through partition 1");
+                let _witness = super::clients::witnessing();
+                let _named = named.map(|endpoint| super::clients::naming(Some(endpoint)));
+                let get = cells[0].get(1, 0, (0, 0), false, now);
+                assert_eq!(get, super::APPLIED);
+                driven_together(
+                    (&mut cells[..], &mut *clients),
+                    &mut checker,
+                    &mut now,
+                    |cells, checker, _| checker.first.get().is_some() || cells[0].pending(1) == 0,
+                );
+                assert_eq!(
+                    super::clients::witnessed(),
+                    vec![(Ended::Complete, Some(1))],
+                    "the premise: owner 1's reply decided the read complete"
+                );
+                assert_eq!(
+                    (checker.first.get(), checker.reached.hits),
+                    (
+                        Some(super::Failure::Violation(
+                            Obligation::History,
+                            cataloged(
+                                "a key was served from an owner its routing contract does not name"
+                            )
+                        )),
+                        0
+                    ),
+                    "the read owner 1 served, handed out under endpoint {named:?}, is judged by the endpoint that served it"
+                );
+                assert_eq!(
+                    checker.raised.get(),
+                    Some((super::Comparison::Endpoint, super::Judgment::Read)),
+                    "the endpoint's comparison raised it, behind a recorded owner that is the contract's"
+                );
+                judged = true;
+            },
+        );
+        assert!(judged);
+    }
 }
 
 /// `shape` under `plant` with no minima, for a control of a drawn shape.
@@ -5686,6 +5703,19 @@ fn a_decision_counts_under_no_missing_endpoint_and_under_no_number_above_the_own
                     let planted = (!acknowledged).then(|| super::clients::naming(named));
                     cells[0].apply(&collection, now, &mut checker, Plant::None);
                     drop(planted);
+                    // The turn's record names the endpoint as the terminal
+                    // gives it, and puts no owner in the place of none or
+                    // of a number that no owner has.
+                    let recorded = match named.filter(|_| !acknowledged) {
+                        Some(endpoint) => endpoint as u16,
+                        None if acknowledged => 0,
+                        None => u16::MAX,
+                    };
+                    assert_eq!(
+                        cells[0].take_collected(),
+                        super::Collected::Put(0, recorded, UploadOutcome::Published),
+                        "the turn's record of a publication under endpoint {named:?}"
+                    );
                     let routed = if counts || acknowledged {
                         None
                     } else {
@@ -6005,6 +6035,122 @@ fn a_get_that_no_endpoint_admitted_took_nothing_and_holds_no_byte() {
     assert_eq!(
         judged, expected,
         "the four rows: a cancelled get behind a take, the same get reported as unadmitted with and without the record of its bytes, and a get that no endpoint admitted"
+    );
+}
+
+/// A get with bytes is judged under the endpoint that handed them, and
+/// each endpoint is read at its full width. Owner 0 holds an object of key
+/// 0 of three fragments, each link holds one transmit reference at a
+/// time, and client 1's get of it is cancelled behind the first fragment
+/// a step of it took, so the driver's record of its takes names endpoint
+/// 0 and its terminal names none. The clients hand that terminal out
+/// under four endpoints:
+///
+/// 1. the driver's own, none: the get is judged under the endpoint that
+///    handed it bytes, counts as refused, and the turn's record names
+///    owner 0;
+/// 2. endpoint 0, which handed the bytes: the same;
+/// 3. endpoint 256, whose low eight bits read 0: no owner of the run has
+///    that number, the get could read no upload, and the turn's record
+///    names 256;
+/// 4. endpoint 1, another than the one that handed the bytes: no owner
+///    served the get as its terminal says, and it could read no upload.
+///
+/// Rows 3 and 4 fail the rule on an incomplete GET that exposed bytes of a
+/// version or owner it could not read. A judge that narrowed the endpoint
+/// to eight bits counts row 3 as refused, with a record that names owner
+/// 0, as it counts row 2.
+#[test]
+fn a_get_with_bytes_is_judged_under_the_endpoint_that_handed_them_at_its_full_width() {
+    use crate::net::driver::Outcome as Ended;
+    let (draws, _, setups) = drawn_at(shape("cluster-broad").unwrap(), 1);
+    let len = 3 * crate::net::geometry::FRAGMENT_LEN - 100;
+    let one_by_one = crate::net::link::LinkLimits {
+        tx_slots: 1,
+        ..crate::net::link::UNBOUNDED
+    };
+    let unreadable = || {
+        Some(super::Failure::Violation(
+            Obligation::History,
+            cataloged("an incomplete GET exposed bytes of a version or owner it could not read"),
+        ))
+    };
+    // Each row: the endpoint the clients hand the terminal out under, where
+    // they plant one; then the owner the turn's record names, the run's
+    // first failure and the count of refused gets.
+    let rows = [
+        (None, (0, None, 1)),
+        (Some(0), (0, None, 1)),
+        (Some(256), (256, unreadable(), 0)),
+        (Some(1), (1, unreadable(), 0)),
+    ];
+    let mut judged = Vec::new();
+    for (named, _) in &rows {
+        super::partitioned(
+            (&setups[..2], &draws, false),
+            (4096, one_by_one),
+            crate::net::driver::key_number,
+            &mut |mut cells, mut clients| {
+                let mut checker = checker(2, 1);
+                let mut now = 0;
+                driven_together(
+                    (&mut cells[..], &mut *clients),
+                    &mut checker,
+                    &mut now,
+                    |cells, _, _| cells[0].active(0) && cells[0].active(1),
+                );
+                let put = cells[0].put(0, 0, content(0, 0, 0, len), false, now);
+                assert_eq!(put, super::APPLIED);
+                checker.invoked(0, 0, len);
+                let collection = upload_ended(&mut cells, &mut *clients, &mut checker, &mut now, 0);
+                cells[0].apply(&collection, now, &mut checker, Plant::None);
+                assert!(
+                    checker.keys[0].uploads[&0].published && checker.first.get().is_none(),
+                    "the premise: owner 0 published key 0's upload"
+                );
+                let _witness = super::clients::witnessing();
+                let get = cells[0].get(1, 0, (0, 0), false, now);
+                assert_eq!(get, super::APPLIED);
+                driven_together(
+                    (&mut cells[..], &mut *clients),
+                    &mut checker,
+                    &mut now,
+                    |cells, _, _| crate::net::driver::handed_any() || cells[0].pending(1) == 0,
+                );
+                assert!(
+                    crate::net::driver::handed_any() && cells[0].cancellable(1, 0),
+                    "the premise: a step took a fragment, and the get stands undecided"
+                );
+                assert_eq!(cells[0].cancel(1, 0, now), super::APPLIED);
+                // The record of the turn that collects the get holds that
+                // collection alone.
+                let _upload = cells[0].take_collected();
+                let _named = named.map(|endpoint| super::clients::naming(Some(endpoint)));
+                driven_together(
+                    (&mut cells[..], &mut *clients),
+                    &mut checker,
+                    &mut now,
+                    |cells, checker, _| checker.first.get().is_some() || cells[0].pending(1) == 0,
+                );
+                assert_eq!(
+                    super::clients::witnessed(),
+                    vec![(Ended::Cancelled, None)],
+                    "the premise: the driver ended the get by the cancel, under no endpoint"
+                );
+                let recorded = match cells[0].take_collected() {
+                    super::Collected::Get(1, owner, _) => Some(owner),
+                    _ => None,
+                };
+                judged.push((recorded, checker.first.get(), checker.reached.refused));
+            },
+        );
+    }
+    let expected: Vec<_> = (rows.into_iter())
+        .map(|(_, (recorded, failure, refused))| (Some(recorded), failure, refused))
+        .collect();
+    assert_eq!(
+        judged, expected,
+        "the four rows: the owner the turn's record names, the first failure and the refused gets"
     );
 }
 
@@ -6581,7 +6727,7 @@ const STARTED_OVER: super::Phase = super::Phase::Probing {
 fn a_probes_miss_counts_for_the_probed_owner_only_where_that_owner_gave_it() {
     let probe = |owner: u8| Judged {
         client: 1,
-        owner,
+        owner: Some(owner),
         key: 0,
         floor: 0,
         probe: true,
@@ -6635,7 +6781,7 @@ fn a_complete_read_that_the_judge_refused_answers_no_probe() {
     world.checker.unpublished(0, version, None);
     let read = Judged {
         client: 1,
-        owner: 0,
+        owner: Some(0),
         key: 0,
         floor: 0,
         probe: true,
@@ -6667,7 +6813,7 @@ fn a_probes_miss_that_no_endpoint_decided_credits_nothing() {
     let mut world = refused_probe_world();
     let read = Judged {
         client: 1,
-        owner: 0,
+        owner: Some(0),
         key: 0,
         floor: 0,
         probe: true,
