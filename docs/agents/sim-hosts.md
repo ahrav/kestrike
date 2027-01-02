@@ -278,35 +278,43 @@ what to do where one fails behind it.
    builds a tool with the toolchain that its own checkout pins.
 5. Where the patches differ, or the install's commit is not known, build the
    install again as `sim`, from a checkout that holds the head's commit and
-   nothing else. `PREFIX` is a new absolute name, and the first line looks
-   that nothing stands there:
+   nothing else. `NATIVE` is a new path for each try. `PREFIX` is a new
+   absolute name, and the first line looks that nothing stands there:
 
    ```sh
    [ ! -e PREFIX ] && [ ! -L PREFIX ] &&
-     git worktree add --detach "../native-$TARGET" "$TARGET" &&
-     cd "../native-$TARGET" && crates/spdk-sys/native/install.sh build PREFIX
+     git worktree add --detach NATIVE "$TARGET" &&
+     cd NATIVE && crates/spdk-sys/native/install.sh build PREFIX
    echo "install: exit $?"
    ```
 
    The checkout is a new one because the command applies each patch file
    that it finds, also one that no commit holds.
-   Only behind `install: exit 0`, as root, keep a copy of the unit's
-   drop-in, name the new `PREFIX/lib/pkgconfig` in it and run
-   `systemctl daemon-reload`: until then the unit builds with the old
-   install.
-6. Start the unit. Where the reload of step 5 or this start fails, put the
-   old drop-in back, reload, start the unit again, and read the settings that
-   are in force with
+   Only behind `install: exit 0` go on: until the switch the unit builds with
+   the old install. As root, save the text of the unit's drop-in in a file
+   outside every directory that systemd reads. Then name the new
+   `PREFIX/lib/pkgconfig` in the drop-in itself and run
+   `systemctl daemon-reload`.
+6. Start the unit and read the settings in force with
    `systemctl show --property=Environment sim-host-publish.service`. Where
-   that fails as well, leave the unit stopped and report it. A unit
+   step 5 switched the install, they name the new `PREFIX`. Where the reload,
+   the start or that read fails, put back what this renewal changed: the saved
+   drop-in, and the default compiler of before. Reload, start and read again.
+   **The renewal has then ended:** the commit and the `PREFIX` that were
+   written down stay, with the failed try beside them. Where the way back
+   fails too, stop the unit, leave it stopped and report it.
+
+   Only where the unit runs with an install of step 5, write its commit and
+   its `PREFIX` down in place of the old ones, as not yet verified. A unit
    that starts over a head that is stored already gives `current` in
    `publisher.json`. That shows that the unit runs, and nothing of the new
    install or compiler. The proof is the first archive of a later head: its
    report in the journal, with `"published":true` and the `build`, and the
    compiler in the build's own record, `.record.provenance.toolchain` of the
-   file `archive/build` in `builds/<build>/archive.tar`. Write the new commit
-   and the new `PREFIX` down in place of the old ones, and until that archive
-   has come, that the renewal is not verified.
+   file `archive/build` in `builds/<build>/archive.tar`. Take the first report
+   that the journal holds behind this start, and no earlier line. That shows
+   the compiler. It does not show the patches of the install: those rest on
+   `install: exit 0` of step 5.
 
 **What these steps do not hold.** The comparison of step 3 is one of two
 trees of patches and not of the install: a drop-in that names another
@@ -408,12 +416,14 @@ holds the last 64 KiB of what the step wrote to standard error. A build
 script's own words can stand in both, and the record is read by everyone
 who reads the bucket. So of a URL both hold the scheme and the host, with
 `/...` for everything behind it, or the scheme alone where the host cannot
-be told. A word that holds an `@` and a `:` ahead of its end, as
-`user@host:path` does, is `...`. That holds for what Git says too. A place
-in a source or a file's path that has an `@` ahead of a `:` reads as `...`
-as well, and a path that holds `:/` is cut there: what was cut stands in the
-worker's own build, run again. Words end at white space and are judged one by
-one, so a piece that white space has cut off a URL may stay exposed. Nothing
+be told. Each word is judged by itself. A word with no `:/` is left out where
+it holds an `@` and a `:` ahead of its end, in either order. A word with `:/`
+is treated as a URL, also where it is a path. That holds for what Git says
+too, and `...` stands for a word that is left out. What was cut cannot be read
+back from the record. Look at the Git, Cargo or archive step that failed, on
+the publisher, where only you read its output; another run need not fail the
+same way. Words end at white space, so a piece that white space has cut off a
+URL may stay exposed. Nothing
 else is left out: a token that a build script
 prints on its own stands in both. Of a step that wrote more than 16 MiB to
 one stream the `reason` names the command, the stream and that bound, and
@@ -841,9 +851,9 @@ recorder's rule counts the digits of a run's root, which
 differ from one campaign to the next. The probe asks for the root
 18446744073709551615, the longest and the greatest that a campaign can draw,
 so it can refuse counts within one chunk of the limit that one root would
-have passed. The refusal names no count. Then raise each of `records` and of
-`bytes` divided by 48 that is below the count that the manifest needs, and
-both where you do not know which, within the listing's own bounds. A
+have passed. The refusal names no count. `records`, and `bytes` divided by
+48, both have to hold the manifest: raise each of the two that is short, within
+the listing's own bounds; where neither is, the refusal has another cause. A
 listing whose roots end below that
 one is refused as `root fails its listed form`, since some campaign's root
 would be. A sweep can still end for what no listing

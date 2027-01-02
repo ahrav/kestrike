@@ -569,13 +569,12 @@ fn the_publisher_s_guide_names_the_install_its_patches_and_the_compiler_pin() {
     let workflow = read(pin);
     let pinned = &matched(r#"(?m)^  STABLE: "([^"]+)"$"#, &workflow)[1];
     let other = "0.0.1-other";
-    let work = crate::scratch_support::scratch_root().join("publisher-pin");
-    std::fs::create_dir_all(&work).expect("a directory");
-    std::fs::write(work.join("workflow.yml"), workflow.replace(pinned, other))
+    let own = crate::scratch_support::Own::new();
+    std::fs::write(own.0.join("workflow.yml"), workflow.replace(pinned, other))
         .expect("the workflow");
     let ran = std::process::Command::new("sh")
         .args(["-c", filter])
-        .env("WORK", &work)
+        .env("WORK", &own.0)
         .current_dir(top())
         .output()
         .expect("a shell");

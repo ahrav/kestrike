@@ -3028,8 +3028,8 @@ fn another_confirm_hold_stops_stints_until_a_confirm_succeeds() {
 /// The first confirm here reports the backlog, the second holds for another cause, and each later one
 /// reports the backlog again, as while nobody disposes a finding: none of them exits 0. The third confirm
 /// waits until the record has said for three stint lengths of its clock that the root is held. The runner
-/// writes the first such record behind the end of each earlier sweep, so a stint that starts between the
-/// case's first look at it and the third confirm's exit starts during the hold. The fourth confirm waits
+/// writes the first such record behind the end of each earlier sweep. The case rejects a start that the
+/// log holds between the look at the held record and the end of the third confirm. The fourth confirm waits
 /// until a stint has started, so no exit 0 and no end of a later confirm is what the sweep waited for.
 /// Each retry waits a stint length.
 fn a_hold_that_ended_at_a_full_backlog_lets_the_sweep_continue() {

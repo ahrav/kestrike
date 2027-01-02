@@ -32,7 +32,7 @@ of 0, which the build refuses.
 is its seed, any number of 64 bits but 0, whose digits take room in the
 recorder, and the campaign that gives it is not known at the probe. An answer
 for one root would be kept as the answer for all. What is given up: counts
-within one chunk of the recorder's limit are refused, though the roots of one
+within one chunk of the recorder's limit can be refused, though the roots of one
 campaign can fit, and a listing whose roots end below that one is refused for
 every document with counts.
 
