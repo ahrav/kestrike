@@ -4,9 +4,9 @@
 //!
 //! The target is the two programs' build: it compiles `native/c_client.c`
 //! and `native/c_reload.c` against `include/kestrike.h` under [`BUILD`] and
-//! leaves each, with a second name of the library that
-//! [`shipped::library`] builds, in one bundle, a directory of the
-//! checkout's build directory. The service
+//! leaves each beside a copy of the library that [`shipped::library`]
+//! builds, in one finished directory of the three, which nothing changes
+//! once it stands and which the link `bundle` names. The service
 //! is linked against that library; the reload host names none and loads it
 //! through `dlopen`.
 //!
@@ -45,7 +45,7 @@
 mod digest;
 #[expect(
     dead_code,
-    reason = "the target leaves each program in its bundle and runs it there, so the helper's own run of a program stays unused"
+    reason = "the target leaves each program in its finished directory and runs it there, so the helper's own run of a program stays unused"
 )]
 mod shipped;
 
@@ -70,7 +70,7 @@ use std::time::{Duration, Instant};
 /// every symbol bound at the load, where a first call cannot fail.
 const BUILD: &str = "-std=c11 -pedantic -Wall -Wextra -Werror -O2 -Wl,-rpath,$ORIGIN -Wl,-z,now";
 
-/// The bundle's two programs, each with the words it links under: the
+/// The set's two programs, each with the words it links under: the
 /// service, linked against the library, and the reload host, which names
 /// none and loads it through `dlopen`.
 const PROGRAMS: [(&str, &[&str]); 2] = [
@@ -78,57 +78,90 @@ const PROGRAMS: [(&str, &[&str]); 2] = [
     ("c_reload", &["-ldl"]),
 ];
 
-/// Makes the bundle in the directory `bundle`: `library`, the
-/// shipped library, under the library's own file name as a second name of
-/// that one file, and the two programs of [`PROGRAMS`], each compiled from
-/// `native/<name>.c` against the header under [`BUILD`] and linked against
-/// that file. The three are made in a directory of this call's own on the
-/// bundle's file system, and one rename puts each in the place of the file
-/// an earlier call left: a call leaves the bundle whole and its own, and a
-/// process that runs a program of the earlier one meanwhile keeps the file
-/// it started.
-fn bundled(bundle: &Path, library: &Path) {
-    let own = shipped::own_dir("c_client");
-    let linked = fs::hard_link(library, own.join(shipped::LIBRARY));
-    linked.expect("the library gets its second name");
+/// The names of a finished directory's three files, in their order.
+const SET: [&str; 3] = ["c_client", "c_reload", shipped::LIBRARY];
+
+/// The digests of the three files of [`SET`] in `directory`.
+fn digests(directory: &Path) -> [String; 3] {
+    SET.map(|name| digest::sha256(&directory.join(name)))
+}
+
+/// The name of the finished directory whose three files have `digests`:
+/// the first sixteen digits of each, so an equal build gives an equal name.
+fn named(digests: &[String; 3]) -> String {
+    let [client, reload, library] = digests.each_ref().map(|digest| &digest[..16]);
+    format!("bundle-{client}-{reload}-{library}")
+}
+
+/// Makes the set of one build, the two programs of [`PROGRAMS`] and their
+/// library, as one finished directory below `shared`, the build's
+/// directory, returns that directory and puts the link `bundle` of
+/// `shared` to it, for an operator.
+///
+/// The three files are made in a directory of this call's own below
+/// `shared`: a copy of `library`, the build's library, and no second name
+/// of that file, and each program, compiled from `native/<name>.c` against
+/// the header under [`BUILD`] and linked against that copy. `meanwhile`
+/// runs behind the copy and ahead of the programs, where a case lets
+/// another call run or ends this one. One rename then gives the three
+/// their final directory, under the name [`named`] makes of their digests.
+/// Where that name stands, an equal build made it: its entries are the
+/// three files, each of this call's digest, or the call panics. One rename
+/// of a link then puts `bundle` there. Nothing is renamed into a finished
+/// directory and nothing removes one: a program started by the returned
+/// path loads the library built with it, a call that ends early leaves
+/// `bundle` at an earlier call's set, and the directories stay until the
+/// target directory is cleaned.
+fn finished(shared: &Path, library: &Path, meanwhile: impl FnOnce()) -> PathBuf {
+    let own = shipped::claimed(shared);
+    let set = own.join("set");
+    fs::create_dir(&set).expect("the set's directory is made");
+    let copied = fs::copy(library, set.join(shipped::LIBRARY));
+    copied.expect("the library is copied");
+    meanwhile();
     for (name, link) in PROGRAMS {
         let mut compile = Command::new("cc");
         compile.args(BUILD.split(' ')).arg("-I");
         compile.arg(shipped::crate_dir().join("include"));
         compile.arg(shipped::crate_dir().join(format!("native/{name}.c")));
-        compile.arg("-o").arg(own.join(name)).arg("-L");
-        shipped::output(compile.arg(&own).args(link));
+        compile.arg("-o").arg(set.join(name)).arg("-L");
+        shipped::output(compile.arg(&set).args(link));
     }
-    fs::create_dir_all(bundle).expect("the bundle's directory is made");
-    let programs = PROGRAMS.map(|(name, _)| name);
-    for name in [shipped::LIBRARY].into_iter().chain(programs) {
-        let placed = fs::rename(own.join(name), bundle.join(name));
-        placed.unwrap_or_else(|error| panic!("{name} is not put in place: {error}"));
+    let made = digests(&set);
+    let finished = shared.join(named(&made));
+    if fs::rename(&set, &finished).is_err() {
+        let stands = entries(&finished) == SET && digests(&finished) == made;
+        let finished = finished.display();
+        assert!(stands, "{finished} stands and is not this build's set");
     }
-    fs::remove_dir(own).expect("the compiler's directory is removed");
+    symlink(named(&made), own.join("bundle")).expect("the link is made");
+    let linked = fs::rename(own.join("bundle"), shared.join("bundle"));
+    linked.unwrap_or_else(|error| panic!("the link `bundle` is not put in place: {error}"));
+    fs::remove_dir_all(&own).expect("the call's directory is removed");
+    finished
 }
 
-/// The bundle of this process, made once: the directory `bundle` in the
-/// checkout's build directory, with the two programs and a second name of
-/// the shipped library. The bundle
-/// stands behind the run, for an operator, until the next run of this
-/// target makes its own there.
+/// The finished directory of this process, made once from the library
+/// that [`shipped::library`] holds, in the checkout's build directory. The
+/// link `bundle` there names it behind the run, for an operator, until a
+/// later build of this target finishes its own.
 fn bundle() -> &'static Path {
     static BUNDLE: OnceLock<PathBuf> = OnceLock::new();
     BUNDLE.get_or_init(|| {
-        let bundle = shipped::target().join("bundle");
-        bundled(&bundle, shipped::library());
-        bundle
+        let library = shipped::library();
+        finished(&shipped::target(), library, || ())
     })
 }
 
-/// The service of the bundle, linked against the shipped library.
+/// The service of this process's finished directory, linked against the
+/// shipped library.
 fn client() -> &'static Path {
     static PLACED: OnceLock<PathBuf> = OnceLock::new();
     PLACED.get_or_init(|| bundle().join("c_client"))
 }
 
-/// The reload host of the bundle, which names no library at link time.
+/// The reload host of this process's finished directory, which names no
+/// library at link time.
 fn reload() -> &'static Path {
     static PLACED: OnceLock<PathBuf> = OnceLock::new();
     PLACED.get_or_init(|| bundle().join("c_reload"))
@@ -857,23 +890,39 @@ mod program {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::os::unix::net::UnixListener;
+    use std::panic::{self, AssertUnwindSafe};
     use std::path::{Path, PathBuf};
     use std::process::Command;
+    use std::sync::mpsc;
+    use std::thread;
 
     use kestrike::storage::{BufferConfig, HugepageSize, NodeMask, PoolKind, PoolSpec};
 
     use super::{
-        HELD, HOLDS, NOTICED, OTHER, OVERFLOW, PAST, PROBE, STATED, Scene, Served, WRITE_SIGNALS,
-        asked, bound, bundle, checked, client, complete, entries, filled, held, idle, keyed, nonce,
-        probed, ran, reload, replied, scripted, served, serving, sessionless, shipped, symlink,
-        valued,
+        HELD, HOLDS, NOTICED, OTHER, OVERFLOW, PAST, PROBE, SET, STATED, Scene, Served,
+        WRITE_SIGNALS, asked, bound, bundle, checked, client, complete, digest, digests, entries,
+        filled, finished, held, idle, keyed, named, nonce, probed, ran, reload, replied, scripted,
+        served, serving, sessionless, shipped, symlink, valued,
     };
 
+    /// The digests of the set that `directory` names, a finished directory
+    /// or the link to one, where the set is whole: the three files and no
+    /// other entry, under the name that their digests give.
+    fn whole(directory: &Path) -> [String; 3] {
+        let finished = fs::canonicalize(directory).expect("a finished directory");
+        assert_eq!(entries(&finished), SET, "{}", finished.display());
+        let digests = digests(&finished);
+        let name = named(&digests);
+        assert_eq!(finished.file_name(), Some(name.as_ref()), "the name");
+        digests
+    }
+
     /// Both programs compile under [`BUILD`] against the one header and
-    /// stand in the bundle beside the shipped library, the build's file
-    /// under its second name there: the three entries of the bundle, whose
-    /// directory the case prints, and the library the one file the build
-    /// left, by device and number. The service needs that library, by
+    /// stand beside a copy of the shipped library in this process's
+    /// finished directory, which the case prints: a whole set, whose
+    /// library holds the bytes of the file the build left and is no second
+    /// name of it. The link `bundle` names a whole set as well. The
+    /// service needs that library, by
     /// its bare file name, and the reload host needs none; each binds every
     /// symbol at its load; the loader keeps the library mapped behind its
     /// last handle, which the reload host's
@@ -882,15 +931,14 @@ mod program {
     /// find never does.
     #[test]
     fn the_programs_build_from_the_one_header_and_stand_beside_the_library_they_load() {
-        let names = ["c_client", "c_reload", shipped::LIBRARY];
-        println!("the bundle stands in {}", bundle().display());
-        assert_eq!(entries(bundle()), names, "the bundle's entries");
+        println!("the finished directory is {}", bundle().display());
+        let [.., copied] = whole(bundle());
+        let built = shipped::library();
+        assert_eq!(copied, digest::sha256(built), "the library's bytes");
         let one = |file: &Path| fs::metadata(file).map(|file| (file.dev(), file.ino())).ok();
-        let copy = one(shipped::library());
-        assert!(
-            copy.is_some() && one(&bundle().join(shipped::LIBRARY)) == copy,
-            "the bundle's library is the file the build left"
-        );
+        let copy = bundle().join(shipped::LIBRARY);
+        assert_ne!(one(&copy), one(built), "a second name of the build's file");
+        whole(&shipped::target().join("bundle"));
         let dynamic = |file: &Path| {
             let mut read = Command::new("readelf");
             shipped::output(read.arg("-d").arg(file).env("LC_ALL", "C"))
@@ -910,6 +958,119 @@ mod program {
         let kept = |line: &str| line.contains("(FLAGS_1)") && line.contains("NODELETE");
         assert!(library.lines().any(kept), "the flags of: {library}");
         assert_eq!(ran(client(), &[]).0, Some(2));
+    }
+
+    /// A build's directory of a case's own below `own`, and the libraries
+    /// of two different builds: the shipped one, and a file of its bytes
+    /// with one more behind them, which links and loads as it does.
+    fn builds(own: &Path) -> (PathBuf, [PathBuf; 2]) {
+        let (shared, second) = (own.join("shared"), own.join(shipped::LIBRARY));
+        fs::create_dir(&shared).expect("the build's directory is made");
+        let mut bytes = fs::read(shipped::library()).expect("the shipped library is read");
+        bytes.push(0);
+        fs::write(&second, bytes).expect("the second build's library");
+        (shared, [shipped::library().to_path_buf(), second])
+    }
+
+    /// Two different builds that finish at overlapping times leave two
+    /// whole sets, and the link names one of them. The first call copies
+    /// its library and waits; the second runs from its start to its end;
+    /// the first then makes its programs and finishes. Each call returns a
+    /// directory that holds its own build's library, and the link names
+    /// the set that finished last, whose service starts. A target that
+    /// renames three files one by one into one directory leaves the first
+    /// build's programs beside the second build's library.
+    #[test]
+    fn two_builds_that_finish_at_overlapping_times_leave_two_whole_sets_and_the_link_at_one() {
+        let own = shipped::own_dir("c_client");
+        let (shared, [first, second]) = builds(&own);
+        let (copied, copies) = mpsc::channel();
+        let (through, passes) = mpsc::channel();
+        let (early, late) = thread::scope(|calls| {
+            let waits = move || {
+                copied.send(()).expect("the second call listens");
+                passes.recv().expect("the second call ends");
+            };
+            let early = calls.spawn(|| finished(&shared, &first, waits));
+            copies.recv().expect("the first call copies its library");
+            let late = finished(&shared, &second, || ());
+            through.send(()).expect("the first call waits");
+            (early.join().expect("the first call"), late)
+        });
+        let library = |set: &Path| digest::sha256(&set.join(shipped::LIBRARY));
+        assert_eq!(
+            (library(&early), library(&late)),
+            (digest::sha256(&first), digest::sha256(&second)),
+            "the library of each call's set"
+        );
+        assert_ne!(whole(&early), whole(&late), "two sets");
+        let link = shared.join("bundle");
+        assert_eq!(fs::canonicalize(&link).ok(), fs::canonicalize(&early).ok());
+        assert_eq!(ran(&link.join("c_client"), &[]).0, Some(2));
+        fs::remove_dir_all(&own).expect("the case's directory is removed");
+    }
+
+    /// In `shared` one build's set is finished, and a call for a second
+    /// build's set then ends behind its library's copy and ahead of its
+    /// programs. Returns the first set's directory and its digests.
+    fn ended(shared: &Path, [first, second]: &[PathBuf; 2]) -> (PathBuf, [String; 3]) {
+        let older = finished(shared, first, || ());
+        let stood = digests(&older);
+        let ends = || finished(shared, second, || panic!("the call ends here"));
+        let ended = panic::catch_unwind(AssertUnwindSafe(ends));
+        assert!(ended.is_err(), "a call that ends ahead of its programs");
+        (older, stood)
+    }
+
+    /// A call that ends behind its library and ahead of its programs
+    /// leaves the link at the older whole set: the three files it names
+    /// are the ones that stood, in the directory it named, and that set's
+    /// service starts. A target that renames its library into the one
+    /// directory first leaves the older programs beside the newer library.
+    #[test]
+    fn a_call_that_ends_behind_its_library_leaves_the_link_at_the_older_whole_set() {
+        let own = shipped::own_dir("c_client");
+        let (shared, libraries) = builds(&own);
+        let (older, stood) = ended(&shared, &libraries);
+        let link = shared.join("bundle");
+        assert_eq!(digests(&link), stood, "the three files the link names");
+        assert_eq!(fs::canonicalize(&link).ok(), fs::canonicalize(&older).ok());
+        assert_eq!(whole(&link), stood, "the older set");
+        assert_eq!(ran(&link.join("c_client"), &[]).0, Some(2));
+        fs::remove_dir_all(&own).expect("the case's directory is removed");
+    }
+
+    /// The call behind one that ended early finishes its own set, which
+    /// the link then names, while the older set stands as it stood. A
+    /// further call of that build finds its directory there and returns
+    /// it, its three files the same files. A finished directory that
+    /// somebody changed is not used: the call for its build panics. A
+    /// target that renames into one directory meets, behind an early end,
+    /// its own library there and fails.
+    #[test]
+    fn the_call_behind_an_early_end_finishes_its_own_set_and_an_equal_build_finds_it() {
+        let own = shipped::own_dir("c_client");
+        let (shared, libraries) = builds(&own);
+        let (older, stood) = ended(&shared, &libraries);
+        let newer = finished(&shared, &libraries[1], || ());
+        let made = whole(&newer);
+        assert_eq!(made[2], digest::sha256(&libraries[1]), "the newer library");
+        let link = fs::canonicalize(shared.join("bundle")).ok();
+        assert_eq!(link, fs::canonicalize(&newer).ok(), "the link");
+        assert_eq!(whole(&older), stood, "the older set");
+        let files = |set: &Path| {
+            let file = |name| fs::metadata(set.join(name)).expect("a file of the set");
+            SET.map(|name| (file(name).dev(), file(name).ino()))
+        };
+        let stands = files(&newer);
+        assert_eq!(finished(&shared, &libraries[1], || ()), newer);
+        assert_eq!(files(&newer), stands, "the files an equal build finds");
+        let reload = fs::read(newer.join("c_reload")).expect("the reload host");
+        fs::write(newer.join("c_reload"), [&reload[..], &[0]].concat()).expect("a changed file");
+        let again = || finished(&shared, &libraries[1], || ());
+        let refused = panic::catch_unwind(AssertUnwindSafe(again));
+        assert!(refused.is_err(), "a finished directory that was changed");
+        fs::remove_dir_all(&own).expect("the case's directory is removed");
     }
 
     /// A line either program refuses ends it at status 2 with its usage

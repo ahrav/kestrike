@@ -11387,6 +11387,9 @@
           ],
           "tests": [
             "program::the_programs_build_from_the_one_header_and_stand_beside_the_library_they_load",
+            "program::two_builds_that_finish_at_overlapping_times_leave_two_whole_sets_and_the_link_at_one",
+            "program::a_call_that_ends_behind_its_library_leaves_the_link_at_the_older_whole_set",
+            "program::the_call_behind_an_early_end_finishes_its_own_set_and_an_equal_build_finds_it",
             "program::a_refused_line_ends_at_status_2_with_the_usage_line_and_no_effect",
             "program::a_whole_line_reaches_the_start_which_answers_for_mappings_that_do_not_stand",
             "program::a_second_peer_reaches_the_start_and_a_third_or_one_named_twice_is_refused",
