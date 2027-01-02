@@ -107,8 +107,8 @@ mod walk_tests;
 pub(crate) use cases::root_cases;
 pub use cfg::{Formula, Refusal, cfg_formula, cfg_truth, cfg_weigh};
 pub(crate) use declarations::{ATTRIBUTE, nested, outermost};
-pub use expected::ExpectedPanic;
 pub(crate) use expected::outer_attributes;
+pub use expected::{ExpectedPanic, Ignore};
 pub(crate) use generated::{attributed, spliced, starts_item};
 #[cfg(target_os = "linux")]
 pub(crate) use items::live_text;

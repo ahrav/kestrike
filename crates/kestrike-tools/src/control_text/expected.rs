@@ -65,6 +65,22 @@ pub enum ExpectedPanic {
 
 const SHOULD_PANIC: &str = "should_panic";
 
+const IGNORE: &str = "ignore";
+
+/// What one outer attribute of a test's `fn` says of `ignore`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ignore {
+    /// A direct `ignore`, bare or with a reason: libtest leaves the test out of each run
+    /// that selects no ignored test.
+    Always,
+    /// A `cfg_attr` that applies `ignore` where the predicate held here holds: the
+    /// predicate as the source writes it, with each comment blank.
+    Under(String),
+    /// A `cfg_attr` that names `ignore` among what it applies in another form, as inside a
+    /// second `cfg_attr`: the read does not say in which build the test is ignored.
+    Unread,
+}
+
 /// One attribute whose path is the word alone: bare, or with `expected` and the blanked place
 /// of its value, which the one group holds, and an optional comma behind it. Between two of its
 /// tokens stands the white space of the compiler's lexer alone, which [`is_white`] of the token
@@ -112,6 +128,98 @@ pub(super) fn expected_panic(source: &str, code: &str, item: Range<usize>) -> Ex
         (Some(one), None) => one,
         (Some(_), Some(_)) => ExpectedPanic::Unreadable,
     }
+}
+
+/// `ignores` reads the outer attributes of the `fn` item at `item` of the scope text
+/// `source`, whose masked code is `code`, as [`expected_panic`] reaches them, and returns
+/// what each one that applies `ignore` says, the nearest to the header first. The word in
+/// a comment or a literal is no code, and the word as an argument of another attribute
+/// than `cfg_attr` applies nothing.
+pub(super) fn ignores(source: &str, code: &str, item: Range<usize>) -> Vec<Ignore> {
+    let header = item.start + attribute_run(&code[item]);
+    let token = code.len() - code[header..].trim_start_matches(is_white).len();
+    let spans = outer_attributes(source, code, token).into_iter();
+    spans
+        .filter_map(|span| ignore(source, code, span))
+        .collect()
+}
+
+/// What the attribute at `span` says of `ignore`, and `None` where it applies none.
+fn ignore(source: &str, code: &str, span: Range<usize>) -> Option<Ignore> {
+    let written = &code[span.clone()];
+    if !names(written, IGNORE) {
+        return None;
+    }
+    // The list between the attribute's brackets, and where it starts in the scope.
+    let open = written.find('[')? + 1;
+    let list = written[open..].strip_suffix(']')?;
+    let path = list.trim_start_matches(is_white);
+    let word = path.find(|c| !is_xid_continue(c)).unwrap_or(path.len());
+    let behind = path[word..].trim_start_matches(is_white);
+    match &path[..word] {
+        IGNORE if !behind.starts_with("::") => Some(Ignore::Always),
+        "cfg_attr" if behind.starts_with('(') => {
+            // The list of the `cfg_attr` stands between its parentheses, which end the
+            // attribute; `behind` runs from the `(` to the attribute's `]`.
+            let inner = &behind[1..];
+            let mut depth = 1_usize;
+            let close = inner.bytes().position(|byte| {
+                depth += usize::from(byte == b'(');
+                depth -= usize::from(byte == b')');
+                depth == 0
+            });
+            let whole = close.filter(|&close| inner[close + 1..].trim_matches(is_white).is_empty());
+            let Some(close) = whole else {
+                return Some(Ignore::Unread);
+            };
+            let from = span.end - 1 - inner.len();
+            let mut parts = arguments(code, from..from + close).into_iter();
+            let predicate = parts.next()?;
+            let applied: Vec<&str> = parts
+                .map(|part| code[part].trim_matches(is_white))
+                .collect();
+            let direct = |part: &&str| {
+                part.strip_prefix(IGNORE).is_some_and(|tail| {
+                    !tail.starts_with(is_xid_continue)
+                        && !tail.trim_start_matches(is_white).starts_with("::")
+                })
+            };
+            if applied.iter().any(direct) {
+                let mut text = source[predicate.clone()].to_owned();
+                for (kind, start, end) in rust_text::lexemes(&source[predicate]) {
+                    if kind == Lexeme::Comment {
+                        let blank = rust_text::blank(&text[start..end]);
+                        text.replace_range(start..end, &blank);
+                    }
+                }
+                return Some(Ignore::Under(text));
+            }
+            let named = applied.iter().any(|part| names(part, IGNORE));
+            named.then_some(Ignore::Unread)
+        }
+        _ => None,
+    }
+}
+
+/// The spans of the arguments of a list, the part `within` of the masked code `code`
+/// between the list's parentheses: the text between two commas that stand outside every
+/// group of the list.
+fn arguments(code: &str, within: Range<usize>) -> Vec<Range<usize>> {
+    let mut found = Vec::new();
+    let (mut depth, mut start) = (0_usize, within.start);
+    for (at, byte) in code[within.clone()].bytes().enumerate() {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => {
+                found.push(start..within.start + at);
+                start = within.start + at + 1;
+            }
+            _ => {}
+        }
+    }
+    found.push(start..within.end);
+    found
 }
 
 /// `own_text` gives the part of `item`, the reader's item of the `fn` that libtest lists as `name`,
@@ -323,7 +431,7 @@ fn inner_names(code: &str, at: usize) -> bool {
         let Some(close) = pair(list.as_bytes(), 0) else {
             return false;
         };
-        if names(&list[..close]) {
+        if names(&list[..close], SHOULD_PANIC) {
             return true;
         }
         rest = list[close + 1..].trim_start_matches(is_white);
@@ -353,7 +461,8 @@ fn pair(bytes: &[u8], at: usize) -> Option<usize> {
     }
 }
 
-/// Whether `code`, the masked code of an attribute, holds `should_panic` as an identifier of its
+/// Whether `code`, the masked code of an attribute, holds `word`, `should_panic` or `ignore`,
+/// as an identifier of its
 /// own that no `::` precedes, plain or raw. A path that only ends in the word, as
 /// `kani::should_panic` or `kani::r#should_panic`, names another attribute, and so does a longer
 /// identifier that holds the word. The word counts at every place of the attribute, since an
@@ -362,8 +471,8 @@ fn pair(bytes: &[u8], at: usize) -> Option<usize> {
 /// test is of the word's edges in the masked text, where the quoted span of a string or a char
 /// literal is blank and its suffix is not: the word as the suffix of such a literal counts as
 /// well, and behind the digits of a number, which the mask shows, it does not.
-fn names(code: &str) -> bool {
-    code.match_indices(SHOULD_PANIC).any(|(at, word)| {
+fn names(code: &str, word: &str) -> bool {
+    code.match_indices(word).any(|(at, word)| {
         let head = &code[..at];
         let head = head.strip_suffix("r#").unwrap_or(head);
         !head.ends_with(is_xid_continue)
@@ -379,7 +488,7 @@ fn names(code: &str) -> bool {
 /// mask shows as a gap, makes it unreadable.
 fn attribute(source: &str, code: &str, span: Range<usize>) -> Option<ExpectedPanic> {
     let written = &code[span.clone()];
-    if !names(written) {
+    if !names(written, SHOULD_PANIC) {
         return None;
     }
     let Some(found) = SHAPE.captures(written) else {

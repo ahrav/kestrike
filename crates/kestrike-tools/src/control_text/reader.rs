@@ -12,7 +12,7 @@ use unicode_normalization::is_nfc;
 
 use super::cases::{table_cases, table_dispatch, table_place};
 use super::declarations::{inline_spans, nested};
-use super::expected::{ExpectedPanic, expected_panic, own_text};
+use super::expected::{ExpectedPanic, Ignore, expected_panic, ignores, own_text};
 use super::generated::includes_item;
 use super::items::{
     Functions, Placed, headers, identifier, marked, one_line_start, placed_functions, placed_items,
@@ -362,6 +362,30 @@ impl<'a> Reader<'a> {
         let scope = &scopes[0];
         let own = span.start + one_line_start(&scope.code[span.clone()]);
         Ok(expected_panic(&scope.text, &scope.code, own..span.end))
+    }
+
+    /// `ignores_in` reads the attributes of the `fn` whose text [`Self::control_text_in`]
+    /// gives for `test`, as [`Self::expected_panic_in`] reaches them, and gives what each
+    /// one that applies `ignore` says: none for an id with no such `fn`.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::control_text_in`].
+    pub fn ignores_in(
+        &mut self,
+        test: &str,
+        crate_name: &OsStr,
+        start: Start<'_>,
+        build: &str,
+        gate: &mut Gate<'_>,
+    ) -> Result<Vec<Ignore>, PathError> {
+        let (scopes, span) = self.definition(test, crate_name, start, build, gate)?;
+        let Some(span) = span else {
+            return Ok(Vec::new());
+        };
+        let scope = &scopes[0];
+        let own = span.start + one_line_start(&scope.code[span.clone()]);
+        Ok(ignores(&scope.text, &scope.code, own..span.end))
     }
 
     /// `cases_from` returns the names of the cases that the root `start` names for

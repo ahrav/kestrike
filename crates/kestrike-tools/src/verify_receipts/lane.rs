@@ -661,9 +661,7 @@ impl Build {
                 let start = direct.start() + opened.end();
                 &live[start..start + close]
             });
-            let formula = predicate.and_then(|predicate| cfg_formula(predicate).ok());
-            let held = |name: &str, value: Option<&str>| self.held(krate, name, value, profiled);
-            match formula.and_then(|formula| cfg_weigh(&formula, held)) {
+            match predicate.and_then(|predicate| self.weighs(krate, predicate, profiled)) {
                 Some(true) => {}
                 Some(false) => return Some(false),
                 None => undecided = true,
@@ -672,6 +670,18 @@ impl Build {
         outside.push_str(&masked[at..]);
         undecided |= captures_bounded(&APPLIED_CFG, &outside, 0).is_some();
         (!undecided).then_some(true)
+    }
+
+    /// Whether `predicate`, a `cfg` predicate as the source writes it with each comment
+    /// blank, holds in this build of the package `krate`: the first argument of a
+    /// `cfg_attr`, weighed as [`Self::compiles`] weighs the predicate of a direct `cfg`,
+    /// with `profiled` as it takes it. `None` where the formula's reader refuses the
+    /// predicate and where the build's tables leave it undecided.
+    pub(super) fn weighs(self, krate: &str, predicate: &str, profiled: bool) -> Option<bool> {
+        let formula = cfg_formula(predicate).ok()?;
+        cfg_weigh(&formula, |name, value| {
+            self.held(krate, name, value, profiled)
+        })
     }
 }
 

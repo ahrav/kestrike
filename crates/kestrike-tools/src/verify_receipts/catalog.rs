@@ -25,7 +25,7 @@ use super::starts::{REJUDGE, Starts};
 use super::values::{holds, member, members};
 use super::workspace::{GATE, Job, structure_gaps};
 use crate::classes::{WORD, compiled};
-use crate::control_text::{ExpectedPanic, Reader, Start, live_text};
+use crate::control_text::{ExpectedPanic, Ignore, Reader, Start, live_text};
 use crate::json::{Integer, Object, Text, Value};
 use crate::selector::{Keepers, Kept, selection_of};
 use crate::text::text;
@@ -40,6 +40,10 @@ const LOOM: &str = "loom";
 
 /// The job whose test build runs under address sanitizer.
 const ASAN: &str = "asan";
+
+/// The jobs whose citations are cases of a runner: a control of such a job is judged
+/// against its runner's cases and never against a Rust item.
+const RUN: [&str; 2] = ["tlc", "quint"];
 
 /// The enveloped domains, each credited from its own receipt and judged by its job's structure.
 pub(super) const ENVELOPED: [&str; 2] = ["asan", "qemu"];
@@ -567,7 +571,7 @@ impl<'a> Catalog<'a> {
     /// `runner_text` returns the fault of [`Runner::outcomes`] when the Quint runner's cases
     /// cannot be listed.
     pub(super) fn runner_text(&mut self, test: &Text, job: &str) -> Result<Option<Text>, Fault> {
-        let Some(runner) = ["tlc", "quint"].into_iter().find(|runner| *runner == job) else {
+        let Some(runner) = RUN.into_iter().find(|runner| *runner == job) else {
             return Ok(None);
         };
         // The cases are listed first, and an id that holds a lone surrogate names none.
@@ -821,6 +825,126 @@ impl<'a> Catalog<'a> {
                 Err(Text::from(words.unwrap_or_else(none)))
             }
         })
+    }
+
+    /// Whether the command of the lane `job` selects ignored tests: a qualified lane whose
+    /// entry holds a truthy `ignored` member, which says that its selection stands among
+    /// the ignored tests. Every other lane's command runs the tests that no `ignore` holds.
+    fn selects_ignored(&self, job: &str) -> bool {
+        let Value::Object(inventory) = self.inventory else {
+            return false;
+        };
+        let Some(Value::Object(qualified)) = inventory.get("qualified") else {
+            return false;
+        };
+        match qualified.get(job) {
+            Some(Value::Object(entry)) => entry.get("ignored").is_some_and(python::truthy),
+            _ => false,
+        }
+    }
+
+    /// Whether an `ignored` list of the declared inventory holds `test`: a list of a crate's
+    /// `ignored` map, of the `miri` or the `asan` entry or of a `loom` module, each of which
+    /// the declaration fills from the registry's rows. Such an ignore is a declared one,
+    /// which the rule of a declared ignore judges for the lanes that run none.
+    fn declares_ignore(&self, test: &Text) -> bool {
+        fn lists(value: &Value, test: &Text, ignored: bool) -> bool {
+            match value {
+                Value::Array(names) if ignored => names
+                    .iter()
+                    .any(|name| matches!(name, Value::String(name) if name == test)),
+                Value::Object(members) => members
+                    .iter()
+                    .any(|(key, member)| lists(member, test, ignored || *key == "ignored")),
+                _ => false,
+            }
+        }
+        lists(self.inventory, test, false)
+    }
+
+    /// `ignored` returns why the lane of a record of `job` does not run the cited `test`
+    /// that `resolved` places and [`Self::unresolved`] admits for `builds`, or `None`. A
+    /// lane whose command selects no ignored test ([`Self::selects_ignored`]) does not run
+    /// a test function that its source ignores where no registry declares the ignore
+    /// ([`Self::declares_ignore`]): one
+    /// behind a direct `ignore`, and one behind a `cfg_attr` that applies `ignore` under a
+    /// predicate that holds in a build of the lane that holds the function. A predicate
+    /// that such a build's tables leave undecided refuses the citation too. A build that
+    /// is not shown to hold the function, as one whose way to it the reader cannot weigh,
+    /// says nothing of it: the citation stands by the builds that hold it. The function
+    /// is read from the one root that a control's text is read from; a cited case of a
+    /// runner, of a checker and of a target that runs its own harness is no such function
+    /// and is passed.
+    ///
+    /// # Errors
+    ///
+    /// The faults of [`Self::resolved_item`] for the place's root and of the source's read.
+    fn ignored(
+        &mut self,
+        test: &Text,
+        job: &str,
+        resolved: Resolved<'_>,
+        builds: Builds,
+    ) -> Result<Option<Text>, Fault> {
+        // A citation of a job with a runner is a case of that runner, and no runner is asked.
+        if self.selects_ignored(job) || RUN.contains(&job) {
+            return Ok(None);
+        }
+        let (krate, read) = match resolved {
+            Resolved::Library(Some(krate)) => match self.scoped(krate)? {
+                Ok(false) => (krate, Read::From(Origin::Library)),
+                _ => return Ok(None),
+            },
+            Resolved::Holder(place) | Resolved::Target(place) => {
+                (place.krate, self.origin(place, false)?)
+            }
+            Resolved::Lane(place) => (place.krate, self.origin(place, true)?),
+            _ => return Ok(None),
+        };
+        let Read::From(origin) = read else {
+            return Ok(None);
+        };
+        let Some(key) = item_key(test, krate, origin, builds) else {
+            return Ok(None);
+        };
+        let (name, start) = (OsStr::new(&key.1), key.2.start());
+        let profiled = self.profiled()?;
+        let mut undecided = false;
+        let lane = builds.each().into_iter();
+        for build in lane.filter(|build| build.mode != Mode::Kani) {
+            let gate = &mut |attributes: &str| build.compiles(&key.1, attributes, profiled);
+            let reader = &mut self.reader;
+            if !matches!(
+                reader.declares_test_in(&key.0, name, start, build.name(), gate),
+                Ok(true)
+            ) {
+                continue;
+            }
+            let found = reader.ignores_in(&key.0, name, start, build.name(), gate)?;
+            // A declared ignore is the registry's to answer for, in each lane.
+            if !found.is_empty() && self.declares_ignore(test) {
+                return Ok(None);
+            }
+            for ignore in found {
+                let held = match ignore {
+                    Ignore::Always => Some(true),
+                    Ignore::Under(predicate) => build.weighs(&key.1, &predicate, profiled),
+                    Ignore::Unread => None,
+                };
+                match held {
+                    Some(true) => {
+                        let words = " carries an ignore in its source that no registry \
+                                     declares, and the command of its lane runs no ignored test";
+                        return Ok(Some(text!(*test, words)));
+                    }
+                    Some(false) => {}
+                    None => undecided = true,
+                }
+            }
+        }
+        let words = " carries an ignore in its source under a condition that the reader \
+                     cannot weigh for the build of its lane";
+        Ok(undecided.then(|| text!(*test, words)))
     }
 
     /// `flags` returns the `flags` of the first site named `test` in the declaration of the
@@ -1587,6 +1711,10 @@ impl Catalog<'_> {
                 self.unresolved(test, required.resolved(test, job, module), builds)?
             {
                 refusals.push(refusal("nonexistent-test", named(), reason));
+            } else if let Some(reason) =
+                self.ignored(test, word, required.resolved(test, job, module), builds)?
+            {
+                refusals.push(refusal("ignored-required-test", named(), reason));
             }
         }
         for control in controls {

@@ -6040,3 +6040,101 @@ fn a_test_behind_an_attribute_of_rustversion_is_undecided_and_a_plain_test_count
     let undecided = "a condition the reader cannot weigh: #[rustversion::stable]";
     assert!(words.contains(undecided), "{words}");
 }
+
+/// The inventory of [`IGNORING_SOURCES`]: the integration target `ignoring` of the crate
+/// `far`, whose tests the `workspace` job's holder and the qualified lane `nightly` cite.
+/// It declares one ignore, of the test `declared`. The lane's command selects no ignored
+/// test as the entry stands.
+const IGNORING: &str = r#"{"baseline": "b1", "loom": {},
+  "qualified": {
+    "nightly": {"crate": "far", "target": "ignoring", "ignored": false,
+                "rows": [{"tests": ["skipped", "plain", "declared"]}]}},
+  "ordinary": {
+    "k": {"required": {"k": {"catalog": "workspace", "tests": ["m::t"]}}, "ignored": {}},
+    "far": {"required": {"ignoring": {"tests": ["skipped", "reasoned", "plain", "off_miri",
+                                                "on_windows", "featured", "noted",
+                                                "declared"]}},
+            "ignored": {"ignoring": ["declared"]}}}}"#;
+
+/// An integration target with a test behind a direct `ignore`, one behind an `ignore` with
+/// a reason, a plain test, a test that a `cfg_attr` ignores outside Miri and one that it
+/// ignores on Windows, a test that a `cfg_attr` ignores under a feature, and a test whose
+/// comment and doc text alone spell the attribute.
+const IGNORING_SOURCES: [(&str, &str); 4] = [
+    ("crates/k/Cargo.toml", "[package]\nname = \"k\"\n"),
+    (
+        "crates/k/src/lib.rs",
+        "mod m {\n    #[test]\n    fn t() {\n        assert!(true)\n    }\n}\n",
+    ),
+    ("crates/far/Cargo.toml", "[package]\nname = \"far\"\n"),
+    (
+        "crates/far/tests/ignoring.rs",
+        concat!(
+            "#[test]\n#[ignore]\nfn skipped() {}\n\n",
+            "#[ignore = \"slow\"]\n#[test]\nfn reasoned() {}\n\n",
+            "#[test]\nfn plain() {}\n\n",
+            "#[test]\n#[cfg_attr(not(miri), ignore)]\nfn off_miri() {}\n\n",
+            "#[test]\n#[cfg_attr(windows, ignore = \"slow there\")]\nfn on_windows() {}\n\n",
+            "#[test]\n#[cfg_attr(feature = \"slow\", ignore)]\nfn featured() {}\n\n",
+            "// #[ignore]\n#[doc = \"#[ignore]\"]\n#[test]\nfn noted() {}\n\n",
+            "#[test]\n#[ignore]\nfn declared() {}\n",
+        ),
+    ),
+];
+
+/// A lane whose command selects no ignored test does not run a test that its source
+/// ignores. Where no registry declares the ignore, a citation of a test behind a direct
+/// `ignore`, with a reason or without, is refused, and so is one behind a `cfg_attr` that
+/// applies `ignore` under a predicate that holds in the build of the citing lane. A
+/// predicate that the build's tables leave undecided refuses the citation too. A predicate
+/// that fails in that build ignores nothing, and neither does the attribute's text in a
+/// comment or a literal. A qualified lane whose entry says that its selection stands
+/// among the ignored tests runs them, and its citation of such a test is admitted. An
+/// ignore that the inventory declares is judged as before: refused as a declared ignore
+/// for the `workspace` job, and admitted for a lane whose entry selects the test itself.
+#[test]
+fn a_cited_test_that_its_source_ignores_is_refused_unless_its_lane_selects_ignored_tests() {
+    let inventory = json::parse(IGNORING).unwrap();
+    let cited = |tests: &[&str]| {
+        let records = [cites("a", tests, &[])];
+        of_record(&judged_in(&IGNORING_SOURCES, &inventory, &records), "a")
+    };
+    assert_eq!(cited(&["m::t", "plain", "on_windows", "noted"]), []);
+    let ignored = |test: &str| {
+        let words = "carries an ignore in its source that no registry declares, and the \
+                     command of its lane runs no ignored test";
+        (
+            "ignored-required-test".to_owned(),
+            format!("{test} {words}"),
+        )
+    };
+    for test in ["skipped", "reasoned", "off_miri"] {
+        assert_eq!(cited(&[test]), [ignored(test)], "{test}");
+    }
+    let undecided = "featured carries an ignore in its source under a condition that the \
+                     reader cannot weigh for the build of its lane";
+    let expected = [("ignored-required-test".to_owned(), undecided.to_owned())];
+    assert_eq!(cited(&["featured"]), expected);
+
+    let by_lane = |inventory: &str, test: &str| {
+        let cited = ("nightly", &[test][..], &[][..]);
+        let found = of_the_record(inventory, &IGNORING_SOURCES, &["nightly"], cited, "k");
+        // The fixture's workflow places the lane's job outside the gate's needs.
+        found.map(|mut found| {
+            found.retain(|(code, _)| code != "gate-structure");
+            found
+        })
+    };
+    assert_eq!(by_lane(IGNORING, "plain"), Ok(Vec::new()));
+    assert_eq!(by_lane(IGNORING, "skipped"), Ok(vec![ignored("skipped")]));
+    let selecting = IGNORING.replace("\"ignored\": false", "\"ignored\": true");
+    assert_ne!(selecting, IGNORING);
+    assert_eq!(by_lane(&selecting, "skipped"), Ok(Vec::new()));
+    // The declared ignore keeps today's answers in both lanes.
+    let declared = (
+        "ignored-required-test".to_owned(),
+        "declared is a declared ignore".to_owned(),
+    );
+    assert_eq!(cited(&["declared"]), [declared]);
+    assert_eq!(by_lane(IGNORING, "declared"), Ok(Vec::new()));
+}
