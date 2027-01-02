@@ -512,7 +512,7 @@ fn every_start_prefix_fault_preserves_minted_tokens_and_custody() {
                         before,
                         "start cut {index}"
                     );
-                    let recovered =
+                    let (recovered, _) =
                         Attempt::recovered(&store, verified_job(&store, &admission)).unwrap();
                     assert!(directory.join("reservation").exists(), "start cut {index}");
                     attempt = recovered.unwrap();
@@ -555,7 +555,7 @@ fn every_start_prefix_fault_preserves_minted_tokens_and_custody() {
                         Attempt::current(&store, verified_job(&store, &admission)),
                         Err(super::super::Error::Held("attempt record missing"))
                     ));
-                    let recovered =
+                    let (recovered, _) =
                         Attempt::recovered(&store, verified_job(&store, &admission)).unwrap();
                     assert!(recovered.is_none(), "start cut {index}");
                     assert!(!directory.exists(), "start cut {index}");

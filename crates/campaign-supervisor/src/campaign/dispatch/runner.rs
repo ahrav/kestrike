@@ -847,7 +847,12 @@ impl Dispatcher<'_> {
                             .error(Error::from(error).about(format_args!("job {id}")));
                     }
                     let before = self.jobs.counts.get(&id).copied();
-                    match self.jobs.reconcile_job(self.store, self.custody, &id) {
+                    // The session census was counted ahead of this start, so it
+                    // charges no directory that recovery can remove here.
+                    let recovered =
+                        self.jobs
+                            .reconcile_job(self.store, self.custody, &id, &mut None);
+                    match recovered {
                         Ok(Some((completed, emit))) => {
                             // A start that failed before minting leaves the
                             // previous attempt, which the census already

@@ -393,34 +393,36 @@ impl Attempt {
     /// In every other state this writes nothing and reads as
     /// [`Attempt::current`] does: an empty last directory holds with
     /// `attempt record missing`, and reconciliation holds an attempt that
-    /// has no reservation and no finish.
+    /// has no reservation and no finish. The flag says whether this call
+    /// removed a directory.
     pub(crate) fn recovered(
         store: &Store,
         job: Verified<Admission>,
-    ) -> Result<Option<Self>, Error> {
+    ) -> Result<(Option<Self>, bool), Error> {
         let Some(listed) = history(store, job.record())? else {
-            return Ok(None);
+            return Ok((None, false));
         };
         let (root, maximum) = (&listed.0, listed.1);
         if maximum == 0 {
-            return Ok(None);
+            return Ok((None, false));
         }
         let entry = name(&format!("{maximum:04}"));
         let cut = cut_start(store, root, &entry);
         let cut = cut.filter(|_| mintable(store, &job, &listed));
         if cut == Some(Cut::Minted) {
             store.rmdir(root, &entry)?;
-            return match maximum - 1 {
-                0 => Ok(None),
-                number => load(store, job, root, number).map(Some),
+            let current = match maximum - 1 {
+                0 => None,
+                number => Some(load(store, job, root, number)?),
             };
+            return Ok((current, true));
         }
         let current = load(store, job, root, maximum)?;
         if cut == Some(Cut::Recorded) {
             store.barrier(current.record.read())?;
             crate::custody::charge(store, &current.directory, current.identity())?;
         }
-        Ok(Some(current))
+        Ok((Some(current), false))
     }
 
     pub fn identity(&self) -> &Text {

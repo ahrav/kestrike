@@ -332,6 +332,31 @@ fn a_crash_after_attempt_publication_and_before_charge_is_recovered() {
     assert!(attempt_path(&host, &job).join("finished").exists());
 }
 
+/// A census counts every numbered directory as one concluded attempt. A
+/// triage recovery can count it ahead of the job recovery, which then
+/// removes the directory that a cut start left empty: the count that the
+/// session goes on with holds no charge for it.
+#[test]
+#[ignore = "needs a delegated cgroup-v2 user scope named by CAMPAIGN_CGROUP_ROOT"]
+fn a_removed_directory_leaves_no_charge_in_the_census() {
+    use crate::campaign::census::Census;
+    let _processes = processes();
+    let host = Host::new("removed-charge");
+    let store = Store::open(&host.case.state).unwrap();
+    let config = host.config(&store, &[("slots", 1)]);
+    let job = host.job(&store, 0, "upload", Purpose::Campaign, 2);
+    let charged = |census: &Census| census.usage(&store, &config).unwrap().inodes;
+    let without = charged(&Census::count(&store).unwrap());
+    fs::create_dir_all(attempt_path(&host, &job)).unwrap();
+    let mut census = Some(Census::count(&store).unwrap());
+    assert!(charged(census.as_ref().unwrap()) > without);
+    let mut custody = host.custody();
+    super::super::recover_counted(&store, &mut custody, &mut census).unwrap();
+    assert!(!attempt_path(&host, &job).exists());
+    let counted = Census::cached(&mut census, &store).unwrap();
+    assert_eq!(charged(&counted), without);
+}
+
 /// `dispatch` is killed at the first sync at which one job's numbered
 /// directory stands ahead of its reservation: at the cut `minted` the
 /// directory is empty, and at the cut `published` it holds the `attempt`

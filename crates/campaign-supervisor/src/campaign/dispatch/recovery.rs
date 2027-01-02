@@ -174,7 +174,7 @@ impl Jobs {
         let ids: Vec<_> = self.records.keys().cloned().collect();
         let mut pending = Vec::new();
         for id in ids {
-            match self.reconcile_job(store, custody, &id) {
+            match self.reconcile_job(store, custody, &id, census) {
                 Ok(Some((completed, emit))) => {
                     pending.push((id, completed.finished().record().clone(), emit))
                 }
@@ -230,14 +230,20 @@ impl Jobs {
     /// start that was cut ahead of its reservation, as
     /// [`Attempt::recovered`] states it. Nothing of such an attempt ran, so
     /// the repair touches no cgroup. The flag of a completion says whether
-    /// this call found the attempt charged, behind that repair.
+    /// this call found the attempt charged, behind that repair. A census in
+    /// `census` was counted ahead of this call and charges every numbered
+    /// directory, so a removal clears it and the next decision counts anew.
     pub(super) fn reconcile_job(
         &mut self,
         store: &Store,
         custody: &mut Custody,
         id: &str,
+        census: &mut Option<crate::campaign::census::Census>,
     ) -> Result<Option<(crate::attempt::Completed, bool)>, Error> {
-        let current = Attempt::recovered(store, self.read(store, id)?)?;
+        let (current, removed) = Attempt::recovered(store, self.read(store, id)?)?;
+        if removed {
+            *census = None;
+        }
         let Some(current) = current else {
             if crate::attempt::settlement_entries(
                 store,

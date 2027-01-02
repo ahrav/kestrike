@@ -1402,7 +1402,7 @@ fn recovery_removes_an_empty_directory_only_behind_an_attempt_that_is_tried_agai
         assert_eq!(f.path("pin").exists(), pinned, "{row}");
         let before = snapshot(&f.case.state);
         let recovered = match Attempt::recovered(&f.store, verified_job(&f.store, &f.job)) {
-            Ok(current) => Ok(current.map(|attempt| attempt.number())),
+            Ok((current, _)) => Ok(current.map(|attempt| attempt.number())),
             Err(crate::attempt::Error::Held(reason)) => Err(reason),
             Err(error) => panic!("{row}: {error:?}"),
         };
@@ -1532,7 +1532,9 @@ fn recovery_repairs_a_cut_start_only_behind_what_a_start_asks() {
             let recovered = Attempt::recovered(&f.store, verified_job(&f.store, &f.job));
             let after = snapshot(&f.case.state);
             let recovered = match recovered {
-                Ok(current) => Ok(current.map_or(0, |attempt| attempt.number())),
+                Ok((current, removed)) => {
+                    Ok((current.map_or(0, |attempt| attempt.number()), removed))
+                }
                 Err(crate::attempt::Error::Held(reason)) => Err(reason),
                 Err(error) => panic!("{row}: {error:?}"),
             };
@@ -1540,17 +1542,17 @@ fn recovery_repairs_a_cut_start_only_behind_what_a_start_asks() {
             if after == before {
                 let refused = match tail {
                     Tail::Empty => Err("attempt record missing"),
-                    Tail::Record | Tail::RecordBeside => Ok(number),
+                    Tail::Record | Tail::RecordBeside => Ok((number, false)),
                 };
                 assert_eq!(recovered, refused, "{row}");
                 continue;
             }
             repaired.push(row.clone());
             if tail == Tail::Empty {
-                assert_eq!(recovered, Ok(number - 1), "{row}");
+                assert_eq!(recovered, Ok((number - 1, true)), "{row}");
                 expected.remove(last);
             } else {
-                assert_eq!(recovered, Ok(number), "{row}");
+                assert_eq!(recovered, Ok((number, false)), "{row}");
                 let reservation = last.join("reservation");
                 expected.insert(reservation.clone(), after[&reservation].clone());
                 let identity = text(&format!("{id}-{number:04}"));

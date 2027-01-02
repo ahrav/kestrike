@@ -429,7 +429,7 @@ fn recovery_removes_an_empty_last_number_and_no_other_entry() {
         let current = |recovery: bool| {
             let job = verified_job(&store, &job);
             let found = if recovery {
-                Attempt::recovered(&store, job)
+                Attempt::recovered(&store, job).map(|(current, _)| current)
             } else {
                 Attempt::current(&store, job)
             };
