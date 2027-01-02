@@ -466,8 +466,9 @@ fn an_end_that_rests_on_a_sample_of_either_tenure_proves_no_failure() {
 /// ahead of its capture, and the next tenure lost it. With the sample in the earlier tenure the
 /// live-only one landed. No order lands the plain attempt and loses nothing, and the cut can
 /// have captured that one. So the entry is lost wherever the sample was read, as it is for
-/// two such attempts with no sample beside them. With one attempt and a sample that alone puts
-/// the plain one past its deadline, the readings part. Three controls lose the entry by a
+/// two such attempts with no sample beside them. In the last history the one sample that the end
+/// needs would put the plain attempt behind it past its deadline too. Nobody knows that the end
+/// read it, so the loss stands there as well, though an order without one exists. Three controls lose the entry by a
 /// sample of one tenure: one records
 /// its tenure, one bears it out alone, and in the second only the earlier tenure can have
 /// read it, from behind the activation, so the end that it makes legal stands behind the
@@ -485,11 +486,9 @@ fn a_landing_that_only_a_sample_of_either_tenure_admits_is_lost() {
         assert_eq!(defined, Some(LOST), "{history}");
         assert_eq!(word(&steps(history)), Ok(Some(LOST)), "{history}");
     }
-    let parts = failure(&steps("T A1<5 C3?~@10 nxA B4w? B5?<9 0<B T<0"));
-    assert!(
-        matches!(parts, Err(Inconclusive::UnplacedSample { .. })),
-        "{parts:?}"
-    );
+    let alone = "T A1<5 C3?~@10 nxA B4w? B5?<9 0<B T<0";
+    assert_eq!(definition(&rows(&steps(alone)).expect(alone), K), None);
+    assert_eq!(word(&steps(alone)), Ok(Some(LOST)));
     for placed in [
         "T<0 A1w?<5 A2?<9 m@5 C3?@10 nxA 1<A T<1",
         "A1<5 0<A (1nxA T<0 C2?~@10 )1 m@1",

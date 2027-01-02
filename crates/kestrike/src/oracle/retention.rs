@@ -817,6 +817,11 @@ fn joined(readings: Vec<Result<Kept, Failure>>) -> Judged {
     }
 }
 
+/// The loss that a reading with an order has all the same.
+fn lost(read: Judged) -> Option<Failure> {
+    read.ok()?.ok()?.loss()
+}
+
 /// What a key that passes as `kept` keeps beside another reading of its rows. Where it fails
 /// there, the rows fit a right run and a wrong one, and the key has no pass.
 fn doubted(mut kept: Kept, doubt: Doubt, read: Judged) -> Judged {
@@ -824,7 +829,9 @@ fn doubted(mut kept: Kept, doubt: Doubt, read: Judged) -> Judged {
         Ok(other) => return Ok(Ok(kept.in_doubt(&other))),
         Err((_, Violation { op, .. })) => {
             let reason = match doubt {
-                Doubt::Beside | Doubt::Wherever => Inconclusive::UnplacedSample { op },
+                Doubt::Beside | Doubt::Wherever | Doubt::Lost => {
+                    Inconclusive::UnplacedSample { op }
+                }
                 Doubt::Again | Doubt::Read | Doubt::Barred => Inconclusive::UnknownExclusion { op },
             };
             kept.doubt = kept.doubt.or(Some(reason));
@@ -1164,7 +1171,8 @@ fn each_key(
                 let holds = |effect: &Row, row: &Row| {
                     let (here, elsewhere) = asks(effect, row);
                     let read = doubt != Some(Doubt::Beside) || !beside(effect, row);
-                    let wherever = doubt == Some(Doubt::Wherever) && row.ends_by_expiry();
+                    let wherever = matches!(doubt, Some(Doubt::Wherever | Doubt::Lost))
+                        && row.ends_by_expiry();
                     let lands = doubt == Some(Doubt::Barred) && !row.ends_by_expiry();
                     here && read && !lands && (!elsewhere || wherever)
                 };
@@ -1180,9 +1188,12 @@ fn each_key(
             let placings = rests.map_or_else(|| Some(Vec::new()), |_| placings(&live, key, log));
             let judged = match (rests, placings) {
                 (Some(end), None) => {
-                    let judged = judge(&live, Some(Doubt::Wherever));
-                    let unread = |_| Err(Inconclusive::UnreadPlaces { op: end.op });
-                    judged.and_then(|judged| judged.map_or_else(|failure| Ok(Err(failure)), unread))
+                    let unread = Inconclusive::UnreadPlaces { op: end.op };
+                    judge(&live, Some(Doubt::Wherever)).and_then(|judged| match judged {
+                        Err(failure) => Ok(Err(failure)),
+                        Ok(_) => lost(judge(&live, Some(Doubt::Lost)))
+                            .map_or(Err(unread), |of| Ok(Err(of))),
+                    })
                 }
                 (_, placings) => {
                     let placings = placings.unwrap_or_default();
@@ -1209,6 +1220,19 @@ fn each_key(
                             Ok(Ok(kept)) => doubted(kept, doubt, read(Some(doubt))),
                             judged => judged,
                         });
+                    // What only a sample speaks against that an end need not have read is a loss.
+                    let parted = |reason: &Inconclusive| {
+                        matches!(reason, Inconclusive::UnplacedSample { .. })
+                    };
+                    let open = match &judged {
+                        Ok(Ok(kept)) => kept.doubt.as_ref().is_some_and(parted),
+                        Err(reason) => parted(reason),
+                        Ok(Err(_)) => false,
+                    };
+                    let loss = open
+                        .then(|| lost(judge(&live, Some(Doubt::Lost))))
+                        .flatten();
+                    let judged = loss.map_or(judged, |loss| Ok(Err(loss)));
                     // The landings of an attempt leave it out behind such a clock, and that would
                     // settle the account. Its word is kept at unknown on purpose.
                     let barred = |row: &&&Row| {

@@ -63,6 +63,9 @@ pub(super) enum Doubt {
     /// no attempt from landing. Every order that some place of the samples allows is one here.
     /// So a key with no order here has none, and one that has an order proves nothing.
     Wherever,
+    /// The same, and the second of an end binds nothing behind it. A loss here stands where
+    /// only a sample that an end need not have read speaks against it.
+    Lost,
 }
 
 /// A drop of `cut` by the tenure that had activated from it.
@@ -454,6 +457,8 @@ impl<'r, 'l> Orders<'r, 'l> {
             (Transition::Next(refused), Some(landed)) => Transition::Open { refused, landed },
             (key, _) => key,
         };
+        let binds = self.doubt != Some(Doubt::Lost) || !self.ops[step.i].ends_by_expiry();
+        let second = if binds { second } else { 0 };
         let read = self.read_ahead[step.i][self.index(step.at)].max(second);
         let key = key.map(&from.key, |key| key.past(read));
         self.take(&from, step, key, all).ok_or(None)
