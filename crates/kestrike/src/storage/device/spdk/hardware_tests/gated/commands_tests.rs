@@ -2858,6 +2858,7 @@ fn the_owner_command_lodges_its_armed_record_ahead_of_its_tenure_and_ends_where_
             };
             // Another start's record stands at the armed name, so this owner cannot confirm its own.
             let (state, base) = (cycle.state.clone(), exercise.base.clone());
+            cycle.launched(1, 1_000_000, &stream(3));
             assert_eq!(Armed::lodged(&state, &base, 1, &stream(3)), Ok(()));
             let log = custody::Log::default();
             let made = cycle.kind(&log)(Binder::new(cycle.host.clone(), state.clone()), None);
@@ -5801,6 +5802,7 @@ fn the_start_s_binder_hands_its_unit_the_instant_and_the_stream_s_refills_size_t
     };
     let refused = carried(&many).unwrap_err();
     assert!(refused.starts_with("the sizing: "), "{refused}");
+    cycle.launched(1, 1_000_000, &given);
     let read = || Armed::read(&cycle.state, &exercise.base, 1).unwrap();
     let behind = |exit: i32, crash: &Given| super::commands::behind_launch(exit, &exercise, crash);
     assert_eq!(
@@ -5863,6 +5865,7 @@ fn the_start_s_binder_hands_its_unit_the_instant_and_the_stream_s_refills_size_t
         pace_ms: longest,
         ..given
     };
+    cycle.launched(2, 1_000_000, &inside);
     assert_eq!(super::commands::armed(&exercise, &inside), 0);
     let bounds = Armed::read(&state, &exercise.base, 2).unwrap().unwrap();
     assert_eq!((bounds.rounds, bounds.pace_ms), (Some(1), Some(longest)));
@@ -6040,6 +6043,7 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_the_two_
     );
     cycle.started(4);
     opened(&cycle, 4, Opened::Cold);
+    cycle.launched(4, 1_000_000, &held);
     assert_eq!(super::commands::armed(&exercise(&cycle), &held), 0);
     let read_back = super::instants::Armed::read(&cycle.state, &cycle.base(), 4);
     let read_back = read_back
@@ -6065,6 +6069,7 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_the_two_
     );
     cycle.started(6);
     opened(&cycle, 6, Opened::Cold);
+    cycle.launched(6, 1_000_000, &late(200_000));
     assert_eq!(super::commands::armed(&exercise(&cycle), &late(200_000)), 0);
     let behind_late = [false, false, false, false, true];
     assert_eq!(
@@ -6150,6 +6155,7 @@ fn streamed() -> custody::Cycle {
     let tenure = tenure_record(&cycle.base(), 1);
     std::fs::write(cycle.state.join(record_name("tenure", 1)), tenure).unwrap();
     let exercise = Exercise::read(&cycle.var()).unwrap();
+    cycle.launched(1, 1_000_000, &stream_of(2));
     assert_eq!(super::commands::armed(&exercise, &stream_of(2)), 0);
     cycle
 }
@@ -6251,6 +6257,7 @@ fn a_start_ahead_of_its_launch_answers_as_before_where_each_open_record_stands_d
     cycle.started(2);
     opened_at(&cycle, 2, true);
     let exercise = Exercise::read(&cycle.var()).unwrap();
+    cycle.launched(2, 1_000_000, &stream_of(2));
     assert_eq!(super::commands::armed(&exercise, &stream_of(2)), 0);
     assert_eq!(
         admitted(&cycle),

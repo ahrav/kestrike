@@ -28,7 +28,7 @@ use super::crash::{
     Handed, Interrupted, Reads, Reused, Stream, admitted, behind_late, checking, filled, judged,
     late_marked, reusing, reusing_with, ruled, unreached, voided,
 };
-use super::crash_tests::{Cycle, WORKLOAD, check, fill, launched, tagged};
+use super::crash_tests::{Cycle, WORKLOAD, check, fill, given_to, launched, tagged};
 use super::instant_tests::heard;
 use super::instants::{
     self, ASKED, Armed, Given, Instant, Record, Turn, Watch, line, recorded, refilled, watching,
@@ -4108,10 +4108,11 @@ fn a_mark_of_late_on_an_earlier_start_is_read_for_a_judged_start_with_no_instant
     assert_eq!(late_marked(counted.dir(), counted.base(), 2), Ok(None));
 }
 
-/// The four readers of a start that `late` or a stream sized refuse it where its armed record is gone and where the one
-/// that stands is another launch's: the search for a mark of `late` in a cycle, the lookup of the `late` that a
-/// refused open stands behind, `settle`, and the size of the log that the zone exercise's next tenure takes. Read as no
-/// instant, a lost record gives the first two no `late` and the last one a log with no refill.
+/// The readers of a start that `late` or a stream sized refuse it where its armed record is gone and where the one that
+/// stands is another launch's: the lookup of the `late` that a refused open stands behind, `settle`, and the size of the
+/// log that the zone exercise's next tenure takes. The search for a mark of `late` refuses another launch's record;
+/// ahead of it the check refuses a lost one. Read as no instant, a lost record gives the lookup no `late` and the zone
+/// exercise a log with no refill.
 #[test]
 fn an_armed_record_that_is_gone_or_another_launch_s_is_refused_by_the_marks_the_settle_and_the_zone_s_log()
  {
@@ -4133,18 +4134,15 @@ fn an_armed_record_that_is_gone_or_another_launch_s_is_refused_by_the_marks_the_
         };
         let readings = || {
             [
-                late_marked(dir, base, 2).map(|marked| marked.is_some()),
                 behind_late(dir, base, 2).and_then(|(late, refused)| refused.map_or(Ok(late), Err)),
                 super::zone::log_of(exercise, dir, 1).map(|log| log > 0),
             ]
         };
-        assert_eq!(
-            readings(),
-            [Ok(true), Ok(true), Ok(true)],
-            "the whole records"
-        );
+        let marked = || late_marked(dir, base, 2).map(|marked| marked.is_some());
+        assert_eq!(readings(), [Ok(true), Ok(true)], "the whole records");
+        assert_eq!(marked(), Ok(true), "the whole records");
         let refused = |why: &str| {
-            assert_eq!(readings(), [(); 3].map(|()| Err(why.to_owned())));
+            assert_eq!(readings(), [(); 2].map(|()| Err(why.to_owned())));
             let (exit, told) = settled();
             assert!(exit == 2 && told.contains(why), "{exit}: {told}");
         };
@@ -4152,6 +4150,7 @@ fn an_armed_record_that_is_gone_or_another_launch_s_is_refused_by_the_marks_the_
         let other =
             "cell-armed.1 is another start's: it states another digest than cell-start.1 has";
         refused(other);
+        assert_eq!(marked(), Err(other.to_owned()));
         let word = behind_late(dir, base, 2);
         let named = Ok((true, Some(other.to_owned())));
         assert_eq!(
@@ -4168,7 +4167,8 @@ fn an_armed_record_that_is_gone_or_another_launch_s_is_refused_by_the_marks_the_
         );
         // A start that was given no instant is read as one by all four, with no armed record.
         launched(base, (FIRST_BOOT, 1_000_000), 1, &Given::default());
-        assert_eq!(readings(), [Ok(false), Ok(false), Ok(true)]);
+        assert_eq!(readings(), [Ok(false), Ok(true)]);
+        assert_eq!(marked(), Ok(false));
         let (exit, told) = settled();
         let unarmed = "the last start was not armed with late";
         assert!(exit == 2 && told.contains(unarmed), "{exit}: {told}");
@@ -4269,6 +4269,7 @@ fn checks_behind_a_distant_last_start() {
         &delay,
         |_| {
             let unmarked = read(check(exercise));
+            launched(base, (FIRST_BOOT, 1_000_000), 1, &late(TIMEOUT_US));
             let lodged = Armed::lodged(dir, base, 1, &late(TIMEOUT_US));
             (unmarked, lodged, read(check(exercise)))
         },
@@ -5330,6 +5331,7 @@ fn a_reuse_behind_late_goes_on_past_an_error_and_takes_no_row_for_it_and_any_oth
                         instant: Some(Instant::Streaming),
                         ..Given::default()
                     };
+                    launched(&exercise.base, (FIRST_BOOT, 1_000_000), 1, &streaming);
                     let armed = super::commands::armed(exercise, &streaming);
                     assert_eq!(armed, 0, "the armed record of another instant");
                 }
@@ -6296,24 +6298,30 @@ fn second_tenure_of_the_marks_case(
                 read(check(exercise))
             });
             // An armed record of another instant beside a settle record alone.
-            put(
-                0,
-                &texts[0].replace("\"late\"", "\"payload-write-outstanding\""),
-            );
+            let other = |given: Given| {
+                cut(0);
+                given_to(base, 1, &given);
+            };
+            other(Given {
+                instant: Some(Instant::PayloadWrite),
+                ..Given::default()
+            });
             put(1, &line(&uncounted));
             put(2, &stated(&uncounted));
             let foreign = read(check(exercise));
             // An armed record of `streaming` beside the owner's record with its counts of late, over a ledger
             // that is short of a whole stream.
-            let streaming = texts[0]
-                .replace("\"late\"", "\"streaming\"")
-                .replace("\"rounds\":null", "\"rounds\":20")
-                .replace("\"pace_ms\":null", "\"pace_ms\":5");
-            assert_ne!(streaming, texts[0], "the armed text names the stream");
-            put(0, &streaming);
+            other(Given {
+                instant: Some(Instant::Streaming),
+                rounds: 20,
+                pace_ms: 5,
+                ..Given::default()
+            });
+            assert_ne!(text(0), texts[0], "the armed text names the stream");
             put(1, &texts[1]);
             let conflicting = read(check(exercise));
             let foreign = [foreign, conflicting];
+            launched(base, (FIRST_BOOT, 1_000_000), 1, given);
             for (at, text) in texts.iter().enumerate() {
                 put(at, text);
             }
@@ -7832,7 +7840,10 @@ fn behind_a_refused_open_a_scan_that_finishes_fails_the_cycle_on_a_hit_with_othe
             launched(base, (NEXT_BOOT, 2_000_000), 2, &given);
             let other = behind_refused(Some(key), None);
             let refused = check_report(dir, 3)["refused"].clone();
-            let bare = behind_refused(None, None).0;
+            let bare = (
+                behind_refused(None, None),
+                check_report(dir, 3)["refused"].clone(),
+            );
             launched(base, (NEXT_BOOT, 1_000_000), 2, &given);
             let another = (other, refused, bare);
             for name in planted.iter().chain([&record_name("check", 3)]) {
@@ -7878,10 +7889,14 @@ fn behind_a_refused_open_a_scan_that_finishes_fails_the_cycle_on_a_hit_with_othe
         json!(why),
         "the report states the refusal beside the failure"
     );
-    let none = (1, Value::Null);
+    let (bare, named) = bare;
     assert_eq!(
-        bare, none,
-        "over that refused record a scan of exact bytes is no result and no pass"
+        (stated(bare), named),
+        (
+            failing("refused", "check:open", Value::Null, Value::Null),
+            json!(why)
+        ),
+        "over that refused record a scan of exact bytes reads the refused open, which no instant excuses"
     );
     // The pattern invalidates the first version of key `twice` ahead of its second fill, so that hit stands at
     // an invalidated version as well, and the report names the key under both.

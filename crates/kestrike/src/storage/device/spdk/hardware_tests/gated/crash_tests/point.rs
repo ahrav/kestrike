@@ -512,13 +512,23 @@ fn a_point_s_check_withholds_its_result_for_each_record_that_does_not_show_the_h
         let writes = std::fs::read_to_string(dir.join(WRITES)).unwrap();
         let bare = unpublished(&writes, regions);
         reasons.push(("no publication", planted(dir, WRITES, &bare, exercise)));
-        let armed = record_name("armed", 1);
-        let other = std::fs::read_to_string(dir.join(&armed)).unwrap();
-        let other = other.replace("segment-write", "header-write");
-        reasons.push((
-            "another armed point",
-            planted(dir, &armed, &other, exercise),
-        ));
+        // The start record of a start that was given the other point, its armed record, and the two records of the hold
+        // bound to that start record, so the point alone is another.
+        let records = ["cell-start.1", "cell-armed.1", WRITES, TRIP].map(|name| dir.join(name));
+        let stood = records
+            .each_ref()
+            .map(|name| std::fs::read_to_string(name).unwrap());
+        let started = || super::super::reading::launched(dir, 1).unwrap();
+        let own = started();
+        std::fs::remove_file(&records[1]).unwrap();
+        given_to(base, 1, &given(State::HeaderWrite));
+        for (name, text) in records.iter().zip(&stood).skip(2) {
+            std::fs::write(name, text.replace(&own, &started())).unwrap();
+        }
+        reasons.push(("another armed point", unjudged(exercise)));
+        for (name, text) in records.iter().zip(stood) {
+            std::fs::write(name, text).unwrap();
+        }
         let end = record_name("end", 1);
         let clean = end_record(base, 1, Ended::Clean);
         state::publish(dir, &end, clean.as_bytes()).unwrap();

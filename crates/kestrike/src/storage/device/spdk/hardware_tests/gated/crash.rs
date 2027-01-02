@@ -1233,8 +1233,8 @@ impl Interrupted {
     /// [`Interrupted::halved`] holds the third
     /// condition of the arming, the count of acknowledged acts, for a reader that has the count of keys.
     ///
-    /// Behind those refusals `read` returns [`Armed::stated`]'s, for a start that was given an instant and whose armed
-    /// record is absent.
+    /// It takes what the start was given from [`Armed::told`], so a refusal that stands beside what the records say is
+    /// no error here. A caller that takes more from the start than a failure holds it to [`Armed::stated`].
     ///
     /// `read` adds the ordinal and accepted-open context to errors from `started`. It reads every record but
     /// the settle record, which [`Interrupted::with_settle`] reads for `check`.
@@ -1262,7 +1262,7 @@ impl Interrupted {
                 record_name("instant", ordinal)
             ));
         }
-        let armed = Armed::read(dir, base, ordinal)?;
+        let (armed, _) = Armed::told(dir, base, ordinal)?;
         let name = record_name("instant", ordinal);
         if let Some(record) = &record {
             flown(record, ordinal)?;
@@ -1318,8 +1318,6 @@ impl Interrupted {
                 "{name} names a range and states no fill in flight, whose ranges alone a watch takes"
             ));
         }
-        // The refusals above name what the owner's record claims. This one is of an armed record that is gone.
-        let armed = Armed::stated(dir, base, ordinal)?;
         Ok(Some(Self {
             ordinal,
             session: opening.session,
@@ -1772,6 +1770,7 @@ pub(super) fn reusing_with<C: Call>(
         let interrupted = Interrupted::read(dir, base, last)?;
         if let Some(interrupted) = &interrupted {
             interrupted.halved(exercise.keys)?;
+            Armed::stated(dir, base, interrupted.ordinal)?;
         }
         let armed = Armed::stated(dir, base, last)?;
         let late = armed.is_some_and(|armed| armed.instant == Instant::Late);
@@ -2677,15 +2676,14 @@ pub(super) fn misses(
 /// result. It reads no settle record: `settle` refuses a start that was not armed with `late`, and behind such
 /// a start no command reads one.
 ///
-/// It lists the armed records, the owner's records and the accepted opens of the directory and reads the first two
-/// of each start at or below `last`, by rising ordinal, so the first mark it names is the lowest start's and its
-/// cost follows the directory's entries, whatever the ordinal of the last start.
+/// It lists the armed records and the owner's records of the directory and reads those at or below `last`, by
+/// rising ordinal, so the first mark it names is the lowest start's and its cost follows the directory's
+/// entries, whatever the ordinal of the last start.
 ///
 /// # Errors
 ///
-/// `late_marked` returns the failure of a listing, the refusal of a record it reads, and an error for a
-/// record that a listing named and that is absent at its read: the mark of such a start is unread. So is the mark of
-/// a start with an accepted open whose armed record is absent, and `late_marked` returns [`Armed::stated`]'s refusal.
+/// `late_marked` returns the failure of either listing, the refusal of a record it reads, and an error for a
+/// record that a listing named and that is absent at its read: the mark of such a start is unread.
 pub(super) fn late_marked(dir: &Path, base: &Base, last: u64) -> Result<Option<String>, String> {
     let listed = |kind: &str| {
         let unlisted = |error: std::io::Error| format!("the {kind} records: {:?}", error.kind());
@@ -2694,25 +2692,20 @@ pub(super) fn late_marked(dir: &Path, base: &Base, last: u64) -> Result<Option<S
         Ok::<BTreeSet<u64>, String>(below.collect())
     };
     let (arms, records) = (listed("armed")?, listed("instant")?);
-    let opens = accepted_opens(dir, base, last)?;
-    let opens: BTreeSet<u64> = opens.into_iter().map(|(start, _)| start).collect();
     let left = |kind: &str, start: u64| {
         format!(
             "{} left its name behind the listing of the {kind} records",
             record_name(kind, start)
         )
     };
-    for start in &(&arms | &records) | &opens {
-        let mut armed = Armed::read(dir, base, start)?;
+    for &start in arms.union(&records) {
+        let armed = Armed::read(dir, base, start)?;
         let record = Record::read(dir, base, start)?;
         if armed.is_none() && arms.contains(&start) {
             return Err(left("armed", start));
         }
         if record.is_none() && records.contains(&start) {
             return Err(left("instant", start));
-        }
-        if opens.contains(&start) {
-            armed = Armed::stated(dir, base, start)?;
         }
         let mark = if armed.is_some_and(|armed| armed.instant == Instant::Late) {
             "was armed with late"
@@ -2749,16 +2742,13 @@ pub(super) fn behind_late(
 ) -> Result<(bool, Option<String>), String> {
     match instants::earlier(dir, base, last)? {
         Some((earlier, _)) if end_status(dir, earlier, base)? != Some(0) => {
-            match Armed::stated(dir, base, earlier) {
-                Ok(armed) => {
+            // The word of a refused armed record serves the failure alone.
+            match Armed::told(dir, base, earlier)? {
+                (None, Some(why)) => Err(why),
+                (armed, refused) => {
                     let late = armed.is_some_and(|armed| armed.instant == Instant::Late);
-                    Ok((late, None))
+                    Ok((late, refused))
                 }
-                // The word of a refused armed record serves the failure alone.
-                Err(why) if Armed::word(dir, base, earlier) == Some(Instant::Late) => {
-                    Ok((true, Some(why)))
-                }
-                Err(why) => Err(why),
             }
         }
         _ => Ok((false, None)),
@@ -2897,7 +2887,7 @@ fn unfinished(
     // hit that the tap read.
     let (late, refused) = behind_late(dir, base, last)?;
     if !late {
-        return Ok(None);
+        return refused.map_or(Ok(None), Err);
     }
     // The ledger's lock is taken once here and held through the reads below and the one publication, as
     // `concluded` holds the lock that the standing check left it: no two `check` commands of a state
@@ -3632,6 +3622,10 @@ fn unserved(
     interrupted
         .iter()
         .try_for_each(|start| start.halved(keys))?;
+    // A miss is judged by what these starts were given, so none is judged by a record that is refused.
+    for start in &interrupted {
+        Armed::stated(dir, base, start.ordinal)?;
+    }
     let Some(latest) = interrupted.pop() else {
         return Err(format!(
             "the reuse record of start {recovery} names an interrupted start, and the records of start \
@@ -3915,6 +3909,11 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// interruption read the ledger: a start that
 /// keeps its `None` beside no such record looks no name up.
 ///
+/// Where the armed record of an accepted start of the cycle, or of the judged one, is refused and [`Armed::told`] still
+/// reads what the records say, every failure stands so and not the two below alone: a standing failure of any rule,
+/// and a carried miss, which was judged by the records of another start. A verdict that holds is no result by that
+/// refusal, and its words count the keys that missed, as [`uncharged`] does: no refused record excuses or charges one.
+///
 /// A standing failure of rule 1 or of rule 2 of the judged start, as [`stood`] reads the printed `RESULT`,
 /// stands ahead of each refusal of the judgment behind the start's attribution: the refusal of an interrupted
 /// start's record or of an open record of the history, a last start that stands behind no interrupted start
@@ -4014,16 +4013,26 @@ pub(super) fn judged(
         }
         _ => 0,
     };
+    // The refusal of what an accepted start of the cycle, or the judged one, was given. Behind it no pass stands and no
+    // miss is judged, and each failure that the standing check printed or a reuse record carries stands: no instant
+    // and no count that the refused record could have stated turns one of them to a pass.
+    let refused = || {
+        let opens = accepted_opens(dir, base, last).ok()?;
+        let mut starts = opens.iter().map(|(start, _)| *start).chain([last]);
+        starts.find_map(|start| Armed::told(dir, base, start).ok()?.1)
+    };
+    let refused = refused();
     // A pass that the judged start states needs its armed word, and a start behind an interruption arms none.
-    let armed = Armed::stated(dir, base, last).and_then(|armed| {
+    let armed = Armed::told(dir, base, last).and_then(|(armed, _)| {
         let passed = Record::read(dir, base, last)?.is_some_and(|record| record.pass.is_some());
         match passed && (armed.is_none() || !lone) {
             true => Err(format!("start {last} states a pass that no word armed")),
             false => Ok(armed),
         }
     });
-    let history = match interruptions {
-        Ok(interrupted) if interrupted.is_empty() => match (armed, &met) {
+    let history = match (interruptions, &refused) {
+        (Ok(_), Some(why)) => Err(why.clone()),
+        (Ok(interrupted), None) if interrupted.is_empty() => match (armed, &met) {
             // A start of the cycle that holds a mark of `late` does not agree with a judged start that was
             // given no instant and stands behind no interrupted start: such a cycle is no result.
             (Ok(None), Ok(Carried::Misses(_))) if carried == 0 => {
@@ -4050,7 +4059,7 @@ pub(super) fn judged(
             )),
             (Err(why), _) => Err(why),
         },
-        history => history.and_then(|all| armed.map(|_| all)),
+        (history, _) => history.and_then(|all| armed.map(|_| all)),
     };
     // Behind a refused open the standing verdict names the open ahead of its rules on a hit's bytes, so a scan
     // that finished there fails on no hit that the tap kept. Behind `late` those hits are held to the two
@@ -4170,10 +4179,17 @@ pub(super) fn judged(
         Err(why) => {
             // Behind no interrupted start a carried miss that fails stands ahead of the refusal, as the two
             // standing failures do: it was judged at the recovery that read it.
-            let kept = |result: &Value| stood(result).is_some() || (lone && carried > 0);
-            let failed = standing().ok().filter(|(result, ..)| kept(result));
-            let Some((result, clock, mut report)) = failed else {
-                return Err(why);
+            // Behind a refused armed record each failure of `standing` does, as stated at `refused`.
+            let kept = |result: &Value| {
+                let failed = refused.is_some() && result["ok"].as_bool() == Some(false);
+                failed || stood(result).is_some() || (lone && carried > 0)
+            };
+            let (result, clock, mut report) = match standing() {
+                Ok(standing) if kept(&standing.0) => standing,
+                _ if refused.is_some() => {
+                    return Err(uncharged(&held, &pattern, (last, missed), why));
+                }
+                _ => return Err(why),
             };
             told(format_args!("{why}"));
             (report["result"], report["no_result"]) = (result.clone(), Value::Null);
@@ -4195,6 +4211,33 @@ pub(super) fn judged(
         (report["other"], report["invalidated"]) = (json!(other), json!(removed));
     }
     Ok(Some((report, verdict.map(|result| (result, clock)))))
+}
+
+/// `uncharged` is `why`, the refusal behind which no miss of the cycle is judged, with the count of the keys whose miss
+/// the rules could have charged where there are any: a key that the standing check's first read missed, `missed`, or
+/// that a reuse record up to `last` names as missed, where the ledger holds a fill of it or lacks its fill as the first
+/// act of the pattern that it does not hold.
+fn uncharged(
+    held: &Held<'_>,
+    pattern: &Pattern,
+    (last, missed): (u64, &BTreeSet<u64>),
+    why: String,
+) -> String {
+    let recoveries = ordinals(held.exercise.base.state.as_path(), "reuse").unwrap_or_default();
+    let recoveries = recoveries.into_iter().filter(|recovery| *recovery <= last);
+    let reused = recoveries.filter_map(|recovery| Reused::read(held.exercise, recovery).ok()?);
+    let mut keys: BTreeSet<u64> = reused.flat_map(|reused| reused.missed).collect();
+    keys.extend(missed);
+    let (filled, lacking) = (domain(held.ledger), unwritten(pattern, held.ledger));
+    let lacking = lacking.filter(|act| act.op == Op::Fill).map(|act| act.key);
+    keys.retain(|key| filled.contains(key) || lacking == Some(*key));
+    match keys.len() {
+        0 => why,
+        keys => format!(
+            "{why}; {keys} keys missed, in the standing check's reads or in a reuse record, and whether a recovery \
+             owed them cannot be told"
+        ),
+    }
 }
 
 fn invalidated(

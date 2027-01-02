@@ -375,6 +375,18 @@ impl Given {
         Ok(Self { takeover, ..self })
     }
 
+    /// `handed` is the instant and the stream that start `ordinal` handed its owner's unit, as its start record states
+    /// them. An instant of the writes record is none of a crash's.
+    ///
+    /// # Errors
+    ///
+    /// `handed` returns the refusal of the start record's statement, and [`Given::read`]'s of what it states.
+    fn handed(dir: &Path, base: &Base, ordinal: u64) -> Result<Self, String> {
+        let handed = handed(dir, ordinal, base)?;
+        let var = |name: &str| handed.get(name).map(std::ffi::OsString::from);
+        Self::read(&super::instant::crash_words(&var))
+    }
+
     /// `launching` is what a `start` and its owner are given: what [`Given::read`] takes, with the timeout of
     /// [`late_completion::TIMEOUT`], held to [`Given::launched`]'s rule. No other command reads the timeout.
     ///
@@ -840,7 +852,7 @@ impl Armed {
 
     /// `stated` is what start `ordinal` was given: its armed record, and `None` where none stands and its start record
     /// states that the start handed its owner's unit no instant. A caller that takes an absent armed record for no
-    /// instant reads here. An armed record that stands answers alone.
+    /// instant reads here.
     ///
     /// # Errors
     ///
@@ -848,16 +860,20 @@ impl Armed {
     /// [`Given::read`]'s refusal of what the start handed on, and for a start that handed on an instant an error that
     /// names the armed record as absent and states that instant, with a stream's rounds.
     pub(crate) fn stated(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<Self>, String> {
-        if let Some(armed) = Self::read(dir, base, ordinal)? {
-            return Ok(Some(armed));
+        let armed = Self::read(dir, base, ordinal)?;
+        if armed.is_none() {
+            Self::unarmed(dir, base, ordinal)?;
         }
+        Ok(armed)
+    }
+
+    /// `unarmed` holds start `ordinal`, which has no armed record, to a start record that states no instant.
+    fn unarmed(dir: &Path, base: &Base, ordinal: u64) -> Result<(), String> {
         let name = record_name("armed", ordinal);
         let absent = |why: String| format!("{name} is absent: {why}");
-        let handed = handed(dir, ordinal, base).map_err(absent)?;
-        let var = |name: &str| handed.get(name).map(std::ffi::OsString::from);
-        let given = Given::read(&super::instant::crash_words(&var)).map_err(absent)?;
+        let given = Given::handed(dir, base, ordinal).map_err(absent)?;
         let Some(instant) = given.instant else {
-            return Ok(None);
+            return Ok(());
         };
         let rounds = match given.streamed() {
             0 => String::new(),
@@ -878,7 +894,8 @@ impl Armed {
     ///
     /// `read` returns [`Armed::standing`]'s error, and an error for a record that no start that [`Given::read`]
     /// admitted writes: `streaming` with no rounds, no pace or a stream that [`stream_admitted`] refuses, and a held
-    /// instant with either.
+    /// instant with either. It returns an error for a record of another instant or stream than the start record states
+    /// that the start handed its owner's unit, so no reader has to choose between the two.
     pub(crate) fn read(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<Self>, String> {
         let armed = Self::standing(dir, base, ordinal)?;
         let whole = |armed: &Self| match (armed.instant, armed.rounds, armed.pace_ms) {
@@ -888,25 +905,53 @@ impl Armed {
             (Instant::Streaming, _, _) => false,
             (_, rounds, pace_ms) => rounds.is_none() && pace_ms.is_none(),
         };
-        match armed {
-            Some(armed) if !whole(&armed) => Err(format!(
-                "{} states a stream that its instant does not hold",
-                record_name("armed", ordinal)
+        let Some(armed) = armed else {
+            return Ok(None);
+        };
+        let [name, start] = ["armed", "start"].map(|kind| record_name(kind, ordinal));
+        if !whole(&armed) {
+            return Err(format!(
+                "{name} states a stream that its instant does not hold"
+            ));
+        }
+        match armed.holds(&Given::handed(dir, base, ordinal)?) {
+            true => Ok(Some(armed)),
+            false => Err(format!(
+                "{name} states another instant or stream than {start} says that its start was given"
             )),
-            armed => Ok(armed),
         }
     }
 
-    /// `word` is the instant that the entry at the armed record's name of start `ordinal` names for that start, also
-    /// where [`Armed::read`] refuses the entry, for its start's digest or for its form among others. It serves a failure
-    /// alone: the crash exercise's check holds the hits of a scan to the rules on a hit's bytes by it. No miss is
-    /// excused, no count is taken and no pass stands on this word.
-    pub(super) fn word(dir: &Path, base: &Base, ordinal: u64) -> Option<Instant> {
-        let text = state::read_bounded(dir, &record_name("armed", ordinal), state::TEXT_LIMIT);
-        let value: serde_json::Value = serde_json::from_slice(&text.ok()??).ok()?;
-        let word = value["instant"].as_str();
-        word.filter(|_| of_start(&value, base, ordinal))
-            .and_then(Instant::parse)
+    /// `told` is what the records of start `ordinal` say that it was given, with the refusal of what they say where its
+    /// readers take none of it: an armed record that reads as JSON of that start and is refused, as one of another
+    /// launch or of form 1 is, and an absent one of a start that was given an instant or whose start record does not
+    /// say what it was given. The check of a crash's cycle alone reads here. What such a record says serves a failure
+    /// alone: no miss is excused by it, no count is taken from it and no pass stands on it.
+    ///
+    /// # Errors
+    ///
+    /// `told` returns [`Armed::read`]'s refusal of an entry that says nothing of its start.
+    pub(super) fn told(
+        dir: &Path,
+        base: &Base,
+        ordinal: u64,
+    ) -> Result<(Option<Self>, Option<String>), String> {
+        let why = match Self::read(dir, base, ordinal) {
+            Ok(None) => return Ok((None, Self::unarmed(dir, base, ordinal).err())),
+            Ok(armed) => return Ok((armed, None)),
+            Err(why) => why,
+        };
+        let said = || {
+            let text = state::read_bounded(dir, &record_name("armed", ordinal), state::TEXT_LIMIT);
+            let mut value: serde_json::Value = serde_json::from_slice(&text.ok()??).ok()?;
+            if !of_start(&value, base, ordinal) {
+                return None;
+            }
+            let members = value.as_object_mut()?;
+            members.entry("started").or_insert_with(|| "".into());
+            serde_json::from_value::<Self>(value).ok()
+        };
+        said().map_or(Err(why.clone()), |armed| Ok((Some(armed), Some(why))))
     }
 
     /// Whether `given` is what the start was armed with: the same instant, and beside `streaming` the same rounds

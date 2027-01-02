@@ -1728,9 +1728,12 @@ fn a_record_is_read_only_as_its_writer_s_one_line_of_its_own_start() {
         super::super::cell::state::publish(&dir, name, text.as_bytes()).unwrap();
     };
     let stream = [("INSTANT", "streaming"), ("STREAM_ROUNDS", "3")];
-    let start = |clock: u64| {
-        super::super::cell::exercise::start_record(&base, 1, "boot", (clock, None, None), true)
+    let stream_given = given(&stream).unwrap();
+    let start_of = |clock: u64, given: &Given| {
+        let clocks = ((clock, None, None), true);
+        super::super::cell::exercise::handing_record(&base, 1, "boot", clocks, &given.passed())
     };
+    let start = |clock: u64| start_of(clock, &stream_given);
     publish("cell-start.1", &start(1));
     let digest = super::reading::launched(&dir, 1).unwrap();
     let streaming = Armed::of((&base, 1, &digest), &given(&stream).unwrap()).unwrap();
@@ -1807,23 +1810,44 @@ fn a_record_is_read_only_as_its_writer_s_one_line_of_its_own_start() {
     assert_eq!(refused, "cell-armed.1: InvalidData", "one byte more");
     // A stream is read as armed inside the domain the variables' reader admits: rounds above 0 and a pace of at
     // most the longest.
-    let longest = format!("\"pace_ms\":{MAX_PACE_MS}");
-    let longer = format!("\"pace_ms\":{}", MAX_PACE_MS + 1);
-    for (member, other, armed) in [
-        ("\"rounds\":3", "\"rounds\":1", true),
-        ("\"rounds\":3", "\"rounds\":0", false),
-        ("\"pace_ms\":5", longest.as_str(), true),
-        ("\"pace_ms\":5", longer.as_str(), false),
+    for (rounds, pace_ms, armed) in [
+        (1, 5, true),
+        (0, 5, false),
+        (3, MAX_PACE_MS, true),
+        (3, MAX_PACE_MS + 1, false),
     ] {
-        publish("cell-armed.1", &whole.replace(member, other));
+        let other = Given {
+            rounds,
+            pace_ms,
+            ..stream_given
+        };
+        publish("cell-start.1", &start_of(1, &other));
+        let digest = super::reading::launched(&dir, 1).unwrap();
+        let record = Armed::of((&base, 1, &digest), &other).unwrap();
+        publish("cell-armed.1", &super::instants::line(&record));
         let read = Armed::read(&dir, &base, 1).map(|armed| armed.is_some());
         match armed {
-            true => assert_eq!(read, Ok(true), "{other}"),
+            true => assert_eq!(read, Ok(true), "{other:?}"),
             false => assert!(
                 read.is_err_and(|refused| refused.starts_with("cell-armed.1 ")),
-                "{other}"
+                "{other:?}"
             ),
         }
+    }
+    // A whole record of this launch whose stream is another than the one the start handed on, or that stands where the
+    // start handed on none: no reader chooses between the two records.
+    let other = Given {
+        rounds: 2,
+        ..stream_given
+    };
+    for handed in [other, Given::default()] {
+        publish("cell-start.1", &start_of(1, &handed));
+        let digest = super::reading::launched(&dir, 1).unwrap();
+        let record = Armed::of((&base, 1, &digest), &stream_given).unwrap();
+        publish("cell-armed.1", &super::instants::line(&record));
+        let refused = Armed::read(&dir, &base, 1).unwrap_err();
+        let named = "cell-armed.1 states another instant or stream than cell-start.1 says that its start was given";
+        assert_eq!(refused, named, "{handed:?}");
     }
     // An ask is numbered above the ask that stands and above the ask that the owner's record answers, and no
     // ask is numbered above the last number.
