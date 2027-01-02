@@ -1806,15 +1806,16 @@ show nothing of what a client was told. No `INSTANT` line stands on the output o
 **The check.** Under the word, `gated::commands::check` passes only where each put that the owner
 acknowledged ahead of the cut answered the cell's check with a hit. A key is such a put where its last row
 in the ledger, among the rows of the tenure that `cell-writes` states, is a fill. The cell's check reads
-each key once, refills each filled key whose read missed and counts those keys in its report as
-`missed_fills`; the gated check takes that count from the report it is tied to and makes no second one.
+each key once, refills each filled key whose read missed where its rules admit a refill, and counts the
+filled keys that missed in its report as `missed_fills`; the gated check takes that count from the report
+it is tied to and makes no second one.
 The verdict is the first of these:
 
 1. the cell's own failure, as it reads: a hit with other bytes, a hit that an acknowledged invalidation
    covers and a turned-down open among them;
-2. a fact of the reading, in the order "The case check" states: `check:reading`, `check:completed-write`,
-   `check:held-unit`, `check:completed-length`. `check:reading` is read as well where the `armed` line
-   states another form than the check's words;
+2. the first fact of the reading that fails, as "The reading" states each: `check:reading`,
+   `check:completed-write`, `check:held-unit` or `check:completed-length`. `check:reading` is read as well
+   where the `armed` line states another form than the check's words;
 3. `check:reading` where the ledger holds a row that neither the tenure ahead of the cut nor this run of
    `check` wrote. The ledger may hold rows of two sessions alone: the session of the start that
    `cell-writes` states, and the judged start's, and of the judged start's exactly the refills that this
