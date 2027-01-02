@@ -426,10 +426,8 @@ impl Unready {
     /// failures and the failure is kept.
     fn unattached(reason: String, registration: ArenaRegistration<'_>) -> Self {
         let undone = super::connect::unregistered(registration, super::connect::teardown_watchdog);
-        let undone = undone.and_then(|(watchdog, undone)| {
-            drop(undone);
-            last_look(watchdog)
-        });
+        // The undo's proof holds nothing more: no device of this attach is left to detach against it.
+        let undone = undone.and_then(|(watchdog, _)| last_look(watchdog));
         match undone {
             Ok(()) => Self::ended(reason),
             Err(undo) => Self {
