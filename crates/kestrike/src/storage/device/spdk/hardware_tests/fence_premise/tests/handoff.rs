@@ -23,7 +23,7 @@ use super::super::reserve::Steps;
 use super::super::session::{Inputs, Side, admitted, holding, limits, pair, take};
 use super::super::stamp::{BLOCK, Form, Stamp};
 use super::fencing::{change_between_two_scans, fenced};
-use super::{MS, PLAN, Rig, Stepped, beside, identity, record_in, status};
+use super::{MS, PLAN, Rig, Stepped, beside, identity, record_in, remove_made, status};
 use crate::bind::HeldDirectory;
 use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
 use crate::failover::evidence::{PREEMPT_ABORTED, Registrant};
@@ -729,25 +729,97 @@ fn a_word_is_saved_only_where_nothing_stands_at_its_name() {
     assert!(!rig.said().contains("WORD"), "{}", rig.said());
 }
 
-/// A directory moved to a sibling name, with an empty stand-in at its own name. The drop removes the stand-in
-/// and gives the directory its name back, on an unwind too, so a rig's drop behind it finds the directory the
-/// rig made.
-struct Renamed<'r>(&'r Path, PathBuf);
+/// A directory moved to a sibling name, with an empty stand-in at its own name. The guard stands from the move
+/// on, ahead of the stand-in's making, so a making that fails still gives the directory its name back. The drop
+/// removes the stand-in only where the name still names the directory this guard made, by its device and
+/// inode, and gives the moved directory its name back only where nothing stands at the name, on an unwind
+/// too: behind it a rig's drop finds the directory the rig made, and a tree that came to stand at the name
+/// since is neither removed nor written over.
+struct Renamed<'r> {
+    dir: &'r Path,
+    moved: PathBuf,
+    /// The stand-in this guard made, by its device and inode: none until its making returned.
+    stand_in: Option<(u64, u64)>,
+}
 
 impl<'r> Renamed<'r> {
     fn swap(dir: &'r Path) -> Self {
+        Self::swap_with(dir, |dir| std::fs::create_dir(dir))
+    }
+
+    /// [`swap`](Self::swap) with `make` as the stand-in's making.
+    fn swap_with(dir: &'r Path, make: impl FnOnce(&Path) -> std::io::Result<()>) -> Self {
         let moved = beside(dir, "-moved");
         std::fs::rename(dir, &moved).unwrap();
-        std::fs::create_dir(dir).unwrap();
-        Self(dir, moved)
+        let mut renamed = Self {
+            dir,
+            moved,
+            stand_in: None,
+        };
+        make(dir).unwrap();
+        renamed.stand_in = identity(dir);
+        renamed
     }
 }
 
 impl Drop for Renamed<'_> {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(self.0);
-        let _ = std::fs::rename(&self.1, self.0);
+        if let Some(made) = self.stand_in {
+            remove_made(self.dir, made);
+        }
+        let names = HeldDirectory::containing(self.dir).ok();
+        let names = names.zip(self.moved.file_name());
+        if let Some(((above, name), moved)) = names {
+            let _ = above.rename_noreplace(moved, name);
+        }
     }
+}
+
+/// The guard of a moved directory stands from the move on, and its drop touches nothing but what it made.
+/// In the first run the stand-in's making fails: the swap unwinds, and the directory has its name back. In the
+/// second the stand-in is moved away behind the swap and another tree is put at the name: the drop removes
+/// neither, the other tree stands whole with its file, and the moved directory stays under its sibling name,
+/// since its own name is taken. A guard made behind both acts would leave the first run's directory moved, and
+/// a drop that removed whatever stands at the name would remove the second run's other tree.
+#[test]
+fn a_moved_directorys_guard_restores_behind_a_failed_stand_in_and_removes_only_what_it_made() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let base = crate::bind::fixture::temp_base();
+    let own = crate::scratch::own_dir(&base, "fence-premise-renamed", 0o700);
+    let dir = own.join("record");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("line"), "the record's line").unwrap();
+    let made = identity(&dir).expect("the case's directory");
+    let refused = |_: &Path| Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+    let swapped = catch_unwind(AssertUnwindSafe(|| drop(Renamed::swap_with(&dir, refused))));
+    assert!(
+        swapped.is_err(),
+        "a stand-in that is not made fails the swap"
+    );
+    assert_eq!(
+        identity(&dir),
+        Some(made),
+        "the directory has its name back behind a stand-in that was not made"
+    );
+    let away = Renamed::swap(&dir);
+    let (stand_in, moved) = (beside(&dir, "-stand-in"), away.moved.clone());
+    std::fs::rename(&dir, &stand_in).unwrap();
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("kept"), "another tree").unwrap();
+    let other = identity(&dir).expect("the other tree");
+    drop(away);
+    let kept = std::fs::read_to_string(dir.join("kept"));
+    assert_eq!(
+        (identity(&dir), kept.ok().as_deref()),
+        (Some(other), Some("another tree")),
+        "the other tree stands whole at the name"
+    );
+    assert_eq!(identity(&moved), Some(made), "the moved directory stands");
+    assert!(
+        identity(&stand_in).is_some(),
+        "the stand-in stands where it was moved"
+    );
+    std::fs::remove_dir_all(&own).unwrap();
 }
 
 /// A side's files stand in the directory it opened, and are synced and read back there, whatever the
@@ -813,7 +885,7 @@ fn a_sides_files_stand_in_the_directory_it_opened_whatever_its_name_names_since(
         },
     );
     assert_eq!(handed, (Word::Counted, true), "the word is handed");
-    let (_, lines) = record_in(&away.1, "issuer");
+    let (_, lines) = record_in(&away.moved, "issuer");
     let closing = lines.last().expect("the closing line");
     let taken = (
         &closing["closing_scan"],
@@ -831,7 +903,7 @@ fn a_sides_files_stand_in_the_directory_it_opened_whatever_its_name_names_since(
         word.clone(),
     ];
     assert_eq!(
-        (names(&away.1), names(&rig.dir)),
+        (names(&away.moved), names(&rig.dir)),
         (made, vec![word.clone()])
     );
     let kept = std::fs::read_to_string(rig.dir.join(&word));
