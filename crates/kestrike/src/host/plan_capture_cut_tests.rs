@@ -52,6 +52,8 @@ struct Ledger {
     /// The changes acknowledged by the last round that found the journal at rest.
     durable: usize,
     flying: Option<Change>,
+    /// Whether the client had begun the PUT in flight in a round ahead of the cut's, and lacked its answer at the cut.
+    begun: bool,
     /// Whether the owner had published the PUT in flight ahead of the cut.
     published: bool,
     upload: Upload,
@@ -102,10 +104,14 @@ impl Ledger {
     }
 
     /// Takes in what stands at a cut, ahead of any change to the device: an acknowledgment that reached the client behind
-    /// the last round, the journal's rest, and whether the owner had published the PUT in flight. The owner counts each
-    /// PUT that it publishes, so a published one in flight is the one PUT of that count that the client lacks.
+    /// the last round, the journal's rest, and whether the client had begun the PUT in flight and the owner had published
+    /// it. A PUT that the turn here begins has no poll to send it ahead of the cut, so it does not count as begun. The
+    /// owner counts each PUT that it publishes, so a published one in flight is the one PUT of that count that the client
+    /// lacks.
     fn at_cut(&mut self, round: &mut Round<'_, '_>) {
+        let begun = self.upload.is_some();
         self.turn(round, None);
+        self.begun = begun && self.upload.is_some();
         let puts = self.changes.iter().filter(|(_, version)| version.is_some());
         let lacking = PUBLISHED.get().0.checked_sub(puts.count() as u64);
         let puts = self.flying.is_some_and(|(_, version)| version.is_some());
@@ -396,20 +402,22 @@ impl Scene {
                 }
                 let writes = operation == Operation::Write;
                 if writes {
-                    let (n, units) = (runs.len(), len / IO_UNIT);
+                    let n = runs.len();
                     let slot = runs.first().map_or(unit, |run| run.0 / IO_UNIT as u64);
                     let from = slot + RUNS.iter().take(n).sum::<usize>() as u64;
-                    let owed = RUNS.get(n) == Some(&units) && unit == from;
+                    let owed = RUNS
+                        .get(n)
+                        .map(|units| (from * IO_UNIT as u64, units * IO_UNIT));
                     assert!(
-                        owed && free.contains(&slot),
-                        "premise: write {n} of the pass carries {units} units from unit {unit} on"
+                        owed == Some((start, len)) && free.contains(&slot),
+                        "premise: write {n} of the pass carries {len} bytes from byte {start} on, not {owed:?}"
                     );
                     let bytes = control.submitted(token);
                     runs.push((start, bytes.expect("premise: it waits")));
                 }
                 let here = match cut {
                     Cut::ReadBack => {
-                        let whole = |run: &(u64, Vec<u8>)| (run.0, run.1.len()) == (start, len);
+                        let whole = |run: &(u64, _)| (run.0, RUNS[nth] * IO_UNIT) == (start, len);
                         operation == Operation::Read && runs.get(nth).is_some_and(whole)
                     }
                     _ => writes && runs.len() == nth + 1,
@@ -431,7 +439,13 @@ impl Scene {
                 );
                 ledger.at_cut(round);
                 let landing = cut.over(control, token, &runs[nth]);
-                left = Some((landing, volume.copied()));
+                let copied = volume.copied();
+                assert_eq!(
+                    copied.shard().checkpoint,
+                    record.checkpoint,
+                    "premise: no Publish of the pass stands in the record at the cut"
+                );
+                left = Some((landing, copied));
                 round.stop.store(true, Ordering::Relaxed);
                 return;
             }
@@ -529,7 +543,8 @@ struct Counts {
     landings: BTreeMap<(usize, &'static str, Landing), usize>,
     /// The cuts at which the client had a change acknowledged above the durable floor.
     above: usize,
-    /// The cuts with a PUT in flight that the owner had not published, and those with one that it had.
+    /// The cuts at which a PUT that the client had begun lacked its answer: those where the owner had not published it, and
+    /// those where it had.
     flying: [usize; 2],
     /// The cuts at which the store's page covered the removed key.
     covered: usize,
@@ -541,12 +556,16 @@ fn cuts_of_a_pass(removes: bool) -> Counts {
     let mut counts = Counts::default();
     for at in (0..2).flat_map(|nth| CUTS.map(|cut| (nth, cut))) {
         let left = scene.cut(at, removes);
+        assert_eq!(
+            left.covered, removes,
+            "{at:?}: the store's page covers the removed key where its INVALIDATE was acknowledged, and only there"
+        );
         let ledger = &left.ledger;
         let cell = (at.0, at.1.family(), left.landing);
         *counts.landings.entry(cell).or_default() += 1;
         counts.above += usize::from(ledger.changes.len() > ledger.durable);
         counts.covered += usize::from(left.covered);
-        if ledger.flying.is_some() {
+        if ledger.begun {
             counts.flying[usize::from(ledger.published)] += 1;
         }
         let judged = caught(|| scene.served(&left)).and_then(|(served, alone)| {
