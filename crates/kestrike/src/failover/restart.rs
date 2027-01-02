@@ -1403,8 +1403,9 @@ fn addressable(named: &NamedCheckpoint, layout: &Layout) -> bool {
 /// the record's page cap must hold an empty coverage page (`Fencing::page_bytes`), which step 9's fencing would
 /// otherwise refuse behind the bump and every device step. Both stand behind the read of the host-local record, so
 /// a retained refusal ([`Local::Retained`]) refuses ahead of them and keeps its flip, and ahead of the first device
-/// command and the bump. Both judge the step-1 shard record, and a volume record keeps its layout, so no later
-/// volume read repeats them. The lineage arm repeats them on the record its shard read behind Report #2 returns,
+/// command and the bump. Both judge the step-1 shard record against the layout step 1 admitted, and each later
+/// read of the volume record is held to that layout (LAYOUT-ADMITTED), so no later volume read repeats them. The
+/// lineage arm repeats them on the record its shard read behind Report #2 returns,
 /// which its completion fences and reads the warm source from (LAST-READ-JUDGED); the sequence drops the record
 /// that its shard read ahead of the preempt returns and checks that read's tenure and active volume alone. The
 /// host's park behind a restart that ended refused `Check::Named` or the page cap's `Check::Coverage` judges each
