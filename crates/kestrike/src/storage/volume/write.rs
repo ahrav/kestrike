@@ -6,7 +6,7 @@
 //! OPEN-WRITES-BOUND: `write_held` counts every write command that stands open, in the write share, in an unclaimed metadata slot or in a lent read slot. The write limit is at most the volume's bound on that count, which an attach leaves unset and `Volume::bound_open_writes` sets, so the lending gives a volume at most as many open writes as its bound.
 //! WARM-DEPTH in the `metadata` module governs a warm bootstrap's slot and suffix reads.
 //! READ-ORDER: On an `hdd` device with `one_queue`, the first payload write that a GET's read command in the read share delays starts a round. After its room check, [`Volume::write_at`] returns `TableFull` for a held segment; a flush keeps a held run sealed and first in line. A read share that holds no GET's read command, or a missing clock sample, ends the round and permits the write. Once [`ORDER_READS`] read commands of GETs have ended in the round, the next accepted payload write ends it. At [`ORDER_WAIT_NS`] elapsed, READ-ORDER permits payload writes for the rest of the round. Metadata commands submit through `metadata_step` regardless of round state. A record with an empty payload submits its one segment through [`Volume::write_empty_record`], which asks the round nothing: its PUT sends READY behind that write.
-//! FILL-WAITS: a driver whose attach facts hold shares (`Shares` in the device's `parts` module) keeps commands of a short queue free for the journal's write, for a checkpoint pass's run and for the reads that may come, and gives a fill's write a place only where more stands free. Behind a run's checks and ahead of its submit, a flush asks the driver whether a fill has a place now ([`Disk::fill_has_place`]) for each run that it would send under a lane; the driver answers from the one rule by which its submit refuses such a write. Where the fill has none, the run stays sealed and first in `open_runs` with its bytes, nothing is presented and no refusal is counted, and the pass ends as one that no refusal ended. The tick's later stages then submit within their budgets, as behind a flush that had no run to send: a journal's write and a checkpoint pass's command do not wait behind a fill that waits, the reads take the places that the shares count for them, and a due Report takes its one entry, as it does in every tick in which no fill waits. The wait has no bound in time: the run leaves at the first flush that finds a place, which stands ahead of that tick's pick, and a later scheduled flush takes its sealed runs in the order that it gives them, which on a volume that orders its runs by place is the order of their places. A submit that is presented and refused as `busy` on a live device, by the table on any volume or by the device queue, also behind an answer that the fill has a place, keeps the run sealed and first in line and ends the tick's submits.
+//! FILL-WAITS: a driver whose attach facts hold shares (`Shares` in the device's `parts` module) keeps commands of a short queue free for the journal's write, for a checkpoint pass's run and for the reads that may come, and gives a fill's write a place only where more stands free. Behind a run's checks and ahead of its submit, a flush asks the driver whether a fill has a place now ([`Disk::fill_has_place`]) for each run that it would send under a lane; the driver answers from the one rule by which its submit refuses such a write. Where the fill has none, the run stays sealed and first in `open_runs` with its bytes, nothing is presented and no refusal is counted, and the pass ends as one that no refusal ended. The tick's later stages then submit within their budgets, as behind a flush that had no run to send: a journal's write and a checkpoint pass's command do not wait behind a fill that waits, the reads take the places that the shares count for them, and a due Report takes its one entry, as it does in every tick in which no fill waits. The wait is bounded by the reads that the shares count (FILL-ROUND). Once as many read commands of GETs have ended, since the flush that first found the run no place, as the shares count reads (`gets`), a read takes no slot of the read share, and waits as a read does that finds the share full, until a flush has sent a run; the journal's write and a checkpoint pass's command go on through that round, and the count begins anew at the next run that finds no place. The entries that the standing commands free are then the run's: it leaves at the first flush that finds a place, which stands ahead of that tick's pick, and a later scheduled flush takes its sealed runs in the order that it gives them, which on a volume that orders its runs by place is the order of their places. A submit that is presented and refused as `busy` on a live device, by the table on any volume or by the device queue, also behind an answer that the fill has a place, keeps the run sealed and first in line and ends the tick's submits.
 //! `completed_units` advances at a `Written` terminal whose token remains admitted; authority refusal and failed, quiesced or abandoned commands fail the set, and a failed set never becomes ready.
 //!
 //! In-flight write right: while any command of a set is outstanding, the set holds one right in its slot's count.
@@ -1780,6 +1780,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
         owed
     }
 
+    /// FILL-ROUND: whether the reads yield to a run that waits for a place of the driver's shares. They do from the tick in which as many read commands of GETs have ended, since the flush that first found the run no place, as the shares count reads (`gets`), and until a flush sends a run.
+    pub(super) fn reads_yield(&self) -> bool {
+        let over = |until| ReadOrder::read_ends(&self.report) >= until;
+        !self.open_runs.is_empty() && self.fill_round.is_some_and(over)
+    }
+
     fn at_device(&self) -> u32 {
         self.write_held.saturating_sub(self.waiting_runs())
     }
@@ -1957,6 +1963,8 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     #[inline(never)]
     fn flush_open_runs(&mut self, hold: bool) -> (u32, bool) {
         let mut submitted = 0;
+        // FILL-ROUND: the round stands only while a pass ends at a run that waits for a place.
+        let mut round = self.fill_round.take();
         let by_place = hold && self.by_place();
         let page = if hold { self.page_stands_last() } else { None };
         let held = if hold && !by_place {
@@ -2027,6 +2035,10 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             let lane = self.by_place().then_some((index, 0));
             if lane.is_some() && !self.table.fill_has_place() {
                 self.runs[index as usize].state = RunState::Sealed;
+                // FILL-ROUND: the reads yield once as many of them have ended as the shares count.
+                let shares = (self.table.attach_facts()).and_then(|facts| facts.identify.shares());
+                let over = |gets| ReadOrder::read_ends(&self.report) + u64::from(gets);
+                self.fill_round = round.or(shares.map(|shares| over(shares.gets)));
                 return (submitted, false);
             }
             let run = &mut self.runs[index as usize];
@@ -2052,6 +2064,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
                     let run = &mut self.runs[index as usize];
                     run.state = RunState::Mapped;
                     self.sent_end = sent_end;
+                    round = None;
                     submitted += 1;
                     map_token(&mut self.tokens, token, Owner::Run(index));
                     self.report.writes_submitted += 1;

@@ -466,6 +466,8 @@ pub struct Volume<'s, 'a, P: Platform, D: Disk> {
     pub(super) touches_taken: bool,
     pub(super) rewrites: super::rewrite::Rewrites,
     pub(super) fill_waits: bool,
+    /// FILL-ROUND of the `write` module: the count of ended read commands of GETs at which the reads yield to the run that waits for a place of the driver's shares; `None` where the newest flush pass left no run waiting for one.
+    pub(super) fill_round: Option<u64>,
     pub(super) pair_waits: Option<super::write::WriteSet>,
     pub(super) pair_paid: bool,
     pub(super) pair_rests: bool,
@@ -851,6 +853,7 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
             touches_taken: false,
             rewrites: super::rewrite::Rewrites::new(),
             fill_waits: false,
+            fill_round: None,
             pair_waits: None,
             pair_paid: true,
             pair_rests: false,
@@ -1958,8 +1961,12 @@ impl<'s, 'a, P: Platform, D: Disk> Volume<'s, 'a, P, D> {
     }
 
     /// The slots of the read share that a read can take now: the free ones less those the writes borrowed.
+    /// While the reads yield to a run that waits for a place (FILL-ROUND of the `write` module), a read can take none.
     #[inline]
     fn free_reads(&self) -> u32 {
+        if self.fill_round.is_some() && self.reads_yield() {
+            return 0;
+        }
         self.read_free.saturating_sub(self.borrowed_read_slots())
     }
 

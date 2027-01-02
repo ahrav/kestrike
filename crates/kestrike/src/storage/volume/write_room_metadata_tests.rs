@@ -29,6 +29,13 @@
 //! A run that the device queue refuses in the flush ahead of a segment longer than the join stays sealed with its
 //! bytes, and the next poll's flush sends its sealed runs in the order of their places, each once.
 //!
+//! `a_fill_that_finds_no_place_waits_at_most_for_the_reads_that_the_shares_count`:
+//! On a queue whose shared commands the counted reads can hold whole, a fill that finds no place waits, unpresented
+//! and with no submit refused, while a read takes again the entries that an ended read freed. Once as many reads
+//! have ended, since the flush that first found it no place, as the shares count, no read is submitted until a
+//! flush has sent the run (FILL-ROUND, the `write` module), and the staged unit read leaves through the wait. On a
+//! queue that shares more than the counted reads can hold, the run has its place at once and no read yields.
+//!
 //! The history copies what it saw into plain values and lets the volume, the arena and the storage go
 //! before the test asserts. A history whose staged-phase write is admitted ends there, because the later
 //! phases would write the same unit of the same set again.
@@ -731,6 +738,190 @@ fn a_fill_held_back_by_the_shares_of_a_short_queue_leaves_the_staged_metadata_co
         ([(1, sent(0, &[], 0)), (0, sent(0, &[0, 1], 1))], true),
         "the table refuses the first poll's flush: the runs that each poll's flush kept, the polls, and each \
          run's unit whole at the end"
+    );
+}
+
+/// The parts of the reads that the device holds and has posted no end for, in the order of their submits.
+fn standing_reads(control: &SimControl) -> Vec<super::super::device::CommandToken> {
+    let held = control.held();
+    let reads = held
+        .iter()
+        .filter(|command| command.operation == Operation::Read && !command.posted);
+    reads.map(|command| command.token).collect()
+}
+
+/// What one poll of the history of a round of reads saw: the runs that its flush presented and kept behind a
+/// refusal with the submits that the device refused, whether the waiting run left at it, the unit reads that it
+/// submitted, and the read commands of GETs that it submitted with the parts that the device cut them into.
+type Yielded = ((u64, usize), bool, u64, (u64, usize));
+
+/// The parts of the read commands of GETs that the device holds and has posted no end for, in the order of their
+/// submits: a read of four units leaves through the device's long path, so each of its parts carries a part token,
+/// and a unit read carries the table's own.
+fn get_parts(control: &SimControl) -> Vec<super::super::device::CommandToken> {
+    let parts = standing_reads(control).into_iter();
+    parts.filter(|token| token.raw() >> 63 == 1).collect()
+}
+
+/// A run of one unit and sixteen GETs of one read command of four units each, on an `hdd` volume whose attach
+/// facts hold the shares of `commands` commands over a queue of that length, with a read share of seven commands.
+/// Seven GETs' reads stand at the device ahead of the run, and the others wait for the read share. Ten polls: ahead
+/// of each of the second to the ninth the device ends the oldest read; ahead of every second poll from the first
+/// a unit read is staged, which leaves by the metadata step as a journal write does, and the device ends it ahead
+/// of the poll behind. Returns the parts of the seven reads, what each poll saw, and whether the run's unit holds
+/// its own bytes, ready, once every command has ended.
+fn round_of_reads(commands: u32, entries: u32) -> (Vec<usize>, Vec<Yielded>, bool) {
+    use super::super::volume_fixture::{device_byte, settle};
+    use super::volume_tests::{CHUNK, SESSION, place, record, storage_changed};
+    use super::write_join_tests::{accepted_writes, adjacent, paint, segment};
+    const GETS: u32 = 16;
+    let storage = storage_changed(GETS, |config| {
+        config.write_join = BUFFER;
+        config.read_commands = 7;
+    })
+    .expect("valid");
+    let arena = arena_with(2 * GETS, 8);
+    let (mut volume, control) =
+        attach_with_shares(&storage, &arena, (TICK, 9), (commands, entries));
+    // A part of one unit gives a queue of `entries` commands four entries each, and a read of four units up to
+    // four parts.
+    control.set_part(IO_UNIT as u32);
+    let mut out = Vec::with_capacity(32);
+    let mut reads = std::collections::VecDeque::new();
+    for index in 0..u64::from(GETS) {
+        let placed = record(index * 4, 0, 3 * CHUNK / 2, SESSION, 50 + index);
+        assert_eq!(
+            placed.bytes.len(),
+            BUFFER as usize,
+            "premise: the record holds four units, one read command"
+        );
+        place(&storage, &control, &placed);
+        let parts = get_parts(&control).len();
+        let op = volume.read_raw(&placed.read, u64::MAX).expect("admitted");
+        volume.grant_read(op).expect("live");
+        if index < 7 {
+            let _ = volume.poll_storage(0, &mut out);
+            out.clear();
+            reads.push_back(get_parts(&control).len() - parts);
+        }
+    }
+    let first: Vec<usize> = reads.iter().copied().collect();
+    let possible = PossiblyNamed::new(
+        (crate::net::ownership::Shard::new(7).unwrap(), 2),
+        default_prefix_layout(),
+        None,
+    );
+    let sets = adjacent(&storage, &mut volume, &[1]);
+    assert_eq!(segment(&mut volume, &arena, sets[0].1, 0, 1), Ok(()));
+    assert_eq!(volume.waiting_runs(), 1, "premise: one run waits");
+    let mut polls = Vec::new();
+    for poll in 0..10 {
+        if (1..9).contains(&poll) {
+            let parts = reads.pop_front().expect("a read stands");
+            for token in get_parts(&control).into_iter().take(parts) {
+                control.post(token);
+            }
+        }
+        if poll % 2 == 1 {
+            let unit = standing_reads(&control).into_iter();
+            let unit = unit.filter(|token| token.raw() >> 63 == 0);
+            unit.for_each(|token| control.post(token));
+        }
+        if poll % 2 == 0 {
+            assert!(
+                volume.stage_unit_read(&possible, (0, 0)).is_ok(),
+                "premise: poll {poll}: a unit read stages"
+            );
+        }
+        let refused = (
+            volume.report().writes_refused,
+            super::volume_tests::refused(&control),
+        );
+        let writes = accepted_writes(&control).len();
+        let submitted = (
+            volume.report().metadata_submitted,
+            volume.report().reads_submitted,
+            get_parts(&control).len(),
+        );
+        let _ = volume.poll_storage(0, &mut out);
+        out.clear();
+        if poll % 2 == 1 {
+            assert!(
+                matches!(volume.take_unit(), Some(UnitDone::Read { .. })),
+                "premise: poll {poll}: the unit read of the poll before has ended"
+            );
+        }
+        let gets = volume.report().reads_submitted - submitted.1;
+        let parts = get_parts(&control).len() - submitted.2;
+        if gets == 1 {
+            reads.push_back(parts);
+        }
+        polls.push((
+            (
+                volume.report().writes_refused - refused.0,
+                super::volume_tests::refused(&control) - refused.1,
+            ),
+            accepted_writes(&control).len() > writes,
+            volume.report().metadata_submitted - submitted.0,
+            (gets, parts),
+        ));
+    }
+    settle(&mut volume, &control);
+    let start = device_byte(&storage, sets[0].0.locator());
+    let whole = (control.device(start, IO_UNIT).iter()).all(|&byte| byte == paint(0))
+        && (volume.write_progress(sets[0].1)).is_some_and(|progress| progress.is_ready());
+    drop(out);
+    drop(volume);
+    drop(sets);
+    (first, polls, whole)
+}
+
+/// A fill that finds no place waits at most for the reads that the shares count (FILL-ROUND of the `write`
+/// module). The shares of a queue of 36 commands keep 12 and count 8 reads of up to four parts, more than the 24
+/// commands that they share. Seven reads of four units take 4, 4, 4, 4, 4, 2 and 1 parts, and a run of one unit
+/// finds no place: the round of the reads begins at its first flush. At each of the next seven polls the oldest
+/// read has ended and a GET that waited takes its entries again, four parts five times, then two and one, and the
+/// run waits. The eighth end is the last of the round: in that poll no read is submitted, though two GETs wait
+/// and the read share has a slot, and the flush of the poll behind it sends the run, with the four entries that
+/// the eighth read freed. A read is submitted again in that same poll. The staged unit read, which leaves by the
+/// metadata step as a journal write does, leaves in every second poll of the wait, the first and the last among
+/// them: the volume has one cell for it, which the read of the poll before holds until its end is applied. No
+/// submit is refused in any poll.
+///
+/// The control: a queue of 48 commands shares 36, more than the 32 that the counted reads can hold. The run has a
+/// place at its first flush, and a read is submitted behind each of the eight ends: no read yields.
+#[test]
+fn a_fill_that_finds_no_place_waits_at_most_for_the_reads_that_the_shares_count() {
+    let none = (0, 0);
+    let waits = |unit, reads| (none, false, unit, reads);
+    assert_eq!(
+        round_of_reads(36, 9),
+        (
+            vec![4, 4, 4, 4, 4, 2, 1],
+            vec![
+                waits(1, (0, 0)),
+                waits(0, (1, 4)),
+                waits(1, (1, 4)),
+                waits(0, (1, 4)),
+                waits(1, (1, 4)),
+                waits(0, (1, 4)),
+                waits(1, (1, 2)),
+                waits(0, (1, 1)),
+                waits(1, (0, 0)),
+                (none, true, 0, (1, 2)),
+            ],
+            true
+        ),
+        "a queue of 36 commands: the parts of the seven reads, what each of the ten polls saw, and the run's unit \
+         whole at the end"
+    );
+    let mut polls = vec![(none, true, 1, (0, 0))];
+    polls.extend((1..9).map(|poll| waits((poll + 1) % 2, (1, 4))));
+    polls.push(waits(0, (0, 0)));
+    assert_eq!(
+        round_of_reads(48, 12),
+        (vec![4; 7], polls, true),
+        "a queue of 48 commands: the run leaves at its first flush and a read follows each read that ends"
     );
 }
 
