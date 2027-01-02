@@ -298,10 +298,28 @@ fn the_recorded_file_names_its_commit_and_interpreter() {
     assert_eq!(provenance(&RECORDED, "profile_recorded.json", &[]), Ok(()));
 }
 
+/// The recorded manifest's one role with `kill`, `owner` of its last profile, `kill`, runs
+/// `t::killed`, a case of the recording that the manifest check's table of kill roles' cases names
+/// in no row. The check refuses the manifest for that case, at the last check of that role, and
+/// passes the manifest's copy whose kill role runs the case the table names, so the recorded
+/// manifest passes each other check.
 #[test]
-fn the_manifest_passes_its_check_and_each_set_credits() {
+fn the_manifest_passes_its_check_but_for_its_kill_role_s_case_and_each_set_credits() {
     let manifest = at(&RECORDED, "manifest");
-    check_manifest(manifest).expect("the recorded manifest passes the check");
+    let refused = check_manifest(manifest).expect_err("no row names the recorded kill role's case");
+    let sentence = refused.sentence().expect("a refusal").to_string();
+    let opening = "malformed hardware manifest: role kill/owner declares kill over the case \
+                   t::killed, which no row of KILL_PARKS ";
+    assert!(sentence.starts_with(opening), "{sentence}");
+    let mut named = manifest.clone();
+    apply(
+        &mut named,
+        &value(
+            r#"[["profiles", "kill", "roles", "owner", "cases", 0, "id"],
+                "net::host_pair_tests::the_owner_serves_the_volume"]"#,
+        ),
+    );
+    check_manifest(&named).expect("the recorded manifest passes the check under the named case");
     let profiles = object(at(object(manifest), "profiles"));
     assert_eq!(
         profiles.iter().last().map(|(name, _)| name.to_string()),

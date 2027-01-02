@@ -266,6 +266,9 @@ mod mempool_forget_tests;
 mod mempool_tests;
 #[cfg(test)]
 pub(crate) mod mock;
+mod named;
+#[cfg(test)]
+mod named_tests;
 #[cfg(test)]
 mod owner_ports_tests;
 mod pci;
@@ -345,10 +348,11 @@ pub use log::leave;
 pub use mempool::{MempoolError, OpsReport, PacketMempool};
 #[cfg(test)]
 pub(crate) use mempool::{OpsState, Role};
+pub use named::{DeviceNumber, LIST as HELD_PAGES, Outside, Reading};
 #[cfg(test)]
 pub(crate) use pci::{BUS_MASTER, MEMORY};
 #[cfg(any(test, feature = "measure", kestrike_lab))]
-pub(crate) use pci::{Command, nothing_pending, quiet_command};
+pub(crate) use pci::{Command, Express, nothing_pending, quiet_command};
 pub use pin::{PinError, PinStep};
 pub use recovery::{RecoveryEpisode, RecoveryStage, RecoveryWatch};
 pub use registration::{

@@ -512,6 +512,14 @@ impl BlockWrite {
             Self::Sealed => Self::Atomic,
         }
     }
+
+    /// The encoding's name in the lines an operator reads.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Atomic => "atomic",
+            Self::Sealed => "sealed",
+        }
+    }
 }
 
 /// The Identify data a driver captured at attach, with its decoding and the

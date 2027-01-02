@@ -24,16 +24,16 @@
     "tool": {
       "name": "verify-receipts",
       "version": null,
-      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+      "sha256": "227b6936c2f8fccca92502af6fb8dc09bb781145c8dc5f57f49afb680be4775b"
     },
     "outcome": "credited",
-    "detail": "exact-token-terminal-returns-buffer-once: workspace credited at a131ec793089df6a134441aae75a8d140e292ae5; storage::device::table_tests::stale_completions_are_counted_and_free_nothing ... ok; storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees ... ok; storage::device::table_tests::reordered_completions_pair_each_token_with_its_own_buffer ... ok; control storage::device::table_tests::negative_control_a_cancelled_read_whose_terminal_arrived_is_not_quarantined ... ok"
+    "detail": "exact-token-terminal-returns-buffer-once: workspace credited at cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f; storage::device::table_tests::stale_completions_are_counted_and_free_nothing ... ok; storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees ... ok; storage::device::table_tests::reordered_completions_pair_each_token_with_its_own_buffer ... ok; control storage::device::table_tests::negative_control_a_cancelled_read_whose_terminal_arrived_is_not_quarantined ... ok"
   },
   "run": {
-    "started": "2026-12-31T16:59:47Z",
-    "seconds": 26.709,
-    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "started": "2027-01-02T00:35:00Z",
+    "seconds": 22.362,
+    "commit": "cc1c7165c6f6944fc6cf99cf99b54af53f6f2e6f",
     "evidence": "stored",
-    "lane_receipt_sha256": "4d5c6a5e72d33f8bc8298f663ffbaf14097393b3d14a822d2d3352d962d3e7df"
+    "lane_receipt_sha256": "e12ffcc0420f41a535dd3073f8f6753e483c8876ecf145a72a88bb30a2a9a8e5"
   }
 }
