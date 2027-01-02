@@ -10076,8 +10076,9 @@ disk after the run; plan for 40 GB. These figures grow with the crate's unit
 tests: the run of 2026-11-20 on a 16-vCPU host of the same family read an
 11-second test pass and 7 GB.
 
-The pull request cites the default run, also where a narrower run caught every
-listed mutant. For triage pass
+A first run with `--tests=ARGS` on the changed module's cases is a triage run, and
+the run a pull request cites is the default one, also where the narrower run
+caught every listed mutant. For triage pass
 `--tests='--test TARGET -- --skip bind:: --skip native:: --skip soak:: --skip soak_tests::'`,
 with `failover_unit` for `failover/` or `host/`, `net_unit` for `net/` and
 `storage_unit` for `storage/` in the place of `TARGET`.

@@ -103,6 +103,33 @@ fn the_tag_compare_lane_binds_the_release_build_and_refuses_another_host_or_objd
     }
 }
 
+/// A selection that fails ends the lane ahead of the callers' cases. The lane's reason names the failed
+/// selection and leaves the cause to the line that the selection wrote on standard error.
+#[test]
+fn a_scan_lane_whose_executable_is_not_selected_ends_behind_the_line_that_says_why() {
+    const GONE: &str = "the named executable does not open: No such file or directory";
+    for scan in [
+        Scan::barriers(AARCH64_CPUINFO, LLVM, false),
+        Scan::tag_comparison("tag-compare-aarch64", "aarch64", LLVM),
+        Scan::tag_comparison("tag-compare-x86-64", "x86_64", LLVM),
+    ] {
+        let launcher = scan.root.join("scripts/tool.sh");
+        let whole = scan.lane.read_path(&launcher);
+        let failed = format!(
+            "case \"$1 $2\" in\n  'scan-barriers select' | 'scan-tag-compare select') echo '{GONE}' >&2; exit 2 ;;\nesac\nexec "
+        );
+        fs::write(&launcher, whole.replacen("exec ", &failed, 1)).unwrap();
+        let step = scan.lane.run(scan.command(&scan.root));
+        assert_eq!(step.code, Some(1), "{step:?}");
+        assert!(step.stderr.contains(GONE), "{step:?}");
+        assert_eq!(
+            scan.lane.read_path(&scan.evidence.join("failure.txt")),
+            "the build's kestrike library-test executable was not selected; the line on standard error says why\n"
+        );
+        assert!(!scan.evidence.join("callers.txt").exists(), "{step:?}");
+    }
+}
+
 #[test]
 fn a_scan_lane_records_its_end_behind_its_last_check_and_none_where_it_is_killed_behind_its_receipt()
  {
