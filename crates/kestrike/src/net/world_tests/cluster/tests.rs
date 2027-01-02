@@ -6008,6 +6008,143 @@ fn a_get_that_no_endpoint_admitted_took_nothing_and_holds_no_byte() {
     );
 }
 
+/// An ending of a get that its driver alone gives counts only where its
+/// cause stands, which the terminal's outcome does not prove: a cancel is
+/// the issuer's own, a deadline is the one the get was submitted with, a
+/// get that no endpoint admitted has no admission time and names no
+/// endpoint, and the driver fails a get that its engine completed only
+/// for a fragment's manifest that names allocation zero, which its test
+/// record keeps beside the engine's outcome. Owner 0 holds an object of
+/// key 0 of three fragments, client 1 holds its session with owner 0, so
+/// an engine admits its get at the submit, and the get takes one of three
+/// courses: it is cancelled at its submit, ahead of any fragment; owner
+/// 0's links lose every datagram and it ends at its deadline; or it runs
+/// to the engine's `Complete`. The rows:
+///
+/// 1. the cancelled get under the driver's own terminal counts as refused;
+/// 2. the same get reported `OwnerUnavailable`, with its admission time
+///    and no take, is no get that no endpoint admitted;
+/// 3. the same get reported `Expired` ended ahead of its deadline;
+/// 4. the get that ended at its deadline counts as refused;
+/// 5. the same get reported `Cancelled` was cancelled by no issuer;
+/// 6. the completed get whose fragments' manifests the driver reads as
+///    naming allocation zero is failed by its driver and counts as refused,
+///    its bytes a prefix of the upload;
+/// 7. the completed get of a correctly allocated object, reported as
+///    failed for its integrity, has no manifest that names allocation zero.
+///
+/// Rows 2, 3, 5 and 7 end the run unsuccessful under the text of an
+/// ending whose cause does not stand, count no refused get and raise no
+/// violation of a cache rule. A judge that read the terminal's outcome
+/// alone counts each of the four as refused, as it counts rows 1, 4 and 6.
+#[test]
+fn a_drivers_own_ending_of_a_get_counts_only_where_its_cause_stands() {
+    use crate::net::driver::Outcome as Ended;
+    #[derive(Clone, Copy, PartialEq)]
+    enum Course {
+        Cancelled,
+        Expires,
+        Completes,
+    }
+    let (draws, _, setups) = drawn_at(shape("cluster-broad").unwrap(), 1);
+    let len = 3 * crate::net::geometry::FRAGMENT_LEN - 100;
+    let uncaused = || Some(super::Failure::Unsuccessful(super::UNCAUSED));
+    // Each row: the get's course, whether the driver reads each manifest as
+    // naming allocation zero, and the ending the planted driver reports in
+    // the place of its own; then the outcome the driver wrote, the run's
+    // first failure and the count of refused gets.
+    let rows = [
+        (
+            (Course::Cancelled, false, None),
+            (Ended::Cancelled, None, 1),
+        ),
+        (
+            (Course::Cancelled, false, Some(Ended::OwnerUnavailable)),
+            (Ended::Cancelled, uncaused(), 0),
+        ),
+        (
+            (Course::Cancelled, false, Some(Ended::Expired)),
+            (Ended::Cancelled, uncaused(), 0),
+        ),
+        ((Course::Expires, false, None), (Ended::Expired, None, 1)),
+        (
+            (Course::Expires, false, Some(Ended::Cancelled)),
+            (Ended::Expired, uncaused(), 0),
+        ),
+        ((Course::Completes, true, None), (Ended::Failed, None, 1)),
+        (
+            (Course::Completes, false, Some(Ended::Failed)),
+            (Ended::Complete, uncaused(), 0),
+        ),
+    ];
+    let mut judged = Vec::new();
+    for &((course, zero, reported), (wrote, ..)) in &rows {
+        super::partitioned(
+            (&setups[..2], &draws, false),
+            (4096, crate::net::link::UNBOUNDED),
+            crate::net::driver::key_number,
+            &mut |mut cells, mut clients| {
+                let mut checker = checker(2, 1);
+                let mut now = 0;
+                driven_together(
+                    (&mut cells[..], &mut *clients),
+                    &mut checker,
+                    &mut now,
+                    |cells, _, _| cells[0].active(0) && cells[0].active(1),
+                );
+                let put = cells[0].put(0, 0, content(0, 0, 0, len), false, now);
+                assert_eq!(put, super::APPLIED);
+                checker.invoked(0, 0, len);
+                let collection = upload_ended(&mut cells, &mut *clients, &mut checker, &mut now, 0);
+                cells[0].apply(&collection, now, &mut checker, Plant::None);
+                assert!(
+                    checker.keys[0].uploads[&0].published
+                        && checker.first.get().is_none()
+                        && cells[0].active(1),
+                    "the premise: owner 0 published key 0's upload, and client 1 holds its session with owner 0"
+                );
+                if course == Course::Expires {
+                    cells[0].set_faults(
+                        super::link_faults(100, 0, 0, 0),
+                        super::SOUND,
+                        crate::net::link::TxRelease::AtDelivery,
+                    );
+                }
+                let _witness = super::clients::witnessing();
+                let _zero = zero.then(crate::net::driver_tests::name_allocation_zero);
+                let get = cells[0].get(1, 0, (0, 0), false, now);
+                assert_eq!(get, super::APPLIED);
+                if course == Course::Cancelled {
+                    assert_eq!(cells[0].cancel(1, 0, now), super::APPLIED);
+                }
+                let _reporting = reported.map(|to| super::clients::reporting(wrote, to));
+                driven_together(
+                    (&mut cells[..], &mut *clients),
+                    &mut checker,
+                    &mut now,
+                    |cells, checker, _| checker.first.get().is_some() || cells[0].pending(1) == 0,
+                );
+                let handed: Vec<_> = (super::clients::witnessed().into_iter())
+                    .map(|(outcome, _)| outcome)
+                    .collect();
+                judged.push((
+                    handed,
+                    cells[0].pending(1),
+                    checker.first.get(),
+                    checker.reached.refused,
+                ));
+            },
+        );
+    }
+    let expected: Vec<_> = (rows.into_iter())
+        .map(|(_, (wrote, failure, refused))| (vec![wrote], 0, failure, refused))
+        .collect();
+    assert_eq!(
+        judged, expected,
+        "the seven rows: the outcome the driver wrote, the gets left uncollected, the first failure and the refused gets"
+    );
+}
+
 /// The wrong-owner control's key function for key 4: the slot after the
 /// one the contract names.
 fn next_owner_for_key_four(key: &[u8; 32], slots: u32) -> u32 {

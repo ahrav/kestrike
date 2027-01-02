@@ -442,6 +442,18 @@ pub(crate) struct Minima {
 /// The rule a run names once one owner's probes all failed.
 pub(crate) const PROBES_FAILED: &str = "healthy work made no progress after the faults healed";
 
+/// What a run names where a collected GET's terminal reads an ending that
+/// its driver alone gives and the ending's cause does not stand: an
+/// `OwnerUnavailable` with an admission time or an endpoint, a `Cancelled`
+/// that the GET's issuer did not ask for, an `Expired` ahead of the
+/// deadline the GET was submitted with, or an integrity failure of an
+/// object an engine completed whose manifest named another allocation
+/// than zero. The terminal contradicts the driver's own record or the
+/// issuer, which is evidence the checker cannot judge a rule on: the run
+/// is unsuccessful, the text names no rule of the cache, and no control's
+/// plant produces it.
+pub(crate) const UNCAUSED: &str = "a GET's terminal names an ending whose cause does not stand";
+
 /// The rule a run names once a healed owner kept finished work's resources.
 pub(crate) const KEPT_RESOURCES: &str = "a healed owner kept the resources of finished work";
 
@@ -2106,6 +2118,8 @@ struct Get {
     probe: bool,
     /// The generator cancelled the GET, which it does once.
     cancelled: bool,
+    /// The deadline the GET was submitted with.
+    deadline_us: u64,
 }
 
 /// Client 0's upload at a cell.
@@ -2763,6 +2777,7 @@ impl<'s, 'm> Part<'s, 'm> {
             handed,
             exposed,
             engine,
+            unallocated,
         } = decided;
         let get = self.gets[client].remove(at);
         self.retiring[client].push(id);
@@ -2786,6 +2801,20 @@ impl<'s, 'm> Part<'s, 'm> {
             && handed
             && matches!(engine, Some(Fetched::Failed(_)));
         let ended = ended(&terminal, engine);
+        // An ending that the driver alone gave is held to its cause, which
+        // the terminal's outcome does not prove. A get that no endpoint
+        // admitted has no admission time and names no endpoint. A cancel is
+        // the issuer's own, and a deadline is the one the get was submitted
+        // with. The driver fails a get that its engine completed for one
+        // cause, a fragment's manifest that names allocation zero, which
+        // its test record keeps beside the engine's outcome.
+        let caused = match (ended, terminal.outcome) {
+            (Ended::Engine(_), _) => true,
+            (Ended::Unadmitted, _) => terminal.admitted_us.is_none() && terminal.endpoint.is_none(),
+            (Ended::Driver, Outcome::Cancelled) => get.cancelled,
+            (Ended::Driver, Outcome::Expired) => terminal.decided_us >= get.deadline_us,
+            (Ended::Driver, _) => unallocated,
+        };
         let handing = exposed.as_ref().map(|exposed| exposed.endpoint as u8);
         let owner = (terminal.endpoint.map(|endpoint| endpoint as u8))
             .or(handing)
@@ -2877,6 +2906,16 @@ impl<'s, 'm> Part<'s, 'm> {
             });
             // The GET read nothing the checker can judge, and what the GET
             // before it read stands for no later one.
+            (checker.last, checker.missed) = (None, None);
+            return APPLIED;
+        }
+        // An ending with no cause is judged under no ending: the driver's
+        // terminal contradicts its own record or what the get's issuer
+        // knows, so the run cannot pass, and the get counts nowhere and
+        // reads nothing. A byte under a get that reads unadmitted fails the
+        // rule on an outcome that hands none out first, as it did.
+        if !caused && (ended != Ended::Unadmitted || bytes.is_empty()) {
+            checker.first.record(Failure::Unsuccessful(UNCAUSED));
             (checker.last, checker.missed) = (None, None);
             return APPLIED;
         }
@@ -3173,6 +3212,7 @@ impl Cell for Part<'_, '_> {
             issue: self.accepted_gets,
             probe,
             cancelled: false,
+            deadline_us: now + WAIT_US,
         });
         APPLIED
     }

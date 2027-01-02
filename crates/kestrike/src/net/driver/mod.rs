@@ -1085,6 +1085,12 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
         (self.operations.get(id.entry, id.generation)).and_then(Operation::decided)
     }
 
+    /// Whether a fragment's manifest named allocation zero where the step of the get of operation `id` read an engine's terminal, which is the one cause for which the driver fails a get that its engine completed; `false` for every other operation and for one the table holds no more. It stands with its operation as [`engine_outcome`](Self::engine_outcome) does, and a case reads it ahead of its take of the operation's terminal.
+    #[cfg(test)]
+    pub(super) fn named_no_allocation(&self, id: OperationId) -> bool {
+        (self.operations.get(id.entry, id.generation)).is_some_and(Operation::unallocated)
+    }
+
     /// Whether the terminal of operation `id` stands, written and taken by no call, for a case's premise.
     #[cfg(test)]
     pub(super) fn ended(&self, id: OperationId) -> bool {

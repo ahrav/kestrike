@@ -243,6 +243,12 @@ fn plant(plant: Plant) -> Planted {
     Planted
 }
 
+/// Plants [`Plant::ZeroAllocation`] on this thread until the returned guard drops, for a case of the cluster world: each fragment's manifest reads allocation zero where a get's step takes it, so the driver fails the get that its engine completed.
+#[must_use = "the plant stands while the guard lives"]
+pub(super) fn name_allocation_zero() -> Planted {
+    plant(Plant::ZeroAllocation)
+}
+
 /// THE ROWS' WORD, held behind a turn of `driver`: takes the word and reads the rows, and where the word read false holds the rows equal to `kept`, the rows behind the turn before; it then keeps this turn's rows there and returns the word. Each scene's round calls it behind its driver's turn, so a case that drives a path in a turn whose word reads false rejects a driver that writes a member of a row on that path and sets no word.
 fn rows_kept<'m, D: Datagrams<'m>>(driver: &mut Driver<'m, D>, kept: &mut Vec<PeerRow>) -> bool {
     let changed = driver.peers_changed();

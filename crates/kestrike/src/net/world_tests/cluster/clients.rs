@@ -48,12 +48,15 @@ pub(super) struct Handle {
 /// outcome the engine gave the get, by the driver's record of what its
 /// step read from the engine ahead of the terminal: `None` for a get that
 /// its driver ended with no outcome of an engine, and for a put and an
-/// invalidate.
+/// invalidate. `unallocated` is the driver's record, made at the same
+/// step, of whether a fragment's manifest of the get named allocation
+/// zero.
 pub(super) struct Decided {
     pub(super) terminal: Terminal,
     pub(super) handed: bool,
     pub(super) exposed: Option<Exposed>,
     pub(super) engine: Option<Fetched>,
+    pub(super) unallocated: bool,
 }
 
 /// What the cluster's controller asks of the logical clients, with their
@@ -153,9 +156,10 @@ pub(super) struct Clients<'m> {
     pending: [Vec<OperationId>; CLIENTS],
     /// The terminals taken from the drivers that no partition has
     /// collected, in the order the turns wrote them, each with the outcome
-    /// an engine gave its operation, read from the driver ahead of the
+    /// an engine gave its operation and whether a fragment's manifest of
+    /// it named allocation zero, both read from the driver ahead of the
     /// take.
-    decided: Vec<(Handle, Terminal, Option<Fetched>)>,
+    decided: Vec<(Handle, Terminal, Option<Fetched>, bool)>,
     /// The driver's marks of the gets whose steps take a fragment, armed
     /// while the clients live, with its record of the fragments' bytes
     /// unless a control planted that record's absence.
@@ -183,10 +187,13 @@ thread_local! {
     /// invalidate, and then its handle.
     static KEEPING: std::cell::Cell<Option<Option<Handle>>> = const { std::cell::Cell::new(None) };
     /// A case's planted defect: each terminal that the clients hand a
-    /// partition with the outcome `Cancelled` reads `OwnerUnavailable` in
-    /// its place. For the partitions that is a driver that reports a get
-    /// it ended behind an admission as one that no endpoint admitted.
-    static UNADMITTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// partition with the first outcome reads the second in its place, and
+    /// where the second is `Failed` it carries the integrity status and no
+    /// object, as the driver's refusal of a manifest does. For the
+    /// partitions that is a driver that reports another ending of an
+    /// operation than the one its steps reached.
+    static REPORTING: std::cell::Cell<Option<(Outcome, Outcome)>> =
+        const { std::cell::Cell::new(None) };
     /// A case's planted defect: the record of a get's bytes that the
     /// clients hand a partition holds its entry with no byte in it, while
     /// the driver's mark still says that a step of the get took a
@@ -301,23 +308,32 @@ pub(super) fn garbled() -> Garbled {
     Garbled
 }
 
-/// The planted defect of [`unadmitting`], taken out again where this drops.
-pub(super) struct Unadmitting;
+/// The planted defect of [`reporting`], taken out again where this drops.
+pub(super) struct Reporting;
 
-impl Drop for Unadmitting {
+impl Drop for Reporting {
     fn drop(&mut self) {
-        UNADMITTING.set(false);
+        REPORTING.set(None);
     }
 }
 
 /// Plants, for the clients that run on this thread while the returned
-/// guard lives, a driver that reports `OwnerUnavailable` for each
-/// operation it ended `Cancelled`: the terminal a partition collects names
-/// that outcome, and the driver's mark of a take and its record of the
-/// bytes stay as the operation's steps left them.
-pub(super) fn unadmitting() -> Unadmitting {
-    UNADMITTING.set(true);
-    Unadmitting
+/// guard lives, a driver that reports the outcome `to` for each operation
+/// it ended `from`: the terminal a partition collects names that outcome,
+/// with the integrity status and no object where `to` is `Failed`, and
+/// its times, its endpoint, the driver's mark of a take, its record of
+/// the bytes and its record of the engine's outcome stay as the
+/// operation's steps left them.
+pub(super) fn reporting(from: Outcome, to: Outcome) -> Reporting {
+    REPORTING.set(Some((from, to)));
+    Reporting
+}
+
+/// [`reporting`] `OwnerUnavailable` for each operation the driver ended
+/// `Cancelled`: a driver that reports a get it ended behind an admission
+/// as one that no endpoint admitted.
+pub(super) fn unadmitting() -> Reporting {
+    reporting(Outcome::Cancelled, Outcome::OwnerUnavailable)
 }
 
 /// The planted defect of [`keeping`], taken out again where this drops.
@@ -466,7 +482,7 @@ impl<'m> Clients<'m> {
             return None;
         }
         let at = self.decided.iter().position(|(held, ..)| *held == handle)?;
-        let (_, mut terminal, engine) = self.decided.remove(at);
+        let (_, mut terminal, engine, unallocated) = self.decided.remove(at);
         HANDED_OUT.with_borrow_mut(|record| {
             if let Some(record) = record {
                 record.push(((terminal.outcome, terminal.endpoint), engine));
@@ -475,8 +491,15 @@ impl<'m> Clients<'m> {
         if let Some(named) = NAMING.get() {
             terminal.endpoint = named;
         }
-        if UNADMITTING.get() && terminal.outcome == Outcome::Cancelled {
-            terminal.outcome = Outcome::OwnerUnavailable;
+        if let Some((_, to)) = REPORTING
+            .get()
+            .filter(|(from, _)| terminal.outcome == *from)
+        {
+            terminal.outcome = to;
+            if to == Outcome::Failed {
+                terminal.status = Some(super::Status::IntegrityError);
+                terminal.object = None;
+            }
         }
         let handed = driver::take_handed(&terminal);
         let mut exposed = driver::take_exposed(&terminal);
@@ -493,6 +516,7 @@ impl<'m> Clients<'m> {
             handed,
             exposed,
             engine,
+            unallocated,
         })
     }
 
@@ -671,10 +695,11 @@ impl<'m> Clients<'m> {
         let decided = &mut self.decided;
         self.pending[client].retain(|&id| {
             let engine = driver.engine_outcome(id);
+            let unallocated = driver.named_no_allocation(id);
             match driver.take(id) {
                 Taken::Pending => true,
                 Taken::Done(terminal) => {
-                    decided.push((Handle { client, id }, terminal, engine));
+                    decided.push((Handle { client, id }, terminal, engine, unallocated));
                     false
                 }
                 Taken::Gone => unreachable!("only this module takes a terminal of its drivers"),
