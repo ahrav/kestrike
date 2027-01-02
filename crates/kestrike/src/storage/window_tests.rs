@@ -32,7 +32,11 @@ use super::tables::{SlotIndex, SlotState, release_extent};
 use super::test_platform::TestPlatform;
 use super::window::{PASS, REST_CALLS, ROUND, Stepped, rotor_span, span_around};
 use super::word;
-use super::{AllocationId, ExtentReservation, Maintained, VolumeWatermarks};
+use super::writable_tests::admit;
+use super::{
+    AllocationId, ExtentReservation, FillAttempt, FillReserveError, Maintained, VolumeWatermarks,
+    WritableFill,
+};
 use crate::index::{IndexConfig, KeyHasher, ShardIndex};
 
 const UNITS: usize = 32;
@@ -2572,16 +2576,24 @@ struct Waves {
     evicted: u64,
 }
 
-/// Each upload claims its room once it stands.
+/// Each upload claims its room once it stands. Where one finds no run, those behind it wait too, and a short one counts
+/// as [`FillAttempt::reserve_or_keep`] counts an upload that waited.
 fn behind_eight_waves(wave: &[usize]) -> Waves {
     let storage = keeping_63_units();
     let (mut held, mut wanted, mut uploads) = (Vec::new(), Vec::new(), Vec::new());
     for block in 6..14 {
         journal_at(&storage, block);
-        let mut left = wave.to_vec();
+        let (mut left, mut waited) = (wave.to_vec(), false);
         for call in 100 * block..100 * (block + 1) {
             maintained(&storage, &left, call..call + 1);
-            while let Some(Ok(claim)) = left.last().map(|units| claimed(&storage, *units)) {
+            while let Some(&units) = left.last() {
+                let Ok(claim) = claimed(&storage, units) else {
+                    waited = true;
+                    break;
+                };
+                if waited {
+                    storage.maintain.take_share(63, units as u64);
+                }
                 held.push(claim);
                 left.pop();
             }
@@ -2637,6 +2649,81 @@ fn waves_of_six_short_uploads_double_the_wanted_runs_by_the_three_runs_that_each
         waves.wanted[..5],
         [3, 3, 3, 6, 6],
         "each wave waits with no run free and takes three runs, so the goal of three doubles"
+    );
+}
+
+/// Claims the room of an upload of `units` units as an owner does, which keeps the attempt of an upload that found no
+/// run and claims with it again.
+fn taken<'s>(
+    storage: &'s Storage<TestPlatform>,
+    attempt: FillAttempt<'s, TestPlatform>,
+    units: usize,
+) -> Result<WritableFill<'s, 's, TestPlatform>, FillAttempt<'s, TestPlatform>> {
+    let body = units * IO_UNIT - 2048;
+    let admitted = admit(storage, 0, body);
+    match attempt.reserve_or_keep(admitted, Some(0), Some(body), TRIES, &mut generous()) {
+        Ok(fill) => Ok(fill),
+        Err((FillReserveError::PayloadFull, Some(attempt))) => Err(attempt),
+        Err((refusal, _)) => panic!("premise: a claim lacks nothing but a run: {refusal:?}"),
+    }
+}
+
+/// A long upload waits in blocks 6 and 7 while no run is free, and takes the run that comes back with the certified end
+/// of block 6. A second one waits through the rest of block 7, and leaves in block 8 as its run comes back. Uploads of
+/// the units in `short` then claim their room, ahead of the next count of the waiters. Where `waited` holds, they
+/// waited beside the second long one. Returns the runs that the volume wanted ahead of those claims and behind the round
+/// that took them in, which ends with no upload waiting, and the runs that the uploads took.
+fn wanted_around_short_claims(short: &[usize], waited: bool) -> (u64, u64, u64) {
+    let storage = keeping_63_units();
+    let wanted = || storage.domain_report().unwrap().runs_wanted;
+    journal_at(&storage, 6);
+    maintained(&storage, &[40], 600..700);
+    journal_at(&storage, 7);
+    maintained(&storage, &[40], 700..720);
+    let first = claimed(&storage, 40).expect("premise: the first run is back");
+    let keys = (0..short.len()).map(|n| numbered(100_000 + n));
+    let uploads = keys.zip(short).map(|(key, &units)| {
+        let attempt = begin(&storage, &key).unwrap();
+        match waited {
+            true => taken(&storage, attempt, units).expect_err("premise: no run is free"),
+            false => attempt,
+        }
+    });
+    let uploads: Vec<_> = uploads.collect();
+    let beside = if waited { short } else { &[] };
+    let waiting = [&[40], beside].concat();
+    maintained(&storage, &waiting, 720..800);
+    journal_at(&storage, 8);
+    maintained(&storage, &waiting, 800..820);
+    let ahead = wanted();
+    let claims = uploads.into_iter().zip(short);
+    let held: Vec<_> = claims
+        .filter_map(|(attempt, units)| taken(&storage, attempt, *units).ok())
+        .collect();
+    assert_eq!(
+        held.len(),
+        short.len(),
+        "premise: each short upload finds room"
+    );
+    maintained(&storage, &[], 820..830);
+    journal_at(&storage, 9);
+    maintained(&storage, &[], 830..840);
+    drop((first, held));
+    let taken = storage.maintain.runs.taken.load(Ordering::Relaxed);
+    (ahead, wanted(), taken)
+}
+
+#[test]
+fn short_uploads_raise_the_wanted_runs_where_they_waited_and_not_behind_a_long_waiter_that_has_gone()
+ {
+    assert_eq!(
+        (
+            wanted_around_short_claims(&[31, 31, 8], false),
+            wanted_around_short_claims(&[31, 31], true),
+        ),
+        ((1, 1, 1), (1, 2, 2)),
+        "three short uploads that waited for nothing leave the goal of one run as it was, and the long one's run is the \
+         one that counts as taken. Two that waited share a second run, so the round took two and the goal doubles"
     );
 }
 

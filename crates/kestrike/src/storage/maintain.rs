@@ -308,20 +308,24 @@ impl MaintainCursor {
         self.seen.under.store(frontier, Ordering::Relaxed);
     }
 
-    /// Counts the runs that `extents` bodies of `units` units take: one for each that [`takes`] a run, and those that
-    /// short ones [open](opens_run). Short bodies count only while the owner's last count of needed runs is above none,
-    /// so that short bodies that find room with no upload waiting hold up no wanted run.
     pub(super) fn take_runs(&self, kept: u64, units: u64, extents: u64) {
-        let runs = &self.runs;
         if takes(kept, units) {
-            runs.taken.fetch_add(extents, Ordering::Relaxed);
-        } else if runs.waiters.load(Ordering::Relaxed) != 0 {
-            let mut left = runs.left.load(Ordering::Relaxed);
-            let opened = (0..extents).filter(|_| opens_run(kept, &mut left, units));
-            let opened = opened.count() as u64;
-            runs.taken.fetch_add(opened, Ordering::Relaxed);
-            runs.left.store(left, Ordering::Relaxed);
+            self.runs.taken.fetch_add(extents, Ordering::Relaxed);
         }
+    }
+
+    /// Counts the run that a short body opens, where the body found no free run before this claim and waited for one.
+    /// The caller knows that of its own body, so a short body that finds room at its first claim raises no goal,
+    /// whoever waits. A round's first short bodies can share the last run of the round before, so the runs that a
+    /// round's bodies open are those that they need alone, or one less. `left` and `taken` move apart from each other,
+    /// so claims of two threads at once can count one body wrong; the goal is an estimate and bears that.
+    pub(super) fn take_share(&self, kept: u64, units: u64) {
+        let runs = &self.runs;
+        let mut left = runs.left.load(Ordering::Relaxed);
+        if !takes(kept, units) && opens_run(kept, &mut left, units) {
+            runs.taken.fetch_add(1, Ordering::Relaxed);
+        }
+        runs.left.store(left, Ordering::Relaxed);
     }
 
     pub(super) fn window(&self) -> std::sync::MutexGuard<'_, Window> {

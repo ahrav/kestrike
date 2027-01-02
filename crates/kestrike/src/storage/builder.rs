@@ -431,6 +431,10 @@ impl<'s, P: Platform> Builder<'s, P> {
                 self.placed += run.taken;
                 let kept = live.telemetry().kept_run();
                 (self.storage.maintain).take_runs(kept, extent.units, u64::from(run.taken));
+                // The extent that a waiting builder waits for is the first one that the hold places.
+                if self.waiting && moved == 0 {
+                    self.storage.maintain.take_share(kept, extent.units);
+                }
                 if let Some(located) = run.tail {
                     if let Err(error) = sequence.push(located.ending_at(last.record_len())) {
                         panic!("a builder's block refuses its own identity: {error:?}");

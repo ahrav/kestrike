@@ -927,6 +927,41 @@ fn an_object_of_whole_extents_places_its_last_extent_with_the_run() {
     }
 }
 
+/// The first extent has 63 units and waits for a run of 63, so that is the kept run, and it counts as one run taken.
+/// The last has 20 units, and two of it fit the kept run. It counts where the builder waited for it.
+#[test]
+fn a_last_extent_of_up_to_half_the_kept_run_counts_as_taken_where_the_builder_waited_for_it() {
+    let taken_behind = |waits: bool| {
+        let storage = storage_with(95, 1, EXTENT_PAYLOAD as usize + 20 * IO_UNIT);
+        let [low, cut, high, pin, next, wall] =
+            [31, 1, 31, 1, 19, 1].map(|units| direct(&storage, units));
+        for claimed in [low, high, next] {
+            claimed.cancel().unwrap();
+        }
+        assert_eq!(
+            snapshot(&storage).2,
+            [(0, 31), (32, 31), (64, 19), (84, 11)]
+        );
+        let refused = Err(PromiseError::Reserve(ReserveError::PayloadFull));
+        let taken = || storage.maintain.runs.taken.load(Ordering::Relaxed);
+        let mut builder = promise(&storage, EXTENT_PAYLOAD as usize + 20 * IO_UNIT - 2048).unwrap();
+        assert_eq!(builder.place(&mut budget()), refused, "no run of 63");
+        cut.cancel().unwrap();
+        assert_eq!(builder.place(&mut budget()), Ok(false));
+        let first = taken();
+        if waits {
+            assert_eq!(builder.place(&mut budget()), refused, "no run of 20");
+        }
+        pin.cancel().unwrap();
+        assert_eq!(builder.place(&mut budget()), Ok(true));
+        let counted = (first, taken());
+        builder.cancel();
+        wall.cancel().unwrap();
+        counted
+    };
+    assert_eq!([true, false].map(taken_behind), [(1, 2), (1, 1)]);
+}
+
 #[test]
 fn a_budget_of_two_placements_bounds_the_hold() {
     let units = 1024;
