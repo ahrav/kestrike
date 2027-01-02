@@ -4721,15 +4721,13 @@ fn a_lease_a_partitions_multiplexer_swallows_fails_the_datagram_accounts() {
 
 /// The control of the broad profile's run: the profile's scenario at root
 /// 3, run under a key function that sends key 0 to the next owner, ends in
-/// the routing rule's violation, so the assertion of no recorded failure
-/// fails and names the rule. Root 3 is none of the roots whose pass
-/// `a_broad_cluster_run_crosses_owners_and_heals_on_one_world` asserts:
-/// that case's scans select the lowest roots that meet their premises,
-/// and its second scan runs root 3 on its way to the root it selects,
-/// holds it to no failure beyond a shortfall of the profile's minima
-/// (`unbroken`) and passes over it. So the control shows the planted
-/// run's failure, and no assertion of that case shows root 3 passing
-/// without the plant. The control holds the failure's class too: a first
+/// the routing rule's violation, so the assertion of a pass fails and
+/// names the rule. The control holds its own premise: the same root's run
+/// without the plant passes, with no failure and a terminal that counts,
+/// so the planted run's failure is the plant's. A root whose plain run
+/// failed would end the case on that premise, under words that the
+/// expected panic does not match. The control holds the failure's class
+/// too: a first
 /// failure that carries the rule's text under another class than a
 /// violation of the history ends the case with no match of the expected
 /// panic.
@@ -4741,6 +4739,13 @@ fn negative_control_a_key_function_that_sends_key_0_to_the_next_owner_fails_the_
         ..PROFILES[0]
     };
     assert_eq!(MISROUTED.name, "cluster-broad");
+    let plain = run_root(&PROFILES[0], 3);
+    assert!(
+        plain.failure.is_none() && plain.judged().counts(),
+        "the premise: the broad profile's run at root 3 passes without the plant, and it ended {:?} under {:?}",
+        plain.judged(),
+        plain.failure
+    );
     let failure = run_root(&MISROUTED, 3).failure;
     // A failure of another class that carries the rule's text ends the
     // case here, under words that the expected panic does not match.
