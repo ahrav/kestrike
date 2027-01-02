@@ -27,7 +27,7 @@ outside it for the first five waits of the run; the word row of the
 store-degraded runbook
 (`crates/kestrike-tools/tests/readiness_words/tables/runbooks.json`)
 holds the binary to `std::thread::sleep` by the text of its call in
-`main.rs`, and no case runs that call or measures its sleep.
+`main.rs`, and no case measures the real sleep of those five waits.
 
 Rejected:
 
