@@ -614,7 +614,7 @@ pub use binder::{
     BindError, BindRequest, Binder, DeviceState, EarlierBoot, EarlierRecord, EniRequest, Left,
     Named, OtherRecord, PathFault, RELEASE_SCOPE, Rebound, Released, StateDirFault,
     StateDirRefusal, Unruled, Unshown, VfioPosture, admit_state_dir, escaped_path, make_state_dir,
-    mappings_path, prepare_state_dir, private_state_dir, shell_word,
+    mappings_path, prepare_state_dir, private_state_dir, record_entry, shell_word,
 };
 #[cfg(test)]
 pub(crate) use binder::{OPENED, STAND_IN_TYPE};
@@ -670,7 +670,7 @@ pub use mappings::{
     NvmeBinding, left_in_place,
 };
 pub(crate) use mappings::{DisplacedTaken, Unconfirmed, Unlooked, Unsynced};
-pub use mappings::{FORMAT_VERSION as MAPPINGS_VERSION, READS as MAPPINGS_READS};
+pub use mappings::{FORMAT_VERSION as MAPPINGS_VERSION, READS as MAPPINGS_READS, Unreturned};
 pub(crate) use mappings::{
     Family, MAPPINGS_NAME, STAGING_SUFFIX, check_record_name, staged_record, sweep, sweep_at,
 };

@@ -659,7 +659,7 @@ impl OwnerLock {
     ///
     /// Once every check has passed, `acquire` moves a record that an ended removal set aside back to `mappings`
     /// ([`Mappings::returned_in`]), and refuses, with the lock file's `unlock` called, where an entry at that
-    /// name fails the record's judgment. It then sweeps the held directory's staging names of `OWNER_RECORDS` and
+    /// name fails the record's judgment or where its look at `mappings` fails beside such an entry. It then sweeps the held directory's staging names of `OWNER_RECORDS` and
     /// stores the sweep report on the lock. [`take_kept`](Self::take_kept) returns the report. `acquire`
     /// returns the lock whatever the sweep reports.
     pub fn acquire(state_dir: &Path) -> io::Result<Self> {

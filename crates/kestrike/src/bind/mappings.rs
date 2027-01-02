@@ -45,7 +45,8 @@
 //!   A removal that ended between its move and its unlink leaves the record at the removal's name. The next
 //!   acquisition of the directory's owner lock that sweeps moves it back ahead of its sweep
 //!   ([`Mappings::returned_in`]), where `mappings` links nothing and the entry passes the judgment of the
-//!   record's own read; an entry that fails it stays, and the acquisition refuses. Beside a record at the
+//!   record's own read; an entry that fails it stays, and the acquisition refuses, as it does where its look at
+//!   `mappings` fails beside such an entry. Beside a record at the
 //!   record's name the entry is read for no decision and stays, and a release refuses ahead of its first act on
 //!   a device ([`Mappings::removal_free`]). A read that moves nothing takes the entry at the removal's name where
 //!   the record's name links nothing ([`Mappings::pinned_or_set_aside`]), by the pin of the recovery, and a look
@@ -112,6 +113,49 @@ pub(crate) fn removing(name: &OsStr) -> OsString {
     removing.push(REMOVING_SUFFIX);
     removing
 }
+
+/// The cause an acquisition of the owner lock carries where an entry at the removal's own name is not taken back
+/// as the directory's record: the name, what refused in the words of its own text, and the refusal itself where
+/// it is an I/O error, so that a caller reads the refusal of trust or of the file system that stands behind it.
+#[derive(Debug)]
+pub struct Unreturned {
+    name: OsString,
+    told: String,
+    cause: Option<io::Error>,
+}
+
+impl Unreturned {
+    /// Returns the cause when `error` directly wraps an `Unreturned`.
+    pub fn of(error: &io::Error) -> Option<&Self> {
+        error.get_ref()?.downcast_ref()
+    }
+
+    /// The I/O error that refused, where one did.
+    pub fn cause(&self) -> Option<&io::Error> {
+        self.cause.as_ref()
+    }
+
+    /// The error of an acquisition that did not take the entry at `name` back, for the I/O error `cause`: it has
+    /// the kind of `cause` and carries an `Unreturned`.
+    pub fn refusal(name: &OsStr, cause: io::Error) -> io::Error {
+        let (name, told, kind) = (name.to_owned(), format!("{cause:?}"), cause.kind());
+        let cause = Some(cause);
+        io::Error::new(kind, Self { name, told, cause })
+    }
+}
+
+impl std::fmt::Display for Unreturned {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { name, told, .. } = self;
+        write!(
+            f,
+            "the entry at the removal's name {name:?} is not taken back as the directory's record, and it stays \
+             where it stands: {told}"
+        )
+    }
+}
+
+impl std::error::Error for Unreturned {}
 
 /// A case-folding directory resolves every ASCII case variant of [`STAGING_SUFFIX`] to one entry, so
 /// `staged_record` matches the suffix case-insensitively.
@@ -2598,8 +2642,8 @@ impl Mappings {
     /// record's own read does: a regular file on the directory's mount that the directory's rule of trust admits
     /// and that decodes as a record. It then moves the entry back to `name` with no entry replaced, syncs the
     /// directory and returns `true`. It returns `false` with nothing moved where no entry stands at the removal's
-    /// name, and where an entry stands at `name` or the look at `name` fails: the record's own read answers for
-    /// `name` then, and the entry at the removal's name is read
+    /// name, and where an entry stands at `name`: the record's own read answers for `name` then, and the entry
+    /// at the removal's name is read
     /// for no decision. `state_dir` is the path that a refusal of trust names the entry under.
     ///
     /// The caller holds the directory's owner lock, so no removal is under way. The move takes what stands at the
@@ -2608,8 +2652,9 @@ impl Mappings {
     ///
     /// # Errors
     ///
-    /// With nothing moved: an error whose text names the removal's name where the entry fails the judgment or the
-    /// move fails. Behind the move, the error of opening or syncing `directory`.
+    /// With nothing moved: an error that carries [`Unreturned`], whose text names the removal's name, where the look
+    /// at `name` fails, where the entry fails the judgment or where the move fails. Behind the move, the error of
+    /// opening or syncing `directory`.
     pub(crate) fn returned_in(
         directory: &HeldDirectory,
         state_dir: &Path,
@@ -2621,21 +2666,18 @@ impl Mappings {
             Err(none) if absent(&none) => return Ok(false),
             _ => {}
         }
-        // An entry that stands at `name`, or a look at `name` that fails, leaves `name` to the record's own read.
-        match directory.link_metadata(name) {
+        let kept = |cause: io::Error| Unreturned::refusal(&aside, cause);
+        // An entry that stands at `name` leaves `name` to the record's own read. A look at `name` that fails shows
+        // neither an entry there nor none, so the acquisition ends on it: no sweep, no bind and no answer for an
+        // absent record rests on a look that did not read.
+        match step(RecordStep::Probe, || directory.link_metadata(name)) {
             Err(none) if absent(&none) => {}
-            _ => return Ok(false),
+            Ok(_) => return Ok(false),
+            Err(unread) => return Err(kept(unread)),
         }
-        let kept = |kind, cause: &dyn std::fmt::Debug| {
-            let text = format!(
-                "the entry at the removal's name {aside:?} is not taken back as the directory's record, and it \
-                 stays where it stands: {cause:?}"
-            );
-            io::Error::new(kind, text)
-        };
         let pin = match directory.placed(&aside) {
             Err(none) if absent(&none) => return Ok(false),
-            pin => pin.map_err(|unpinned| kept(unpinned.kind(), &unpinned))?,
+            pin => pin.map_err(kept)?,
         };
         let trusted = Trusted::of_held(directory)?;
         let judged = trusted.ruled(&state_dir.join(&aside), |rule| {
@@ -2643,13 +2685,18 @@ impl Mappings {
         });
         match judged {
             Ok(_) => {}
-            Err(MappingsError::Io(unread)) => return Err(kept(unread.kind(), &unread)),
-            Err(refused) => return Err(kept(io::ErrorKind::InvalidData, &refused)),
+            Err(MappingsError::Io(unread)) => return Err(kept(unread)),
+            Err(refused) => {
+                let (name, told) = (aside, format!("{refused:?}"));
+                let cause = None;
+                let unreturned = Unreturned { name, told, cause };
+                return Err(io::Error::new(io::ErrorKind::InvalidData, unreturned));
+            }
         }
         match directory.rename_noreplace(&aside, name) {
             Ok(()) => Self::sync_in(directory).map(|()| true),
             Err(taken) if taken.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-            Err(unmoved) => Err(kept(unmoved.kind(), &unmoved)),
+            Err(unmoved) => Err(kept(unmoved)),
         }
     }
 

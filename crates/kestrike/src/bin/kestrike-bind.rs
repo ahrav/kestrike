@@ -33,10 +33,10 @@ use kestrike::bind::{
     EniRequest, HeldDirectory, Host, IdentityError, Imds, KEPT_ACT, KeptStaging, KernelFault,
     LOCK_NAME, Left, MANIFEST_BYTES, ManifestStep, Mappings, MappingsError, ModuleLine,
     NOT_THE_WRITER, Named, OtherRecord, PathFault, Rebound, RecordIdentity, Released, RootRule,
-    SESSION_SPAN, StateDirFault, StateDirRefusal, SysfsKernel, Unmoved, Unruled, Unshown,
-    VFIO_MODULES, VfioPosture, WcError, WcManifest, admit_state_dir, drive_above, escaped_path,
-    identities, is_cache_volume, is_eni_id, is_serial, is_volume_id, make_state_dir, mappings_path,
-    move_kept, one_station, serial_of, shell_word,
+    SESSION_SPAN, StateDirFault, StateDirRefusal, SysfsKernel, Unmoved, Unreturned, Unruled,
+    Unshown, VFIO_MODULES, VfioPosture, WcError, WcManifest, admit_state_dir, drive_above,
+    escaped_path, identities, is_cache_volume, is_eni_id, is_serial, is_volume_id, make_state_dir,
+    mappings_path, move_kept, one_station, record_entry, serial_of, shell_word,
 };
 use kestrike::failover::rollout::Family;
 use kestrike::host::{config::Config, owners_fit::fits, plan::recovery_cpus};
@@ -511,7 +511,7 @@ fn unruled_slip(unruled: &Unruled, arguments: &Arguments) -> Option<Slip> {
     let reads = "change neither its owner nor its mode and edit no line of it, since a changed \
                  mode shows nothing of who wrote it; read its owner, its mode and its times with \
                  stat, and";
-    if *path == mappings_path(&arguments.state_dir) {
+    if path.parent() == Some(arguments.state_dir.as_path()) {
         return Slip::of(
             format!(
                 "the record {file} {held}: a release restores each driver, address and route \
@@ -1347,6 +1347,11 @@ fn bind_slip(
         BindError::Mappings(MappingsError::Io(read)) if Unruled::of(read).is_some() => {
             unruled_slip(Unruled::of(read)?, arguments)
         }
+        // A refusal of trust over an entry that the owner lock did not take back as the record is the refusal of
+        // a record that is read at its name, with its remedy.
+        BindError::Lock(held) if unreturned_unruled(held).is_some() => {
+            unruled_slip(unreturned_unruled(held)?, arguments)
+        }
         BindError::Mappings(MappingsError::Io(read)) if read.kind() == io::ErrorKind::NotFound => {
             let unlicensed = match arguments.earlier_boot {
                 true => {
@@ -1427,7 +1432,7 @@ fn bind_slip(
         BindError::Marked(refusal) => marked_slip(refusal, arguments),
         BindError::Root { state_dir, rule } => root_slip(state_dir, *rule),
         BindError::EarlierKept { error: full, .. } | BindError::Lock(full)
-            if arguments.earlier_boot && unwritable(full) =>
+            if arguments.earlier_boot && unwritable(full) && Unreturned::of(full).is_none() =>
         {
             let file = match error {
                 BindError::Lock(_) => format!(
@@ -1574,6 +1579,10 @@ fn bind_slip(
     }
 }
 
+fn unreturned_unruled(held: &io::Error) -> Option<&Unruled> {
+    Unruled::of(Unreturned::of(held)?.cause()?)
+}
+
 fn unwritable(error: &io::Error) -> bool {
     use io::ErrorKind::{QuotaExceeded, ReadOnlyFilesystem, StorageFull};
     matches!(
@@ -1689,7 +1698,10 @@ fn other_owner_slip(
         true => "the state directory of another owner that this command names as --other-state-dir",
         false => "another owner of the same drive",
     };
-    let other = format!("the record {}/mappings, of {of},", escaped_path(state_dir));
+    let other = format!(
+        "the record {}, of {of},",
+        escaped_path(&record_entry(state_dir))
+    );
     let rules = "that owner's operator rules on that record, by a bind with --earlier-boot or a \
                  release in that directory";
     let kept = "keep every --other-state-dir of this command, and where that owner cannot be \
@@ -5897,6 +5909,102 @@ mod tests {
                 &remedy,
             );
         }
+    }
+
+    /// A refusal of trust over an entry at the removal's own name, which the owner lock does not take back as
+    /// the directory's record, prints the cause and the remedy of a record that is refused at its name, and
+    /// names the entry that was judged.
+    ///
+    /// A tool that prints the lock's refusal with no cause and no remedy sends the operator to no read of the
+    /// entry's owner and mode.
+    #[test]
+    fn a_record_set_aside_that_fails_the_rule_of_owner_names_its_entry_and_the_record_s_act() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = state_scratch("unreturned");
+        let aside = dir.join("mappings.removing");
+        std::fs::write(&aside, b"format=5\n").unwrap();
+        std::fs::set_permissions(&aside, std::fs::Permissions::from_mode(0o620)).unwrap();
+        let refused = kestrike::bind::OwnerLock::acquire(&dir).map(drop);
+        let refused = refused.expect_err("premise: the lock refuses the entry");
+        let words = ["--release", "--state-dir", dir.to_str().unwrap()];
+        let lines = bind_lines(&BindError::Lock(refused), &request(&words), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_slip(
+            &lines,
+            &lines[0],
+            &[
+                &format!("the record {} is user", aside.display()),
+                "with mode 0620",
+                "the tool wrote no driver file, changed no address and no route, and left the record as it stands",
+            ],
+            &[
+                "change neither its owner nor its mode and edit no line of it",
+                "read its owner, its mode and its times with stat",
+                "make no release from this record",
+            ],
+        );
+        assert!(lines[0].contains("\"mappings.removing\""), "{lines:#?}");
+    }
+
+    /// The line of another owner's record names the entry at which that record stands: the removal's own name
+    /// where an ended removal left the record there, and `mappings` otherwise.
+    ///
+    /// A line that names `mappings` whatever stands sends the other owner's operator to a name that links
+    /// nothing.
+    #[test]
+    fn another_owner_s_record_is_named_by_the_entry_at_which_it_stands() {
+        let dir = state_scratch("other-owner-entry");
+        let other_owner = || BindError::OtherOwner {
+            bdf: "0000:00:1f.0".to_owned(),
+            state_dir: dir.clone(),
+            record: OtherRecord::Running,
+        };
+        let other = dir.to_str().unwrap();
+        let arguments = release_request(&["--other-state-dir", other]);
+        let named = |entry: &str| {
+            let lines = bind_lines(&other_owner(), &arguments, None);
+            let record = format!("the record {}, of", dir.join(entry).display());
+            lines.iter().any(|line| line.contains(&record))
+        };
+        std::fs::write(dir.join("mappings.removing"), b"").unwrap();
+        let set_aside = named("mappings.removing");
+        std::fs::write(dir.join("mappings"), b"").unwrap();
+        let at_name = named("mappings");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            (set_aside, at_name),
+            (true, true),
+            "(a record at the removal's name alone, a record at its name)"
+        );
+    }
+
+    /// A move back of a record set aside that the file system refuses for its room is the lock's refusal, with
+    /// the entry's name: it is not told as a lock file that was not opened for writing.
+    ///
+    /// A tool that reads every refusal of the lock for room as one of the lock file sends the operator to a
+    /// file that opened.
+    #[test]
+    fn a_move_back_refused_for_room_is_not_told_as_a_lock_file_that_did_not_open() {
+        let full = io::Error::from_raw_os_error(libc::ENOSPC);
+        let name = std::ffi::OsStr::new("mappings.removing");
+        let unreturned = BindError::Lock(Unreturned::refusal(name, full));
+        let lines = bind_lines(&unreturned, &bind_request(&["--earlier-boot"]), None);
+        let told = lines
+            .iter()
+            .any(|line| line.contains("was not opened for writing"));
+        assert_eq!(
+            (told, lines[0].contains("\"mappings.removing\"")),
+            (false, true),
+            "(told as a lock file that did not open, the first line names the entry): {lines:#?}"
+        );
+        let lock = BindError::Lock(io::Error::from_raw_os_error(libc::ENOSPC));
+        let lines = bind_lines(&lock, &bind_request(&["--earlier-boot"]), None);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("was not opened for writing")),
+            "a lock file that did not open for room keeps its line: {lines:#?}"
+        );
     }
 
     #[test]

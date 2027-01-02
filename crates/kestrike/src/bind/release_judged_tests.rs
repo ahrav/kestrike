@@ -909,3 +909,33 @@ fn a_record_set_aside_on_another_mount_than_its_directory_is_refused_by_a_read_t
         "a read with no lock of a record set aside on another mount"
     );
 }
+
+/// A look at the record's name that fails beside an entry at the removal's own name shows neither a record there
+/// nor none, so the owner lock refuses on it. A record stands at the removal's own name alone, as a removal that
+/// ended between its move and its unlink leaves it, and the lock's look at `mappings` fails with `EIO`. The
+/// release refuses at its lock with a text that names the removal's name and the look's error; the entry keeps
+/// its inode and its bytes, no entry comes to stand at `mappings`, and no driver file is written.
+///
+/// A lock that goes on behind a look that did not read leaves the record where it stands, and the release
+/// answers that the directory holds nothing to release.
+#[test]
+fn a_look_at_the_record_s_name_that_fails_beside_a_record_set_aside_refuses_the_lock() {
+    let (fixture, binder, record, _) = interface();
+    fs::rename(&record, record.with_file_name(REMOVING)).unwrap();
+    let before = (kernel_logs(&binder), entries(&fixture.state_dir()));
+    let fault = [(RecordStep::Probe, Scripted::Errno(libc::EIO))];
+    let (released, _) = scripted_run(&fault, |_| {}, || binder.release_found(&[]).0);
+    let told = match &released {
+        Err(BindError::Lock(error)) => error.to_string(),
+        other => panic!("a release whose lock's look at the record's name failed: {other:?}"),
+    };
+    assert!(
+        told.contains("\"mappings.removing\"") && told.contains("code: 5"),
+        "the lock's refusal names the removal's name and the look's error: {told}"
+    );
+    assert_eq!(
+        (kernel_logs(&binder), entries(&fixture.state_dir())),
+        before,
+        "the driver writes and the directory"
+    );
+}

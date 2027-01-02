@@ -712,6 +712,16 @@ pub fn mappings_path(state_dir: &Path) -> PathBuf {
     state_dir.join(MAPPINGS_NAME)
 }
 
+/// The path of the entry at which the record of `state_dir` stands at the call: the removal's own name where the
+/// record's name links nothing and an entry stands there, as an ended removal leaves it, and [`mappings_path`]
+/// otherwise, a look that fails among them. A line about another owner's record names the record by this path.
+pub fn record_entry(state_dir: &Path) -> PathBuf {
+    let name = OsStr::new(MAPPINGS_NAME);
+    let look = |at: &OsStr| fs::symlink_metadata(state_dir.join(at));
+    let found = Mappings::at_either(name, look, look);
+    state_dir.join(found.map_or_else(|_| name.to_owned(), |(at, _)| at))
+}
+
 pub fn escaped_path(path: &Path) -> impl fmt::Display + '_ {
     use std::os::unix::ffi::OsStrExt as _;
     path.as_os_str().as_bytes().escape_ascii()
