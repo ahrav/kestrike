@@ -249,6 +249,18 @@ impl BatchLane {
         }
     }
 
+    /// `led` writes the top's launcher anew with `ahead` as its lines ahead of its start of the
+    /// tool and commits it, so the lane finds its tree as the commit holds it.
+    pub(super) fn led(&self, ahead: &str) {
+        super::tools_led_in(self.top.clone(), ahead);
+        git(&self.lane, &self.top, &["add", "--force", "--all"]);
+        git(
+            &self.lane,
+            &self.top,
+            &["commit", "--quiet", "-m", "launcher lines"],
+        );
+    }
+
     pub(super) fn command(&self, profile: &str, overrides: &[(&str, &str)]) -> Command {
         self.command_from(&[], profile, overrides, &[])
     }
@@ -456,6 +468,11 @@ for name in "${names[@]}"; do
     if [ "$name" = "${STUB_ORPHANED:-}" ]; then exec kill -KILL "$PPID"; fi
     if [ "$name" = "${STUB_HANG:-}" ]; then
         echo "$$" >> "$STUB_PIDS"
+        [ -z "${STUB_SAID:-}" ] || {
+            eval "$STUB_SAID"
+            trap 'said; trap - TERM; kill -TERM "$$"' TERM
+            while :; do sleep 0.1 || true; done
+        }
         exec sleep 600
     fi
     if [ "$name" = "${STUB_SLOW:-}" ]; then sleep 2; fi

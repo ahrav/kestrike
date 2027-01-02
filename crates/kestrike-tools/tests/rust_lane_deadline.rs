@@ -28,7 +28,7 @@ use kestrike_tools::text::Text;
 use crate::pre_push_checks::push::{Run, signal, top, which};
 use crate::process_support::{Pinned, Stat};
 use crate::restart::{Start, bounded, executable, own_proc, started_again, waitable};
-use crate::rust_lane::tool::supervising;
+use crate::rust_lane::tool::{staying, supervising, unread};
 use crate::rust_lane::tree::{EVIDENCE_LIMIT, Tree};
 use crate::rust_lane::{Lane, scanned};
 
@@ -542,6 +542,106 @@ fn a_step_states_the_seconds_it_took_beside_its_deadline() {
         "::error::stopped failed; see stopped.txt in the evidence"
     );
     assert_eq!(lane.read("evidence/exit.txt"), "124\n");
+}
+
+/// The line a stopped step prints behind its tail.
+const STOPPED: &str = "::error::stopped failed; see stopped.txt in the evidence";
+
+/// `stopped_step` runs the one step `stopped`, whose command `sleep 60` passes a deadline of one
+/// second, through `step` and `deadline` of the lane script with `launcher` as the lane's
+/// launcher, and returns the shell's run. The `EXIT` trap prints the shell's own seconds.
+fn stopped_step(lane: &Lane, launcher: &Path) -> Run {
+    let functions = cut(&lane_script(), &["on_signal", "deadline", "fail", "step"]);
+    let program = format!(
+        "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\nCHILD= STARTING= LAUNCHER={}\n{functions}trap on_signal TERM INT\n\
+         trap 'echo \"lines took $SECONDS s\"' EXIT\nstep stopped deadline 1s sleep 60\n",
+        quoted_path(launcher)
+    );
+    let mut command = bash(lane, &program);
+    command.current_dir(top());
+    let ran = waited(command, Streams::Piped, STEPS, "the stopped step's shell");
+    assert_eq!(
+        (ran.code, ran.stderr.as_str()),
+        (Some(1), ""),
+        "{}",
+        ran.stdout
+    );
+    ran
+}
+
+/// `stopped_lines` holds the lines of [`stopped_step`]'s shell to the step's figure of a second
+/// or more beside its deadline, then `tail`, then [`STOPPED`] and the shell's own seconds.
+fn stopped_lines(ran: &Run, tail: &[&str]) {
+    let lines = lines_of(&ran.stdout);
+    assert_eq!(lines.len(), tail.len() + 3, "{}", ran.stdout);
+    let figure = took(&lines[0], "stopped", Some("1s"))
+        .unwrap_or_else(|| panic!("{:?}: {}", lines[0], ran.stdout));
+    assert!(figure >= 1, "the stopped step's figure holds its deadline");
+    let last = lines.len() - 1;
+    assert_eq!(
+        lines[1..last - 1],
+        *tail,
+        "the last lines of the stopped step's file stand behind its figure: {}",
+        ran.stdout
+    );
+    assert_eq!(lines[last - 1], STOPPED);
+    assert!(
+        took(&lines[last], "lines", None).is_some(),
+        "{:?}: {}",
+        lines[last],
+        ran.stdout
+    );
+}
+
+/// A step that its deadline stops prints the tool's limit line, whole, as the last line of its
+/// file, behind its figure and ahead of its error line, where the tool's write can succeed. The
+/// step's file is a regular file, and the step's command is the case's own `sleep`, which stays
+/// at its `TERM` until that file holds a line of the tool's, as [`staying`] states, so the tool
+/// lives until its line is written. The launcher is the checkout's. A tool that writes no limit
+/// line fails the case at the step's tail.
+#[test]
+fn a_stopped_step_prints_the_tool_s_limit_line_where_the_write_of_it_can_succeed() {
+    if crate::rust_lane::tool::host().is_none() {
+        return;
+    }
+    let lane = Lane::new();
+    executable(&lane.bin().join("sleep"), &staying());
+    let ran = stopped_step(&lane, &top().join("scripts/tool.sh"));
+    stopped_lines(&ran, &["deadline: sleep passed 1s; stopping it"]);
+    assert_eq!(lane.read("evidence/exit.txt"), "124\n");
+}
+
+/// A step whose tool writes its limit line where nobody reads still fails at its deadline: the
+/// launcher of [`unread_launcher`] gives the tool a standard error that is a full pipe with an
+/// idle reader, so the tool's write of the line does not return, the tool goes on to its
+/// stop behind the second it waits, and the step's file holds no line. The step prints its
+/// figure and its error line, and `exit.txt` holds `124`.
+#[test]
+fn a_stopped_step_whose_tool_writes_where_nobody_reads_fails_with_124_and_no_line_of_the_tool() {
+    if crate::rust_lane::tool::host().is_none() {
+        return;
+    }
+    let lane = Lane::new();
+    let (_held, taking) = crate::lane_supervise::full();
+    let launcher = unread_launcher(&lane, &taking);
+    let ran = stopped_step(&lane, &launcher);
+    stopped_lines(&ran, &[]);
+    assert_eq!(lane.read("evidence/exit.txt"), "124\n");
+}
+
+/// `unread_launcher` writes a launcher of `lane` that starts the checkout's launcher behind the
+/// lines of [`unread`], so a tool it starts writes its lines to the full pipe of `taking`.
+pub(crate) fn unread_launcher(lane: &Lane, taking: &File) -> PathBuf {
+    let launcher = lane.path("launcher");
+    executable(
+        &launcher,
+        &format!(
+            "#!/bin/bash\n{}exec bash {} \"$@\"\n",
+            unread(taking),
+            quoted_path(&top().join("scripts/tool.sh"))
+        ),
+    );
+    launcher
 }
 
 fn present(path: &Path) -> bool {
@@ -1087,33 +1187,60 @@ const SPOKEN: &str = "the command wrote to the standard error it was given";
 /// holds by then, as [`logged`] reads it.
 #[test]
 fn a_stop_inside_the_grace_of_a_command_past_its_limit_leaves_no_process_behind_the_lane() {
-    let bodies = cut(&lane_script(), &["on_signal", "deadline"]);
-    let rows = [
-        (
-            "a command that runs on to the tool's KILL, under a bare `deadline`",
-            "deadline 1",
-            "",
-            None,
-        ),
-        (
-            "a command that runs on to the tool's KILL, under a `deadline` that records its end",
-            "deadline --end \"$EVIDENCE/end\" 1",
-            "",
-            Some("signal 9\n"),
-        ),
-        (
-            "a command that leaves once the lane has sent the tool its TERM",
-            "deadline --end \"$EVIDENCE/end\" 1",
-            "; until [ -e \"$EVIDENCE/forwarded\" ]; do sleep 0.05; done; exit 0",
-            Some("exit 0\n"),
-        ),
+    let spoken = format!("{SPOKEN}\n");
+    let accepted = [
+        spoken.clone(),
+        format!("{GRACE_LIMIT}{spoken}"),
+        format!("{spoken}{GRACE_LIMIT}"),
     ];
-    for (name, deadline, then, ended) in rows {
+    stopped_in_the_grace(&GRACE_ROWS, "", &accepted);
+}
+
+/// The tool's limit line for the command of the grace cases, with its line feed.
+const GRACE_LIMIT: &str = "deadline: bash passed 1; stopping it\n";
+
+/// A row of the grace cases: its name, its call of `deadline`, the words of the command's `TERM`
+/// action behind its marks, and the end record the tool leaves, `None` for a bare `deadline`.
+type GraceRow = (
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+);
+
+const GRACE_ROWS: [GraceRow; 3] = [
+    (
+        "a command that runs on to the tool's KILL, under a bare `deadline`",
+        "deadline 1",
+        "",
+        None,
+    ),
+    (
+        "a command that runs on to the tool's KILL, under a `deadline` that records its end",
+        "deadline --end \"$EVIDENCE/end\" 1",
+        "",
+        Some("signal 9\n"),
+    ),
+    (
+        "a command that leaves once the lane has sent the tool its TERM",
+        "deadline --end \"$EVIDENCE/end\" 1",
+        "; until [ -e \"$EVIDENCE/forwarded\" ]; do sleep 0.05; done; exit 0",
+        Some("exit 0\n"),
+    ),
+];
+
+/// `stopped_in_the_grace` runs each row of `rows`, as the case above states it, with `ahead` as
+/// the lines of the launcher ahead of its own, and holds `said` at a row's end to one of the
+/// texts of `accepted`.
+fn stopped_in_the_grace(rows: &[GraceRow], ahead: &str, accepted: &[String]) {
+    let bodies = cut(&lane_script(), &["on_signal", "deadline"]);
+    for &(name, deadline, then, ended) in rows {
         let lane = Lane::new();
         let evidence = directory(&lane, "with space");
         fs::write(lane.path("with"), "kept\n").expect("the neighbor is written");
         let launcher = lane.path("launcher.sh");
-        fs::write(&launcher, supervising("exit 97\n")).expect("the launcher is written");
+        fs::write(&launcher, format!("{ahead}{}", supervising("exit 97\n")))
+            .expect("the launcher is written");
         let termed = evidence.join("termed");
         let command = format!(
             "exec 3>&2 > /dev/null 2>&1; \
@@ -1174,13 +1301,6 @@ fn a_stop_inside_the_grace_of_a_command_past_its_limit_leaves_no_process_behind_
                 "{name}: a bare `deadline` asks for no end record"
             ),
         }
-        let spoken = format!("{SPOKEN}\n");
-        let limit = "deadline: bash passed 1; stopping it\n";
-        let accepted = [
-            spoken.clone(),
-            format!("{limit}{spoken}"),
-            format!("{spoken}{limit}"),
-        ];
         let (said, out) = (lane.read("with space/said"), lane.read("with space/out"));
         assert!(
             accepted.contains(&said) && out.is_empty(),
@@ -1193,6 +1313,35 @@ fn a_stop_inside_the_grace_of_a_command_past_its_limit_leaves_no_process_behind_
             "{name}: the sibling of the evidence's directory"
         );
     }
+}
+
+/// Where the write of the tool's limit line can succeed, the lane's standard error holds that
+/// line whole. The row is the command that runs on to the tool's `KILL` under a bare
+/// `deadline`: the tool lives its grace of thirty seconds behind the limit, and the thread that
+/// writes its line with it, and `said` is a regular file, so the line stands in `said` by the
+/// lane's end, ahead of the command's own line or behind it. A tool that writes no limit line
+/// fails the case at `said`.
+#[test]
+fn a_stop_inside_the_grace_leaves_the_tool_s_limit_line_where_the_write_of_it_can_succeed() {
+    let spoken = format!("{SPOKEN}\n");
+    let accepted = [
+        format!("{GRACE_LIMIT}{spoken}"),
+        format!("{spoken}{GRACE_LIMIT}"),
+    ];
+    stopped_in_the_grace(&GRACE_ROWS[..1], "", &accepted);
+}
+
+/// A stop inside the grace of a tool that writes its limit line where nobody reads leaves no
+/// process behind the lane. The launcher gives the tool a standard error that is a full pipe
+/// with an idle reader, as [`unread`] states, so the tool's write of the line does not return
+/// and `said` holds the command's own line alone. The row is the command that leaves once the
+/// lane has sent the tool its `TERM`, and the stop is held as the case above holds it: no
+/// process of the lane, the tool's job ended, `143`, and the command's end in its record.
+#[test]
+fn a_stop_inside_the_grace_of_a_tool_that_writes_where_nobody_reads_leaves_no_process() {
+    let (_held, taking) = crate::lane_supervise::full();
+    let spoken = format!("{SPOKEN}\n");
+    stopped_in_the_grace(&GRACE_ROWS[2..], &unread(&taking), &[spoken]);
 }
 
 #[test]
@@ -1859,27 +2008,19 @@ fn a_stop_that_arrives_while_deadline_starts_the_tool_runs_once_child_names_the_
     assert_eq!(tracked(&lane), Vec::new(), "a process outlived the lane");
 }
 
-#[test]
-fn a_limit_counts_on_no_clock_of_the_shell() {
-    if crate::rust_lane::tool::host().is_none() {
-        return;
-    }
-    let lane = Lane::new();
+/// `clocked` runs `deadline 1 sleep 600` in a shell whose `SECONDS` stands one below its largest
+/// value, with `ahead` as the lines between the prelude and that count, and returns the shell's
+/// run. It holds the stop: the shell's exit status 124, and two stamps of the shell's own clock
+/// around the call that stand a second or more apart.
+fn clocked(lane: &Lane, ahead: &str) -> Run {
     let bodies = cut(&lane_script(), &["on_signal", "deadline"]);
     let text = format!(
-        "{}SECONDS=9223372036854775806\ncode=0\nbegan=$EPOCHREALTIME\n\
+        "{}{ahead}SECONDS=9223372036854775806\ncode=0\nbegan=$EPOCHREALTIME\n\
          deadline 1 sleep 600 || code=$?\necho \"$began $EPOCHREALTIME\"\nexit \"$code\"\n",
-        prelude(&lane, &bodies)
+        prelude(lane, &bodies)
     );
-    let ran = waited(bash(&lane, &text), Streams::Piped, PAUSED, "deadline");
-    // The tool gives the write of its limit line one second and goes on to its stop, so the
-    // shell's standard error holds that line or nothing. The shell's exit status holds the stop.
+    let ran = waited(bash(lane, &text), Streams::Piped, PAUSED, "deadline");
     assert_eq!(ran.code, Some(124), "{}", ran.stderr);
-    assert!(
-        ["", "deadline: sleep passed 1; stopping it\n"].contains(&ran.stderr.as_str()),
-        "{}",
-        ran.stderr
-    );
     let stamps: Vec<f64> = ran
         .stdout
         .split_whitespace()
@@ -1889,6 +2030,58 @@ fn a_limit_counts_on_no_clock_of_the_shell() {
         panic!("the shell printed two stamps: {}", ran.stdout)
     };
     assert!(ended - began >= 1.0, "{}", ended - began);
+    ran
+}
+
+#[test]
+fn a_limit_counts_on_no_clock_of_the_shell() {
+    if crate::rust_lane::tool::host().is_none() {
+        return;
+    }
+    let lane = Lane::new();
+    let ran = clocked(&lane, "");
+    // The tool gives the write of its limit line one second and goes on to its stop, so the
+    // shell's standard error holds that line or nothing. The shell's exit status holds the stop.
+    assert!(
+        ["", "deadline: sleep passed 1; stopping it\n"].contains(&ran.stderr.as_str()),
+        "{}",
+        ran.stderr
+    );
+}
+
+/// Where the write of the tool's limit line can succeed, the shell's standard error holds that
+/// line and no other. The shell sends its standard error to the regular file `said`, and the
+/// command is the case's own `sleep`, which stays at its `TERM` until that file holds a line of
+/// the tool's, as [`staying`] states, so the tool lives until its line is written. A tool that
+/// writes no limit line fails the case at `said`.
+#[test]
+fn a_limit_on_no_clock_of_the_shell_leaves_the_tool_s_line_where_the_write_of_it_can_succeed() {
+    if crate::rust_lane::tool::host().is_none() {
+        return;
+    }
+    let lane = Lane::new();
+    executable(&lane.bin().join("sleep"), &staying());
+    let ran = clocked(&lane, "exec 2> \"$EVIDENCE/said\"\n");
+    assert_eq!(
+        (ran.stderr.as_str(), lane.read("said").as_str()),
+        ("", "deadline: sleep passed 1; stopping it\n")
+    );
+}
+
+/// A limit on no clock of the shell stops its command where the tool writes its limit line to a
+/// reader that takes nothing: the launcher of [`unread_launcher`] gives the tool a full pipe as
+/// its standard error, the shell's own standard error stays empty, and [`clocked`] holds the
+/// stop as it does where the line is written.
+#[test]
+fn a_limit_on_no_clock_of_the_shell_stops_a_command_whose_tool_writes_where_nobody_reads() {
+    if crate::rust_lane::tool::host().is_none() {
+        return;
+    }
+    let lane = Lane::new();
+    let (_held, taking) = crate::lane_supervise::full();
+    let launcher = unread_launcher(&lane, &taking);
+    let ran = clocked(&lane, &format!("LAUNCHER={}\n", quoted_path(&launcher)));
+    assert_eq!(ran.stderr, "");
 }
 
 type Started<'a> = &'a [(&'a str, &'a str)];

@@ -19,7 +19,9 @@ use crate::restart::{bounded, executable, shell_word};
 use crate::rust_lane::suite::{RUSTC, body, first, made};
 use crate::rust_lane::tool;
 use crate::rust_lane::{LIMIT, Lane};
-use crate::rust_lane_deadline::{PAIR, await_untracked, cut, lane_script, tracked};
+use crate::rust_lane_deadline::{
+    PAIR, await_untracked, cut, lane_script, tracked, unread_launcher,
+};
 use crate::rust_lane_workflows::workflow::workflow_jobs;
 use kestrike_tools::json::{self, Text, Value};
 
@@ -904,22 +906,39 @@ case " $* " in
   *" --no-run "*) exit 0 ;;
   *" -- --list --ignored "*) printf '\n0 tests, 0 benchmarks\n'; exit 0 ;;
   *" -- --list "*)
+    stays
     while [ "$hang" = 1 ]; do sleep 0.1; done
     printf 'member::a_case: test\n\n1 test, 0 benchmarks\n'; exit 0 ;;
 esac
 echo "unexpected cargo $*" >&2; exit 97
 "#;
 
+/// What a listing of [`listing_lane`] does and where the lane's tool writes its lines.
+#[derive(Clone, Copy)]
+enum Listing<'a> {
+    /// The listing prints its one case.
+    Prints,
+    /// The listing prints nothing until the tool stops it.
+    Hangs,
+    /// The listing hangs, and once stopped it stays at its `TERM` until its file holds a line of
+    /// the tool's, as [`tool::SAID`] states.
+    Stays,
+    /// The listing hangs, and the lane's launcher gives the tool the write end of a full pipe
+    /// that nobody reads as its standard error, as [`tool::unread`] states.
+    Unread(&'a File),
+}
+
 /// `listing_lane` runs the lane's lines between its clippy step and its `listings`, then the lines
 /// of `listings` ahead of the listing judge, all cut from the lane script and stripped of comment
 /// lines, under the lane's stop handler with each minute of a deadline read as [`LISTING_MINUTE`]
 /// seconds and `CARGO_BUILD_JOBS` at 2. The stand-in Cargo's first command of a selection, the
 /// words ahead of `--no-run` or `--`, takes `compile` seconds and leaves the selection built; a
-/// listing prints one case, a listing of the ignored cases none, and with `hang` a listing prints
-/// nothing until it is stopped. The lines' shell writes its `SECONDS` to `seconds` at its end.
+/// listing prints one case, a listing of the ignored cases none, and a listing that hangs prints
+/// nothing until it is stopped, as `listing` states. The lines' shell writes its `SECONDS` to
+/// `seconds` at its end.
 /// The lines start the tool `peak-rss` through the launcher in the step `tool` and the build
 /// steps; `listing_lane` is `None` where [`tool::host`] skips.
-fn listing_lane(compile: u64, hang: bool) -> Option<Listed> {
+fn listing_lane(compile: u64, listing: Listing<'_>) -> Option<Listed> {
     tool::host()?;
     let script = lane_script();
     let (lines, _) = listing_limits(&script);
@@ -960,12 +979,16 @@ fn listing_lane(compile: u64, hang: bool) -> Option<Listed> {
         &script,
     )[0]
     .to_owned();
+    let lane = Lane::new();
+    let launcher = match listing {
+        Listing::Unread(taking) => shell_word(&unread_launcher(&lane, taking)),
+        _ => "$PWD/scripts/tool.sh".to_owned(),
+    };
     let program = format!(
-        "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\nSTABLE_CARGO=(cargo \"+$STABLE\")\n{bound}\nCHILD= STARTING= LAUNCHER=$PWD/scripts/tool.sh\n\
+        "set -Eeuo pipefail\nmkdir -p \"$EVIDENCE\"\nSTABLE_CARGO=(cargo \"+$STABLE\")\n{bound}\nCHILD= STARTING= LAUNCHER={launcher}\n\
          trap 'echo \"$SECONDS\" > \"$EVIDENCE/../seconds\"' EXIT\n{cut}trap on_signal TERM INT\n{scaled}\
          printf \"%s\" \"$record\" > \"$EVIDENCE/given.txt\"\n"
     );
-    let lane = Lane::new();
     let state = lane.path("stand-in");
     made(&state);
     let record = record(&lane);
@@ -981,10 +1004,14 @@ fn listing_lane(compile: u64, hang: bool) -> Option<Listed> {
         .iter()
         .map(|message| shell_word(Path::new(message)))
         .collect();
+    let stays = match listing {
+        Listing::Stays => format!("stays() {{\n{}trap 'said; exit 143' TERM\n}}\n", tool::SAID),
+        _ => "stays() { :; }\n".to_owned(),
+    };
     let cargo = format!(
-        "#!/usr/bin/env bash\nstate={}\ncompile={compile}\nhang={}\nmessages=({})\n{LISTING_CARGO}",
+        "#!/usr/bin/env bash\nstate={}\ncompile={compile}\nhang={}\nmessages=({})\n{stays}{LISTING_CARGO}",
         shell_word(&state),
-        u8::from(hang),
+        u8::from(!matches!(listing, Listing::Prints)),
         quoted.join(" "),
     );
     executable(&lane.bin().join("cargo"), &cargo);
@@ -1023,7 +1050,7 @@ fn stable_calls(builds: &[&str], listings: &[&str]) -> Vec<String> {
 #[test]
 fn a_build_longer_than_the_listing_s_deadline_passes_the_workspace_lane_s_listings() {
     let (_, minutes) = listing_limits(&lane_script());
-    let Some(listed) = listing_lane(minutes * LISTING_MINUTE + 2, false) else {
+    let Some(listed) = listing_lane(minutes * LISTING_MINUTE + 2, Listing::Prints) else {
         return;
     };
     let shown = format!("{}{}", listed.ran.stdout, listed.ran.stderr);
@@ -1123,8 +1150,15 @@ fn a_build_longer_than_the_listing_s_deadline_passes_the_workspace_lane_s_listin
     );
 }
 
-#[test]
-fn a_listing_that_hangs_behind_the_build_fails_at_the_listing_s_own_deadline() {
+/// The listing's own line in `list.txt`.
+const FINISHED: &str = "    Finished the test profile\n";
+
+/// `stopped_listing` runs a lane whose listing hangs, as `listing` states, and holds the stop of
+/// that listing at its own deadline: the lane's failure with its reason, `124` in `exit.txt`, the
+/// lane's time between the listing's deadline and the build's, and no process left. It returns
+/// what `list.txt` holds and the listing's deadline in seconds, or `None` where
+/// [`listing_lane`] skips.
+fn stopped_listing(listing: Listing<'_>) -> Option<(String, u64)> {
     let (lines, minutes) = listing_limits(&lane_script());
     let build_minutes: u64 = first(r"(?m)^  step build deadline (\d+)m ", &lines)[1]
         .parse()
@@ -1134,24 +1168,13 @@ fn a_listing_that_hangs_behind_the_build_fails_at_the_listing_s_own_deadline() {
         "the listing's deadline is shorter than the build's"
     );
     let (limit, build) = (minutes * LISTING_MINUTE, build_minutes * LISTING_MINUTE);
-    let Some(listed) = listing_lane(0, true) else {
-        return;
-    };
+    let listed = listing_lane(0, listing)?;
     let reason = "list failed; see list.txt in the evidence";
     let shown = format!("{}{}", listed.ran.stdout, listed.ran.stderr);
     assert_eq!(listed.ran.code, Some(1), "{shown}");
     assert_eq!(
         listed.calls,
         stable_calls(&BUILDS, &["test --locked --workspace -- --list"])
-    );
-    // The tool gives the write of its limit line one second and goes on to its stop, so the line
-    // stands behind the listing's own line or is absent. `exit.txt` holds the stop either way.
-    let finished = "    Finished the test profile\n";
-    let stopped = format!("{finished}deadline: cargo passed {limit}s; stopping it\n");
-    let list = listed.evidence("list.txt");
-    assert!(
-        list == stopped || list == finished,
-        "list.txt holds another line than the listing's and the tool's limit line: {list}"
     );
     assert_eq!(
         listed.ran.stdout.lines().last(),
@@ -1177,6 +1200,50 @@ fn a_listing_that_hangs_behind_the_build_fails_at_the_listing_s_own_deadline() {
         Vec::new(),
         "a process of the stopped listing outlived the lane's lines"
     );
+    Some((listed.evidence("list.txt"), limit))
+}
+
+#[test]
+fn a_listing_that_hangs_behind_the_build_fails_at_the_listing_s_own_deadline() {
+    let Some((list, limit)) = stopped_listing(Listing::Hangs) else {
+        return;
+    };
+    // The tool gives the write of its limit line one second and goes on to its stop, so the line
+    // stands behind the listing's own line or is absent. `exit.txt` holds the stop either way.
+    let stopped = format!("{FINISHED}deadline: cargo passed {limit}s; stopping it\n");
+    assert!(
+        list == stopped || list == FINISHED,
+        "list.txt holds another line than the listing's and the tool's limit line: {list}"
+    );
+}
+
+/// Where the write of the tool's limit line can succeed, `list.txt` holds the listing's line and
+/// then that line, whole, with the listing's deadline. The stand-in Cargo stays at its `TERM`
+/// until `list.txt`, its own standard error and the tool's, holds a line of the tool's, so the
+/// tool lives until its line is written. A tool that writes no limit line fails the case at
+/// `list.txt`.
+#[test]
+fn a_stopped_listing_s_file_holds_the_tool_s_limit_line_where_the_write_of_it_can_succeed() {
+    let Some((list, limit)) = stopped_listing(Listing::Stays) else {
+        return;
+    };
+    assert_eq!(
+        list,
+        format!("{FINISHED}deadline: cargo passed {limit}s; stopping it\n")
+    );
+}
+
+/// A listing whose tool writes its limit line where nobody reads still fails at the listing's
+/// own deadline: the lane's launcher gives the tool a full pipe with an idle reader as its
+/// standard error, `list.txt` holds the listing's line alone, and [`stopped_listing`] holds the
+/// stop as it does where the line is written.
+#[test]
+fn a_listing_whose_tool_writes_where_nobody_reads_fails_at_the_listing_s_own_deadline() {
+    let (_held, taking) = crate::lane_supervise::full();
+    let Some((list, _)) = stopped_listing(Listing::Unread(&taking)) else {
+        return;
+    };
+    assert_eq!(list, FINISHED);
 }
 
 #[test]
@@ -1223,7 +1290,7 @@ fn the_workspace_lane_s_output_states_what_each_build_step_and_each_listing_took
             .find(|(step, _)| step == name)
             .map(|(_, limit)| *limit)
     };
-    let Some(listed) = listing_lane(5, false) else {
+    let Some(listed) = listing_lane(5, Listing::Prints) else {
         return;
     };
     let shown = format!("{}{}", listed.ran.stdout, listed.ran.stderr);

@@ -1346,6 +1346,45 @@ fn output_blocks_between_the_turns_of_its_wait() {
     assert!(spent < Duration::from_secs(1), "{spent:?}");
 }
 
+/// The child sleeps one second with both pipes open and both readers started, and the thread that
+/// calls `wait` uses under 100 ms of processor time over that wait alone; a wait that blocks
+/// between its turns uses about 1 ms, and one that spins for a fifth of a second at its entry
+/// fails. The reading is the calling thread's processor time, which excludes its waits for a
+/// processor, and it opens behind the child's start and the readers', so the cost of that setup
+/// stands outside it. The wait gets the clock and the block that `output` hands it. The cut of
+/// 60 s ends a wait that misses the child's end, and the case then fails at its result.
+#[test]
+fn the_wait_for_a_started_child_blocks_through_its_first_second() {
+    let mut watched = watched("/bin/sleep", &["1"]);
+    let delivered = Delivered::new();
+    let mut record = Record::new(&delivered);
+    let Watched {
+        child,
+        cancel,
+        finished,
+        ..
+    } = &mut watched;
+    let cut = Duration::from_secs(60);
+    let (waited, spent) = with_cpu_time(|| {
+        let started = Instant::now();
+        wait(
+            &mut record,
+            child,
+            cancel,
+            finished,
+            started,
+            cut,
+            Instant::now,
+            Finished::wait,
+        )
+    });
+    assert!(
+        matches!(&waited, Ok(status) if status.success()),
+        "the wait returns the child's exit"
+    );
+    assert!(spent < Duration::from_millis(100), "{spent:?}");
+}
+
 #[test]
 fn the_last_read_raises_in_place_of_any_result_and_keeps_a_raised_one() {
     let delivered = Delivered::new();

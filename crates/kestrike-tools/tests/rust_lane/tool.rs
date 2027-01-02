@@ -8,7 +8,8 @@
 //! caller's toolchains.
 
 use std::ffi::OsString;
-use std::fs::DirBuilder;
+use std::fs::{DirBuilder, File};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -211,4 +212,45 @@ pub(crate) fn host() -> Option<String> {
         }
         Found::Failed(output) => panic!("{output}"),
     }
+}
+
+/// The lines that open a stand-in for a command which `lane-supervise` stops at its limit, where
+/// the stand-in stays at its `TERM` until the tool's line stands. The stand-in keeps the
+/// standard error it was started with, which is the tool's own, at descriptor 3 and sends its
+/// own lines to the null device, so the shell's word for a child that a signal ended reaches no
+/// file. `said` returns once the file at descriptor 3 holds a line of the tool's, or after 400
+/// looks a twentieth of a second apart, twenty seconds, which end inside the tool's grace of
+/// thirty. The tool lives until its command has left, and the thread that writes its line with
+/// it, so the write's time is the stand-in's and not the second the tool waits for it.
+pub(crate) const SAID: &str = "exec 3>&2 2> /dev/null\n\
+    said() {\n  local turn\n  for ((turn = 0; turn < 400; turn++)); do\n    \
+    [[ $(< /dev/fd/3) != *'deadline: '* ]] || return 0\n    sleep 0.05\n  done\n}\n";
+
+/// `staying` is a stand-in for a command of a lane's search path, as `sleep`, that runs until a
+/// signal and stays at its `TERM` as [`SAID`] states. It drops the first directory of its
+/// search path, where the case placed it, so its own `sleep` is the host's.
+pub(crate) fn staying() -> String {
+    format!(
+        "#!/bin/bash\nPATH=${{PATH#*:}}\n{SAID}trap 'said; exit 143' TERM\n\
+         while :; do sleep 0.1; done\n"
+    )
+}
+
+/// `unread` is the lines of a launcher stand-in, ahead of its start of the tool, that give
+/// `lane-supervise` a standard error which takes no byte: the write end `taking` of a pipe of
+/// this test process that is full and whose read end the case holds and never reads, as
+/// [`crate::lane_supervise::full`] leaves the two. The lines hand the launcher's own standard
+/// error on at descriptor 9, and a `bash` ahead of the command takes it back, so the command
+/// writes where the lane sent it and the tool's lines alone meet the pipe.
+pub(crate) fn unread(taking: &File) -> String {
+    format!(
+        "if [ \"${{1-}}\" = lane-supervise ]; then\n  shift\n  ahead=()\n  while :; do\n    \
+         case ${{1-}} in\n      --drain) ahead+=(\"$1\"); shift ;;\n      \
+         --end) ahead+=(\"$1\" \"$2\"); shift 2 ;;\n      *) break ;;\n    esac\n  done\n  \
+         exec 9>&2 2> /proc/{}/fd/{}\n  \
+         set -- lane-supervise \"${{ahead[@]}}\" \"$1\" bash -c 'exec 2>&9 9>&-; exec \"$@\"' bash \"${{@:2}}\"\n\
+         fi\n",
+        std::process::id(),
+        taking.as_raw_fd()
+    )
 }

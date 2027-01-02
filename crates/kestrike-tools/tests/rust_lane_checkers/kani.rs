@@ -26,6 +26,7 @@ use crate::pre_push_checks::push::Run;
 use crate::restart::{bounded, executable};
 use crate::rust_lane::Lane;
 use crate::rust_lane::cancel::cancel;
+use crate::rust_lane::tool::{SAID, unread};
 use crate::rust_lane_text::function;
 
 const LIMIT: Duration = Duration::from_secs(120);
@@ -41,11 +42,17 @@ const BANNER: &str = "#!/usr/bin/env bash\necho 'Kani Rust Verifier 0.68.0 (carg
 /// `tools_in` writes `scripts/tool.sh` under `top`, a stand-in that starts [`BINARY`] with `top` as
 /// its checkout, and returns `top`.
 pub(super) fn tools_in(top: PathBuf) -> PathBuf {
+    tools_led_in(top, "")
+}
+
+/// `tools_led_in` is [`tools_in`] with `ahead` as the launcher's lines ahead of its start of
+/// [`BINARY`].
+pub(super) fn tools_led_in(top: PathBuf, ahead: &str) -> PathBuf {
     made(&top.join("scripts"));
     executable(
         &top.join("scripts/tool.sh"),
         &format!(
-            "#!/usr/bin/env bash\nexec {} {} \"$@\"\n",
+            "#!/usr/bin/env bash\n{ahead}exec {} {} \"$@\"\n",
             quoted(Path::new(BINARY)),
             quoted(&top)
         ),
@@ -613,12 +620,13 @@ fn assert_both_arms_ran(code: &str) {
 }
 
 fn compared_at(code: &str) -> (Lane, PathBuf, Run) {
-    compared(&[("STUB_RUN_EXIT", OsStr::new(code))], true)
+    compared(&[("STUB_RUN_EXIT", OsStr::new(code))], true, "")
 }
 
 /// With `printing`, each arm's stand-in prints `compared` and exits; without it, the stand-in
-/// runs until `lane-supervise` stops it.
-fn compared(overrides: &[(&str, &OsStr)], printing: bool) -> (Lane, PathBuf, Run) {
+/// runs until `lane-supervise` stops it. `ahead` is the lines of the lane's launcher ahead of
+/// its start of the tool.
+fn compared(overrides: &[(&str, &OsStr)], printing: bool, ahead: &str) -> (Lane, PathBuf, Run) {
     let lane = Lane::new();
     let toolchain = kani_toolchain(&lane);
     let run = run_file(&lane, "compared\n");
@@ -631,10 +639,43 @@ fn compared(overrides: &[(&str, &OsStr)], printing: bool) -> (Lane, PathBuf, Run
         env.push(("STUB_RUN", run.as_os_str()));
     }
     env.extend(overrides.iter().copied());
-    let root = tools_in(private_top(&lane));
+    let root = tools_led_in(private_top(&lane), ahead);
     let words = ["kani-compare", harness.as_str()];
     let step = kani_lane(&lane, &root, &words, &env);
     (lane, evidence, step)
+}
+
+/// `stopped_arms` runs the comparison with `KANI_TOTAL=1` beside `overrides`, under a launcher
+/// with `ahead` as its lines ahead of the tool's start, and holds the stop of each arm at its
+/// one-second deadline: `124` in the arm's exit file, one stand-in started for each arm, and the
+/// comparison refused by the first arm's exit. It returns the two arms' logs by their names.
+fn stopped_arms(overrides: &[(&str, &OsStr)], ahead: &str) -> [(&'static str, String); 2] {
+    let mut total = vec![("KANI_TOTAL", OsStr::new("1"))];
+    total.extend(overrides.iter().copied());
+    let (lane, evidence, step) = compared(&total, false, ahead);
+    assert_eq!(step.code, Some(1), "{step:?}");
+    let logs = ["without", "with"].map(|arm| {
+        assert_eq!(
+            read_file(&evidence.join(format!("compare-{arm}.exit"))),
+            "124\n",
+            "the {arm} arm"
+        );
+        (arm, read_file(&evidence.join(format!("compare-{arm}.txt"))))
+    });
+    assert_eq!(
+        lane.read("pids").lines().count(),
+        2,
+        "each arm starts one stand-in that runs to its limit"
+    );
+    assert_refused_by_the_first_arm(&evidence, "124");
+    logs
+}
+
+/// The lines of `log` that open as a line of the tool's does.
+fn said(log: &str) -> Vec<&str> {
+    log.lines()
+        .filter(|line| line.starts_with("deadline: "))
+        .collect()
 }
 
 /// With `KANI_TOTAL=1`, `lane-supervise` stops each arm's stand-in after its one-second deadline
@@ -643,30 +684,41 @@ fn compared(overrides: &[(&str, &OsStr)], printing: bool) -> (Lane, PathBuf, Run
 /// the limit of 1, or no line of the tool's.
 #[test]
 fn a_comparison_arm_runs_under_the_kani_total() {
-    let (lane, evidence, step) = compared(&[("KANI_TOTAL", OsStr::new("1"))], false);
-    assert_eq!(step.code, Some(1), "{step:?}");
-    for arm in ["without", "with"] {
-        let log = read_file(&evidence.join(format!("compare-{arm}.txt")));
-        let said: Vec<&str> = log
-            .lines()
-            .filter(|line| line.starts_with("deadline: "))
-            .collect();
+    for (arm, log) in stopped_arms(&[], "") {
+        let said = said(&log);
         assert!(
             said.is_empty() || said == ["deadline: cargo passed 1; stopping it"],
             "the {arm} arm's log holds another line of the tool's than the limit of 1: {log}"
         );
+    }
+}
+
+/// Where the write of the tool's limit line can succeed, each arm's log holds that line, whole,
+/// with the limit of 1, and no other line of the tool's. Each arm's stand-in stays at its `TERM`
+/// until the arm's log, its own standard error and the tool's, holds a line of the tool's, as
+/// [`SAID`] states, so the tool lives until its line is written. A tool that writes no limit
+/// line fails the case at the first arm's log.
+#[test]
+fn a_comparison_arm_s_log_holds_the_tool_s_limit_line_where_the_write_of_it_can_succeed() {
+    for (arm, log) in stopped_arms(&[("STUB_SAID", OsStr::new(SAID))], "") {
         assert_eq!(
-            read_file(&evidence.join(format!("compare-{arm}.exit"))),
-            "124\n",
-            "the {arm} arm"
+            said(&log),
+            ["deadline: cargo passed 1; stopping it"],
+            "the {arm} arm's log: {log}"
         );
     }
-    assert_eq!(
-        lane.read("pids").lines().count(),
-        2,
-        "each arm starts one stand-in that runs to its limit"
-    );
-    assert_refused_by_the_first_arm(&evidence, "124");
+}
+
+/// A comparison arm whose tool writes its limit line where nobody reads is still stopped at the
+/// Kani total: the lane's launcher gives the tool a full pipe with an idle reader as its
+/// standard error, as [`unread`] states, each arm's log holds no line of the tool's, and
+/// [`stopped_arms`] holds the stop as it does where the line is written.
+#[test]
+fn a_comparison_arm_whose_tool_writes_where_nobody_reads_is_stopped_at_the_kani_total() {
+    let (_held, taking) = crate::lane_supervise::full();
+    for (arm, log) in stopped_arms(&[], &unread(&taking)) {
+        assert_eq!(said(&log), Vec::<&str>::new(), "the {arm} arm's log: {log}");
+    }
 }
 
 fn assert_refused_by_the_first_arm(evidence: &Path, code: &str) {

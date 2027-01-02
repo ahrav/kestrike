@@ -176,6 +176,10 @@ echo swapped > "$dir/swapped"
 const HOLDER: &str = "exec 9< \"$1\" && flock -x -n 9 && echo held && read -r _";
 const LOCKED: &str = "is locked: another run holds it until it ends";
 const NEEDED: &str = "the 1 s of the prefill and the 8 s of the workload's timed sections together";
+/// The limit of one refusal of the preflight, from the tool's start to its exit.
+const PREFLIGHT: Duration = Duration::from_secs(2);
+/// The time from which the twin of a timed refusal counts as late: an eighth of [`PREFLIGHT`].
+const TWIN_LATE: Duration = Duration::from_millis(250);
 
 fn golden(name: &str) -> Vec<u8> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1455,6 +1459,95 @@ fn a_device_the_command_s_user_cannot_write_is_refused_ahead_of_fio_with_its_nam
             before,
             "{mode:o}"
         );
+    }
+}
+
+/// One run of `command` to its end, with the time from ahead of its start to behind its exit.
+fn timed(command: Command) -> (Output, Duration) {
+    let began = Instant::now();
+    let output = crate::restart::bounded(command, Duration::from_secs(240));
+    (output, began.elapsed())
+}
+
+/// Each refusal of the preflight, of a fio of another release and of a device that the command's
+/// user cannot write, comes inside [`PREFLIGHT`] of the tool's start. A row runs its refusal once,
+/// as a process of its own, beside a twin that starts in the same moment: the same binary asked
+/// for the tool's usage text, which does none of the preflight's work. A refusal inside the limit
+/// passes its row. One at or past the limit fails where the twin came inside [`TWIN_LATE`]: the
+/// host started the tool in time, and the refusal alone was late. Where the twin was late too,
+/// the host gave neither process its time, and the row reads as not run, in the words of
+/// [`crate::rust_lane::unrun`]. The refusal's status and the words of its diagnostic are held in
+/// every row, whatever its twin took. The two cases above hold what a refusal leaves unchanged.
+#[test]
+fn a_refusal_of_the_preflight_comes_inside_two_seconds_of_the_tool_s_start() {
+    let rows = [
+        (
+            "a fio of a later release",
+            Some("fio-3.36\n"),
+            None,
+            "answers --version with",
+        ),
+        (
+            "a fio whose release ends with no line feed",
+            Some("fio-3.32"),
+            None,
+            "answers --version with",
+        ),
+        (
+            "a fio that answers nothing",
+            Some(""),
+            None,
+            "answers --version with",
+        ),
+        (
+            "a device of mode 400",
+            None,
+            Some(0o400),
+            "does not open for reading and writing",
+        ),
+        (
+            "a device of mode 200",
+            None,
+            Some(0o200),
+            "does not open for reading and writing",
+        ),
+    ];
+    // SAFETY: `geteuid` takes no argument and always succeeds.
+    let root = unsafe { libc::geteuid() } == 0;
+    for (row, release, mode, refusal) in rows {
+        if mode.is_some() && root {
+            crate::rust_lane::unrun(&format!(
+                "{row}: uid 0 opens a device of any mode, so the tool refuses none"
+            ));
+            continue;
+        }
+        let cell = Cell::new();
+        if let Some(release) = release {
+            fs::write(cell.at("release"), release).expect("the release is written");
+        }
+        if let Some(mode) = mode {
+            fs::set_permissions(cell.at("device.img"), Permissions::from_mode(mode))
+                .expect("the mode is set");
+        }
+        let ((run, took), (twin, idle)) = std::thread::scope(|scope| {
+            let twin = scope.spawn(|| timed(cell.command(&["--help"])));
+            let refused = timed(cell.command(&[]));
+            (refused, twin.join().expect("the twin's run ends"))
+        });
+        assert_eq!(run.status.code(), Some(1), "{row}: {}", stderr(&run));
+        assert!(stderr(&run).contains(refusal), "{row}: {}", stderr(&run));
+        assert_eq!(twin.status.code(), Some(0), "{row}: {}", stderr(&twin));
+        if took < PREFLIGHT {
+            continue;
+        }
+        assert!(
+            idle >= TWIN_LATE,
+            "{row}: the refusal took {took:?} beside a start of the tool that took {idle:?}"
+        );
+        crate::rust_lane::unrun(&format!(
+            "{row}: the host: the refusal took {took:?}, and a start of the tool with no work \
+             took {idle:?}"
+        ));
     }
 }
 

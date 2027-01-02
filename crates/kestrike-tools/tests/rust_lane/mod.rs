@@ -178,6 +178,8 @@ const PROPAGATION: &str = "cannot change root filesystem propagation";
 /// `STUB_RUN_KILL=supervisor`. A call that no arm of its `case` answers exits with `STUB_EXIT` when
 /// that value is nonempty; otherwise the stand-in appends its PID to `STUB_PIDS` and runs until a
 /// signal ends it. A `TERM` there appends its PID to `STUB_PIDS.stopped` and ends it with 143.
+/// With `STUB_SAID`, whose value is the lines of [`tool::SAID`], the stand-in runs those lines
+/// ahead of that wait and its `TERM` calls their `said` ahead of its end.
 /// A doctest run (`--doc`) exits 0, so the first long command of a fuzz lane is its frame run.
 /// With `STUB_CONTROL_DIR`, a command that names a `negative_control_` case is one control's run: it
 /// has 11 words and prints that control's file, and any other form exits 97. With `STUB_RUN` as well, a
@@ -245,7 +247,8 @@ case " $* " in
     fi ;;
 esac
 [ -z "${STUB_EXIT:-}" ] || exit "$STUB_EXIT"
-trap 'echo "$$" >> "$STUB_PIDS.stopped"; sleep 1; exit 143' TERM
+[ -z "${STUB_SAID:-}" ] || eval "$STUB_SAID"
+trap 'echo "$$" >> "$STUB_PIDS.stopped"; [ -z "${STUB_SAID:-}" ] || said; sleep 1; exit 143' TERM
 echo "$$" >> "$STUB_PIDS"
 while :; do sleep 0.1; done
 "#;

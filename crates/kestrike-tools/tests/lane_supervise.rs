@@ -610,7 +610,7 @@ fn a_program_that_does_not_start_exits_127_or_126_with_its_reason() {
 
 /// `full` returns the read and write ends of a full pipe. Keeping the read end open and idle
 /// makes writes block.
-fn full() -> (File, File) {
+pub(crate) fn full() -> (File, File) {
     let mut ends = [0; 2];
     // SAFETY: `ends` is storage for the two descriptors `pipe2` writes.
     assert_eq!(

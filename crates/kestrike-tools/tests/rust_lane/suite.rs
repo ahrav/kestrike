@@ -125,6 +125,11 @@ pub(crate) enum Act {
     /// Makes the named mark behind a flush and sleeps 600 seconds, so the suite runs on until its
     /// watchdog or a stop ends it.
     MarkThenSleep(String),
+    /// Makes the named mark behind a flush and runs on until a `TERM`, which it records and does
+    /// not die of. It then stays until the file at the second name holds a line that opens
+    /// `deadline: `, twenty seconds at the most, and ends by a `TERM` of its own under the
+    /// default action, so its end reads as the signal's.
+    MarkThenStay(String, String),
     /// Makes the first named mark and waits up to 60 seconds for a regular file at the second
     /// name; `ENOENT` where none stands by then.
     MarkThenAwait(String, String),
@@ -173,6 +178,9 @@ impl Act {
             Self::TruncateAgain => vec!["truncate-again".into()],
             Self::TruncateHeld => vec!["truncate-held".into()],
             Self::MarkThenSleep(mark) => vec!["mark-then-sleep".into(), mark.clone()],
+            Self::MarkThenStay(mark, said) => {
+                vec!["mark-then-stay".into(), mark.clone(), said.clone()]
+            }
             Self::MarkThenAwait(mark, go) => {
                 vec!["mark-then-await".into(), mark.clone(), go.clone()]
             }
@@ -219,6 +227,7 @@ impl Act {
             ["truncate-again"] => Self::TruncateAgain,
             ["truncate-held"] => Self::TruncateHeld,
             ["mark-then-sleep", mark] => Self::MarkThenSleep(text(mark)),
+            ["mark-then-stay", mark, said] => Self::MarkThenStay(text(mark), text(said)),
             ["mark-then-await", mark, go] => Self::MarkThenAwait(text(mark), text(go)),
             ["leave-behind"] => Self::LeaveBehind,
             ["print-variable", name] => Self::PrintVariable(text(name)),
@@ -291,6 +300,32 @@ fn done(act: &Act, tmp: &Path) -> Result<(), Failed> {
             flushed();
             File::create(tmp.join(mark))?;
             std::thread::sleep(Duration::from_secs(600));
+        }
+        Act::MarkThenStay(mark, said) => {
+            flushed();
+            kestrike_tools::process::install_handlers()?;
+            File::create(tmp.join(mark))?;
+            let begun = Instant::now();
+            while kestrike_tools::process::INTERRUPT.recorded() != Some(libc::SIGTERM) {
+                if begun.elapsed() > Duration::from_secs(600) {
+                    return Err(io::Error::from_raw_os_error(libc::ETIME).into());
+                }
+                std::thread::sleep(LOOK);
+            }
+            let termed = Instant::now();
+            let stands = || {
+                fs::read_to_string(said)
+                    .is_ok_and(|text| text.lines().any(|line| line.starts_with("deadline: ")))
+            };
+            while !stands() && termed.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(LOOK);
+            }
+            // SAFETY: `signal` sets the default action of SIGTERM for this process and `raise`
+            // sends the signal to the calling thread; neither takes a pointer.
+            unsafe {
+                libc::signal(libc::SIGTERM, libc::SIG_DFL);
+                libc::raise(libc::SIGTERM);
+            }
         }
         Act::MarkThenAwait(mark, go) => {
             File::create(tmp.join(mark))?;

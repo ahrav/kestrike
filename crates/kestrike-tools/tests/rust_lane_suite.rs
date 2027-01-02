@@ -18,6 +18,7 @@ use crate::rust_lane::suite::{
     Act, Arranged, PLANTED_ROW, Suite, assert_the_lane_judged_the_runner_s_rows, behind_the_suite,
     behind_the_unheld_step, ends, first, held_domain, held_line, made, rows, text_of,
 };
+use crate::rust_lane::tool::unread;
 use crate::rust_lane_deadline::{await_untracked, tracked};
 
 /// The bound of a case's wait for a file a process of its lane writes, on the monotonic clock
@@ -152,11 +153,24 @@ fn a_test_process_changes_no_line_of_the_suite_s_output_through_the_streams_it_i
     assert_eq!(suite.evidence_text("exit.txt"), "0\n");
 }
 
-#[test]
-fn run_txt_holds_the_tail_of_a_suite_its_watchdog_stopped_where_the_selection_judge_reads_it() {
-    let Some(suite) = Suite::new() else {
-        return;
-    };
+/// `watchdog_stopped` runs a suite of two binaries whose later one, `later`, runs past a
+/// watchdog of twenty seconds, and holds the stop: the lane's exit 0, the line printed ahead of
+/// the stop in `run.txt` where the selection judge reads it, `124` in `exit.txt`, and the later
+/// binary's end by signal 15. With `taking`, the checkout's launcher gives the tool that write
+/// end of a full pipe as its standard error, as [`unread`] states. It returns the lane's
+/// standard error, or `None` where [`Suite::new`] skips.
+fn watchdog_stopped(later: impl FnOnce(&Suite) -> Act, taking: Option<&File>) -> Option<String> {
+    let suite = Suite::new()?;
+    if let Some(taking) = taking {
+        suite.stand_in_peak(None);
+        let launcher = suite.checkout().join("scripts/tool.sh");
+        let text = fs::read_to_string(&launcher).expect("the stand-in launcher reads");
+        let (first, rest) = text
+            .split_once('\n')
+            .expect("the stand-in launcher opens with its interpreter's line");
+        fs::write(&launcher, format!("{first}\n{}{rest}", unread(taking)))
+            .expect("the launcher is written anew");
+    }
     let ordered = suite.base().join("ordered");
     made(&ordered);
     let (sleep, cat) = (shell_word(&which("sleep")), shell_word(&which("cat")));
@@ -169,10 +183,7 @@ fn run_txt_holds_the_tail_of_a_suite_its_watchdog_stopped_where_the_selection_ju
     );
     let attempts = [
         ("a line printed ahead of the stop", Act::Pass),
-        (
-            "a test that runs past the watchdog",
-            Act::MarkThenSleep("printed".into()),
-        ),
+        ("a test that runs past the watchdog", later(&suite)),
     ];
     let arranged = Arranged::new(&attempts)
         .bound(128)
@@ -180,15 +191,6 @@ fn run_txt_holds_the_tail_of_a_suite_its_watchdog_stopped_where_the_selection_ju
         .env("PATH", ahead(&suite, &ordered));
     let ended = suite.run(&arranged);
     assert_eq!(ended.code, Some(0), "{}{}", ended.stdout, ended.stderr);
-    // The tool gives the write of its limit line one second and goes on to its stop, so that
-    // line ends the lane's standard error or the stream holds no line of the tool's. `exit.txt`
-    // and the later binary's `signal 15` hold the stop either way.
-    let said = (ended.stderr.lines()).any(|line| line.starts_with("deadline: "));
-    assert!(
-        ended.stderr.lines().last() == Some("deadline: bash passed 20s; stopping it") || !said,
-        "{}",
-        ended.stderr
-    );
     let printed = "a line printed ahead of the stop: wrote\n";
     assert_eq!(suite.read("read.txt"), printed);
     assert_eq!(suite.evidence_text("run.txt"), printed);
@@ -199,6 +201,62 @@ fn run_txt_holds_the_tail_of_a_suite_its_watchdog_stopped_where_the_selection_ju
             ["kestrike-0123abcd", "exit 0"],
             ["sim_worker-4567", "signal 15"]
         ]
+    );
+    Some(ended.stderr)
+}
+
+#[test]
+fn run_txt_holds_the_tail_of_a_suite_its_watchdog_stopped_where_the_selection_judge_reads_it() {
+    let later = |_: &Suite| Act::MarkThenSleep("printed".into());
+    let Some(stderr) = watchdog_stopped(later, None) else {
+        return;
+    };
+    // The tool gives the write of its limit line one second and goes on to its stop, so that
+    // line ends the lane's standard error or the stream holds no line of the tool's. `exit.txt`
+    // and the later binary's `signal 15` hold the stop either way.
+    let said = (stderr.lines()).any(|line| line.starts_with("deadline: "));
+    assert!(
+        stderr.lines().last() == Some("deadline: bash passed 20s; stopping it") || !said,
+        "{stderr}"
+    );
+}
+
+/// Where the write of the tool's limit line can succeed, that line, whole, is the last line of
+/// the lane's standard error. The stream is a regular file, and the later binary, a member of
+/// the group the tool stops, stays at its `TERM` until that file holds a line of the tool's, as
+/// [`Act::MarkThenStay`] states, so the tool lives until its line is written. A tool that
+/// writes no limit line fails the case at that last line.
+#[test]
+fn a_suite_its_watchdog_stopped_ends_the_lane_s_standard_error_with_the_tool_s_limit_line() {
+    let later = |suite: &Suite| {
+        let said = suite.base().join("lane.err");
+        let said = said.to_str().expect("the lane's directory is UTF-8");
+        Act::MarkThenStay("printed".into(), said.to_owned())
+    };
+    let Some(stderr) = watchdog_stopped(later, None) else {
+        return;
+    };
+    assert_eq!(
+        stderr.lines().last(),
+        Some("deadline: bash passed 20s; stopping it"),
+        "{stderr}"
+    );
+}
+
+/// A suite whose watchdog's tool writes its limit line where nobody reads is still stopped: the
+/// launcher gives the tool a full pipe with an idle reader as its standard error, the lane's
+/// standard error holds no line of the tool's, and [`watchdog_stopped`] holds the stop as it
+/// does where the line is written.
+#[test]
+fn a_suite_is_stopped_by_a_watchdog_whose_tool_writes_where_nobody_reads() {
+    let (_held, taking) = crate::lane_supervise::full();
+    let later = |_: &Suite| Act::MarkThenSleep("printed".into());
+    let Some(stderr) = watchdog_stopped(later, Some(&taking)) else {
+        return;
+    };
+    assert!(
+        !stderr.lines().any(|line| line.starts_with("deadline: ")),
+        "{stderr}"
     );
 }
 

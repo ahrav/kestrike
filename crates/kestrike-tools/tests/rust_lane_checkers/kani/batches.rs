@@ -32,6 +32,7 @@ use crate::pre_push_checks::push::{Run, signal, which};
 use crate::process_support::Stat;
 use crate::restart::executable;
 use crate::rust_lane::fixture::git;
+use crate::rust_lane::tool::{SAID, unread};
 use crate::rust_lane::{Lane, pid_record};
 use crate::rust_lane_deadline::tracked;
 use crate::rust_lane_text::{function, measured_comment, measured_run};
@@ -1013,7 +1014,54 @@ fn a_kani_total_that_runs_out_in_a_later_batch_credits_nothing_and_leaves_no_pro
 }
 
 fn assert_timed_out(dirty: bool) {
+    let (batch, given) = timed_out(dirty, &[], "");
+    // The tool gives the write of its limit line one second and goes on to its stop, so the
+    // batch's file holds that line, with the lane's limit, or no line of the tool's.
+    // `kani-2.exit` holds the stop either way.
+    let said = super::said(&batch);
+    assert!(
+        said.is_empty() || said == [format!("deadline: cargo passed {given}; stopping it")],
+        "the timeout names another limit than the lane's {given}: {batch:?}"
+    );
+}
+
+/// Where the write of the tool's limit line can succeed, the second batch's file holds that
+/// line, whole, with the limit the lane gave the batch, and no other line of the tool's. The
+/// batch's stand-in stays at its `TERM` until that file, its own standard error and the tool's,
+/// holds a line of the tool's, as [`SAID`] states, so the tool lives until its line is written.
+/// A tool that writes no limit line fails the case at the batch's file.
+#[test]
+fn a_timed_out_kani_batch_s_file_holds_the_tool_s_limit_line_where_the_write_of_it_can_succeed() {
+    let (batch, given) = timed_out(false, &[("STUB_SAID", SAID)], "");
+    assert_eq!(
+        super::said(&batch),
+        [format!("deadline: cargo passed {given}; stopping it")],
+        "{batch:?}"
+    );
+}
+
+/// A Kani total that runs out in a batch whose tool writes its limit line where nobody reads
+/// still credits nothing and leaves no process: the lane's launcher gives the tool a full pipe
+/// with an idle reader as its standard error, as [`unread`] states, the batch's file holds no
+/// line of the tool's, and [`timed_out`] holds the stop as it does where the line is written.
+#[test]
+fn a_kani_total_that_runs_out_where_nobody_reads_the_tool_s_line_credits_nothing() {
+    let (_held, taking) = crate::lane_supervise::full();
+    let (batch, _) = timed_out(false, &[], &unread(&taking));
+    assert_eq!(super::said(&batch), Vec::<&str>::new(), "{batch:?}");
+}
+
+/// `timed_out` runs the scheduled profile under a total of twenty seconds with a first batch of
+/// two seconds and a second batch that hangs, beside `overrides` and under a launcher with
+/// `ahead` as its lines ahead of the tool's start, and holds the stop: the lane's failure with
+/// no harness credited, the two batches' files, `124` in `kani-2.exit`, the run record's
+/// timeout and no process left. It returns what `kani-2.txt` holds and the limit the lane gave
+/// the second batch, which the lane states in the line it prints behind the batch.
+fn timed_out(dirty: bool, overrides: &[(&str, &str)], ahead: &str) -> (String, u32) {
     let fixture = BatchLane::new();
+    if !ahead.is_empty() {
+        fixture.led(ahead);
+    }
     if dirty {
         fixture.dirty();
     }
@@ -1047,14 +1095,13 @@ fn assert_timed_out(dirty: bool) {
             },
         );
     }
-    let step = fixture.run(
-        "scheduled",
-        &[
-            ("STUB_SLOW", &planned[0][0]),
-            ("STUB_HANG", &planned[1][0]),
-            ("KANI_TOTAL", "20s"),
-        ],
-    );
+    let mut set = vec![
+        ("STUB_SLOW", planned[0][0].as_str()),
+        ("STUB_HANG", planned[1][0].as_str()),
+        ("KANI_TOTAL", "20s"),
+    ];
+    set.extend(overrides.iter().copied());
+    let step = fixture.run("scheduled", &set);
     let report = fixture.report(&step);
     assert_eq!(fixture.ran(), planned[..2]);
     no_survivors(&fixture);
@@ -1076,10 +1123,6 @@ fn assert_timed_out(dirty: bool) {
             "{report:?}"
         );
     }
-    // The lane states the limit it gave the second batch in the line it prints behind the batch.
-    // The tool gives the write of its limit line one second and goes on to its stop, so the
-    // batch's file holds that line, with the same limit, or no line of the tool's. `kani-2.exit`
-    // holds the stop either way.
     let took = Regex::new(r"(?m)^kani-2 took \d+ s of its (\d+)s deadline$")
         .expect("the pattern compiles");
     let given: u32 = took
@@ -1088,14 +1131,6 @@ fn assert_timed_out(dirty: bool) {
         .parse()
         .expect("the given limit fits");
     let batch = fixture.lane.read("evidence/kani-2.txt");
-    let said: Vec<&str> = batch
-        .lines()
-        .filter(|line| line.starts_with("deadline: "))
-        .collect();
-    assert!(
-        said.is_empty() || said == [format!("deadline: cargo passed {given}; stopping it")],
-        "the timeout names another limit than the lane's {given}: {batch:?}"
-    );
     let run = fixture.record(RECORD);
     let ran = items(member(&run, "runs"));
     let (start, end) = (second(&ran[0], "start"), second(&ran[0], "end"));
@@ -1130,6 +1165,7 @@ fn assert_timed_out(dirty: bool) {
         ),
         &Value::Bool(false)
     );
+    (batch, given)
 }
 
 fn no_survivors(fixture: &BatchLane) {

@@ -1925,6 +1925,57 @@ fn a_wait_to_a_passed_cutoff_calls_its_step_once() {
     assert_eq!(calls.get(), 1);
 }
 
+/// The count of the times the calling thread has given up its processor to block, as the kernel
+/// keeps it: a pause and every other block of the thread raise it, and the loss of the processor
+/// to another thread does not.
+fn blocks_of_this_thread() -> libc::c_long {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
+    // SAFETY: `usage` is storage for one `rusage`, which `getrusage` fills where it returns 0.
+    let failed = unsafe { libc::getrusage(libc::RUSAGE_THREAD, usage.as_mut_ptr()) };
+    assert_eq!(failed, 0, "the thread's usage reads");
+    // SAFETY: the call returned 0, so it wrote the whole record.
+    unsafe { usage.assume_init() }.ru_nvcsw
+}
+
+/// A wait to a passed cutoff whose read answers at once asks for no pause and returns inside a
+/// second: it makes its one read, leaves the predicate unconsulted and returns the state read.
+/// The read is a closure that answers `Running` with no call of the kernel, in the place of the
+/// state file under `/proc`, so the second holds the wait's own steps and no read of a loaded
+/// host. The thread's count of blocks stands unchanged over the call, which a pause of any
+/// length raises. A first call brings the wait's code into memory, so that no page of it is read
+/// from the disk inside the call that is measured.
+#[test]
+fn a_wait_to_a_passed_cutoff_asks_for_no_pause_behind_a_read_that_answers_at_once() {
+    let cutoff = Instant::now().checked_sub(Duration::from_secs(1));
+    let reads = std::cell::Cell::new(0);
+    let consulted = std::cell::Cell::new(false);
+    let ended = || {
+        consulted.set(true);
+        true
+    };
+    let wait = || {
+        super::left_while(&super::until(cutoff), PAUSE, &ended, || {
+            reads.set(reads.get() + 1);
+            Ok::<_, std::io::Error>(super::Leader::Running)
+        })
+    };
+    wait().expect("the state reads");
+    reads.set(0);
+    let blocks = blocks_of_this_thread();
+    let start = Instant::now();
+    let state = wait();
+    let took = start.elapsed();
+    let blocks = blocks_of_this_thread() - blocks;
+    assert_eq!(state.expect("the state reads"), super::Leader::Running);
+    assert_eq!(reads.get(), 1);
+    assert!(
+        !consulted.get(),
+        "the wait went on past its first read of a passed cutoff"
+    );
+    assert_eq!(blocks, 0, "the wait blocked its thread behind its one read");
+    assert!(took < Duration::from_secs(1), "{took:?}");
+}
+
 #[test]
 fn a_sigchld_action_that_auto_reaps_children_is_refused() {
     use super::{SIGCHLD_IGNORED, SIGCHLD_NOCLDWAIT, sigchld_refusal};
