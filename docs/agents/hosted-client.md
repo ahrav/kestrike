@@ -595,7 +595,7 @@ A refusal starts no request and issues no ticket. It changes nothing but the cou
 | Published | `Done(Completion)`: the completion leaves the table, once | The same | True; the completion is discarded, a cancelled put's among them |
 | Taken, cancelled, or of another generation | `Gone` | `Gone` | False |
 
-`Pending` is no proof that no other thread has published the request's completion or cancelled the request: a `take` that the call which ended the request happens before, through a lock, a join, a channel or the caller's own thread, reads that end, and a `take` on a thread with no such order can still answer `Pending` ahead of the deadline.
+NOT KEPT, of the rows Published and Taken, cancelled, or of another generation above, for a `take` on a thread with no order behind the call which ended the request: `Pending` is no proof that no other thread has published the request's completion or cancelled the request, and such a `take` can still answer `Pending` ahead of the deadline. A `take` that the call which ended the request happens before, through a lock, a join, a channel or the caller's own thread, reads that end and never answers `Pending`: it answers `Done(Completion)` where the completion was published and no caller has taken or discarded it since, and `Gone` otherwise.
 
 Behind a stop and behind a containment the same rows hold, a pending request being ended first.
 

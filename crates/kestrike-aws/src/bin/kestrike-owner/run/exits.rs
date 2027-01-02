@@ -61,10 +61,11 @@ pub(crate) enum End {
     /// behind an unwind, or behind a body that returned where the bring-up's release shows no proven stop
     /// (`hold::in_reach`). The end removes nothing more. It does not promise that the start's files and the
     /// mark of the boot stand: a containment that is asked late ends the process so whatever the release
-    /// behind it removed (`hold::Parked`). Behind a body that returned this end takes the place of the body's
-    /// own, which the run's line still names. Five ends keep theirs: a start that was refused
-    /// ([`End::Failed`]), a rerun that is not planned ([`End::Rerun`]), a hold ([`End::Held`]), a fault
-    /// ([`End::Fault`]) and the end of a store cycle ([`End::Cycle`]).
+    /// behind it removed (`hold::Parked`). Behind a single volume's body that returned this end takes the
+    /// place of the body's own, which the run's line still names. Five ends keep theirs there, and in no
+    /// other case of this end: a start that was refused ([`End::Failed`]), a rerun that is not planned
+    /// ([`End::Rerun`]), a hold ([`End::Held`]), a fault ([`End::Fault`]) and the end of a store cycle
+    /// ([`End::Cycle`]).
     Left = 13,
 }
 
@@ -148,12 +149,16 @@ pub(crate) const ENDS: [(End, u8, &str); 13] = [
     (
         End::Left,
         End::Left.status(),
-        "a stop of a device was not proven on a host that may run without an IOMMU, inside the \
-         incarnation's stop, at a deadline, behind an unwind or in the release behind the run's end, which \
-         the line names and whose status this one replaces, but for statuses 1, 3, 4, 6 and 9; where that \
-         release or an unwind ends the run of one volume and a line was not written whole, status 8 stands \
-         ahead of this one: a next start that finds the mark of the boot proves the devices quiet or asks \
-         for a reboot of the host, and one that finds none goes on",
+        "a stop of a device was not proven on a host that may run without an IOMMU, in one of four cases: \
+         a single volume whose bring-up returned its report, where this status replaces the status of the \
+         end that the line names, but for statuses 1, 3, 4, 6 and 9, which that case alone keeps, and \
+         status 8 stands in the place of 3, 4, 6 and this one where a line was not written whole; a \
+         caught unwind, behind which a single volume alone reads the tallies, so status 8 stands in the \
+         place of this one where a line of it was not written whole; a direct containment, which reads no \
+         tally, as inside the incarnation's stop or at a deadline; and the returned report of several \
+         ranges, which reads no tally either and ends with status 9 in the place of this one where a \
+         store cycle of one of them ended: a next start that finds the mark of the boot proves the \
+         devices quiet or asks for a reboot of the host, and one that finds none goes on",
     ),
 ];
 

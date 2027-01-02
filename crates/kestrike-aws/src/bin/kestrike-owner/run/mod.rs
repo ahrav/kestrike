@@ -48,11 +48,20 @@
 //!    a stop request, and a withdrawn bring-up ends held and is settled through its fallback.
 //! 8. Behind an end that left no device in reach of memory the mark the start laid is lifted, or the run's
 //!    last line names the lift's refusal, both handoffs are drained, and the status names the end. Behind an
-//!    end that left a device in reach of memory on a listed host (`DmaObserved::listed`) the mark and the
-//!    start's files stay, and the process ends with status 13, whatever end the run's line names; a start
-//!    that was refused keeps status 1, a rerun that is not planned status 3, a hold status 4, a fault status
-//!    6 and the end of a store cycle status 9. Where a tally of a handoff is not whole behind such an end,
-//!    status 8 stands in the place of 3, 4, 6 and 13, and 1 and 9 alone stand (`lines::written`).
+//!    end that left a device in reach of memory on a listed host (`DmaObserved::listed`) the process ends
+//!    and removes nothing more, with status 13 or with another status, in one of four cases. A single
+//!    volume whose bring-up returned its report (`start::left`): the mark and the start's files stay, and
+//!    the process ends with status 13, whatever end the run's line names, but for five statuses, which this
+//!    case alone keeps: a start that was refused keeps status 1, a rerun that is not planned status 3, a
+//!    hold status 4, a fault status 6 and the end of a store cycle status 9. Where a tally of a handoff is
+//!    not whole behind such an end, status 8 stands in the place of 3, 4, 6 and 13, and 1 and 9 alone stand
+//!    (`lines::written`). A caught unwind: status 13; a single volume alone reads the tallies behind one
+//!    (`start::left`, `start::finished`), so status 8 stands in the place of 13 where a tally of it is not
+//!    whole, and several ranges read none (`ranges::contained`). A direct containment, which reads no
+//!    tally, as inside the incarnation's stop or at a deadline: status 13 (`hold::Unproven::hold`). The
+//!    returned report of several ranges, which reads no tally either: status 9 where a store cycle of one
+//!    of them ended, and status 13 otherwise, a start that was refused and a fault among them
+//!    (`ranges::closed`).
 //!
 //! What a run keeps:
 //!
@@ -79,6 +88,8 @@
 //! - This build runs no standby's wait. A host the records name standby ends its run at the wait's first view
 //!   period, ahead of its first role read, with the status of a waiting role and one line on standard error
 //!   that says so; a host in no role the incarnation function runs ends with the same status.
+//!   That status is not kept where that end leaves a device in reach of memory on a listed host: such a run
+//!   ends with status 13 (`start::left`).
 //! - A mark that this start laid is lifted behind a proven stop of this process alone. A mark of the running
 //!   boot that an earlier process left is lifted by a start's proof of a quiet controller (`quiet_boot`),
 //!   which ends that start, and a mark of another boot by the admission that reads it stale. The run reads
