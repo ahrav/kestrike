@@ -52,6 +52,32 @@ that a GET the namespace has room for is refused `RequestPressure` "under the
 cause reads". Its words stay as they are: `reads` counts that refusal still,
 and the record of the causes says what `reads` is.
 
+## The path attribute in a binary's source
+
+The record
+`kestrike-gains-no-dependency-and-no-binary-names-a-mutating-adapter` said
+that a binary source with a `path` attribute fails the walk of the adapter
+rule. The landing of 25 December 2026 made the walk follow one form of the
+attribute in a source of every binary, since one program needs it: the
+end-to-end benchmark's `kestrike-end-to-end`, which takes files of the tools
+crate by path. A second binary could then take a file by path and pass.
+
+What comes back: the sentence, at its place in the record, and the refusal
+for every binary but that one. In a source of any other binary a `path`
+attribute in any form is a finding that names the source and the attribute's
+line (`crates/kestrike/src/clients_closed_tests.rs`).
+
+What stays, and is marked: directly behind the sentence the record reads
+NOT KEPT for the sources of `kestrike-end-to-end`, whose root the guard names
+by the `path` of its `[[bin]]` table in `crates/kestrike/Cargo.toml`. In that
+root and in each file the walk reaches from it, the guard follows the one
+form as it did, with each check on the form and on its FILE, and reads each
+file so named as a binary source. What the rule is for holds through those
+files: no binary names a listed mutating adapter.
+
+The entry of 2026-12-22 in `DECISIONS.md` on the rule scan's corpus speaks of
+another reader, the rule catalog's, and stands as it reads.
+
 ## The register
 
 Each record whose sentence stands again has its `contract-change` row in
