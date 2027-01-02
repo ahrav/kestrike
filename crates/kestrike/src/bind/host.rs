@@ -1686,9 +1686,12 @@ impl Host {
     /// The instance ID and boot ID a bind or a release stamps and compares
     /// its record by, and a start compares the record with: each is the
     /// kernel's text only where no mount covers it, by the calling thread's
-    /// mount table. `None` where either file cannot be read, exceeds
-    /// `ID_BYTES` bytes or stands under a mount, and where the mount table
-    /// cannot be read or fails its check.
+    /// mount table, and is read through a file [held](Self::held) ahead of
+    /// that table's read, on the mount the table's judgment accepted.
+    /// `None` where either file cannot be read, exceeds
+    /// `ID_BYTES` bytes or stands under a mount, where an object on the way
+    /// to it stands on another mount than the accepted one, and where the
+    /// mount table cannot be read or fails its check.
     pub fn shown_instance_and_boot(&self) -> Option<(String, String)> {
         self.read_instance_and_boot().ok()
     }

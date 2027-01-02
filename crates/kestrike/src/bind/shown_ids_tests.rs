@@ -9,11 +9,11 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
-use super::binder::OPENED;
 use super::configfs_pin_tests::{NO_MOUNT, in_a_copy, mount_code, own_user_namespace};
 use super::fixture::{BDF, Fixture, not_run, run_body};
+use super::held_way::KEPT;
 use super::host::Host;
-use super::identity::{JUDGED, Mounts};
+use super::identity::JUDGED;
 
 const IDS: [&str; 2] = [
     "sys/devices/virtual/dmi/id/board_asset_tag",
@@ -90,52 +90,6 @@ fn the_running_host_s_ids_read_as_the_plain_read_where_the_mount_table_passes_th
     } else {
         eprintln!("not run: a mount covers an ID file of this host, or the file is absent");
     }
-}
-
-const BOOT: &str = "proc/sys/kernel/random/boot_id";
-const TAG: &str = "sys/devices/virtual/dmi/id/board_asset_tag";
-
-/// Each row expects `true` exactly when `table` shows that looking up `entry` reaches mount `id` of kind `own`.
-fn listed(table: &str, rows: &[(u64, &str, &str, bool)]) {
-    let fixture = Fixture::new(512);
-    let mounts = Mounts::of(table, &fixture.host).unwrap();
-    for &(id, own, entry, expected) in rows {
-        let found = mounts.lists(id, own, Path::new(entry));
-        assert_eq!(found, expected, "mount {id} as {own} for {entry}");
-    }
-}
-
-#[test]
-fn the_table_lists_a_pin_s_mount_only_as_a_reached_mount_of_its_kind_above_the_entry() {
-    let plain = "20 20 0:20 / / rw - xfs /dev/root rw\n\
-                 21 20 0:21 / /proc rw - proc proc rw\n\
-                 22 20 0:22 / /sys rw - sysfs sysfs rw\n\
-                 24 20 0:24 / /mnt rw - proc proc rw\n\
-                 25 22 0:25 / /sys/devices/virtual rw - tmpfs tmpfs rw\n";
-    listed(
-        plain,
-        &[
-            (21, "proc", BOOT, true),
-            (22, "sysfs", TAG, true),
-            (25, "sysfs", TAG, false),
-            (24, "proc", BOOT, false),
-            (20, "proc", BOOT, false),
-            (99, "proc", BOOT, false),
-        ],
-    );
-    let bound = format!("{plain}23 21 0:21 /sys /proc/sys ro - proc proc ro\n");
-    listed(
-        &bound,
-        &[(23, "proc", BOOT, true), (21, "proc", BOOT, true)],
-    );
-    let stacked = "20 20 0:20 / / rw - xfs /dev/root rw\n\
-                   21 20 0:21 / /proc rw - proc proc rw\n\
-                   27 21 0:21 /sys/kernel/random/uuid /proc/sys/kernel/random/boot_id rw - proc proc rw\n\
-                   28 21 0:28 / /proc rw - proc proc rw\n";
-    listed(
-        stacked,
-        &[(27, "proc", BOOT, false), (28, "proc", BOOT, true)],
-    );
 }
 
 #[test]
@@ -310,12 +264,38 @@ fn the_running_host_s_sysfs_reads_as_by_name_through_a_held_object() {
 
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 const CLASS: &str = "/sys/class/iommu";
+/// A name the class lacks, which the second cover holds as a link to a file of `sysfs` itself.
+const SUPPLIED: &str = "/sys/class/iommu/kestrike-supplied";
 const NO_NAMESPACE: i32 = 30;
 const UNCOVERED_REFUSED: i32 = 31;
 const NOT_DETACHED: i32 = 32;
 const STILL_LISTED: i32 = 33;
 const COVER_HELD: i32 = 34;
 const REFUSED_BEHIND_THE_DETACH: i32 = 35;
+const NO_LINK: i32 = 36;
+const LINK_NOT_DETACHED: i32 = 37;
+const LINK_FOLLOWED: i32 = 38;
+const LINK_READ_AS_ABSENT: i32 = 39;
+
+/// `read` with the mount at [`CLASS`] detached when the way of an entry takes hold of the object at `at`, and
+/// whether that detach ran and ended the mount.
+fn with_the_cover_detached_at<T>(at: &'static Path, read: impl FnOnce() -> T) -> (Option<bool>, T) {
+    let detached = Rc::new(Cell::new(None));
+    let detach = {
+        let (detached, point) = (Rc::clone(&detached), CString::new(CLASS).unwrap());
+        move |kept: &Path| {
+            if kept == at && detached.get().is_none() {
+                // SAFETY: `point` is NUL-terminated and outlives the call.
+                let gone = unsafe { libc::umount2(point.as_ptr(), libc::MNT_DETACH) } == 0;
+                detached.set(Some(gone));
+            }
+        }
+    };
+    KEPT.set(Some(Box::new(detach)));
+    let read = read();
+    KEPT.set(None);
+    (detached.get(), read)
+}
 
 fn held_around_a_detached_cover() -> i32 {
     if own_user_namespace(libc::CLONE_NEWNS).is_err() {
@@ -328,21 +308,8 @@ fn held_around_a_detached_cover() -> i32 {
     if let Err(refused) = mount_code(Path::new("none"), class, c"tmpfs", 0) {
         return refused;
     }
-    let detached = Rc::new(Cell::new(None));
-    let detach = {
-        let (detached, point) = (Rc::clone(&detached), CString::new(CLASS).unwrap());
-        move |opened: &Path| {
-            if opened == class && detached.get().is_none() {
-                // SAFETY: `point` is NUL-terminated and outlives the call.
-                let gone = unsafe { libc::umount2(point.as_ptr(), libc::MNT_DETACH) } == 0;
-                detached.set(Some(gone));
-            }
-        }
-    };
-    OPENED.set(Some(Box::new(detach)));
-    let covered = host.held(class);
-    OPENED.set(None);
-    if detached.get() != Some(true) {
+    let (detached, covered) = with_the_cover_detached_at(class, || host.held(class));
+    if detached != Some(true) {
         return NOT_DETACHED;
     }
     if host.kernel(class).is_err() {
@@ -354,11 +321,36 @@ fn held_around_a_detached_cover() -> i32 {
     if host.held(class).is_err() {
         return REFUSED_BEHIND_THE_DETACH;
     }
-    0
+    // A second cover holds a name the class lacks as a link into `sysfs` itself, and is gone when the
+    // table is read: the link's target stands on the base's own mount.
+    if let Err(refused) = mount_code(Path::new("none"), class, c"tmpfs", 0) {
+        return refused;
+    }
+    let supplied = Path::new(SUPPLIED);
+    let counter = fs::read_to_string("/sys/kernel/uevent_seqnum").ok();
+    if symlink("../../kernel/uevent_seqnum", supplied).is_err()
+        || counter.is_none()
+        || fs::read_to_string(supplied).ok() != counter
+    {
+        return NO_LINK;
+    }
+    let (detached, text) = with_the_cover_detached_at(supplied, || host.shown_text(supplied, 64));
+    if detached != Some(true) || host.kernel(supplied).is_err() {
+        return LINK_NOT_DETACHED;
+    }
+    match text {
+        Ok(_) => LINK_FOLLOWED,
+        Err(absent) if absent.kind() == std::io::ErrorKind::NotFound => LINK_READ_AS_ABSENT,
+        Err(_) => 0,
+    }
 }
 
-/// [`Host::held`] pins the entry, then reads the mount table. A cover detached between the two is pinned and
-/// has left the table. `held` compares the pin's mount ID with the table's records and refuses the pin.
+/// [`Host::held`] takes hold of each object on an entry's way, then reads the mount table. A cover detached
+/// between the two is held and has left the table: `held` compares the mount ID of each held object with the
+/// mount the table's judgment accepted and refuses the way. That holds for the cover's own directory, and for
+/// a name that the cover holds as a link to a file of `sysfs` itself: the link's target stands on the base's
+/// own mount, and the link and the directory it is looked up in stand on the cover. The class reads again
+/// behind the first detach.
 #[test]
 fn a_cover_detached_between_the_pin_and_the_table_s_read_is_refused() {
     run_body(
@@ -372,19 +364,35 @@ fn a_cover_detached_between_the_pin_and_the_table_s_read_is_refused() {
             UNCOVERED_REFUSED => {
                 panic!("premise: this host's {CLASS} is held ahead of the mount over it")
             }
-            NOT_DETACHED => panic!(
-                "premise: the walk's first open of {CLASS} detaches the mount that stands there"
-            ),
+            NOT_DETACHED => {
+                panic!("premise: the way's hold of {CLASS} detaches the mount that stands there")
+            }
             STILL_LISTED => {
                 panic!("premise: the table read behind the detach lists no mount over {CLASS}")
             }
             COVER_HELD => panic!(
-                "the pin of the detached tmpfs is held as {CLASS}: the table read behind the detach \
-                 lists no mount of the pin's ID"
+                "the held root of the detached tmpfs is taken as {CLASS}: the table read behind the \
+                 detach accepts no mount of that object's ID"
             ),
             REFUSED_BEHIND_THE_DETACH => panic!(
                 "{CLASS} itself is refused behind the detach, under the table that refused the \
-                 cover's pin"
+                 cover's object"
+            ),
+            NO_LINK => panic!(
+                "premise: a link in a second cover of {CLASS} reads the uevent counter of this \
+                 host's sysfs by name"
+            ),
+            LINK_NOT_DETACHED => panic!(
+                "premise: the way's hold of {SUPPLIED} detaches its cover, and the table read \
+                 behind the detach shows the name as the kernel's own"
+            ),
+            LINK_FOLLOWED => panic!(
+                "the uevent counter is read as {SUPPLIED}: the link that the detached cover \
+                 supplied leads to a file of the accepted mount, and the link does not stand on it"
+            ),
+            LINK_READ_AS_ABSENT => panic!(
+                "{SUPPLIED} reads as the kernel's own absence, where its way passed objects of \
+                 a cover"
             ),
             code => panic!("the copy exited {code}"),
         },

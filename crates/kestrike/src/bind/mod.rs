@@ -259,7 +259,11 @@
 //!   determines what the namespace check sees when the host's `proc` root is
 //!   `/proc`. A bind and a release resolve every other path they read under
 //!   `proc` and `sys` through `Host::shown` and refuse a covered one as
-//!   unreadable; their writes under `sys` name their paths directly. The
+//!   unreadable; their writes under `sys` name their paths directly. A
+//!   read that goes through `Host::held` holds each object on the entry's
+//!   way ahead of the mount table's read, refuses an object that stands on
+//!   another mount than the one `Host::shown` accepted, and reads through
+//!   the descriptor it holds; it opens the entry's base through `openat2`. The
 //!   configfs listings and each process's directory are judged once for a
 //!   whole check. The mount table is the one text the covers are judged
 //!   by: a table that is itself another file system's text takes
@@ -410,6 +414,9 @@ pub(crate) mod held_directory_tests;
 mod held_memory;
 #[cfg(test)]
 mod held_sysfs_tests;
+#[cfg(test)]
+mod held_tie_tests;
+mod held_way;
 mod host;
 mod identity;
 #[cfg(test)]

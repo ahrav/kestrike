@@ -24,7 +24,7 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::mem::MaybeUninit;
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::panic;
@@ -36,6 +36,7 @@ use std::time::Duration;
 use super::canonical_number;
 use super::changes::{Changes, Pass};
 use super::held_directory::{HeldDirectory, Place, link_target, opened_path, reopened_regular};
+use super::held_way::{End, Way};
 use super::host::{
     ATTRIBUTE_BYTES, Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of,
     volume_id_of,
@@ -2415,8 +2416,9 @@ impl Host {
         self.covered(mounts, &self.sys, "sysfs", entry)
     }
 
-    /// As [`sysfs_covered`](Self::sysfs_covered), for `entry`, a path under
-    /// [`proc`](Self::proc): a mount at or above the entry and at or below
+    /// What the cover check accepts for `entry`, a path under
+    /// [`proc`](Self::proc), and `None` where the entry counts as covered.
+    /// As under [`sysfs_covered`](Self::sysfs_covered), a mount at or above the entry and at or below
     /// `proc` shows its own entries or text in place of the kernel's. A
     /// mount at `proc` counts unless it is a `proc` mount whose root is `/`
     /// and whose superblock options name no `subset=`,
@@ -2502,8 +2504,8 @@ impl Host {
     /// whose root `sys` as spelled is: it passes only where `sys` is a
     /// mount's root, that record is the whole `sysfs` and the rule passes
     /// the lookup from that record's place.
-    fn procfs_covered(&self, mounts: &Mounts<'_>, entry: &Path) -> bool {
-        self.covered(mounts, &self.proc, "proc", entry)
+    fn procfs_answering(&self, mounts: &Mounts<'_>, entry: &Path) -> Option<Accepted> {
+        self.answering(mounts, &self.proc, "proc", entry)
     }
 
     /// The calling thread's mount table, the one text every cover is judged
@@ -2562,11 +2564,17 @@ impl Host {
     /// `mounts` covers it. A read of kernel state that the binder takes as
     /// evidence through this rule resolves its path here first and reads
     /// the path returned, so the text or the entries of a mount of `mounts`
-    /// that covers the path are not read as the kernel's state. The
+    /// that covers the path are not read as the kernel's state. The answer
+    /// is a verdict on the table as read, on a path alone: it holds no
+    /// object, so a mount placed behind the table's read, ahead of the
+    /// caller's open by name, is read as the kernel's. A read that must
+    /// come from the object the verdict accepted goes through
+    /// [`held`](Self::held), which holds the entry's objects ahead of the
+    /// table's read and holds each to the mount this rule accepted. The
     /// fixed-path reads that the `bind` module's text lists, the overflow
     /// user ID below `proc/sys` among them, do not pass through it. An
     /// entry under `proc` is judged as
-    /// [`procfs_covered`](Self::procfs_covered) does and one under `sys` as
+    /// [`procfs_answering`](Self::procfs_answering) does and one under `sys` as
     /// [`sysfs_covered`](Self::sysfs_covered) does. Debugfs is a mount of
     /// its own at `sys/kernel/debug`, so an entry inside it is judged
     /// against that mount, and against a mount over `sys/kernel`, which
@@ -2601,7 +2609,7 @@ impl Host {
     /// absent name or a link there, as [`lookups`] keeps them. The one
     /// link at the base's own spelling is no such place, as
     /// [`covered`](Self::covered) states. Under the
-    /// bind that [`procfs_covered`](Self::procfs_covered) admits, an entry
+    /// bind that [`procfs_answering`](Self::procfs_answering) admits, an entry
     /// counts as covered where any step of the entry's walk below the
     /// canonical name of `proc` puts it outside `proc`.
     ///
@@ -2618,24 +2626,41 @@ impl Host {
     /// covered by the rules above or lies under both bases, so a caller
     /// that reads `NotFound` as absence does not read a cover as one.
     pub(super) fn shown<'a>(&self, mounts: &Mounts<'_>, entry: &'a Path) -> io::Result<&'a Path> {
-        (mounts.judged.borrow_mut()).push((entry.to_owned(), "mounts"));
+        self.accepted(mounts, entry).map(|_| entry)
+    }
+
+    /// The base whose rule judges `entry`, with the kind of the file system the kernel mounts there: `proc`,
+    /// the debugfs directory below `sys`, or `sys`.
+    ///
+    /// # Errors
+    ///
+    /// An error of kind `Other` for an entry under both bases.
+    fn based(&self, entry: &Path) -> io::Result<(PathBuf, &'static str)> {
         if entry.starts_with(&self.proc) && entry.starts_with(&self.sys) {
             return Err(io::Error::other("the entry lies under both bases"));
         }
         let debug = self.sys.join("kernel/debug");
-        let covered = if entry.starts_with(&self.proc) {
-            self.procfs_covered(mounts, entry)
+        Ok(if entry.starts_with(&self.proc) {
+            (self.proc.clone(), "proc")
         } else if entry.starts_with(&debug) {
-            self.covered(mounts, &debug, "debugfs", entry)
-                || self.sysfs_covered(mounts, &self.sys.join("kernel"))
+            (debug, "debugfs")
         } else {
-            self.sysfs_covered(mounts, entry)
+            (self.sys.clone(), "sysfs")
+        })
+    }
+
+    /// [`shown`](Self::shown) with what the cover check accepted for the entry: the base's directory and the
+    /// mounts that [`held`](Self::held) holds the entry's objects to.
+    fn accepted(&self, mounts: &Mounts<'_>, entry: &Path) -> io::Result<Accepted> {
+        (mounts.judged.borrow_mut()).push((entry.to_owned(), "mounts"));
+        let (base, own) = self.based(entry)?;
+        let answering = match own {
+            "proc" => self.procfs_answering(mounts, entry),
+            "debugfs" => (self.answering(mounts, &base, own, entry))
+                .filter(|_| !self.sysfs_covered(mounts, &self.sys.join("kernel"))),
+            _ => self.answering(mounts, &base, own, entry),
         };
-        if covered {
-            Err(io::Error::other("a mount covers the entry"))
-        } else {
-            Ok(entry)
-        }
+        answering.ok_or_else(|| io::Error::other("a mount covers the entry"))
     }
 
     fn judged<'a>(
@@ -2701,7 +2726,10 @@ impl Host {
     }
 
     /// As [`shown`](Self::shown), by the mount table read now, for a read
-    /// outside a check that holds one.
+    /// outside a check that holds one. Like it, the answer is a verdict on
+    /// the table as read: the caller opens the path it returns by name, and
+    /// a mount placed between the verdict and that open changes what is
+    /// read.
     ///
     /// # Errors
     ///
@@ -2713,34 +2741,76 @@ impl Host {
 
     /// The trimmed text of `entry` when it is the kernel's own by the mount
     /// table read now; `None` when it counts as covered by the rules of
-    /// [`shown`](Self::shown) or cannot be read.
+    /// [`shown`](Self::shown) or cannot be read. The name is judged by
+    /// [`kernel`](Self::kernel) and then opened again by name, so the text
+    /// stands behind a verdict on the table as read and on no held object.
+    /// [`shown_text`](Self::shown_text) reads through a held file.
     pub(super) fn kernel_text(&self, entry: &Path) -> Option<String> {
         Self::read(self.kernel(entry).ok()?)
     }
 
+    /// A descriptor of `entry`, a file, a directory or a name that leads to one under
+    /// [`proc`](Self::proc) or [`sys`](Self::sys), that is the kernel's own object: the one on the mount
+    /// that the cover check accepted for the entry, held from ahead of the verdict to the caller's read.
+    /// A read of kernel state that the binder takes as evidence through a descriptor goes through this
+    /// one, and opens the entry by name no second time.
+    ///
+    /// `held` takes the entry's [way](Host::way) first: every object that the lookup passes below the
+    /// base, each held. It then reads the calling thread's mount table, judges the entry by name as
+    /// [`shown`](Self::shown) does, and [holds](Accepted::holds) the way to what that judgment accepted.
+    /// The order closes two windows. A mount placed between the verdict and the read changes nothing of
+    /// what is read, since the object is held by then. A mount that stood while the way was taken and
+    /// is gone from the table stands under a held object, whose mount ID is then none the table accepts.
+    ///
+    /// A link on the way is the kernel's own where the link itself stands on the accepted mount: a
+    /// function's link in `bus/pci/devices` and a device's in `class/net` are objects of the `sysfs`
+    /// mount, while a link that another mount supplies stands on that mount, as the directory it is
+    /// looked up in does. Spelling plays no part: where the table names the base's mount under another
+    /// spelling, the mount IDs decide as they do under the base's own name.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` only where a name of the entry's own path is absent from the held directory above it
+    /// and every object held down to that directory passes the comparison, so a caller reads the
+    /// kernel's own absence. Otherwise an error of another kind: that of
+    /// [`mount_table`](Self::mount_table) and of [`Mounts::of`], that of [`shown`](Self::shown) for an
+    /// entry that counts as covered, that of [`way`](Host::way), `Other` where an object of the way
+    /// stands on another mount than the accepted one, and `Other` where a link on the way ends at no
+    /// object.
     pub(super) fn held(&self, entry: &Path) -> io::Result<File> {
-        let pinned = super::binder::pinned(entry);
+        let way = (self.based(entry)).and_then(|(base, own)| {
+            let below = entry.strip_prefix(&base).map_err(io::Error::other)?;
+            self.way(&base, below, own == "proc")
+        });
         let table = self.mount_table()?;
         let mounts = Mounts::of(&table, self)?;
-        self.shown(&mounts, entry)?;
-        let (resolved, pin) = match pinned {
-            Ok(pinned) => pinned,
-            Err(absent) if absent.kind() == io::ErrorKind::NotFound => {
-                let (above, name) = HeldDirectory::split(entry)?;
-                let above = HeldDirectory::duplicate(self.held(above)?.as_fd())?;
-                above.pinned(name)?;
+        let accepted = self.accepted(&mounts, entry)?;
+        let way = way?;
+        if !accepted.holds(&way) {
+            return Err(io::Error::other("a mount covers the entry"));
+        }
+        match way.end() {
+            End::Object => {}
+            End::Absent => return Err(io::Error::from_raw_os_error(libc::ENOENT)),
+            End::Dangling => {
                 return Err(io::Error::other("the entry's lookup ended at no object"));
             }
-            Err(unread) => return Err(unread),
-        };
-        if !self.stands(&mounts, entry, &resolved, &pin) {
-            return Err(io::Error::other("a mount covers the entry"));
         }
         #[cfg(test)]
         JUDGED.with_borrow_mut(|hook| hook.iter_mut().for_each(|hook| hook(entry)));
-        Ok(pin)
+        Ok(way.into_object())
     }
 
+    /// The trimmed text of the regular file `entry`, read through the descriptor that
+    /// [`held`](Self::held) hands out: the file is held ahead of the mount table's read, every object on
+    /// the way to it stands on the mount the table's judgment accepted, and the read opens the entry by
+    /// name no second time. The instance ID and the boot ID are read this way.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`held`](Self::held), `NotFound` for an absent name among them; those of
+    /// [`reopened_regular`] for an entry that is no regular file; the read's error, `InvalidData` for bytes
+    /// outside UTF-8; and `Other` for a file of more than `limit` bytes.
     pub(super) fn shown_text(&self, entry: &Path, limit: u64) -> io::Result<String> {
         let pin = self.held(entry)?;
         let file = reopened_regular(entry.as_os_str(), &pin, false)?;
@@ -2749,6 +2819,12 @@ impl Host {
         Ok(text.trim().to_owned())
     }
 
+    /// The names that the directory `entry` lists, read through the descriptor that [`held`](Self::held)
+    /// hands out.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`held`](Self::held), `NotFound` for an absent name among them, and those of the listing.
     pub(super) fn shown_names(&self, entry: &Path) -> io::Result<Vec<OsString>> {
         HeldDirectory::duplicate(self.held(entry)?.as_fd())?.names()
     }
@@ -2772,24 +2848,6 @@ impl Host {
 
     pub(super) fn kernel_target(&self, link: &Path) -> io::Result<PathBuf> {
         self.shown_target(&Mounts::of(&self.mount_table()?, self)?, link)
-    }
-
-    fn stands(&self, mounts: &Mounts<'_>, entry: &Path, resolved: &Path, pin: &File) -> bool {
-        #[cfg(test)]
-        if self.file_nodes || self.root != Path::new("/") {
-            return true;
-        }
-        let (base, own) = match entry.starts_with(&self.proc) {
-            true => (&self.proc, "proc"),
-            false => (&self.sys, "sysfs"),
-        };
-        let Some((root, _)) = self.placed(mounts, base) else {
-            return false;
-        };
-        let (Ok(place), Ok(below)) = (Place::of(pin), resolved.strip_prefix(root)) else {
-            return false;
-        };
-        mounts.lists(place.mount, own, below)
     }
 
     /// The `config` and `reset` attributes of the PCI function at `bdf`, in
@@ -2866,7 +2924,7 @@ impl Host {
     /// `entry` is absolute and names no `..`, and no step of the entry's
     /// walk below the canonical name of `base` puts it at a place outside
     /// `base`, the exception
-    /// [`procfs_covered`](Self::procfs_covered) states. The order of the
+    /// [`procfs_answering`](Self::procfs_answering) states. The order of the
     /// table's records places no mount on another: a mount at `base` that
     /// the links leave unordered against another candidate answers for no
     /// entry, wherever the table lists it. An
@@ -2903,7 +2961,7 @@ impl Host {
     /// `base` as spelled is the [root of a mount](Self::base_mount), one
     /// record of the table carries that mount's ID, that record is the
     /// whole mount of `own`, and the entry, [judged once
-    /// more](Self::covered_at) with [that record's place](Self::mounted_at)
+    /// more](Self::answering_at) with [that record's place](Self::mounted_at)
     /// in the place of the canonical name, has a candidate that passes it
     /// by the rules above. That place is the origin of the second
     /// judgment, and it is the place of `base` only where `base` is the
@@ -2956,6 +3014,19 @@ impl Host {
     /// walk's places, as the paragraph above states. A `base` whose names
     /// cannot be walked to their end counts as covered.
     fn covered(&self, mounts: &Mounts<'_>, base: &Path, own: &str, entry: &Path) -> bool {
+        self.answering(mounts, base, own, entry).is_none()
+    }
+
+    /// What the rules of [`covered`](Self::covered) accept for `entry`, and `None` where the entry counts as
+    /// covered. The cover check hands this out so that a caller which holds the entry's objects can hold each
+    /// of them to the mount that answers for the entry, as [`held`](Self::held) does.
+    fn answering(
+        &self,
+        mounts: &Mounts<'_>,
+        base: &Path,
+        own: &str,
+        entry: &Path,
+    ) -> Option<Accepted> {
         let resolved = entry.ancestors().find_map(|above| {
             let below = entry.strip_prefix(above).ok()?;
             match fs::symlink_metadata(above) {
@@ -2972,18 +3043,14 @@ impl Host {
                 Err(_) => Some(None),
             }
         });
-        let Some(Some(resolved)) = resolved else {
-            return true;
-        };
+        let resolved = resolved??;
         // The lookup and the mount-point comparison need `base` to
         // canonicalize to `root.join(&named)`, so both use one base directory.
-        let Some((root, named)) = self.placed(mounts, base) else {
-            return true;
-        };
+        let (root, named) = self.placed(mounts, base)?;
         let real = root.join(&named);
         let own_base = base == self.sys || base == self.proc;
         if !own_base && fs::canonicalize(base).ok().as_ref() != Some(&real) {
-            return true;
+            return None;
         }
         // `real` is a name the table keeps for its life and the walk below
         // starts there, while the read starts at `base` as spelled. A
@@ -2991,27 +3058,18 @@ impl Host {
         // directory when this tie is read. A base that names another
         // directory, and an identity the kernel does not report, count as
         // covered.
-        let Some((spelled, rooted)) = self.base_place(base) else {
-            return true;
-        };
-        if place_of(&real) != Some(spelled) {
-            return true;
+        let (directory, rooted) = self.base_place(base)?;
+        if place_of(&real) != Some(directory) {
+            return None;
         }
-        let Ok(inside) = resolved.strip_prefix(&real) else {
-            return true;
-        };
-        let Some((places, left, _)) = entry
+        let inside = resolved.strip_prefix(&real).ok()?;
+        let (places, left, _) = entry
             .strip_prefix(base)
             .ok()
-            .and_then(|below| lookups(root, &real, below))
-        else {
-            return true;
-        };
+            .and_then(|below| lookups(root, &real, below))?;
         // The kernel looks up the names of `base` as spelled ahead of the
         // entry's. A base whose names cannot be walked counts as covered.
-        let Some(to_base) = base_lookups(root, base) else {
-            return true;
-        };
+        let to_base = base_lookups(root, base)?;
         // A judgment with no answer refuses nothing: a place under neither
         // of its names can stand under the next judgment's origin.
         let tasks = base == self.proc;
@@ -3051,29 +3109,36 @@ impl Host {
                     lookups.push(below);
                 }
             }
-            let covered =
-                self.covered_at(mounts, base, own, entry, origin, inside, &lookups, left)?;
-            Some(covered || refused)
+            let answering =
+                self.answering_at(mounts, base, own, entry, origin, inside, &lookups, left)?;
+            Some(answering.filter(|_| !refused))
         };
-        if let Some(covered) = judge(&named) {
-            return covered;
+        let accepted = |(whole, entry)| Accepted {
+            base: directory,
+            whole,
+            entry,
+        };
+        if let Some(answering) = judge(&named) {
+            return answering.map(accepted);
         }
         // A fixture's base is a plain directory and its table names no
         // mount by an ID of the kernel's, so a case that plants no ID at
         // the base states nothing of the mount there. A test host over a
-        // fixture shows the entry to such a case.
+        // fixture shows the entry to such a case, under no mount's ID.
         #[cfg(test)]
         if self.unplanted(base) {
-            return false;
+            return Some(accepted((0, 0)));
         }
         // One second pass at the most: an entry it does not pass stays
         // covered. Its origin is the mount whose root the directory held to
         // `real` above is, by the same `statx` record.
         (rooted.and_then(|id| Self::mounted_from(mounts, id, own)))
-            .is_none_or(|place| judge(&place).unwrap_or(true))
+            .and_then(|place| judge(&place))
+            .flatten()
+            .map(accepted)
     }
 
-    /// [`covered`](Self::covered) with the table's places held against
+    /// [`answering`](Self::answering) with the table's places held against
     /// `named`, a place of `base` relative to the root. `inside` is the
     /// entry's resolved path below `base`. `lookups` holds, relative to
     /// `base`, the end of each descent below it on the way to the entry,
@@ -3081,12 +3146,16 @@ impl Host {
     /// earlier place where a name is looked up in that descent.
     /// `None` where no rule refuses the entry and no record of the table,
     /// reached or hidden, stands at or below `named` on that way, so that
-    /// no mount there answers for it. `left` is the report of the entry's
+    /// no mount there answers for it. `Some(None)` where the entry counts
+    /// as covered. Otherwise two mount IDs: that of the whole mount `base`
+    /// stands on, and that of the mount that answers for the entry, which
+    /// is the same mount or, under the admitted layout, the bind attached
+    /// to it. `left` is the report of the entry's
     /// walk that a step of the lookup put it at a place outside `base`,
     /// which refuses the admitted bind as a `..` in the entry's own path
     /// does. The walk of the base's own names makes no such report.
     #[expect(clippy::too_many_arguments)]
-    fn covered_at(
+    fn answering_at(
         &self,
         mounts: &Mounts<'_>,
         base: &Path,
@@ -3096,7 +3165,7 @@ impl Host {
         inside: &Path,
         lookups: &[&Path],
         left: bool,
-    ) -> Option<bool> {
+    ) -> Option<Option<(u64, u64)>> {
         let table = &mounts.table;
         let initial = named.as_os_str().as_encoded_bytes().first().copied();
         // `Some(at_base)` marks a candidate at or below `base`.
@@ -3139,7 +3208,7 @@ impl Host {
         let strays =
             !entry.is_absolute() || entry.components().any(|part| part == Component::ParentDir);
         if strays && indices.iter().any(|&index| mounts.on_root(index)) {
-            return Some(true);
+            return Some(None);
         }
         let hidden = mounts.hidden(&indices);
         let reached: Vec<usize> = (indices.iter().zip(&hidden))
@@ -3147,7 +3216,7 @@ impl Host {
             .map(|(&index, _)| index)
             .collect();
         if mounts.tied(&reached) {
-            return Some(true);
+            return Some(None);
         }
         let candidates: Vec<(usize, bool)> = (on_path.iter().zip(&hidden))
             .filter_map(|(&(index, at_base), &hidden)| Some((index, at_base.filter(|_| !hidden)?)))
@@ -3155,7 +3224,7 @@ impl Host {
         if candidates.is_empty() {
             return (on_path.iter())
                 .any(|&(_, at_base)| at_base.is_some())
-                .then_some(true);
+                .then_some(None);
         }
         let indices: Vec<usize> = candidates.iter().map(|&(index, _)| index).collect();
         Some(match mounts.on_top(&indices) {
@@ -3164,23 +3233,25 @@ impl Host {
                 if at_base {
                     // The mount on top at `base` answers only where parent
                     // links place it above every other candidate.
-                    !table[top].whole(own)
-                        || !mounts.over_each(top, indices.iter().copied())
-                        || !self.stands_on(base, table[top].id)
+                    let answers = table[top].whole(own)
+                        && mounts.over_each(top, indices.iter().copied())
+                        && self.stands_on(base, table[top].id);
+                    answers.then_some((table[top].id, table[top].id))
                 } else {
                     // The admitted bind is attached to the whole mount at
                     // `base`, the mount `base` must stand on, and answers
                     // for a lookup that stays below `base`.
-                    base != self.proc
-                        || own != "proc"
-                        || strays
-                        || left
-                        || !mounts.own_sys_bind(&candidates, top, own)
-                        || !(mounts.parent(top))
-                            .is_some_and(|whole| self.stands_on(base, table[whole].id))
+                    let admitted = base == self.proc
+                        && own == "proc"
+                        && !strays
+                        && !left
+                        && mounts.own_sys_bind(&candidates, top, own);
+                    (mounts.parent(top))
+                        .filter(|&whole| admitted && self.stands_on(base, table[whole].id))
+                        .map(|whole| (table[whole].id, table[top].id))
                 }
             }
-            Top::Ambiguous | Top::Absent => true,
+            Top::Ambiguous | Top::Absent => None,
         })
     }
 
@@ -3894,6 +3965,35 @@ fn configfs_mounts<'a>(mounts: &Mounts<'a>) -> Option<Vec<(usize, &'a str, bool)
     listed.collect()
 }
 
+/// What the cover check accepted for an entry it shows, as [`Host::answering`] hands it out: the directory the
+/// rule walked the entry from, and the mounts that answer.
+#[derive(Clone, Copy, Debug)]
+struct Accepted {
+    /// The directory of the base as spelled, by the one `statx` that held it to the base's canonical name.
+    base: Place,
+    /// The ID of the whole mount that the base as spelled stands on.
+    whole: u64,
+    /// The ID of the mount that answers for the entry: the whole mount, or under the admitted layout the bind
+    /// of its `sys` directory.
+    entry: u64,
+}
+
+impl Accepted {
+    /// Whether `way`, an entry's objects held from its base down, is the way this judgment accepted: the held
+    /// base is the directory the rule walked from and stands on the whole mount, and every object held below
+    /// the base stands on the mount that answers for the entry. One object on another mount refuses the way: a
+    /// directory that a mount covers is that mount's root, and a link that a mount supplies is that mount's
+    /// object, whatever place its text leads to. An object of a test's fixture that its case states no mount
+    /// for stands where the rule accepted, since a fixture makes no mount.
+    fn holds(&self, way: &Way) -> bool {
+        let (directory, stood) = way.base();
+        let on = |mount: u64| move |stood: Option<u64>| stood.is_none_or(|stood| stood == mount);
+        directory == (self.base.dev, self.base.ino)
+            && on(self.whole)(stood)
+            && way.below().all(on(self.entry))
+    }
+}
+
 struct Pinned {
     held: File,
     path: PathBuf,
@@ -3917,12 +4017,27 @@ struct OpenHow {
 }
 
 fn beneath(root: &File, at: &Path) -> io::Result<File> {
+    let resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS;
+    opened_by(Some(root.as_fd()), at, resolve)
+}
+
+/// Opens the directory `at` names from the directory `from` holds, or from the working directory where
+/// `from` is `None`, by one `openat2` that resolves the path under the flags `resolve`. The descriptor it
+/// returns
+/// is opened `O_PATH`, so it holds the directory and reads nothing of it.
+///
+/// # Errors
+///
+/// `InvalidInput` for a path that holds a NUL byte, and the error of `openat2`: `ELOOP` where the path passes
+/// a link that `resolve` refuses, and `ENOTDIR` where it names no directory.
+pub(super) fn opened_by(from: Option<BorrowedFd<'_>>, at: &Path, resolve: u64) -> io::Result<File> {
+    let from = from.map_or(libc::AT_FDCWD, |from| from.as_raw_fd());
     let path = CString::new(at.as_os_str().as_bytes())?;
     let how = OpenHow {
         flags: u64::try_from(libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC)
             .map_err(io::Error::other)?,
         mode: 0,
-        resolve: libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS,
+        resolve,
     };
     let (path, how) = (path.as_ptr(), &raw const how);
     let (path, how) = (
@@ -3930,12 +4045,12 @@ fn beneath(root: &File, at: &Path) -> io::Result<File> {
         how.expose_provenance() as Word,
     );
     let size = size_of::<OpenHow>() as Word;
-    // SAFETY: `openat2` takes the descriptor, which the borrow of `root`
+    // SAFETY: `openat2` takes the descriptor, which the borrow in `from`
     // keeps open, and the size by value. It reads the NUL-terminated string
     // at the path's address and `size` bytes at the address of `how`, one
     // `open_how` record. Both stay alive and unchanged across the call, and
     // `openat2` treats both buffers as read-only.
-    let words = [Word::from(root.as_raw_fd()), path, how, size, 0, 0];
+    let words = [Word::from(from), path, how, size, 0, 0];
     let opened = unsafe { raw(libc::SYS_openat2, words) };
     if opened < 0 {
         return Err(io::Error::last_os_error());
@@ -4101,7 +4216,7 @@ pub(super) fn base_lookups(root: &Path, base: &Path) -> Option<Places> {
 /// resolved end to the same test, so a link that is absent when the entry
 /// is walked is refused by its name as well, also where the entry reaches
 /// it behind another link.
-fn place_link(below: &Path) -> bool {
+pub(super) fn place_link(below: &Path) -> bool {
     let numbered = |name: &OsStr| name.as_encoded_bytes().iter().all(u8::is_ascii_digit);
     let mut names = below.iter();
     let held = (names.next_back())
@@ -4466,7 +4581,7 @@ impl<'a> Mounts<'a> {
     /// ancestor's first occurrence in `candidates`, if present. It returns
     /// the last unmarked candidate, so list order breaks a tie between
     /// candidates the links leave unordered. [Tied](Self::tied) candidates
-    /// give [`Top::Ambiguous`]. [`Host::covered_at`] and [`Host::whole`]
+    /// give [`Top::Ambiguous`]. [`Host::answering_at`] and [`Host::whole`]
     /// hold the answer to [`over_each`](Self::over_each) over the same
     /// candidates before they take the mount's word for a path.
     fn on_top(&self, candidates: &[usize]) -> Top {
@@ -4593,20 +4708,9 @@ impl<'a> Mounts<'a> {
         (on_path.iter().zip(&hidden)).any(|(&other, &hidden)| other == index && !hidden)
     }
 
-    pub(super) fn lists(&self, id: u64, own: &str, entry: &Path) -> bool {
-        let above = |mount: &Mount<'_>| {
-            let point = mount.point();
-            entry.starts_with(point.strip_prefix("/").unwrap_or(&point))
-        };
-        let table = self.table.iter().enumerate();
-        table
-            .filter(|(_, mount)| mount.id == id && mount.kind == own && above(mount))
-            .any(|(index, _)| self.reachable(index))
-    }
-
     /// Whether the one mount an entry's lookup reaches below a base is the
     /// bind of the base's `sys` directory on itself, the layout
-    /// [`Host::procfs_covered`] admits. [`Host::covered_at`], its one
+    /// [`Host::procfs_answering`] admits. [`Host::answering_at`], its one
     /// caller, asks it for the `proc` base alone, with `own` the `proc`
     /// kind, where `sys` is one entry of the file system's root.
     /// `candidates` holds each mount that path lookup reaches at or below

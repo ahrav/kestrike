@@ -1308,14 +1308,6 @@ fn canonical_where(
     Ok((walk.opened.swap_remove(*end).path, held))
 }
 
-pub(super) fn pinned(path: &Path) -> io::Result<(PathBuf, File)> {
-    let opened = |_: &Path, opened: Result<&Entry, Untrusted>| opened.map(drop);
-    canonical_where(path, opened).map_err(|refused| {
-        let unnamed = || io::Error::from_raw_os_error(libc::ENOENT);
-        refused.cause.unwrap_or_else(unnamed)
-    })
-}
-
 /// Creates `state_dir` where it is missing and checks that only root or
 /// `owner` can write `state_dir` or any of its ancestors: the nearest existing ancestor passes
 /// [`private_state_dir`] before anything is created beneath it, each missing
