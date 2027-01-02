@@ -1965,6 +1965,8 @@
         "failover::fencing_tests::a_fence_whose_store_answers_no_read_and_then_every_read_doubles_its_passes_from_one_page_and_ends_fenced_past_its_span",
         "failover::fencing_tests::a_page_another_writer_takes_in_six_passes_is_fenced_by_the_seventh_at_a_store_with_a_clock_and_refused_at_one_with_none",
         "failover::fencing_tests::a_page_another_writer_takes_in_every_pass_ends_the_fence_refused_one_span_behind_its_start",
+        "failover::fencing_tests::a_page_another_writer_rewrites_ahead_of_each_of_six_writes_is_fenced_by_the_seventh_at_a_store_with_a_clock_and_refused_at_one_with_none",
+        "failover::fencing_tests::a_page_another_writer_rewrites_ahead_of_every_write_ends_the_fence_refused_one_span_behind_its_start",
         "failover::fencing_tests::a_page_a_later_tenure_fenced_behind_the_read_ends_the_fence_at_its_next_read_behind_one_pause",
         "failover::fencing_tests::a_fence_beside_no_other_writer_takes_one_pass_and_no_pause",
         "failover::fencing_tests::a_start_over_format_1_pages_reads_every_page_again_behind_one_that_was_not_read",
@@ -9426,6 +9428,8 @@
       "tests": [
         "storage::conservation::tests::a_clean_snapshot_and_an_abandoned_resident_pass",
         "storage::conservation::tests::unheld_units_outside_the_free_runs_pass_exactly_as_the_count_of_kept_units",
+        "storage::conservation::tests::a_member_of_a_shared_tail_page_is_charged_what_its_own_unit_holds",
+        "storage::conservation::tests::a_held_length_that_names_no_payload_fails_by_name_and_leaves_the_gate_usable",
         "storage::conservation::tests::sequences_whole_and_partly_held_pass",
         "storage::conservation::tests::an_object_removed_under_a_held_pool_gate_passes_until_its_flag_is_cleared",
         "storage::conservation::tests::a_held_or_poisoned_pool_gate_is_unreadable",
@@ -9477,6 +9481,10 @@
         },
         {
           "test": "storage::conservation::tests::each_edited_snapshot_fails_by_its_own_fault",
+          "violation": "Fault::TailHolds"
+        },
+        {
+          "test": "storage::conservation::tests::a_tail_unit_that_more_slots_name_than_it_counts_holds_fails_a_live_storage",
           "violation": "Fault::TailHolds"
         },
         {
@@ -16270,6 +16278,10 @@
         {
           "test": "net::frame_differential_tests::control_a_difference_in_any_one_component_of_the_fields_makes_them_differ",
           "violation": "FieldsDiffer"
+        },
+        {
+          "test": "net::frame_differential_tests::a_refusal_of_a_field_the_reference_read_in_a_hit_is_over_strict",
+          "violation": "OverStrict"
         }
       ],
       "reference": "net::frame_reference::decode, written from the frame module documentation with its own literal offsets and bitwise crc32c and checked without parse against the goldens the frame tests assemble at literal offsets and a hand-written edit table of the golden GET, its crc anchored by the standard check value; it judges the fixed fields only, so a field rule of a kind or of the client boot nonce, a READY or ownership body, the refusal reason and the order of two checks are outside this record; each refusal seed row of net::frame_seed_tests owes the verdict its label declares, and every field- and body- row other than body-crc carries a valid header crc and datagram length"
