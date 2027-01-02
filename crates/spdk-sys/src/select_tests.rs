@@ -2166,6 +2166,17 @@ fn a_stub_directory_whose_path_holds_a_colon_is_refused() {
     let _ = bash(Path::new("/scratch:colon/stub"));
 }
 
+/// `directory` as the one entry of the search path `variable`. A colon in its path would split that entry,
+/// so `sole_entry` panics on one.
+fn sole_entry(variable: &str, directory: &Path) -> OsString {
+    std::env::join_paths([directory]).unwrap_or_else(|error| {
+        std::panic!(
+            "{} cannot stand in {variable}: {error}",
+            directory.display()
+        )
+    })
+}
+
 /// `launched` returns the environment that the stand-in launcher of `command` prints.
 fn launched(mut command: Command) -> BTreeMap<OsString, OsString> {
     use std::os::unix::ffi::OsStringExt;
@@ -3156,7 +3167,7 @@ fn printed(krate: &Path, words: &[&OsStr], cdpath: Option<&Path>) -> String {
         .env_remove("CDPATH")
         .env_remove("BASH_ENV");
     if let Some(cdpath) = cdpath {
-        command.env("CDPATH", cdpath);
+        command.env("CDPATH", sole_entry("CDPATH", cdpath));
     }
     let output = command.output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -3430,7 +3441,8 @@ fn the_build_script_reads_the_digest_scripts_answers_under_its_caller_s_environm
         let poisoned = "#error \"CPATH reached the compiler\"\n";
         std::fs::write(decoy.join(header), poisoned).unwrap();
     }
-    let (under, stderr) = run(&[("BASH_ENV", &startup), ("CPATH", &decoy)]);
+    let cpath = sole_entry("CPATH", &decoy);
+    let (under, stderr) = run(&[("BASH_ENV", &startup), ("CPATH", Path::new(&cpath))]);
     assert!(under, "{stderr}");
 }
 
@@ -6110,9 +6122,12 @@ impl Warm {
         Self::within(Tree::new(case))
     }
 
-    /// The fixture whose files stand in `tree`.
+    /// The fixture whose files stand in `tree`. It panics ahead of its first use of `tree` where the
+    /// tree's metadata directory cannot stand in `SPDK_PKG_CONFIG_PATH`.
     fn within(tree: Tree) -> Self {
         let root = &tree.0;
+        let modules = root.join("pkgconfig");
+        let searched = sole_entry("SPDK_PKG_CONFIG_PATH", &modules);
         for (name, home) in homes() {
             for kept in ["git", "registry"] {
                 assert!(
@@ -6151,7 +6166,6 @@ impl Warm {
         let headers = copy.join(includedir.file_name().unwrap());
         copied_headers(&includedir, &install.prefix, &headers, to)
             .unwrap_or_else(|reason| std::panic!("{}: {reason}", includedir.display()));
-        let modules = root.join("pkgconfig");
         private(&modules);
         copied_metadata(&pc, &modules, from, to).unwrap_or_else(|reason| std::panic!("{reason}"));
         Self {
@@ -6159,7 +6173,7 @@ impl Warm {
             tree,
             lib,
             headers,
-            modules: modules.into_os_string(),
+            modules: searched,
             path: std::env::var_os("PATH").unwrap(),
             rows: None,
             locale: None,
@@ -8587,7 +8601,7 @@ fn the_header_digest_starts_its_compiler_without_its_caller_s_cpath() {
             .env_remove("BASH_ENV")
             .env_remove("CPATH");
         if let Some(cpath) = cpath {
-            command.env("CPATH", cpath);
+            command.env("CPATH", sole_entry("CPATH", cpath));
         }
         let output = command.output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
