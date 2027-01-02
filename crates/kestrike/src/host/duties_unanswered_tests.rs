@@ -260,3 +260,106 @@ fn a_counted_command_stays_in_the_count_behind_its_answer_and_a_later_command_of
         "both answered"
     );
 }
+
+/// What the count says on four histories on which a count by a command's age since its first sighting would
+/// stand at 1: it stays 0 until a proven turn has shown the send, a later turn has dated the command and a
+/// proven turn stands 30 s above that date. So a command is counted later than 30 s behind its first sighting,
+/// and not at all while no turn shows it sent: until the count comes no ticket goes out for it, and the command
+/// stands in the owner's table alone.
+///
+/// The first proven turn behind the first sighting comes 40 s on: it shows the send and counts nothing, the
+/// turn a second later dates the command, and it counts 71 s behind its first sighting. Where the send is shown
+/// and dated within 2 s, the proven turn 30 s behind the first sighting counts nothing, and the command counts
+/// 2 s later. Behind a turn with no pick and a pause of 30 s, the first proven turn shows the send and counts
+/// nothing, though the command stood accepted for those 30 s, and it counts 30 s above the date that the next
+/// turn gives. A command that stays accepted and unsent for two minutes of the turn clock, each status turn's
+/// pick proving nothing, is counted by no turn, and the first proven turn behind the two minutes shows the send
+/// and counts nothing still. A reader that counts by the age since the first sighting reads 1 on the proven
+/// turn of each history that stands 30 s or more behind it.
+#[test]
+fn a_command_counts_behind_its_shown_send_and_its_date_and_not_by_its_age_since_its_first_sighting()
+{
+    let held = [Some(token(0, 1))];
+
+    let mut late = Unanswered::default();
+    assert_eq!(turn(&mut late, &held, true, 0), 0, "the first sighting");
+    assert_eq!(
+        turn(&mut late, &held, true, 40 * PERIOD),
+        0,
+        "40 s behind the first sighting: the send is known"
+    );
+    assert_eq!(turn(&mut late, &held, true, 41 * PERIOD), 0, "the date");
+    assert_eq!(
+        turn(&mut late, &held, true, 70 * PERIOD),
+        0,
+        "29 s above the date"
+    );
+    assert_eq!(
+        turn(&mut late, &held, true, 71 * PERIOD),
+        1,
+        "30 s above the date"
+    );
+
+    let mut soon = Unanswered::default();
+    assert_eq!(turn(&mut soon, &held, true, 0), 0, "the first sighting");
+    assert_eq!(turn(&mut soon, &held, true, PERIOD), 0, "the send is known");
+    assert_eq!(turn(&mut soon, &held, true, 2 * PERIOD), 0, "the date");
+    assert_eq!(
+        turn(&mut soon, &held, true, THIRTY_S),
+        0,
+        "30 s behind the first sighting, 28 s above the date"
+    );
+    assert_eq!(
+        turn(&mut soon, &held, true, 2 * PERIOD + THIRTY_S),
+        1,
+        "30 s above the date"
+    );
+
+    let mut paused = Unanswered::default();
+    assert_eq!(turn(&mut paused, &held, true, 0), 0, "the first sighting");
+    assert_eq!(
+        turn(&mut paused, &held, false, PERIOD),
+        0,
+        "a turn with no pick"
+    );
+    assert_eq!(
+        turn(&mut paused, &held, true, PERIOD + THIRTY_S),
+        0,
+        "behind a pause of 30 s: the send is known"
+    );
+    assert_eq!(
+        turn(&mut paused, &held, true, 2 * PERIOD + THIRTY_S),
+        0,
+        "the date"
+    );
+    assert_eq!(
+        turn(&mut paused, &held, true, 2 * PERIOD + 2 * THIRTY_S),
+        1,
+        "30 s above the date"
+    );
+
+    let mut unsent = Unanswered::default();
+    for second in 0..=120 {
+        assert_eq!(
+            turn(&mut unsent, &held, false, second * PERIOD),
+            0,
+            "no turn shows the send: {second} s"
+        );
+    }
+    assert_eq!(
+        turn(&mut unsent, &held, true, 121 * PERIOD),
+        0,
+        "the first proven turn: the send is known"
+    );
+    assert_eq!(turn(&mut unsent, &held, true, 122 * PERIOD), 0, "the date");
+    assert_eq!(
+        turn(&mut unsent, &held, true, 122 * PERIOD + THIRTY_S - 1),
+        0,
+        "one microsecond short of 30 s above the date"
+    );
+    assert_eq!(
+        turn(&mut unsent, &held, true, 122 * PERIOD + THIRTY_S),
+        1,
+        "30 s above the date"
+    );
+}

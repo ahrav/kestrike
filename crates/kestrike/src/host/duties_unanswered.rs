@@ -22,7 +22,14 @@
 //!   knows nothing of its send. A later proven turn that still finds the token knows the command sent: that
 //!   turn's pick ran behind the acceptance, and the pick that proves the queue empty is an ordinary one with room,
 //!   which hands the device each command accepted ahead of it.
-//! - AGE-INSIDE: a counted command went at least [`HELD_US`] with no answer at its device. A turn later than the
+//! - AGE-INSIDE: a counted command went at least [`HELD_US`] with no answer. Its age starts at a reading of the
+//!   turn clock that the first sighting's step takes (STEP-READING in `duties.rs`), behind the turn's poll and so
+//!   behind the command's submit, and is judged on the turn's sample, which the serving loop took ahead of the
+//!   poll whose pick is the proof. Both read the one turn clock.
+//!   NOT KEPT on the input that
+//!   `host::duties::unanswered_tests::a_command_counts_behind_its_shown_send_and_its_date_and_not_by_its_age_since_its_first_sighting`
+//!   plays. The case gives each turn by hand and runs no driver.
+//!   What holds: a counted command went at least [`HELD_US`] with no answer at its device. A turn later than the
 //!   one that knew the command sent dates it by its own sample, which the serving loop took behind that turn's
 //!   pick and so behind the send. The age is judged on the sample of a proven turn behind the dating one, which
 //!   the serving loop took ahead of the poll whose pick is the proof. The date stands behind the send and the
