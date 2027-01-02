@@ -1,82 +1,76 @@
-# 2027-01-01. Five cases of the tools crate's test target read a fact of their host ahead of their assertions
+# 2027-01-01. Five cases of the tools crate's test target read a directory of their host ahead of their assertions
 
 Five cases of the test target `tools` of `crates/kestrike-tools` took a
 fact of their host for granted and failed on right code where it did not
-hold: that the tools take the host's `/tmp`, that root owns `/`, and that
-the host gives a delegated cgroup. Each now reads its premise first. Where
-the premise holds, a case makes every assertion it made before. No tool
+hold: that the tools take the host's `/tmp`, and that root owns `/`. Each
+now reads the directory first and expects a tool's refusal only where the
+directory's own status makes that refusal certain by the tool's rule. On
+every other host a case asks all that it asked before. No case prints a
+line in the place of its assertions, and none passes without them. No tool
 changes: the judgment of an owner, its words and its exits stay as they
 are.
 
 The case of the delegated cgroup,
 `chaos_recorded::whole::the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup`,
-is told as not run where, and only where, the map of its test process's
-user IDs holds one line that maps one user ID and one of two things
-fails: the case's own reading of the scratch root's lineage, which it
-makes ahead of the scope and of the scratch root's preparation, or the
-opening of the scope. It reads `/proc/self/uid_map` ahead of the scope
-and prints one line that opens with `skipped:`, gives the map's line and
-the reason, and replays no row. Every other failure of its set-up fails
-the case. A scope that opens is replayed whole under every map. Under every
-other map a host that gives no delegated cgroup fails the case, as
-before, and
-`the_delegated_case_fails_on_a_search_path_that_holds_no_systemd_run`
-holds both arms. This choice was ruled in the owner's place. Reason: a
-map of one user ID is the state in which the case failed on right code.
-There an account that the map leaves out reads as another account's, and
-the user's service manager was not reached. The map proves neither, so
-the line is printed only where one of those two failed as well; the map is a
-fact the kernel states, and the rule needs no setting that a lane could
-set or forget. A host under another map that lacks a user service manager
-still fails, so the recorded whole runs are not lost in silence where
-they can run. The lane in which the case has to run to its end is the
-`workspace` job's suite.
+is not among the five and stays as it was: it fails where no delegated
+scope opens, under every map of user IDs. An earlier form of this change
+let it pass with a printed line in a user namespace that maps one user ID.
+That form is withdrawn. Reason: the `workspace` job credits this case by
+the test harness's `ok`, which a printed line does not change, so a pass
+would have meant the recorded whole runs in one place and nothing in
+another. A pass of the case means that every recorded row was replayed
+under a delegated cgroup. On a host that gives no delegated scope, a
+worker in a user namespace of one user ID among them, the case fails and
+nothing was replayed.
 
-The two cases of `/tmp` read it by the rule of the tool each starts.
+The two cases of `/tmp` read the resolved directory by the rule of the
+tool each starts.
 `chaos_receipt_replay::runs::an_unset_or_empty_tmpdir_puts_the_scratch_tree_under_tmp`
-reads the resolved directory's owner and mode by the replay's rule for a
-scratch parent, and not by the wider rule of the pre-push checks' helper,
-which also refuses an id map other than the initial one and walks each
-directory on the way: that helper would pass the case over on hosts where
-the replay takes `/tmp`. The replay's rule is a function of that owner
-and mode alone, so the case holds the replay to it both ways: on a `/tmp`
-it has to refuse, to the refusal with its reason, and the case then
-prints `skipped: the host's /tmp is not used:` with that reason.
+reads its owner and mode by the replay's rule for a scratch parent.
 `pre_push_checks::row_place::a_push_that_selects_the_row_with_tmpdir_unset_runs_it_under_the_checkout`
-uses the helper of its neighbour in `pre_push_checks::exits`, which says
-where the tool is sure to take `/tmp`. The tool judges more than the
-helper reads, so the case holds it three ways: it has to take a `/tmp`
-the helper passes; it has to refuse a `/tmp` whose owner reads as neither
-root nor the test's user, which it refuses under every id map; and
-between the two the case follows the tool, and prints the tool's own line
-behind the same words where the tool refuses its scratch directory.
+reads them by the two tests of the pre-push checks that hold under every
+map of user IDs. Where neither root nor the test's user owns `/tmp`, or
+where its group or other users can write it and it has no sticky bit, each
+case holds its tool to the refusal: the whole line, with the owner it
+found where the line names one, nothing on standard output, and no work
+begun. The first reads a mark that the judge's stand-in writes as its
+first act, and the second reads the execution logs, the checkout and the
+list of worktrees as they stood ahead of the push. On every other `/tmp`
+the cases ask for the scratch tree's and the row's placement, as before.
+Where a tool refuses `/tmp` for a reason the case does not read, as a
+mount on the way, the case fails, as before. The second case does not use
+the helper of its neighbour in `pre_push_checks::exits`, which makes a
+directory in `/tmp` to learn whether the tool takes it: a tool that
+wrongly refused a sound `/tmp` would have answered for its own case.
 
-The row `build-directory-owned` of
-`red_green::rejected::rejected_input_starts_no_worktree_and_no_build`
-judges by another user ID with `/` as its temporary directory. Where the
-root directory's own status passes `/` for that user ID, the row expects
-the refusal of its build directory, as before. Where it does not, as on a
-host whose root directory the test's user owns, the row expects the
-refusal of `/` by name. The other way, a judging user ID that trusts `/`,
-does not exist there: `/` stands in every lineage, only its owner trusts
-it, and for that owner the row's build directory is its own. The second
-case of that file expects `/` among the reported entries exactly where
-that status reports it. Both read the status by the tool's rule for a
-directory of a lineage, which has no exemption for the sticky bit.
-
-A search of the target's cases for a further owner or mode of `/`, `/tmp`
-or `/home` that a case does not read found one:
+The cases of `red-green` read each directory of the resolved temporary
+directory's path, and the Cargo and rustup configuration entries in them,
+by that tool's rule, which reports a directory its group or other users
+can write also where it is sticky. Where the reading finds a path, the run
+has to end at the rejection by the temporary directory; the line's list
+has to open with the found directories and hold each found entry as a
+whole member. `red_green::rejected::rejected_input_starts_no_worktree_and_no_build`
+judges by another user ID with `/` as its temporary directory. Where
+nothing is found, its row `build-directory-owned` expects the refusal of
+the build directory, as before. Where a path is found, as on a host whose
+root directory the test's user owns, no user ID reaches the refusal of the
+test's own build directory: `/` stands in every lineage, only its owner
+trusts it, and for that owner the build directory is its own. The row then
+has the name `temporary-directory-reported-ahead-of-the-build`, which says
+what it holds. The second case of that file expects `/` among the reported
+paths exactly where the reading finds it.
 `red_green::children::an_unset_or_empty_temporary_directory_is_tmp` read
-the mode of `/tmp` and not its owner, and now reads both.
+the mode of `/tmp` and not its owner, and now reads the path as the row
+does.
 
-What it costs: a run of the target in which the delegated case prints
-its line shows nothing about the recorded whole runs under a
-delegated cgroup, and on a host whose `/tmp` the tools refuse the two
-cases of `/tmp` show the refusal and not the placement of a scratch tree.
-[The CI guide](../agents/ci.md#fast-tier) lists what each case reads and
-what it prints.
+What it costs: on a host whose `/tmp` the tools refuse, the two cases of
+`/tmp` show the refusal and not the placement of a scratch tree, and on a
+host whose root directory the test's user owns no case shows the refusal
+of a build directory of another user. [The CI guide](../agents/ci.md#fast-tier)
+states what each case reads.
 
 Limits: the cases were run in a user namespace that maps one user ID
-alone, on a host whose root directory the test's user owns. The arm of a
-host where root owns `/`, the tools take `/tmp` and a delegated scope
-opens was not run for this entry on the host that wrote it.
+alone, on a host whose root directory the test's user owns and whose
+`/tmp` reads as another account's. There the delegated case fails, as it
+did before this change. The arm of a host where root owns `/` and the
+tools take `/tmp` was not run for this entry on the host that wrote it.

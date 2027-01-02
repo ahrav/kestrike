@@ -6,9 +6,10 @@ use super::chaos_checks::{
     CONTRACT_CHECK, CONTROLS, HOST_STOP_CASES, HOST_STOP_RUN, JUDGES_RUN, PROJECT, VALIDATOR_ROOT,
     contract_command,
 };
-use super::exits::{WHERE, host_tmp_is_another_account_s, host_tmp_takes_a_worktree};
+use super::exits::WHERE;
 use super::push::{
-    Fixture, HOLDS_LOCK, ROW_LOCK, SELECTED, STUB, VALIDATOR, VERUS_PACKAGE, directory, executable,
+    Fixture, HOLDS_LOCK, ROW_LOCK, SELECTED, STUB, VALIDATOR, VERUS_PACKAGE, changed, directory,
+    executable, index_and_worktree,
 };
 
 pub(super) const INPUT: &str = "scripts/host-stop-fixtures/operator.json";
@@ -269,42 +270,63 @@ fn above(directory: &Path, entry: &Path) -> bool {
     })
 }
 
-/// The tool judges its scratch directory at its start, ahead of the read of which rows a push selects,
-/// so with `TMPDIR` unset or empty the row's run under the checkout needs a host whose `/tmp` the tool
-/// takes. Where the owner of `/tmp` reads as another account's, the tool has to refuse it, and a tool
-/// that takes it fails the case. Where `host_tmp_takes_a_worktree` cannot count on that `/tmp` and the
-/// tool refuses it as its scratch directory, with exit 2 and its own line, the round prints that line
-/// behind `skipped:` and asserts nothing of the row. A tool that refuses a `/tmp` the helper passes,
-/// and a run that fails in any other way, fail the case.
+/// `host_tmp_refusal` is the whole line with which the tool has to refuse the host's `/tmp` as its
+/// scratch directory, where the resolved directory's own status makes the refusal certain under
+/// every id map: the line of the owner where the owner is neither id 0 nor the test's user, and
+/// otherwise the line of the mode where its group or other users can write it and it has no sticky
+/// bit. It is `None` for every other `/tmp`, one that is no directory included.
+fn host_tmp_refusal() -> Option<String> {
+    let status = fs::metadata("/tmp").ok().filter(fs::Metadata::is_dir)?;
+    // SAFETY: `getuid` takes no argument and touches no memory.
+    let me = unsafe { libc::getuid() };
+    if ![0, me].contains(&status.uid()) {
+        Some(format!(
+            "pre-push: the scratch directory /tmp reads as owned by the user id {}, which is \
+             neither your id nor one the tool takes for root's; set TMPDIR to a private \
+             directory, one that you own and only you can write\n",
+            status.uid()
+        ))
+    } else if status.mode() & 0o022 != 0 && status.mode() & 0o1000 == 0 {
+        Some(
+            "pre-push: the scratch directory /tmp is writable by its group or by other users and \
+             has no sticky bit; set TMPDIR to a directory that you own and only you can write\n"
+                .to_owned(),
+        )
+    } else {
+        None
+    }
+}
+
+/// The tool judges its scratch directory at its start, ahead of the read of which rows a push
+/// selects. Where [`host_tmp_refusal`] reads that the tool has to refuse the host's `/tmp`, each
+/// round holds the tool to that refusal: exit 2, nothing on standard output, that one line on
+/// standard error, no line in the execution logs, and the checkout and the list of worktrees as
+/// they stood ahead of the push. On every other `/tmp` the tool has to run the row under the
+/// checkout.
 #[test]
 fn a_push_that_selects_the_row_with_tmpdir_unset_runs_it_under_the_checkout() {
     let mut fx = Fixture::new();
     let (held, head) = row(&fx);
-    let taken = host_tmp_takes_a_worktree();
-    let another_s = host_tmp_is_another_account_s();
+    let owed = host_tmp_refusal();
     for value in [None, Some("")] {
         fx.clear();
         match value {
             Some(value) => fx.set("TMPDIR", value),
             None => fx.unset("TMPDIR"),
         }
+        let stood = || index_and_worktree(&fx.top, &|| fx.command("git"));
+        let before = owed.as_ref().map(|_| stood());
         let run = fx.push(&[(&head, &held)]);
-        let refused = run.code == Some(2)
-            && run
-                .stderr
-                .starts_with("pre-push: the scratch directory /tmp ");
-        assert!(
-            refused || !another_s,
-            "{value:?}: the tool has to refuse a /tmp of another account with exit 2 and its \
-             line on the scratch directory: {:?} {}",
-            run.code,
-            run.stderr
-        );
-        if taken.is_err() && refused {
-            eprintln!(
-                "skipped: the host's /tmp is not used: {}",
-                run.stderr.trim_end()
+        if let (Some(line), Some(before)) = (&owed, &before) {
+            assert_eq!(
+                (run.code, run.stdout.as_str(), run.stderr.as_str()),
+                (Some(2), "", line.as_str()),
+                "{value:?}"
             );
+            let logs = [fx.ran(), fx.cargo_dirs(), fx.cargo_args()].concat();
+            assert_eq!(logs, Vec::<String>::new(), "{value:?}");
+            assert_eq!(changed(before, &stood()), Vec::<String>::new(), "{value:?}");
+            assert_eq!(fx.worktrees(), 1, "{value:?}");
             continue;
         }
         assert_eq!(run.code, Some(0), "{value:?}: {}", run.stderr);

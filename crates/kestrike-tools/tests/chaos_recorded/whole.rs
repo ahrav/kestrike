@@ -21,14 +21,7 @@
 //! `chaos-run-scenario` through the launcher with a new group of a delegated cgroup as its root.
 //! `systemd-run --user --scope -p Delegate=yes` gives the delegated cgroup. On a host whose
 //! service manager gives no delegated cgroup this case fails with the reason the scope did not
-//! open. With only `sh` on `PATH`, a control case checks for exit code 101 and that reason. One
-//! exception: the case reads `/proc/self/uid_map` ahead of the scope, and where the map holds one
-//! line that maps one user ID, the case prints one line that opens with `skipped:`, gives the
-//! map's line and the reason, and replays no row in two events. One: the case's own reading of
-//! the scratch root's lineage, made ahead of the scope and of the scratch root's preparation,
-//! refuses a directory. Two: no scope opens. Every other failure of the set-up fails the case. A
-//! scope that opens is replayed whole under every map. The control case holds a second start
-//! under a map of one user ID to that line.
+//! open. With only `sh` on `PATH`, a control case checks for exit code 101 and that reason.
 //! `the_harness_gives_each_recorded_whole_run_in_a_process_of_its_own` runs
 //! `chaos_harness::run::run_under` in a process of its own, a second start of this test
 //! executable, with `Root::open_directory` on a scratch directory that holds an empty
@@ -86,7 +79,7 @@ use crate::restart::{
     Start as Token, bounded, own_proc, started_again, waitable, without_token_under,
     without_token_with,
 };
-use crate::scratch_support::{executable_on, judgment, scratch_root};
+use crate::scratch_support::{executable_on, scratch_root};
 
 const FILE: &str = "neutral_whole_recorded.json";
 
@@ -1101,79 +1094,16 @@ fn replayed(arm: &Arm<'_>) {
     assert_eq!((ran, sent), (rows, 10));
 }
 
-/// `one_user_of` takes a user ID map in the kernel's form, as `/proc/<pid>/uid_map` holds it:
-/// lines of three numbers, the third the count of IDs the line maps. It is the map's one line,
-/// its three numbers a space apart, where the map holds one line and that line's count is 1, and
-/// `None` for every other map of that form. It judges no other text.
-fn one_user_of(map: &str) -> Option<String> {
-    let fields: Vec<&str> = map.split_whitespace().collect();
-    (fields.len() == 3 && fields[2] == "1").then(|| fields.join(" "))
-}
-
-/// `one_user` is [`one_user_of`] the test process's own map, and `None` where the file does not
-/// read.
-fn one_user() -> Option<String> {
-    one_user_of(&fs::read_to_string("/proc/self/uid_map").ok()?)
-}
-
-/// The judgment of a map, held to five maps written out by hand in the kernel's form of three
-/// numbers a line, each ten columns wide. A map of one line that maps one user ID gives that
-/// line, also where its two IDs differ. The initial namespace's map, one line of the full range,
-/// gives none, and neither does one line of a range of 65536 IDs, nor a map of two lines whose
-/// first maps one user ID.
-#[test]
-fn a_map_is_of_one_user_alone_where_it_holds_one_line_that_maps_one_id() {
-    assert_eq!(
-        one_user_of("      2000       2000          1\n"),
-        Some("2000 2000 1".to_owned())
-    );
-    assert_eq!(
-        one_user_of("         0     100000          1\n"),
-        Some("0 100000 1".to_owned())
-    );
-    assert_eq!(one_user_of("         0          0 4294967295\n"), None);
-    assert_eq!(one_user_of("         0     100000      65536\n"), None);
-    assert_eq!(
-        one_user_of("         0       1000          1\n         1     100000      65536\n"),
-        None
-    );
-}
-
 #[test]
 fn the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup() {
-    let alone = one_user();
-    // `Scope::open` takes the scratch root, which panics where its lineage is refused. Under a map
-    // of one user ID the case reads that lineage itself first, as a value, ahead of the scope and
-    // of the preparation that the scratch root runs.
-    let opened = match &alone {
-        Some(_) => judgment(Path::new(env!("CARGO_TARGET_TMPDIR"))).and_then(|_| Scope::open()),
-        None => Scope::open(),
-    };
-    match (opened, alone) {
-        (Ok(scope), _) => replayed(&Arm::Tool(&scope)),
-        (Err(why), Some(map)) => eprintln!(
-            "skipped: the test process stands in a user namespace whose map holds one user ID \
-             alone ({map}), and no delegated cgroup opened there, so no row ran: {why}"
-        ),
-        (Err(why), None) => {
-            panic!("the host gives no delegated cgroup, so no row ran: {why}")
-        }
-    }
+    let scope = Scope::open()
+        .unwrap_or_else(|why| panic!("the host gives no delegated cgroup, so no row ran: {why}"));
+    replayed(&Arm::Tool(&scope));
 }
 
 const DELEGATED: &str = "chaos_recorded::whole::\
                          the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup";
 
-/// A second start of the delegated case with only `sh` on its search path opens no scope. Under
-/// a map of one user ID it prints the line of a case that is not run, with the map's line and a
-/// reason, on standard error, and passes; under every other map it ends at exit code 101 with
-/// the reason. The case holds a second start in the test process's own namespace to the arm that
-/// its map names. Where that map is not of one user ID, it also holds a second start that
-/// `unshare` puts into a namespace of the test's user alone to the printed line, on a host that
-/// starts one for that user. The reason behind that line is the host's, so the case asks only
-/// that it is not empty: where a directory above the scratch root belongs to an account that the
-/// map leaves out, the scratch root is refused ahead of the scope, and otherwise `systemd-run`
-/// does not start.
 #[test]
 fn the_delegated_case_fails_on_a_search_path_that_holds_no_systemd_run() {
     let search = std::env::var_os("PATH").expect("the test process has a search path");
@@ -1182,98 +1112,16 @@ fn the_delegated_case_fails_on_a_search_path_that_holds_no_systemd_run() {
     std::os::unix::fs::symlink(executable_on("sh", &search), folder.join("sh"))
         .expect("the link to the shell is made");
     let path = folder.to_str().expect("a scratch path is UTF-8");
-    let alone = one_user();
     let ran = without_token_with(DELEGATED, &[], &[("PATH", path)]);
-    // SAFETY: `getuid` and `getgid` take no argument and touch no memory.
-    let (user, group) = unsafe { (libc::getuid(), libc::getgid()) };
-    let mapped = [
-        "-U".to_owned(),
-        format!("--map-user={user}"),
-        format!("--map-group={group}"),
-    ];
-    let apart = alone.is_none().then(|| {
-        let probe = Command::new("unshare")
-            .args(&mapped)
-            .arg("true")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output();
-        match probe {
-            Ok(probe) if probe.status.success() => {
-                let unshare = executable_on("unshare", &search);
-                let mut options = vec![format!("PATH={path}")];
-                options.push(unshare.to_str().expect("a UTF-8 path").to_owned());
-                options.extend(mapped.iter().cloned());
-                let options: Vec<&str> = options.iter().map(String::as_str).collect();
-                Some(without_token_under(DELEGATED, &[], &options))
-            }
-            Ok(probe) => {
-                eprintln!(
-                    "skipped: this host starts no user namespace for the test's user: {}",
-                    String::from_utf8_lossy(&probe.stderr).trim()
-                );
-                None
-            }
-            Err(error) => {
-                eprintln!("skipped: unshare does not start: {error}");
-                None
-            }
-        }
-    });
     fs::remove_dir_all(&folder).expect("the scratch directory is removed");
-    // The line of a case that is not run stands on a line of its own on standard error, and the
-    // reason behind it is not empty.
-    let not_run = |said: &str, stderr: &[u8], code: Option<i32>, map: &str, reason: &str| {
-        assert_eq!(code, Some(0), "{said}");
-        let head = format!(
-            "skipped: the test process stands in a user namespace whose map holds one user ID \
-             alone ({map}), and no delegated cgroup opened there, so no row ran: "
-        );
-        let stderr = String::from_utf8_lossy(stderr);
-        let given = stderr
-            .lines()
-            .find_map(|line| line.strip_prefix(head.as_str()))
-            .unwrap_or_else(|| panic!("no line of standard error opens with {head:?}: {said}"));
-        assert!(
-            given.starts_with(reason) && !given.trim().is_empty(),
-            "the line gives no reason, or another than {reason:?}: {said}"
-        );
-        assert!(
-            said.contains("test result: ok. 1 passed; 0 failed"),
-            "{said}"
-        );
-    };
     let said = &ran.shown;
-    match &alone {
-        Some(map) => not_run(
-            said,
-            &ran.output.stderr,
-            ran.output.status.code(),
-            map,
-            "systemd-run does not start: ",
-        ),
-        None => {
-            assert_eq!(ran.output.status.code(), Some(101), "{said}");
-            let reason =
-                "the host gives no delegated cgroup, so no row ran: systemd-run does not start: ";
-            assert!(said.contains(reason), "{said}");
-            assert!(
-                said.contains("test result: FAILED. 0 passed; 1 failed"),
-                "{said}"
-            );
-        }
-    }
-    if let Some(ran) = apart.flatten() {
-        let map = format!("{user} {user} 1");
-        not_run(
-            &ran.shown,
-            &ran.output.stderr,
-            ran.output.status.code(),
-            &map,
-            "",
-        );
-    }
+    assert_eq!(ran.output.status.code(), Some(101), "{said}");
+    let reason = "the host gives no delegated cgroup, so no row ran: systemd-run does not start: ";
+    assert!(said.contains(reason), "{said}");
+    assert!(
+        said.contains("test result: FAILED. 0 passed; 1 failed"),
+        "{said}"
+    );
 }
 
 #[test]

@@ -13,7 +13,7 @@ use std::process::Stdio;
 use super::chaos_checks::{CONTRACT_CHECK, JUDGES_RUN, contract_command};
 use super::push::{
     Fixture, SELECTED, STUB, VALIDATOR, VERUS_PACKAGE, directory, executable, finished,
-    spawn_with_input, try_fresh, which,
+    spawn_with_input, which,
 };
 
 const PATHSPEC_MODES: [&str; 4] = [
@@ -431,12 +431,7 @@ fn left_in_tmp(fx: &Fixture) -> std::path::PathBuf {
     fx.temp.join("left-in-tmp")
 }
 
-/// `host_tmp_takes_a_worktree` is `Ok` where this helper reads that the tool takes the host's `/tmp`
-/// as its scratch directory for the test's user: the test runs under the initial id map, no FUSE or
-/// ID-mapped mount stands on the way, and [`takes_a_worktree`] passes `/tmp`. An `Err` says why a
-/// case cannot count on that `/tmp`; the tool judges more than this helper reads and may still take
-/// it.
-pub(super) fn host_tmp_takes_a_worktree() -> Result<(), String> {
+fn host_tmp_takes_a_worktree() -> Result<(), String> {
     let initial = fs::read_to_string("/proc/self/uid_map")
         .is_ok_and(|map| map.split_whitespace().eq(["0", "0", "4294967295"]));
     if cfg!(target_os = "linux") && !initial {
@@ -450,17 +445,6 @@ pub(super) fn host_tmp_takes_a_worktree() -> Result<(), String> {
         }
     }
     takes_a_worktree(Path::new("/tmp"))
-}
-
-/// `host_tmp_is_another_account_s` holds where the owner of the host's `/tmp` reads as neither id 0
-/// nor the test's user. Under every id map the tool refuses such a scratch directory by its owner, so
-/// a case holds the tool to that refusal.
-pub(super) fn host_tmp_is_another_account_s() -> bool {
-    use std::os::unix::fs::MetadataExt;
-
-    // SAFETY: `getuid` takes no argument and touches no memory.
-    let me = unsafe { libc::getuid() };
-    fs::metadata("/tmp").is_ok_and(|found| ![0, me].contains(&found.uid()))
 }
 
 /// `takes_a_worktree` is `Ok` where the walk of the tool passes `tmp` for the test's user by the
@@ -508,33 +492,12 @@ fn takes_a_worktree(tmp: &Path) -> Result<(), String> {
             ));
         }
     }
-    // Each call draws a name of its own, and a new one while a name is taken, so two cases of one
-    // test program that probe one directory at the same time do not meet at one name. The helper
-    // stands on every host the test target builds on.
-    let unmade =
-        |error: std::io::Error| format!("the test's user makes no directory in {shown}: {error}");
-    let probe = try_fresh(&resolved, "kestrike-probe-").map_err(unmade)?;
-    fs::remove_dir(&probe).map_err(unmade)
-}
-
-/// Two cases of one test program probe one directory at the same time where the directory of one
-/// probe stands while the other asks, and the two share the process ID. The case makes that state
-/// with no thread: it makes the name that a probe of the process ID alone would take in the
-/// fixture's scratch directory, and asks the probe. The probe answers as one probe alone does,
-/// which a probe of that name cannot, and the directory then holds the one entry it held, which a
-/// probe that removes nothing fails.
-#[test]
-fn probes_of_one_directory_at_the_same_time_get_the_answer_of_one_probe() {
-    let fx = Fixture::checking();
-    let in_flight = fx
-        .tmp
-        .join(format!("kestrike-probe-{}", std::process::id()));
+    let probe = resolved.join(format!("kestrike-probe-{}", std::process::id()));
     DirBuilder::new()
         .mode(0o700)
-        .create(&in_flight)
-        .expect("the name of a probe in flight is made");
-    assert_eq!(takes_a_worktree(&fx.tmp), Ok(()));
-    assert_eq!(fx.left(), [in_flight]);
+        .create(&probe)
+        .and_then(|()| fs::remove_dir(&probe))
+        .map_err(|error| format!("the test's user makes no directory in {shown}: {error}"))
 }
 
 /// A link whose text is the directory's resolved path, or its name beside the link, is judged by that

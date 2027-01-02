@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use kestrike_tools::json::{self, Value};
 use kestrike_tools::text::Text;
 
+use super::rejected::{names, reported_for};
 use super::signals::{stopped, stub_env};
 use super::support::{
     BINARY, Call, Fixture, PROGRAM, Running, SPAWN, assert_alive, at, executable, me, pid_in,
@@ -321,14 +322,14 @@ fn the_attempt_number_names_each_leg_directory() {
     }
 }
 
-/// With `TMPDIR` unset or empty the run judges `/tmp`: a `/tmp` that its group or other users can
-/// write, or that neither root nor the test's user owns, is rejected, and any other is used. The
-/// case reads which from the directory's own mode and owner.
+/// With `TMPDIR` unset or empty the run judges `/tmp`. Where [`reported_for`] finds a path the tool
+/// is sure to report of the resolved `/tmp` for the test's user, as a directory of the way that its
+/// group or other users can write or that neither root nor the test's user owns, the run is
+/// rejected with nothing on standard output and the one line that [`names`] holds to the found
+/// paths. Every other `/tmp` is used.
 #[test]
 fn an_unset_or_empty_temporary_directory_is_tmp() {
-    use std::os::unix::fs::MetadataExt;
-    let status = fs::metadata("/tmp").expect("/tmp stats");
-    let shared = status.mode() & 0o022 != 0 || ![0, me()].contains(&status.uid());
+    let reported = reported_for(Path::new("/tmp"), me());
     for empty in [true, false] {
         let fx = Fixture::new();
         let env = if empty {
@@ -344,16 +345,16 @@ fn an_unset_or_empty_temporary_directory_is_tmp() {
             env: Some(env),
             ..Call::default()
         });
-        if shared {
-            assert_eq!(done.code, 2, "{}", done.shown());
-            assert!(
-                done.stderr
-                    .starts_with("red-green rejected: another user owns or can write /tmp"),
+        if reported.0.is_empty() && reported.1.is_empty() {
+            assert_eq!(done.code, 0, "{}", done.shown());
+        } else {
+            assert_eq!(
+                (done.code, done.stdout.as_str()),
+                (2, ""),
                 "{}",
                 done.shown()
             );
-        } else {
-            assert_eq!(done.code, 0, "{}", done.shown());
+            names(&done.stderr, &reported, "/tmp");
         }
     }
 }

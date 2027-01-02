@@ -257,15 +257,16 @@ fn host_tmp_takes_a_scratch_tree() -> Result<(), &'static str> {
     }
 }
 
-/// With `TMPDIR` unset or empty the replay makes its scratch tree under `/tmp`, so the case needs a
-/// host whose `/tmp` the replay takes. Where `host_tmp_takes_a_scratch_tree` reads that it refuses
-/// that `/tmp`, each round holds the replay to the refusal, with exit 1, nothing on standard output,
-/// its reason on standard error and no mark of a judge that reached its place, prints the reason
-/// behind `skipped:`, and asserts nothing of a scratch tree. A replay that takes a `/tmp` it has to
-/// refuse, or refuses one it has to take, fails the case.
+/// With `TMPDIR` unset or empty the replay makes its scratch tree under `/tmp`. Where
+/// `host_tmp_takes_a_scratch_tree` reads that the replay's rule refuses that `/tmp`, each round
+/// holds the replay to the refusal: exit 1, nothing on standard output, the one line with the rule's
+/// reason on standard error, no mark of a judge that was entered, and no scratch tree in the
+/// fixture's own scratch parent. On every other `/tmp` the replay has to place its scratch tree
+/// there and remove it. The judge's stand-in writes the mark `.entered` as its first act, ahead of
+/// the checks of its place.
 #[test]
 fn an_unset_or_empty_tmpdir_puts_the_scratch_tree_under_tmp() {
-    let tree = Tree::new(COPY);
+    let tree = Tree::new(&format!(": > \"$MARK.entered\"\n{COPY}"));
     let taken = host_tmp_takes_a_scratch_tree();
     for set in [false, true] {
         let mut command = tree.command();
@@ -286,10 +287,10 @@ fn an_unset_or_empty_tmpdir_puts_the_scratch_tree_under_tmp() {
                 "{set}"
             );
             assert!(
-                !tree.marked(".where").exists(),
-                "{set}: a judge reached its place"
+                !tree.marked(".entered").exists(),
+                "{set}: a judge was entered"
             );
-            eprintln!("skipped: the host's /tmp is not used: {reason}");
+            assert!(tree.left().is_empty(), "{set}: {:?}", tree.left());
             continue;
         }
         assert_eq!(

@@ -7,7 +7,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::Path;
 
-use kestrike_tools::ownership::{SHARED, foreign_toolchain_paths_for};
+use kestrike_tools::ownership::foreign_toolchain_paths_for;
 use kestrike_tools::red_green::run::resolved_by;
 
 use super::support::{
@@ -79,13 +79,70 @@ fn rejects_with(fx: &Fixture, name: &str, call: &Call, line: &str) {
     assert_eq!(rejected(fx, name, call), line, "{name}");
 }
 
-/// `root_reported` reads the root directory's owner and mode by the tool's rule for a directory of a
-/// lineage: `/` is reported for the judging user ID `uid` where neither root nor that user owns it, or
-/// where its mode holds a bit of [`SHARED`]. The rule has no exemption for the sticky bit: a group or
-/// other write bit reports a sticky directory too.
-fn root_reported(uid: u32) -> bool {
-    let status = fs::metadata("/").expect("the root directory's status reads");
-    ![0, uid].contains(&status.uid()) || status.mode() & SHARED != 0
+/// The words behind the list of a rejection by the temporary directory.
+pub(super) const CONFIGURES: &str = ", and so can configure Cargo or rustup in the leg worktrees; \
+                                     set TMPDIR to a directory only you control";
+
+/// `reported_for` reads, from the entries themselves, what the tool is sure to report of the
+/// temporary directory `tmp` for the judging user ID `uid`. First the directories of the resolved
+/// path, from that path out to `/`, that neither root nor `uid` owns or that their group or other
+/// users can write, a sticky directory too: the tool's list opens with exactly these, in this order.
+/// Then the Cargo and rustup configuration entries in those directories that are a link with no
+/// target, that `uid` does not own, whose target `uid` does not own, or whose target its group or
+/// other users can write. The tool reports further entries, as one reached through a shared
+/// directory, so its list holds each of these and may hold more.
+pub(super) fn reported_for(tmp: &Path, uid: u32) -> (Vec<String>, Vec<String>) {
+    let resolved = fs::canonicalize(tmp).expect("the temporary directory resolves");
+    let text = |path: &Path| path.to_string_lossy().into_owned();
+    let (mut directories, mut entries) = (Vec::new(), Vec::new());
+    for directory in resolved.ancestors() {
+        let status = fs::metadata(directory).expect("a directory of the resolved path reads");
+        if ![0, uid].contains(&status.uid()) || status.mode() & 0o022 != 0 {
+            directories.push(text(directory));
+        }
+        for name in [
+            ".cargo",
+            ".cargo/config.toml",
+            ".cargo/config",
+            "rust-toolchain",
+            "rust-toolchain.toml",
+        ] {
+            let entry = directory.join(name);
+            let Ok(link) = fs::symlink_metadata(&entry) else {
+                continue;
+            };
+            let own = fs::metadata(&entry).is_ok_and(|target| {
+                link.uid() == uid && target.uid() == uid && target.mode() & 0o022 == 0
+            });
+            if !own {
+                entries.push(text(&entry));
+            }
+        }
+    }
+    (directories, entries)
+}
+
+/// `names` asserts that `stderr` is the one line of a rejection by the temporary directory, that
+/// the line's list opens with the directories [`reported_for`] found, in their order, and that it
+/// holds each entry found, each as a whole member of the list.
+pub(super) fn names(stderr: &str, found: &(Vec<String>, Vec<String>), shown: &str) {
+    let list = stderr
+        .strip_prefix("red-green rejected: another user owns or can write ")
+        .and_then(|rest| rest.strip_suffix('\n'))
+        .and_then(|rest| rest.strip_suffix(CONFIGURES))
+        .unwrap_or_else(|| panic!("{shown}: no rejection by the temporary directory: {stderr}"));
+    let named: Vec<&str> = list.split(", ").collect();
+    let (directories, entries) = found;
+    assert!(
+        named.iter().take(directories.len()).eq(directories),
+        "{shown}: {stderr}"
+    );
+    for entry in entries {
+        assert!(
+            named.contains(&entry.as_str()),
+            "{shown}: {entry}: {stderr}"
+        );
+    }
 }
 
 /// Each rejected input ends the run with exit 2 before any worktree or build: an unknown revision; a
@@ -96,9 +153,11 @@ fn root_reported(uid: u32) -> bool {
 /// another repository; a receipt directory that the announcement cannot name; an option with no value;
 /// a temporary directory or build directory below one another user can write; a build directory another
 /// user owns; and a default base with no merge base. The row of the build directory another user owns
-/// judges by another user ID with `/` as its temporary directory: it expects the refusal of the build
-/// directory where the root directory's status passes `/` for that user ID, and the refusal of `/` by
-/// name where it does not.
+/// judges by another user ID with `/` as its temporary directory. Where [`reported_for`] finds
+/// nothing the tool reports of `/` for that user ID, the row `build-directory-owned` expects the
+/// refusal of the build directory. Where it finds a path, the run ends at its temporary directory,
+/// ahead of the build directory, and the row `temporary-directory-reported-ahead-of-the-build` holds
+/// it to that rejection by [`names`].
 #[test]
 fn rejected_input_starts_no_worktree_and_no_build() {
     let mut fx = Fixture::new();
@@ -369,35 +428,33 @@ fn rejected_input_starts_no_worktree_and_no_build() {
         &[&reason],
     );
     // Root's directories pass whatever user ID judges them, so this row needs a test user other than
-    // root. Its temporary directory is `/`, which every user ID trusts where root owns it and neither
-    // its group nor other users can write it: the run then reaches the build directory, which the
-    // other user ID does not own. Where the root directory's status reports `/` for that user ID, as
-    // where the test's user owns it, `/` stands in every lineage and only its owner trusts it, so no
-    // user ID reaches the refusal of the test's own build directory: the run ends at the temporary
-    // directory, and the row expects the refusal of `/` by name.
-    if me() != 0 {
-        let reason = if root_reported(me() + 1) {
-            "red-green rejected: another user owns or can write /, and so can configure Cargo or \
-             rustup in the leg worktrees;"
-                .to_owned()
-        } else {
-            format!("can write {}, {}, ", owned.display(), root.display())
-        };
-        case(
-            "build-directory-owned",
-            &|c| {
-                c.env = env(&[
-                    ("CARGO_TARGET_DIR", owned.as_os_str()),
-                    ("TMPDIR", OsStr::new("/")),
-                    (UID, OsStr::new(&other)),
-                ])
-            },
-            &[&reason],
-        );
+    // root. Its temporary directory is `/`. Where the tool reports nothing of `/` for the other user
+    // ID, the run reaches the build directory, which that user ID does not own. Where it reports a
+    // path, as `/` itself where the test's user owns it, the run ends at the temporary directory, so
+    // no user ID reaches the refusal of the test's own build directory there: the row then has
+    // another name and is run behind the table.
+    let above_root = reported_for(Path::new("/"), me() + 1);
+    let owned_call = |c: &mut Call| {
+        c.env = env(&[
+            ("CARGO_TARGET_DIR", owned.as_os_str()),
+            ("TMPDIR", OsStr::new("/")),
+            (UID, OsStr::new(&other)),
+        ]);
+    };
+    let admitted = above_root.0.is_empty() && above_root.1.is_empty();
+    if me() != 0 && admitted {
+        let reason = format!("can write {}, {}, ", owned.display(), root.display());
+        case("build-directory-owned", &owned_call, &[&reason]);
     }
     for (name, call, reasons) in &cases {
         let reasons: Vec<&str> = reasons.iter().map(String::as_str).collect();
         rejects(&fx, name, call, &reasons);
+    }
+    if me() != 0 && !admitted {
+        let name = "temporary-directory-reported-ahead-of-the-build";
+        let mut call = Call::default();
+        owned_call(&mut call);
+        names(&rejected(&fx, name, &call), &above_root, name);
     }
     let tree = fx.git_os(&words(&["mktree"]), Some(""));
     let orphan = fx.git(&["commit-tree", &tree, "-m", "orphan"]);
@@ -763,8 +820,9 @@ fn found(tmp: &Path, uid: u32) -> Vec<String> {
 /// A `.cargo` above the temporary directory that another user owns is reported, and so is the
 /// temporary directory itself, which root alone would not have been. `/` stays trusted where root or
 /// the judging user owns it and neither its group nor other users can write it, and is reported
-/// otherwise: the case reads which from the root directory's own status. A run whose checks judge by
-/// another user ID is rejected by that entry before the runner is copied anywhere.
+/// otherwise: the case reads which from the root directory's own status, by [`reported_for`]. A run
+/// whose checks judge by another user ID is rejected by that entry before the runner is copied
+/// anywhere.
 #[test]
 fn toolchain_configuration_another_user_owns_or_can_add_above_the_temporary_directory_is_rejected()
 {
@@ -781,7 +839,9 @@ fn toolchain_configuration_another_user_owns_or_can_add_above_the_temporary_dire
     );
     assert_eq!(
         reported.contains(&"/".to_owned()),
-        root_reported(other),
+        reported_for(Path::new("/"), other)
+            .0
+            .contains(&"/".to_owned()),
         "{reported:?}"
     );
     let uid = other.to_string();
