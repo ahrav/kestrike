@@ -79,7 +79,7 @@
 //!   and tells the agent of the first one of each child by the volume and the running incarnation
 //!   ([`Sealer::unread`]), which is the agent's notice. Behind such evidence the restart grace counts from
 //!   the first `Starting` status labelled `held` that the agent takes; where it takes none in that time, a
-//!   notice's own count ends the entry; and a notice starts a count only while none runs
+//!   notice's own count ends the latch; and a notice starts a count only while none runs
 //!   (HELD-RESTART-LATCH of `host::agent` states the rule whole).
 //!   So a child whose every frame is refused leaves its predecessor's held entry in the reports
 //!   for the grace at most, beside a count of refused statuses that rises, and each report behind it carries
