@@ -396,7 +396,7 @@
    "count": {"let _ = record.write(line.as_bytes());": 1}},
   {"case": "the_committed_recovery_guide_names_the_open_of_a_cold_tenure_among_the_causes_of_an_owed_publication",
    "document": "crates/kestrike/src/host/serve.rs",
-   "region": [{"after": "fn fills_open<"}, {"before": "pub fn ended<"}],
+   "region": [{"after": "fn fills_open<"}, {"before": "#[cold]"}],
    "count": {"let _ = record.write(line.as_bytes());": 1}},
   {"case": "the_committed_recovery_guide_names_the_open_of_a_cold_tenure_among_the_causes_of_an_owed_publication",
    "document": "crates/kestrike/src/host/duties_capture.rs",
