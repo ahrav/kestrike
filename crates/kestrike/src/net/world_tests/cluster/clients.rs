@@ -189,6 +189,9 @@ pub(super) struct Clients<'m> {
     _exposing: driver::Exposing,
     /// What the kept-lease plant holds.
     kept: Kept<'m>,
+    /// The receive boxes that the kept-lease plant's own get reserved at
+    /// its engine where the plant asked: the get's initial grant.
+    asked_boxes: u32,
 }
 
 thread_local! {
@@ -483,6 +486,7 @@ impl<'m> Clients<'m> {
                 driver::expose()
             },
             kept: Kept::Nothing,
+            asked_boxes: 0,
         }
     }
 
@@ -626,12 +630,39 @@ impl<'m> Clients<'m> {
     /// and no receive reservation, and client 0's holds no live upload and
     /// no source slot that holds a piece or a device reference. A driver's
     /// table says of an operation that its entry is gone, and these reads
-    /// ask the engines themselves.
+    /// ask the engines themselves. The kept-lease plant's own get, while
+    /// the plant has neither turned it into a held lease nor retired it
+    /// ([`Logical::asking`]), is a request of the fixture and no work of
+    /// the owner. It is left out of its engine's count, and nothing else
+    /// is: that engine then has to hold the plant's get as its one live
+    /// request, and the boxes that get reserved where the plant asked as
+    /// its only receive reservation. An engine closes a request only where
+    /// its holder retires it, and the plant retires its get by leaving
+    /// that state, so one live request at that engine is the plant's own.
+    /// A second request, a further
+    /// reservation, an upload or a source slot at the owner reads as kept
+    /// while the plant asks as it does at any other time.
     pub(super) fn reclaimed(&self, owner: u8) -> bool {
-        let released = self.drivers.iter().all(|driver| {
+        let asked = match self.kept {
+            Kept::Asked {
+                client, owner: at, ..
+            }
+            | Kept::Closing {
+                client, owner: at, ..
+            }
+            | Kept::Ending {
+                client, owner: at, ..
+            } if at == owner => Some(client),
+            _ => None,
+        };
+        let released = self.drivers.iter().enumerate().all(|(client, driver)| {
             let engine = driver.client_of(usize::from(owner));
             let (census, _) = engine.admission_state();
-            census.active + census.draining == 0 && engine.reserved() == 0
+            let held = (census.active + census.draining, engine.reserved());
+            match asked {
+                Some(asking) if asking == client => held == (1, self.asked_boxes),
+                _ => held == (0, 0),
+            }
         });
         let engine = self.drivers[0].client_of(usize::from(owner));
         let idle = |slot: &crate::net::upload::SourceSlot<'_>| {
@@ -678,9 +709,11 @@ impl<'m> Clients<'m> {
             return false;
         }
         let engine = self.drivers[client].client_of_mut(usize::from(owner));
+        let reserved = engine.reserved();
         let Ok(id) = engine.get(key, 0, super::BODY_CAP, now, WAIT_US) else {
             return false;
         };
+        self.asked_boxes = engine.reserved() - reserved;
         self.kept = Kept::Asked { client, owner, id };
         self.called(client, now);
         true

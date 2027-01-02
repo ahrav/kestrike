@@ -4272,15 +4272,11 @@ impl Cluster<'_> {
                     // The kept-lease plant's own get is a request of the
                     // fixture, and no work of the owner, until the plant
                     // holds its lease or has retired a get that ended with
-                    // no fragment. A judgment that fell before then would
-                    // find the fixture's request and name it the owner's,
-                    // so it waits for the plant, as it waits for a link's
-                    // reference, and a limit of the run that falls inside
-                    // the wait leaves the plant with no effect shown.
+                    // no fragment. The owner's engines leave that one
+                    // request out of what they read as kept, and the
+                    // judgment reads everything else that the owner keeps
+                    // while the plant asks, on the clocks below.
                     let asking = self.shape.plant == Plant::KeptLease && self.clients.asking(owner);
-                    if asking {
-                        return;
-                    }
                     let mut turns = Vec::new();
                     self.clients.runnable(now, &mut turns);
                     let turning = !turns.is_empty() || self.clients.next_due(now).is_some();
@@ -4309,6 +4305,16 @@ impl Cluster<'_> {
                         }
                     }
                     self.clear_at = None;
+                    // Where the owner keeps nothing else, the judgment
+                    // waits for the plant alone: a judgment that fell while
+                    // the plant's get stands would pass the probe on ahead
+                    // of the lease it is there to find, so it waits as it
+                    // waits for a link's reference, for as long as that get
+                    // stands, and a limit of the run that falls inside the
+                    // wait leaves the plant with no effect shown.
+                    if asking && !kept {
+                        return;
+                    }
                     // The rule forbids a healed owner keeping finished
                     // work's resources, so a leaked request breaks it at
                     // this judgment of its owner, whatever the judgment
