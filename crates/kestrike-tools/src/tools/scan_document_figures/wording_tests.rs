@@ -109,6 +109,12 @@ fn a_share_is_read_through_signs_of_emphasis_and_a_denominator_grouped_by_a_blan
         "At restart, 3 in 1 000 reads were late.",
         "At restart, 3 in 1\u{2009}000 reads were late.",
         "At restart, 3 in 1\u{a0}000\u{a0}000 reads were late.",
+        "At restart, 3 in 10 000 reads were late.",
+        "At restart, 3 in 100 000 reads were late.",
+        "At restart, 3 in **1,000** reads were late.",
+        "At restart, 3 in every **1,000** reads were late.",
+        "At restart, 3 in a **thousand** reads were late.",
+        "Of the gets 3 of a **hundred** were late.",
     ] {
         assert!(refused(text), "{text}");
     }
@@ -129,6 +135,16 @@ fn a_version_and_a_word_that_begins_with_a_digit_make_no_share_of_another_count(
         "The build of version 1.2.3 served 5 of 100 reads late.",
         "The build was 1.2.3 of 5 of 100 hosts.",
         "Of the gets 3 of 10k were late.",
+        "Of the gets 3 of 10M were late.",
+        "Of the gets 3 of 1e6 were late.",
+        "Of the gets 12 of 4KiB reads were late.",
+        "Of the gets 12 of 0x40 were late.",
+        "Of the gets 2 of 5GB were late.",
+        "Of the gets 2 of 5XX were late.",
+        "Of the gets 1.234.567 of 2000000 were late.",
+        "Of the gets 1.234.567 of 2 million were late.",
+        "Of the gets 1.234.567 of the 2,000,000 were late.",
+        "Of the gets 1.234.567 of the late ones were cold.",
         "Of the gets 3 of 100.",
     ] {
         assert!(quantity(&plain(&bare(text))), "{text}");

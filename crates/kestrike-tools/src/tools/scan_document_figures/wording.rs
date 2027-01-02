@@ -58,9 +58,12 @@ static UNIT_SPAN: LazyLock<Regex> =
 static NUMBER: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"(?:^|[^\w.,-]|[^\w][.,-])(?P<number>\d[\w.,]*)"));
 
-/// [`figure`] skips ordinals and versions of three parts or more.
+/// The form of an ordinal and of a version of three parts or more. [`apart`] reads it.
 static APART: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"^(?:\d+(?:st|nd|rd|th)|\d+(?:\.\d+){2,})[.,]*$"));
+
+/// A count with a point ahead of each group of three digits, as `1.234.567`.
+static GROUPED: LazyLock<Regex> = LazyLock::new(|| compiled(r"^\d{1,3}(?:\.\d{3}){2,}[.,]*$"));
 
 /// A number beside the unit that makes it a time or a rate. [`share`] reads the shares.
 static QUANTITY: LazyLock<Regex> = LazyLock::new(|| {
@@ -71,11 +74,11 @@ static QUANTITY: LazyLock<Regex> = LazyLock::new(|| {
 
 /// A number ahead of `of` or `in` and the whole of which it is a share. It begins where no word and no other number
 /// stands ahead of it, so the digits that end a name, as in `SHA-256 of the file` or `slot/2 of the standby`, are none.
-/// A whole in digits ends with them, so the `2` of `2FA` is none. Each blank can be more than one, since [`plain`]
-/// leaves one for each sign of emphasis.
+/// `whole` holds a whole that begins with a digit, with the letters behind it. Each blank can be more than one, since
+/// [`plain`] leaves one for each sign of emphasis.
 static SHARE: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"(?i)(?:^|[^\w.,/{HYPHENS}])(?P<number>[\d.,_/{HYPHENS}]*\d)\s+(?:of\s+(?:\d[\d.,_]*k?\b|a\s+hundred\b|its\b|the\b|raw\b)|in\s+(?:every\s+)?(?:10{{2,}}\b|1(?:[,\s]0{{3}})+\b|a\s+(?:hundred|thousand|million)\b))",
+        r"(?i)(?:^|[^\w.,/{HYPHENS}])(?P<number>[\d.,_/{HYPHENS}]*\d)\s+(?:of\s+(?:(?P<whole>\d[\w.,]*)|a\s+hundred\b|its\b|the\b|raw\b)|in\s+(?:every\s+)?(?:10{{2,}}\b|10{{0,2}}(?:[,\s]0{{3}})+\b|a\s+(?:hundred|thousand|million)\b))",
     ))
 });
 
@@ -158,10 +161,16 @@ pub fn plain(bare: &str) -> String {
     out
 }
 
+/// `apart` is true for an ordinal and for a version, which are no count. A number that is [`GROUPED`] has the form of a
+/// version as well and is a count.
+fn apart(number: &str) -> bool {
+    APART.is_match(number) && !GROUPED.is_match(number)
+}
+
 pub fn figure(plain: &str) -> bool {
     NUMBER
         .captures_iter(plain)
-        .any(|found| !APART.is_match(&found["number"]))
+        .any(|found| !apart(&found["number"]))
 }
 
 /// `valued` is true where a [`STATISTIC`] word stands in `plain` beside a fraction, or beside a number that
@@ -170,7 +179,7 @@ fn valued(plain: &str) -> bool {
     STATISTIC.is_match(plain)
         && NUMBER.captures_iter(plain).any(|found| {
             let number = found.name("number").expect("each match holds the group");
-            if APART.is_match(number.as_str()) || LABEL.is_match(&plain[..number.start()]) {
+            if apart(number.as_str()) || LABEL.is_match(&plain[..number.start()]) {
                 return false;
             }
             BEHIND
@@ -189,18 +198,35 @@ pub fn quantity(plain: &str) -> bool {
     figure(plain) && (QUANTITY.is_match(plain) || share(plain) || valued(plain))
 }
 
-/// `share` is true where a [`SHARE`] stands in `plain` whose own number is no ordinal and no version ([`APART`]). Another
-/// count in the sentence makes no share of a version.
+/// `share` is true where a [`SHARE`] stands in `plain` that is not passed over. Behind a whole in digits the number is
+/// a share whatever its form, unless the whole is a [`name`]. Ahead of the other wholes an ordinal and a version
+/// ([`apart`]) are none, and another count in the sentence makes no share of them.
 fn share(plain: &str) -> bool {
     let mut at = 0;
     while let Some(found) = SHARE.captures_at(plain, at) {
         let number = found.name("number").expect("each match holds the group");
-        if !APART.is_match(number.as_str()) {
+        let passed = match found.name("whole") {
+            Some(whole) => name(whole.as_str()),
+            None => apart(number.as_str()),
+        };
+        if !passed {
             return true;
         }
         at = number.end();
     }
     false
+}
+
+/// `name` is true for one digit with two capitals or more behind it, as `2FA`, that are neither the unit of a size nor
+/// the `XX` of a class of statuses. Every other word that begins with a digit counts as a whole, `10M` and `1e6` among
+/// them, so a form that this rule does not know is refused and not passed over.
+fn name(whole: &str) -> bool {
+    let whole = whole.trim_end_matches(['.', ',']);
+    let letters = whole.trim_start_matches(|c: char| c.is_ascii_digit());
+    whole.len() == letters.len() + 1
+        && letters.len() > 1
+        && letters.bytes().all(|byte| byte.is_ascii_uppercase())
+        && !["KB", "MB", "GB", "TB", "XX"].contains(&letters)
 }
 
 pub fn opens(plain: &str) -> bool {
