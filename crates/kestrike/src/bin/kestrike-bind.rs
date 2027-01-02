@@ -813,16 +813,32 @@ impl Arguments {
             .collect()
     }
 
+    /// Whether the `--state-dir` and every `--other-state-dir` are absolute. A command reads a relative one
+    /// from its working directory, so the same words name another directory where the command starts
+    /// elsewhere.
+    fn absolute(&self) -> bool {
+        self.state_dir.is_absolute() && self.others.iter().all(|o| o.is_absolute())
+    }
+
     fn release_command(&self) -> String {
         let same = "kestrike-bind --release and the same --state-dir and --other-state-dir \
                     arguments this command gave";
-        let absolute = self.state_dir.is_absolute() && self.others.iter().all(|o| o.is_absolute());
         match (shell_word(&self.state_dir), self.others_given()) {
-            _ if !absolute => format!("{same}, from the working directory this command ran in"),
+            _ if !self.absolute() => {
+                format!("{same}, from the working directory this command ran in")
+            }
             (Some(state_dir), Some(others)) => {
                 format!("kestrike-bind --release --state-dir {state_dir}{others}")
             }
             _ => same.to_owned(),
+        }
+    }
+
+    /// What a remedy calls the arguments of a command that it sends again as it was given.
+    fn same_arguments(&self) -> &'static str {
+        match self.absolute() {
+            true => "the same arguments",
+            false => "the same arguments, from the working directory this command ran in",
         }
     }
 
@@ -2125,6 +2141,7 @@ fn kernel_slip(fault: &KernelFault, arguments: &Arguments) -> Option<Slip> {
     let release = matches!(arguments.action, Action::Release);
     let record = arguments.record();
     let again = "and run the command again";
+    let same = arguments.same_arguments();
     match fault {
         KernelFault::ReleaseUnread { approved } => Slip::of(
             format!(
@@ -2183,7 +2200,7 @@ fn kernel_slip(fault: &KernelFault, arguments: &Arguments) -> Option<Slip> {
                      the present /boot/config-{running} released by its owner, once its \
                      dataplane has stopped; then restore that file to the \
                      configuration the binding was made under and run this release again with \
-                     the same arguments, with every other \
+                     {same}, with every other \
                      bind, release and client start kept off the directory until it takes its \
                      lock; where such a binding cannot be released or the file cannot be \
                      restored, escalate with this output to the owner of the host's bindings, \
@@ -2301,6 +2318,7 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
         }
     }
     let whose = arguments.whose();
+    let same = arguments.same_arguments();
     let remedy = match arguments.manifest() {
         Some(_) => format!(
             "{approving} for the loaded modules, or, {RELEASED}, load the approved {name} module \
@@ -2317,8 +2335,8 @@ fn loaded_slip(name: &str, arguments: &Arguments, manifest: Option<&WcManifest>)
              this host until the modules that manifest approves stand, then load those modules \
              from the approving deployment's files, whose SHA-256 and srcversion match their \
              lines, each in place of a loaded one of another srcversion, unload every other of \
-             vfio, vfio_pci_core and vfio_pci, and run this release again with the same \
-             arguments, with every other bind, release and \
+             vfio, vfio_pci_core and vfio_pci, and run this release again with {same}, \
+             with every other bind, release and \
              client start kept off the directory until it takes its lock; where another binding \
              cannot be released, as where its dataplane runs or its own release refuses, where \
              that hold cannot be kept, or where the modules cannot be returned to the ones that \
@@ -5302,6 +5320,55 @@ mod tests {
         assert!(
             at("first have every other binding") < at("then load those modules"),
             "the other bindings stand ahead of a module change: {recorded:#?}"
+        );
+    }
+
+    /// A remedy that sends a release to the same arguments says where a relative directory among them
+    /// is read from: the next command reads such a directory from its own working directory, so the
+    /// same words name another directory where that command starts elsewhere. Each row names one
+    /// directory by a relative path, and the control, with absolute directories, keeps the words
+    /// with no working directory in them.
+    #[test]
+    fn a_release_sent_to_the_same_arguments_is_sent_to_the_working_directory_of_a_relative_directory()
+     {
+        let digest = BindError::Wc(WcError::Kernel(KernelFault::Digest {
+            release: "6.1.0-wc".into(),
+            computed: "ab12".into(),
+            approved: "cd34".into(),
+        }));
+        let loaded = BindError::Wc(WcError::Loaded("vfio_pci".into()));
+        let same = "run this release again with the same arguments, ";
+        let kept = "with every other bind, release and client start kept off the directory until it \
+                    takes its lock";
+        let from = "from the working directory this command ran in, ";
+        let other = release_request(&["--other-state-dir", "b/state"]);
+        let own = request(&["--release", "--state-dir", "kb"]);
+        let absolute = release_request(&["--other-state-dir", "/run/b"]);
+        let rows = [
+            ("Digest, --other-state-dir b/state", &digest, &other, true),
+            ("Loaded, --other-state-dir b/state", &loaded, &other, true),
+            ("Digest, --state-dir kb", &digest, &own, true),
+            ("Loaded, --state-dir kb", &loaded, &own, true),
+            ("Digest, absolute directories", &digest, &absolute, false),
+            ("Loaded, absolute directories", &loaded, &absolute, false),
+        ];
+        let mut unsaid = Vec::new();
+        for (name, refused, arguments, relative) in rows {
+            let lines = bind_lines(refused, arguments, None);
+            let remedy = lines.get(2).map_or("", String::as_str);
+            let expected = match relative {
+                true => format!("{same}{from}{kept}"),
+                false => format!("{same}{kept}"),
+            };
+            if !remedy.contains(&expected) {
+                unsaid.push(name);
+            }
+        }
+        assert!(
+            unsaid.is_empty(),
+            "each of these remedies names the same arguments and not the working directory that a \
+             relative directory among them is read from, or names one with absolute directories: \
+             {unsaid:?}"
         );
     }
 
