@@ -104,6 +104,23 @@ configuration refused as no absolute path, that is a status 2 in the
 place of a status 1, with no `end` record of the refused start and the
 earlier start's records still in place.
 
+Two entries of `docs/DECISIONS.md` state a refusal that the missing
+words now stand ahead of: the entry of 2026-12-26 that opens "The client
+program refuses a recovery or a teardown deadline of zero where it reads
+the word", by which a zero word ends at status 2 with the word's name,
+and the entry of 2026-12-30 that opens "A start of `kestrike-client`
+serves its one slot over the owners its `--peer` words name", by which
+a third `--endpoint` ends at 2 with its own sentence. Each entry keeps
+every word and holds as it stands on a line that lacks no required
+word. Where the line lacks a required word as well, the missing words
+are named first: a start's line without `--no-iommu` that gives
+`--recovery-ms 0`, or a third `--endpoint`, reads `--no-iommu is
+required`. The parse did the same before this decision for the words
+that it read earlier, as `--mappings`, whose read, `let mappings =
+words.path("--mappings")?`, stood ahead of both: such a line without
+`--mappings` read `--mappings is required`. Neither bound changes, nor
+the status, nor what stands ahead of the locks.
+
 Not shown: the cases run the parse and, for four lines, the built
 program where no mappings file stands. These cases run no start on a
 device. The rows of the two largest refusals hold on a host
