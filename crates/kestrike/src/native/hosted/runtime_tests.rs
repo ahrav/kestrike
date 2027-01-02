@@ -70,6 +70,7 @@ use crate::storage::{
 mod boot_mark;
 mod contained;
 mod further_counts;
+mod held_entries;
 mod peer_turns;
 mod port_counts;
 mod rekeys;
@@ -191,6 +192,8 @@ pub(crate) struct Gate {
     short_sends: AtomicUsize,
     /// The sends of which the driver's transport took none while its one header buffer was out, with no error.
     empty_sends: AtomicUsize,
+    /// Whether the driver's transport takes no frame: each send returns none taken, with no error, and hands the link nothing. A transport that is failing fails the send first.
+    takes_none: AtomicBool,
     /// A defect for the polling thread: the pass that takes it sets `PLANT` on that thread.
     planted: Mutex<Option<Plant>>,
     shares: AtomicBool,
@@ -245,7 +248,7 @@ struct Cut {
     withheld: Replies,
 }
 
-/// A transport on loan from a link's end that drops, behind its receive, the datagrams the gate's armed cut withholds, so the driver never sees them, that answers the INVALIDATE the gate marked with an uncertain post, as the port's burst answers a post its device may have taken, that runs the act the gate armed in the reclaim of the turn that took the armed frame, and that fails each receive and each send while the gate says it is failing; with none of these armed and more than one header buffer it passes every call through.
+/// A transport on loan from a link's end that drops, behind its receive, the datagrams the gate's armed cut withholds, so the driver never sees them, that answers the INVALIDATE the gate marked with an uncertain post, as the port's burst answers a post its device may have taken, that runs the act the gate armed in the reclaim of the turn that took the armed frame, and that fails each receive and each send while the gate says it is failing, and takes no frame of a send while the gate says it takes none; with none of these armed and more than one header buffer it passes every call through.
 struct Cutting<'t, D> {
     end: &'t mut D,
     gate: &'t Gate,
@@ -356,6 +359,9 @@ impl<'a, D: Datagrams<'a>> Datagrams<'a> for Cutting<'_, D> {
             self.gate.failed_sends.fetch_add(1, Ordering::SeqCst);
             let code = Some(libc::ESTALE);
             return Err(DatagramError::Failed { code });
+        }
+        if self.gate.takes_none.load(Ordering::SeqCst) {
+            return Ok(0);
         }
         if self.poisoned {
             self.gate.refused.fetch_add(1, Ordering::SeqCst);
