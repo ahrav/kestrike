@@ -20,6 +20,8 @@ record's section on END, and a claim cites it by those words. The client's part 
 UNRECORDED-INVALIDATE is stated in this record, and a claim cites it by the boundary's name. A claim takes
 each as an `external assumption`. Three more premises have no row of their own in that record and stand inside
 its row EXPIRY-CLOCK. A guarantee that names EXPIRY-CLOCK rests on them.
+Another premise inside that record's row CLOCK-PROVIDER has no row of its own: the clock that the host agent
+hands the arbiter; a claim cites it by those words.
 Every guarantee here speaks of the production
 source as test builds compose it, since the owner composition runs behind gates that test builds open and,
 beside them, only a build under the lab cfg, which no manifest, Cargo configuration, workflow or unit file sets
