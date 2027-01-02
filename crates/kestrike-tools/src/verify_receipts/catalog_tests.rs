@@ -139,10 +139,13 @@ fn a_credit_step_needs_the_tool_s_name_and_if_always() {
     assert!(!workflow_jobs(&script).unwrap()[1].1.credit);
 }
 
-/// A job starts the credit command where one of its steps holds the tool's credit words,
-/// under the exact condition, under another spelling of it and under none, and does not
-/// where no step holds them. `credit` stays the narrower reading, of the exact condition
-/// alone. A reader that took the two members for one would call the job of a step under
+/// A job starts the credit command where the `run` of one of its steps holds the tool's
+/// credit words, under the condition `if: always()`, under another spelling of it and under
+/// none, and does not where no step's `run` holds them. `credit` stays the narrower reading:
+/// it asks that a line of the step holds the text `if: always()`, so a longer condition that
+/// opens with those words, as `if: always() && steps.checkout.outcome == 'success'`, credits
+/// as the bare one does, and a condition that holds no such text, as `if: failure()`, does
+/// not. A reader that took the two members for one would call the job of a step under
 /// another spelling, or under no condition, one that starts no credit command.
 #[test]
 fn a_job_starts_the_credit_command_under_any_condition_of_the_step_that_holds_it() {
@@ -150,8 +153,13 @@ fn a_job_starts_the_credit_command_under_any_condition_of_the_step_that_holds_it
     assert_eq!(WORKFLOW.matches(exact).count(), 1);
     for (condition, credit) in [
         ("        if: always()\n", true),
+        (
+            "        if: always() && steps.checkout.outcome == 'success'\n",
+            true,
+        ),
         ("        if:  always()\n", false),
         ("        if: ${{ always() }}\n", false),
+        ("        if: failure()\n", false),
         ("", false),
     ] {
         let spelled = WORKFLOW.replace(exact, &format!("{condition}        run: bash"));
@@ -174,6 +182,103 @@ fn a_job_starts_the_credit_command_under_any_condition_of_the_step_that_holds_it
 fn a_workflow_without_its_jobs_line_is_a_value_error() {
     let fault = workflow_jobs("name: checks\n  workspace:\n").unwrap_err();
     assert_eq!(fault.to_string(), "ValueError: 'jobs:' is not in list");
+}
+
+/// `crediting` is whether the `workspace` job of [`WORKFLOW`] credits and whether it starts
+/// the credit command, with `step` in the place of the fixture's credit step.
+fn crediting(step: &str) -> (bool, bool) {
+    let credit = "      - name: Credit\n        if: always()\n        run: bash scripts/tool.sh verify-receipts credit --job workspace --evidence evidence\n";
+    assert_eq!(WORKFLOW.matches(credit).count(), 1);
+    let (_, workspace) = &workflow_jobs(&WORKFLOW.replace(credit, step)).unwrap()[1];
+    (workspace.credit, workspace.starts_credit)
+}
+
+/// The credit command is read in the value of a step's `run`, joined over its lines. A
+/// command that a folded block holds with the tool's two words on two lines is the one
+/// command the shell gets, so the job starts it and credits. A reader that looked for the
+/// words in each line would see none there, and the admission would pass a lane that no
+/// record names. The same holds for a `run` on the step's first line and for one whose
+/// value stands deeper on the line behind its key.
+#[test]
+fn a_credit_command_over_two_lines_of_a_folded_run_is_seen() {
+    let folded = "      - name: Credit\n        if: always()\n        run: >-\n          bash scripts/tool.sh verify-receipts\n          credit --job workspace --evidence evidence\n";
+    assert_eq!(crediting(folded), (true, true));
+    let first = "      - run: >-\n          bash scripts/tool.sh verify-receipts\n          credit --job workspace --evidence evidence\n        if: always()\n";
+    assert_eq!(crediting(first), (true, true));
+    let below = "      - name: Credit\n        if: always()\n        run:\n          bash scripts/tool.sh verify-receipts\n          credit --job workspace --evidence evidence\n";
+    assert_eq!(crediting(below), (true, true));
+}
+
+/// The words count in a step's `run` and in no other line of it. A step that bears them in
+/// its name and whose `run` only prints starts no credit command, and neither does one that
+/// holds them in a value of its `with` mapping, in a line behind its `run` at the step's own
+/// indent, or in a key that only opens with `run`. A reader that looked for the words in
+/// each line of a step would take each for a credit step, and the admission would turn a
+/// workflow away whose lane credits nothing.
+#[test]
+fn a_step_that_bears_the_credit_words_outside_its_run_starts_no_credit_command() {
+    for step in [
+        "      - name: Explain verify-receipts credit\n        if: always()\n        run: echo the lane credits nothing\n",
+        "      - name: Note\n        if: always()\n        uses: actions/github-script@v7\n        with:\n          script: verify-receipts credit\n",
+        "      - name: Note\n        if: always()\n        run: echo done\n        env: {NOTE: verify-receipts credit}\n",
+        "      - name: Note\n        if: always()\n        runs: bash scripts/tool.sh verify-receipts credit\n",
+    ] {
+        assert_eq!(crediting(step), (false, false), "{step}");
+    }
+}
+
+/// The lines of a literal block are joined as those of a folded one are: the reader reads
+/// lines and no YAML. Two commands on two lines of a literal block that end and open with
+/// the tool's two words therefore read as a credit command, which turns the job's lane away
+/// where no record names it and credits nothing.
+#[test]
+fn the_lines_of_a_literal_run_are_joined_as_a_folded_one_s() {
+    let literal = "      - name: Two\n        if: always()\n        run: |\n          echo verify-receipts\n          credit --job workspace\n";
+    assert_eq!(crediting(literal), (true, true));
+}
+
+/// The jobs of the shipped workflow that start the credit command, in the workflow's order.
+const CREDITING: [&str; 22] = [
+    "workspace",
+    "campaigns",
+    "search",
+    "fuzz-smoke",
+    "search-nightly",
+    "isa-x86-64",
+    "isa-aarch64",
+    "long-run",
+    "loom",
+    "fuzz",
+    "miri",
+    "asan",
+    "qemu",
+    "sweep",
+    "rc11",
+    "tag-compare-x86-64",
+    "tag-compare-aarch64",
+    "verus",
+    "genmc",
+    "kani",
+    "tlc",
+    "quint",
+];
+
+/// The shipped workflow's jobs that start the credit command, and those that credit, are
+/// the jobs of [`CREDITING`], by their names and their count: thirteen state the command on
+/// the line of their `run` and nine on the first line of a folded block. A reader of a
+/// step's `run` that lost one of them would admit its lane with no record, and one that
+/// gained a job would turn the workflow away.
+#[test]
+fn the_shipped_workflow_s_jobs_with_a_credit_command_are_the_same_by_name_and_count() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let shipped = fs::read_to_string(top.join(super::admit::WORKFLOW));
+    let jobs = workflow_jobs(&shipped.expect("the shipped workflow reads")).unwrap();
+    let named = |holds: fn(&super::catalog::WorkflowJob) -> bool| -> Vec<&str> {
+        let held = jobs.iter().filter(|(_, job)| holds(job));
+        held.map(|(name, _)| name.to_str().unwrap()).collect()
+    };
+    assert_eq!(named(|job| job.starts_credit), CREDITING);
+    assert_eq!(named(|job| job.credit), CREDITING);
 }
 
 const INVENTORY: &str = r#"{"baseline": "b1", "loom": {}, "qualified": {},
@@ -207,6 +312,22 @@ fn judged_with(
     declared: Option<(&str, &str)>,
     catalog: &str,
 ) -> Vec<(String, String, String)> {
+    judged_over(WORKFLOW, inventory, library, declared, catalog)
+}
+
+/// `judged_over` is [`judged_with`] under the jobs of the workflow `workflow` in the place of
+/// those of [`WORKFLOW`].
+///
+/// # Panics
+///
+/// `judged_over` panics as [`judged_with`] does.
+fn judged_over(
+    workflow: &str,
+    inventory: &str,
+    library: &str,
+    declared: Option<(&str, &str)>,
+    catalog: &str,
+) -> Vec<(String, String, String)> {
     if let Some((path, _)) = declared {
         let mut parts = Path::new(path).components();
         let plain = parts.all(|part| matches!(part, Component::Normal(_)));
@@ -227,7 +348,7 @@ fn judged_with(
         fs::write(path, text).unwrap();
     }
     let inventory = json::parse(inventory).unwrap();
-    let jobs = workflow_jobs(WORKFLOW).unwrap();
+    let jobs = workflow_jobs(workflow).unwrap();
     let quint = listing(&top, "[]");
     let declaration = QuintDeclaration::new(&top.0);
     let mut judge = Catalog::new(&top.0, &quint, &declaration, &inventory, &[], &[]);
@@ -375,6 +496,43 @@ fn a_credited_job_that_no_record_names_is_an_uncovered_lane() {
             "uncovered-lane".to_owned(),
             "workspace".to_owned(),
             "no record names the credited lane workspace; its credit step would credit nothing"
+                .to_owned()
+        )]
+    );
+}
+
+/// A job that starts the credit command and whose declaration names no profile has no lane
+/// for a record to name, so it is an uncovered lane by the job's own name; beside it, the
+/// same job under a declaration that names one profile is uncovered by that profile's lane,
+/// as before. A judgment that asked a record of each declared lane alone would check nothing
+/// of the job whose declaration names none and admit a credit step that credits nothing.
+#[test]
+fn a_crediting_job_whose_declaration_names_no_profile_is_an_uncovered_lane() {
+    let workflow = format!(
+        "{WORKFLOW}  tlc:\n    steps:\n      - name: Credit\n        if: always()\n        run: bash scripts/tool.sh verify-receipts credit --job tlc --evidence evidence\n"
+    );
+    let catalog = r#"{"baseline": "b1", "records": []}"#;
+    let uncovered = |profiles: &str| -> Vec<(String, String)> {
+        let declared = ("verification/tlc/expected.json", profiles);
+        let refused = judged_over(&workflow, INVENTORY, SOURCE, Some(declared), catalog);
+        let lanes = refused.into_iter().filter(|(code, lane, _)| {
+            code == "uncovered-lane" && lane.split(' ').next() == Some("tlc")
+        });
+        lanes.map(|(_, lane, reason)| (lane, reason)).collect()
+    };
+    assert_eq!(
+        uncovered(r#"{"profiles": {}}"#),
+        [(
+            "tlc".to_owned(),
+            "the credited lane tlc declares no module for a record to name; its credit step would credit nothing"
+                .to_owned()
+        )]
+    );
+    assert_eq!(
+        uncovered(r#"{"profiles": {"pr": ["NoConflict"]}}"#),
+        [(
+            "tlc pr".to_owned(),
+            "no record names the credited lane tlc pr; its credit step would credit nothing"
                 .to_owned()
         )]
     );

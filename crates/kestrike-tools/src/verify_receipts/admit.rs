@@ -664,8 +664,12 @@ fn judged(
     }
     let joined = saved_join_only(top, &checkout.declaration, catalog, &checkout.fuzz)?;
     if !joined.is_empty() {
+        // The notice says what was read: the lines of the upload's list that
+        // `quint_shards_uploaded` takes name no such directory. The aggregation judges the
+        // artifact it downloads and not this text, so its refusal is stated for an artifact
+        // that holds no such directory.
         notices.push_str(&format!(
-            "{}: {SAVED_JOIN_ONLY}: aggregation refuses the quint lane and credits none of its {} records, because the path list of the evidence-quint upload names no shards directory\n",
+            "{}: {SAVED_JOIN_ONLY}: the path list of the evidence-quint upload names no shards directory in the lines that the admission read of it; aggregation refuses the quint lane and credits none of its {} records where the artifact holds no such directory\n",
             super::report::TOOL,
             joined.len()
         ));

@@ -159,11 +159,12 @@ const NOTICE: &str = "verify-receipts: saved-join-only: ";
 const CRASH: &str = "verify-receipts: crash: ";
 
 /// `noticed` is the admission's `saved-join-only` notice over one Quint record that no gate
-/// withholds. Its reason is what the admission read, the upload's path list, and says
-/// nothing of the artifact's files, which the admission does not read.
+/// withholds. Its reason is what the admission read, the lines of the upload's path list
+/// that it takes, and it states the aggregation's refusal for an artifact that holds no
+/// such directory alone: the admission reads no artifact's files.
 fn noticed() -> String {
     format!(
-        "{NOTICE}aggregation refuses the quint lane and credits none of its 1 records, because the path list of the evidence-quint upload names no shards directory"
+        "{NOTICE}the path list of the evidence-quint upload names no shards directory in the lines that the admission read of it; aggregation refuses the quint lane and credits none of its 1 records where the artifact holds no such directory"
     )
 }
 

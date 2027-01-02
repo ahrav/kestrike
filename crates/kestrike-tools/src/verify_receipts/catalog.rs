@@ -47,8 +47,11 @@ pub(super) const ENVELOPED: [&str; 2] = ["asan", "qemu"];
 /// `MIRI_SELECTIONS` pairs each lane with its scoped Miri inventory selection.
 pub(super) const MIRI_SELECTIONS: [(&str, &str); 2] = [("miri", "miri"), ("sweep", "miri_sweep")];
 
-/// The text a workflow line holds where its step credits the lane through this tool.
+/// The text a step's `run` holds where the step credits the lane through this tool.
 const CREDIT_STEP: &str = "verify-receipts credit";
+
+/// What opens a step's first line, and the indent of its further keys.
+const STEP: (&str, &str) = ("      - ", "        ");
 
 static JOB_LINE: LazyLock<Regex> = LazyLock::new(|| compiled(&format!(r"\A  (?:{WORD}|-)+:\z")));
 static NEEDS: LazyLock<Regex> = LazyLock::new(|| compiled(r"\A    needs: \[?([^\]]+)\]?\z"));
@@ -92,7 +95,44 @@ struct Step {
     always: bool,
     upload: bool,
     strict: bool,
-    credit: bool,
+    /// The text of the step's `run`, as [`Step::gathered`] reads it.
+    run: String,
+    /// Whether the last line read was a line of the step's `run`.
+    running: bool,
+}
+
+impl Step {
+    /// `gathered` adds `line` to the text of the step's `run` where it is a line of it: what
+    /// stands behind the key `run:` at the step's own indent, on the step's first line or on
+    /// a later one, and each line behind it that stands deeper than the step's keys, up to
+    /// the first that does not. The parts are joined by one space, each without the blanks
+    /// and tabs at its ends, whichever block the value opens, so a command that a folded
+    /// block holds over two lines reads as the one line the shell gets. It reads lines and no
+    /// YAML: it reads no quote, no escape and no default shell, and joins the lines of a
+    /// literal block as it joins a folded one's, so two commands on two lines of a literal
+    /// block read as one text.
+    fn gathered(&mut self, line: &str) {
+        let (first, keys) = STEP;
+        let key = line.strip_prefix(first);
+        let key = key.or_else(|| line.strip_prefix(keys));
+        let value = key
+            .and_then(|key| key.strip_prefix("run:"))
+            .filter(|value| value.is_empty() || value.starts_with([' ', '\t']));
+        let deeper = key.is_some_and(|key| key.starts_with(' ')) && line.starts_with(keys);
+        self.running = value.is_some() || (self.running && deeper);
+        let part = value.unwrap_or(line).trim_matches([' ', '\t']);
+        if self.running && !part.is_empty() {
+            if !self.run.is_empty() {
+                self.run.push(' ');
+            }
+            self.run.push_str(part);
+        }
+    }
+
+    /// Whether the step's `run` holds the credit command's words.
+    fn credit(&self) -> bool {
+        self.run.contains(CREDIT_STEP)
+    }
 }
 
 fn decimal(digits: &str) -> Result<Integer, Fault> {
@@ -106,9 +146,11 @@ fn decimal(digits: &str) -> Result<Integer, Fault> {
 /// timeout, and every `timeout --kill-after=Ns Mm` of its lines adds `M` to its budget. A job's
 /// last `runs-on:` line at an indent of four sets its architecture by [`runner_arch`]. A job
 /// uploads where one step holds `uses: actions/upload-artifact`, `if: always()` and
-/// `if-no-files-found: error`, and credits where one step holds [`CREDIT_STEP`] and `if: always()`.
-/// It starts the credit command where one step holds [`CREDIT_STEP`], under any condition or
-/// none.
+/// `if-no-files-found: error`, and credits where the `run` of one step holds [`CREDIT_STEP`],
+/// as [`Step::gathered`] reads that value, and the step holds `if: always()`.
+/// It starts the credit command where the `run` of one step holds [`CREDIT_STEP`], under any
+/// condition or none. The words count in a step's `run` and in no other line of it, its name
+/// among them.
 ///
 /// # Errors
 ///
@@ -155,8 +197,8 @@ pub(super) fn workflow_jobs(text: &str) -> Result<Vec<(Text, WorkflowJob)>, Faul
         .into_iter()
         .map(|(name, mut job, steps)| {
             job.upload = steps.iter().any(|s| s.upload && s.always && s.strict);
-            job.credit = steps.iter().any(|s| s.credit && s.always);
-            job.starts_credit = steps.iter().any(|s| s.credit);
+            job.credit = steps.iter().any(|s| s.credit() && s.always);
+            job.starts_credit = steps.iter().any(Step::credit);
             (name, job)
         })
         .collect())
@@ -168,7 +210,7 @@ fn read_line(
     steps: &mut Vec<Step>,
     open: &mut bool,
 ) -> Result<(), Fault> {
-    if line.starts_with("      - ") {
+    if line.starts_with(STEP.0) {
         steps.push(Step::default());
         *open = true;
     }
@@ -176,7 +218,7 @@ fn read_line(
         step.always |= line.contains("if: always()");
         step.upload |= line.contains("uses: actions/upload-artifact");
         step.strict |= line.contains("if-no-files-found: error");
-        step.credit |= line.contains(CREDIT_STEP);
+        step.gathered(line);
     }
     if let Some(found) = NEEDS.captures(line) {
         job.needs = found[1]
@@ -1079,7 +1121,8 @@ fn unmet(written: &Text, test: &Text, stands: bool, expected: ExpectedPanic) -> 
 impl Catalog<'_> {
     /// `refusals` reports `baseline-mismatch` first when the catalog and inventory baselines
     /// differ. It then reports refusals in record order, followed by those for lanes whose job
-    /// starts the credit command and that no record names, then those of the enveloped domains.
+    /// starts the credit command and that no record names, or that declare no module for a
+    /// record to name, then those of the enveloped domains.
     ///
     /// # Errors
     ///
@@ -1124,7 +1167,19 @@ impl Catalog<'_> {
             if !workflow.starts_credit || ENVELOPED.contains(&name.to_str().unwrap_or_default()) {
                 continue;
             }
-            for module in self.modules_of(name.to_str().unwrap_or_default())? {
+            let modules = self.modules_of(name.to_str().unwrap_or_default())?;
+            // A keyed job whose declaration names no module has no lane for a record to name,
+            // so the loop below would check nothing of a job that starts the credit command.
+            if modules.is_empty() {
+                let reason = text!(
+                    "the credited lane ",
+                    name,
+                    " declares no module for a record to name; its credit step would credit nothing"
+                );
+                let lane = Value::String(name.clone());
+                refusals.push(refusal("uncovered-lane", lane, reason));
+            }
+            for module in modules {
                 if !marks.covered.contains(&(name.clone(), module.clone())) {
                     let lane = lane_name(name, module.as_ref());
                     let reason = text!(
