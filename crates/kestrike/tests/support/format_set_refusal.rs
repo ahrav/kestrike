@@ -3,13 +3,12 @@
 //! `format_set_word.rs` at its crate root, and gives [`ends_2_where_standard_error_takes_no_byte`] the program
 //! it built.
 
-use std::fs::{self, File, OpenOptions};
-use std::os::unix::fs::OpenOptionsExt;
+use std::fs::{self, OpenOptions};
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
-use crate::format_set_word::{run_limited, working_directory};
+use crate::format_set_word::{nameless, run_limited, working_directory};
 
 /// Starts `program` with the word `format-set` and a second `format-set` behind it, which each program that
 /// has the word refuses, on a standard error that cannot take the refusal's line, and holds each run to exit
@@ -18,17 +17,14 @@ use crate::format_set_word::{run_limited, working_directory};
 /// the limit's signal at its default action ends by the signal, with no status. Each limited child sets the
 /// limit and that action itself, with the signal unblocked ([`run_limited`]), so what a test runner hands
 /// down decides neither run. The premise shows that a shell started the same way, which keeps the default
-/// action, ends by the signal at its write to the same file. The file has no name, in a directory of the
+/// action, ends by the signal at its write to the same file. The file has no name, made and unlinked in a
+/// directory of the
 /// helper's own ([`working_directory`]) in which every child starts; it stays empty, and the helper removes
 /// that directory alone, which fails where a run left an entry in it.
 pub fn ends_2_where_standard_error_takes_no_byte(program: &Path) {
     let dir = working_directory();
     let full = OpenOptions::new().write(true).open("/dev/full").unwrap();
-    let nameless: File = OpenOptions::new()
-        .write(true)
-        .custom_flags(libc::O_TMPFILE)
-        .open(&dir)
-        .unwrap();
+    let nameless = nameless(&dir);
     let at_the_limit = |command: &mut Command| -> Output {
         run_limited(command.stderr(nameless.try_clone().unwrap()), &dir, 0)
     };

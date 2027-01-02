@@ -78,9 +78,25 @@ pub fn run_limited(command: &mut Command, dir: &Path, bytes: u64) -> Output {
         .unwrap()
 }
 
+/// A regular file of no name, open for reading and writing, in the directory `dir`: created under a name that
+/// the call alone makes, which fails where the name stands, and unlinked while the descriptor is held. `dir`
+/// holds no entry of it behind the call, and its file system need not take an open of a file with no name.
+pub fn nameless(dir: &Path) -> File {
+    let path = dir.join("nameless");
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .unwrap();
+    fs::remove_file(&path).unwrap();
+    file
+}
+
 /// Starts `program` with the word on a standard output that is a regular file under a file size limit of
 /// `bytes`, and returns the run, the bytes its file holds behind it, and the limit a control met. Each file
-/// has no name, in the directory `dir`, where both children start ([`run_limited`]). The control is a shell that
+/// has no name ([`nameless`]), in the directory `dir`, where both children start ([`run_limited`]). The control is a shell that
 /// runs `write`, a command that attempts to pass the limit on a file of its own: it ends by the limit's
 /// signal, and that file's length is the limit it met.
 fn at_the_file_size_limit(
@@ -89,15 +105,7 @@ fn at_the_file_size_limit(
     bytes: u64,
     write: &str,
 ) -> (Output, Vec<u8>, u64) {
-    let nameless = || {
-        fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(libc::O_TMPFILE)
-            .open(dir)
-            .unwrap()
-    };
-    let (probe, mut file) = (nameless(), nameless());
+    let (probe, mut file) = (nameless(dir), nameless(dir));
     let mut control = Command::new(CALLED);
     control
         .args(["-c", write])
