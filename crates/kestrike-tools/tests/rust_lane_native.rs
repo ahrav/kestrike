@@ -5186,3 +5186,997 @@ fn the_digest_script_refuses_a_prefix_with_a_line_feed_and_a_missing_word() {
         assert!(step.stderr.contains(usage), "{}", step.stderr);
     }
 }
+
+/// The line GCC's driver writes of itself on standard error, by which the digest script tells its
+/// driver (row D1 of the script's table).
+const GCC_BANNER: &str = "gcc version 11.5.0 (stand-in)";
+
+/// The words behind each refusal of a listing: the row `name` of the table in the digest script.
+fn row(name: &str) -> String {
+    format!(" (row {name} of the table of the listing in {DIGEST})\n")
+}
+
+/// `plain_install` makes `include` under `install` as the include root of a stand-in install that
+/// the host's `cc` reads: the three headers of [`HEADERS`], with an `rte_config.h` that includes
+/// `rte_build_config.h` as the installed one does. It returns the root.
+fn plain_install(install: &Path) -> PathBuf {
+    let root = install.join("include");
+    made(&root.join("spdk"));
+    written(
+        &root.join("rte_config.h"),
+        "#include <rte_build_config.h>\n",
+    );
+    written(
+        &root.join("rte_build_config.h"),
+        "#define RTE_MACHINE stub\n",
+    );
+    written(
+        &root.join("spdk/version.h"),
+        "#define SPDK_VERSION_MAJOR 25\n",
+    );
+    root
+}
+
+/// `stand_in_driver` writes `cc` into the lane's `bin/`, ahead of the host's compiler. Each start
+/// appends one line to the lane's `starts`. Asked to preprocess the three names of row L1 of the
+/// script's table it answers as GCC does, and started
+/// with `-v` it writes `banner` on standard error; both exit 0. Every other start writes its
+/// working directory and then its words, one a line, into the lane's `started`, and prints the
+/// bytes of the lane's `listing`. `banner` holds no single quote.
+fn stand_in_driver(lane: &Lane, banner: &str) {
+    let script = format!(
+        concat!(
+            "#!/usr/bin/env bash\n",
+            "echo start >> {starts}\n",
+            "case \" $* \" in\n",
+            "  *' -E '*) echo '11 __clang__ __clang_version__'; exit 0 ;;\n",
+            "  *' -v '*) printf '%s\\n' '{banner}' >&2; exit 0 ;;\n",
+            "esac\n",
+            "{{ pwd -P; printf '%s\\n' \"$@\"; }} > {started}\n",
+            "exec cat {listing}\n",
+        ),
+        starts = shown(&lane.path("starts")),
+        banner = banner,
+        started = shown(&lane.path("started")),
+        listing = shown(&lane.path("listing")),
+    );
+    executable(&lane.bin().join("cc"), &script);
+}
+
+/// `stream_of` is the digest the script's header states for the headers `names` under `root`: the
+/// SHA-256 of each name, a NUL byte and the header's bytes, in the order given.
+fn stream_of(root: &Path, names: &[&str]) -> String {
+    let mut stream = Vec::new();
+    for name in names {
+        stream.extend_from_slice(name.as_bytes());
+        stream.push(0);
+        stream.extend_from_slice(&bytes(&root.join(name)));
+    }
+    hexdigest(&stream)
+}
+
+/// The digest's compiler starts as the build script starts the shim's: in the crate's directory,
+/// with `-Inative` ahead of the install's flags and the source as `native/bindings.h`. The
+/// stand-in driver writes down the directory it was started in and its words, and the script is
+/// started from another directory by its full path. A script that started its compiler in
+/// `native/`, with the source `bindings.h` and `-I.` behind the flags, resolves a forced include
+/// and a relative search directory from another directory than the shim's compile does. The
+/// stand-in lists the install's forced `rte_config.h` and one header more, and the run prints
+/// the digest of those two.
+#[test]
+fn the_digest_starts_its_compiler_in_the_crate_s_directory_in_the_shim_s_form() {
+    let lane = Lane::new();
+    let krate = digest_crate(&lane);
+    let install = lane.path("first");
+    let root = plain_install(&install);
+    stand_in_driver(&lane, GCC_BANNER);
+    written(
+        &lane.path("listing"),
+        format!(
+            "x: native/bindings.h {0}/rte_config.h {0}/spdk/version.h\n",
+            shown(&root)
+        ),
+    );
+    let step = digested(&lane, &krate, None, &install);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let physical =
+        fs::canonicalize(&krate).unwrap_or_else(|error| panic!("{}: {error}", krate.display()));
+    let mut expected = vec![
+        physical.display().to_string(),
+        "-Inative".to_owned(),
+        format!("-I{}", root.display()),
+    ];
+    expected.extend(RELOCATABLE_FLAGS.split(' ').map(str::to_owned));
+    expected.extend(["-M", "-MT", "x", "native/bindings.h"].map(str::to_owned));
+    let started = read(&lane.path("started"));
+    let started: Vec<&str> = started.lines().collect();
+    assert_eq!(
+        started, expected,
+        "the directory and the words the digest's compiler started with"
+    );
+    let listed = stream_of(&root, &["rte_config.h", "spdk/version.h"]);
+    assert_eq!(step.stdout, format!("{listed}\n"));
+}
+
+/// The digest script refuses a forced include that its compiler reads outside the include root.
+/// GCC looks the file of `-include` up in its working directory ahead of its search directories,
+/// and the shim's `-Inative` stands ahead of the install's root. A second `rte_config.h` in the
+/// crate's directory, and then one under `native/`, is the file both compiles read in the
+/// install's place: a script that passed it over would print the digest of the install's headers
+/// for a shim compiled against another header. The script exits 1, prints no digest and names
+/// the flag's file, the name the listing gives it and row L6. A forced file of a search
+/// directory that the words spell through a `..` from the include root, `<root>/../vendor`, is
+/// listed under a name that opens with the root and stands beside it: a script that held a
+/// forced file to the root by the lead of its name alone would print a digest, with that file
+/// hashed as a header of the install. The script refuses it by the same words. The row holds
+/// the forced file alone to that: the same header, included and not forced, is hashed at the
+/// path the listing gives, and the digest is the one computed here. A word that spells a
+/// forced file in another form than `-include <file>` is in none of the forms of row C2 and is
+/// refused by that word. Without the second
+/// file the digest is the one computed here from the install's three headers, before and after.
+#[test]
+fn a_forced_include_that_stands_outside_the_include_root_is_refused_by_its_file_and_its_name() {
+    let lane = Lane::new();
+    let krate = digest_crate(&lane);
+    let install = lane.path("first");
+    let root = plain_install(&install);
+    let plain = summed(&install, None);
+    assert_eq!(digest(&lane, &krate, None, &install), plain);
+    for beside in ["rte_config.h", "native/rte_config.h"] {
+        let second = krate.join(beside);
+        written(&second, "#define RTE_MACHINE second\n");
+        let step = digested(&lane, &krate, None, &install);
+        let reason = format!(
+            "header-digest.sh: cc lists the forced include rte_config.h as {beside}, outside the include root{}",
+            row("L6")
+        );
+        refused(&step, &reason);
+        assert_eq!(step.stdout, "", "{beside}: {}", step.stderr);
+        fs::remove_file(&second).unwrap_or_else(|error| panic!("{}: {error}", second.display()));
+    }
+    let vendor = install.join("vendor");
+    made(&vendor);
+    written(&vendor.join("config.h"), "#define VENDOR 1\n");
+    let through = format!("{}/../vendor", shown(&root));
+    let with = |words: &[&str]| {
+        let mut command = lane.command("bash");
+        command
+            .arg(krate.join("native/header-digest.sh"))
+            .arg(&root)
+            .arg(format!("-I{through}"))
+            .arg(format!("-I{}", root.display()))
+            .args(words);
+        lane.run(command)
+    };
+    let step = with(&["-include", "config.h", "-march=native"]);
+    refused(
+        &step,
+        &format!(
+            "header-digest.sh: cc lists the forced include config.h as {through}/config.h, outside the include root{}",
+            row("L6")
+        ),
+    );
+    assert_eq!(step.stdout, "", "{}", step.stderr);
+    written(
+        &krate.join("native/bindings.h"),
+        format!("#include <config.h>\n{BINDINGS}"),
+    );
+    let step = with(&["-march=native"]);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let listed = stream_of(&root, &["../vendor/config.h", "spdk/version.h"]);
+    assert_eq!(step.stdout, format!("{listed}\n"));
+    written(&krate.join("native/bindings.h"), BINDINGS);
+    for word in [
+        "-includerte_config.h",
+        "--include=rte_config.h",
+        "-imacrosrte_config.h",
+    ] {
+        let mut command = lane.command("bash");
+        command
+            .arg(krate.join("native/header-digest.sh"))
+            .arg(&root)
+            .arg(format!("-I{}", root.display()))
+            .args([word, "-march=native"]);
+        let step = lane.run(command);
+        refused(&step, &outside_the_table(word));
+        assert_eq!(step.stdout, "", "{word}: {}", step.stderr);
+    }
+    assert_eq!(digest(&lane, &krate, None, &install), plain);
+}
+
+/// `outside_the_table` is the digest script's refusal of `word`, a word of its caller's in none
+/// of the forms of row C2 of the script's table, up to its list of the forms.
+fn outside_the_table(word: &str) -> String {
+    format!(
+        "header-digest.sh: the word {word} is in none of the three forms the digest takes of its caller's words (row C2): "
+    )
+}
+
+/// `without_a_file` is the digest script's refusal of a word `-include` that stands ahead of
+/// `behind`, which is no file's name: no word, an empty one or one that opens with `-` or `@`.
+fn without_a_file(behind: &str) -> String {
+    format!(
+        "header-digest.sh: the word -include takes its file from the word behind it, which is not empty and opens with neither `-` nor `@`, and stands ahead of {behind} (row C2)\n"
+    )
+}
+
+/// The digest script takes three forms of a word behind the include root and refuses every other
+/// word by the word and row C2, ahead of its first start of `cc`: `-I` and a path that opens
+/// with `/`, `-include` and its file, and a word that opens with `-m` and goes on. A script that
+/// refused a list of the spellings that force a file in refuses seven of these rows as well,
+/// behind a start of `cc`: `-Wp,`, `-Xpreprocessor`, a response file, and an `-include` that no
+/// file follows or whose file is empty or opens with `-` or with `@`. It hands each word of
+/// the other twelve rows to its compiler. Two targets of `-MT`, the first spelled `x:`, make
+/// GCC write a file that nothing includes as the first name behind `x: `. `-MQ`, `-MP`, `-MF`
+/// and `-MD` name a target or a file for the listing. The others are a second source, a
+/// define, the word `-m` alone, and a search directory in another spelling: by a relative
+/// path, by `--include-directory=` and apart from its path. The stand-in driver answers as GCC
+/// and lists the install's forced file and one header more, so such a script prints a digest
+/// for each of the twelve. Here each run exits 1, prints no digest, names the word
+/// and the row and starts the driver not once. An `-include` that no file follows is refused
+/// the same way, where it would take the next word, the script's own `-M` among them, for its
+/// file, and so is one whose file opens with `@`, which GCC reads as a response file there
+/// too. With each of the three forms twice the host's `cc` gives the digest computed here from
+/// the install's headers, the second forced file among them. That file includes a header
+/// that the second search directory alone holds, so a script that dropped the second `-I` word
+/// ends with its compiler's failure.
+#[test]
+fn a_word_outside_the_three_forms_of_the_caller_s_words_is_refused_ahead_of_the_first_start_of_cc()
+{
+    let lane = Lane::new();
+    let krate = digest_crate(&lane);
+    let install = lane.path("first");
+    let root = plain_install(&install);
+    let spelled = shown(&root);
+    written(&root.join("unread.h"), "#define UNREAD 1\n");
+    written(&krate.join("extra.h"), "#define EXTRA 1\n");
+    written(&krate.join("resp"), "-include extra.h\n");
+    written(
+        &lane.path("listing"),
+        format!("x: native/bindings.h {spelled}/rte_config.h {spelled}/spdk/version.h\n"),
+    );
+    stand_in_driver(&lane, GCC_BANNER);
+    let with = |words: &[&str]| {
+        let mut command = lane.command("bash");
+        command
+            .arg(krate.join("native/header-digest.sh"))
+            .arg(&root)
+            .arg(format!("-I{spelled}"))
+            .args(["-include", "rte_config.h"])
+            .args(words);
+        lane.run(command)
+    };
+    let unread = format!("{spelled}/unread.h");
+    let directory = format!("--include-directory={spelled}");
+    let listed = shown(&lane.path("listed"));
+    let rows: Vec<(Vec<&str>, String)> = vec![
+        (vec!["-MT", "x:", "-MT", &unread], outside_the_table("-MT")),
+        (vec!["-MTx:", "-MT", &unread], outside_the_table("-MTx:")),
+        (
+            vec!["-Wp,-include,extra.h"],
+            outside_the_table("-Wp,-include,extra.h"),
+        ),
+        (vec!["@resp"], outside_the_table("@resp")),
+        (
+            vec!["-Xpreprocessor", "-include", "-Xpreprocessor", "extra.h"],
+            outside_the_table("-Xpreprocessor"),
+        ),
+        (vec![&directory], outside_the_table(&directory)),
+        (vec!["-march=native", "-include"], without_a_file("no word")),
+        (
+            vec!["-include", "", "-march=native"],
+            without_a_file("the word ``"),
+        ),
+        (
+            vec!["-include", "-march=native"],
+            without_a_file("the word `-march=native`"),
+        ),
+        (
+            vec!["-include", "@resp"],
+            without_a_file("the word `@resp`"),
+        ),
+        (vec!["-MQ", "y"], outside_the_table("-MQ")),
+        (vec!["-MP"], outside_the_table("-MP")),
+        (vec!["-MF", &listed], outside_the_table("-MF")),
+        (vec!["-MD"], outside_the_table("-MD")),
+        (vec![&unread], outside_the_table(&unread)),
+        (
+            vec!["-DRTE_MACHINE=other"],
+            outside_the_table("-DRTE_MACHINE=other"),
+        ),
+        (vec!["-Iinclude"], outside_the_table("-Iinclude")),
+        (vec!["-I", &spelled], outside_the_table("-I")),
+        (vec!["-m"], outside_the_table("-m")),
+    ];
+    let starts = lane.path("starts");
+    let mut passed_over = Vec::new();
+    for (words, reason) in &rows {
+        let step = with(words);
+        let started = starts.exists();
+        if started {
+            fs::remove_file(&starts)
+                .unwrap_or_else(|error| panic!("{}: {error}", starts.display()));
+        }
+        let refused =
+            step.code == Some(1) && step.stdout.is_empty() && step.stderr.contains(reason);
+        if !refused || started {
+            passed_over.push(format!(
+                "{words:?}: exit {:?}, printed {:?}, started cc: {started}, wrote {:?}",
+                step.code, step.stdout, step.stderr
+            ));
+        }
+    }
+    assert!(
+        passed_over.is_empty(),
+        "the script did not refuse each row by its word and row C2 ahead of a start of cc:\n{}",
+        passed_over.join("\n")
+    );
+    let driver = lane.bin().join("cc");
+    fs::remove_file(&driver).unwrap_or_else(|error| panic!("{}: {error}", driver.display()));
+    let beside = krate.join("extra.h");
+    fs::remove_file(&beside).unwrap_or_else(|error| panic!("{}: {error}", beside.display()));
+    written(
+        &root.join("extra.h"),
+        "#include <beside.h>\n#define EXTRA 2\n",
+    );
+    let second = lane.path("second");
+    made(&second);
+    written(&second.join("beside.h"), "#define BESIDE 1\n");
+    let searched = format!("-I{}", shown(&second));
+    let step = with(&[
+        &searched,
+        "-include",
+        "extra.h",
+        "-march=native",
+        "-mtune=native",
+    ]);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let names = [
+        "extra.h",
+        "rte_build_config.h",
+        "rte_config.h",
+        "spdk/version.h",
+    ];
+    assert_eq!(step.stdout, format!("{}\n", stream_of(&root, &names)));
+}
+
+/// The digest's compile puts `-Inative` ahead of the install's flags, as the shim's does, and
+/// `regenerate.sh` puts it behind them for the compiler that makes the bindings. Where `native/`
+/// and the include root hold a header under one name, the two orders read two files. Row L7 of
+/// the script's table takes two files of `native/` in a listing, `bindings.h` and `shim.h`, so
+/// the script refuses an include root that holds an entry of either name.
+/// `native/bindings.h` includes `shim.h`, which stands in `native/`:
+/// the digest is the one computed here from the install's three headers. With a second
+/// `shim.h` in the include root, a script that read the listing alone would print that
+/// same digest, which leaves out the header the other order reads. The script exits 1, prints
+/// no digest and names the file, the root and row L7. The refusal reads the directory and not
+/// the listing: with the header in the include root alone the script refuses the root as well.
+#[test]
+fn a_header_of_native_that_the_include_root_holds_as_well_is_refused_by_its_name() {
+    let lane = Lane::new();
+    let krate = digest_crate(&lane);
+    let install = lane.path("first");
+    let root = plain_install(&install);
+    written(
+        &krate.join("native/bindings.h"),
+        "#include <shim.h>\n#include <spdk/version.h>\n",
+    );
+    let own = krate.join("native/shim.h");
+    written(&own, "#define SHIM_OWN 1\n");
+    assert_eq!(
+        digest(&lane, &krate, None, &install),
+        summed(&install, None)
+    );
+    written(&root.join("shim.h"), "#define SHIM_INSTALLED 1\n");
+    let reason = format!(
+        "header-digest.sh: the include root {} holds shim.h, the name of a header of the crate, which an install header would read from native/ in this listing and from the include root in the regeneration{}",
+        shown(&root),
+        row("L7")
+    );
+    let step = digested(&lane, &krate, None, &install);
+    refused(&step, &reason);
+    assert_eq!(step.stdout, "", "{}", step.stderr);
+    fs::remove_file(&own).unwrap_or_else(|error| panic!("{}: {error}", own.display()));
+    let step = digested(&lane, &krate, None, &install);
+    refused(&step, &reason);
+    assert_eq!(step.stdout, "", "{}", step.stderr);
+}
+
+/// Row L7 holds for every directory that an `-I` of the caller's words names, and not for the
+/// include root alone. `regenerate.sh` puts each of those directories ahead of `-Inative`, so
+/// for a name that `native/` and one of them hold, its compile reads the directory's file where
+/// the digest's reads the file of `native/`: a script that looked in the include root alone
+/// would print the digest of the install's three headers, which leaves that file out.
+/// `native/bindings.h` includes `shim.h`, which stands in `native/`, and the words name the
+/// include root, a second directory below it and a third beside the install. With a `shim.h` in
+/// the second
+/// directory alone, and then in the third alone, the script exits 1, prints no digest and names
+/// the header, the directory that holds the other and row L7. With `shim.h` in no
+/// directory of the words, before and after, the digest is the one computed here from the
+/// install's three headers.
+#[test]
+fn a_header_of_native_that_a_further_search_directory_holds_as_well_is_refused_by_that_directory() {
+    let lane = Lane::new();
+    let krate = digest_crate(&lane);
+    let install = lane.path("first");
+    let root = plain_install(&install);
+    written(
+        &krate.join("native/bindings.h"),
+        "#include <shim.h>\n#include <spdk/version.h>\n",
+    );
+    written(&krate.join("native/shim.h"), "#define SHIM_OWN 1\n");
+    let second = root.join("vendor");
+    let third = lane.path("third");
+    made(&second);
+    made(&third);
+    let run = || {
+        let mut command = lane.command("bash");
+        command
+            .arg(krate.join("native/header-digest.sh"))
+            .arg(&root)
+            .args([&root, &second, &third].map(|directory| format!("-I{}", shown(directory))))
+            .args(RELOCATABLE_FLAGS.split(' '));
+        lane.run(command)
+    };
+    let plain = format!("{}\n", summed(&install, None));
+    let none = run();
+    assert_eq!(none.code, Some(0), "{}", none.stderr);
+    assert_eq!(none.stdout, plain);
+    let mut passed_over = Vec::new();
+    for directory in [&second, &third] {
+        let other = directory.join("shim.h");
+        written(&other, "#define SHIM_INSTALLED 1\n");
+        let step = run();
+        let reason = format!(
+            "header-digest.sh: the search directory {} holds shim.h, the name of a header of the crate, which an install header would read from native/ in this listing and from that directory in the regeneration{}",
+            shown(directory),
+            row("L7")
+        );
+        if step.code != Some(1) || !step.stdout.is_empty() || !step.stderr.contains(&reason) {
+            passed_over.push(format!(
+                "{}: exit {:?}, printed {:?}, wrote {:?}",
+                other.display(),
+                step.code,
+                step.stdout,
+                step.stderr
+            ));
+        }
+        fs::remove_file(&other).unwrap_or_else(|error| panic!("{}: {error}", other.display()));
+    }
+    assert!(
+        passed_over.is_empty(),
+        "the script did not refuse each install by the header, the directory that holds the other and row L7:\n{}",
+        passed_over.join("\n")
+    );
+    let none = run();
+    assert_eq!(none.code, Some(0), "{}", none.stderr);
+    assert_eq!(none.stdout, plain);
+}
+
+/// `dotted` is the digest script's refusal of the forced file `file`, which holds an empty
+/// component or a component `.` or `..`, up to its reason.
+fn dotted(file: &str) -> String {
+    format!(
+        "header-digest.sh: the forced file {file} of the word -include holds an empty component or a component `.` or `..` (row C2): "
+    )
+}
+
+/// Row C2 takes no forced file with an empty component or a component `.` or `..`. GCC lists a
+/// forced file that it
+/// finds in a search directory under the word's spelling, so the stream would hold one header
+/// under a second name, and one that it finds in its working directory without a leading `./`,
+/// another name than the word spells. A file stands at the place that each row's word names
+/// from the crate's directory. Each run exits 1, prints no
+/// digest, names the word and row C2 and starts the driver not once, where a script that handed
+/// the word on starts the stand-in driver. `spdk/version.h` as a forced
+/// file holds no such component: with the host's `cc` the digest is the one computed here from
+/// that header.
+#[test]
+fn a_forced_file_with_a_component_of_one_dot_or_two_is_refused_ahead_of_the_first_start_of_cc() {
+    let lane = Lane::new();
+    let krate = digest_crate(&lane);
+    let install = lane.path("first");
+    let root = plain_install(&install);
+    let spelled = shown(&root);
+    made(&krate.join("spdk"));
+    written(&krate.join("rte_config.h"), "#define RTE_MACHINE beside\n");
+    written(
+        &krate.join("spdk/rte_config.h"),
+        "#define RTE_MACHINE below\n",
+    );
+    written(
+        &lane.path("crates/rte_config.h"),
+        "#define RTE_MACHINE above\n",
+    );
+    written(
+        &lane.path("listing"),
+        format!("x: native/bindings.h {spelled}/spdk/version.h\n"),
+    );
+    stand_in_driver(&lane, GCC_BANNER);
+    let with = |file: &str| {
+        let mut command = lane.command("bash");
+        command
+            .arg(krate.join("native/header-digest.sh"))
+            .arg(&root)
+            .arg(format!("-I{spelled}"))
+            .args(["-include", file, "-march=native"]);
+        lane.run(command)
+    };
+    let starts = lane.path("starts");
+    let mut passed_over = Vec::new();
+    for file in [
+        "./rte_config.h",
+        ".//rte_config.h",
+        "../rte_config.h",
+        "spdk/../rte_config.h",
+        "spdk//rte_config.h",
+    ] {
+        let place = krate.join(file);
+        assert!(place.is_file(), "no file stands at {}", place.display());
+        let step = with(file);
+        let started = starts.exists();
+        if started {
+            fs::remove_file(&starts)
+                .unwrap_or_else(|error| panic!("{}: {error}", starts.display()));
+        }
+        let refused =
+            step.code == Some(1) && step.stdout.is_empty() && step.stderr.contains(&dotted(file));
+        if !refused || started {
+            passed_over.push(format!(
+                "{file}: exit {:?}, printed {:?}, started cc: {started}, wrote {:?}",
+                step.code, step.stdout, step.stderr
+            ));
+        }
+    }
+    assert!(
+        passed_over.is_empty(),
+        "the script did not refuse each forced file by the word and row C2 ahead of a start of cc:\n{}",
+        passed_over.join("\n")
+    );
+    let driver = lane.bin().join("cc");
+    fs::remove_file(&driver).unwrap_or_else(|error| panic!("{}: {error}", driver.display()));
+    let step = with("spdk/version.h");
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    assert_eq!(
+        step.stdout,
+        format!("{}\n", stream_of(&root, &["spdk/version.h"]))
+    );
+}
+
+/// The digest script refuses an include root that does not open with `/`. The compiler reads a
+/// relative root from its working directory: the crate holds the headers under `include` and,
+/// with another `spdk/version.h`, under `native/include`, and a script that started its compiler
+/// in `native/` would print the digest of the second set for a root the shim's compile reads as
+/// the first. The script exits 1, prints no digest and names the root. The same
+/// directory by its full path has the digest computed here from its files.
+#[test]
+fn a_relative_include_root_is_refused_by_its_name() {
+    let lane = Lane::new();
+    let krate = digest_crate(&lane);
+    plain_install(&krate);
+    let second = plain_install(&krate.join("native"));
+    written(
+        &second.join("spdk/version.h"),
+        "#define SPDK_VERSION_MAJOR 26\n",
+    );
+    let mut command = lane.command("bash");
+    command
+        .arg("native/header-digest.sh")
+        .args(["include", "-Iinclude"])
+        .args(RELOCATABLE_FLAGS.split(' '))
+        .current_dir(&krate);
+    let step = lane.run(command);
+    refused(
+        &step,
+        "header-digest.sh: the include root include opens with no slash; the compiler would resolve it from the crate directory\n",
+    );
+    assert_eq!(step.stdout, "", "{}", step.stderr);
+    assert_eq!(digest(&lane, &krate, None, &krate), summed(&krate, None));
+}
+
+/// `driven` starts the scratch crate's digest script over `install` with the flags of
+/// [`digested`] and, where `option` is set, with `BASHOPTS` naming `nocasematch`, which turns
+/// that option on in each `bash` that starts with it.
+fn driven(lane: &Lane, krate: &Path, install: &Path, option: bool) -> Run {
+    let root = install.join("include");
+    let mut command = lane.command("bash");
+    command
+        .arg(krate.join("native/header-digest.sh"))
+        .arg(&root)
+        .arg(format!("-I{}", root.display()))
+        .args(RELOCATABLE_FLAGS.split(' '));
+    if option {
+        command.env("BASHOPTS", "nocasematch");
+    }
+    lane.run(command)
+}
+
+/// The digest script turns `nocasematch` off ahead of its first match, as the install script
+/// does: no line of it outside a comment holds `[[` or opens a `case` ahead of the line
+/// `shopt -u nocasematch`. A shell that inherits `BASHOPTS` can start with the option on, and a
+/// match would then be blind to case. Under that option the script refuses a stand-in driver
+/// that writes GCC's line of itself in capitals, as it does without the option, and names the
+/// line; a script that matched under the inherited option would take that driver for GCC and
+/// print a digest. The stand-in that writes GCC's own line gives one digest with the option and
+/// without it.
+#[test]
+fn the_digest_script_turns_nocasematch_off_ahead_of_its_first_match() {
+    let lines = code_lines(DIGEST);
+    let off = lines
+        .iter()
+        .position(|line| line == "shopt -u nocasematch")
+        .expect("the digest script turns `nocasematch` off");
+    let matched = lines
+        .iter()
+        .position(|line| line.contains("[[ ") || line.trim_start().starts_with("case "))
+        .expect("the digest script matches a pattern");
+    assert!(
+        off < matched,
+        "the digest script matches a pattern ahead of `shopt -u nocasematch`: {}",
+        lines[matched]
+    );
+    let lane = Lane::new();
+    let krate = digest_crate(&lane);
+    let install = lane.path("first");
+    let root = plain_install(&install);
+    written(
+        &lane.path("listing"),
+        format!(
+            "x: native/bindings.h {0}/rte_config.h {0}/spdk/version.h\n",
+            shown(&root)
+        ),
+    );
+    stand_in_driver(&lane, GCC_BANNER);
+    let plain = driven(&lane, &krate, &install, false);
+    assert_eq!(plain.code, Some(0), "{}", plain.stderr);
+    let listed = stream_of(&root, &["rte_config.h", "spdk/version.h"]);
+    assert_eq!(plain.stdout, format!("{listed}\n"));
+    let under_the_option = driven(&lane, &krate, &install, true);
+    assert_eq!(
+        under_the_option.code,
+        Some(0),
+        "{}",
+        under_the_option.stderr
+    );
+    assert_eq!(under_the_option.stdout, plain.stdout);
+    let capitals = GCC_BANNER.to_uppercase();
+    stand_in_driver(&lane, &capitals);
+    for option in [false, true] {
+        let step = driven(&lane, &krate, &install, option);
+        refused(
+            &step,
+            &format!(
+                "cc is not GCC, whose dependency listing alone the digest reads (row D1); `cc -v` wrote: {capitals}\n"
+            ),
+        );
+        assert_eq!(step.stdout, "", "nocasematch {option}: {}", step.stderr);
+    }
+}
+
+/// The digest script reads a dependency listing in GCC's form alone, so it asks its driver what
+/// it is and refuses another by the name that driver gives itself. The stand-in answers the
+/// three names of row L1 as GCC does and `cc -v`
+/// as Clang does, and lists `a/b.h` for the install's header `a\b.h`, as Clang writes a name's
+/// backslash; a file `a/b.h` stands in the root. A script that read that listing would print the
+/// digest of a file no compile read, since its refusal of an escaped name sees no backslash. The
+/// script exits 1, prints no digest, names the driver's first line and starts the driver for no
+/// listing. The same listing behind GCC's line is read and gives the digest of the files it
+/// names, and a driver whose `-v` fails behind GCC's answer to the three names is refused as
+/// well. So is a driver that writes a NUL byte inside the opening words of GCC's line: a
+/// script that kept the line in a shell's variable as the driver wrote it would lose the byte,
+/// read GCC's line and print that digest. The refusal names the line with a dollar sign in
+/// the byte's place.
+#[test]
+fn a_driver_that_is_not_gcc_is_refused_by_the_name_it_gives_itself() {
+    let lane = Lane::new();
+    let krate = digest_crate(&lane);
+    let install = lane.path("first");
+    let root = plain_install(&install);
+    made(&root.join("a"));
+    written(&root.join("a\\b.h"), "#define HEADER 1\n");
+    written(&root.join("a/b.h"), "#define BESIDE 1\n");
+    written(
+        &lane.path("listing"),
+        format!(
+            "x: native/bindings.h {0}/rte_config.h {0}/a/b.h\n",
+            shown(&root)
+        ),
+    );
+    let clang = "clang version 15.0.7 (AWS 15.0.7-3.amzn2023.0.4)";
+    stand_in_driver(&lane, &format!("{clang}\nTarget: aarch64-amazon-linux-gnu"));
+    let step = digested(&lane, &krate, None, &install);
+    refused(
+        &step,
+        &format!(
+            "header-digest.sh: cc is not GCC, whose dependency listing alone the digest reads (row D1); `cc -v` wrote: {clang}\n"
+        ),
+    );
+    assert_eq!(step.stdout, "", "{}", step.stderr);
+    assert!(
+        !lane.path("started").exists(),
+        "the script started the driver it refused for a listing"
+    );
+    stand_in_driver(&lane, GCC_BANNER);
+    let step = digested(&lane, &krate, None, &install);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let listed = stream_of(&root, &["a/b.h", "rte_config.h"]);
+    assert_eq!(step.stdout, format!("{listed}\n"));
+    let failing = concat!(
+        "#!/bin/sh\n",
+        "case \" $* \" in *' -E '*) echo '11 __clang__ __clang_version__'; exit 0 ;; esac\n",
+        "exit 1\n",
+    );
+    executable(&lane.bin().join("cc"), failing);
+    let step = digested(&lane, &krate, None, &install);
+    refused(
+        &step,
+        "header-digest.sh: `cc -v` failed, so the script cannot tell its driver (row D1)\n",
+    );
+    assert_eq!(step.stdout, "", "{}", step.stderr);
+    let parted = format!(
+        concat!(
+            "#!/bin/sh\n",
+            "case \" $* \" in\n",
+            "  *' -E '*) echo '11 __clang__ __clang_version__'; exit 0 ;;\n",
+            "  *' -v '*) printf 'gcc ver\\000sion 11.5.0 (stand-in)\\n' >&2; exit 0 ;;\n",
+            "esac\n",
+            "exec cat {listing}\n",
+        ),
+        listing = shown(&lane.path("listing")),
+    );
+    executable(&lane.bin().join("cc"), &parted);
+    let step = digested(&lane, &krate, None, &install);
+    refused(
+        &step,
+        "header-digest.sh: cc is not GCC, whose dependency listing alone the digest reads (row D1); `cc -v` wrote: gcc ver$sion 11.5.0 (stand-in)\n",
+    );
+    assert_eq!(step.stdout, "", "{}", step.stderr);
+}
+
+/// `listed_through` starts the scratch crate's digest script over the include root `root` with
+/// `directory` as the one search directory of its flags.
+fn listed_through(lane: &Lane, krate: &Path, root: &Path, directory: &Path) -> Run {
+    let mut command = lane.command("bash");
+    command
+        .arg(krate.join("native/header-digest.sh"))
+        .arg(root)
+        .arg(format!("-I{}", directory.display()))
+        .arg("-march=native");
+    lane.run(command)
+}
+
+/// `behind` is the digest script's refusal of `line`, a line that stands behind the end of the
+/// listing's one rule.
+fn behind(line: &str) -> String {
+    format!(
+        "header-digest.sh: cc lists a line behind the end of its one rule: {line}{}",
+        row("L4")
+    )
+}
+
+/// The digest script reads the listing as the one rule it is, and each line of the rule but its
+/// last ends in GCC's continuation. GCC writes a line feed that a name holds as it stands. The
+/// install's `spdk/version.h` is found through a search directory whose name holds one, so the
+/// header's name falls on two lines, and a file stands at each of the two cut names: `sub` in the
+/// include root and `spdk/version.h` under it. A script that tested the listing's last line alone
+/// for a missing continuation would print the digest of those two files in the header's place.
+/// The script exits 1, prints no digest and names the row and the line behind the rule's end.
+/// Through the root itself the header under it has the digest computed here.
+#[test]
+fn a_name_that_holds_a_line_feed_is_refused_and_no_file_at_a_cut_name_is_hashed() {
+    let lane = Lane::new();
+    let krate = digest_crate(&lane);
+    let root = plain_install(&lane.path("first"));
+    let spelled = shown(&root);
+    let broken = PathBuf::from(format!("{spelled}/sub\n{spelled}"));
+    made(&broken.join("spdk"));
+    written(
+        &broken.join("spdk/version.h"),
+        "#define SPDK_VERSION_MAJOR 27\n",
+    );
+    written(&root.join("sub"), "#define CUT 1\n");
+    let step = listed_through(&lane, &krate, &root, &broken);
+    refused(&step, &behind(&format!("{spelled}/spdk/version.h")));
+    assert_eq!(step.stdout, "", "{}", step.stderr);
+    let step = listed_through(&lane, &krate, &root, &root);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let listed = stream_of(&root, &["spdk/version.h"]);
+    assert_eq!(step.stdout, format!("{listed}\n"));
+}
+
+/// The digest script reads the prerequisites of the listing's one rule and no other word. Row
+/// C2 takes no word of the caller's that names a target, and rows L3 and L4 hold the listing
+/// itself to one rule, so the stand-in driver prints the four listings. The first is GCC's
+/// under `-MP`: behind the rule a blank line and a phony target for each prerequisite, and a
+/// file stands in the include root under each such target's name, a header's name and a colon.
+/// The second is GCC's for two targets ahead of the script's own, and the first is a file of the
+/// root that nothing includes. The third is GCC's where the first of two such targets is spelled
+/// `x:`: the line opens as the script's own rule does, the file that nothing includes is the
+/// first name behind `x: `, and the script's own target is left behind it as the word `x:`. The
+/// fourth names, behind the rule's own names, one of the files whose name ends in a colon, and
+/// the fifth a file of the root whose name holds a colon inside it, which Make reads as the
+/// end of a list of targets where the script would read one name. A
+/// script that read every word of every line, or took `x: ` at the line's start for the whole
+/// test of its target, would hash those files. The script exits 1 and prints no digest: it
+/// names the line behind the rule's end, the rule that does not open with its one target, and
+/// the name that holds a colon behind that target. The rule alone gives the digest computed
+/// here from the headers it names, with the files in place.
+#[test]
+fn a_phony_target_and_a_second_target_are_refused_and_no_file_under_their_names_is_hashed() {
+    let lane = Lane::new();
+    let krate = digest_crate(&lane);
+    let install = lane.path("first");
+    let root = plain_install(&install);
+    for name in HEADERS {
+        written(&root.join(format!("{name}:")), "#define PHONY 1\n");
+    }
+    written(&root.join("unread.h"), "#define UNREAD 1\n");
+    written(&root.join("a:b.h"), "#define INSIDE 1\n");
+    stand_in_driver(&lane, GCC_BANNER);
+    let spelled = shown(&root);
+    let unread = format!("{spelled}/unread.h");
+    let names = format!("native/bindings.h {spelled}/rte_config.h {spelled}/spdk/version.h");
+    let colon = |name: &str| {
+        format!(
+            "header-digest.sh: cc lists a name that holds a colon behind its one target, which Make reads as the end of a list of targets: {name}{}",
+            row("L3")
+        )
+    };
+    let rows = [
+        (
+            format!("x: {names}\n\n{spelled}/spdk/version.h:\n"),
+            behind(""),
+        ),
+        (
+            format!("{unread} y x: {names}\n"),
+            format!(
+                "header-digest.sh: cc lists no rule of the one target x on its first line: {unread} y x: {names}{}",
+                row("L3")
+            ),
+        ),
+        (format!("x: {unread} x: {names}\n"), colon("x:")),
+        (
+            format!("x: {names} {spelled}/spdk/version.h:\n"),
+            colon(&format!("{spelled}/spdk/version.h:")),
+        ),
+        (
+            format!("x: {names} {spelled}/a:b.h\n"),
+            colon(&format!("{spelled}/a:b.h")),
+        ),
+    ];
+    for (listing, reason) in rows {
+        written(&lane.path("listing"), &listing);
+        let step = digested(&lane, &krate, None, &install);
+        refused(&step, &reason);
+        assert_eq!(step.stdout, "", "{listing:?}: {}", step.stderr);
+    }
+    written(&lane.path("listing"), format!("x: {names}\n"));
+    let step = digested(&lane, &krate, None, &install);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let listed = stream_of(&root, &["rte_config.h", "spdk/version.h"]);
+    assert_eq!(step.stdout, format!("{listed}\n"));
+}
+
+/// `padded` is a listing of exactly `length` bytes in GCC's form: the rule's first line, which
+/// names `forced`, lines
+/// that each name `header` once more behind a continuation, and a last line that names one file
+/// outside every root, as long as the count needs.
+fn padded(forced: &str, header: &str, length: usize) -> String {
+    let first = format!("x: native/bindings.h {forced} \\\n");
+    let line = format!(" {header} \\\n");
+    let lines = (length - first.len() - 4) / line.len();
+    let fill = length - first.len() - lines * line.len() - 3;
+    let listing = format!("{first}{} /{}\n", line.repeat(lines), "f".repeat(fill));
+    assert_eq!(listing.len(), length, "the listing holds the bytes asked");
+    listing
+}
+
+/// The digest script reads a listing of at most one mebibyte. The stand-in driver prints a
+/// listing in GCC's form of one byte more, which names the install's forced file and one header
+/// of the root many times: the
+/// script exits 1, prints no digest and names the bound and its row, where a script that read
+/// the listing whole would print the two headers' digest. A listing of exactly the bound is read
+/// and gives the digest computed here. The count gives each line its line feed (row L2): the
+/// first listing without its last line feed holds the bound's bytes and is refused as it was,
+/// and the second without its last line feed is read.
+#[test]
+fn a_listing_above_one_mebibyte_is_refused_and_one_of_the_bound_is_read() {
+    const LISTING_BYTES_MAX: usize = 1 << 20;
+    let lane = Lane::new();
+    let krate = digest_crate(&lane);
+    let install = lane.path("first");
+    let root = plain_install(&install);
+    stand_in_driver(&lane, GCC_BANNER);
+    let forced = format!("{}/rte_config.h", shown(&root));
+    let header = format!("{}/spdk/version.h", shown(&root));
+    let above = padded(&forced, &header, LISTING_BYTES_MAX + 1);
+    for listing in [above.as_str(), above.trim_end_matches('\n')] {
+        written(&lane.path("listing"), listing);
+        let step = digested(&lane, &krate, None, &install);
+        refused(
+            &step,
+            &format!(
+                "header-digest.sh: cc lists more than 1048576 bytes{}",
+                row("L2")
+            ),
+        );
+        assert_eq!(step.stdout, "", "{}", step.stderr);
+    }
+    let within = padded(&forced, &header, LISTING_BYTES_MAX);
+    let listed = stream_of(&root, &["rte_config.h", "spdk/version.h"]);
+    for listing in [within.as_str(), within.trim_end_matches('\n')] {
+        written(&lane.path("listing"), listing);
+        let step = digested(&lane, &krate, None, &install);
+        assert_eq!(step.code, Some(0), "{}", step.stderr);
+        assert_eq!(step.stdout, format!("{listed}\n"));
+    }
+}
+
+/// The listing ends with its rule's last line, which row L4 of the script's table states, and
+/// the case holds the script to that row for two lines: the stand-in driver prints the rule and
+/// behind it a blank line, and then a second rule whose prerequisite is a file of the root that
+/// nothing includes. The script exits 1 for each, prints no digest and names the row and the
+/// line; without the row it would pass the first over and hash the second's file. The rule
+/// alone gives the digest computed here.
+#[test]
+fn a_line_behind_the_end_of_the_listing_s_rule_is_refused() {
+    let lane = Lane::new();
+    let krate = digest_crate(&lane);
+    let install = lane.path("first");
+    let root = plain_install(&install);
+    stand_in_driver(&lane, GCC_BANNER);
+    written(&root.join("unread.h"), "#define UNREAD 1\n");
+    let spelled = shown(&root);
+    let rule =
+        format!("x: native/bindings.h \\\n {spelled}/rte_config.h {spelled}/spdk/version.h\n");
+    let second = format!("y: {spelled}/unread.h");
+    for line in ["", second.as_str()] {
+        written(&lane.path("listing"), format!("{rule}{line}\n"));
+        let step = digested(&lane, &krate, None, &install);
+        refused(&step, &behind(line));
+        assert_eq!(step.stdout, "", "{line:?}: {}", step.stderr);
+    }
+    written(&lane.path("listing"), &rule);
+    let step = digested(&lane, &krate, None, &install);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let listed = stream_of(&root, &["rte_config.h", "spdk/version.h"]);
+    assert_eq!(step.stdout, format!("{listed}\n"));
+}
+
+/// Each line GCC writes behind the rule's first opens with a space (row L4 of the script's
+/// table). The stand-in driver prints the rule with the
+/// second line's space left out, so that the header's name opens the line: the script exits 1,
+/// prints no digest and names the line and the row, where a script that read the listing's names
+/// would print the digest of its two headers. The rule as GCC writes it gives that digest,
+/// computed here.
+#[test]
+fn a_line_behind_the_first_that_opens_with_no_space_is_refused() {
+    let lane = Lane::new();
+    let krate = digest_crate(&lane);
+    let install = lane.path("first");
+    let root = plain_install(&install);
+    stand_in_driver(&lane, GCC_BANNER);
+    let spelled = shown(&root);
+    let first = format!("x: native/bindings.h {spelled}/rte_config.h \\\n");
+    written(
+        &lane.path("listing"),
+        format!("{first}{spelled}/spdk/version.h\n"),
+    );
+    let step = digested(&lane, &krate, None, &install);
+    refused(
+        &step,
+        &format!(
+            "header-digest.sh: cc lists a line behind the first that opens with no space: {spelled}/spdk/version.h{}",
+            row("L4")
+        ),
+    );
+    assert_eq!(step.stdout, "", "{}", step.stderr);
+    written(
+        &lane.path("listing"),
+        format!("{first} {spelled}/spdk/version.h\n"),
+    );
+    let step = digested(&lane, &krate, None, &install);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    let listed = stream_of(&root, &["rte_config.h", "spdk/version.h"]);
+    assert_eq!(step.stdout, format!("{listed}\n"));
+}
