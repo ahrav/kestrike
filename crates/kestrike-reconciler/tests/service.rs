@@ -631,6 +631,8 @@ fn a_child_whose_name_stands_elsewhere_on_the_command_line_runs_nothing() {
         "long_ticks::child",
         "unread_shards::child",
         "listed_disks::child",
+        "listed_disks::stepped_child",
+        "listed_disks::stopped_child",
         "undecoded_lookups::child",
         "running_file::child",
     ] {
