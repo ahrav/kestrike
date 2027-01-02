@@ -153,7 +153,8 @@ leg and the outcome:
   quoted in the reason;
 - either leg: a failed build ends its reason with the two paths that the
   build's output was sent to, `build.stdout` and `build.stderr` of the leg's
-  directory, where the leg's `artifact.json` was read. Cargo writes the
+  directory, where the leg's `artifact.json` was read; with no reading kept the
+  reason names neither. Cargo writes the
   compiler's messages to the first as lines of JSON, and its own to the
   second; the command looks at neither file;
 - either leg: a red base or a green head whose own `artifact.json` or attempt
@@ -182,14 +183,17 @@ that the same file records of the leg's own environment (`environment`), the
 base streams that held the
 text, the result, and the command that repeats the run from the repository
 root with both revisions as full commit IDs. Under `environment` a name has the
-variable's value, as it was typed, where it is one of `RUSTFLAGS`,
+variable's value, as the runner recorded it behind its release overrides,
+where it is one of `RUSTFLAGS`,
 `CARGO_ENCODED_RUSTFLAGS`, `RUSTUP_TOOLCHAIN`, `RUST_MIN_STACK`,
 `CARGO_BUILD_TARGET`, `CARGO_UNSTABLE_BUILD_STD`,
 `CARGO_PROFILE_DEV_OPT_LEVEL`, `CARGO_PROFILE_DEV_DEBUG`,
 `CARGO_PROFILE_RELEASE_CODEGEN_UNITS`, `CARGO_PROFILE_RELEASE_LTO`,
 `LOOM_MAX_PREEMPTIONS` and `LOOM_MAX_BRANCHES`, and null where it is any other:
 a pull request quotes the receipt, and such a value can be private. It stands
-in the leg's own `artifact.json`, which no pull request quotes. `environment` is
+in the leg's own `artifact.json`, which no pull request quotes. A quoted flag
+can hold private text, so look at it before you share a receipt. `environment`
+is
 null where that file holds no object of texts under the name. The command
 repeats the run under that environment and names none of it: a case that is
 proven under `RUSTFLAGS`
@@ -276,8 +280,10 @@ the legs run in, and goes on. An open change can still reach a leg by another
 way: through a wrapper of the checkout that `--cargo` names, or through the
 command itself, which the launcher builds from the checkout. The look comes
 behind the checks on the input, so a run that those reject says nothing of it,
-as one whose base is the head or whose carried file no commit holds. The look
-itself stops nothing, and Git writes no refreshed index for it; a filter that
+as one whose base is the head or whose carried file no commit holds. A
+failure of the look that returns stops nothing. The command bounds no wait for
+it: a Git or a pipe that does not answer holds the run, as at each other step.
+Git writes no refreshed index for the look; a filter that
 the repository configures still runs. The worktrees are
 removed on exit by their own paths, and the temporary directory by a walk by
 directory descriptors that follows no link and leaves a directory more than 512

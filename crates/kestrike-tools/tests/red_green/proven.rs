@@ -5,14 +5,47 @@ use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::time::{Duration, UNIX_EPOCH};
 
+use kestrike_tools::json::Value;
 use kestrike_tools::python::say;
 use kestrike_tools::text::Text;
 
 use super::support::{
-    Call, Done, EXPECT, Fixture, RECORD, TEST, at, chmod, executable, json_of, keys, members,
+    Call, Done, EXPECT, Fixture, RECORD, TEST, at, chmod, executable, has, json_of, keys, members,
     private_dir, read, sha256, split, text, texts, write,
 };
 use crate::main_ref_support::{CARRIERS, MAIN, READS, calls_of, link_main, tag_fifo};
+
+/// The settings that a receipt quotes, each with a value of its own. The table and the next one are
+/// written by hand: no list of the tool stands behind them.
+const QUOTED: [(&str, &str); 12] = [
+    ("RUSTFLAGS", "--cfg loom"),
+    ("CARGO_ENCODED_RUSTFLAGS", "--cfg=encoded"),
+    ("RUSTUP_TOOLCHAIN", "a-named-toolchain"),
+    ("RUST_MIN_STACK", "3145728"),
+    ("CARGO_BUILD_TARGET", "a-named-target"),
+    ("CARGO_UNSTABLE_BUILD_STD", "core,alloc"),
+    ("CARGO_PROFILE_DEV_OPT_LEVEL", "1"),
+    ("CARGO_PROFILE_DEV_DEBUG", "line-tables-only"),
+    ("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "7"),
+    ("CARGO_PROFILE_RELEASE_LTO", "thin"),
+    ("LOOM_MAX_PREEMPTIONS", "3"),
+    ("LOOM_MAX_BRANCHES", "4096"),
+];
+
+/// The other variables that the runner records of a leg, which a receipt names alone, with one under the
+/// prefix of a private variable. The fixture sets `RUSTC` itself.
+const NAMED: [&str; 10] = [
+    "RUST_BACKTRACE",
+    "SPDK_PKG_CONFIG_PATH",
+    "RUSTC_WRAPPER",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "ASAN_OPTIONS",
+    "LOOM_CHECKPOINT_FILE",
+    "GITHUB_RUN_ID",
+    "GITHUB_RUN_ATTEMPT",
+    "GITHUB_JOB",
+    "KESTRIKE_A_TOKEN",
+];
 
 #[test]
 fn a_red_base_and_a_green_head_are_proven_and_the_receipt_binds_both_legs() {
@@ -20,9 +53,9 @@ fn a_red_base_and_a_green_head_are_proven_and_the_receipt_binds_both_legs() {
     let done = fx.run(|call| {
         call.cargo = Some(String::new());
         let mut env = fx.path_env(&fx.state);
-        env.push(("RUSTFLAGS".into(), "--cfg loom".into()));
-        env.push(("RUSTUP_TOOLCHAIN".into(), "a-named-toolchain".into()));
-        env.push(("KESTRIKE_A_TOKEN".into(), "harmless-mark".into()));
+        env.extend(QUOTED.map(|(name, value)| (name.into(), value.into())));
+        env.extend(NAMED.map(|name| (name.into(), "harmless-mark".into())));
+        env.push(("RUSTFLAGS_OTHER".into(), "harmless-mark".into()));
         call.env = Some(env);
         call.input = b"the command's standard input\n".to_vec();
     });
@@ -132,6 +165,24 @@ fn a_red_base_and_a_green_head_are_proven_and_the_receipt_binds_both_legs() {
         );
         assert_eq!(json_of(at(environment, "KESTRIKE_A_TOKEN")), "null");
         assert!(read(&artifact).contains("harmless-mark"));
+        for name in QUOTED
+            .map(|(name, _)| name)
+            .iter()
+            .chain(&NAMED)
+            .chain(&["RUSTC"])
+        {
+            assert!(has(environment, name), "the receipt does not name {name}");
+        }
+        // A name that only begins as a setting does is none of the runner's.
+        assert!(!has(environment, "RUSTFLAGS_OTHER"));
+        for name in keys(environment) {
+            let quoted = QUOTED.iter().find(|(quoted, _)| *quoted == name);
+            let shown = quoted.map_or(Value::Null, |(_, value)| Value::String(Text::from(*value)));
+            assert!(
+                *at(environment, &name) == shown,
+                "the receipt shows {name} otherwise than the table has it"
+            );
+        }
         let fields: Vec<String> = [
             "revision",
             "test_id",
@@ -270,8 +321,9 @@ fn a_checkout_hook_never_runs_in_a_leg_worktree() {
 /// neither. The run says so once on standard error, for a tracked file changed in the working tree and
 /// for one changed in the index alone, and goes on to the result of the two commits. An untracked file,
 /// which a later commit has to name first, adds no line, and neither does a Git whose look at the changes
-/// ends above 0. The look refreshes no entry of the index, whose bytes are read on both sides of the run,
-/// ahead of any other Git: a tracked file with its old bytes and another time stands in each row.
+/// ends above 0. Standard error holds the line, where it comes, and the receipt's own, and nothing else.
+/// The run refreshes no entry of the index, whose bytes are read on both sides of the whole run, ahead of
+/// any other Git: a tracked file with its old bytes and another time stands in each row.
 #[test]
 fn uncommitted_changes_of_the_checkout_are_named_and_the_run_goes_on() {
     const LINE: &str = "red-green: tracked changes of this checkout are not copied into the two worktrees \
@@ -321,6 +373,9 @@ fn uncommitted_changes_of_the_checkout_are_named_and_the_run_goes_on() {
             "{name}: {}",
             done.shown()
         );
+        let (receipt, _) = fx.receipt(&done);
+        let lines = format!("{}receipt: {}\n", LINE.repeat(told), receipt.display());
+        assert_eq!(done.stderr, lines, "{name}");
         fx.assert_checkout_unchanged();
     }
 }

@@ -490,7 +490,7 @@ fn each_leg_of_a_receipt_holds_its_own_environment() {
 /// `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` in its `environment`, and null for every other document: no
 /// such member, a member that is no text, an `environment` or a document that is no object, and bytes
 /// that are no JSON or no UTF-8. Its `lto` is the text recorded for `CARGO_PROFILE_RELEASE_LTO`, which
-/// the first document alone names, and null for the rest. Its `environment` names each variable of the
+/// the `named` document alone names, and null for the rest. Its `environment` names each variable of the
 /// document's object, with the value of a setting that the receipt quotes and null for any other, as for
 /// a token, a path or a wrapper. It is null where there is no object and where a member is no text, one
 /// that the receipt's writer refuses among them.
