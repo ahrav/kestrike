@@ -716,12 +716,30 @@ fn disproven(code: i32, record: &Value, named: &[&str]) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// Tests judge the same root 1 run, either unchanged or through a modified copy.
+/// Tests judge the same root 1 run, either unchanged or through a modified copy. The calling thread's armed
+/// controls are refused ahead of the cache, as a run refuses them, so a cached report never stands in for that
+/// check.
 fn root_one() -> Report {
     static REPORT: OnceLock<Report> = OnceLock::new();
+    super::fleet::refuse_armed_controls();
     let report =
         REPORT.get_or_init(|| run(&Config::host_loss(1)).expect("a run inside the limits"));
     report.clone()
+}
+
+/// The root 1 run refuses a caller that armed a listed control on a cache that holds the run's report: the caller
+/// reads the guard's words and no report, and the unarmed caller reads the same report ahead of it and behind it.
+#[test]
+fn the_root_one_run_refuses_an_armed_caller_on_a_filled_cache() {
+    use crate::failover::restart::tests as restart;
+    let filled = root_one();
+    let read = AssertUnwindSafe(|| root_one().summary());
+    let refused = restart::with_plant(restart::Plant::NoLineage, || catch_unwind(read))
+        .map_err(|refusal| refusal.downcast_ref::<String>().cloned());
+    let named = Err(Some("a restart plant is armed: true".to_owned()));
+    assert_eq!(refused, named, "an armed caller on the filled cache");
+    assert!(!restart::armed(), "the plant is cleared");
+    assert_eq!(root_one(), filled);
 }
 
 fn lines(files: &Files, path: &str) -> Vec<Value> {

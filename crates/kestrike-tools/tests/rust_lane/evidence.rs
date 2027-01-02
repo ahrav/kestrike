@@ -278,9 +278,12 @@ const JUDGED: [&[&str]; 26] = [
     &["tag-compare-aarch64"],
 ];
 
+/// `uname -m` answers `aarch64`, so the lanes that refuse another machine reach their first tool on
+/// every host.
 #[test]
 fn each_judged_lane_records_its_commit_ahead_of_its_first_tool_in_an_evidence_of_another() {
     let lane = Lane::new();
+    uname(&lane.bin(), "aarch64");
     let seen = lane.path("seen");
     let first = "[ -e \"$SEEN\" ] || cat \"$EVIDENCE/commit.txt\" > \"$SEEN\" 2>/dev/null";
     let failing = format!("#!/bin/bash\n{first}\nexit 1\n");

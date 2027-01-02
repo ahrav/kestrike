@@ -386,10 +386,7 @@ fn a_saturation_changes_no_slot_and_holds_none_of_its_page_s_entries() {
     let entries: Vec<Entry> = (0..600)
         .map(|n| {
             let low = rng.below(1 << 20);
-            (
-                key_among(&mut rng, MANY, n % MANY.get()),
-                interval(low, low + 3),
-            )
+            (key_among(&mut rng, MANY, n % MANY), interval(low, low + 3))
         })
         .collect();
     for &(key, interval) in &entries {
@@ -594,7 +591,7 @@ fn coverage_matches_a_set_model_through_growth_removal_and_saturation() {
         };
         let mut coverage = Coverage::new(PAGES, limits);
         let mut model = SetModel::new(limits);
-        let keys: Vec<[u8; 32]> = (0..240).map(|n| key(&mut rng, n % PAGES.get())).collect();
+        let keys: Vec<[u8; 32]> = (0..240).map(|n| key(&mut rng, n % PAGES)).collect();
         for step in 0..1500 {
             if rng.below(40) == 0 {
                 let page = rng.below(u64::from(PAGES.get())) as u16;
@@ -691,7 +688,7 @@ fn an_insert_places_at_most_sixty_four_moved_entries_beside_its_own() {
         (replaced, coverage.control.len() == groups)
     };
     let keys: Vec<[u8; 32]> = (0..7 * 1024 - 40)
-        .map(|n| key_among(&mut rng, MANY, n % MANY.get()))
+        .map(|n| key_among(&mut rng, MANY, n % MANY))
         .collect();
     let mut doublings = 0;
     for key in &keys {
@@ -800,7 +797,7 @@ fn a_reservation_for_a_load_s_pages_leaves_one_table() {
     let mut rng = SplitMix64::new(0x1695_0003);
     let mut coverage = Coverage::new(MANY, limits);
     for n in 0..448 {
-        coverage.insert((key_among(&mut rng, MANY, n % MANY.get()), interval(1, 1)));
+        coverage.insert((key_among(&mut rng, MANY, n % MANY), interval(1, 1)));
     }
     let loaded: Vec<Entry> = (0..2_000)
         .map(|_| (key_among(&mut rng, MANY, 0), interval(1, 1)))

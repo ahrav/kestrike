@@ -125,6 +125,78 @@ fn a_scratch_made_under_a_group_writable_umask_admits_a_state_directory_beneath_
     );
 }
 
+/// Whether `line` holds log text of the native layers beneath the real driver's connect options: the environment
+/// layer prefixes each of its lines `EAL: `, and the driver names its source file, `nvme.c:`.
+fn native_text(line: &str) -> bool {
+    line.contains("EAL: ") || line.contains("nvme.c:")
+}
+
+/// The two cases of the reservation tests that call the real driver's connect options keep the native log text off
+/// the stream of test outcomes. The suite's runner gives the test program one file as both of its streams, so text
+/// that a case writes to standard error in the test process can land inside another case's outcome line. Each case
+/// starts here as the runner starts it, by its exact ID with both streams on one file and no `--nocapture`: that
+/// file holds the case's whole outcome line and no native text. The same ID then runs as an exact child, whose
+/// standard error holds the native text: the driver still writes it, into a pipe that the supervising case holds.
+/// Each reading is taken once its process has ended, so no interleaving of the two streams decides it.
+#[test]
+fn the_cases_of_the_real_connect_options_keep_their_native_log_text_off_the_outcome_stream() {
+    for case in [
+        "connect_options_replace_the_process_default_with_the_persisted_exhid",
+        "durable_assignment_pair_reaches_register_and_wrong_keys_issue_zero_commands",
+    ] {
+        let id = format!("storage::device::spdk::reservation_tests::{case}");
+        let scratch = Scratch::new();
+        let streams = scratch.0.join("streams");
+        let sink = std::fs::File::create(&streams).unwrap();
+        let quiet = crate::bind::fixture::spawn_quiet();
+        let mut program = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &id])
+            .stdin(std::process::Stdio::null())
+            .stdout(sink.try_clone().unwrap())
+            .stderr(sink)
+            .spawn()
+            .unwrap_or_else(|error| panic!("start {id}: {error}"));
+        drop(quiet);
+        // The started program supervises a child of its own under `DEADLINE`.
+        let until = Instant::now() + 2 * DEADLINE;
+        let status = loop {
+            if let Some(status) = program.try_wait().unwrap() {
+                break status;
+            }
+            if Instant::now() >= until {
+                program.kill().unwrap();
+                program.wait().unwrap();
+                panic!("{id} on one file outlasted its deadline");
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let text = std::fs::read_to_string(&streams).unwrap();
+        assert!(status.success(), "{id} on one file: {status}\n{text}");
+        let outcome = format!("test {id} ... ok");
+        assert!(
+            text.lines().any(|line| line == outcome),
+            "the one file holds the whole outcome line of {id}:\n{text}"
+        );
+        let native: Vec<_> = text.lines().filter(|line| native_text(line)).collect();
+        assert!(
+            native.is_empty(),
+            "the one file of {id} holds native log text: {native:#?}"
+        );
+        let root = scratch.0.as_os_str();
+        let (ended, errors) = ExactChild::spawn(&id, &[("HOME", root), ("TMPDIR", root)])
+            .unwrap_or_else(|error| panic!("spawn {id}: {error}"))
+            .finish_observed(Instant::now() + DEADLINE);
+        assert!(
+            exact_child::credited(&id, &ended),
+            "{id} in a fresh child: {ended:?}"
+        );
+        assert!(
+            errors.iter().any(|line| native_text(line)),
+            "the child of {id} writes the native log text to its standard error: {errors:#?}"
+        );
+    }
+}
+
 /// The fresh path connects only after its acknowledged bump, over the record it persisted under the shared lock.
 #[test]
 fn a_fresh_acquisition_connects_after_its_bump_over_one_shared_owner_lock() {

@@ -42,14 +42,16 @@ its case declares:
   time from the first line that holds each recorded event by value, and
   a release's observations stand ahead of that line of its exit event.
 
-This replaces five statements of the entry of 2027-01-01 that opens "The
+This replaces three statements of the entry of 2027-01-01 that opens "The
 hardware lane's judge credits a release only to the run whose word its
-directory holds". That entry keeps its words, and behind each of the five
+directory holds". That entry keeps its words, and behind each of the three
 statements it now holds one sentence that opens NOT KEPT and names this
 file.
 
-- "A case that is no release is judged as before." Such a case is now
-  held to the log as the list above states.
+- "A case that is no release is judged as before, but for an event of
+  one of the two names in a role that records a release, which the
+  fourth check holds." Such a case is now held to the log as the list
+  above states.
 - Among the alternatives not chosen, "holding every event the order
   judge reads to the log, which a landed case forbids for a case that
   releases nothing". It is chosen. The case that forbade it,
@@ -58,24 +60,41 @@ file.
   credit over a log with no observation. It now stands there as
   `a_case_that_releases_nothing_earns_no_credit_over_a_log_with_no_observation`
   and requires the refusal.
-- Among the limits, "An event planted in another case's entry of the
-  same role can still meet a chain that the log's events do not; the
-  reads hold the release's own entry." Every entry's events are held to
-  their own case's name and run.
+- Among the limits, the first of the three roads that "stay open, as on
+  `main`": "a role that records no release, which the fourth check does
+  not read, also where a chain names it beside the release's role".
+  Every entry's events are held to their own case's name and run,
+  whatever the role records, so that road is closed for a receipt whose
+  files the judge reads.
+
+Two statements of that entry stand, and this decision adds to each:
+
 - "among the checks the reads make of one receipt's files a defect of
-  the three is reported last, after the role's end." The three checks
-  of a release are reported after the role's end, and the defects of
-  the entry's events that the order judge reads stand behind them.
-- "A run that ends ahead of its first case leaves the files and the
-  events it left before." A role whose lane is made and that ends
+  the three is reported after the role's end." The defects of the
+  entry's events that the order judge reads stand behind the three, and
+  that entry's fourth check behind every other reason of a judgment.
+- "A run that ends ahead of the making of its lane leaves the files and
+  the events it left before". A role whose lane is made and that ends
   ahead of its first case leaves one file more, the file `invocation`
   of its run's word, in its run directory; its `end` event holds no
-  word, and a role that ends ahead of the making of its lane leaves the
-  files it left before. The case
+  word. The case
   `an_oversized_mappings_file_ahead_of_a_case_leaves_the_case_unstarted_and_the_stand_in_not_run`
   of `crates/kestrike-tools/tests/hardware_run/mod.rs` holds that file's
   bytes at the first listing of such a run, whose first case names a
   mappings file past the format's limit.
+
+Where a receipt records a release, what the first item of the list above
+finds of an event that the order judge finds by one of the release's two
+names is no defect of its entry. It is a reason of the whole judgment,
+given only where no other stands and behind the sentence of that entry's
+fourth check, which names such an event first; the check of the recorded
+ordinals passes over such an event in a receipt that either of the two
+refuses. So the fourth check's sentence and each refusal that stood
+beside such an event keep their place, and no finding is lost: an event
+of those names that the log holds as an observation of its case, with the
+run's word, outside that case's run is refused by this decision's
+sentence, last. Every other event, and every receipt that records no
+release, is judged at its entry.
 
 Reason: the pass orders a receipt's own copies of its events by their
 ordinals, and matches an acknowledgement with a readiness, from the

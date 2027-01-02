@@ -9,8 +9,8 @@
 //! file `invocation`, and gives it to the role's observer and to the lane's, so each event the
 //! run appends from then on holds it as `invocation`. A role that ends ahead of the making of
 //! its lane writes no word, and the `end` event of a role that ends ahead of its first case
-//! holds none; a write or a close of the word's file that fails ends the role there and
-//! leaves what it made at the name. The word is drawn there and not at the open
+//! holds none; a write of the word that fails can leave the file in part or whole. The word is
+//! drawn there and not at the open
 //! of the run directory: such a role records no case, so the judge has no release of it to hold
 //! to a word, and the tree it writes stays the one that two recorded rows of the lane's
 //! commands hold whole (`tests/hardware_lane_command_recorded.json`): a `run` of an admitted
@@ -389,7 +389,7 @@ impl<'a> Execution<'a> {
     /// `new_lane` makes the lane of the role's cases, ahead of the first of them, and gives the
     /// run its word, by [`Execution::invoke`]: the lane's observer holds the same word as the
     /// role's, so every event of the run from its first case on holds it. A lane that cannot be
-    /// made, and a word that cannot be drawn or written, each halt the role with the code 2 and no
+    /// made, and a word that cannot be drawn or written, each end the role with no
     /// case run.
     fn new_lane(&mut self) -> Result<Lane<'a, System>, Halt> {
         let role = Role::new(
