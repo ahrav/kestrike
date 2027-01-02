@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 140 |
+| Revision | 141 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it moved to that standby and the target's warm load ended refused with no request to retire, behind which the target holds with the checkpoint still named and serves nothing, under every recorded cause and under none, unless the cause is `saved` or `limit` and the cold fallback clears the shard record's checkpoint for a cold start of the target's next incarnation (step 4), or that load ended refused with `entries.flip` true, a request to retire that [RB-retirement step 1](RB-retirement.md#step-1-confirm-the-request) takes, or it moved to that standby and nothing read gives step 4's service evidence, which is recorded as moved with the service unverified, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. A handoff that the gate released shows that the target serves under the gate's checks (step 4); whether the target serves the bytes stored ahead of the handoff is shown by a read, ahead of any refill of its key, of a key known from ahead of the handoff. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -1111,7 +1111,8 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   former owner's live host does not by itself bar proof 3. On a report turn (configured report period: 10 s to under
   100 s with the timer defaults), the ordinary status row supplies the exit only while within its age limit from
   receipt and before a later accepted status for the same volume, even `Starting`, replaces it. The host agent can
-  still report an ended tenure's last status when unsealed capture-refusal or read/write-failure counts retain it for
+  still report an ended tenure's last status when an unsealed count of refused capture starts, failed reads, failed
+  writes or unanswered commands retains it for
   a seal, and can retain the exit as `entries.ended_exit` for a later process. The first `Starting` status of a later
   process, which carries no exit, does not end these retained readings. A later process's status whose own
   stamped entry for this volume encodes and reads `received` under another operation id takes the retained exit out in
@@ -1435,11 +1436,19 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   at Report #1. A takeover from the owner's restarted tenure writes `E + 2`; the target's next restart bump at
   `E + 3` is too late for condition 6. A takeover from the admitted tenure writes `E + 1`; the next restart bump
   is at `E + 2`, where completed `lineage` can meet condition 6. A matching exit without `entries.withdrawal`
-  `planned` does not give condition 2. If the action or its retry stays unverified until the gate halts
-  `progress-unverified`, escalate as for the takeover. If it stays unverified at the operator's own limit that the
-  Timeout names, escalate in the same way at that limit, whether or not the published `gate` pair reads `Halted` with
-  `progress-unverified`. That limit counts from the time that the Timeout names and the gate's bound does not
-  ([RB-wave](RB-wave.md) step 3), so the limit can pass first, and its end proves no halt.
+  `planned` does not give condition 2. A takeover that stands at `E + 2` or above is not released by the gate either:
+  none of its entries gives condition 6's reading, so the action keeps its slot. Two cases escalate as for the
+  takeover, and neither waits for a halt of the gate. The first: a read of this handoff shows that the target may
+  have taken the shard over, be it the target serving at `E + 1` with no restart of its own, an entry of the target
+  with the kind `takeover`, or, in a target's report of schema 10, its `lineage` or `restart` entry beside an
+  `entries.ended` other than `role-changed`. That case escalates also where the gate has released the action, since
+  the release shows no author of the write (Expected invariant). The second: the action or its retry stands
+  unverified at the first of the operator's own limits, `{wave_progress_us}` behind its admission, counted as step
+  3's Deviation counts it, or the one that the Timeout names, whether or not the published `gate` pair reads `Halted`
+  with `progress-unverified`; and where the gate halts `progress-unverified` ahead of both limits, that halt is the
+  time to escalate. The gate's bound counts from neither of these times but from the tick or the rebuild that the
+  Timeout names ([RB-wave](RB-wave.md) step 3), so a limit can pass first, and its end proves no halt. Where that
+  count never starts or its halt is never published, the escalation at the operator's limit stands all the same.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** a second handoff to the former owner, once the shard record names it standby
   and the gate admits the action. Enrollment alone gives neither. Until a survey reads the target's served tenure,
