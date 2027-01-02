@@ -81,7 +81,7 @@ fn the_digits_at_the_end_of_a_name_make_no_share() {
         "The SHA\u{2010}256 of the file was recorded.",
         "The map was loaded from slot/2 of the standby.",
         "The 2 keys were those of TLS1.3 of the peer.",
-        "The 2 maps were read on node-2 of 3.",
+        "The 2 maps were read on node-2 of the zone.",
     ] {
         assert!(!refused(text), "{text}");
     }
@@ -96,6 +96,82 @@ fn the_digits_at_the_end_of_a_name_make_no_share() {
     ] {
         assert!(refused(text), "{text}");
     }
+}
+
+/// Each of these is a share by its last digit, in a form of a number that the rule for a name does not know. The digits at
+/// the end of a name are a share too where the whole behind them is in digits.
+#[test]
+fn a_number_in_a_form_that_no_rule_knows_is_a_share_by_its_last_digit() {
+    for text in [
+        "After replay, .5e2 of 100 reads were late.",
+        "After replay, .5e2 of the reads were late.",
+        "After replay, 0b11 of the reads were late.",
+        "After replay, 0o17 of 100 reads were late.",
+        "After replay, 0x1_02 of the reads were late.",
+        "After replay, 1_000e2 of the reads were late.",
+        "After replay, 1e2-200 of 1000 reads were late.",
+        "After replay, 1e2/200 of the reads were late.",
+        "Batch A,12 of 100 reads were late.",
+        "Of 200 in batch A,12 of the reads were late.",
+        "After replay, p/12 OF 100 reads were late.",
+        "After replay, p/1,200 of 2,000 reads were late.",
+        "After replay, p/1.5 of 20 reads were late.",
+        "After replay, 1.23.456 in 1000000 reads were late.",
+        "The 2 maps were read on node-2 of 3.",
+        "Seven failed; 7 of 2FA's 100 probes were late.",
+        "Seven failed; 7 of 2FA’s 100 probes were late.",
+    ] {
+        assert!(refused(text), "{text}");
+    }
+}
+
+/// A share that is found by its last digit is set aside for one of three reasons. The first sentence of each pair has the
+/// reason, and the second differs from it in that reason alone. A rate behind a name is a rate.
+#[test]
+fn a_share_found_by_its_last_digit_is_set_aside_for_three_reasons_and_no_fourth() {
+    for (text, other) in [
+        (
+            "The 2 maps were kept on node-2 of the zone.",
+            "The 2 maps were kept on node,2 of the zone.",
+        ),
+        (
+            "The 2 maps were kept on node-2 of the zone.",
+            "The 2 maps were kept on node_2 of the zone.",
+        ),
+        (
+            "The 2 maps were kept in slot/2 of the zone.",
+            "The 2 maps were kept in slot=2 of the zone.",
+        ),
+        (
+            "The 2 maps were kept under TLS1.3 of the peer.",
+            "The 2 maps were kept under 11.3 of the peer.",
+        ),
+        (
+            "The 2 maps were kept by step P1 of the guide.",
+            "The 2 maps were kept by step 11 of the guide.",
+        ),
+        (
+            "The 2 maps were kept on node-2 of the zone.",
+            "The 2 maps were kept on node-2 of 3.",
+        ),
+        (
+            "The client was on step 1 of 2FA enrollment.",
+            "The client was on step 1 of 2FB enrollment.",
+        ),
+        (
+            "The 2 maps were kept by release 1.2.3 of the crate.",
+            "The 2 maps were kept by owner 1.2.3 of the crate.",
+        ),
+        (
+            "The 2 maps were kept by version 1.2.3 of the crate.",
+            "The 2 maps were kept by version 1.2 of the crate.",
+        ),
+    ] {
+        assert!(!refused(text), "{text}");
+        assert!(refused(other), "{other}");
+    }
+    let rate = "The 2 sums were made by SHA-2 of the files a second.";
+    assert!(refused(rate), "{rate}");
 }
 
 #[test]
@@ -129,6 +205,9 @@ fn a_version_and_a_word_that_begins_with_a_digit_make_no_share_of_another_count(
         "The key was the first 1 of 3DES.",
         "The build was from release 1.2.3 of the crate and had 2 owners.",
         "The build was from release **1.2.3** of the crate and had 2 owners.",
+        "The client was on step 1/2 **of** 2FA enrollment.",
+        "The operator was on step 0xff of the guide.",
+        "The median was unavailable in release 1.234.567.",
     ] {
         assert!(!refused(text), "{text}");
     }
@@ -152,17 +231,34 @@ fn a_version_and_a_word_that_begins_with_a_digit_make_no_share_of_another_count(
         "Of the gets 1.234.567 of 2 million were late.",
         "Of the gets 1.234.567 of the 2,000,000 were late.",
         "Of the gets 1.234.567 of the late ones were cold.",
-        "Of the gets 3 of 100.",
     ] {
-        assert!(quantity(&plain(&bare(text))), "{text}");
+        assert!(refused(text), "{text}");
     }
+    let untold = "Of the gets 3 of 100.";
+    assert!(quantity(&plain(&bare(untold))), "{untold}");
 }
 
 #[test]
 fn a_grouped_whole_is_read_to_its_end_and_a_grouped_number_is_no_version() {
-    let found = SHARE.find("3 in 100 000 reads");
-    assert_eq!(found.map(|found| found.as_str()), Some("3 in 100 000"));
-    assert!(!apart("1.234.567"));
+    for whole in [
+        "3 in 100 000",
+        "3 in 10,000",
+        "3 in 1,000,000",
+        "3 in 10 000 000",
+    ] {
+        let text = format!("{whole} reads");
+        let found = SHARE.find(&text).map(|found| found.as_str());
+        assert_eq!(found, Some(whole));
+    }
+    for number in ["1.5e+3", "1.5e-3", "0x1f"] {
+        let text = format!("{number} of 2000");
+        let found = SHARE.captures(&text).expect("a share");
+        assert_eq!(&found["number"], number);
+    }
+    for number in ["1.234.567", "12.345.678", "123.456.789", "1.234.567.890"] {
+        assert!(!apart(number), "{number}");
+    }
+    assert!(apart("1234.567.890"));
     assert!(apart("1.2.3"));
     assert!(share("1.2.3 of 5"));
     for text in [
@@ -213,6 +309,7 @@ fn a_cell_opens_with_its_number_or_holds_it_behind_words() {
     for cell in [
         "",
         "none",
+        "1.234.567",
         "`11`",
         "step 11",
         "11th",
