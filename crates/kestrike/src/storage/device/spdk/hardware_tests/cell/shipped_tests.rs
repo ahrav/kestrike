@@ -109,6 +109,8 @@ pub(super) struct Simulated<'a> {
     pub(super) life: Option<(&'a Control, u64)>,
     /// Whether the last driver call of the owner's teardown unwinds.
     pub(super) unwinds: bool,
+    /// The readings of the owner's clock that armed that call.
+    pub(super) armed: u32,
     /// The size of each value that the life's end gave [`Device::contain`].
     pub(super) contained: Vec<usize>,
 }
@@ -167,14 +169,16 @@ impl<'a, 'x> Device<'a, TestPlatform> for Simulated<'x> {
         }
         self.turns.extend(monotonic_ns());
         self.sim.service();
-        // The teardown reads the clock, closes the volume by one pick and releases it by the next, so the last reading
-        // arms the pick of the release.
+        // The teardown of an owner that settled ([`Control::settles`]) reads the clock once, closes the volume by one pick
+        // and releases it by the next, so that reading arms the pick of the release. A poll picks twice and would unwind
+        // under the arm.
         if self.unwinds
             && let Some((life, _)) = self.life
             && life.stop.load(Ordering::Acquire)
             && let Some(driver) = self.sim.control()
         {
             driver.unwind_after(1, Some(Unwind::Pick));
+            self.armed += 1;
         }
         self.platform.ticks(&[Some(ticks_ns)]);
     }
@@ -199,6 +203,7 @@ pub(super) struct Ground {
     turns: Vec<u64>,
     pub(super) slows_ns: u64,
     unwinds: bool,
+    armed: u32,
     contained: Vec<usize>,
 }
 
@@ -238,6 +243,7 @@ pub(super) fn ground_on(recovery: CpuSet, kind: DeviceKind, store_ms: u64) -> Gr
         turns: Vec::new(),
         slows_ns: 0,
         unwinds: false,
+        armed: 0,
         contained: Vec::new(),
     }
 }
@@ -285,10 +291,12 @@ pub(super) fn lived_keeping(
         turns: Vec::new(),
         life: Some((&control, ground.slows_ns)),
         unwinds: ground.unwinds,
+        armed: 0,
         contained: Vec::new(),
     });
     let (card, far, wires) = Card::laid(&ground.plan);
     control.kill.store(kill, Ordering::Relaxed);
+    control.settles.store(ground.unwinds, Ordering::Relaxed);
     readied(load, &control, asks).expect("the load plans the life");
     let moved = || card.moved();
     let mut clocks = || Ok(ScriptedClock::trusted());
@@ -325,7 +333,8 @@ pub(super) fn lived_keeping(
     let (tenure, rounds) = tenure.expect("the load's thread returns");
     assert_eq!(device.borrow().connects, 1, "{:?}", tenure.report);
     let device = device.into_inner();
-    (ground.turns, ground.contained) = (device.turns, device.contained);
+    (ground.turns, ground.armed) = (device.turns, device.armed);
+    ground.contained = device.contained;
     Lived {
         tenure,
         rounds,
@@ -550,6 +559,8 @@ fn a_release_that_unwinds_with_the_disk_held_marks_the_driver_s_stop_unproven() 
     let kept = "the owner kept its transport";
     assert_eq!(tenure.report.err().as_deref(), Some(kept));
     assert_eq!(ground.contained, [0]);
+    let whole = "a serving turn ran under the arm, so its poll unwound and the teardown began over a poisoned owner";
+    assert_eq!(ground.armed, 1, "{whole}");
 }
 
 /// The owner behind the
@@ -1270,7 +1281,7 @@ const STEPS: [&str; 23] = [
 ];
 
 /// Each reach of a file of the counted command into the product's owner, with its reason.
-const REACHES: [(&str, &str, &str); 43] = [
+const REACHES: [(&str, &str, &str); 46] = [
     (
         "shipped.rs",
         "owner.volume_disk",
@@ -1348,7 +1359,7 @@ const REACHES: [(&str, &str, &str); 43] = [
     (
         "shipped.rs",
         ").with_suffix",
-        "reads the log's opening, head and durable end",
+        "reads the log's opening, head, durable end and blocks to write",
     ),
     (
         "shipped.rs",
@@ -1377,6 +1388,21 @@ const REACHES: [(&str, &str, &str); 43] = [
         "reads a count",
     ),
     ("shipped.rs", "owner.body_check_threads", "reads a count"),
+    (
+        "shipped.rs",
+        "owed(owner",
+        "a reader over a shared borrow",
+    ),
+    (
+        "shipped.rs",
+        "owner.fills_unrecorded",
+        "reads whether a fill waits for its record",
+    ),
+    (
+        "shipped.rs",
+        "duties.lane",
+        "reads whether the store's lane has a job",
+    ),
     (
         "shipped.rs",
         "duties.pass_stepped",

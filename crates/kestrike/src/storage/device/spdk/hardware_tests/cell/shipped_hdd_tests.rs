@@ -278,6 +278,7 @@ fn lived(
             turns: Vec::new(),
             life: None,
             unwinds: false,
+            armed: 0,
             contained: Vec::new(),
         },
         volume: Volume {

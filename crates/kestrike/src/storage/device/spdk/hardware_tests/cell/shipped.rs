@@ -540,6 +540,11 @@ pub(super) struct Control {
     pub written: std::sync::atomic::AtomicU64,
     pub command: std::sync::atomic::AtomicU64,
     pub unjournaled: AtomicBool,
+    /// While set, [`Flags::stop`] asks the owner's hook for the stop, in a test build. The hook gives it in a turn that owes nothing, so no poll of the owner stands between that turn and the release of its volume.
+    pub settles: AtomicBool,
+    pub asked: AtomicBool,
+    /// What the owner owed in its last turn behind that ask.
+    pub owed: Mutex<Vec<&'static str>>,
 }
 
 impl Control {
@@ -569,11 +574,23 @@ impl Flags for Control {
     }
 
     fn stop(&self) {
+        let settles = cfg!(test) && self.settles.load(Ordering::Acquire);
+        if settles {
+            let asked = std::time::Instant::now();
+            self.asked.store(true, Ordering::Release);
+            while !self.stop.load(Ordering::Acquire) && asked.elapsed() < Duration::from_micros(PATIENCE_US) {
+                std::thread::yield_now();
+            }
+        }
         let ends = match self.kill.load(Ordering::Acquire) {
             true => &self.fault,
             false => &self.stop,
         };
         ends.store(true, Ordering::Release);
+        if settles {
+            let owed = self.owed.lock().unwrap_or_else(PoisonError::into_inner);
+            assert!(owed.is_empty(), "no turn settled ahead of the stop: the last one still owed {owed:?}");
+        }
     }
 
     fn evicts(&self) -> bool {
@@ -899,6 +916,22 @@ fn journal<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
             (false, None, unread)
         }
     }
+}
+
+/// What `owner` owes that a teardown would poll it for, or that could hold the log at the teardown's look. `idle` says
+/// that its store's lane has no job.
+#[cfg(test)]
+fn owed<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &Owner<'_, 'a, '_, P, D, T>,
+    idle: bool,
+) -> Vec<&'static str> {
+    let blocks = (owner.storage()).with_suffix(|log| log.backlog(|| None).map(|log| log.blocks));
+    let owes = [
+        (!matches!(blocks, Ok(Some(0))), "a journal read with no block to write"),
+        (owner.fills_unrecorded(), "the record of a fill"),
+        (!idle, "the end of a job on its store's lane"),
+    ];
+    (owes.into_iter().filter(|(owes, _)| *owes)).map(|(_, what)| what).collect()
 }
 
 /// The head of an open log and the free blocks between it and the log's capacity.
@@ -1866,6 +1899,13 @@ where
                     let evicts = owner.report().maintenance_evicted > 0;
                     control.evicts.store(evicts, Ordering::Release);
                     control.looks.store(false, Ordering::Release);
+                }
+                #[cfg(test)]
+                if control.asked.load(Ordering::Acquire) {
+                    let owed = owed(owner, duties.lane().is_idle());
+                    let settled = owed.is_empty();
+                    *control.owed.lock().unwrap_or_else(PoisonError::into_inner) = owed;
+                    control.stop.fetch_or(settled, Ordering::AcqRel);
                 }
                 let killed = control.fault.load(Ordering::Acquire);
                 let stopping = killed || control.stop.load(Ordering::Acquire);
